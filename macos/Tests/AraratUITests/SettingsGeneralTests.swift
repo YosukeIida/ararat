@@ -40,6 +40,37 @@ private func generalModel(_ snapshot: WorkspaceSnapshot, _ adapter: WorkspaceAda
                   keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
 }
 
+@Test @MainActor
+func arcImportSearchRequiresAnActionAndReturnRunsIt() throws {
+    let model = generalModel(generalSnapshot(), WorkspaceAdapter(windowID: "arc-import-search"))
+    let rowID = SettingsModel.arcImportRowID
+    #expect(!model.rows.contains { $0.id == rowID })
+
+    var imports = 0
+    model.importFromArc = { imports += 1 }
+    #expect(model.rows.contains { $0.id == rowID && $0.pane == .general })
+    for query in ["import", "arc"] {
+        model.query = query
+        #expect(model.results.contains { $0.id == rowID })
+    }
+
+    model.query = "import"
+    let row = try #require(model.selectedResult)
+    #expect(row.id == rowID)
+    model.navigate(.tabs)
+    model.select(row)
+    #expect(model.page == .general && model.highlighted == rowID)
+    #expect(imports == 0)
+    model.navigate(.tabs)
+    #expect(model.handleSearchKey(.return))
+    #expect(model.page == .general && model.highlighted == rowID)
+    #expect(imports == 1)
+
+    model.importFromArc = nil
+    #expect(!model.rows.contains { $0.id == rowID })
+    #expect(!model.handleSearchKey(.return))
+}
+
 // The built-in record: Restore, Chromium's Downloads folder, no prompt; the folder's own name.
 @Test @MainActor
 func theGeneralRecordsStartAtTheBoardsValues() {

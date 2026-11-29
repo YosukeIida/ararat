@@ -105,7 +105,7 @@ enum SettingsRegistry {
     }
 
     static func generalRows(_ model: SettingsModel) -> [SettingsModel.Row] {
-        [SettingsModel.Row(id: SettingsModel.defaultBrowserRowID, pane: .general,
+        var rows = [SettingsModel.Row(id: SettingsModel.defaultBrowserRowID, pane: .general,
                            title: "Default browser",
                            subtitle: model.defaultBrowserIsDefault
                                ? "Ararat is your default browser"
@@ -118,13 +118,19 @@ enum SettingsRegistry {
                            subtitle: model.warnBeforeQuitting ? "On" : "Off"),
          SettingsModel.Row(id: SettingsModel.searchSuggestionsRowID, pane: .general,
                            title: "Show search suggestions",
-                           subtitle: model.searchSuggestionsEnabled ? "On" : "Off"),
-         SettingsModel.Row(id: SettingsModel.downloadsFolderRowID, pane: .general,
+                           subtitle: model.searchSuggestionsEnabled ? "On" : "Off")]
+        if model.importFromArc != nil {
+            rows.append(.init(id: SettingsModel.arcImportRowID, pane: .general,
+                              title: OnboardingCommandStore.title,
+                              subtitle: "Bring your spaces, pinned and unpinned tabs, folders, favourites, and space profile assignments."))
+        }
+        rows += [SettingsModel.Row(id: SettingsModel.downloadsFolderRowID, pane: .general,
                            title: "Save downloads to",
                            subtitle: model.downloadFolderName),
          SettingsModel.Row(id: SettingsModel.downloadsAskRowID, pane: .general,
                            title: "Ask where to save each file",
                            subtitle: model.downloads.askWhereToSave ? "On" : "Off")]
+        return rows
     }
 
     static func tabsRows(_ model: SettingsModel) -> [SettingsModel.Row] {

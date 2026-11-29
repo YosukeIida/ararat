@@ -64,12 +64,13 @@ struct SettingsGeneralSection: View {
                 }.id(SettingsModel.searchSuggestionsRowID)
             }
             if let action = model.importFromArc {
-                SettingsGroupCard {
-                    SettingsCardRow(first: true, hit: false) {
+                SettingsGroupCard(heading: "Import") {
+                    SettingsCardRow(first: true, hit: model.highlighted == SettingsModel.arcImportRowID,
+                                    marker: SettingsModel.rowMarker(SettingsModel.arcImportRowID)) {
                         Button(OnboardingCommandStore.title, action: action)
                             .background(SettingsMarker(id: OnboardingCommandStore.commandID))
                         Spacer()
-                    }
+                    }.id(SettingsModel.arcImportRowID)
                 }
             }
             SettingsGroupCard(heading: "Downloads", marker: SettingsModel.rowMarker("downloads-card")) {

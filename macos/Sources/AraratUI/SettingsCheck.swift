@@ -168,6 +168,10 @@ public final class SettingsCheckProbe: NSObject {
     public var canGoBack: Bool { model.historyIndex > 0 }
     public var spaceIDs: [String] { model.snapshot.spaces.map(\.id) }
     public func searchKey(_ key: SettingsSearchKey) -> Bool { model.handleSearchKey(key) }
+    public func clickSelectedSearchResult() -> Bool {
+        guard let id = selectedResultMarker, let rect = marker(id), let point = windowPoint(topDown: rect) else { return false }
+        return clickWindowPoint(point, enqueue: true)
+    }
 
     // MARK: U27c, the Spaces pane's scroll direction
 

@@ -343,6 +343,7 @@ public final class SettingsModel: ObservableObject {
     public static let makeDefaultButtonMarker = "make-default-button"
     public static let startupRowID = "startup"
     public static let searchSuggestionsRowID = "search-suggestions"
+    static let arcImportRowID = "arc-import"
     static let warnBeforeQuittingRowID = "warn-before-quitting"
     public static let startupMenuMarker = "startup-menu"
     public static let downloadsFolderRowID = "downloads-folder"
@@ -390,6 +391,7 @@ public final class SettingsModel: ObservableObject {
     func openSelectedResult() -> Bool {
         guard let row = selectedResult else { return false }
         select(row)
+        if row.id == Self.arcImportRowID { importFromArc?() }
         return true
     }
     func handleSearchKey(_ key: SettingsSearchKey) -> Bool {
