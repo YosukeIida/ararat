@@ -25,7 +25,7 @@ fn defaults_cover_existing_shortcuts_and_pin_tab_without_storing_defaults() {
     assert_eq!(ws.key_binding("cycle_tabs_next").unwrap(), Some(cycle.clone()));
     cycle.shift = true;
     assert_eq!(ws.key_binding("cycle_tabs_previous").unwrap(), Some(cycle));
-    for (id, key) in [("focus_next_pane", "\u{f703}"), ("focus_previous_pane", "\u{f702}")] {
+    for (id, key) in [("next_space", "\u{f703}"), ("previous_space", "\u{f702}")] {
         let mut expected = command(key); expected.option = true;
         assert_eq!(ws.key_binding(id).unwrap(), Some(expected));
     }
@@ -34,8 +34,15 @@ fn defaults_cover_existing_shortcuts_and_pin_tab_without_storing_defaults() {
     assert_eq!(ws.key_binding("add_split_view").unwrap(), Some(add_split_view));
     // The binding names the app; the harness keeps its own title for its own app menu.
     assert_eq!(commands().into_iter().find(|command| command.id == "quit").unwrap().title, "Quit Ararat");
-    assert_eq!(commands().len(), 42);
-    for id in ["copy_link", "duplicate", "new_folder", "rename", "delete_folder", "clear_cache_site", "clear_cookies_site"].into_iter().map(String::from)
+    assert_eq!(commands().len(), 46);
+    for (id, title) in [("new_space", "New Space…"), ("rename_space", "Rename Space"),
+                        ("next_space", "Next Space"), ("previous_space", "Previous Space")] {
+        let row = commands().into_iter().find(|command| command.id == id).unwrap();
+        assert_eq!((row.title.as_str(), row.menu.as_str()), (title, "Spaces"));
+    }
+    assert!(ws.key_bindings().iter().all(|binding| !binding.conflicting));
+    for id in ["copy_link", "duplicate", "new_folder", "rename", "delete_folder", "clear_cache_site", "clear_cookies_site",
+               "new_space", "rename_space", "focus_next_pane", "focus_previous_pane"].into_iter().map(String::from)
         .chain((1..=9).map(|n| format!("move_to_space_{n}"))) {
         assert_eq!(ws.key_binding(&id).unwrap(), None);
     }

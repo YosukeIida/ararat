@@ -1748,6 +1748,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
     }
     actions.onCreatePageChanged = { [weak self] in self?.container?.selectionChanged() }
+    container.onWorkspaceKeyEquivalent = { [weak self] event in self?.handleSpaceArrowKey(event) == true }
     actions.bind(to: sidebar)
     autoArchive?.stop()
     if !isPrivateWindow {
@@ -2407,6 +2408,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
     case "import_from_arc": openOnboarding()
     case "quit": NSApp.terminate(nil)
     case "new_tab": openCommandBar(.newTab)
+    case "new_space", "rename_space":
+      if container?.sidebarState == "hidden" { container?.toggleSidebar() }
+      if command == "new_space" { sidebar?.showCreateSpace() }
+      else { sidebar?.renameShownSpace() }
+    case "next_space", "previous_space": sidebar?.showAdjacentSpace(backwards: command == "previous_space")
     case "edit_url": openCommandBar(.editURL)
     case "copy_link": sidebar?.copySelectedLinkForCommand()
     case "search": openCommandBar(.search)
@@ -2669,7 +2675,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       "clear_archive", "cycle_tabs_next", "cycle_tabs_previous", "focus_next_pane", "focus_previous_pane",
       "add_split_view", "force_reload", "clear_cache_site", "clear_cookies_site", "pin_tab", "copy_link",
       "duplicate", "new_folder", "rename", "delete_folder", "toggle_sidebar", "toggle_library",
-      "reset_sidebar_width", "reopen_closed_tab",
+      "reset_sidebar_width", "reopen_closed_tab", "next_space", "previous_space",
     ])
     displacedMenuItems = KeyBindingsModel.clearCollisions(bindings.filter { moved.contains($0.command) }, in: menu)
 
@@ -2786,12 +2792,16 @@ final class Runtime: NSObject, NSMenuItemValidation {
     guard let menu = spacesMenu else { return }
     menu.removeAllItems()
     let target = workspaceMenuTarget
-    if let target, !target.isPrivateWindow, target.snapshot.shownSpaceId != nil {
-      let settings = menu.addItem(withTitle: "Space Settings…", action: #selector(coreMenuCommand(_:)), keyEquivalent: "")
-      settings.target = self
-      settings.representedObject = "settings"
-      menu.addItem(.separator())
+    let bindings = (root ?? self).keyBindings?.bindings ?? defaultKeyBindings()
+    for id in ["new_space", "rename_space", "next_space", "previous_space"] {
+      if id == "next_space" { menu.addItem(.separator()) }
+      let binding = bindings.first { $0.command == id }!
+      let item = menu.addItem(withTitle: binding.title, action: #selector(coreMenuCommand(_:)), keyEquivalent: "")
+      item.target = self
+      item.identifier = NSUserInterfaceItemIdentifier(id)
+      item.representedObject = id
     }
+    menu.addItem(.separator())
     if let target {
       for (index, space) in target.snapshot.spaces.enumerated() {
         let title = space.icon.map { "\($0) \(space.title)" } ?? space.title
@@ -2807,10 +2817,15 @@ final class Runtime: NSObject, NSMenuItemValidation {
           item.representedObject = space.id
         }
       }
-      KeyBindingsModel.apply((root ?? self).keyBindings?.bindings ?? defaultKeyBindings(), to: menu)
       if !target.snapshot.spaces.isEmpty { menu.addItem(.separator()) }
     }
+    if let target, !target.isPrivateWindow, target.snapshot.shownSpaceId != nil {
+      let settings = menu.addItem(withTitle: "Space Settings…", action: #selector(coreMenuCommand(_:)), keyEquivalent: "")
+      settings.target = self
+      settings.representedObject = "settings"
+    }
     menu.addItem(withTitle: "Manage Spaces…", action: #selector(manageSpaces(_:)), keyEquivalent: "").target = self
+    KeyBindingsModel.apply(bindings, to: menu)
   }
 
   @objc private func showSpaceFromMenu(_ item: NSMenuItem) {
@@ -2855,9 +2870,26 @@ final class Runtime: NSObject, NSMenuItemValidation {
     target.performWorkspaceCommand(command)
   }
 
+  private func handleSpaceArrowKey(_ event: NSEvent) -> Bool {
+    guard !isPrivateWindow, event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.command, .option],
+          event.keyCode == 123 || event.keyCode == 124 else { return false }
+    let owner = root ?? self
+    let command = event.keyCode == 123 ? "previous_space" : "next_space"
+    guard let item = owner.spacesMenu?.items.first(where: { $0.identifier?.rawValue == command }),
+          item.keyEquivalentModifierMask == [.command, .option],
+          item.keyEquivalent == (event.keyCode == 123 ? "\u{F702}" : "\u{F703}"),
+          owner.validateMenuItem(item) else { return false }
+    // Chromium's hidden tab accelerators take these chords before AppKit can dispatch the menu.
+    owner.coreMenuCommand(item)
+    return true
+  }
+
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(manageSpaces(_:)) { return workspaceMenuTarget != nil }
     if item.action == #selector(showSpaceFromMenu(_:)) || item.identifier?.rawValue.hasPrefix("show_space_") == true {
+      return workspaceMenuTarget?.isPrivateWindow == false
+    }
+    if let id = item.identifier?.rawValue, ["new_space", "rename_space", "next_space", "previous_space"].contains(id) {
       return workspaceMenuTarget?.isPrivateWindow == false
     }
     let owner = root ?? self

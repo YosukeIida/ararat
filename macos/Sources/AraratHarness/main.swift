@@ -299,7 +299,7 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         menu.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = fileMenu
         let tabsMenu = NSMenu(title: "Tabs")
         for binding in defaultKeyBindings().filter({ ["reopen_closed_tab", "clear_archive"].contains($0.command) }) {
-            let item = tabsMenu.addItem(withTitle: binding.title, action: #selector(archiveCommand(_:)), keyEquivalent: "")
+            let item = tabsMenu.addItem(withTitle: binding.title, action: #selector(menuCommand(_:)), keyEquivalent: "")
             item.identifier = NSUserInterfaceItemIdentifier(binding.command)
             item.representedObject = binding.command
             item.target = self
@@ -367,6 +367,15 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             item.toolTip = "Show space \(index + 1) in sidebar order."
         }
         menu.addItem(withTitle: "View", action: nil, keyEquivalent: "").submenu = viewMenu
+        let spacesMenu = NSMenu(title: "Spaces")
+        for binding in defaultKeyBindings().filter({ $0.menu == "Spaces" }) {
+            if binding.command == "next_space" { spacesMenu.addItem(.separator()) }
+            let item = spacesMenu.addItem(withTitle: binding.title, action: #selector(menuCommand(_:)), keyEquivalent: "")
+            item.identifier = NSUserInterfaceItemIdentifier(binding.command)
+            item.representedObject = binding.command
+            item.target = self
+        }
+        menu.addItem(withTitle: "Spaces", action: nil, keyEquivalent: "").submenu = spacesMenu
         commandMenu = menu
         keyBindings.register(menu)
         return menu
@@ -381,7 +390,9 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         if menuItem.action == #selector(organize(_:)), menuItem.representedObject as? String == "delete_folder" {
             return sidebar?.canDeleteOrganizeFolder == true
         }
-        if menuItem.action == #selector(archiveCommand(_:)) { return !snapshot.archive.isEmpty }
+        if let command = menuItem.representedObject as? String, ["reopen_closed_tab", "clear_archive"].contains(command) {
+            return !snapshot.archive.isEmpty
+        }
         if menuItem.action == #selector(closeSelectedTab(_:)) { return canCloseTab(keyWindow: NSApp.keyWindow) }
         if menuItem.action == #selector(pinSelectedTab(_:)) {
             menuItem.title = sidebar?.selectedTabIsPinned == true ? "Unpin Tab" : "Pin Tab"
@@ -391,7 +402,7 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         return true
     }
 
-    @objc func archiveCommand(_ item: NSMenuItem) {
+    @objc func menuCommand(_ item: NSMenuItem) {
         if let command = item.representedObject as? String { perform(command: command) }
     }
 
@@ -768,6 +779,11 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         case "clear_archive": confirmClearArchive()
         case "close_tab": closeSelectedTab(nil)
         case "new_tab": openCommandBar(.newTab)
+        case "new_space", "rename_space":
+            if sidebarContainer?.sidebarState == "hidden" { sidebarContainer?.toggleSidebar() }
+            if command == "new_space" { sidebar?.showCreateSpace() }
+            else { sidebar?.renameShownSpace() }
+        case "next_space", "previous_space": sidebar?.showAdjacentSpace(backwards: command == "previous_space")
         case "edit_url": openCommandBar(.editURL)
         case "copy_link": sidebar?.copySelectedLinkForCommand()
         case "pin_tab": pinTab(in: window)

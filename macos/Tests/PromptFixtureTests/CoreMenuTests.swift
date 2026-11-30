@@ -21,6 +21,8 @@ import Testing
 @MainActor private final class AddSplitViewHost: NSObject {
     let value = AddSplitViewKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [], backing: .buffered, defer: false)
     @objc(window) func window() -> NSWindow { value }
+    @objc(isClosing) func isClosing() -> Bool { false }
+    @objc(isClosingAll) func isClosingAll() -> Bool { false }
 }
 
 @MainActor private final class AddSplitViewKeyWindow: NSWindow {
@@ -348,6 +350,11 @@ func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     let view = menu.addItem(withTitle: "View", action: nil, keyEquivalent: "")
     view.tag = 57327
     view.submenu = NSMenu(title: "View")
+    let tabs = menu.addItem(withTitle: "Tab", action: nil, keyEquivalent: "")
+    tabs.tag = 57323
+    tabs.submenu = NSMenu(title: "Tab")
+    let chromeNext = try #require(tabs.submenu).addItem(withTitle: "Select Next Tab", action: nil, keyEquivalent: "\u{F703}")
+    chromeNext.keyEquivalentModifierMask = [.command, .option]
     NSApp.mainMenu = menu
 
     let runtime = Runtime(windowID: "spaces-menu")
@@ -374,14 +381,35 @@ func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     runtime.snapshot.shownSpaceId = "research"
     runtime.installCoreMenu()
     let spaces = try #require(menu.item(withTitle: "Spaces")?.submenu)
+    let commandIDs = ["new_space", "rename_space", "next_space", "previous_space"]
+    let commandItems = try commandIDs.map { id in try #require(spaces.items.first { $0.identifier?.rawValue == id }) }
     #expect(spaces.items.map { $0.isSeparatorItem ? nil : $0.title } ==
-            ["Space Settings…", nil, "Work", "🔬 Research", "Personal", nil, "Manage Spaces…"])
+            ["New Space…", "Rename Space", nil, "Next Space", "Previous Space", nil, "Work", "🔬 Research", "Personal", nil, "Space Settings…", "Manage Spaces…"])
+    #expect(commandItems.map(\.keyEquivalent) == ["", "", "\u{F703}", "\u{F702}"])
+    #expect(commandItems.suffix(2).allSatisfy { $0.keyEquivalentModifierMask == [.command, .option] })
+    #expect(commandItems.allSatisfy { runtime.validateMenuItem($0) })
+    #expect(chromeNext.keyEquivalent.isEmpty)
     #expect(spaces.items.filter { $0.state == .on }.map(\.title) == ["🔬 Research"])
     #expect(spaces.items.allSatisfy { $0.submenu == nil })
     let numbered = spaces.items.filter { $0.identifier?.rawValue.hasPrefix("show_space_") == true }
     #expect(numbered.compactMap { $0.identifier?.rawValue } == ["show_space_1", "show_space_2", "show_space_3"])
     #expect(numbered.map(\.keyEquivalent) == ["1", "2", "3"])
     #expect(numbered.allSatisfy { $0.keyEquivalentModifierMask == .control })
+
+    let sidebar = SidebarView(snapshot: runtime.snapshot)
+    runtime.sidebar = sidebar
+    var visited: [Int] = []
+    sidebar.onShowSpace = { [weak sidebar] _ in if let sidebar { visited.append(sidebar.spaceShown) } }
+    for commandIndex in [2, 2, 3, 3, 3] { runtime.coreMenuCommand(commandItems[commandIndex]) }
+    #expect(visited == [2, 1, 0])
+    runtime.coreMenuCommand(commandItems[0])
+    #expect(sidebar.checkCreateSpace.open)
+
+    let rebound = KeyCombination(key: "j", command: false, control: true, option: false, shift: false)
+    try await withCheckedThrowingContinuation { continuation in
+        bindings.set(command: "next_space", key: rebound) { continuation.resume(with: $0) }
+    }
+    #expect(commandItems[2].keyEquivalent == "j" && commandItems[2].keyEquivalentModifierMask == .control)
 
     try await withCheckedThrowingContinuation { continuation in
         bindings.set(command: "show_space_1", key: nil) { continuation.resume(with: $0) }
@@ -409,8 +437,10 @@ func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     host.value.holdsKey = false
     runtime.children = [privateWindow]
     NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: privateHost.value)
-    #expect(spaces.items.map { $0.isSeparatorItem ? nil : $0.title } == ["Private", nil, "Manage Spaces…"])
-    let privateItem = try #require(spaces.items.first)
+    #expect(spaces.items.map { $0.isSeparatorItem ? nil : $0.title } ==
+            ["New Space…", "Rename Space", nil, "Next Space", "Previous Space", nil, "Private", nil, "Manage Spaces…"])
+    #expect(spaces.items.filter { commandIDs.contains($0.identifier?.rawValue ?? "") }.allSatisfy { !runtime.validateMenuItem($0) })
+    let privateItem = try #require(spaces.item(withTitle: "Private"))
     #expect(privateItem.state == .on)
     #expect(!runtime.validateMenuItem(privateItem))
 }

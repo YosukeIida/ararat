@@ -1040,6 +1040,12 @@ public final class SidebarView: NSView {
         showSpace(at: index, animatedReveal: true)
     }
 
+    public func showAdjacentSpace(backwards: Bool) {
+        let index = spaceIndex + (backwards ? -1 : 1)
+        guard snapshot.spaces.indices.contains(index) else { return }
+        showSpace(at: index)
+    }
+
     public func restoreShownSpace() {
         guard let index = snapshot.spaces.firstIndex(where: { $0.id == snapshot.shownSpaceId }) else { return }
         showSpace(at: index, animatedReveal: false, notify: false)
@@ -3560,6 +3566,10 @@ extension SidebarView: NSMenuDelegate {
             .separator(),
             SidebarMenuItem("Delete Space…", enabled: space != nil && snapshot.spaces.count > 1) { [weak self] in self?.confirmSpaceDelete(spaceID) },
         ])
+    }
+
+    public func renameShownSpace() {
+        if let id = snapshotSpace?.id { renameSpace(id) }
     }
 
     private func renameSpace(_ id: String) {
