@@ -139,7 +139,7 @@ func recorderRestoresAndTransfersACoreDefaultHeldByChromium() async throws {
     })
     let recorder = ShortcutsRecorderView()
     recorder.bindings = bindings
-    let command = "focus_next_pane"
+    let command = "next_space"
     try await bindingValue { bindings.set(command: command, key: nil, completion: $0) }
     let key = try #require(bindings.binding(command: command)?.defaultKey)
     let event = try recorderKeyEvent(keyCode: 124, characters: key.key, charactersIgnoringModifiers: key.key, flags: [.command, .option, .function, .numericPad])
@@ -150,7 +150,7 @@ func recorderRestoresAndTransfersACoreDefaultHeldByChromium() async throws {
 
     bindings.toggleRecording("toggle_sidebar")
     #expect(recorder.performKeyEquivalent(with: event))
-    #expect(bindings.recording?.holder == "Focus Next Pane")
+    #expect(bindings.recording?.holder == "Next Space")
     #expect(recorder.performKeyEquivalent(with: event))
     try await waitUntil { bindings.binding(command: "toggle_sidebar")?.key == key }
     #expect(bindings.binding(command: command)?.key == nil)

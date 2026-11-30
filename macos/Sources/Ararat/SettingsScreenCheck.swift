@@ -74,7 +74,7 @@ final class SettingsScreenCheck {
                               "keyboard_pressed", "keyboard_toggled", "recorder_restored"]
             case .appearance: ["rows", "theme_dark", "theme_light", "theme_page", "theme_reopen", "theme_system",
                                "new_tab_hidden", "new_tab_reopen", "tooltips_off", "look_to_space"]
-            case .spaces: ["spaces_menu", "spaces_menu_rename", "manage_spaces", "rows", "space_page", "scroll_card",
+            case .spaces: ["spaces_menu", "adjacent_space_keys", "new_space_menu", "spaces_menu_rename", "manage_spaces", "rows", "space_page", "scroll_card",
                            "scroll_write_reopen", "scroll_wheel_natural", "scroll_wheel_reversed"]
             case .littleWindow: ["rows", "atc_link", "shortcut_recorder", "hot_key_registration", "hot_key_exclusive",
                                  "open_in_write_reopen", "open_in_bar", "close_after_keeps", "remember_off_frame"]
@@ -111,6 +111,7 @@ final class SettingsScreenCheck {
 
     var mode: Mode = .frame
     var phase = 0
+    var adjacentSpaceKeyIndex = 0
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
     /// Readings a phase records for the diagnostics (frames, statuses), never asserted by name.
@@ -398,25 +399,51 @@ extension Runtime {
             return
         }
         if mode == .spaces, owner.settings == nil {
-            guard host?.window().isKeyWindow == true else { note("waiting for the browser window"); return }
+            guard let host, host.window().isKeyWindow else { note("waiting for the browser window"); return }
             guard let menu = NSApp.mainMenu?.item(withTitle: "Spaces")?.submenu,
-                  let workspace, let current = snapshot.shownSpaceId else { end("spaces_menu", false); return }
+                  let sidebar else { end("spaces_menu", false); return }
             let rows = menu.items.filter { $0.identifier?.rawValue.hasPrefix("show_space_") == true }
-            let dump = rows.map { ["title": $0.title, "checked": $0.state == .on, "key": $0.keyEquivalent,
-                                   "control": $0.keyEquivalentModifierMask == .control] as [String: Any] }
-            let renamed = "Personal renamed"
+            let dump = menu.items.map { ["title": $0.title, "id": $0.identifier?.rawValue ?? "",
+                                         "separator": $0.isSeparatorItem, "checked": $0.state == .on,
+                                         "key": $0.keyEquivalent, "modifiers": $0.keyEquivalentModifierMask.rawValue] as [String: Any] }
             if check.details["spaces_menu_before"] == nil {
                 check.details["spaces_menu_before"] = dump
                 let ok = rows.map(\.title) == ["Personal", "Work", "Play"]
                     && rows.map(\.state) == [.on, .off, .off]
                     && rows.map(\.keyEquivalent) == ["1", "2", "3"]
                     && rows.allSatisfy { $0.keyEquivalentModifierMask == .control && $0.submenu == nil }
-                check.report("spaces_menu", ok)
-                workspace.renameSpace(id: current, name: renamed) { [weak self] result in
-                    self?.showResult(result)
-                }
+                guard ok else { end("spaces_menu", false); return }
+                check.report("spaces_menu", true)
+            }
+            let steps = [(0, false), (0, true), (1, true), (2, true), (2, false), (1, false)]
+            let index = check.adjacentSpaceKeyIndex
+            let expectedSpace = steps.indices.contains(index) ? steps[index].0 : 0
+            guard sidebar.spaceShown == expectedSpace, snapshot.shownSpaceId == snapshot.spaces[expectedSpace].id else {
+                note("waiting for adjacent key step \(index) to show space \(expectedSpace)")
                 return
             }
+            if steps.indices.contains(index) {
+                let right = steps[index].1
+                check.adjacentSpaceKeyIndex += 1
+                keyboardSend(host, command: "", key: right ? "\u{F703}" : "\u{F702}", code: right ? 124 : 123,
+                             flags: [.command, .option, .function, .numericPad], screen: true)
+                return
+            }
+            check.report("adjacent_space_keys", true)
+            if check.conditions["new_space_menu"] == nil {
+                guard let create = menu.item(withTitle: "New Space…"),
+                      let rename = menu.item(withTitle: "Rename Space") else { end("new_space_menu", false); return }
+                menu.performActionForItem(at: menu.index(of: create))
+                guard sidebar.checkCreateSpace.open else { end("new_space_menu", false); return }
+                check.report("new_space_menu", true)
+                sidebar.setCreateSpaceOpen(false)
+                menu.performActionForItem(at: menu.index(of: rename))
+                guard sidebar.spaceNameRow.checkRenameFieldFrame != nil else { end("spaces_menu_rename", false); return }
+                sidebar.spaceNameRow.checkTypeRename("Personal renamed")
+                sidebar.spaceNameRow.finishRenameForCheck(true)
+                return
+            }
+            let renamed = "Personal renamed"
             guard snapshot.spaces.first?.title == renamed else { note("waiting for the space rename"); return }
             check.details["spaces_menu_after"] = dump
             check.report("spaces_menu_rename", rows.first?.title == renamed && rows.first?.state == .on)
