@@ -90,7 +90,7 @@ public final class SettingsWindowController: NSWindowController {
     public func isShowingPasswords() -> Bool { model.page == .passwords }
     public var passwordsProfile: String? { model.passwords.profile }
 
-    public func prepare(shownSpaceID: String?, passwords: Bool = false) {
+    public func prepare(shownSpaceID: String?, passwords: Bool = false, spaces: Bool = false) {
         // A recording never survives a close and reopen (L8).
         model.cancelLittleWindowHotKeyRecording()
         model.readShortcuts()
@@ -102,11 +102,12 @@ public final class SettingsWindowController: NSWindowController {
         model.readWebsites()
         model.readPrivacy(shownSpaceID: shownSpaceID)
         model.readExtensions(shownSpaceID: shownSpaceID)
-        model.navigate(passwords ? .passwords : (shownSpaceID.map(SettingsModel.Page.space) ?? .spaces))
+        let page = spaces ? .spaces : (shownSpaceID.map(SettingsModel.Page.space) ?? .spaces)
+        model.navigate(passwords ? .passwords : page)
     }
-    public func open(shownSpaceID: String?, passwords: Bool = false) {
+    public func open(shownSpaceID: String?, passwords: Bool = false, spaces: Bool = false) {
         if !hasOpened { window?.center(); hasOpened = true }
-        prepare(shownSpaceID: shownSpaceID, passwords: passwords)
+        prepare(shownSpaceID: shownSpaceID, passwords: passwords, spaces: spaces)
         if let window { orderWindowFront(window) }
     }
 

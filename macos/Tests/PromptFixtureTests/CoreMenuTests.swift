@@ -24,7 +24,8 @@ import Testing
 }
 
 @MainActor private final class AddSplitViewKeyWindow: NSWindow {
-    override var isKeyWindow: Bool { true }
+    var holdsKey = true
+    override var isKeyWindow: Bool { holdsKey }
 }
 
 @Test @MainActor
@@ -322,11 +323,9 @@ func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
         let submenu = try #require(menu.item(withTitle: title)?.submenu)
         try check(submenu.items, ids: ids)
     }
-    for (parent, title, prefix) in [("Spaces", "Go to Space", "show_space"), ("Tabs", "Move to Space", "move_to_space")] {
-        let submenu = try #require(menu.item(withTitle: parent)?.submenu?.item(withTitle: title)?.submenu)
-        #expect(submenu.items.map(\.title) == (1...9).map(String.init))
-        try check(submenu.items, ids: (1...9).map { "\(prefix)_\($0)" })
-    }
+    let move = try #require(menu.item(withTitle: "Tabs")?.submenu?.item(withTitle: "Move to Space")?.submenu)
+    #expect(move.items.map(\.title) == (1...9).map(String.init))
+    try check(move.items, ids: (1...9).map { "move_to_space_\($0)" })
     let library = try #require(menu.item(withTitle: "Archive")?.submenu?.item(withTitle: "Show Library"))
     #expect(library.representedObject as? String == "toggle_library")
     #expect(library.keyEquivalent.isEmpty)
@@ -338,4 +337,80 @@ func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
     #expect(runtime.validateMenuItem(chromiumReopen))
     runtime.isPrivateWindow = true
     #expect(!Runtime.archiveActionsEnabled(runtime))
+}
+
+@Test @MainActor
+func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
+    _ = NSApplication.shared
+    let originalMenu = NSApp.mainMenu
+    defer { NSApp.mainMenu = originalMenu }
+    let menu = NSMenu()
+    let view = menu.addItem(withTitle: "View", action: nil, keyEquivalent: "")
+    view.tag = 57327
+    view.submenu = NSMenu(title: "View")
+    NSApp.mainMenu = menu
+
+    let runtime = Runtime(windowID: "spaces-menu")
+    class_addProtocol(AddSplitViewHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let host = AddSplitViewHost()
+    runtime.host = host as? any ARWindowHostAPI
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    try session.queue.sync {
+        session.store = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path)
+    }
+    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session))
+    runtime.keyBindings = bindings
+
+    func space(_ id: String, _ title: String, icon: String? = nil) -> SpaceSnapshot {
+        SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "pin-\(id)",
+                      todayId: "today-\(id)", favoritesId: nil, archiveAfter: .hours12, profileName: "Default",
+                      profile: .default, id: id, title: title, icon: icon, look: nil, pinnedCollapsed: false,
+                      favorites: [], pinned: [], today: [])
+    }
+    runtime.snapshot.spaces = [space("work", "Work"), space("research", "Research", icon: "🔬"), space("personal", "Personal")]
+    runtime.snapshot.shownSpaceId = "research"
+    runtime.installCoreMenu()
+    let spaces = try #require(menu.item(withTitle: "Spaces")?.submenu)
+    #expect(spaces.items.map { $0.isSeparatorItem ? nil : $0.title } ==
+            ["Space Settings…", nil, "Work", "🔬 Research", "Personal", nil, "Manage Spaces…"])
+    #expect(spaces.items.filter { $0.state == .on }.map(\.title) == ["🔬 Research"])
+    #expect(spaces.items.allSatisfy { $0.submenu == nil })
+    let numbered = spaces.items.filter { $0.identifier?.rawValue.hasPrefix("show_space_") == true }
+    #expect(numbered.compactMap { $0.identifier?.rawValue } == ["show_space_1", "show_space_2", "show_space_3"])
+    #expect(numbered.map(\.keyEquivalent) == ["1", "2", "3"])
+    #expect(numbered.allSatisfy { $0.keyEquivalentModifierMask == .control })
+
+    try await withCheckedThrowingContinuation { continuation in
+        bindings.set(command: "show_space_1", key: nil) { continuation.resume(with: $0) }
+    }
+    #expect(numbered.first?.keyEquivalent == "")
+    runtime.snapshot.spaces.removeLast()
+    runtime.snapshot.spaces[1].title = "Lab"
+    runtime.snapshot.spaces.swapAt(0, 1)
+    runtime.snapshot.spaces += (3...10).map { space("extra-\($0)", "Extra \($0)") }
+    #expect(spaces.items.filter { $0.state == .on }.map(\.title) == ["🔬 Lab"])
+    let numberedIDs = spaces.items.compactMap { $0.identifier?.rawValue }.filter { $0.hasPrefix("show_space_") }
+    #expect(numberedIDs == (1...9).map { "show_space_\($0)" })
+    #expect(spaces.item(withTitle: "🔬 Lab")?.keyEquivalent == "")
+    #expect(spaces.item(withTitle: "Work")?.keyEquivalent == "2")
+    #expect(spaces.item(withTitle: "Extra 10")?.keyEquivalent == "")
+    #expect(spaces.item(withTitle: "Personal") == nil)
+
+    let privateWindow = Runtime()
+    let privateHost = AddSplitViewHost()
+    privateWindow.root = runtime
+    privateWindow.host = privateHost as? any ARWindowHostAPI
+    privateWindow.isPrivateWindow = true
+    privateWindow.snapshot.spaces = [space("private", "Private")]
+    privateWindow.snapshot.shownSpaceId = "private"
+    host.value.holdsKey = false
+    runtime.children = [privateWindow]
+    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: privateHost.value)
+    #expect(spaces.items.map { $0.isSeparatorItem ? nil : $0.title } == ["Private", nil, "Manage Spaces…"])
+    let privateItem = try #require(spaces.items.first)
+    #expect(privateItem.state == .on)
+    #expect(!runtime.validateMenuItem(privateItem))
 }

@@ -930,6 +930,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var incognitoPrivateBrowser = ""
   var snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []) {
     didSet {
+      if (root ?? self).spacesMenu != nil,
+         oldValue.shownSpaceId != snapshot.shownSpaceId || !oldValue.spaces.elementsEqual(snapshot.spaces, by: {
+           $0.id == $1.id && $0.title == $1.title && $0.icon == $1.icon
+         }), workspaceMenuTarget === self {
+        (root ?? self).refreshSpacesMenu()
+      }
       guard let tabSwitcher else { return }
       let previous = oldValue.spaces.first { $0.id == oldValue.shownSpaceId }
       let shown = snapshot.spaces.first { $0.id == snapshot.shownSpaceId }
@@ -2507,11 +2513,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func openSettings(spaceID: String? = nil, passwordsProfile: String? = nil,
-                    searchSuggestions: EngineSearchSuggestionsSettings? = nil) {
+                    searchSuggestions: EngineSearchSuggestionsSettings? = nil, spaces: Bool = false) {
     // Design: Settings opened from a private window is the normal Settings window acting on
     // the regular profile; nothing is written through the private workspace.
     if isPrivateWindow, let root, root !== self {
-      root.openSettings(spaceID: nil, passwordsProfile: passwordsProfile, searchSuggestions: searchSuggestions)
+      root.openSettings(passwordsProfile: passwordsProfile, searchSuggestions: searchSuggestions, spaces: spaces)
       return
     }
     guard let workspace, let keyBindings, let airTraffic else { return }
@@ -2612,9 +2618,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
       NSApp.appearance = theme.appearance
     })
     if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") && $0 != "--ararat-check=dock" }) {
-      owner.settings?.prepare(shownSpaceID: spaceID ?? snapshot.shownSpaceId, passwords: passwordsProfile != nil)
+      owner.settings?.prepare(shownSpaceID: spaceID ?? snapshot.shownSpaceId, passwords: passwordsProfile != nil, spaces: spaces)
     } else {
-      owner.settings?.open(shownSpaceID: spaceID ?? snapshot.shownSpaceId, passwords: passwordsProfile != nil)
+      owner.settings?.open(shownSpaceID: spaceID ?? snapshot.shownSpaceId, passwords: passwordsProfile != nil, spaces: spaces)
     }
   }
 
@@ -2645,6 +2651,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
       configureSettingsPasswords(settings, profile: newProfile)
     }
   }
+
+  private weak var spacesMenu: NSMenu?
 
   func installCoreMenu() {
     guard !coreMenuInstalled, let menu = NSApp.mainMenu else { return }
@@ -2719,8 +2727,14 @@ final class Runtime: NSObject, NSMenuItemValidation {
         view.insertItem(command("clear_cache_site"), at: index + 1)
         view.insertItem(command("clear_cookies_site"), at: index + 2)
       }
-      let go = submenu("Go to Space", (1...9).map { command("show_space_\($0)", title: "\($0)") })
-      menu.insertItem(submenu("Spaces", [go]), at: menu.index(of: viewItem) + 1)
+      let spaces = submenu("Spaces", [])
+      spacesMenu = spaces.submenu
+      menu.insertItem(spaces, at: menu.index(of: viewItem) + 1)
+      refreshSpacesMenu()
+      for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+        NotificationCenter.default.addObserver(self, selector: #selector(spaceMenuKeyWindowChanged(_:)),
+                                               name: name, object: nil)
+      }
     }
     if let tabsItem, let tabs = tabsItem.submenu {
       tabsItem.title = "Tabs"
@@ -2752,6 +2766,63 @@ final class Runtime: NSObject, NSMenuItemValidation {
     keyBindings?.register(menu)
   }
 
+  private var workspaceMenuTarget: Runtime? {
+    let owner = root ?? self
+    return owner.windowTree.first {
+      $0.host?.window().isKeyWindow == true || $0.commandPresenter?.panel.isKeyWindow == true
+    } ?? (owner.settings?.window?.isKeyWindow == true ? owner.settingsOwner : nil)
+  }
+
+  @objc private func spaceMenuKeyWindowChanged(_ notification: Notification) {
+    if workspaceMenuTarget != nil {
+      refreshSpacesMenu()
+    } else {
+      // A new window can become key before its runtime is added to the window tree.
+      Task { @MainActor [weak self] in self?.refreshSpacesMenu() }
+    }
+  }
+
+  private func refreshSpacesMenu() {
+    guard let menu = spacesMenu else { return }
+    menu.removeAllItems()
+    let target = workspaceMenuTarget
+    if let target, !target.isPrivateWindow, target.snapshot.shownSpaceId != nil {
+      let settings = menu.addItem(withTitle: "Space Settings…", action: #selector(coreMenuCommand(_:)), keyEquivalent: "")
+      settings.target = self
+      settings.representedObject = "settings"
+      menu.addItem(.separator())
+    }
+    if let target {
+      for (index, space) in target.snapshot.spaces.enumerated() {
+        let title = space.icon.map { "\($0) \(space.title)" } ?? space.title
+        let action = index < 9 ? #selector(coreMenuCommand(_:)) : #selector(showSpaceFromMenu(_:))
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.state = space.id == target.snapshot.shownSpaceId ? .on : .off
+        if index < 9 {
+          let command = "show_space_\(index + 1)"
+          item.identifier = NSUserInterfaceItemIdentifier(command)
+          item.representedObject = command
+        } else {
+          item.representedObject = space.id
+        }
+      }
+      KeyBindingsModel.apply((root ?? self).keyBindings?.bindings ?? defaultKeyBindings(), to: menu)
+      if !target.snapshot.spaces.isEmpty { menu.addItem(.separator()) }
+    }
+    menu.addItem(withTitle: "Manage Spaces…", action: #selector(manageSpaces(_:)), keyEquivalent: "").target = self
+  }
+
+  @objc private func showSpaceFromMenu(_ item: NSMenuItem) {
+    guard let target = workspaceMenuTarget, !target.isPrivateWindow,
+          let id = item.representedObject as? String else { return }
+    target.showSuggestedSpace(id)
+  }
+
+  @objc private func manageSpaces(_ item: NSMenuItem) {
+    workspaceMenuTarget?.openSettings(spaces: true)
+  }
+
   @objc func openAraratHelp(_ sender: NSMenuItem) {
     let url = "https://github.com/YosukeIida/ararat#readme"
     let windows = (root ?? self).windowTree.filter(\.hasUsableHost)
@@ -2774,9 +2845,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       NSApp.sendAction(action, to: original.target, from: original)
       return
     }
-    guard let target = ([owner] + owner.children).first(where: {
-      $0.host?.window().isKeyWindow == true || $0.commandPresenter?.panel.isKeyWindow == true
-    }) ?? (owner.settings?.window?.isKeyWindow == true ? owner.settingsOwner : nil)
+    guard let target = workspaceMenuTarget
        ?? (command == "settings" ? ([owner] + owner.children).first(where: { $0.popups.contains { $0.host?.window().isKeyWindow == true } }) : nil) else { return }
     if let event = NSApp.currentEvent, let window = NSApp.keyWindow,
        WorkspaceCommands.yieldsToOwnField(target.keyBindings?.bindings ?? defaultKeyBindings(), event: event, in: window) {
@@ -2787,6 +2856,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(manageSpaces(_:)) { return workspaceMenuTarget != nil }
+    if item.action == #selector(showSpaceFromMenu(_:)) || item.identifier?.rawValue.hasPrefix("show_space_") == true {
+      return workspaceMenuTarget?.isPrivateWindow == false
+    }
     let owner = root ?? self
     let target = ([owner] + owner.children).first { $0.host?.window().isKeyWindow == true }
     if let target, target.isPrivateWindow {

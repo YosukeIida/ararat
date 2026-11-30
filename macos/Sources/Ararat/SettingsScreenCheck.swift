@@ -74,7 +74,8 @@ final class SettingsScreenCheck {
                               "keyboard_pressed", "keyboard_toggled", "recorder_restored"]
             case .appearance: ["rows", "theme_dark", "theme_light", "theme_page", "theme_reopen", "theme_system",
                                "new_tab_hidden", "new_tab_reopen", "tooltips_off", "look_to_space"]
-            case .spaces: ["rows", "space_page", "scroll_card", "scroll_write_reopen", "scroll_wheel_natural", "scroll_wheel_reversed"]
+            case .spaces: ["spaces_menu", "spaces_menu_rename", "manage_spaces", "rows", "space_page", "scroll_card",
+                           "scroll_write_reopen", "scroll_wheel_natural", "scroll_wheel_reversed"]
             case .littleWindow: ["rows", "atc_link", "shortcut_recorder", "hot_key_registration", "hot_key_exclusive",
                                  "open_in_write_reopen", "open_in_bar", "close_after_keeps", "remember_off_frame"]
             case .websites: ["rows", "defaults_write", "defaults_reopen", "notification_denied", "camera_prompt",
@@ -395,6 +396,33 @@ extension Runtime {
         guard snapshot.spaces.count >= 2, workspace != nil, keyBindings != nil, airTraffic != nil else {
             note("workspace not ready spaces=\(snapshot.spaces.count)")
             return
+        }
+        if mode == .spaces, owner.settings == nil {
+            guard host?.window().isKeyWindow == true else { note("waiting for the browser window"); return }
+            guard let menu = NSApp.mainMenu?.item(withTitle: "Spaces")?.submenu,
+                  let workspace, let current = snapshot.shownSpaceId else { end("spaces_menu", false); return }
+            let rows = menu.items.filter { $0.identifier?.rawValue.hasPrefix("show_space_") == true }
+            let dump = rows.map { ["title": $0.title, "checked": $0.state == .on, "key": $0.keyEquivalent,
+                                   "control": $0.keyEquivalentModifierMask == .control] as [String: Any] }
+            let renamed = "Personal renamed"
+            if check.details["spaces_menu_before"] == nil {
+                check.details["spaces_menu_before"] = dump
+                let ok = rows.map(\.title) == ["Personal", "Work", "Play"]
+                    && rows.map(\.state) == [.on, .off, .off]
+                    && rows.map(\.keyEquivalent) == ["1", "2", "3"]
+                    && rows.allSatisfy { $0.keyEquivalentModifierMask == .control && $0.submenu == nil }
+                check.report("spaces_menu", ok)
+                workspace.renameSpace(id: current, name: renamed) { [weak self] result in
+                    self?.showResult(result)
+                }
+                return
+            }
+            guard snapshot.spaces.first?.title == renamed else { note("waiting for the space rename"); return }
+            check.details["spaces_menu_after"] = dump
+            check.report("spaces_menu_rename", rows.first?.title == renamed && rows.first?.state == .on)
+            guard let manage = menu.items.last, manage.title == "Manage Spaces…" else { end("manage_spaces", false); return }
+            menu.performActionForItem(at: menu.index(of: manage))
+            check.report("manage_spaces", owner.settings?.checkProbe()?.pageID == "spaces")
         }
         if owner.settings == nil {
             let profile = opensPasswords
