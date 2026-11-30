@@ -473,6 +473,10 @@ public final class SidebarContainerView: NSView {
         emptyPageHints.update(bindings: sidebar.keyBindings)
     }
 
+    public var checkEmptyCardVisible: Bool {
+        emptyPageHints.window != nil && !emptyPageHints.isHiddenOrHasHiddenAncestor
+    }
+
     public func showLinkCopied() {
         showToast("Link copied", seconds: 2, action: nil, showsLinkIcon: true)
     }

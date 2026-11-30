@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::model::{Id, ItemKind, Kind, Lifecycle, Op, Profile, Record, Settings, SplitSide, WindowState, Workspace};
+use crate::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Profile, Record, Settings, SplitSide, WindowState, Workspace};
 
 pub const HISTORY_LIMIT: usize = 50;
 
@@ -1111,7 +1111,7 @@ impl Workspace {
         }
         let group = self.outermost_split(id);
         let selected = if matches!(item.kind, ItemKind::Split { .. }) {
-            self.focused_member(window, group.as_deref().unwrap_or(id), &HashSet::new())
+            self.focused_member(window, group.as_deref().unwrap_or(id), |_| true)
                 .ok_or_else(|| EditError(format!("item {id} cannot be selected")))?
         } else { id.to_string() };
         let mut ops = self.expand_ancestors(item.membership.parent.as_deref());
@@ -1135,9 +1135,9 @@ impl Workspace {
         split
     }
 
-    fn focused_member(&self, window: &str, split: &str, excluded: &HashSet<Id>) -> Option<Id> {
+    fn focused_member(&self, window: &str, split: &str, eligible: impl Fn(&Item) -> bool) -> Option<Id> {
         let members: Vec<_> = self.outline(split).into_iter().filter(|(_, item)|
-            matches!(item.kind, ItemKind::Tab { .. }) && !excluded.contains(&item.id)).map(|(_, item)| item.id.clone()).collect();
+            matches!(item.kind, ItemKind::Tab { .. }) && eligible(item)).map(|(_, item)| item.id.clone()).collect();
         self.windows.get(window).and_then(|state| state.history.iter().find(|id| members.contains(id)).cloned())
             .or_else(|| members.into_iter().next())
     }
@@ -1315,6 +1315,7 @@ impl Workspace {
         ops.extend(self.history_purge_ops(&ops));
         let mut windows: Vec<_> = self.windows.values().cloned().collect();
         windows.sort_by(|a, b| a.id.cmp(&b.id));
+        let eligible = |item: &Item| !changing.contains(&item.id) && (today || item.lifecycle == Lifecycle::Open);
         for mut state in windows {
             let before = state.clone();
             if state.selected.as_ref().is_some_and(|id| changing.contains(id)) {
@@ -1323,21 +1324,24 @@ impl Workspace {
                 while let Some(ancestor) = parent.and_then(|id| self.items.get(id)) {
                     if matches!(ancestor.kind, ItemKind::Split { .. }) && ancestor.lifecycle == Lifecycle::Open
                         && !changing.contains(&ancestor.id) && self.is_selectable(&ancestor.id) {
-                        split = self.focused_member(&state.id, &ancestor.id, &changing);
+                        split = self.focused_member(&state.id, &ancestor.id, eligible);
                         break;
                     }
                     parent = ancestor.membership.parent.as_ref();
                 }
                 let in_space = |id: &str| state.shown_space.as_deref().is_some_and(|space| self.is_in_space(id, space));
-                let successor = split.or_else(|| state.history.iter().filter(|id| in_space(id)).find_map(|id| self.successor_group(id, &changing)))
+                let candidate = |id: &str| {
+                    let item = self.items.get(id)?;
+                    (matches!(item.kind, ItemKind::Tab { .. }) && eligible(item)
+                        && in_space(id) && self.is_selectable(id)).then(|| item.id.clone())
+                };
+                let successor = split.or_else(|| state.history.iter().find_map(|id| candidate(id)))
                     .or_else(|| outline[position + 1..].iter().chain(outline[..position].iter().rev())
-                        .filter(|(_, item, visible)| *visible && matches!(item.kind, ItemKind::Tab { .. }) && in_space(&item.id))
-                        .find_map(|(_, item, _)| self.successor_group(&item.id, &changing)));
+                        .filter(|(_, _, visible)| *visible)
+                        .find_map(|(_, item, _)| candidate(&item.id)));
                 state.select(successor);
             }
-            // A row this close unloads leaves the selection history too: an unloaded row is a
-            // successor, so keeping the pin that was just unloaded there would reload it on
-            // the next close instead of moving on (consecutive pinned closes).
+            // A later Today close can still select an unloaded row from history.
             state.history.retain(|id| !changing.contains(id));
             if state != before {
                 state.changed_at = changed_at;
@@ -1392,15 +1396,6 @@ impl Workspace {
     // shared with the live coordinator: the row's outermost container decides.
     pub(crate) fn is_in_space(&self, id: &str, space: &str) -> bool {
         self.space_of(id).is_some_and(|owner| owner.id == space)
-    }
-
-    // A successor is any tab row the sidebar draws, loaded or not: an unloaded row is the
-    // successor Arc picks too, and the caller loads it the way a click does. What stays out
-    // is a row the sidebar does not draw (a collapsed folder's tabs) and the rows of the
-    // close itself; is_selectable is that same drawing test.
-    fn successor_group(&self, id: &str, excluded: &HashSet<Id>) -> Option<Id> {
-        if excluded.contains(id) || !self.is_selectable(id) { return None; }
-        matches!(self.items[id].kind, ItemKind::Tab { .. }).then(|| id.into())
     }
 }
 

@@ -67,6 +67,28 @@ fn selected_only_tab_clears_selection() {
 }
 
 #[test]
+fn pinned_and_favorite_closes_skip_unloaded_history_and_neighbours() {
+    for root in ["pin-work", "space-work:favorites"] {
+        let mut ws = workspace();
+        for id in ["a", "b", "c"] {
+            ws.items.get_mut(id).unwrap().membership.parent = Some(root.into());
+        }
+        ws.items.get_mut("c").unwrap().lifecycle = Lifecycle::Unloaded;
+        ws.windows.get_mut("test").unwrap().history = vec!["b".into(), "c".into()];
+
+        ws.close_item("b").unwrap();
+        assert_eq!(ws.selected("test"), Some("a"));
+        assert_eq!(ws.windows["test"].history, ["a", "c"]);
+        ws.close_item("a").unwrap();
+        assert_eq!(ws.selected("test"), None);
+        assert_eq!(ws.windows["test"].history, ["c"]);
+        for id in ["a", "b", "c"] {
+            assert_eq!(ws.items[id].lifecycle, Lifecycle::Unloaded);
+        }
+    }
+}
+
+#[test]
 fn successor_skips_tabs_inside_collapsed_folders() {
     let mut ws = workspace();
     add(&mut ws, "folder", "today-work", "ba", ItemKind::Folder);
