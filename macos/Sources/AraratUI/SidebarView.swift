@@ -304,6 +304,7 @@ public final class SidebarView: NSView {
             } else {
                 newTabRow.removeFromSuperview()
             }
+            scheduleScrollPrebuild()
         }
     }
     /// U27d: the Appearance pane's Tooltips switch, applied to this sidebar's tooltip. Off, row
@@ -364,6 +365,7 @@ public final class SidebarView: NSView {
         return renamingID == nil && spaceRenameField == nil && !tooltip.menuTracking && drag == nil && !dragSettling && !gestureActive && !showingScrollPages && !wheelPullPlaying && !listScroll.isRevealing
     }
     private func notifyAutoArchiveReady() {
+        scheduleScrollPrebuild()
         if canPublishAutoArchive { onAutoArchiveReady?() }
     }
     func stepGestureExpiry() {
@@ -839,6 +841,7 @@ public final class SidebarView: NSView {
         snapshot.selectedId = id
         renderSidebar(previous: previous)
         revealSelection()
+        scheduleScrollPrebuild()
     }
 
     /// The look this sidebar is previewing while an editor drags, for the look check.
@@ -850,6 +853,7 @@ public final class SidebarView: NSView {
         snapshot.spaces[index].look = look
         refreshLook()
         updateDockSelection(offset: pagePresentationOffset)
+        scheduleScrollPrebuild()
     }
 
     private func keepingLookPreview(_ snapshot: WorkspaceSnapshot) -> WorkspaceSnapshot {
@@ -898,19 +902,21 @@ public final class SidebarView: NSView {
             drag?.sprungFolders.removeAll()
             drag?.folderHover.aim(at: nil, now: dragClock())
         }
-        if layoutChanged {
+        let spacesReordered = !previous.snapshot.spaces.elementsEqual(snapshot.spaces, by: { $0.id == $1.id })
+        if layoutChanged || spacesReordered {
             listScroll.stopReveal()
             clearScrollPresentation()
             spaceScroll = SpaceScrollState()
         }
         self.snapshot = snapshot
-        if !previous.snapshot.spaces.elementsEqual(snapshot.spaces, by: { $0.id == $1.id }) {
+        if spacesReordered {
             let surviving = Set(snapshot.spaces.map(\.id))
             spaceListOrigins = spaceListOrigins.filter { surviving.contains($0.key) }
         }
         spaceIndex = nextIndex
         if previous.snapshot != snapshot { selectedID = Self.sidebarSelection(snapshot) }
         renderSidebar(previous: previous)
+        if previous.snapshot != snapshot { scheduleScrollPrebuild() }
         if layoutChanged {
             layoutSubtreeIfNeeded()
             if let document = listScroll.documentView,
@@ -1503,6 +1509,7 @@ public final class SidebarView: NSView {
             return
         }
         tooltip.capture(in: self)
+        scheduleScrollPrebuild()
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
                 if event.window === self?.window {
@@ -1567,6 +1574,7 @@ public final class SidebarView: NSView {
         updateExtensionLayout()
         hostClip.needsLayout = true
         hostClip.layoutSubtreeIfNeeded()
+        scheduleScrollPrebuild()
     }
 
     private func updateExtensionLayout() {
@@ -2072,6 +2080,9 @@ public final class SidebarView: NSView {
             if changed.contains(copy.row.id) { applyPresentation(copy) }
             for id in copy.paneIDs where changed.contains(id) { applyPanePresentation(copy, id: id) }
         }
+        if !changed.isEmpty {
+            for preview in scrollPreviews { preview.applyRowPresentation { $0 = after } }
+        }
         return icons
     }
 
@@ -2353,7 +2364,19 @@ public final class SidebarView: NSView {
             prepareScrollPages(offset: followed)
             refreshLook(offset: followed)
             updateDockSelection(offset: followed)
-            for (view, origin) in scrollPages { view.layer?.transform = CATransform3DMakeTranslation(origin + followed, 0, 0) }
+            for (view, origin) in scrollPages {
+                let translation = origin + followed
+                view.layer?.transform = CATransform3DMakeTranslation(translation, 0, 0)
+                if view.superview === spaceViewport && view !== spaceColumn {
+                    // Why hold the presentation value: AppKit can reset the model transform while attaching a page.
+                    let hold = CABasicAnimation(keyPath: "transform.translation.x")
+                    hold.fromValue = translation
+                    hold.toValue = translation
+                    hold.fillMode = .both
+                    hold.isRemovedOnCompletion = false
+                    view.layer?.add(hold, forKey: "space.scroll")
+                }
+            }
             pullIndicator.update(excess: spaceScroll.followedExcess)
             return (true, String(format: "follow %.1f", followed))
         case .settle(let index, let offset, let switched):
@@ -2393,7 +2416,6 @@ public final class SidebarView: NSView {
                 }
                 traceSpaceWheelMotion("wheel-preparation-commit")
                 CATransaction.commit()
-                window?.displayIfNeeded()
                 CATransaction.flush()
                 traceSpaceWheelMotion("wheel-preparation-committed")
                 CATransaction.begin()
@@ -2499,7 +2521,7 @@ public final class SidebarView: NSView {
     private var scrollPages: [(NSView, Double)] {
         [(spaceColumn, Double(spaceIndex - scrollPageIndex) * spacePagePitch), (library, libraryPageOrigin),
          (creation, Double(snapshot.spaces.count - scrollPageIndex) * spacePagePitch)] + scrollPreviews.compactMap { preview in
-            preview.superview.map { ($0, Double(preview.spaceIndex - scrollPageIndex) * spacePagePitch) }
+            preview.superview.map { ($0, Double(preview.spaceIndex - scrollPageIndex) * spacePagePitch - $0.frame.minX) }
         }
     }
 
@@ -2536,24 +2558,31 @@ public final class SidebarView: NSView {
 
     @discardableResult
     func prebuildScrollPages() -> Bool {
-        guard !isScrollPreview, window != nil, !showingScrollPages else { return false }
-        let anchor = min(max(0, scrollPageIndex), max(0, snapshot.spaces.count - 1))
-        let indices = (anchor - 1...anchor + 1).filter { snapshot.spaces.indices.contains($0) }
+        guard !isScrollPreview, window != nil, !scrollGestureActive, !showingScrollPages, pullStep == nil,
+              !spaceViewport.bounds.isEmpty else { return false }
+        let indices = [scrollPageIndex - 1, scrollPageIndex + 1].filter {
+            snapshot.spaces.indices.contains($0) && $0 != spaceIndex
+        }
         let reachable = Set(indices.map { snapshot.spaces[$0].id })
+        removeScrollPreviews(except: Set(indices))
         preparedScrollPreviews = preparedScrollPreviews.filter { reachable.contains($0.key) }
         var prepared = false
         let frame = spaceViewport.convert(bounds, from: self)
         for index in indices {
             let space = snapshot.spaces[index]
             let focused = previewFocus(in: space)
-            let cached = preparedScrollPreviews[space.id]
-            guard cached?.snapshotSpace != space || cached?.spaceIndex != index || cached?.snapshot.selectedId != focused ||
-                    cached?.frame != frame || cached?.newTabRowShown != newTabRowShown else { continue }
+            let attached = scrollPreviews.first { $0.spaceIndex == index }
+            guard attached?.snapshotSpace != space || attached?.snapshot.selectedId != focused ||
+                    attached?.frame != frame || attached?.newTabRowShown != newTabRowShown ||
+                    attached?.superview?.bounds.size != spaceViewport.bounds.size else { continue }
             if prepared { return true }
             prepared = true
-            let preview = scrollPreview(cached, index: index, focused: focused, frame: frame)
-            preview.layoutSubtreeIfNeeded()
-            preparedScrollPreviews[space.id] = preview
+            traceSpaceWheelMotion("idle-preview", detail: "index=\(index)")
+            let preview = attached.map { scrollPreview($0, index: index, focused: focused, frame: frame) }
+                ?? attachScrollPreview(at: index)
+            preview.superview?.frame = scrollPreviewFrame(at: index)
+            layoutScrollPreview(preview, reveal: true)
+            traceSpaceWheelMotion("idle-preview-end", detail: "index=\(index)")
         }
         return false
     }
@@ -2604,43 +2633,52 @@ public final class SidebarView: NSView {
             tooltip.capture(in: library)
         }
         if (libraryOpen && offset < 0) || (createSpaceOpen && offset > 0) { mainColumn.isHidden = false }
-        let center = min(snapshot.spaces.count - 1, max(0, scrollPageIndex - Int((offset / spacePagePitch).rounded())))
-        let indices = Set((center - 1...center + 1).filter { snapshot.spaces.indices.contains($0) && $0 != spaceIndex })
-        guard !showingScrollPages || Set(scrollPreviews.map(\.spaceIndex)) != indices else { return }
         showingScrollPages = true
-        layoutSubtreeIfNeeded()
-        for preview in scrollPreviews where !indices.contains(preview.spaceIndex) { detachScrollPreview(preview) }
-        scrollPreviews.removeAll { !indices.contains($0.spaceIndex) }
-        for index in indices.sorted() {
+        let position = Double(scrollPageIndex) - offset / spacePagePitch
+        let visible = Int(floor(position))...Int(ceil(position))
+        let neighbours = (scrollPageIndex - 1)...(scrollPageIndex + 1)
+        removeScrollPreviews(except: Set(visible).union(neighbours))
+        for index in visible where snapshot.spaces.indices.contains(index) && index != spaceIndex {
             guard !scrollPreviews.contains(where: { $0.spaceIndex == index }) else { continue }
-            traceSpaceWheelMotion("preview-row-rebuild", detail: "index=\(index)")
-            let space = snapshot.spaces[index]
-            let prepared = preparedScrollPreviews.removeValue(forKey: space.id)
-            traceSpaceWheelMotion("preview-source", detail: prepared == nil ? "cold" : "prepared")
-            let preview = scrollPreview(prepared, index: index, focused: previewFocus(in: space),
-                                        frame: spaceViewport.convert(bounds, from: self))
-            preview.wantsLayer = true
-            preview.setAccessibilityHidden(true)
-            let page = NSView(frame: spaceViewport.bounds)
-            page.wantsLayer = true
-            page.layer?.masksToBounds = true
-            page.setAccessibilityHidden(true)
-            page.addSubview(preview)
-            spaceViewport.addSubview(page, positioned: .below, relativeTo: spaceColumn)
-            preview.layoutSubtreeIfNeeded()
-            preview.listScroll.move(to: spaceListOrigins[space.id] ?? 0)
-            if index != departingIndex { preview.revealSelection(animated: false) }
-            var descendants = preview.subviews
-            while let view = descendants.popLast() {
-                (view as? NSControl)?.refusesFirstResponder = true
-                (view as? SidebarRowView)?.acceptsKeyboardFocus = false
-                descendants.append(contentsOf: view.subviews)
-            }
-            scrollPreviews.append(preview)
-            traceSpaceWheelMotion("preview-ready", detail: "index=\(index)")
+            layoutScrollPreview(attachScrollPreview(at: index), reveal: index != departingIndex)
         }
-        // Don't translate fresh backing layers before AppKit synchronizes their view geometry.
-        window?.displayIfNeeded()
+    }
+
+    private func scrollPreviewFrame(at index: Int) -> NSRect {
+        spaceViewport.bounds.offsetBy(dx: Double(index - scrollPageIndex) * spacePagePitch, dy: 0)
+    }
+
+    private func attachScrollPreview(at index: Int) -> SidebarView {
+        traceSpaceWheelMotion("preview-row-rebuild", detail: "index=\(index)")
+        let space = snapshot.spaces[index]
+        let prepared = preparedScrollPreviews.removeValue(forKey: space.id)
+        traceSpaceWheelMotion("preview-source", detail: prepared == nil ? "cold" : "prepared")
+        let preview = scrollPreview(prepared, index: index, focused: previewFocus(in: space),
+                                    frame: spaceViewport.convert(bounds, from: self))
+        preview.wantsLayer = true
+        preview.setAccessibilityHidden(true)
+        // Why not park with a layer transform: AppKit can resynchronize the backing layer to the view's frame.
+        let page = NSView(frame: scrollPreviewFrame(at: index))
+        page.wantsLayer = true
+        page.layer?.masksToBounds = true
+        page.setAccessibilityHidden(true)
+        page.addSubview(preview)
+        spaceViewport.addSubview(page, positioned: .below, relativeTo: spaceColumn)
+        scrollPreviews.append(preview)
+        return preview
+    }
+
+    private func layoutScrollPreview(_ preview: SidebarView, reveal: Bool) {
+        preview.layoutSubtreeIfNeeded()
+        if let id = preview.snapshotSpace?.id { preview.listScroll.move(to: spaceListOrigins[id] ?? 0) }
+        if reveal { preview.revealSelection(animated: false) }
+        var descendants = preview.subviews
+        while let view = descendants.popLast() {
+            (view as? NSControl)?.refusesFirstResponder = true
+            (view as? SidebarRowView)?.acceptsKeyboardFocus = false
+            descendants.append(contentsOf: view.subviews)
+        }
+        traceSpaceWheelMotion("preview-ready", detail: "index=\(preview.spaceIndex)")
     }
 
     func refreshLook(offset: Double = 0) {
@@ -2815,8 +2853,7 @@ public final class SidebarView: NSView {
             removeSpaceScrollAnimation(view)
             view.layer?.transform = CATransform3DIdentity
         }
-        for preview in scrollPreviews { detachScrollPreview(preview) }
-        scrollPreviews.removeAll()
+        removeScrollPreviews(except: [])
         showingScrollPages = false
         library.isHidden = !libraryOpen
         if !libraryOpen { library.removeFromSuperview() }
@@ -2840,10 +2877,13 @@ public final class SidebarView: NSView {
         scheduleScrollPrebuild()
     }
 
-    private func detachScrollPreview(_ preview: SidebarView) {
-        if let id = preview.snapshotSpace?.id { preparedScrollPreviews[id] = preview }
-        preview.superview?.removeFromSuperview()
-        preview.removeFromSuperview()
+    private func removeScrollPreviews(except indices: Set<Int>) {
+        for preview in scrollPreviews where !indices.contains(preview.spaceIndex) {
+            if let id = preview.snapshotSpace?.id { preparedScrollPreviews[id] = preview }
+            preview.superview?.removeFromSuperview()
+            preview.removeFromSuperview()
+        }
+        scrollPreviews.removeAll { !indices.contains($0.spaceIndex) }
     }
 
     private func stopPullAnimation() {

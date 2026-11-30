@@ -214,8 +214,8 @@ func trackpadRoutesThroughTheRowScrollViewAndAnimatesNeighborPages() throws {
     scroll.scrollWheel(with: begin)
     let preview = try #require(scrollDescendants(sidebar).compactMap { $0 as? SidebarView }.first)
     #expect(preview.spaceShown == 1)
-    #expect(preview.superview?.frame.minX == 0)
-    #expect(preview.superview?.layer?.transform.m41 == 230)
+    #expect(preview.superview?.frame.minX == 240)
+    #expect(preview.superview?.layer?.transform.m41 == -10)
     scroll.scrollWheel(with: trackpadEvent(dx: 0, phase: .ended, time: 100.050))
     #expect(sidebar.spaceShown == 1)
     let springs = scrollDescendants(sidebar).compactMap { $0.layer?.animation(forKey: "space.scroll") as? CASpringAnimation }
@@ -224,9 +224,10 @@ func trackpadRoutesThroughTheRowScrollViewAndAnimatesNeighborPages() throws {
     let returningPreview = try #require(scrollDescendants(sidebar).compactMap { $0 as? SidebarView }.first)
     let returningPage = try #require(returningPreview.superview)
     let returningSpring = try #require(returningPage.layer?.animation(forKey: "space.scroll") as? CASpringAnimation)
-    #expect(returningSpring.fromValue as? Double == -10)
-    #expect(returningSpring.toValue as? Double == -240)
-    #expect(returningPage.layer?.transform.m41 == -240)
+    #expect(returningPage.frame.minX == -240)
+    #expect(returningSpring.fromValue as? Double == 230)
+    #expect(returningSpring.toValue as? Double == 0)
+    #expect(returningPage.layer?.transform.m41 == 0)
     scroll.scrollWheel(with: trackpadEvent(dx: -200, phase: nil, momentum: true, time: 100.060))
     #expect(sidebar.spaceShown == 1)
 }
@@ -292,7 +293,7 @@ func neighborPagesUseTheSidebarWidthWithPaddingInBothForms() throws {
             container.resizeHandle.sidebarWidth = width
             sidebar.scrollWheel(with: trackpadEvent(dx: -20, phase: .began, time: 100))
             let previews = scrollDescendants(sidebar).compactMap { $0 as? SidebarView }
-            #expect(previews.count == 2)
+            #expect(previews.map(\.spaceShown) == [2])
             for preview in previews {
                 let page = try #require(preview.superview)
                 let viewport = try #require(page.superview)
@@ -300,12 +301,12 @@ func neighborPagesUseTheSidebarWidthWithPaddingInBothForms() throws {
                 #expect(viewport.bounds.width == width - 16)
                 #expect(current.frame.width == viewport.bounds.width)
                 #expect(page.frame.width == viewport.bounds.width)
-                #expect(page.frame == viewport.bounds)
-                let position = CGFloat(try #require(page.layer?.transform.m41))
+                #expect(page.frame == viewport.bounds.offsetBy(dx: width, dy: 0))
+                let position = page.frame.minX + CGFloat(try #require(page.layer?.transform.m41))
                 let currentPosition = CGFloat(try #require(current.layer?.transform.m41))
                 #expect(abs(position - currentPosition) == width)
                 #expect(abs(position - currentPosition) - page.frame.width == 16)
-                #expect(!page.frame.offsetBy(dx: position, dy: 0).intersects(current.frame.offsetBy(dx: currentPosition, dy: 0)))
+                #expect(!page.bounds.offsetBy(dx: position, dy: 0).intersects(current.frame.offsetBy(dx: currentPosition, dy: 0)))
                 #expect(page.layer?.masksToBounds == true)
             }
             for sign: Int32 in [-1, 1] {
@@ -359,6 +360,7 @@ func neighborPreviewsKeepLiveContentWithoutLayerImagesAndRefuseFocus() throws {
     window.contentView = sidebar
     defer { window.contentView = nil }
     sidebar.layoutSubtreeIfNeeded()
+    while sidebar.prebuildScrollPages() {}
     sidebar.scrollWheel(with: trackpadEvent(dx: -120, phase: .began, time: 100))
     let previews = scrollDescendants(sidebar).compactMap { $0 as? SidebarView }
     #expect(previews.count == 2)
@@ -413,15 +415,18 @@ func neighborPreviewsContributeNothingToTheWindowAccessibilityTree() throws {
     #expect(before.filter { view($0)?.accessibilityLabel() == "Edit URL" }.count == 1)
     let buttons = before.filter { $0.accessibilityRole() == .button }
     #expect(buttons.count == spaces.count + 6)
-    sidebar.scrollWheel(with: trackpadEvent(dx: -20, phase: .began, time: 100))
+    while sidebar.prebuildScrollPages() {}
     let previews = scrollDescendants(sidebar).compactMap { $0 as? SidebarView }
     #expect(previews.count == 2)
-    let during = descendants(window)
-    #expect(during.filter { view($0)?.accessibilityLabel() == "Edit URL" }.count == 1)
-    #expect(during.filter { $0.accessibilityRole() == .button }.count == buttons.count)
-    for element in during {
-        guard let view = view(element) else { continue }
-        #expect(!previews.contains { view === $0 || view.isDescendant(of: $0) })
+    for phase: CGScrollPhase? in [nil, .began] {
+        if let phase { sidebar.scrollWheel(with: trackpadEvent(dx: -20, phase: phase, time: 100)) }
+        let elements = descendants(window)
+        #expect(elements.filter { view($0)?.accessibilityLabel() == "Edit URL" }.count == 1)
+        #expect(elements.filter { $0.accessibilityRole() == .button }.count == buttons.count)
+        for element in elements {
+            guard let view = view(element) else { continue }
+            #expect(!previews.contains { view === $0 || view.isDescendant(of: $0) })
+        }
     }
 }
 
@@ -476,8 +481,9 @@ func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() async throws 
     let probe = ScrollCleanupProbe()
     probe.onRemoval = { continuation.yield(()); continuation.finish() }
     page.addSubview(probe)
-    page.setFrameOrigin(NSPoint(x: 1, y: 0))
-    page.setFrameOrigin(.zero)
+    let parked = page.frame.origin
+    page.setFrameOrigin(NSPoint(x: parked.x + 1, y: parked.y))
+    page.setFrameOrigin(parked)
     window.display()
     CATransaction.flush()
     #expect(page.layer?.transform.m41 == 0)
@@ -486,11 +492,11 @@ func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() async throws 
     window.displayIfNeeded()
     CATransaction.flush()
     #expect(page.superview != nil)
-    #expect(try #require(page.layer?.presentation()).transform.m41 <= -224)
+    #expect(try page.frame.minX + #require(page.layer?.presentation()).transform.m41 <= -224)
     var iterator = removals.makeAsyncIterator()
     let removed: Void? = await iterator.next()
     #expect(removed != nil)
-    #expect(!scrollDescendants(sidebar).contains { $0 is SidebarView })
+    #expect(page.superview == nil)
     #expect(sidebar.spaceShown == 1)
 }
 
@@ -499,22 +505,22 @@ func followPositionsSurviveWindowLayerTreeUpdates() async throws {
     let (window, sidebar) = scrollTestWindow()
     defer { window.orderOut(nil); window.contentView = nil }
     sidebar.showSpace(at: 1)
+    while sidebar.prebuildScrollPages() {}
     sidebar.scrollWheel(with: trackpadEvent(dx: -80, phase: .began, time: 100))
     sidebar.layoutSubtreeIfNeeded()
     window.display()
     CATransaction.flush()
     try await waitUntil {
         scrollDescendants(sidebar).compactMap { $0 as? SidebarView }.allSatisfy { preview in
-            preview.superview?.layer?.presentation()?.transform.m41 == CGFloat(preview.spaceShown - sidebar.spaceShown) * 240 - 40
+            preview.superview?.layer?.presentation()?.transform.m41 == -40
         }
     }
     let previews = scrollDescendants(sidebar).compactMap { $0 as? SidebarView }
     #expect(previews.count == 2)
     for preview in previews {
         let page = try #require(preview.superview)
-        let expected = CGFloat(preview.spaceShown - sidebar.spaceShown) * 240 - 40
-        #expect(page.layer?.transform.m41 == expected)
-        #expect(try #require(page.layer?.presentation()).transform.m41 == expected)
+        #expect(page.frame.minX == CGFloat(preview.spaceShown - sidebar.spaceShown) * 240)
+        #expect(try #require(page.layer?.presentation()).transform.m41 == -40)
         let viewport = try #require(page.superview)
         let current = try #require(viewport.subviews.compactMap { $0 as? NSStackView }.first)
         #expect(current.layer?.transform.m41 == -40)
@@ -688,40 +694,46 @@ func storeRepliesKeepTheSpaceSpringAndApplyLatestRowsAfterLanding(route: String)
 }
 
 @Test(arguments: [false, true]) @MainActor
-func idlePrebuildKeepsPreviewConstructionOffTheWheelSwitch(prebuild: Bool) async throws {
+func firstFollowAttachesOnlyTheExposedSideIfIdlePrebuildHasNotRun(prebuild: Bool) throws {
     let (window, sidebar) = scrollTestWindow(spaces: 4)
     defer { window.contentView = nil }
     sidebar.showSpaceWithoutNotification(id: "space-2")
     if prebuild { while sidebar.prebuildScrollPages() {} }
     let trace = SpaceWheelMotionTrace()
     sidebar.wheelMotionTrace = trace
-    sidebar.scrollWheel(with: trackpadEvent(dx: 2, phase: nil, time: 100))
+    trace.begin("follow")
+    let before = scrollDescendants(sidebar).compactMap { $0 as? SidebarView }
+    #expect(before.map(\.spaceShown).sorted() == (prebuild ? [1, 3] : []))
+    sidebar.scrollWheel(with: trackpadEvent(dx: -20, phase: .began, time: 100))
     let sources = trace.marks.filter { $0["name"] as? String == "preview-source" }
         .compactMap { $0["detail"] as? String }
-    #expect(sources == Array(repeating: prebuild ? "prepared" : "cold", count: 2))
+    #expect(sources == (prebuild ? [] : ["cold"]))
+    let followed = scrollDescendants(sidebar).compactMap { $0 as? SidebarView }
+    #expect(followed.map(\.spaceShown).sorted() == (prebuild ? [1, 3] : [3]))
+    #expect(!sidebar.prebuildScrollPages())
     #expect(!window.isVisible)
-    try await waitUntil { sidebar.lookSampling != nil }
-    trace.finish(prebuild ? "offscreen-prebuilt-switch" : "offscreen-cold-switch")
+    trace.finish("offscreen-follow")
 }
 
 @Test @MainActor
-func preparedWheelPagesRefreshOnlyTheChangedNeighbour() async throws {
+func attachedPagesRefreshOnlyTheChangedNeighbourInIdleTime() {
     let (window, sidebar) = scrollTestWindow(spaces: 4)
     defer { window.contentView = nil }
     sidebar.showSpaceWithoutNotification(id: "space-2")
     while sidebar.prebuildScrollPages() {}
     let trace = SpaceWheelMotionTrace()
     sidebar.wheelMotionTrace = trace
+    trace.begin("refresh")
     var reply = scrollTestSnapshot(spaces: 4)
     reply.spaces[0].pinned[0].title = "Offscreen update"
     reply.spaces[3].pinned[0].title = "Neighbour update"
     sidebar.update(snapshot: reply)
-    sidebar.scrollWheel(with: trackpadEvent(dx: 2, phase: nil, time: 100))
+    while sidebar.prebuildScrollPages() {}
+    sidebar.scrollWheel(with: trackpadEvent(dx: -20, phase: .began, time: 100))
     let previews = trace.marks.filter { $0["name"] as? String == "preview-source" }
     let refreshed = trace.marks.filter { $0["name"] as? String == "preview-refresh" }
-    #expect(previews.compactMap { $0["detail"] as? String } == ["prepared", "prepared"])
+    #expect(previews.isEmpty)
     #expect(refreshed.compactMap { $0["detail"] as? String } == ["index=3"])
-    try await waitUntil { sidebar.lookSampling != nil }
     trace.finish("one-neighbour-refresh")
 }
 
