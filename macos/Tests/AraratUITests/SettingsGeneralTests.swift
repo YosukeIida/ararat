@@ -57,6 +57,7 @@ func arcImportSearchRequiresAnActionAndReturnRunsIt() throws {
     model.query = "import"
     let row = try #require(model.selectedResult)
     #expect(row.id == rowID)
+    #expect(row.title == "Import from Arc")
     model.navigate(.tabs)
     model.select(row)
     #expect(model.page == .general && model.highlighted == rowID)

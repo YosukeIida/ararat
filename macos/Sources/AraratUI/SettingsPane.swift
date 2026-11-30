@@ -104,6 +104,11 @@ enum SettingsRegistry {
          SettingsModel.Row(id: "about-acknowledgements", pane: .about, title: "Acknowledgements", subtitle: "Chromium, Ardia, Cra and other open-source software")]
     }
 
+    static let arcImportRow = SettingsModel.Row(
+        id: SettingsModel.arcImportRowID, pane: .general, title: "Import from Arc",
+        subtitle: "Bring your spaces, pinned and unpinned tabs, folders, favourites, and space profile assignments."
+    )
+
     static func generalRows(_ model: SettingsModel) -> [SettingsModel.Row] {
         var rows = [SettingsModel.Row(id: SettingsModel.defaultBrowserRowID, pane: .general,
                            title: "Default browser",
@@ -120,9 +125,7 @@ enum SettingsRegistry {
                            title: "Show search suggestions",
                            subtitle: model.searchSuggestionsEnabled ? "On" : "Off")]
         if model.importFromArc != nil {
-            rows.append(.init(id: SettingsModel.arcImportRowID, pane: .general,
-                              title: OnboardingCommandStore.title,
-                              subtitle: "Bring your spaces, pinned and unpinned tabs, folders, favourites, and space profile assignments."))
+            rows.append(arcImportRow)
         }
         rows += [SettingsModel.Row(id: SettingsModel.downloadsFolderRowID, pane: .general,
                            title: "Save downloads to",

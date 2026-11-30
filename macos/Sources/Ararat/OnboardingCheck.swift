@@ -162,7 +162,7 @@ extension Runtime {
         case 12:
             guard let settings = (root ?? self).settings, let settingsProbe = settings.checkProbe() else { wait("Settings"); return }
             settingsProbe.layout()
-            guard settingsProbe.selectedResultTitle == OnboardingCommandStore.title,
+            guard settingsProbe.selectedResultTitle == "Import from Arc",
                   settingsProbe.clickSelectedSearchResult() else { wait("Import from Arc search result"); return }
             browserCheckPhase = 13
         case 13:
@@ -173,7 +173,7 @@ extension Runtime {
                 wait("highlighted import row"); return
             }
             mark("entry_settings_search", true)
-            guard settingsProbe.pressArcImport() else { wait("Import from Arc button"); return }
+            guard settingsProbe.pressArcImport() else { wait("Import… button"); return }
             browserCheckPhase = 2
         case 2:
             guard let probe = probe(), probe.stage == .welcome else { wait("welcome"); return }
