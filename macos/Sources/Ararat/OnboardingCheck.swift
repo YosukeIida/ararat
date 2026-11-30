@@ -20,7 +20,7 @@ final class FakeDefaultBrowserSetter: DefaultBrowserSetter {
 @MainActor
 final class OnboardingCheckState {
     static let conditions = [
-        "window_open", "window_size", "entry_settings", "entry_command_bar",
+        "window_open", "window_size", "entry_settings", "entry_settings_search", "entry_command_bar",
         "welcome", "welcome_buttons", "source_rows", "source_later", "space_rows", "also_rows",
         "no_signin_rows", "default_browser", "setter_called", "real_default_unchanged",
         "progress_steps", "report_numbers", "report_lines", "no_signin_line",
@@ -156,13 +156,24 @@ extension Runtime {
             mark("entry_command_bar", rows.contains { $0.title == "Import from Arc…" })
             presenter.close()
             openSettings()
-            (root ?? self).settings?.checkProbe()?.openGeneralPane()
+            (root ?? self).settings?.checkProbe()?.setQuery("import")
             (root ?? self).settings?.window?.makeKeyAndOrderFront(nil)
             browserCheckPhase = 12
         case 12:
             guard let settings = (root ?? self).settings, let settingsProbe = settings.checkProbe() else { wait("Settings"); return }
             settingsProbe.layout()
-            guard settingsProbe.pressArcImport() else { wait("Import from Arc button"); return }
+            guard settingsProbe.selectedResultTitle == "Import from Arc",
+                  settingsProbe.clickSelectedSearchResult() else { wait("Import from Arc search result"); return }
+            browserCheckPhase = 13
+        case 13:
+            guard let settingsProbe = owner.settings?.checkProbe() else { wait("Settings"); return }
+            settingsProbe.layout()
+            guard settingsProbe.pageID == "general", settingsProbe.highlightedRowID == settingsProbe.selectedResultID,
+                  let marker = settingsProbe.highlightedMarker, settingsProbe.marker(marker) != nil else {
+                wait("highlighted import row"); return
+            }
+            mark("entry_settings_search", true)
+            guard settingsProbe.pressArcImport() else { wait("Import… button"); return }
             browserCheckPhase = 2
         case 2:
             guard let probe = probe(), probe.stage == .welcome else { wait("welcome"); return }
