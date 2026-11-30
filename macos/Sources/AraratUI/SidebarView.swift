@@ -1520,6 +1520,11 @@ public final class SidebarView: NSView {
         }
     }
 
+    override public func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        scheduleScrollPrebuild()
+    }
+
     override public func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
@@ -1574,7 +1579,7 @@ public final class SidebarView: NSView {
         updateExtensionLayout()
         hostClip.needsLayout = true
         hostClip.layoutSubtreeIfNeeded()
-        scheduleScrollPrebuild()
+        if window?.inLiveResize == false { scheduleScrollPrebuild() }
     }
 
     private func updateExtensionLayout() {
@@ -2558,7 +2563,7 @@ public final class SidebarView: NSView {
 
     @discardableResult
     func prebuildScrollPages() -> Bool {
-        guard !isScrollPreview, window != nil, !scrollGestureActive, !showingScrollPages, pullStep == nil,
+        guard !isScrollPreview, window?.inLiveResize == false, canPublishAutoArchive, pullStep == nil,
               !spaceViewport.bounds.isEmpty else { return false }
         let indices = [scrollPageIndex - 1, scrollPageIndex + 1].filter {
             snapshot.spaces.indices.contains($0) && $0 != spaceIndex

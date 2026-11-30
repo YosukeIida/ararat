@@ -355,6 +355,8 @@ func neighborPreviewsKeepLiveContentWithoutLayerImagesAndRefuseFocus() throws {
     }
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: spaces))
     sidebar.showSpace(at: 1)
+    let list = try #require(scrollDescendants(sidebar).compactMap { $0 as? SidebarScrollView }.first)
+    list.reduceMotion = { true }
     #expect(sidebar.selectRow(id: tab.id))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 720), styleMask: [], backing: .buffered, defer: false)
     window.contentView = sidebar
@@ -393,7 +395,7 @@ func neighborPreviewsKeepLiveContentWithoutLayerImagesAndRefuseFocus() throws {
 }
 
 @Test @MainActor
-func neighborPreviewsContributeNothingToTheWindowAccessibilityTree() throws {
+func neighborPreviewsContributeNothingToTheWindowAccessibilityTree() async throws {
     _ = NSApplication.shared
     let tab = Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: "tab", title: "Current tab", url: "https://example.com", depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
     let spaces = (0..<3).map { SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "space-\($0)", title: "Space \($0)", icon: nil, look: nil, favorites: [], pinned: $0 == 1 ? [tab] : [], today: []) }
@@ -415,6 +417,7 @@ func neighborPreviewsContributeNothingToTheWindowAccessibilityTree() throws {
     #expect(before.filter { view($0)?.accessibilityLabel() == "Edit URL" }.count == 1)
     let buttons = before.filter { $0.accessibilityRole() == .button }
     #expect(buttons.count == spaces.count + 6)
+    try await waitUntil { sidebar.canPublishAutoArchive }
     while sidebar.prebuildScrollPages() {}
     let previews = scrollDescendants(sidebar).compactMap { $0 as? SidebarView }
     #expect(previews.count == 2)
@@ -713,6 +716,35 @@ func firstFollowAttachesOnlyTheExposedSideIfIdlePrebuildHasNotRun(prebuild: Bool
     #expect(!sidebar.prebuildScrollPages())
     #expect(!window.isVisible)
     trace.finish("offscreen-follow")
+}
+
+@Test @MainActor
+func idlePrebuildWaitsForLiveResizeToEnd() async throws {
+    final class ResizeWindow: NSWindow {
+        var resizing = true
+        override var inLiveResize: Bool { resizing }
+    }
+    _ = NSApplication.shared
+    let sidebar = SidebarView(snapshot: scrollTestSnapshot())
+    let window = ResizeWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 720),
+                              styleMask: [.resizable], backing: .buffered, defer: false)
+    window.contentView = sidebar
+    defer { window.contentView = nil }
+    sidebar.showSpaceWithoutNotification(id: "space-1")
+    window.setContentSize(NSSize(width: 240, height: 800))
+    sidebar.layoutSubtreeIfNeeded()
+    await withCheckedContinuation { (turn: CheckedContinuation<Void, Never>) in
+        DispatchQueue.main.async { turn.resume() }
+    }
+
+    #expect(!sidebar.prebuildScrollPages())
+    #expect(!scrollDescendants(sidebar).contains { $0 is SidebarView })
+
+    sidebar.viewDidEndLiveResize()
+    window.resizing = false
+    try await waitUntil {
+        scrollDescendants(sidebar).compactMap { ($0 as? SidebarView)?.spaceShown }.sorted() == [0, 2]
+    }
 }
 
 @Test @MainActor
