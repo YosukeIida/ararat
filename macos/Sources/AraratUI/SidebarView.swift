@@ -479,6 +479,20 @@ public final class SidebarView: NSView {
         dock.subviews.contains { ($0 as? SpaceDockButton)?.spaceID == id }
     }
 
+    public func clickSpaceForPerformanceCheck(_ id: String) -> Bool {
+        guard let button = dock.subviews.compactMap({ $0 as? SpaceDockButton }).first(where: { $0.spaceID == id }),
+              let window else { return false }
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return false }
+            if type == .leftMouseDown { button.mouseDown(with: event) }
+            else { button.mouseUp(with: event) }
+        }
+        return true
+    }
+
     /// The row list's scroller with the polish rule applied (P4 item 5): the style and whether
     /// the overlay knob is currently allowed to show.
     public var checkListScroller: (style: NSScroller.Style, hasVerticalScroller: Bool) {

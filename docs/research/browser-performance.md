@@ -1,0 +1,74 @@
+# Browser performance baseline
+
+The earlier Phase 5 run used Ararat `435ad4bd` in arm64 Release, the C1 engine configuration, and Chromium 157.0.8103.39. The host was a Mac Studio with 28 logical CPUs and 96 GiB of RAM. The `ararat-test` guest had four vCPUs and 6 GiB of RAM. The raw run logs and original harness were lost. The tables preserve the retained summaries.
+
+## Re-run the browser measurements
+
+Build an instrumented Release app from this checkout using the devshell and the existing read-only Chromium build.
+
+```sh
+macos/scripts/build-core.sh
+(cd macos && env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build -c release)
+macos/scripts/bundle-app.sh "$HOME/chromium-build/src/out/Ararat/Chromium.app" "$PWD/macos/.build/browser-perf"
+```
+
+Use the following command both on the host and in the guest's logged-in Aqua session. On the guest, stage the app and script on local disk. Run the host and guest sequentially.
+
+```sh
+macos/scripts/browser-performance.rb /path/to/Ararat.app /path/to/new-results-directory
+```
+
+The command generates nine spaces with 448 tabs, including 320 Today rows in the first space, and 20,000 loopback history URLs. It seeds the fixture once, then launches three fresh browser processes with independent copies of the workspace and profile and a mock Keychain. Each run leaves raw JSON and stderr in the output directory. `summary.md` shows the median and range of per-run endpoint medians or per-run maximum hitch samples. The browser's OS file cache stays as-is.
+
+The page endpoint requires a selected and attached native page with a synthetic title set after two animation frames. Restored-page readback also checks the copied surface color. A main-queue ping samples delays every 50 ms and retains delays of at least 8 ms. Scroll timings include the event intervals, and drag release includes settling. Memory is for the browser PID. The standalone Rust measurements below are historical.
+
+The sidebar acceptance constraints are at most 100 ms of main-queue stall on the 320-row return and on drag release, and page usability within 500 ms on the host's 320-row return. Ararat's design sets these constraints because Arc timings for these actions are unavailable.
+
+The earlier 320-row return took 3.53 s (2.48–3.70) on the host and 4.30 s (2.96–4.38) in the guest. The largest hitch on these returns was 2.36 s on the host and 2.82 s in the guest.
+
+## Median and range
+
+Each cell shows runs / observations / median (min–max). For space switches, the median and range are over the per-run medians. Individual switch ranges and hitch data follow.
+
+| Metric | Unit | Host | ararat-test | Engine |
+|---|---|---:|---:|---|
+| First usable key window | s | 3 / 3 / 2.28 (2.08–2.31) | 3 / 3 / 6.57 (3.79–9.33) | 157.0.8103.39 C1 |
+| Restored page attached and rAF-marked | s | 3 / 3 / 6.11 (5.66–6.19) | 3 / 3 / 9.23 (6.19–11.70) | 157.0.8103.39 C1 |
+| Restored page compositor readback | s | 3 / 3 / 6.26 (5.79–6.30) | 3 / 3 / 9.31 (6.27–12.36) | 157.0.8103.39 C1 |
+| Space dock click, first pass | ms | 3 / 14 / 270 (211–297) | 3 / 14 / 327 (276–349) | 157.0.8103.39 C1 |
+| Space ⌃1–⌃9, first pass | ms | 3 / 13 / 236 (205–261) | 3 / 13 / 286 (273–318) | 157.0.8103.39 C1 |
+| Space dock click, revisit | ms | 3 / 13 / 182 (181–202) | 3 / 13 / 197 (193–225) | 157.0.8103.39 C1 |
+| Space ⌃1–⌃9, revisit | ms | 3 / 14 / 254 (183–256) | 3 / 14 / 253 (240–266) | 157.0.8103.39 C1 |
+| Select unloaded tab | ms | 3 / 3 / 125 (124–143) | 3 / 3 / 233 (231–233) | 157.0.8103.39 C1 |
+| Select live tab | ms | 3 / 3 / 100 (95–104) | 3 / 3 / 91 (87–91) | 157.0.8103.39 C1 |
+| ⌘T to focused editor | ms | 3 / 3 / 89 (86–95) | 3 / 3 / 45 (37–75) | 157.0.8103.39 C1 |
+| ⌘T to first recent tab results | ms | 3 / 3 / 158 (152–161) | 3 / 3 / 113 (80–231) | 157.0.8103.39 C1 |
+| Typed text to first history result | ms | 2 / 2 / 576 (575–577) | 3 / 3 / 695 (669–695) | 157.0.8103.39 C1 |
+| 30 sidebar scroll wheel events on 320 rows | ms | 3 / 3 / 981 (970–1098) | 3 / 3 / 1022 (1017–1110) | 157.0.8103.39 C1 |
+| Sidebar drag begin on 320 rows | ms | 3 / 3 / 42 (40–46) | 3 / 3 / 47 (45–48) | 157.0.8103.39 C1 |
+| Sidebar drag release to idle on 320 rows | ms | 3 / 3 / 659 (651–660) | 3 / 3 / 778 (769–811) | 157.0.8103.39 C1 |
+| App process RSS with 50 live tabs | MiB | 3 / 3 / 572.9 (570.3–575.8) | 3 / 3 / 517.8 (467.2–554.6) | 157.0.8103.39 C1 |
+| App process physical footprint, 50 live tabs | MiB | 3 / 3 / 315.2 (313.5–315.5) | 3 / 3 / 298.3 (296.8–299.7) | 157.0.8103.39 C1 |
+| Core save, 448 tabs | ms | 3 / 3 / 1.82 (1.57–1.84) | 3 / 3 / 2.12 (1.75–2.22) | Rust only |
+| Core load, 448 tabs | ms | 3 / 3 / 0.91 (0.89–1.07) | 3 / 3 / 0.95 (0.90–1.07) | Rust only |
+| Core store size after close, 448 tabs | KiB | 3 / 3 / 420 (416–428) | 3 / 3 / 416 (416–428) | Rust only |
+| Core durable bulk save, 10,000 tabs | ms | 3 / 3 / 67.4 (66.4–67.8) | 3 / 3 / 79.7 (70.2–83.6) | Rust only |
+| Core load, 10,000 tabs | ms | 3 / 3 / 11.00 (10.46–11.18) | 3 / 3 / 13.79 (13.46–14.08) | Rust only |
+| Core store size after close, 10,000 tabs | MiB | 3 / 3 / 8.49 (8.48–8.52) | 3 / 3 / 8.50 (8.50–8.55) | Rust only |
+| Core WAL before close, 10,000 tabs | MiB | 3 / 3 / 8.56 (8.55–8.59) | 3 / 3 / 8.57 (8.56–8.61) | Rust only |
+
+## Main-queue hitch samples
+
+Each cell shows runs / observations / median (min–max). Each action's maximum sampled delay is computed first, then summarized like the action timings. Zero means a delay over 8 ms was undetected.
+
+| Action | Host max sample, ms | ararat-test max sample, ms |
+|---|---:|---:|
+| Space dock click, first pass | 3 / 14 / 94 (91–109) | 3 / 14 / 110 (109–111) |
+| Space ⌃1–⌃9, first pass | 3 / 13 / 99 (84–107) | 3 / 13 / 123 (103–124) |
+| Space dock click, revisit | 3 / 13 / 98 (94–116) | 3 / 13 / 107 (92–117) |
+| Space ⌃1–⌃9, revisit | 3 / 14 / 84 (82–92) | 3 / 14 / 97 (93–138) |
+| Select unloaded tab | 3 / 3 / 75 (72–93) | 3 / 3 / 107 (99–111) |
+| Select live tab | 3 / 3 / 0 (0–0) | 3 / 3 / 14 (0–15) |
+| 30 sidebar scroll wheel events on 320 rows | 3 / 3 / 22 (21–35) | 3 / 3 / 28 (18–29) |
+| Sidebar drag begin on 320 rows | 3 / 3 / 591 (27–699) | 3 / 3 / 187 (80–805) |
+| Sidebar drag release to idle on 320 rows | 3 / 3 / 484 (479–553) | 3 / 3 / 645 (637–676) |
