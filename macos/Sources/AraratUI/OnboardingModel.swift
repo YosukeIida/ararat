@@ -159,6 +159,9 @@ public final class OnboardingModel: NSObject, ObservableObject {
         case welcome
         case source
         case whatToImport
+        case checkingImport
+        case importUnavailable(String)
+        case reviewPartialImport(String)
         case defaultBrowser
         case progress
         /// Screen 8: the import finished but a sibling file could not be read. The message is the
@@ -190,10 +193,19 @@ public final class OnboardingModel: NSObject, ObservableObject {
     /// default run loop and would otherwise run the import under the capture.
     public typealias ImportScheduler = @MainActor (@escaping @MainActor () -> Void) -> Void
     public let schedule: ImportScheduler
-    /// "Start Fresh", a done window's "Continue" and the close button all end here.
     public var onFinish: (() -> Void)?
-    private var importFromDirectory: (@MainActor () -> Void)?
-    public var usesArcDirectory: Bool { importFromDirectory != nil }
+    private var prepareDirectory: ((@escaping WorkspaceAdapter.Completion<(ArcImportFiles, String?)>) -> Void)?
+    private var importIntoWorkspace: ((ArcImportFiles) -> Void)?
+    private var preparedFiles: ArcImportFiles?
+    private var wantsDefaultBrowser = false
+    public var usesArcDirectory: Bool { prepareDirectory != nil }
+
+    var finishWithoutImportTitle: String {
+        if case .error(_, true) = stage { return "Close" }
+        return "Start Without Import"
+    }
+
+    static let keepImportedTitle = "Keep What Came In"
 
     public init(storePath: String, data: OnboardingData,
                 detector: OnboardingSourceDetector = LaunchServicesSourceDetector(),
@@ -214,11 +226,17 @@ public final class OnboardingModel: NSObject, ObservableObject {
         self.init(storePath: storePath, data: OnboardingData(sidebar: "", windows: "", keyBindings: "",
                                                             routing: "", spaces: []),
                   detector: detector, defaultBrowser: defaultBrowser)
-        importFromDirectory = { [weak self] in
-            workspace.importArc(directory: arcDirectory) { [weak self] result in
+        prepareDirectory = { completion in
+            workspace.enqueue({
+                let files = try ArcImportFiles(directory: arcDirectory)
+                return (files, try files.validate())
+            }, completion: completion)
+        }
+        importIntoWorkspace = { [weak self] files in
+            workspace.importArc(files: files) { [weak self] result in
                 workspaceChanged()
                 switch result {
-                case .success(let value): self?.finishImport(value.report, warning: value.warning)
+                case .success(let report): self?.finishImport(report, warning: files.warning)
                 case .failure(let error): self?.stage = Self.errorStage(error)
                 }
             }
@@ -240,7 +258,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         switch stage {
         case .welcome: return 0
         case .source: return 1
-        case .whatToImport: return 2
+        case .whatToImport, .checkingImport, .importUnavailable, .reviewPartialImport: return 2
         case .defaultBrowser: return 3
         case .progress: return 4
         default: return nil
@@ -270,7 +288,8 @@ public final class OnboardingModel: NSObject, ObservableObject {
         switch stage {
         case .welcome: stage = .source
         case .source: stage = .whatToImport
-        case .whatToImport: stage = .defaultBrowser
+        case .whatToImport, .importUnavailable: checkImportFiles()
+        case .reviewPartialImport: stage = .defaultBrowser
         case .defaultBrowser: enterProgress()
         default: break
         }
@@ -279,7 +298,9 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public func goBack() {
         switch stage {
         case .source: stage = .welcome
-        case .whatToImport: stage = .source
+        case .whatToImport, .importUnavailable, .reviewPartialImport:
+            preparedFiles = nil
+            stage = .source
         case .defaultBrowser: stage = .whatToImport
         default: break
         }
@@ -292,51 +313,76 @@ public final class OnboardingModel: NSObject, ObservableObject {
     /// Back to the first screen with nothing imported. A shipping build never calls it; the check
     /// uses it to walk a second fixture through the same window.
     public func restart() {
-        stage = .welcome
+        preparedFiles = nil
+        wantsDefaultBrowser = false
         summary = nil
         lines = []
         report = nil
-        onChange?()
+        stage = .welcome
     }
 
-    /// Screen 4's button: one call through the injected setter, then the flow moves on.
     public func setAsDefault() {
-        defaultBrowser.requestDefaultBrowser()
-        defaultBrowserCalls += 1
+        guard stage == .defaultBrowser else { return }
+        wantsDefaultBrowser = true
         advance()
     }
 
     /// The same advance for "Not Now", without touching the setter.
     public func notNow() { advance() }
 
+    private func checkImportFiles() {
+        preparedFiles = nil
+        stage = .checkingImport
+        let checked: WorkspaceAdapter.Completion<(ArcImportFiles, String?)> = { [weak self] result in
+            guard let self, self.stage == .checkingImport else { return }
+            switch result {
+            case .success(let (files, warning)):
+                self.preparedFiles = files
+                self.stage = warning.map { .reviewPartialImport($0) } ?? .defaultBrowser
+            case .failure(let error):
+                self.stage = .importUnavailable(error.localizedDescription)
+            }
+        }
+        if let prepareDirectory {
+            prepareDirectory(checked)
+        } else {
+            let files = ArcImportFiles(data: data)
+            checked(Result { (files, try files.validate()) })
+        }
+    }
+
     // MARK: - The import (screen 5)
 
     /// Screen 5's stage, then the one synchronous core call on the next run-loop turn, so the
     /// progress screen is drawn first. Not a timer: `RunLoop.main.perform` is the same turn the
-    /// workspace writes use. The rows are the four files the call reads, in its order.
+    /// workspace writes use.
     private func enterProgress() {
-        stage = .progress
         summary = nil
         lines = []
         report = nil
-        onChange?()
+        stage = .progress
         schedule { [weak self] in self?.performImport() }
     }
 
-    /// One row per file the import consumes, in the order `arc_sidebar` reads them.
-    public static let progressSteps = ["Spaces, tabs, folders and looks", "Folder states", "Keyboard shortcuts", "Air Traffic Control routes"]
+    public var currentImportStep: String? {
+        switch stage {
+        case .checkingImport: return "Checking Arc files"
+        case .progress: return "Importing workspace"
+        default: return nil
+        }
+    }
 
     private func performImport() {
-        guard case .progress = stage else { return }
-        if let importFromDirectory {
-            importFromDirectory()
+        guard stage == .progress, let files = preparedFiles else { return }
+        if let importIntoWorkspace {
+            importIntoWorkspace(files)
             return
         }
         do {
             let store = try WorkspaceStore.open(path: storePath)
-            let result = try store.importArcSidebar(windowId: "onboarding", json: data.sidebar,
-                                                    windowsJson: data.windows, keyBindingsJson: data.keyBindings,
-                                                    linkRoutingJson: data.routing, ownerProfile: nil)
+            let result = try store.importArcSidebar(windowId: "onboarding", json: files.sidebar,
+                                                    windowsJson: files.windows, keyBindingsJson: files.keyBindings,
+                                                    linkRoutingJson: files.routing, ownerProfile: nil)
             finishImport(result.report)
         } catch {
             stage = Self.errorStage(error)
@@ -347,7 +393,11 @@ public final class OnboardingModel: NSObject, ObservableObject {
         self.report = report
         summary = OnboardingSummary(report: report)
         lines = Self.reportLines(report) + data.fixturePasswordResults.flatMap(\.reportLines)
-        stage = (warning ?? Self.siblingError(report)).map { .siblingFile($0) } ?? .done
+        if let warning = warning ?? Self.siblingError(report) {
+            stage = .siblingFile(warning)
+        } else {
+            completeImport()
+        }
     }
 
     public func retry() {
@@ -358,12 +408,26 @@ public final class OnboardingModel: NSObject, ObservableObject {
     /// Screen 8's "Continue": the counts the import produced.
     public func continueAfterSiblingWarning() {
         guard case .siblingFile = stage else { return }
+        completeImport()
+    }
+
+    private func completeImport() {
+        preparedFiles = nil
+        if wantsDefaultBrowser {
+            wantsDefaultBrowser = false
+            defaultBrowser.requestDefaultBrowser()
+            defaultBrowserCalls += 1
+        }
         stage = .done
     }
 
     /// Screen 7's "Copy Details": the ImportError's message, the only detail there is (D10).
     public func copyDetails() {
-        guard case .error(let message, _) = stage else { return }
+        let message: String
+        switch stage {
+        case .error(let reason, _), .importUnavailable(let reason): message = reason
+        default: return
+        }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(message, forType: .string)
     }
@@ -372,7 +436,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
 
     /// The first sibling-file error the report carries, named by its file. A missing sibling file
     /// is not an error: the core imports what it has and the report says what was missing.
-    static func siblingError(_ report: ImportReport) -> String? {
+    nonisolated static func siblingError(_ report: ImportReport) -> String? {
         if let error = report.windowsError { return "StorableWindows.json: \(error)" }
         if let error = report.keyBindingsError { return "StorableKeyBindings.json: \(error)" }
         if let error = report.linkRoutingError { return "StorableLinkRouting.json: \(error)" }

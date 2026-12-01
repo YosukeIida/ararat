@@ -24,7 +24,6 @@ public enum OnboardingMetrics {
     public static let buttonPadding: CGFloat = 16
     public static let dot: CGFloat = 8
     public static let columnGap: CGFloat = 16
-    public static let progressHeight: CGFloat = 8
 }
 
 public enum OnboardingColor {
@@ -136,12 +135,11 @@ public final class OnboardingCheckProbe {
     public var alsoRows: [(id: String, text: String)] {
         content.markers(prefix: "onboarding-also-").map { ($0.id, content.text($0.id)) }
     }
-    public var progressRows: [(id: String, text: String)] {
-        content.markers(prefix: "onboarding-progress-").map { ($0.id, content.text($0.id)) }
-    }
+    public var currentImportStep: String { content.text("onboarding-current-step") }
+    public func buttonTitle(_ id: String) -> String? { content.button(id)?.title }
     public var dots: Int { content.markers(prefix: "onboarding-dot-").count }
-    public var filledDot: Int? {
-        content.markers(prefix: "onboarding-dot-").firstIndex { content.dotIsFilled($0.id) }
+    public var filledDots: Int {
+        content.markers(prefix: "onboarding-dot-").count { content.dotIsFilled($0.id) }
     }
     public var buttons: [String] { content.markers(prefix: "onboarding-").filter { content.button($0.id) != nil }.map(\.id) }
 
@@ -166,6 +164,9 @@ public final class OnboardingCheckProbe {
         case .welcome: return "welcome"
         case .source: return "source"
         case .whatToImport: return "what-to-import"
+        case .checkingImport: return "checking-import"
+        case .importUnavailable: return "import-unavailable"
+        case .reviewPartialImport: return "review-partial-import"
         case .defaultBrowser: return "default-browser"
         case .progress: return "progress"
         case .siblingFile: return "sibling-file"
@@ -235,22 +236,26 @@ final class OnboardingContentView: NSView {
             addSubview(spaceCard)
             let alsoCard = card(rows: alsoRows(), x: OnboardingMetrics.margin + column + OnboardingMetrics.columnGap, y: y, width: column)
             addSubview(alsoCard)
+        case .checkingImport:
+            title("What comes along", width: width, y: &y)
+            currentImportStep(y: y, width: contentWidth)
+        case .importUnavailable(let message):
+            title("Ararat couldn’t read your Arc data", width: width, y: &y)
+            body("You can start using Ararat without importing.", width: width, y: &y)
+            y += 16
+            addSubview(detail(message, id: "onboarding-error", color: OnboardingColor.danger, y: y, width: contentWidth))
+        case .reviewPartialImport(let message):
+            title("One Arc file couldn’t be read", width: width, y: &y)
+            body("You can still import your spaces and the rest of your Arc data.", width: width, y: &y)
+            y += 16
+            addSubview(detail(message, id: "onboarding-warning", color: OnboardingColor.warning, y: y, width: contentWidth))
         case .defaultBrowser:
             appIcon(y: &y, width: width)
             title("Make Ararat your default browser?", width: width, y: &y, centered: true)
             body("Links from other apps open in the space that Air Traffic Control picks.", width: width, y: &y, centered: true)
         case .progress:
             title("Importing from Arc", width: width, y: &y)
-            body("The workspace is written in one step at the end.", width: width, y: &y)
-            y += 16
-            let track = NSView(frame: NSRect(x: OnboardingMetrics.margin, y: y, width: contentWidth, height: OnboardingMetrics.progressHeight))
-            track.wantsLayer = true
-            track.layer?.backgroundColor = OnboardingColor.dotOff.cgColor
-            track.layer?.cornerRadius = OnboardingMetrics.progressHeight / 2
-            addSubview(track)
-            y += OnboardingMetrics.progressHeight + 16
-            let card = card(rows: progressRows(), x: OnboardingMetrics.margin, y: y, width: contentWidth)
-            addSubview(card)
+            currentImportStep(y: y, width: contentWidth)
         case .done:
             title("Your spaces are here", width: width, y: &y)
             if let summary = model.summary {
@@ -367,16 +372,22 @@ final class OnboardingContentView: NSView {
         case .defaultBrowser:
             return [ButtonSpec(id: "onboarding-not-now", title: "Not Now", primary: false, action: #selector(OnboardingModel.notNowFromWindow(_:))),
                     ButtonSpec(id: "onboarding-set-default", title: "Set as Default", primary: true, action: #selector(OnboardingModel.setDefaultFromWindow(_:)))]
-        case .progress:
+        case .checkingImport, .progress:
             return []
+        case .importUnavailable:
+            return [ButtonSpec(id: "onboarding-copy-details", title: "Copy Details", primary: false, action: #selector(OnboardingModel.copyDetailsFromWindow(_:))),
+                    ButtonSpec(id: "onboarding-start-fresh", title: model.finishWithoutImportTitle, primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
+                    ButtonSpec(id: "onboarding-next", title: "Try Again", primary: true, action: #selector(OnboardingModel.next(_:)))]
+        case .reviewPartialImport:
+            return [ButtonSpec(id: "onboarding-start-fresh", title: model.finishWithoutImportTitle, primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
+                    ButtonSpec(id: "onboarding-next", title: "Import Available Data", primary: true, action: #selector(OnboardingModel.next(_:)))]
         case .done:
             return [ButtonSpec(id: "onboarding-continue", title: "Continue", primary: true, action: #selector(OnboardingModel.finishFromWindow(_:)))]
         case .siblingFile:
-            return [ButtonSpec(id: "onboarding-start-fresh", title: "Start Fresh", primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
-                    ButtonSpec(id: "onboarding-continue", title: "Continue", primary: true, action: #selector(OnboardingModel.continueFromWindow(_:)))]
+            return [ButtonSpec(id: "onboarding-continue", title: OnboardingModel.keepImportedTitle, primary: true, action: #selector(OnboardingModel.continueFromWindow(_:)))]
         case .error:
             return [ButtonSpec(id: "onboarding-copy-details", title: "Copy Details", primary: false, action: #selector(OnboardingModel.copyDetailsFromWindow(_:))),
-                    ButtonSpec(id: "onboarding-start-fresh", title: "Start Fresh", primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
+                    ButtonSpec(id: "onboarding-start-fresh", title: model.finishWithoutImportTitle, primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
                     ButtonSpec(id: "onboarding-retry", title: "Try Again", primary: true, action: #selector(OnboardingModel.retryFromWindow(_:)))]
         }
     }
@@ -417,12 +428,18 @@ final class OnboardingContentView: NSView {
         return rows
     }
 
-    /// One row per step, the step's name only: the board's rows carry counts the call cannot
-    /// know before it runs, and a status word ('Waiting') would be copy with no producer.
-    private func progressRows() -> [OnboardingRowView] {
-        OnboardingModel.progressSteps.enumerated().map { index, title in
-            OnboardingRowView(id: "onboarding-progress-\(index)", title: title, subtitle: "", dimmed: false)
-        }
+    private func currentImportStep(y: CGFloat, width: CGFloat) {
+        guard let step = model.currentImportStep else { return }
+        let indicator = NSProgressIndicator(frame: NSRect(x: OnboardingMetrics.margin, y: y, width: 16, height: 16))
+        indicator.style = .spinning
+        indicator.isIndeterminate = true
+        indicator.setAccessibilityLabel(step)
+        addSubview(indicator)
+        indicator.startAnimation(nil)
+        let field = label(step, size: 13, weight: .medium, color: OnboardingColor.foreground)
+        field.identifier = NSUserInterfaceItemIdentifier("onboarding-current-step")
+        field.frame = NSRect(x: OnboardingMetrics.margin + 24, y: y, width: width - 24, height: 18)
+        addSubview(field)
     }
 
     private func lineRow(_ line: OnboardingReportLine) -> OnboardingRowView {
