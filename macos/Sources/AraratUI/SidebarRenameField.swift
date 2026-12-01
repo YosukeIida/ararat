@@ -7,6 +7,7 @@ final class SidebarRenameField: NSTextField, NSTextFieldDelegate {
     private let ended: () -> Void
     private var submitting = false
     private var finished = false
+    private let deferredFocus = DeferredWindowFocus()
 
     init(title: String, save: @escaping (String, @escaping (Bool) -> Void) -> Void, ended: @escaping () -> Void) {
         self.originalTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -28,16 +29,26 @@ final class SidebarRenameField: NSTextField, NSTextFieldDelegate {
     func finish(commit: Bool) {
         guard !finished, !submitting else { return }
         if !commit || stringValue.trimmingCharacters(in: .whitespacesAndNewlines) == originalTitle { dismiss(); return }
+        deferredFocus.cancel()
         submitting = true
-        save(stringValue) { [weak self] success in
+        save(stringValue) { [weak self, weak origin = window] success in
             guard let self else { return }
             self.submitting = false
             if success { self.dismiss() }
-            else { self.window?.makeFirstResponder(self) }
+            else if let origin, self.window === origin {
+                self.deferredFocus.request(from: self) { [weak self] window in
+                    guard let self, !self.finished, !self.isHiddenOrHasHiddenAncestor else { return }
+                    if WorkspaceCommands.allowsPageCommand(window.firstResponder) ||
+                        window.firstResponder === self || window.firstResponder === self.currentEditor() {
+                        window.makeFirstResponder(self)
+                    }
+                }
+            }
         }
     }
 
     private func dismiss() {
+        deferredFocus.cancel()
         finished = true
         removeFromSuperview()
         ended()

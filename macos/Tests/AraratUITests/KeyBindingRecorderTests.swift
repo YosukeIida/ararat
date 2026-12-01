@@ -1,6 +1,7 @@
 import AppKit
 import AraratKit
 import Testing
+import WindowGuard
 @testable import AraratUI
 @testable import AraratHarness
 
@@ -663,27 +664,29 @@ func leavingTheRecorderCancelsTheRecordingAndKeysReachTheSearchField() async thr
         guard let field = searchField() else { return false }
         return (field.currentEditor()?.string ?? field.stringValue) == query && settings.model.shortcutQuery == query
     }
-    // A click into the search field resigns the recorder: the recording cancels instead of the
-    // bridge pulling focus back on the next SwiftUI pass.
-    let search = try #require(searchField())
-    try #require(window.makeFirstResponder(search))
-    try await waitUntil { harness.keyBindings.recording == nil }
-    #expect(!(window.firstResponder is ShortcutsRecorderView))
-    // Typed keys stay in the field across the SwiftUI updates they trigger: the bridge takes
-    // first responder only when a recording starts, never while the same one records.
-    try await waitUntil { focusSearchEditor() != nil }
-    let firstEditor = try #require(focusedSearchEditor())
-    firstEditor.insertText("c", replacementRange: NSRange(location: 0, length: 0))
-    try await waitUntil { hasQuery("c") }
-    #expect(settings.model.shortcutQuery == "c")
-    #expect(!(window.firstResponder is ShortcutsRecorderView))
-    try await waitUntil { focusedSearchEditor()?.string == "c" }
-    let nextEditor = try #require(focusedSearchEditor())
-    nextEditor.insertText("lo", replacementRange: nextEditor.selectedRange())
-    try await waitUntil { hasQuery("clo") }
-    #expect(settings.model.shortcutQuery == "clo")
-    #expect(!(window.firstResponder is ShortcutsRecorderView))
-    window.contentViewController = nil
+    try await SharedFieldEditor.settings.withLock {
+        defer { window.contentViewController = nil }
+        // A click into the search field resigns the recorder: the recording cancels instead of the
+        // bridge pulling focus back on the next SwiftUI pass.
+        let search = try #require(searchField())
+        try #require(window.makeFirstResponder(search))
+        try await waitUntil { harness.keyBindings.recording == nil }
+        #expect(!(window.firstResponder is ShortcutsRecorderView))
+        // Typed keys stay in the field across the SwiftUI updates they trigger: the bridge takes
+        // first responder only when a recording starts, never while the same one records.
+        try await waitUntil { focusSearchEditor() != nil }
+        let firstEditor = try #require(focusedSearchEditor())
+        firstEditor.insertText("c", replacementRange: NSRange(location: 0, length: 0))
+        try await waitUntil { hasQuery("c") }
+        #expect(settings.model.shortcutQuery == "c")
+        #expect(!(window.firstResponder is ShortcutsRecorderView))
+        try await waitUntil { focusedSearchEditor()?.string == "c" }
+        let nextEditor = try #require(focusedSearchEditor())
+        nextEditor.insertText("lo", replacementRange: nextEditor.selectedRange())
+        try await waitUntil { hasQuery("clo") }
+        #expect(settings.model.shortcutQuery == "clo")
+        #expect(!(window.firstResponder is ShortcutsRecorderView))
+    }
     _ = try await bindingValue { adapter.shutdown(completion: $0) }
 }
 

@@ -61,6 +61,8 @@ public final class SidebarView: NSView {
     public var confirmFolderDeletion: ((Row, @escaping (Bool) -> Void) -> Void)?
     public var pasteboard: NSPasteboard = .general
     private(set) var renamingID: String?
+    private var renameGeneration = 0
+    private let deferredFocus = DeferredWindowFocus()
     public var onSelect: ((Row) -> Void)?
     public var onClose: ((String) -> Void)?
     public var onCloseSelected: (() -> Void)?
@@ -509,7 +511,16 @@ public final class SidebarView: NSView {
         creation.isHidden = !open
         creation.active = open
         mainColumn.isHidden = open || libraryOpen
-        if open { creation.begin(profileName: snapshotSpace?.profileName ?? "Default") }
+        if open {
+            renameGeneration += 1
+            creation.begin(profileName: snapshotSpace?.profileName ?? "Default")
+            let wasKey = window?.isKeyWindow == true
+            deferredFocus.request(from: self) { [weak self] window in
+                guard let self, self.createSpaceOpen,
+                      wasKey || WorkspaceCommands.allowsPageCommand(window.firstResponder) else { return }
+                self.creation.focusName()
+            }
+        }
         refreshLook()
         onCreatePageChanged?()
     }
@@ -676,7 +687,10 @@ public final class SidebarView: NSView {
         if open && createSpaceOpen { setCreateSpaceOpen(false, scrolling: scrolling) }
         finishRowMotion()
         if !scrolling { clearScrollPresentation(); spaceScroll = SpaceScrollState() }
-        if open { libraryLookSpaceID = snapshotSpace?.id }
+        if open {
+            renameGeneration += 1
+            libraryLookSpaceID = snapshotSpace?.id
+        }
         libraryOpen = open
         libraryNeedsFocus = open
         if open && library.superview == nil { addSubview(library, positioned: .below, relativeTo: libraryButton) }
@@ -695,7 +709,13 @@ public final class SidebarView: NSView {
     func libraryDidLand() {
         if libraryOpen && libraryNeedsFocus && !showingScrollPages {
             libraryNeedsFocus = false
-            library.focusSearch()
+            let generation = renameGeneration
+            let wasKey = window?.isKeyWindow == true
+            deferredFocus.request(from: self) { [weak self] window in
+                guard let self, self.renameGeneration == generation, self.libraryOpen, !self.showingScrollPages,
+                      wasKey || WorkspaceCommands.allowsPageCommand(window.firstResponder) else { return }
+                self.library.focusSearch()
+            }
         }
     }
 
@@ -1488,6 +1508,7 @@ public final class SidebarView: NSView {
 
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        deferredFocus.cancel()
         scrollGestureActive = false
         gestureExpiryTimer?.invalidate()
         gestureExpiryTimer = nil
@@ -3575,6 +3596,7 @@ extension SidebarView: NSMenuDelegate {
 
     private func renameSpace(_ id: String) {
         guard let index = snapshot.spaces.firstIndex(where: { $0.id == id }) else { return }
+        renameGeneration += 1
         if spaceIndex != index || libraryOpen || createSpaceOpen { dockClicked(dock.subviews[index] as! NSButton) }
         spaceNameRow.finishRename(commit: true)
         spaceNameRow.beginRename { [weak self] title, done in
@@ -3768,6 +3790,20 @@ extension SidebarView: NSMenuDelegate {
     }
 
     func createFolder(in container: String) {
+        let generation = renameGeneration
+        createFolder(in: container) { [weak self, weak origin = window] id in
+            guard let self, let origin, self.window === origin, self.renameGeneration == generation else { return }
+            self.deferredFocus.request(from: self) { [weak self] window in
+                guard let self, self.renameGeneration == generation, self.renamingID == nil,
+                      self.spaceRenameField == nil, !self.libraryOpen, !self.createSpaceOpen,
+                      self.rowViews[id]?.row.kind == .folder,
+                      WorkspaceCommands.allowsPageCommand(window.firstResponder) else { return }
+                self.beginRename(id: id)
+            }
+        }
+    }
+
+    private func createFolder(in container: String, didCreate: @escaping (String) -> Void) {
         guard let space = snapshotSpace else { return }
         let id = UUID().uuidString
         // Why not count every row: the open, empty folder's "No tabs" marker is not an item,
@@ -3777,12 +3813,12 @@ extension SidebarView: NSMenuDelegate {
         // Why not use the visible child count: collapsed folders omit their children.
         if let folder = space.pinned.first(where: { $0.id == container }), folder.collapsed {
             performEdit(.collapse(id: container, collapsed: false)) { [weak self] success in
-                if success { self?.createFolder(in: container) }
+                if success { self?.createFolder(in: container, didCreate: didCreate) }
             }
             return
         }
-        performEdit(.createFolder(id: id, container: container, index: index)) { [weak self] success in
-            if success { self?.beginRename(id: id) }
+        performEdit(.createFolder(id: id, container: container, index: index)) { success in
+            if success { didCreate(id) }
         }
     }
 
@@ -3794,9 +3830,11 @@ extension SidebarView: NSMenuDelegate {
         }
         tooltip.dismiss()
         if let view = rowViews[id] {
+            renameGeneration += 1
             renamingID = id
             view.beginRename()
         } else if let tile = favoriteTiles[id] {
+            renameGeneration += 1
             renamingID = id
             tile.beginRename { [weak self, weak tile] title, done in
                 guard let self, let tile else { done(false); return }

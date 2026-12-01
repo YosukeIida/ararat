@@ -2,6 +2,7 @@ import AppKit
 import AraratKit
 import SwiftUI
 import Testing
+import WindowGuard
 @testable import AraratUI
 
 @Test @MainActor
@@ -416,36 +417,38 @@ func ruleUrlFieldWritesOnlyAtCommit() async throws {
     try await atcValue { airTraffic.add(destination: .space(.space("space-work")), profile: .`default`, completion: $0) }
     // The row's URL field is the one the URL placeholder tags (the bridge shows placeholders,
     // not accessibility overrides).
-    let rowField = { airTrafficDescendants(window.contentView!).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "URL" } }
+    let rowField: @MainActor @Sendable () -> NSTextField? = {
+        airTrafficDescendants(window.contentView!).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "URL" }
+    }
     try await waitUntil { window.contentView?.layoutSubtreeIfNeeded(); return rowField() != nil }
     let probe = try #require(controller.checkProbe())
     for id in ["atc-new-route", "atc-route-1-destination", "atc-default-destination"] {
         let frame = try #require(probe.marker(id))
         #expect(frame.width > 0 && frame.height > 0)
     }
-    func focusURLEditor() -> NSTextView? {
-        window.contentView?.layoutSubtreeIfNeeded()
-        guard let field = rowField() else { return nil }
-        if let editor = field.currentEditor() as? NSTextView, window.firstResponder === editor {
+    try await SharedFieldEditor.settings.withLock {
+        defer { window.contentViewController = nil }
+        let focusedURLEditor: @MainActor () -> NSTextView? = {
+            window.contentView?.layoutSubtreeIfNeeded()
+            guard let editor = rowField()?.currentEditor() as? NSTextView,
+                  editor.window === window, window.firstResponder === editor else { return nil }
             return editor
         }
+        let field = try #require(rowField())
         field.selectText(nil)
-        guard let editor = field.currentEditor() as? NSTextView, window.firstResponder === editor else { return nil }
-        return editor
+        try await waitUntil { focusedURLEditor() != nil }
+        let editor = try #require(focusedURLEditor())
+        editor.insertText("meet.google.com", replacementRange: editor.selectedRange())
+        let afterTyping = try await atcValue { adapter.routing(completion: $0) }
+        #expect(afterTyping.rules.isEmpty)
+        try await waitUntil { focusedURLEditor()?.string == "meet.google.com" }
+        let activeEditor = try #require(focusedURLEditor())
+        activeEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitUntil { airTraffic.routing?.rules.first?.conditions.first?.text == "meet.google.com" }
     }
-    try await waitUntil { focusURLEditor() != nil }
-    let editor = try #require(focusURLEditor())
-    editor.insertText("meet.google.com", replacementRange: editor.selectedRange())
-    let afterTyping = try await atcValue { adapter.routing(completion: $0) }
-    #expect(afterTyping.rules.isEmpty)
-    try await waitUntil { focusURLEditor()?.string == "meet.google.com" }
-    let activeEditor = try #require(focusURLEditor())
-    activeEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-    try await waitUntil { airTraffic.routing?.rules.first?.conditions.first?.text == "meet.google.com" }
     let afterCommit = try await atcValue { adapter.routing(completion: $0) }
     #expect(afterCommit.rules.first?.conditions == [UrlCondition(style: .contains, text: "meet.google.com")])
     #expect(!window.isVisible)
-    window.contentView = nil
     _ = try await atcValue { adapter.shutdown(completion: $0) }
 }
 
