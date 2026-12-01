@@ -132,7 +132,7 @@ final class TabSwitcherScreenCheck {
             if let window = runtime.host?.window(), !window.isKeyWindow {
                 NSApp.activate(ignoringOtherApps: true)
                 window.makeKeyAndOrderFront(nil)
-                try await wait("scenario key window") { window.isKeyWindow }
+                try await wait("scenario key window", keyWindowReady: { window.isKeyWindow })
             }
             try await body()
         } catch {
@@ -165,13 +165,16 @@ final class TabSwitcherScreenCheck {
         }
     }
 
-    private func wait(_ name: String, timeout: TimeInterval = 8, observed: () -> [String: Any] = { [:] },
-                      until ready: () -> Bool) async throws {
+    private func wait(_ name: String, timeout: TimeInterval = 8, keyWindowReady: () -> Bool = { true },
+                      observed: () -> [String: Any] = { [:] },
+                      until ready: () -> Bool = { true }) async throws {
         waiting = name
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
-        while !ready() {
+        while true {
+            let keyReady = keyWindowReady()
+            if ready(), keyReady { return }
             guard ProcessInfo.processInfo.systemUptime < deadline else {
-                let context = observed().merging(CheckWindowWait.resultContext(failed: true)) { earlier, _ in earlier }
+                let context = observed().merging(CheckWindowWait.resultContext(keyWindowTimedOut: !keyReady)) { earlier, _ in earlier }
                 throw CheckFailure(condition: "timed out waiting for \(name)", observed: context)
             }
             try await Task.sleep(for: .milliseconds(20))
@@ -347,8 +350,8 @@ final class TabSwitcherScreenCheck {
     }
 
     private func exercise(_ runtime: Runtime, host: any ARWindowHostAPI) async throws {
-        try await wait("fixture and key window") {
-            runtime.promptFixturePort != nil && host.window().isKeyWindow && runtime.snapshot.shownSpaceId != nil
+        try await wait("fixture and key window", keyWindowReady: { host.window().isKeyWindow }) {
+            runtime.promptFixturePort != nil && runtime.snapshot.shownSpaceId != nil
         }
         guard let port = runtime.promptFixturePort, let originalSpace = runtime.snapshot.shownSpaceId,
               let workspace = runtime.workspace, let adapter = runtime.adapter else { throw CheckFailure(condition: "fixture") }
@@ -746,13 +749,13 @@ final class TabSwitcherScreenCheck {
             let mark = events.count
             little.performOpenIn(spaceID: originalSpace)
             var handedItem: String?
-            try await wait("Little Window handed off without reload", observed: {
+            try await wait("Little Window handed off without reload", keyWindowReady: { host.window().isKeyWindow }, observed: {
                 ["live": live, "previous_navigation_count": navigationCount, "handed_item": handedItem as Any? ?? NSNull()]
             }) {
                 let tab = (host.tabs() as? [any ARTabAPI])?.first { $0.liveId == live }
                 handedItem = tab?.itemId
                 return handedItem != nil && handedItem == host.activeItemId() && tab?.navigationCount == 0 &&
-                    navigationCount > 0 && host.window().isKeyWindow
+                    navigationCount > 0
             }
             guard let handedItem else { throw CheckFailure(condition: "handoff item missing") }
             scenarioItems.append(handedItem)
@@ -872,9 +875,8 @@ final class TabSwitcherScreenCheck {
                         },
                     ])
                 }
-                try await wait("private window foreground") {
-                    runtime.children.contains { $0.isPrivateWindow && $0.host?.window().isKeyWindow == true }
-                }
+                try await wait("private window foreground",
+                               keyWindowReady: { runtime.children.contains { $0.isPrivateWindow && $0.host?.window().isKeyWindow == true } })
             }
             guard let child = runtime.children.first(where: { $0.isPrivateWindow && $0.host?.window().isKeyWindow == true }),
                   let privateHost = child.host else { throw CheckFailure(condition: "private window missing") }
@@ -892,10 +894,10 @@ final class TabSwitcherScreenCheck {
 
             await attempt("private_unpainted_globe", onFailure: privateContext) {
                 defer { child.tabSwitcher?.cancel() }
-                try await wait("private initial NTP selected", observed: {
+                try await wait("private initial NTP selected", keyWindowReady: { privateHost.window().isKeyWindow }, observed: {
                     child.checkSelectionDiagnostics(item: child.snapshot.selectedId)
                 }) {
-                    guard privateHost.window().isKeyWindow, let item = child.snapshot.selectedId,
+                    guard let item = child.snapshot.selectedId,
                           privateHost.activeItemId() == item, let initial = tab(child, item),
                           initial.url.hasPrefix("chrome://newtab/"), let adapter = child.adapter else { return false }
                     return adapter.session.queue.sync { adapter.session.store?.liveTab(item: item) } == initial.liveId

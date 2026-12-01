@@ -216,7 +216,7 @@ extension Runtime {
         }
         switch browserCheckPhase {
         case 0:
-            guard window.isVisible, window.isKeyWindow, !sidebar.checkCreateSpace.open,
+            guard window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow), !sidebar.checkCreateSpace.open,
                   let rowPoint = sidebar.checkRowPoint(), let cellPoint = sidebar.checkDockCellPoint() else {
                 wait("key window, row and dock cell"); return
             }

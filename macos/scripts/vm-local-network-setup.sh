@@ -19,8 +19,18 @@ scratch=$(mktemp -d "${TMPDIR%/}/ararat-local-network.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/home"
 
-/usr/bin/codesign -dvvv "$app" 2>&1 | grep -E '^(Identifier|CDHash|Signature|Authority)='
+cdhash=$(/usr/bin/codesign -dvvv "$app" 2>&1 | /usr/bin/sed -n 's/^CDHash=\([0-9a-f]\{40\}\)$/\1/p')
+[[ -n "$cdhash" ]] || { echo 'Could not read the staged Ararat CDHash.' >&2; exit 1; }
+state="$HOME/Library/Application Support/Ararat VM Checks/Local Network"
 echo "In the guest, choose Don't Allow. Verify Ararat is off in Local Network settings, then quit Ararat."
 /usr/bin/open -n -W -a "$app" --env "TMPDIR=$TMPDIR" --env "CFFIXED_USER_HOME=$scratch/home" \
   --args --use-mock-keychain --disable-background-networking \
   "--user-data-dir=$scratch/profile" "--ararat-db=$scratch/db.sqlite" "http://$gateway:65534/"
+printf 'Type denied after verifying the decision for this build: '
+if ! IFS= read -r decision || [[ "$decision" != denied ]]; then
+  echo 'Local Network setup was not recorded.' >&2
+  exit 1
+fi
+/bin/mkdir -p "$state"
+/usr/bin/touch "$state/$cdhash"
+printf 'Recorded Local Network setup for CDHash %s\n' "$cdhash"

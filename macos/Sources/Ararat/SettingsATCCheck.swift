@@ -175,7 +175,7 @@ extension Runtime {
             guard probe.focusAirTrafficURL() else { note("URL focus"); return }
             step(4)
         case 4:
-            guard window.isKeyWindow, window.firstResponder is NSTextView else { note("URL editor first responder"); return }
+            guard CheckWindowWait.keyWindowReady(window.isKeyWindow), window.firstResponder is NSTextView else { note("URL editor first responder"); return }
             guard post(0, "example."), post(102, "\u{10}"), post(0, "com") else { end("rule_clean", false); return }
             step(5)
         case 5:
@@ -236,7 +236,7 @@ extension Runtime {
             openCommandBar(.newTab)
             step(12)
         case 12:
-            guard let presenter = commandPresenter, presenter.controller.isOpen, presenter.panel.isKeyWindow,
+            guard let presenter = commandPresenter, presenter.controller.isOpen, CheckWindowWait.keyWindowReady(presenter.panel.isKeyWindow),
                   presenter.panel.firstResponder is NSTextView else { note("command bar editor"); return }
             guard post(102, "\u{10}"), post(0, "abc") else { end("command_bar_ime", false); return }
             step(13)

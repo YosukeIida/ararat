@@ -4352,8 +4352,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if mode == "onboarding" || mode == "screen-onboarding" {
         timeoutValues.merge(onboardingCheckDiagnostics(screen: mode == "screen-onboarding")) { _, new in new }
       }
-      finishBrowserCheck(ok: false, values: timeoutValues); return
+      finishBrowserCheck(ok: false, values: timeoutValues, keyWindowTimedOut: CheckWindowWait.isWaitingForKeyWindow); return
     }
+    CheckWindowWait.beginTick()
     if mode == "profiles", CommandLine.arguments.contains("--ararat-multiple-close-check"), host == nil,
        let symbol = dlsym(Launcher.handle, "AraratBrowserCount") {
       let count = unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)()
@@ -4584,7 +4585,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         values: ["command_click": true, "context_menu": true, "popup_placed": placed,
                  "popup_x": frame.origin.x, "popup_y": frame.origin.y, "stock_browsers": stock])
     } else if mode == "screen-links", browserCheckPhase == 41, let popup = popups.first?.host,
-              popup.window().isKeyWindow, let tab = (popup.tabs() as? [any ARTabAPI])?.first,
+              CheckWindowWait.keyWindowReady(popup.window().isKeyWindow), let tab = (popup.tabs() as? [any ARTabAPI])?.first,
               tab.title == "Ararat save check", !tab.isLoading {
       let rows = captureCheckRows()
       let trace: [String: Any] = ["tick": browserCheckAttempts, "capture": "before-save",
@@ -4938,7 +4939,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       adapter?.select(id: row.id, url: url)
     case 1:
       guard sliceActive == browserCheckSeedID, let tab = (host.tabs() as? [any ARTabAPI])?.first,
-            !tab.isLoading, tab.navigationCount > 0, window.isKeyWindow else { return }
+            !tab.isLoading, tab.navigationCount > 0, CheckWindowWait.keyWindowReady(window.isKeyWindow) else { return }
       browserCheckPhase = 2
       host.checkOpenDevTools()
     case 2:
@@ -5369,7 +5370,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardRead(tab, script: 1)
       browserCheckPhase = 2
     case 1002:
-      guard NSApp.isActive, host.window().isKeyWindow,
+      guard CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow),
             host.checkFullscreenState()["view_focused"] as? Bool == true else { return }
       keyboardRead(tab, script: 1)
       browserCheckPhase = 2
@@ -5467,7 +5468,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardResults["core_menu_settings"] = true
       browserCheckPhase = 409
     case 409:
-      guard host.window().isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       tab.focusCheckPage()
       guard host.checkFullscreenState()["view_focused"] as? Bool == true else { return }
       keyboardSend(host, command: "", key: ",", code: 43, flags: .command, screen: true)
@@ -5480,7 +5481,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardResults["page_menu_settings"] = true
       browserCheckPhase = 411
     case 411:
-      guard host.window().isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       guard let item = NSApp.mainMenu?.items.first?.submenu?.items.first(where: { $0.representedObject as? String == "settings" }),
             let action = item.action, NSApp.sendAction(action, to: item.target, from: item) else { fail("settings app menu dispatch"); return }
       browserCheckPhase = 412
@@ -5492,7 +5493,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardResults["app_menu_settings"] = true
       browserCheckPhase = 413
     case 413:
-      guard host.window().isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       host.checkKeyboardCommand("settings")
       browserCheckPhase = 414
     case 414:
@@ -5503,7 +5504,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardResults["engine_settings"] = true
       browserCheckPhase = 415
     case 415:
-      guard host.window().isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       send("new", "t", 17)
       browserCheckPhase = 5
     case 401:
@@ -5574,7 +5575,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard result == "ready" else { fail("page selection setup"); return }
       send("location", "l", 37)
       if screen {
-        guard let presenter = commandPresenter, presenter.controller.isOpen, presenter.panel.isKeyWindow,
+        guard let presenter = commandPresenter, presenter.controller.isOpen, CheckWindowWait.keyWindowReady(presenter.panel.isKeyWindow),
               let editor = presenter.view.field.currentEditor(), presenter.panel.firstResponder === editor else { fail("synchronous field focus"); return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("ararat-paste", forType: .string)
@@ -5914,7 +5915,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 181
     case 181:
       guard (host.checkExtensionActionState()["destroyed"] as? Int ?? 0) > 0,
-            !screen || host.window().isKeyWindow else { return }
+            !screen || CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       send("devtools", "i", 34, [.command, .option])
       browserCheckPhase = 19
     case 19:
@@ -5988,7 +5989,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 191:
       if let result = keyboardScriptResult {
         keyboardScriptResult = nil
-        if result.contains("\"ready\":true"), NSApp.isActive, host.window().isKeyWindow {
+        if result.contains("\"ready\":true"), CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow) {
           guard host.checkFocusDevTools() else { return }
           keyboardSend(host, command: "", key: "f", code: 3, flags: .command, screen: true)
           browserCheckPhase = 190
@@ -6065,7 +6066,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       host.checkCloseViewlessBubble()
       browserCheckPhase = 231
     case 231:
-      guard host.window().isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       host.checkShowViewlessBubble(1)
       browserCheckPhase = 232
     case 232:
@@ -6380,7 +6381,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 25:
       guard host.tabs().count == 1, host.activeItemId() == browserCheckSeedID else { return }
       if screen {
-        guard NSApp.isActive, host.window().isKeyWindow else { return }
+        guard CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow) else { return }
         tab.focusCheckPage()
         guard host.checkFullscreenState()["view_focused"] as? Bool == true else { return }
       }
@@ -6393,7 +6394,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       let state = host.checkFullscreenState()
       guard fullscreenElement == true, state["tab"] as? Bool == true,
             state["window"] as? Bool == true, state["transitioning"] as? Bool == false,
-            !screen || (NSApp.isActive && host.window().isKeyWindow) else { return }
+            !screen || (CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow)) else { return }
       send("new", "t", 17)
       browserCheckPhase = 27
     case 27:
@@ -6458,7 +6459,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard fullscreenElement == false, fullscreenState["transitioning"] as? Bool == false,
             fullscreenState["window"] as? Bool == false else { return }
       if screen {
-        guard NSApp.isActive, host.window().isKeyWindow else { return }
+        guard CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow) else { return }
         tab.focusCheckPage()
         guard host.checkFullscreenState()["view_focused"] as? Bool == true else { return }
       }
@@ -6471,7 +6472,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       let state = host.checkFullscreenState()
       guard fullscreenElement == true, state["tab"] as? Bool == true,
             state["window"] as? Bool == true, state["transitioning"] as? Bool == false,
-            !screen || (NSApp.isActive && host.window().isKeyWindow) else { return }
+            !screen || (CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow)) else { return }
       send("close", "w", 13)
       browserCheckPhase = 35
     default: break
@@ -6614,7 +6615,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         spaceMatrixPhase = 4
       } else { spaceMatrixPhase = 6 }
     } else if spaceMatrixPhase == 4 {
-      guard host.window().isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       let codes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
       keyboardSend(host, command: "", key: "\(spaceMatrixNumber)", code: codes[spaceMatrixNumber - 1], flags: .control, screen: true)
       spaceMatrixPhase = 5
@@ -7249,7 +7250,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 52:
       guard let child = children.first(where: { $0.host != nil }), let childHost = child.host,
             childHost.hasBrowser(), let childAdapter = child.adapter else { return }
-      if screen && !childHost.window().isKeyWindow { childHost.window().makeKeyAndOrderFront(nil); return }
+      if screen && !CheckWindowWait.keyWindowReady(childHost.window().isKeyWindow) { childHost.window().makeKeyAndOrderFront(nil); return }
       childAdapter.openCommandURL("http://127.0.0.1:\(port)/keyboard?child", expectedSpace: "default", profile: "Default")
       keyboardRead(original, script: 4)
       browserCheckPhase = 520
@@ -7364,7 +7365,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         finishBrowserCheck(ok: false, values: ["find_host_teardown": false]); return
       }
       keyboardResults["find_host_teardown"] = true
-      if screen && !host.window().isKeyWindow { host.window().makeKeyAndOrderFront(nil); return }
+      if screen && !CheckWindowWait.keyWindowReady(host.window().isKeyWindow) { host.window().makeKeyAndOrderFront(nil); return }
       guard host.checkShortcutActivation(), host.checkKeyboardAccelerator(false) else { return }
       keyboardResults["two_window_teardown"] = true
       host.checkCloseTabs(forProfile: "Profile 1")
@@ -7525,13 +7526,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
     switch browserCheckPhase {
     case 1:
-      guard NSApp.isActive, host.window().isKeyWindow, tab.url.contains("/permissions"), !tab.isLoading else { return }
+      guard CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow), tab.url.contains("/permissions"), !tab.isLoading else { return }
       dialogsScreenFirstLive = tab.liveId
       tab.checkRequestPermission(2)
       browserCheckPhase = 2
     case 2:
       guard tab.checkPermissionWidgetVisible(), let dialog = tab.checkPermissionBlockButton()["window"] as? NSWindow,
-            dialog.isKeyWindow,
+            CheckWindowWait.keyWindowReady(dialog.isKeyWindow),
             let step = capture("permission", dialog: dialog) else { return }
       FileHandle.standardError.write(Data("ararat-trace: dialogs permission window=\(dialog.windowNumber) class=\(type(of: dialog)) frame=\(NSStringFromRect(dialog.frame)) visible=\(dialog.isVisible) key=\(dialog.isKeyWindow)\n".utf8))
       dialogsScreenSteps["permission"] = step
@@ -7555,7 +7556,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 5:
       guard sidebar?.libraryOpen == false, let dialog = tab.checkPermissionBlockButton()["window"] as? NSWindow else { return }
       dialog.makeKeyAndOrderFront(nil)
-      guard dialog.isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(dialog.isKeyWindow) else { return }
       promptScreenKey(dialog, code: 53, characters: "\u{1b}")
       browserCheckPhase = 6
       FileHandle.standardError.write(Data("ararat-trace: dialogs screen escape sent\n".utf8))
@@ -7683,7 +7684,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       dialogsScreenChecks["split_pane_after_activation"] = host.activeItemId() == other.itemId && abs(actual.midX - pane.midX) <= 4 && pane.insetBy(dx: -4, dy: -4).contains(actual)
       dialogsScreenSteps["split"] = step
       dialog.makeKeyAndOrderFront(nil)
-      guard dialog.isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(dialog.isKeyWindow) else { return }
       promptScreenKey(dialog, code: 53, characters: "\u{1b}")
       browserCheckPhase = 132
     case 132:
@@ -7790,7 +7791,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
     switch browserCheckPhase {
     case 1:
-      guard NSApp.isActive, host.window().isKeyWindow, tab.url.contains("/permissions"), !tab.isLoading else { return }
+      guard CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow), tab.url.contains("/permissions"), !tab.isLoading else { return }
       host.activateBrowser()
       tab.checkRequestPermission(1)
       browserCheckPhase = 2
@@ -8328,7 +8329,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
           "stock_browsers": host.checkStockBrowsers()])
         return
       }
-      guard window.isKeyWindow else { window.makeKeyAndOrderFront(nil); return }
+      guard CheckWindowWait.keyWindowReady(window.isKeyWindow) else { window.makeKeyAndOrderFront(nil); return }
       let events = newFocusEvents()
       guard let target = extensionFocusProbe["targetId"] as? Int, events.last == target else { return }
       profileNewFocusNoneEvent = events.filter { $0 == -1 }.count == 1
@@ -9151,7 +9152,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
     guard let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading,
           tab.navigationCount > 0, let sidebar else { return }
-    if browserCheckPhase == 1, host.window().isKeyWindow,
+    if browserCheckPhase == 1, CheckWindowWait.keyWindowReady(host.window().isKeyWindow),
        snapshot.selectedId == browserCheckSeedID, host.activeItemId() == browserCheckSeedID,
        extensionItems.contains(where: { $0.id == id }) {
       guard ["done", "unchanged"].contains(adapter?.setExtensionPinned(id, pinned: true) ?? "") else { return }
@@ -9178,7 +9179,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       popup.checkNavigate("data:text/html,<title>Ararat save check</title>save", disposition: "current")
       popup.window().makeKeyAndOrderFront(nil)
       browserCheckPhase = 62
-    } else if browserCheckPhase == 62, let popup = popups.first?.host, popup.window().isKeyWindow,
+    } else if browserCheckPhase == 62, let popup = popups.first?.host, CheckWindowWait.keyWindowReady(popup.window().isKeyWindow),
               let page = (popup.tabs() as? [any ARTabAPI])?.first, page.title == "Ararat save check", !page.isLoading {
       guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popup.window().windowNumber,
@@ -9698,7 +9699,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 1
     case 1:
       guard sliceActive == browserCheckSeedID, let tab = tabs.first, !tab.isLoading, tab.navigationCount > 0 else { return }
-      guard NSApp.isActive, window.isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow) else { return }
       tab.focusCheckPage()
       guard state["view_focused"] as? Bool == true else { return }
       fullscreenTab = tab
@@ -9723,7 +9724,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 3
     case 3:
       guard fullscreenExitGate.ready(transitioning: state["transitioning"] as? Bool),
-            NSApp.isActive, window.isKeyWindow,
+            CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow),
             !full, !page, !window.styleMask.contains(.fullScreen), let tab = fullscreenTab else { return }
       probeFullscreen(tab)
       guard fullscreenElement == false, let (menu, index) = fullscreenMenu(NSApp.mainMenu) else { return }
@@ -9757,21 +9758,21 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 8
     case 8:
       guard full, !page, let container, container.sidebarState == "floating", !container.sidebarAnimating,
-            NSApp.isActive, window.isKeyWindow, let tab = fullscreenTab,
+            CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow), let tab = fullscreenTab,
             let edgeImage = promptScreenScreenshot(window, name: "fullscreen-edge", withoutShadow: true) else { return }
       fullscreenResults["edge_reveal"] = true
       fullscreenResults["edge_screenshot"] = edgeImage
       tab.focusCheckPage()
       browserCheckPhase = 9
     case 9:
-      guard full, !page, NSApp.isActive, window.isKeyWindow, let tab = fullscreenTab,
+      guard full, !page, CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow), let tab = fullscreenTab,
             let item = tab.itemId, host.activeItemId() == item else { return }
       guard state["view_focused"] as? Bool == true else { tab.focusCheckPage(); return }
       sendKey("f", code: 3, flags: [.control, .command])
       browserCheckPhase = 5
     case 5:
       guard !full, !page, !window.styleMask.contains(.fullScreen), let tab = fullscreenTab else { return }
-      guard NSApp.isActive, window.isKeyWindow else { return }
+      guard CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow) else { return }
       tab.focusCheckPage()
       guard state["view_focused"] as? Bool == true else { return }
       fullscreenResults["focused_control_command_f"] = true
@@ -9825,10 +9826,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
   }
 
-  func finishBrowserCheck(ok: Bool, values: [String: Any]) {
+  func finishBrowserCheck(ok: Bool, values: [String: Any], keyWindowTimedOut: Bool = false) {
     let cleanupSucceeded = historyPurgeCheck?.cleanup() ?? true
     let ok = ok && cleanupSucceeded && (host?.checkDialogIntegrity() ?? true)
-    let focus = CheckWindowWait.resultContext(failed: !ok)
+    let focus = CheckWindowWait.resultContext(keyWindowTimedOut: keyWindowTimedOut)
 
     if promptScreenSeeded, let tab = (host?.tabs() as? [any ARTabAPI])?.first {
       _ = tab.checkScreenAddress(false)
@@ -10113,6 +10114,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       finishQuitCheck(exitCode: 1)
       exit(1)
     }
+    CheckWindowWait.beginTick()
     let host = self.host
     if mode == "quit-cancel", let host {
       if quitPhase == 0, let row = snapshot.spaces.first(where: { $0.id == "default" })?.today.first,
@@ -10302,7 +10304,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if row.url != nil { selectCheckSeed(row) }
       return
     }
-    if quitPhase == 21, NSApp.isActive, host?.window().isKeyWindow == true {
+    if quitPhase == 21 {
+      guard CheckWindowWait.keyWindowReady(NSApp.isActive && host?.window().isKeyWindow == true) else { return }
       quitPhase = 22
       postCheckCommandKey(kVK_ANSI_N)
       return
@@ -10586,7 +10589,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       "stock_browsers": quitStock, "rows_before": quitBefore ?? [], "rows_after": after ?? [],
       "rows_unchanged": unchanged, "dialog_seen": dialogSeen, "exit": ok ? 0 : 1, "ok": ok,
       "timeout": quitTimedOut, "phase": quitPhase, "attempts": quitAttempts, "style_mask": quitStyleMask]
-    result.merge(CheckWindowWait.resultContext(failed: !ok)) { earlier, _ in earlier }
+    result.merge(CheckWindowWait.resultContext(keyWindowTimedOut: quitTimedOut && CheckWindowWait.isWaitingForKeyWindow)) { earlier, _ in earlier }
     result["check_flags"] = coverageFlags()
     result["compositor"] = CommandLine.arguments.contains("--ararat-compositor=c2") ? "c2" : "c1"
     result["conditions"] = conditions
@@ -10927,6 +10930,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     var result: [String: Any] = ["check": name, "ok": false, "timeout": "watchdog", "exit": 1,
       "phase": -1, "attempts": 0, "style_mask": 0, "phase_is_placeholder": true,
       "attempts_are_placeholder": true, "watchdog_seconds": watchdogSeconds]
+    result.merge(CheckWindowWait.watchdogContext()) { earlier, _ in earlier }
     if name == "toasts" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the toasts check" }
     if name == "split-focus" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-focus check" }
     if name == "split-commands" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-commands check" }

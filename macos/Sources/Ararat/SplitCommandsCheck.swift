@@ -98,15 +98,17 @@ extension Runtime {
         + "added=\(check.added.isEmpty ? "nil" : check.added) addedLeft=\(check.addedLeft.isEmpty ? "nil" : check.addedLeft) "
         + "drag=\(drag.active)/\(drag.settling)/\(drag.drop)" + selection
     }
-    func fail(_ message: String) {
+    func fail(_ message: String, keyWindowTimedOut: Bool = false) {
       var result = check.diagnostics(screen: screen); result["error"] = message
-      finishBrowserCheck(ok: false, values: result)
+      finishBrowserCheck(ok: false, values: result, keyWindowTimedOut: keyWindowTimedOut)
     }
     // A bounded hold: true once the condition holds, false after 6 s with a named failure.
     func ready(_ name: String, _ condition: @autoclosure () -> Bool) -> Bool {
       if condition() { return true }
       check.wait(name, details(), everyTime: (28...35).contains(browserCheckPhase))
-      if check.waitCount > 60 { fail("\(name) never resolved (\(details()))") }
+      if check.waitCount > 60 {
+        fail("\(name) never resolved (\(details()))", keyWindowTimedOut: CheckWindowWait.isWaitingForKeyWindow)
+      }
       return false
     }
     func capture(_ name: String) {
@@ -168,7 +170,7 @@ extension Runtime {
     }
     switch browserCheckPhase {
     case 0:
-      guard ready("seed", window.isKeyWindow && window.isVisible && host.hasBrowser()
+      guard ready("seed", CheckWindowWait.keyWindowReady(window.isKeyWindow) && window.isVisible && host.hasBrowser()
                   && snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.today.contains { $0.kind == .split } == true) else { return }
       guard let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
             let splitRow = space.today.first(where: { $0.kind == .split }) else { fail("no split row in the seed space"); return }
@@ -430,7 +432,7 @@ extension Runtime {
             let url = rowURL(check.loneMember) else { return }
       // B is the window the user is in when it takes the member: B key, A not key. A's own key
       // change at the end of phase 23 is what must reclaim the page.
-      guard ready("second window key", child.host?.window().isKeyWindow == true) else {
+      guard ready("second window key", CheckWindowWait.keyWindowReady(child.host?.window().isKeyWindow == true)) else {
         child.host?.window().makeKeyAndOrderFront(nil)
         return
       }
@@ -476,7 +478,7 @@ extension Runtime {
                  + "A window=\(adapter.checkWindowID) A panes=\(adapter.checkSplitLayout().panes) A key=\(window.isKeyWindow) "
                  + "B window=\(child.adapter?.checkWindowID ?? "nil") B key=\(child.host?.window().isKeyWindow == true) "
                  + "m_live_in=\(adapter.checkLiveWindow(check.loneMember) ?? "nil") m=\(check.loneMember) child_panes=\(childLayout)")
-      guard window.isKeyWindow,
+      guard CheckWindowWait.keyWindowReady(window.isKeyWindow),
             adapter.checkLiveWindow(check.loneMember) == adapter.checkWindowID,
             adapter.checkSplitLayout().panes == check.parentPanes,
             adapter.checkSplitMembers(check.split).contains(check.loneMember) else {
@@ -489,7 +491,7 @@ extension Runtime {
     case 25:
       guard let child = check.child, let childAdapter = child.adapter else { return }
       // B is key and has taken M alone, so it draws no split; A keeps its split and its members.
-      guard ready("lone stays", child.host?.window().isKeyWindow == true
+      guard ready("lone stays", CheckWindowWait.keyWindowReady(child.host?.window().isKeyWindow == true)
                   && childAdapter.checkLiveWindow(check.loneMember) == childAdapter.checkWindowID
                   && childAdapter.checkSplitLayout().panes == 0
                   && !childAdapter.checkSplitLayout().split
@@ -545,7 +547,7 @@ extension Runtime {
                   && host.activeItemId() == check.keyTab) else { return }
       // The key goes to the key window; the second window took the key in phase 25, so A takes it
       // back first (its menu item then answers, as it would for a user in A).
-      guard ready("add split key window", window.isKeyWindow) else { window.makeKeyAndOrderFront(nil); return }
+      guard ready("add split key window", CheckWindowWait.keyWindowReady(window.isKeyWindow)) else { window.makeKeyAndOrderFront(nil); return }
       // The key itself: Arc's ⇧⌃= as a native event through NSApp, so the menu's key equivalent
       // is what fires (the menu item is the key's one home, as with ⌘S).
       guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .shift],
@@ -639,7 +641,7 @@ extension Runtime {
       check.mark("menu_new_page", pane.flatMap { rowURL($0) } == "chrome://newtab/")
       // Already a split: the selection is the new pane, a member, so the same key adds a pane to
       // its right (the segment menu's Add Right Split on that pane).
-      guard ready("add split third window", window.isKeyWindow) else { window.makeKeyAndOrderFront(nil); return }
+      guard ready("add split third window", CheckWindowWait.keyWindowReady(window.isKeyWindow)) else { window.makeKeyAndOrderFront(nil); return }
       guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .shift],
                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                          context: nil, characters: "+", charactersIgnoringModifiers: "=",

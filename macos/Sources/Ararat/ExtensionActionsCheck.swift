@@ -129,7 +129,7 @@ extension Runtime {
         switch browserCheckPhase {
         case 0:
             guard let ports = siteFixturePorts, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
-                  let row = space.today.first, host.hasBrowser(), window.isVisible, window.isKeyWindow else {
+                  let row = space.today.first, host.hasBrowser(), window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow) else {
                 wait("fixture, seed and key window"); return
             }
             // The windows fixture is loaded by --load-extension; its id is the one the other

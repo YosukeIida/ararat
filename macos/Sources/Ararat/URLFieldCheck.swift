@@ -111,7 +111,7 @@ extension Runtime {
         case 0:
             guard let ports = promptFixturePort, ports != 0,
                   let row = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId })?.today.first,
-                  row.url != nil, host.hasBrowser(), window.isVisible, window.isKeyWindow else {
+                  row.url != nil, host.hasBrowser(), window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow) else {
                 wait("fixture and key window"); return
             }
             check.port = ports

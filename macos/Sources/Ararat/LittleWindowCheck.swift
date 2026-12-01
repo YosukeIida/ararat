@@ -117,9 +117,10 @@ extension Runtime {
         func row(_ id: String) -> Row? {
             snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.first { $0.id == id }
         }
-        func finish() {
+        func finish(timedOut: Bool = false) {
             let result = check.diagnostics(screen: screen)
-            finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty, values: result)
+            finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty,
+                               values: result, keyWindowTimedOut: timedOut && CheckWindowWait.isWaitingForKeyWindow)
         }
         func key(_ code: UInt16, chars: String, flags: NSEvent.ModifierFlags) {
             guard let window = popupWindow(),
@@ -148,8 +149,8 @@ extension Runtime {
                 wait("seed selection"); return
             }
             guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == row.id }),
-                  !tab.isLoading, tab.navigationCount > 0, window.isVisible, window.isKeyWindow else {
-                if phaseTicks() > 200 { check.mark("seed", false); finish(); return }
+                  !tab.isLoading, tab.navigationCount > 0, window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow) else {
+                if phaseTicks() > 200 { check.mark("seed", false); finish(timedOut: true); return }
                 wait("seed page"); return
             }
             check.seedItem = row.id
@@ -165,10 +166,10 @@ extension Runtime {
                 popup.makeKeyAndOrderFront(nil)
             }
             guard let controller = controller(), let popup = popupWindow(),
-                  controller.popup.host?.hasBrowser() == true, popup.isVisible, popup.isKeyWindow,
+                  controller.popup.host?.hasBrowser() == true, popup.isVisible, CheckWindowWait.keyWindowReady(popup.isKeyWindow),
                   controller.model.destination != nil,
                   let tab = popupTab(), tab.url == "about:blank", !tab.isLoading else {
-                if phaseTicks() > 300 { check.mark("window_created", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("window_created", false); finish(timedOut: true); return }
                 check.details["window_wait"] = ["browser": controller()?.popup.host?.hasBrowser() == true,
                     "visible": popupWindow()?.isVisible == true, "key": popupWindow()?.isKeyWindow == true,
                     "destination": controller()?.model.destination?.id ?? "nil",
@@ -278,7 +279,7 @@ extension Runtime {
             check.mark("open_enabled", controller.bar.checkOpenEnabled)
             browserCheckPhase = 28
         case 28:
-            guard let controller = controller(), let popup = popupWindow(), popup.isKeyWindow else {
+            guard let controller = controller(), let popup = popupWindow(), CheckWindowWait.keyWindowReady(popup.isKeyWindow) else {
                 wait("key little window for drag"); return
             }
             let canPost = CheckWindowWait.canPostHID()
