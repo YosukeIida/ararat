@@ -446,7 +446,7 @@ private func scrollTestWindow(spaces: Int = 3) -> (NSWindow, SidebarView) {
 }
 
 @Test @MainActor
-func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() throws {
+func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() async throws {
     let (window, sidebar) = scrollTestWindow(spaces: 2)
     defer { window.orderOut(nil); window.contentView = nil }
     let clockLayer = try #require(sidebar.layer)
@@ -470,8 +470,11 @@ func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() throws {
     CATransaction.flush()
     #expect(page.superview != nil)
     #expect(try #require(page.layer?.presentation()).transform.m41 <= -224)
-    sidebar.finishScrollPresentation()
-    #expect(!scrollDescendants(sidebar).contains { $0 is SidebarView })
+    clockLayer.timeOffset = 0
+    clockLayer.beginTime = 0
+    clockLayer.speed = 1
+    CATransaction.flush()
+    try await waitUntil { !scrollDescendants(sidebar).contains { $0 is SidebarView } }
     #expect(sidebar.spaceShown == 1)
 }
 
