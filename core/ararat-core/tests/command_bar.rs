@@ -18,7 +18,7 @@ score_test!(multiple_words_prefix, "alpha beta", "Alpha Beta", "https://other.te
 fn url_detection_and_typed_rows() {
     for (input, expected) in [("https://example.com", true), ("localhost:3000/a", true), ("127.0.0.1/a", true), ("about:blank", true), ("file:///tmp/x", true), ("example.com:443/a", true), ("hello world", false), ("hello", false), ("example.com:abc", false), ("1bad://host", false)] { assert_eq!(command_bar::looks_like_url(input), expected, "{input}"); }
     assert!(matches!(&command_bar::rank("localhost:3000", &[])[0].target, Target::OpenUrl { url } if url == "http://localhost:3000"));
-    assert!(matches!(&command_bar::rank("hello world", &[])[0].target, Target::Search { terms } if terms == "hello world"));
+    assert!(matches!(&command_bar::rank("hello world", &[])[0].target, Target::SearchTerms { terms } if terms == "hello world"));
 }
 // Test inputs only: `nas:`, `nas:70000`, `1.2`, `v1.2.3`, `user@example.com` and `hello world`
 // in address_classification_and_destinations below also appear in Yab's
@@ -53,7 +53,7 @@ fn address_classification_and_destinations() {
         let rows = command_bar::rank(input, &[]);
         match expected {
             Some(expected) => assert_eq!(rows[0].target, Target::OpenUrl { url: expected.into() }, "{input}"),
-            None => assert!(matches!(rows[0].target, Target::Search { .. }), "{input}"),
+            None => assert!(matches!(rows[0].target, Target::SearchTerms { .. }), "{input}"),
         }
     }
     let home = std::env::var_os("HOME").unwrap();
@@ -78,8 +78,8 @@ fn pasted_wraps_rejoin_only_for_addresses_after_controls_are_removed() {
     ] {
         assert_eq!(command_bar::pasted_text(input), expected, "{input:?}");
     }
-    assert!(matches!(command_bar::rank("https://exa\nmple.com/path", &[])[0].target, Target::Search { .. }));
-    assert!(matches!(command_bar::rank("/Users/\nx.html", &[])[0].target, Target::Search { .. }));
+    assert!(matches!(command_bar::rank("https://exa\nmple.com/path", &[])[0].target, Target::SearchTerms { .. }));
+    assert!(matches!(command_bar::rank("/Users/\nx.html", &[])[0].target, Target::SearchTerms { .. }));
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn control_characters_never_reach_the_url() {
     // and a dropped control never changes whether the text opens an address or a search.
     assert_eq!(command_bar::search_terms("\u{10}\u{10}google\u{10}"), "google");
     assert!(matches!(&command_bar::rank("\u{10}google\u{10}", &[])[0].target,
-                     Target::Search { terms } if terms == "google"));
+                     Target::SearchTerms { terms } if terms == "google"));
     assert!(matches!(&command_bar::rank("https://exa\u{10}mple.com/\u{7}path", &[])[0].target,
                      Target::OpenUrl { url } if url == "https://example.com/path"));
     assert!(matches!(&command_bar::rank("\u{10}google.com\u{10}", &[])[0].target,
@@ -101,7 +101,7 @@ fn control_characters_never_reach_the_url() {
     assert!(matches!(&command_bar::rank("exa\u{10}mple.com", &[])[0].target,
                      Target::OpenUrl { url } if url == "https://example.com"));
     assert!(matches!(&command_bar::rank("\u{10}foo\nbar\u{10}", &[])[0].target,
-                     Target::Search { terms } if terms == "foo bar"));
+                     Target::SearchTerms { terms } if terms == "foo bar"));
     assert_eq!(command_bar::search_terms("google"), "google");
 }
 
@@ -119,7 +119,7 @@ fn line_breaks_are_a_space_in_a_search_and_dropped_in_an_address() {
     for typed in ["a.com\nb.com", "a.com\u{2028}b.com", "a.com\u{0085}b.com",
                   "a.com\u{b}b.com", "a.com\u{c}b.com"] {
         let rows = command_bar::rank(typed, &[]);
-        assert!(matches!(&rows[0].target, Target::Search { terms } if terms == "a.com b.com"),
+        assert!(matches!(&rows[0].target, Target::SearchTerms { terms } if terms == "a.com b.com"),
                 "typed: {typed:?}");
         assert_eq!(rows[0].title, "a.com b.com");
         assert_eq!(rows[0].subtitle, "Search");
@@ -148,7 +148,7 @@ fn extra_source_is_ranked_deduplicated_and_typed_row_comes_first() {
     let rows = command_bar::rank("extra", &[&Extra]);
     // The typed row is always first (D1); the source's rows follow, deduplicated by URL.
     assert_eq!(rows.len(), 2);
-    assert!(matches!(rows[0].target, Target::Search { .. }));
+    assert!(matches!(rows[0].target, Target::SearchTerms { .. }));
     assert_eq!(rows[1].score, 90.0);
     assert!(matches!(command_bar::rank("extra.test", &[&Extra])[0].target, Target::OpenUrl { .. }));
 }
@@ -246,7 +246,7 @@ fn archive_rows_are_gone_and_the_visible_rows_keep_their_scores() {
     // D2: the bar draws no archive rows at all — the Library owns the archive.
     let rows = Index::new(&ws, "one", 1000).query("archive probe", &[]).rows;
     assert!(!rows.iter().any(|s| s.url.as_deref() == Some("https://a.example.com")));
-    assert!(matches!(&rows[0].target, Target::Search { .. }));
+    assert!(matches!(&rows[0].target, Target::SearchTerms { .. }));
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn typed_url_and_search_cases() {
         let rows = command_bar::rank(input, &[]);
         match (&rows[0].target, expected) {
             (Target::OpenUrl { url }, Some(expected)) => assert_eq!(url, expected, "{input}"),
-            (Target::Search { terms }, None) => assert!(terms == input, "{input}"),
+            (Target::SearchTerms { terms }, None) => assert!(terms == input, "{input}"),
             _ => panic!("wrong target for {input}"),
         }
     }
@@ -328,7 +328,7 @@ fn empty_query_is_the_shown_space_s_own_recents_without_the_current_tab_or_favou
 #[test]
 fn typed_row_is_always_first_over_a_matching_row() {
     let search = command_bar::rank("query", &[&Extra]);
-    assert!(matches!(&search[0].target, Target::Search { .. }), "the typed row leads");
+    assert!(matches!(&search[0].target, Target::SearchTerms { .. }), "the typed row leads");
     assert!(matches!(&search[1].target, Target::Tab { id, .. } if id == "90"));
     assert_eq!(search.len(), 2);
     let url = command_bar::rank("example.org", &[&Extra]);
@@ -339,7 +339,7 @@ fn typed_row_is_always_first_over_a_matching_row() {
     let workspace = fixture();
     let index = Index::new(&workspace, "one", 0);
     let rows = index.query("Spec (renamed)", &[]).rows;
-    assert!(matches!(&rows[0].target, Target::Search { .. }));
+    assert!(matches!(&rows[0].target, Target::SearchTerms { .. }));
     assert!(matches!(&rows[1].target, Target::Tab { id, .. } if id == "tab-spec"));
 }
 
@@ -409,7 +409,7 @@ fn nonempty_results_are_limited_to_five_and_the_typed_row_counts() {
     let rows = command_bar::rank("query", &[&Many]);
     assert_eq!(rows.len(), 5);
     // The typed row takes one of the five (D1), so four candidates follow it.
-    assert!(matches!(&rows[0].target, Target::Search { .. }));
+    assert!(matches!(&rows[0].target, Target::SearchTerms { .. }));
     assert!(matches!(&rows[1].target, Target::Command { id } if id == "7"));
     assert!(matches!(&rows[4].target, Target::Command { id } if id == "4"));
 }
@@ -573,7 +573,7 @@ fn rows_group_as_open_tabs_then_history_then_commands() {
     let history = command_bar::HistorySource::new(&entries, 1_000_000);
     let rows = command_bar::rank_result("probe", &[&Fixed, &history], false).rows;
     let kinds: Vec<&str> = rows.iter().map(|s| match s.target {
-        Target::Search { .. } => "typed",
+        Target::SearchTerms { .. } => "typed",
         Target::Tab { .. } => "tab",
         Target::History { .. } => "history",
         Target::Command { .. } => "command",
@@ -604,7 +604,7 @@ fn an_exact_command_title_follows_the_typed_row_ahead_of_matching_tabs() {
     }
     let rows = Index::new(&ws, "one", 1000).query("set", &[]).rows;
     assert_eq!(rows.len(), 5, "the typed row keeps its place inside the five");
-    assert!(matches!(&rows[0].target, Target::Search { .. }));
+    assert!(matches!(&rows[0].target, Target::SearchTerms { .. }));
     assert!(matches!(&rows[1].target, Target::Command { id } if id == "settings"), "an exact command title follows the typed row");
     assert!(rows[2..].iter().all(|row| matches!(row.target, Target::Tab { .. })), "the tabs follow the command");
     assert_eq!(rows.iter().filter(|row| matches!(row.target, Target::Command { .. })).count(), 1, "one command is promoted");
@@ -641,7 +641,7 @@ fn only_one_command_is_promoted_so_short_queries_keep_their_tabs() {
     for (query, tabs, promoted) in [("sh", 3, "show_space_1"), ("sp", 3, "add_split_view")] {
         let rows = index.query(query, &[]).rows;
         assert_eq!(rows.len(), 5, "{query}: the five rows are full");
-        assert!(matches!(&rows[0].target, Target::Search { .. }), "{query}: the typed row leads");
+        assert!(matches!(&rows[0].target, Target::SearchTerms { .. }), "{query}: the typed row leads");
         assert!(matches!(&rows[1].target, Target::Command { id } if id == promoted), "{query}: one command at row 2");
         assert_eq!(rows.iter().filter(|row| matches!(row.target, Target::Command { .. })).count(), 1, "{query}: no second command");
         assert_eq!(rows[2..].iter().filter(|row| matches!(row.target, Target::Tab { .. })).count(), tabs, "{query}: the tabs show after it");
@@ -708,7 +708,7 @@ fn a_private_query_withholds_history_and_says_so() {
     let result = private.query("design tokens", &entries);
     assert!(result.private_window);
     assert!(!result.rows.iter().any(|s| matches!(s.target, Target::History { .. })), "no history rows in a private window");
-    assert!(result.rows.iter().any(|s| matches!(s.target, Target::Tab { .. } | Target::Search { .. })));
+    assert!(result.rows.iter().any(|s| matches!(s.target, Target::Tab { .. } | Target::SearchTerms { .. })));
     // The same query in a regular window keeps them.
     assert!(Index::new(&ws, "one", 1_000_000).private_window(false).query("design tokens", &entries).rows.iter().any(|s| matches!(s.target, Target::History { .. })));
     assert!(!command_bar::rank("design tokens", &[]).iter().any(|s| matches!(s.target, Target::History { .. })));
@@ -780,5 +780,5 @@ fn text_of_nothing_but_controls_behaves_like_an_empty_field() {
     // A query with any real character still gets its typed row.
     assert_eq!(command_bar::rank("\u{10}google\u{10}", &[]).len(), 1);
     assert!(matches!(&command_bar::rank("\u{10}google\u{10}", &[])[0].target,
-                     Target::Search { terms } if terms == "google"));
+                     Target::SearchTerms { terms } if terms == "google"));
 }

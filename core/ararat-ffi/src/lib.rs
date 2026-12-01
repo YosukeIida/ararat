@@ -2806,7 +2806,7 @@ impl From<ararat_core::command_bar::Target> for SuggestionTarget {
         match target {
             Target::Tab { id, space_id } => Self::Tab { id, space_id },
             Target::OpenUrl { url } => Self::OpenUrl { url },
-            Target::Search { terms } => Self::SearchTerms { terms },
+            Target::SearchTerms { terms } => Self::SearchTerms { terms },
             Target::Command { id } => Self::Command { id },
             Target::Space { id } => Self::Space { id },
             Target::Folder { id, space_id } => Self::Folder { id, space_id },

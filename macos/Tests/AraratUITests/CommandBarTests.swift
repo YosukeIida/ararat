@@ -142,26 +142,43 @@ func searchModeCommitsLiteralQueryAfterSessionArrives() {
 }
 
 @Test @MainActor
-func unavailableSearchKeepsInputAndAnEditedQueryIgnoresAnOlderResolution() {
+func unavailableSearchCanRetryAndAnEditedQueryIgnoresCancellation() throws {
     let controller = CommandBarController()
     let store = FakeCommandBarStore()
     var resolve: ((String?) -> Void)?
     controller.resolveSearchURL = { _, complete in resolve = complete }
-    controller.onCommit = { _, _, _ in Issue.record("An unavailable or stale search committed") }
+    var commits: [SuggestionTarget] = []
+    controller.onCommit = { row, _, _ in
+        if let row { commits.append(row.target) }
+    }
     controller.open(mode: .search, prefill: nil, store: store)
     controller.update(query: "first query")
     controller.commit(forceNewTab: false)
-    resolve?(nil)
+    let cancelFirst = try #require(resolve)
+    resolve = nil
+    cancelFirst(nil)
     #expect(controller.isOpen)
     #expect(controller.query == "first query")
     #expect(controller.searchUnavailable)
+    #expect(commits.isEmpty)
 
     controller.commit(forceNewTab: false)
+    let cancelRetry = try #require(resolve)
+    resolve = nil
     controller.update(query: "second query")
-    resolve?("https://search.example/?q=first+query")
+    controller.commit(forceNewTab: false)
+    let finishSecond = try #require(resolve)
+    resolve = nil
+    cancelRetry(nil)
     #expect(controller.isOpen)
     #expect(controller.query == "second query")
     #expect(!controller.searchUnavailable)
+    controller.commit(forceNewTab: false)
+    #expect(resolve == nil)
+    let url = "https://search.example/?q=second+query"
+    finishSecond(url)
+    #expect(commits == [.search(url: url)])
+    #expect(!controller.isOpen)
 }
 
 @Test @MainActor

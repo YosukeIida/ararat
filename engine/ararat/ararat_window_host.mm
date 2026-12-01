@@ -27,6 +27,7 @@
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/i18n/rtl.h"
@@ -36,6 +37,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/supports_user_data.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/timer/timer.h"
@@ -2729,7 +2731,15 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     std::move(resolve).Run();
     return;
   }
-  search_loaded_subscription_ = service->RegisterOnLoadedCallback(std::move(resolve));
+  // Post cancellation to avoid reentering the host while the subscription is being destroyed.
+  auto cancel = base::ScopedClosureRunner(base::BindPostTaskToCurrentDefault(
+      base::BindOnce(^{ completion(nil); })));
+  search_loaded_subscription_ = service->RegisterOnLoadedCallback(base::BindOnce(
+      [](base::ScopedClosureRunner cancel, base::OnceClosure resolve) {
+        (void)cancel.Release();
+        std::move(resolve).Run();
+      },
+      std::move(cancel), std::move(resolve)));
   service->Load();
 }
 

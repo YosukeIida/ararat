@@ -60,7 +60,7 @@ pub fn search_terms(query: &str) -> String {
 pub enum Target {
     Tab { id: String, space_id: Option<String> },
     OpenUrl { url: String },
-    Search { terms: String },
+    SearchTerms { terms: String },
     Command { id: String },
     Space { id: String },
     Folder { id: String, space_id: String },
@@ -531,7 +531,7 @@ fn typed_row(query: &str) -> Suggestion {
     } else {
         let text = search_text(&typed);
         let terms = text.trim().to_owned();
-        (text, Target::Search { terms })
+        (text, Target::SearchTerms { terms })
     };
     Suggestion { title, subtitle: if url_like { "Open URL" } else { "Search" }.into(), url: None, key: None, target, score: 0.0 }
 }
