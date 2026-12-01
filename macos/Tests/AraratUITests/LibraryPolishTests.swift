@@ -9,7 +9,7 @@ private func descendants(_ view: NSView) -> [NSView] {
 }
 
 @MainActor
-private func fixture() -> (NSWindow, SidebarView, SidebarContainerView, NSView) {
+private func fixture() -> (OffscreenKeyWindow, SidebarView, SidebarContainerView, NSView) {
     _ = NSApplication.shared
     let row = Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: "tab", title: "Tab", url: nil, depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "home", selectedId: "tab", spaces: [
@@ -21,7 +21,8 @@ private func fixture() -> (NSWindow, SidebarView, SidebarContainerView, NSView) 
     container.windowKey = { true }
     container.pressedButtons = { 0 }
     container.pointerLocation = { NSPoint(x: 2000, y: 300) }
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720), styleMask: [], backing: .buffered, defer: false)
+    let window = OffscreenKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720), styleMask: [], backing: .buffered, defer: false)
+    window.setKey(true)
     window.contentView = container
     container.layoutSubtreeIfNeeded()
     container.selectionChanged()
@@ -51,7 +52,10 @@ func libraryOpeningFocusesSearchOnceAfterButtonMotion() throws {
     sidebar.toggleLibrary()
     let search = try #require(descendants(sidebar).compactMap { $0 as? NSSearchField }.first)
     #expect(search.currentEditor() == nil)
+    window.setKey(false)
     container.finishMotion()
+    #expect(window.firstResponder === sidebar && search.currentEditor() == nil)
+    window.setKey(true)
     #expect(search.currentEditor() === window.firstResponder)
     window.makeFirstResponder(sidebar)
     container.finishMotion()
