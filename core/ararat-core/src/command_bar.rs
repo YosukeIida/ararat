@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn indexed_children_build_the_same_index_as_scanning_children() {
         let mut ws = crate::import::arc_sidebar(
-            include_str!("../tests/fixtures/arc-sidebar-synthetic.json"), None, None, None, None,
+            include_str!("../tests/fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None,
         ).unwrap().0;
         ws.show_space("one", "space-work").unwrap();
         for id in ["tab-a", "tab-b"] {
