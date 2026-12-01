@@ -2,7 +2,7 @@
 // P3, P4, P5, P7 and P8 are review 1's probe cases.
 
 use ararat_core::live::{Cause, CommandKind, Live, LiveTab, Strip, Transaction};
-use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Op, Record, Workspace};
+use ararat_core::model::{Item, ItemKind, Lifecycle, LittleWindowFrame, Membership, Op, Record, Workspace};
 use ararat_core::storage::Store;
 
 fn tab(ws: &mut Workspace, id: &str, parent: &str, url: &str) {
@@ -1429,28 +1429,35 @@ fn a_user_close_removes_the_id_from_the_kept_records() {
 
 // P5b (review 1 F6): a launch that opens a new window throws every kept record away, as a user's
 // close does one at a time, so nothing piles up across launches and a later Restore has no window
-// to bring back. Only Window records go: the spaces and their items stay.
+// to bring back. The spaces and their items stay.
 #[test]
-fn a_new_window_launch_discards_every_kept_window_record() {
+fn a_new_window_launch_keeps_the_newest_frame_and_discards_every_kept_window_record() {
     let mut ws = workspace();
     ws.windows.get_mut("one").unwrap().changed_at = 0;
     ws.show_space("older", "space-work").unwrap();
     ws.windows.get_mut("older").unwrap().changed_at = 100;
     ws.show_space("newer", "space-work").unwrap();
     ws.windows.get_mut("newer").unwrap().changed_at = 200;
+    let older = LittleWindowFrame { x: 0., y: 0., width: 600., height: 400. };
+    let newer = LittleWindowFrame { width: 1400., height: 900., ..older };
+    ws.last_closed_window_frame = Some(older);
+    ws.windows.get_mut("older").unwrap().frame = Some(older);
+    ws.windows.get_mut("newer").unwrap().frame = Some(newer);
     let spaces = ws.spaces.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
     let items = ws.items.len();
     assert_eq!(ws.kept_windows().len(), 3);
 
+    let mut peer = ws.clone();
     let ops = ws.discard_kept_windows();
-    assert_eq!(ops.len(), 3);
-    assert!(ops.iter().all(|op| matches!(op, Op::Delete(ararat_core::model::Kind::Window, _))));
+    assert_eq!(ops.len(), 4);
+    assert_eq!(ops[0], Op::Put(Record::LastClosedWindow(newer)));
+    assert!(ops[1..].iter().all(|op| matches!(op, Op::Delete(ararat_core::model::Kind::Window, _))));
+    assert_eq!(ws.last_closed_window_frame, Some(newer));
     assert!(ws.kept_windows().is_empty());
     assert!(ws.windows.is_empty());
     assert_eq!(ws.spaces.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), spaces);
     assert_eq!(ws.items.len(), items);
     // A peer that applies the batch agrees, and a second call writes nothing.
-    let mut peer = ws.clone();
     for op in &ops { peer.apply(op); }
     assert_eq!(peer, ws);
     assert!(ws.discard_kept_windows().is_empty());
