@@ -159,6 +159,9 @@ func progressShowsTheWorkInItsActualOrder() throws {
     var steps: [String] = []
     model.onChange = {
         controller.checkRender()
+        if model.stage == .checkingImport {
+            #expect(probe.title == "Choose what comes along")
+        }
         if let step = model.currentImportStep { steps.append(step) }
     }
     defer { model.onChange = nil }
@@ -344,17 +347,80 @@ func aMissingSidebarDirectoryStopsBeforeTheDefaultBrowserStep() throws {
     #expect(setter.calls == 0)
 }
 
+@Test @MainActor
+func arcNotInstalledIsReportedOnTheImportStep() throws {
+    final class MissingArc: OnboardingSourceDetector {
+        func isArcInstalled() -> Bool { false }
+    }
+    let model = OnboardingModel(storePath: "", data: OnboardingFixtures.showcase,
+                                detector: MissingArc(), defaultBrowser: FakeSetter())
+    let controller = OnboardingWindowController(model: model)
+    let probe = try #require(controller.checkProbe())
+    model.advance(); model.advance(); model.advance()
+    #expect(probe.title == "Arc was not found on this Mac")
+    #expect(model.dotIndex == 2)
+    #expect(probe.buttonTitle("onboarding-start-fresh") == "Start Without Import")
+}
+
+@Test @MainActor
+func goingBackChecksTheArcFilesAgainAndIgnoresAbandonedChecks() async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let sidebar = directory.appendingPathComponent("StorableSidebar.json")
+    try OnboardingFixtures.showcaseSidebar.write(to: sidebar, atomically: true, encoding: .utf8)
+    let workspace = WorkspaceAdapter(windowID: "onboarding")
+    let model = OnboardingModel(storePath: directory.appendingPathComponent("onboarding.sqlite").path,
+                                workspace: workspace, arcDirectory: directory,
+                                detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
+                                workspaceChanged: {})
+    func drainChecks() async {
+        await withCheckedContinuation { continuation in
+            workspace.enqueue({}) { _ in continuation.resume() }
+        }
+    }
+
+    model.advance(); model.advance(); model.advance()
+    await drainChecks()
+    try #require(model.stage == .defaultBrowser)
+    model.goBack()
+    #expect(model.stage == .whatToImport)
+    try FileManager.default.removeItem(at: sidebar)
+    model.advance()
+    #expect(model.stage == .checkingImport)
+    await drainChecks()
+    #expect(model.stage == .importUnavailable("StorableSidebar.json was not found."))
+
+    model.advance()
+    model.goBack()
+    #expect(model.stage == .source)
+    await drainChecks()
+    #expect(model.stage == .source)
+
+    model.advance(); model.advance()
+    model.goBack()
+    workspace.enqueue({
+        try OnboardingFixtures.showcaseSidebar.write(to: sidebar, atomically: true, encoding: .utf8)
+    }) { result in
+        #expect((try? result.get()) != nil)
+    }
+    model.advance(); model.advance()
+    await drainChecks()
+    #expect(model.stage == .defaultBrowser)
+}
+
 /// Screen 8: the sidebar imports and the sibling file's error is a report field; the screen names
 /// the field, and Continue reaches the done screen with the counts.
 @Test @MainActor
 func aSiblingFileErrorLandsOnTheWarningScreen() throws {
-    let (model, directory) = try onboardingTestModel(OnboardingFixtures.badKeyBindings)
+    let setter = FakeSetter()
+    let (model, directory) = try onboardingTestModel(OnboardingFixtures.badKeyBindings, setter: setter)
     defer { try? FileManager.default.removeItem(at: directory) }
     model.advance(); model.advance(); model.advance()
     #expect(model.stage == .reviewPartialImport("StorableKeyBindings.json: unsupported key bindings version"))
     model.advance()
     #expect(model.stage == .defaultBrowser)
-    model.notNow()
+    model.setAsDefault()
+    #expect(model.stage == .progress && setter.calls == 0)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     guard case .siblingFile(let message) = model.stage else {
         Issue.record("expected the sibling-file stage, got \(model.stage)")
@@ -362,12 +428,13 @@ func aSiblingFileErrorLandsOnTheWarningScreen() throws {
     }
     #expect(message == "StorableKeyBindings.json: unsupported key bindings version")
     #expect(model.summary?.spaces == 3)
+    #expect(setter.calls == 1 && model.defaultBrowserCalls == 1)
     let controller = OnboardingWindowController(model: model)
     let probe = try #require(controller.checkProbe())
     #expect(probe.buttonTitle("onboarding-continue") == "Keep What Came In")
     #expect(probe.buttonTitle("onboarding-start-fresh") == nil)
     model.continueAfterSiblingWarning()
-    #expect(model.stage == .done)
+    #expect(model.stage == .done && setter.calls == 1)
 }
 
 @Test @MainActor
@@ -394,7 +461,8 @@ func aWorkspaceFailureDoesNotRequestTheDefaultBrowserChange() throws {
     let directory = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let setter = FakeSetter()
-    let model = OnboardingModel(storePath: directory.path, data: OnboardingFixtures.showcase, defaultBrowser: setter)
+    let model = OnboardingModel(storePath: directory.path, data: OnboardingFixtures.showcase,
+                                detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: setter)
     model.advance(); model.advance(); model.advance()
     #expect(model.stage == .defaultBrowser)
     model.setAsDefault()

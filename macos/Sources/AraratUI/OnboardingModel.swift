@@ -197,6 +197,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     private var prepareDirectory: ((@escaping WorkspaceAdapter.Completion<(ArcImportFiles, String?)>) -> Void)?
     private var importIntoWorkspace: ((ArcImportFiles) -> Void)?
     private var preparedFiles: ArcImportFiles?
+    private var importCheckGeneration = 0
     private var wantsDefaultBrowser = false
     public var usesArcDirectory: Bool { prepareDirectory != nil }
 
@@ -206,6 +207,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     }
 
     static let keepImportedTitle = "Keep What Came In"
+    static let arcNotFoundMessage = "Arc was not found on this Mac"
 
     public init(storePath: String, data: OnboardingData,
                 detector: OnboardingSourceDetector = LaunchServicesSourceDetector(),
@@ -298,7 +300,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public func goBack() {
         switch stage {
         case .source: stage = .welcome
-        case .whatToImport, .importUnavailable, .reviewPartialImport:
+        case .whatToImport, .checkingImport:
             preparedFiles = nil
             stage = .source
         case .defaultBrowser: stage = .whatToImport
@@ -332,9 +334,15 @@ public final class OnboardingModel: NSObject, ObservableObject {
 
     private func checkImportFiles() {
         preparedFiles = nil
+        guard arcInstalled else {
+            stage = .importUnavailable(Self.arcNotFoundMessage)
+            return
+        }
+        importCheckGeneration += 1
+        let generation = importCheckGeneration
         stage = .checkingImport
         let checked: WorkspaceAdapter.Completion<(ArcImportFiles, String?)> = { [weak self] result in
-            guard let self, self.stage == .checkingImport else { return }
+            guard let self, self.stage == .checkingImport, self.importCheckGeneration == generation else { return }
             switch result {
             case .success(let (files, warning)):
                 self.preparedFiles = files
@@ -393,11 +401,13 @@ public final class OnboardingModel: NSObject, ObservableObject {
         self.report = report
         summary = OnboardingSummary(report: report)
         lines = Self.reportLines(report) + data.fixturePasswordResults.flatMap(\.reportLines)
-        if let warning = warning ?? Self.siblingError(report) {
-            stage = .siblingFile(warning)
-        } else {
-            completeImport()
+        preparedFiles = nil
+        if wantsDefaultBrowser {
+            wantsDefaultBrowser = false
+            defaultBrowser.requestDefaultBrowser()
+            defaultBrowserCalls += 1
         }
+        stage = (warning ?? Self.siblingError(report)).map { .siblingFile($0) } ?? .done
     }
 
     public func retry() {
@@ -408,16 +418,6 @@ public final class OnboardingModel: NSObject, ObservableObject {
     /// Screen 8's "Continue": the counts the import produced.
     public func continueAfterSiblingWarning() {
         guard case .siblingFile = stage else { return }
-        completeImport()
-    }
-
-    private func completeImport() {
-        preparedFiles = nil
-        if wantsDefaultBrowser {
-            wantsDefaultBrowser = false
-            defaultBrowser.requestDefaultBrowser()
-            defaultBrowserCalls += 1
-        }
         stage = .done
     }
 

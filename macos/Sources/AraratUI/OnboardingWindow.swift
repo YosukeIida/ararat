@@ -206,6 +206,7 @@ final class OnboardingContentView: NSView {
         let height = bounds.height > 0 ? bounds.height : OnboardingMetrics.size.height
         let contentWidth = width - OnboardingMetrics.margin * 2
         let footerY = height - OnboardingMetrics.bottom - OnboardingMetrics.footerHeight
+        let importTitle = model.usesArcDirectory ? "What comes along" : "Choose what comes along"
         var y = OnboardingMetrics.top
 
         switch model.stage {
@@ -221,7 +222,7 @@ final class OnboardingContentView: NSView {
             let card = card(rows: rows, x: OnboardingMetrics.margin, y: y, width: contentWidth)
             addSubview(card)
         case .whatToImport:
-            title(model.usesArcDirectory ? "What comes along" : "Choose what comes along", width: width, y: &y)
+            title(importTitle, width: width, y: &y)
             body("Spaces keep their order, folders and looks. Keyboard shortcuts are counted in the report, not imported.", width: width, y: &y)
             y += 16
             let column = (contentWidth - OnboardingMetrics.columnGap) / 2
@@ -237,13 +238,16 @@ final class OnboardingContentView: NSView {
             let alsoCard = card(rows: alsoRows(), x: OnboardingMetrics.margin + column + OnboardingMetrics.columnGap, y: y, width: column)
             addSubview(alsoCard)
         case .checkingImport:
-            title("What comes along", width: width, y: &y)
+            title(importTitle, width: width, y: &y)
             currentImportStep(y: y, width: contentWidth)
         case .importUnavailable(let message):
-            title("Ararat couldn’t read your Arc data", width: width, y: &y)
+            let arcNotFound = message == OnboardingModel.arcNotFoundMessage
+            title(arcNotFound ? message : "Ararat couldn’t read your Arc data", width: width, y: &y)
             body("You can start using Ararat without importing.", width: width, y: &y)
-            y += 16
-            addSubview(detail(message, id: "onboarding-error", color: OnboardingColor.danger, y: y, width: contentWidth))
+            if !arcNotFound {
+                y += 16
+                addSubview(detail(message, id: "onboarding-error", color: OnboardingColor.danger, y: y, width: contentWidth))
+            }
         case .reviewPartialImport(let message):
             title("One Arc file couldn’t be read", width: width, y: &y)
             body("You can still import your spaces and the rest of your Arc data.", width: width, y: &y)
