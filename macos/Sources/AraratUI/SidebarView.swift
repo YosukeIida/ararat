@@ -3793,11 +3793,13 @@ extension SidebarView: NSMenuDelegate {
         let generation = renameGeneration
         createFolder(in: container) { [weak self, weak origin = window] id in
             guard let self, let origin, self.window === origin, self.renameGeneration == generation else { return }
+            let wasKey = origin.isKeyWindow
             self.deferredFocus.request(from: self) { [weak self] window in
-                guard let self, self.renameGeneration == generation, self.renamingID == nil,
-                      self.spaceRenameField == nil, !self.libraryOpen, !self.createSpaceOpen,
+                guard let self, self.renameGeneration == generation,
                       self.rowViews[id]?.row.kind == .folder,
-                      WorkspaceCommands.allowsPageCommand(window.firstResponder) else { return }
+                      wasKey || (self.renamingID == nil && self.spaceRenameField == nil &&
+                                 !self.libraryOpen && !self.createSpaceOpen &&
+                                 WorkspaceCommands.allowsPageCommand(window.firstResponder)) else { return }
                 self.beginRename(id: id)
             }
         }

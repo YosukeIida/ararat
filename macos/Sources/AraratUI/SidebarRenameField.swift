@@ -36,12 +36,14 @@ final class SidebarRenameField: NSTextField, NSTextFieldDelegate {
             self.submitting = false
             if success { self.dismiss() }
             else if let origin, self.window === origin {
+                let wasKey = origin.isKeyWindow
                 self.deferredFocus.request(from: self) { [weak self] window in
-                    guard let self, !self.finished, !self.isHiddenOrHasHiddenAncestor else { return }
-                    if WorkspaceCommands.allowsPageCommand(window.firstResponder) ||
-                        window.firstResponder === self || window.firstResponder === self.currentEditor() {
-                        window.makeFirstResponder(self)
-                    }
+                    guard let self, !self.finished,
+                          wasKey || (!self.isHiddenOrHasHiddenAncestor &&
+                                     (WorkspaceCommands.allowsPageCommand(window.firstResponder) ||
+                                      window.firstResponder === self || window.firstResponder === self.currentEditor()))
+                    else { return }
+                    window.makeFirstResponder(self)
                 }
             }
         }

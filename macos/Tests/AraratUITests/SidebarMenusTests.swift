@@ -356,22 +356,35 @@ func renameCommitsCancelsClearsAndRefusesEmptyFolder() throws {
 
 @Test @MainActor
 func newFolderWaitsForTheSameKeyWindowAndAnAvailableRenameTarget() throws {
-    for outcome in ["immediate", "deferred", "removed", "another rename"] {
+    for outcome in ["immediate", "immediate during rename", "deferred", "removed", "another rename"] {
         let f = try MenuFixture(); defer { f.dispose() }
+        let immediate = outcome.hasPrefix("immediate")
         let edit = try #require(f.sidebar.onItemEdit)
         var complete: (() -> Void)?
         f.sidebar.onItemEdit = { request, done in complete = { edit(request, done) } }
         f.window.setKey(true)
         #expect(f.window.makeFirstResponder(f.sidebar))
-        try invoke(f.sidebar.newSpaceMenu, "New Folder")
-        if outcome != "immediate" { f.window.setKey(false) }
+        let existing = try f.view("folder-docs")
+        if outcome == "immediate during rename" {
+            f.sidebar.beginRename(id: existing.row.id)
+            let field = try #require(existing.renameField)
+            field.stringValue = "Sources"
+            #expect(field.currentEditor() === f.window.firstResponder)
+        }
+        try invoke(f.sidebar.emptyAreaMenu(), "New Folder")
+        if !immediate { f.window.setKey(false) }
         let finish = try #require(complete)
+        f.sidebar.onItemEdit = edit
         finish()
         let id = try #require(f.space.pinned.first { $0.title == "Untitled" }?.id)
-        if outcome == "immediate" {
+        if immediate {
             #expect(f.sidebar.renamingID == id)
             let field = try #require(f.view(id).renameField)
             #expect(field.currentEditor() === f.window.firstResponder)
+            if outcome == "immediate during rename" {
+                #expect(existing.renameField == nil)
+                #expect(try f.row(existing.row.id).title == "Sources")
+            }
             continue
         }
         #expect(f.window.firstResponder === f.sidebar)
@@ -415,6 +428,46 @@ func renameFailureRestoresFocusWhenTheWindowBecomesKey() throws {
     #expect(field.stringValue == "Sources")
     f.window.setKey(true)
     #expect(field.currentEditor() === f.window.firstResponder)
+}
+
+@Test @MainActor
+func renameFailureRefocusesTheFieldInAKeyWindow() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    f.window.setKey(true)
+    let otherField = NSTextField(string: "Other")
+    f.sidebar.addSubview(otherField)
+    var complete: ((WorkspaceSnapshot?) -> Void)?
+    f.sidebar.onItemEdit = { _, done in complete = done }
+    f.sidebar.beginRename(id: "folder-docs")
+    let field = try #require(f.view("folder-docs").renameField)
+    field.stringValue = "Sources"
+    field.finish(commit: true)
+    try #require(f.window.makeFirstResponder(otherField))
+    let editor = try #require(otherField.currentEditor())
+    #expect(f.window.firstResponder === editor)
+    let finish = try #require(complete)
+    finish(nil)
+    #expect(field.stringValue == "Sources")
+    #expect(field.currentEditor() === f.window.firstResponder)
+}
+
+@Test @MainActor
+func createSpaceFocusWaitsForTheKeyWindowAndAnOpenForm() throws {
+    for closeBeforeActivation in [false, true] {
+        let f = try MenuFixture(); defer { f.dispose() }
+        try #require(f.window.makeFirstResponder(f.sidebar))
+        f.sidebar.setCreateSpaceOpen(true)
+        let name = try #require(descendants(f.sidebar).compactMap { $0 as? NSTextField }
+            .first { $0.placeholderString == "Name" })
+        #expect(f.window.firstResponder === f.sidebar)
+        if closeBeforeActivation { f.sidebar.setCreateSpaceOpen(false, scrolling: true) }
+        f.window.setKey(true)
+        if closeBeforeActivation {
+            #expect(f.window.firstResponder === f.sidebar)
+        } else {
+            #expect(name.currentEditor() === f.window.firstResponder)
+        }
+    }
 }
 
 @Test @MainActor
