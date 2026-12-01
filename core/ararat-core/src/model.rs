@@ -2,6 +2,12 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHILDREN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static CHILDREN_BY_PARENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub type Id = String;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -434,6 +440,8 @@ impl Workspace {
     }
 
     pub fn children(&self, parent: &str) -> Vec<&Item> {
+        #[cfg(test)]
+        CHILDREN_SCANS.with(|scans| scans.set(scans.get() + 1));
         let mut children: Vec<_> = self
             .items
             .values()
@@ -444,6 +452,8 @@ impl Workspace {
     }
 
     pub(crate) fn children_by_parent(&self) -> HashMap<&str, Vec<&Item>> {
+        #[cfg(test)]
+        CHILDREN_BY_PARENT_SCANS.with(|scans| scans.set(scans.get() + 1));
         let mut by_parent: HashMap<_, Vec<_>> = HashMap::new();
         for item in self.items.values() {
             if let Some(parent) = item.membership.parent.as_deref() {

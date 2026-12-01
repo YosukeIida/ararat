@@ -228,8 +228,7 @@ impl Index {
             });
             (entry, key)
         }).collect();
-        let recent = shown_space.and_then(|id| ws.spaces.iter().find(|space| space.id == id))
-            .map_or_else(Vec::new, |space| recent_tabs_in_space(ws, space, current, ROW_LIMIT, children));
+        let recent = recent_tabs(ws, window, ROW_LIMIT, children);
         Self { entries, recent, now, private_window: false }
     }
 
@@ -429,10 +428,15 @@ pub const SWITCHER_LIMIT: usize = 5;
 /// The empty query's list and the ⌃Tab switcher's list (D4): the shown space's most recently
 /// selected tabs, newest first, with the selected tab and the shown split's members left out.
 /// Unloaded tabs take part; the list is limited to pinned and Today.
-pub fn recent_tabs(ws: &Workspace, window: &str, limit: usize) -> Vec<Suggestion> {
+pub fn recent_tabs<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEndedIterator>>(
+    ws: &'a Workspace,
+    window: &str,
+    limit: usize,
+    children: impl Fn(&str) -> C,
+) -> Vec<Suggestion> {
     ws.shown_space(window)
         .and_then(|id| ws.spaces.iter().find(|space| space.id == id))
-        .map_or_else(Vec::new, |space| recent_tabs_in_space(ws, space, ws.selected(window), limit, |parent| ws.children(parent)))
+        .map_or_else(Vec::new, |space| recent_tabs_in_space(ws, space, ws.selected(window), limit, children))
 }
 
 fn recent_tabs_in_space<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEndedIterator>>(
@@ -554,6 +558,7 @@ fn typed_row(query: &str) -> Suggestion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
 
     #[test]
     fn indexed_children_build_the_same_index_as_scanning_children() {
@@ -574,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn index_build_looks_up_children_linearly_at_ten_thousand_tabs() {
+    fn index_new_scans_items_once_at_ten_thousand_tabs() {
         let mut ws = Workspace::default();
         ws.create_space("one", "Work", "work").unwrap();
         let parent = ws.spaces[0].today.clone();
@@ -596,14 +601,11 @@ mod tests {
                 archive: None,
             });
         }
-        let by_parent = ws.children_by_parent();
-        let lookups = std::cell::Cell::new(0);
-        let index = Index::build(&ws, "one", 0, |parent| {
-            lookups.set(lookups.get() + 1);
-            by_parent.get(parent).into_iter().flatten().copied()
-        });
-        let roots = 4 + usize::from(ws.spaces[0].favorites.is_some());
-        assert_eq!(lookups.get(), 2 * tab_count + roots);
+        CHILDREN_SCANS.set(0);
+        CHILDREN_BY_PARENT_SCANS.set(0);
+        let index = Index::new(&ws, "one", 0);
+        assert_eq!(CHILDREN_SCANS.get(), 0, "full scans in Workspace::children");
+        assert_eq!(CHILDREN_BY_PARENT_SCANS.get(), 1, "full scans in Workspace::children_by_parent");
         assert_eq!(index.entries.iter().filter(|(entry, _)| matches!(entry.suggestion.target, Target::Tab { .. })).count(), tab_count);
         assert_eq!(index.recent.len(), ROW_LIMIT);
     }
