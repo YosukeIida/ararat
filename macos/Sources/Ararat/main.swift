@@ -3365,6 +3365,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
             host.profileDirectory() == capturedProfile, self.snapshot.shownSpaceId == capturedSpace else { return }
       guard let row else { return }
       switch row.target {
+      case .searchTerms: return
       case .openUrl(let url), .search(let url), .history(let url):
         if let external = URL(string: url), ["mailto", "tel"].contains(external.scheme?.lowercased() ?? "") {
           if !NSWorkspace.shared.open(external) {
@@ -3443,7 +3444,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
         }
       }
     }
-    presenter.connectSearchSuggestions(to: host)
+    presenter.connectSearch(to: host)
     if !isPrivateWindow {
       presenter.connectFavicons(to: host, profile: capturedProfile) { [weak self] space in
         self?.snapshot.spaces.first { $0.id == space }?.profileName
@@ -5957,19 +5958,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         }
       }
     case 20:
-      guard !host.checkKeyboardDevTools() else { return }
+      guard !host.checkKeyboardDevTools(), host.checkUseSearchSuggestionFixture(port) else { return }
       send("search", "f", 3, [.command, .option])
       browserCheckPhase = 21
     case 21:
       guard let presenter = commandPresenter, presenter.controller.mode == .search else { return }
-      let commit = presenter.controller.onCommit
-      presenter.controller.onCommit = { row, mode, forceNew in
-        guard let row, case .search(let url) = row.target,
-              url == "https://www.google.com/search?q=example.com" else { return }
-        let fixture = Suggestion(title: row.title, subtitle: row.subtitle, url: nil, key: nil,
-          target: .search(url: "http://127.0.0.1:\(port)/search?q=example.com"), score: row.score)
-        commit(fixture, mode, forceNew)
-      }
       if screen {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("example.com", forType: .string)
@@ -5978,8 +5971,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       } else {
         presenter.controller.update(query: "example.com")
         guard let row = presenter.controller.result.rows.first else { return }
-        guard case .search(let url) = row.target, url == "https://www.google.com/search?q=example.com" else {
-          fail("forced search URL"); return
+        guard row.target == .searchTerms(terms: "example.com") else {
+          fail("forced search terms"); return
         }
         presenter.controller.commit(forceNewTab: false)
       }

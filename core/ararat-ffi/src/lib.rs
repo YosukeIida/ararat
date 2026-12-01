@@ -2799,6 +2799,7 @@ pub enum SuggestionTarget {
     Tab { id: String, space_id: Option<String> },
     OpenUrl { url: String },
     Search { url: String },
+    SearchTerms { terms: String },
     Command { id: String },
     Space { id: String },
     Folder { id: String, space_id: String },
@@ -2813,7 +2814,7 @@ impl From<ararat_core::command_bar::Target> for SuggestionTarget {
         match target {
             Target::Tab { id, space_id } => Self::Tab { id, space_id },
             Target::OpenUrl { url } => Self::OpenUrl { url },
-            Target::Search { url } => Self::Search { url },
+            Target::SearchTerms { terms } => Self::SearchTerms { terms },
             Target::Command { id } => Self::Command { id },
             Target::Space { id } => Self::Space { id },
             Target::Folder { id, space_id } => Self::Folder { id, space_id },
@@ -2852,8 +2853,8 @@ pub struct CommandBarResult {
 
 #[uniffi::export]
 impl CommandBarSession {
-    pub fn search_url(&self, text: String) -> String {
-        ararat_core::command_bar::search_url(&text)
+    pub fn search_terms(&self, text: String) -> String {
+        ararat_core::command_bar::search_terms(&text)
     }
 
     pub fn query(&self, text: String, history: Vec<HistoryEntry>) -> CommandBarResult {

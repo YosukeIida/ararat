@@ -525,7 +525,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             FileHandle.standardError.write(Data("ararat-trace: little-window submit store_ready_at_submission=\(presenter?.controller.storeReadyAtSubmission == true)\n".utf8))
             self?.commit(suggestion, mode: mode)
         }
-        presenter.connectSearchSuggestions(to: host)
+        presenter.connectSearch(to: host)
         presenter.connectFavicons(to: host, profile: host.profileDirectory())
         self.presenter = presenter
         checkActions["command_bar", default: 0] += 1
@@ -711,7 +711,7 @@ final class LittleWindowCommandStore: CommandBarStore {
         result.rows = Array(result.rows.prefix(1))
         return result
     }
-    func searchURL(_ text: String) -> String { session.searchUrl(text: text) }
+    func searchTerms(_ text: String) -> String { session.searchTerms(text: text) }
 }
 
 /// The Link copied toast: the board's 36 pt dark bar at the bottom centre of the page.

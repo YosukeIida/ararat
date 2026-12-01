@@ -114,7 +114,7 @@ func littleWindowFixtureAndWebAddressAreOpenURLInTheRealStore() throws {
         #expect(!URLFieldContent(url: url, hasTab: true).showsPlaceholder)
     }
     bar.update(query: "data:text/html,<title>Little Window page</title>")
-    if case .search = bar.result.rows.first?.target {} else { Issue.record("The old fixture must be classified as search") }
+    if case .searchTerms = bar.result.rows.first?.target {} else { Issue.record("The old fixture must be classified as search") }
     bar.update(query: "https://example.test/")
     bar.commit(forceNewTab: false)
     #expect(bar.storeReadyAtSubmission)

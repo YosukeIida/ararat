@@ -60,7 +60,7 @@ private final class CommandFaviconStore: CommandBarStore {
         CommandBarResult(rows: rows, privateWindow: false)
     }
 
-    func searchURL(_ text: String) -> String { text }
+    func searchTerms(_ text: String) -> String { text }
 }
 
 @MainActor

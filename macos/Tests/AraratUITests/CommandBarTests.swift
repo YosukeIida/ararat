@@ -66,7 +66,7 @@ private final class FakeCommandBarStore: CommandBarStore {
         lastHistory = history
         return (!history.isEmpty ? resultsWithHistory : nil) ?? results[text] ?? CommandBarResult(rows: [], privateWindow: false)
     }
-    func searchURL(_ text: String) -> String { "search:" + text }
+    func searchTerms(_ text: String) -> String { text }
 }
 
 @Test @MainActor
@@ -120,6 +120,11 @@ func commandBarFocusIsSynchronous() throws {
 func searchModeCommitsLiteralQueryAfterSessionArrives() {
     let controller = CommandBarController()
     let store = FakeCommandBarStore()
+    var resolve: ((String?) -> Void)?
+    controller.resolveSearchURL = { terms, complete in
+        #expect(terms == "example.com & 日本")
+        resolve = complete
+    }
     controller.open(mode: .search, prefill: nil, store: nil)
     controller.update(query: "example.com & 日本")
     var target: SuggestionTarget?
@@ -127,8 +132,53 @@ func searchModeCommitsLiteralQueryAfterSessionArrives() {
     controller.commit(forceNewTab: false)
     #expect(controller.isOpen)
     controller.applyStore(store)
-    #expect(target == .search(url: "search:example.com & 日本"))
+    #expect(target == nil)
+    #expect(controller.isOpen)
+    let url = "https://search.example/?q=example.com+%26+%E6%97%A5%E6%9C%AC"
+    resolve?(url)
+    #expect(target == .search(url: url))
+    #expect(!controller.isOpen)
     #expect(store.queries.isEmpty)
+}
+
+@Test @MainActor
+func unavailableSearchCanRetryAndAnEditedQueryIgnoresCancellation() throws {
+    let controller = CommandBarController()
+    let store = FakeCommandBarStore()
+    var resolve: ((String?) -> Void)?
+    controller.resolveSearchURL = { _, complete in resolve = complete }
+    var commits: [SuggestionTarget] = []
+    controller.onCommit = { row, _, _ in
+        if let row { commits.append(row.target) }
+    }
+    controller.open(mode: .search, prefill: nil, store: store)
+    controller.update(query: "first query")
+    controller.commit(forceNewTab: false)
+    let cancelFirst = try #require(resolve)
+    resolve = nil
+    cancelFirst(nil)
+    #expect(controller.isOpen)
+    #expect(controller.query == "first query")
+    #expect(controller.searchUnavailable)
+    #expect(commits.isEmpty)
+
+    controller.commit(forceNewTab: false)
+    let cancelRetry = try #require(resolve)
+    resolve = nil
+    controller.update(query: "second query")
+    controller.commit(forceNewTab: false)
+    let finishSecond = try #require(resolve)
+    resolve = nil
+    cancelRetry(nil)
+    #expect(controller.isOpen)
+    #expect(controller.query == "second query")
+    #expect(!controller.searchUnavailable)
+    controller.commit(forceNewTab: false)
+    #expect(resolve == nil)
+    let url = "https://search.example/?q=second+query"
+    finishSecond(url)
+    #expect(commits == [.search(url: url)])
+    #expect(!controller.isOpen)
 }
 
 @Test @MainActor
@@ -171,6 +221,7 @@ func commandBarCommitSurvivesPresenterReleaseOnClose() {
     presenter?.onCommit = { _, _, _ in committed = true }
     presenter?.open(mode: .search, prefill: nil)
     let controller = presenter!.controller
+    controller.resolveSearchURL = { _, complete in complete("https://search.example/?q=example.com") }
     controller.update(query: "example.com")
     presenter?.applyStore(FakeCommandBarStore())
     controller.commit(forceNewTab: false)
@@ -534,12 +585,12 @@ func openUrlSearchRowsCreateTodayTabsAndCommandLEditsTheCurrentTab() async throw
     let createdSpace = try #require(harness.snapshot.spaces.first { $0.id == shown })
     #expect(createdSpace.today.first?.id == createdId && createdSpace.today.first?.url == "https://example.test/from-bar")
 
-    // A Search row creates a tab with the engine URL (the Google constant).
-    harness.commitCommandBar(barRow("hello world", target: .search(url: "https://www.google.com/search?q=hello+world")), mode: .newTab, forceNewTab: false)
+    // A Search row creates a tab with the resolved engine URL.
+    harness.commitCommandBar(barRow("hello world", target: .search(url: "https://search.example/?q=hello%20world")), mode: .newTab, forceNewTab: false)
     try await waitUntil { harness.snapshot.selectedId != createdId }
     let searchId = try #require(harness.snapshot.selectedId)
     let searchSpace = try #require(harness.snapshot.spaces.first { $0.id == shown })
-    #expect(searchSpace.today.first?.id == searchId && searchSpace.today.first?.url == "https://www.google.com/search?q=hello+world")
+    #expect(searchSpace.today.first?.id == searchId && searchSpace.today.first?.url == "https://search.example/?q=hello%20world")
 
     // ⌘L (editURL) sends the URL to the current tab instead of creating one.
     harness.commitCommandBar(barRow("example.test/edited", target: .openUrl(url: "https://example.test/edited")), mode: .editURL, forceNewTab: false)
@@ -892,7 +943,7 @@ func clickingTheURLFieldRequestsEditURL() {
 @Test @MainActor
 func historyReplyKeepsTheSelectedCommand() {
     let store = FakeCommandBarStore()
-    let typed = barRow("set", target: .search(url: "search:set"))
+    let typed = barRow("set", target: .searchTerms(terms: "set"))
     let command = barRow("Settings…", target: .command(id: "settings"))
     let history = barRow("Setting page", target: .history(url: "https://example.test"))
     store.results["set"] = CommandBarResult(rows: [typed, command], privateWindow: false)
@@ -928,15 +979,15 @@ func searchModeShowsNoRowWhenTheQueryCleansToNothing() {
     #expect(controller.result.rows.count == 1)
 }
 
-/// A store whose search URL is empty exactly when the text has no real characters, as core's
-/// `search_url` now answers.
+/// A store whose search terms are empty exactly when the text has no real characters, as core's
+/// `search_terms` now answers.
 @MainActor
 private final class EmptyCleaningCommandBarStore: CommandBarStore {
     func query(_ text: String, history: [HistoryEntry]) -> CommandBarResult { CommandBarResult(rows: [], privateWindow: false) }
-    func searchURL(_ text: String) -> String {
+    func searchTerms(_ text: String) -> String {
         // Core's answer for this test's inputs: a text with no letter, digit or dot cleans to
         // nothing.
-        text.contains { $0.isLetter || $0.isNumber || $0 == "." } ? "search:" + text : ""
+        text.contains { $0.isLetter || $0.isNumber || $0 == "." } ? text : ""
     }
 }
 

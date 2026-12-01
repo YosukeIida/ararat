@@ -343,6 +343,7 @@ typedef struct {
 // checks read it, and so does `settings-general` (P5b): the pane's folder and switch are only
 // proved to reach Chromium by reading them back here.
 - (NSDictionary<NSString*, id>*)downloadsCheckSettings;
+- (void)resolveSearchURL:(NSString*)text completion:(void (^)(NSString* _Nullable))completion;
 - (void)querySearchSuggestions:(NSString*)text completion:(void (^)(NSArray<NSDictionary<NSString*, NSString*>*>*))completion;
 - (void)cancelSearchSuggestions;
 - (BOOL)checkUseSearchSuggestionFixture:(uint16_t)port;

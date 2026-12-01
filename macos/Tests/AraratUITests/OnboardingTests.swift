@@ -527,5 +527,5 @@ private final class StubStore: CommandBarStore {
     func query(_ text: String, history: [HistoryEntry]) -> CommandBarResult {
         CommandBarResult(rows: [], privateWindow: false)
     }
-    func searchURL(_ text: String) -> String { "https://www.google.com/search?q=" }
+    func searchTerms(_ text: String) -> String { text }
 }

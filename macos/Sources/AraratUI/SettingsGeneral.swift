@@ -92,8 +92,8 @@ struct SettingsGeneralSection: View {
                 }.id(SettingsModel.downloadsFolderRowID)
                 SettingsCardRow(hit: model.highlighted == SettingsModel.downloadsAskRowID,
                                 marker: SettingsModel.rowMarker(SettingsModel.downloadsAskRowID)) {
-                    Text("Ask where to save each file")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SettingsRowLabel(title: "Ask where to save each file",
+                                     subtitle: "Private windows always save to the folder above.")
                     Toggle("Ask where to save each file",
                            isOn: Binding(get: { model.downloads.askWhereToSave }, set: model.setAskWhereToSave))
                         .toggleStyle(.switch).labelsHidden().fixedSize()

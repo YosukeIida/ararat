@@ -628,6 +628,11 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             self?.commandPanel = nil
             self?.commandPresenter = nil
         }
+        presenter.controller.resolveSearchURL = { terms, complete in
+            var url = URLComponents(string: "https://search.example/")
+            url?.queryItems = [URLQueryItem(name: "q", value: terms)]
+            complete(url?.string)
+        }
         presenter.onCommit = { [weak self] row, mode, forceNewTab in
             guard let self else { return }
             if mode == .editURL && !forceNewTab && self.selectedTabRow?.id != selected?.id { return }
@@ -659,6 +664,7 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     func commitCommandBar(_ row: Suggestion?, mode: CommandBarMode, forceNewTab: Bool) {
         guard let row else { return } // an empty query leaves nothing to commit
         switch row.target {
+        case .searchTerms: return
         case .tab(let id, let spaceId): switchToCommandBarTab(id: id, spaceId: spaceId)
         case .openUrl(let url), .search(let url), .history(let url): commitCommandBarURL(url, mode: mode, forceNewTab: forceNewTab)
         case .command(let id): perform(command: id)
