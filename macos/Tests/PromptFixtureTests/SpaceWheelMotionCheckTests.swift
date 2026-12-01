@@ -104,9 +104,35 @@ func wheelMotionCheckContinuesAfterDrawnFailuresAndGatesOnlyPresentationAndRepla
     #expect(!check.result(presentation: [:], drawnReport: [:]).ok)
 }
 
+@MainActor
+private struct CaptureDeadline {
+    let started = AsyncStream<Void>.makeStream()
+    let elapsed = AsyncStream<Void>.makeStream()
+    let cancelled = AsyncStream<Void>.makeStream()
+
+    func wait(until _: ContinuousClock.Instant) async throws {
+        started.continuation.yield(())
+        var iterator = elapsed.stream.makeAsyncIterator()
+        guard await iterator.next() != nil else {
+            cancelled.continuation.yield(())
+            throw CancellationError()
+        }
+    }
+
+    func waitUntilStarted() async {
+        var iterator = started.stream.makeAsyncIterator()
+        await iterator.next()
+    }
+
+    func waitUntilCancelled() async {
+        var iterator = cancelled.stream.makeAsyncIterator()
+        await iterator.next()
+    }
+}
+
 @Test(arguments: [true, false])
 @MainActor
-func wheelMotionCheckFinishesPromptlyWhenCaptureResponds(landed: Bool) async {
+func wheelMotionCheckFinishesBeforeDeadlineWhenCaptureResponds(landed: Bool) async {
     let check = SpaceWheelMotionCheck()
     check.sent = 1
     check.expected = 1
@@ -114,13 +140,16 @@ func wheelMotionCheckFinishesPromptlyWhenCaptureResponds(landed: Bool) async {
     let presentation = ["first_frame_full_offset": true, "monotone_approach": true, "no_late_jump": true, "landed": landed]
     let drawnReport = ["frames": 12]
 
-    let started = ContinuousClock.now
-    await check.prepareCapture(timeout: .seconds(10)) {}
-    let result = await check.finish(presentation: presentation, timeout: .seconds(10), stopCapture: {},
+    let start = CaptureDeadline()
+    check.sleepUntilCaptureDeadline = start.wait
+    await check.prepareCapture { await start.waitUntilStarted() }
+    await start.waitUntilCancelled()
+    let stop = CaptureDeadline()
+    check.sleepUntilCaptureDeadline = stop.wait
+    let result = await check.finish(presentation: presentation, stopCapture: { await stop.waitUntilStarted() },
                                     drawnReport: { drawnReport })
-    let elapsed = ContinuousClock.now - started
+    await stop.waitUntilCancelled()
 
-    #expect(elapsed < .seconds(1))
     #expect(result.values["capture_timeout"] as? Bool == false)
     #expect(result.values["capture_stage"] as? String == "stop")
     #expect(result.values["drawn_report_only"] as? [String: Int] == drawnReport)
@@ -132,35 +161,38 @@ func wheelMotionCheckFinishesPromptlyWhenCaptureResponds(landed: Bool) async {
 func wheelMotionCheckFinishesOnPresentationWhileCaptureIsSuspended(stage: String, landed: Bool) async throws {
     let check = SpaceWheelMotionCheck()
     let presentation = ["first_frame_full_offset": true, "monotone_approach": true, "no_late_jump": true, "landed": landed]
-    var suspended: CheckedContinuation<Void, Never>?
-    var releaseCapture = false
-    var result: (ok: Bool, values: [String: Any])?
+    let suspended = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+    let deadline = CaptureDeadline()
+    let inactiveDeadline = CaptureDeadline()
+    func suspendCapture() async {
+        await withCheckedContinuation { continuation in
+            suspended.continuation.yield(continuation)
+        }
+    }
     var readDrawnReport = false
     let run = Task { @MainActor in
-        await check.prepareCapture(timeout: .milliseconds(20)) {
-            if stage == "start", !releaseCapture { await withCheckedContinuation { suspended = $0 } }
+        check.sleepUntilCaptureDeadline = (stage == "start" ? deadline : inactiveDeadline).wait
+        await check.prepareCapture {
+            if stage == "start" { await suspendCapture() }
         }
         check.sent = 1
         check.expected = 1
         check.switches = [.init(time: 1, source: 4, target: 3, pitch: 260)]
-        result = await check.finish(presentation: presentation, timeout: .milliseconds(20), stopCapture: {
-            if stage == "stop", !releaseCapture { await withCheckedContinuation { suspended = $0 } }
+        check.sleepUntilCaptureDeadline = deadline.wait
+        return await check.finish(presentation: presentation, stopCapture: {
+            if stage == "stop" { await suspendCapture() }
         }, drawnReport: {
             readDrawnReport = true
             return [:]
         })
     }
 
-    let deadline = ContinuousClock.now + .seconds(1)
-    while result == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-    let finishedWhileSuspended = result
-    let pendingCapture = suspended
-    releaseCapture = true
-    pendingCapture?.resume()
-    await run.value
-
-    #expect(pendingCapture != nil)
-    let finished = try #require(finishedWhileSuspended)
+    var operations = suspended.stream.makeAsyncIterator()
+    let pending = await operations.next()
+    let pendingCapture = try #require(pending)
+    defer { pendingCapture.resume() }
+    deadline.elapsed.continuation.yield(())
+    let finished = await run.value
     #expect(finished.ok == landed)
     #expect(finished.values["failed_conditions"] as? [String] == (landed ? [] : ["landed"]))
     #expect(finished.values["capture_stage"] as? String == stage)

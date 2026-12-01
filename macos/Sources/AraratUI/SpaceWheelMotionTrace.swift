@@ -29,6 +29,9 @@ final class SpaceWheelMotionTrace {
     var switches = 0
     var sampleCounts: [String: Int] = [:]
     var displayLink: CADisplayLink?
+    var schedule: (TimeInterval, @escaping @MainActor @Sendable () -> Void) -> Void = { delay, action in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+    }
     private var animation: (from: Double, pitch: Double, time: Double)?
     private(set) var conditions: [String: Bool] = [:]
 
