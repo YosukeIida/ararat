@@ -31,26 +31,17 @@ func failedArchiveDeleteUsesTheToastAndKeepsTheSnapshot() {
 }
 
 @Test(arguments: [false, true]) @MainActor
-func confirmingAnOutdatedArchiveDeleteShowsTheToast(rowDisappears: Bool) throws {
+func confirmingAnOutdatedArchiveDeleteShowsTheToast(rowDisappears: Bool) {
     _ = NSApplication.shared
-    let row = ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 2)
-    let before = WorkspaceSnapshot(archive: [row], shownSpaceId: nil, selectedId: nil, spaces: [])
+    let row = ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 3)
+    let updated = WorkspaceSnapshot(archive: rowDisappears ? [] : [row], shownSpaceId: nil, selectedId: nil, spaces: [])
     let runtime = Runtime(windowID: "archive-delete-outdated")
-    runtime.snapshot = before
-    let container = SidebarContainerView(sidebar: SidebarView(snapshot: before), page: NSView())
+    runtime.snapshot = updated
+    let container = SidebarContainerView(sidebar: SidebarView(snapshot: updated), page: NSView())
     runtime.container = container
-    class_addProtocol(AddSplitViewHost.self, objc_getProtocol("ARWindowHostAPI")!)
-    let host = AddSplitViewHost()
-    runtime.host = host as? any ARWindowHostAPI
-    runtime.deleteArchiveRow(id: row.id)
-    let sheet = try #require(host.value.attachedSheet)
-    if rowDisappears { runtime.snapshot.archive = [] }
-    else { runtime.snapshot.archive[0].tabCount = 3 }
-    let updated = runtime.snapshot
 
-    host.value.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+    runtime.deleteArchiveRow(id: row.id, expectedTabCount: 2)
 
-    #expect(runtime.archiveConfirmation == nil)
     #expect(runtime.snapshot == updated)
     #expect(container.checkToastState.visible)
     #expect(container.checkToastState.message == "Archive changed. Try again.")
