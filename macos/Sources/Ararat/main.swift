@@ -9828,6 +9828,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   func finishBrowserCheck(ok: Bool, values: [String: Any]) {
     let cleanupSucceeded = historyPurgeCheck?.cleanup() ?? true
     let ok = ok && cleanupSucceeded && (host?.checkDialogIntegrity() ?? true)
+    let focus = CheckWindowWait.resultContext(failed: !ok)
 
     if promptScreenSeeded, let tab = (host?.tabs() as? [any ARTabAPI])?.first {
       _ = tab.checkScreenAddress(false)
@@ -9854,7 +9855,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     linkMenuObserver = nil
     Launcher.startupWatchdog?.cancel()
     Launcher.browserCheckFinished = true
-    var result = values
+    var result = values.merging(focus) { earlier, _ in earlier }
     if !ok, browserCheckMode == "profiles", [503, 504].contains(browserCheckPhase),
        CommandLine.arguments.contains("--ararat-multiple-close-check"), let host {
       let state = host.checkProfileCloseState()
@@ -10098,7 +10099,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   private func postCheckCommandKey(_ code: Int) {
     for event in SettingsATCInput.events(code: CGKeyCode(code)) ?? [] {
       event.flags = .maskCommand
-      event.post(tap: .cghidEventTap)
+      CheckWindowWait.postHID(event)
     }
   }
 
@@ -10585,6 +10586,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       "stock_browsers": quitStock, "rows_before": quitBefore ?? [], "rows_after": after ?? [],
       "rows_unchanged": unchanged, "dialog_seen": dialogSeen, "exit": ok ? 0 : 1, "ok": ok,
       "timeout": quitTimedOut, "phase": quitPhase, "attempts": quitAttempts, "style_mask": quitStyleMask]
+    result.merge(CheckWindowWait.resultContext(failed: !ok)) { earlier, _ in earlier }
     result["check_flags"] = coverageFlags()
     result["compositor"] = CommandLine.arguments.contains("--ararat-compositor=c2") ? "c2" : "c1"
     result["conditions"] = conditions

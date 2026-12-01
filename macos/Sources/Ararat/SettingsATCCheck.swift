@@ -140,7 +140,7 @@ extension Runtime {
               let window = settings.window else { return }
         func post(_ code: CGKeyCode, _ text: String? = nil) -> Bool {
             guard let events = SettingsATCInput.events(code: code, text: text) else { return false }
-            for event in events { event.post(tap: .cghidEventTap) }
+            for event in events { CheckWindowWait.postHID(event) }
             return true
         }
         func press(_ role: NSAccessibility.Role, _ label: String) -> Bool {
@@ -162,7 +162,7 @@ extension Runtime {
             guard probe.marker(SettingsModel.rowMarker(SettingsModel.airTrafficCardId)) != nil,
                   probe.marker(SettingsModel.rowMarker("atc-test")) != nil else { note("ATC layout"); return }
             check.report("rows", true)
-            guard CGPreflightPostEventAccess() else { end("post_permission", false); return }
+            guard CheckWindowWait.canPostHID() else { end("post_permission", false); return }
             check.report("post_permission", true)
             guard capture("settings-air-traffic") else { end("capture", false); return }
             guard routing?.rules.isEmpty == true else { end("draft_not_stored", false); return }

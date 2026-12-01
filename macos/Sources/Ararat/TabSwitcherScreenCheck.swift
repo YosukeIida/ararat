@@ -171,7 +171,8 @@ final class TabSwitcherScreenCheck {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while !ready() {
             guard ProcessInfo.processInfo.systemUptime < deadline else {
-                throw CheckFailure(condition: "timed out waiting for \(name)", observed: observed())
+                let context = observed().merging(CheckWindowWait.resultContext(failed: true)) { earlier, _ in earlier }
+                throw CheckFailure(condition: "timed out waiting for \(name)", observed: context)
             }
             try await Task.sleep(for: .milliseconds(20))
         }

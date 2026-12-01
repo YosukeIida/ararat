@@ -281,7 +281,7 @@ extension Runtime {
             guard let controller = controller(), let popup = popupWindow(), popup.isKeyWindow else {
                 wait("key little window for drag"); return
             }
-            let canPost = CGPreflightPostEventAccess()
+            let canPost = CheckWindowWait.canPostHID()
             check.mark("drag_post_permission", canPost)
             guard canPost else { finish(); return }
             let bar = controller.bar
@@ -307,7 +307,9 @@ extension Runtime {
             func cg(_ point: NSPoint) -> CGPoint { CGPoint(x: point.x, y: screenHeight - point.y) }
             let startCG = cg(start), midwayCG = cg(midway), endCG = cg(end), neutralCG = cg(neutral)
             func post(_ type: CGEventType, _ point: CGPoint, from previous: CGPoint? = nil) {
-                WindowDragCheckState.mouseEvent(type, at: point, from: previous)?.post(tap: .cghidEventTap)
+                if let event = WindowDragCheckState.mouseEvent(type, at: point, from: previous) {
+                    CheckWindowWait.postHID(event)
+                }
             }
             let gap = max(0.9, NSEvent.doubleClickInterval + 0.3)
             post(.mouseMoved, neutralCG)
