@@ -434,9 +434,10 @@ func ruleUrlFieldWritesOnlyAtCommit() async throws {
                   editor.window === window, window.firstResponder === editor else { return nil }
             return editor
         }
-        let field = try #require(rowField())
-        field.selectText(nil)
-        try await waitUntil { focusedURLEditor() != nil }
+        try await waitUntil {
+            if focusedURLEditor() == nil { rowField()?.selectText(nil) }
+            return focusedURLEditor() != nil
+        }
         let editor = try #require(focusedURLEditor())
         editor.insertText("meet.google.com", replacementRange: editor.selectedRange())
         let afterTyping = try await atcValue { adapter.routing(completion: $0) }
