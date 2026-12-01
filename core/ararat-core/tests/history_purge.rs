@@ -4,7 +4,7 @@ use ararat_core::{import::arc_sidebar, live::{Cause, Live, Strip, Transaction}, 
 fn lifecycle_purges_are_local_and_durable_but_empty_epoch_is_not_a_delete() {
     let path = std::env::temp_dir().join(format!("ararat-purge-{}.sqlite", std::process::id()));
     assert!(!path.exists());
-    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     let (store, _) = Store::open(&path).unwrap();
     store.write(ws.to_ops());
     store.flush().unwrap();
@@ -32,7 +32,7 @@ fn lifecycle_purges_are_local_and_durable_but_empty_epoch_is_not_a_delete() {
 
 #[test]
 fn deleting_a_space_records_its_unloaded_tabs_with_the_old_profile() {
-    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     ws.show_space("one", "space-home").unwrap();
     let ops = ws.create_tab("one", "https://named.example/").unwrap();
     for op in ops { ws.apply(&op); }
@@ -50,7 +50,7 @@ fn deleting_a_space_records_its_unloaded_tabs_with_the_old_profile() {
 
 #[test]
 fn deleting_a_folder_queues_each_tab_including_unloaded_split_members() {
-    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     ws.move_item("split-1", "folder-docs", 1, false).unwrap();
     ws.items.get_mut("tab-b").unwrap().lifecycle = Lifecycle::Unloaded;
     ws.delete_folder("folder-docs").unwrap();

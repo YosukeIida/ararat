@@ -3,7 +3,7 @@ use ararat_core::model::{ItemKind, Kind, Lifecycle, Op, Orientation, SplitSide, 
 use ararat_core::{import::arc_sidebar, storage::Store};
 
 fn workspace() -> Workspace {
-    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     ws.spaces[1].profile = ararat_core::model::Profile::Default;
     ws
 }

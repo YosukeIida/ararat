@@ -404,6 +404,10 @@ BOOL AraratSetSiteException(NSString* profile, NSString* origin, NSString* kind,
 // not a count, and is always called.
 __attribute__((visibility("default")))
 void AraratClearSiteData(NSString* profile, NSString* origin, void (^completion)(uint64_t failedDataTypes));
+__attribute__((visibility("default")))
+void AraratSearchEngines(NSString* profile, void (^completion)(NSArray<NSDictionary<NSString*, id>*>*));
+__attribute__((visibility("default")))
+BOOL AraratSetDefaultSearchEngine(NSString* profile, NSString* engine);
 // U27x: Settings › Extensions. One profile's extensions, as Chromium's own extensions page lists
 // them: id, name, icon (NSImage or NSNull), enabled, needsReview (disabled for a permissions
 // increase), disableReasons (raw values), siteAccess ("all", "specific", "click" or "none" when the

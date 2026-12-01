@@ -2,7 +2,7 @@ use ararat_core::{import::arc_sidebar, model::{ItemKind, Lifecycle, Op, Record}}
 
 #[test]
 fn factors_are_normalized_without_changing_imported_data_and_edits_are_validated() {
-    let (mut ws, _) = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap();
+    let (mut ws, _) = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap();
     let ItemKind::Split { width_factors, .. } = &mut ws.items.get_mut("split-1").unwrap().kind else { panic!() };
     *width_factors = vec![("tab-a".into(), 2.0), ("tab-b".into(), 3.0), ("tab-b".into(), 4.0), ("foreign".into(), 9.0)];
     let before = ws.clone();

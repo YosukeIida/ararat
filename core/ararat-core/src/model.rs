@@ -11,6 +11,19 @@ pub enum Profile {
     Named(String),
 }
 
+impl Profile {
+    pub fn directory(&self) -> &str {
+        match self { Self::Default => "Default", Self::Named(directory) => directory }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileName {
+    pub name: String,
+    #[serde(default)]
+    pub user_renamed: bool,
+}
+
 // Spaces carry an order key for the same reason items do: a stored space list would be a second
 // copy of the order that sync could merge into duplicates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -228,6 +241,7 @@ pub struct Workspace {
     pub history_purges: HashMap<Id, (Profile, Id, u64)>,
     pub history_profiles: HashMap<Id, Profile>,
     pub spaces: Vec<Space>,
+    pub profile_names: HashMap<Id, ProfileName>,
     pub items: HashMap<Id, Item>,
     // Where links from other apps go, synced with the workspace (architecture 8.4): one record
     // per rule (topic.8.3 merges per record), and the default destination when it differs from
@@ -255,6 +269,7 @@ pub enum Kind {
     RoutingDefault,
     HistoryPurge,
     HistoryProfile,
+    ProfileName,
 }
 
 impl Kind {
@@ -277,11 +292,12 @@ impl Kind {
             Kind::RoutingDefault => "routing_default",
             Kind::HistoryPurge => "history_purge",
             Kind::HistoryProfile => "history_profile",
+            Kind::ProfileName => "profile_name",
         }
     }
 
     pub fn parse(s: &str) -> Option<Kind> {
-        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile].into_iter().find(|k| k.as_str() == s)
+        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName].into_iter().find(|k| k.as_str() == s)
     }
 }
 
@@ -304,6 +320,7 @@ pub enum Record {
     RoutingDefault { destination: crate::routing::Destination },
     HistoryPurge { id: Id, profile: Profile, item: Id, changed_at: u64 },
     HistoryProfile { item: Id, profile: Profile },
+    ProfileName { directory: Id, value: ProfileName },
 }
 
 impl Record {
@@ -326,6 +343,7 @@ impl Record {
             Record::RoutingDefault { .. } => Kind::RoutingDefault,
             Record::HistoryPurge { .. } => Kind::HistoryPurge,
             Record::HistoryProfile { .. } => Kind::HistoryProfile,
+            Record::ProfileName { .. } => Kind::ProfileName,
         }
     }
 
@@ -348,6 +366,7 @@ impl Record {
             Record::RoutingDefault { .. } => "workspace".into(),
             Record::HistoryPurge { id, .. } => id.clone(),
             Record::HistoryProfile { item, .. } => item.clone(),
+            Record::ProfileName { directory, .. } => directory.clone(),
         }
     }
 
@@ -372,6 +391,7 @@ impl Record {
             Record::RoutingDefault { destination } => serde_json::to_string(destination),
             Record::HistoryPurge { profile, item, changed_at, .. } => serde_json::to_string(&(profile, item, changed_at)),
             Record::HistoryProfile { profile, .. } => serde_json::to_string(profile),
+            Record::ProfileName { value, .. } => serde_json::to_string(value),
         }
         .expect("model types serialise")
     }
@@ -407,6 +427,7 @@ impl Record {
                 Record::HistoryPurge { id: id.into(), profile, item, changed_at }
             },
             Kind::HistoryProfile => Record::HistoryProfile { item: id.into(), profile: serde_json::from_str(body)? },
+            Kind::ProfileName => Record::ProfileName { directory: id.into(), value: serde_json::from_str(body)? },
         })
     }
 }
@@ -423,6 +444,34 @@ pub enum Op {
 }
 
 impl Workspace {
+    pub fn profile_directories(&self) -> Vec<&str> {
+        let mut directories = vec!["Default"];
+        for directory in self.spaces.iter().map(|space| space.profile.directory()) {
+            if !directories.contains(&directory) { directories.push(directory); }
+        }
+        let mut without_spaces: Vec<_> = self.profile_names.keys().map(String::as_str)
+            .filter(|directory| !directories.contains(directory)).collect();
+        without_spaces.sort_unstable();
+        directories.extend(without_spaces);
+        directories
+    }
+
+    pub fn profile_display_name<'a>(&'a self, directory: &'a str) -> &'a str {
+        self.profile_names.get(directory).map_or(directory, |value| &value.name)
+    }
+
+    pub fn rename_profile(&mut self, directory: Id, name: &str) -> Result<Op, crate::edit::EditError> {
+        let name = name.trim();
+        if name.is_empty() || !self.profile_directories().contains(&directory.as_str()) {
+            return Err(crate::edit::EditError("a known profile and a non-empty name are required".into()));
+        }
+        let op = Op::Put(Record::ProfileName {
+            directory, value: ProfileName { name: name.into(), user_renamed: true },
+        });
+        self.apply(&op);
+        Ok(op)
+    }
+
     pub fn is_private(&self) -> bool { self.off_the_record }
 
     pub fn private(profile: Profile) -> Self {
@@ -579,6 +628,8 @@ impl Workspace {
             Op::Delete(Kind::HistoryPurge, id) => { self.history_purges.remove(id); },
             Op::Put(Record::HistoryProfile { item, profile }) => { self.history_profiles.insert(item.clone(), profile.clone()); },
             Op::Delete(Kind::HistoryProfile, id) => { self.history_profiles.remove(id); },
+            Op::Put(Record::ProfileName { directory, value }) => { self.profile_names.insert(directory.clone(), value.clone()); },
+            Op::Delete(Kind::ProfileName, id) => { self.profile_names.remove(id); },
         }
     }
 
@@ -593,6 +644,9 @@ impl Workspace {
         let purges = self.history_purges.iter().map(|(id, (profile, item, changed_at))| Record::HistoryPurge { id: id.clone(), profile: profile.clone(), item: item.clone(), changed_at: *changed_at });
         let history_profiles = self.history_profiles.iter().map(|(item, profile)| Record::HistoryProfile { item: item.clone(), profile: profile.clone() });
         spaces.chain(items).chain(self.key_binding_overrides.iter().map(|(command, key)| Record::KeyBinding { command: command.clone(), key: key.clone() })).chain(self.folder_collapsed.iter().map(|(item, collapsed)| Record::FolderState { item: item.clone(), collapsed: *collapsed })).chain(self.section_collapsed.iter().map(|(space, collapsed)| Record::SectionState { space: space.clone(), collapsed: *collapsed })).chain((self.settings != Settings::default()).then(|| Record::Settings(self.settings.clone()))).chain(self.archive_after.iter().map(|(p, v)| Record::ArchiveAfter { profile: p.clone(), value: *v })).chain(self.last_selected.iter().map(|(item, at)| Record::LastSelected { item: item.clone(), at: *at })).chain(self.windows.values().cloned().map(Record::Window)).chain(self.last_closed_window_frame.map(Record::LastClosedWindow)).chain(self.little_window_frame.map(Record::LittleWindow)).chain((self.little_window_device != LittleWindowDevice::default()).then(|| Record::LittleWindowDevice(self.little_window_device.clone()))).chain((self.download_device != DownloadDevice::default()).then(|| Record::DownloadDevice(self.download_device.clone()))).chain(rules).chain(default.into_iter()).chain(purges).chain(history_profiles)
+            .chain(self.profile_names.iter().map(|(directory, value)| Record::ProfileName {
+                directory: directory.clone(), value: value.clone(),
+            }))
             .map(Op::Put).collect()
     }
 

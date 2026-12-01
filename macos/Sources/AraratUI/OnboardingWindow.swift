@@ -234,7 +234,19 @@ final class OnboardingContentView: NSView {
             addSubview(rightHeading)
             y += 20
             let spaceCard = card(rows: spaceRows(), x: OnboardingMetrics.margin, y: y, width: column)
-            addSubview(spaceCard)
+            let previewHeight = max(0, footerY - y - 12)
+            if spaceCard.frame.height > previewHeight {
+                let scroll = NSScrollView(frame: NSRect(x: OnboardingMetrics.margin, y: y,
+                                                       width: column, height: previewHeight))
+                scroll.drawsBackground = false
+                scroll.hasVerticalScroller = true
+                scroll.scrollerStyle = .overlay
+                spaceCard.setFrameOrigin(.zero)
+                scroll.documentView = spaceCard
+                addSubview(scroll)
+            } else {
+                addSubview(spaceCard)
+            }
             let alsoCard = card(rows: alsoRows(), x: OnboardingMetrics.margin + column + OnboardingMetrics.columnGap, y: y, width: column)
             addSubview(alsoCard)
         case .checkingImport:
@@ -411,7 +423,7 @@ final class OnboardingContentView: NSView {
     }
 
     private func spaceRows() -> [OnboardingRowView] {
-        if model.usesArcDirectory {
+        if model.usesArcDirectory && model.spaceRows.isEmpty {
             return [OnboardingRowView(id: "onboarding-spaces", title: "Arc spaces",
                                       subtitle: "Pinned tabs and folders", dimmed: false)]
         }

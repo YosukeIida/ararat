@@ -509,7 +509,7 @@ public final class SidebarView: NSView {
         creation.isHidden = !open
         creation.active = open
         mainColumn.isHidden = open || libraryOpen
-        if open { creation.begin(profileName: snapshotSpace?.profileName ?? "Default") }
+        if open { creation.begin(profileName: snapshot.profileDisplayName(snapshotSpace?.profileName ?? "Default")) }
         refreshLook()
         onCreatePageChanged?()
     }
@@ -910,6 +910,9 @@ public final class SidebarView: NSView {
             spaceListOrigins = spaceListOrigins.filter { surviving.contains($0.key) }
         }
         spaceIndex = nextIndex
+        if createSpaceOpen {
+            creation.prepare(profileName: snapshot.profileDisplayName(nextSpace?.profileName ?? "Default"))
+        }
         if previous.snapshot != snapshot { selectedID = Self.sidebarSelection(snapshot) }
         renderSidebar(previous: previous)
         if layoutChanged {

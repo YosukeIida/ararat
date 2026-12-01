@@ -6,7 +6,7 @@ import SwiftUI
 public final class SettingsModel: ObservableObject {
     enum Page: Hashable {
         case general, appearance, websites, tabs, shortcuts, airTraffic, spaces, littleWindow
-        case passwords, privacy, extensions, about
+        case passwords, privacy, extensions, profiles, about
         case space(String), site(String, String)
     }
     struct Row: Identifiable, Equatable {
@@ -104,6 +104,9 @@ public final class SettingsModel: ObservableObject {
     /// comparing the rows, so its conditions cannot pass on the model's initial values.
     @Published private(set) var generalLoaded = false
     @Published var importFromArc: (() -> Void)?
+    @Published var profileSearchEngines: [String: [SettingsSearchEngine]] = [:]
+    var profileSearchRequests: [String: UUID] = [:]
+    var searchEnginesHost: (any SearchEngineSettingsHost)?
     var defaultBrowserStatus: DefaultBrowserStatus = LaunchServicesDefaultBrowserStatus()
     var defaultBrowserSetter: DefaultBrowserSetter = LaunchServicesDefaultBrowser()
     var downloadsApplied: (DownloadDevice) -> Void = { _ in }
@@ -275,9 +278,9 @@ public final class SettingsModel: ObservableObject {
         if page == .about {
             return Self.aboutVersionSubtitle(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         }
-        if let space { return "\(tabCountLabel(space)) · \(space.profileName)" }
+        if let space { return "\(tabCountLabel(space)) · \(profileDisplayName(space.profileName))" }
         if case .site(_, let profile) = page {
-            return siteProfiles.count > 1 ? "Site settings · \(profile)" : "Site settings"
+            return siteProfiles.count > 1 ? "Site settings · \(profileDisplayName(profile))" : "Site settings"
         }
         return SettingsRegistry.pane(page: page).subtitle
     }
@@ -464,7 +467,7 @@ public final class SettingsModel: ObservableObject {
         contextGeneration == generation && lookPreviewOwners[id] == owner
     }
     var archiveSpace: SpaceSnapshot? { snapshot.spaces.first { $0.id == snapshot.shownSpaceId } ?? snapshot.spaces.first }
-    var archiveSubtitle: String { "Idle tabs in \(archiveSpace?.profileName ?? "Default") move to the Archive." }
+    var archiveSubtitle: String { "Idle tabs in \(profileDisplayName(archiveSpace?.profileName ?? "Default")) move to the Archive." }
     /// The chosen scroll direction in the pane's own words.
     var spaceScrollDirectionLabel: String {
         switch spaceScrollDirection {
@@ -844,12 +847,12 @@ public final class SettingsModel: ObservableObject {
 
     /// The summary a site row draws, with the profile named only when the workspace has more
     /// than one (W2): "Camera: Allow · Microphone: Allow".
-    static func siteSummary(_ row: SettingsSiteRow, profiles: [String]) -> String {
+    static func siteSummary(_ row: SettingsSiteRow, profiles: [String], profileName: String? = nil) -> String {
         let parts = SitePermissionKind.allCases.compactMap { kind in
             row.settings[kind].map { "\(kind.title): \($0.title)" }
         }
         var text = parts.joined(separator: " · ")
-        if profiles.count > 1 { text += " · " + row.profile }
+        if profiles.count > 1 { text += " · " + (profileName ?? row.profile) }
         return text
     }
 

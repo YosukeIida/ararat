@@ -1000,6 +1000,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var screenAppKitLightsHidden = false
   var screenClosingOffset = 0
   var searchSuggestionsCheck: SearchSuggestionsCheck?
+  var profileNamesCheck: ProfileNamesCheck?
   var browserCheckMode: String?
   var profileCheckStates: [[String: Any]] = []
   var extensionFocusProbe: [String: Any] = [:]
@@ -1230,6 +1231,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if session == nil {
       quitMode = screenName == "quit" ? "screen-quit" : (["quit", "quit-cancel", "close"].contains(checkName ?? "") ? checkName : nil)
       if ["atc-routing", "newtab", "popup", "menu", "empty", "deferred", "profiles", "ext-windows", "ext-popup", "ext-windows-popup", "incognito", "permissions", "dialogs", "protocol", "autofill", "devtools", "fullscreen", "keyboard", "organize", "look", "downloads", "download-close", "errorpages", "dock", "commandbar", "sadtab", "relaunch-seed", "relaunch-verify", "history-clear", "history-purge", "private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "sidebar-rows", "folder-empty", "today", "space-name", "toasts", "split-focus", "split-commands", "header", "urlfield", "site-controls", "passwords", ArcPasswordImportCheck.mode, "ext-actions", "little-window", "onboarding", "window-drag", "create-space", "folder-upload", "auto-archive", "delete-space-live", CloseSuccessorCheck.mode, SearchSuggestionsCheck.mode].contains(checkName ?? "") { browserCheckMode = checkName }
+      if checkName == "onboarding", arguments.contains(where: { $0.hasPrefix(ProfileNamesCheck.fixtureArgument) }) {
+        browserCheckMode = ProfileNamesCheck.mode
+      }
       if checkName == "download-close" { browserCheckMode = checkName }
       if checkName == "errorpages" { browserCheckMode = checkName }
       if checkName == "devtools" { devtoolsFrontBefore = commandOutput("/usr/bin/lsappinfo", ["front"]) }
@@ -1414,7 +1418,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let twoProfileSettingsCheck = websitesCheckActive || extensionCheckActive || passwordsTouchIDScreen
     // U27j: the onboarding flow imports Arc into the check's db itself, so the window starts with
     // an empty workspace and no seed of any kind.
-    let onboardingCheckActive = ["onboarding", "screen-onboarding"].contains(browserCheckMode ?? "")
+    let onboardingCheckActive = ["onboarding", "screen-onboarding", ProfileNamesCheck.mode].contains(browserCheckMode ?? "")
     let singleCheck = (browserCheckMode != nil && !wheelMotionCheckActive && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window" && browserCheckMode != "relaunch-seed") || (quitMode != nil && quitMode != "quit")
     let linkCheck = browserCheckMode == "screen-links"
     let profileURL = ["ext-windows", "screen-profiles"].contains(browserCheckMode ?? "")
@@ -2025,6 +2029,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
   func show(_ snapshot: WorkspaceSnapshot) {
     let previous = self.snapshot
     self.snapshot = snapshot
+    if previous.profiles != snapshot.profiles {
+      for controller in littleWindows { controller.originSnapshotChanged(snapshot) }
+    }
     let accent = spaceAccent
     commandPresenter?.controller.highlight = accent
     adapter?.updateFailureAccent(accent)
@@ -2598,6 +2605,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     let searchSuggestions = searchSuggestions ?? .live
     owner.settings?.configureSearchSuggestions(enabled: searchSuggestions.isEnabled(), write: searchSuggestions.write)
+    owner.settings?.configureSearchEngines(host: EngineSearchEngineSettingsHost.shared)
     // U27x: the Extensions pane reads and writes one profile's extensions through the same engine
     // bridge. Manage Extension opens the profile's own chrome://extensions page, showing that
     // profile's space first when Settings is on another one (the engine opens a tab in the shown
@@ -3958,6 +3966,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       } else if let host {
         passwordCheckTick(host)
       }
+      return
+    }
+    if mode == ProfileNamesCheck.mode {
+      if profileNamesCheck == nil { profileNamesCheck = ProfileNamesCheck() }
+      profileNamesCheck?.tick(self)
       return
     }
     if mode == SearchSuggestionsCheck.mode {

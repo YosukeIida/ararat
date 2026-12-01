@@ -2,7 +2,7 @@ use ararat_core::import::arc_sidebar;
 use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Op, Record, Workspace};
 
 fn workspace() -> Workspace {
-    arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0
+    arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0
 }
 
 fn add_tab(ws: &mut Workspace, id: &str, parent: &str, order: &str) {

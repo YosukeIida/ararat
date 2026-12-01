@@ -24,12 +24,14 @@
 #include "base/containers/flat_set.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
@@ -39,9 +41,13 @@
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/common/pref_names.h"
+#include "chrome/common/chrome_constants.h"
 #include "components/prefs/pref_service.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_prefs.h"
@@ -106,6 +112,23 @@ Profile* LoadedProfileForDirectory(NSString* directory) {
   if (path.empty()) return nullptr;
   Profile* profile = manager->GetProfileByPath(path);
   return IsRegularProfile(profile) ? profile : nullptr;
+}
+
+NSArray<NSDictionary<NSString*, id>*>* SearchEngines(TemplateURLService* service) {
+  NSMutableArray<NSDictionary<NSString*, id>*>* result = [NSMutableArray array];
+  const auto* current = service->GetDefaultSearchProvider();
+  auto add = ^(const TemplateURL* engine, BOOL selected) {
+    [result addObject:@{
+      @"id": base::SysUTF8ToNSString(engine->sync_guid()),
+      @"name": base::SysUTF16ToNSString(engine->short_name()),
+      @"selected": @(selected),
+    }];
+  };
+  if (current) add(current, YES);
+  for (const TemplateURL* engine : service->GetTemplateURLs()) {
+    if (service->CanMakeDefault(engine)) add(engine, NO);
+  }
+  return result;
 }
 
 base::flat_set<std::string>& LoadingProfiles() {
@@ -463,6 +486,55 @@ void InstallUnpacked(Profile* profile, const base::FilePath& directory, void (^r
 }
 
 }  // namespace
+
+void AraratSearchEngines(NSString* directory,
+                         void (^completion)(NSArray<NSDictionary<NSString*, id>*>*)) {
+  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  const auto path = PathForDirectory(directory, manager);
+  const auto basename = path.BaseName();
+  if (path.empty() || basename.value() == FILE_PATH_LITERAL(".") ||
+      basename.value() == chrome::kGuestProfileDir ||
+      basename.value() == chrome::kSystemProfileDir) {
+    completion(@[]);
+    return;
+  }
+  manager->CreateProfileAsync(path, base::BindOnce(^(Profile* profile) {
+    auto* service =
+        IsRegularProfile(profile) ? TemplateURLServiceFactory::GetForProfile(profile) : nullptr;
+    if (!service || service->loaded()) {
+      completion(service ? SearchEngines(service) : @[]);
+      return;
+    }
+    auto subscription = std::make_shared<base::CallbackListSubscription>();
+    auto cancel = base::ScopedClosureRunner(base::BindPostTaskToCurrentDefault(
+        base::BindOnce(^{ completion(@[]); })));
+    *subscription = service->RegisterOnLoadedCallback(base::BindOnce(
+        [](std::shared_ptr<base::CallbackListSubscription>, base::ScopedClosureRunner cancel,
+           base::OnceClosure reply) {
+          (void)cancel.Release();
+          std::move(reply).Run();
+        },
+        subscription, std::move(cancel),
+        base::BindOnce(^{
+          NSArray* engines = SearchEngines(service);
+          base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE, base::BindOnce(^{ completion(engines); }));
+        })));
+    service->Load();
+  }));
+}
+
+BOOL AraratSetDefaultSearchEngine(NSString* directory, NSString* identifier) {
+  auto* profile = LoadedProfileForDirectory(directory);
+  auto* service = profile ? TemplateURLServiceFactory::GetForProfile(profile) : nullptr;
+  if (!service || !service->loaded()) return NO;
+  auto* engine = service->GetTemplateURLForGUID(base::SysNSStringToUTF8(identifier));
+  if (!engine) return NO;
+  if (engine == service->GetDefaultSearchProvider()) return YES;
+  if (!service->CanMakeDefault(engine)) return NO;
+  service->SetUserSelectedDefaultSearchProvider(engine);
+  return service->GetDefaultSearchProvider() == engine;
+}
 
 NSArray<NSDictionary<NSString*, id>*>* AraratExtensions(NSString* profile) {
   bool loading = false;

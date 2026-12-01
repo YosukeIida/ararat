@@ -503,3 +503,56 @@ func theTabCountWordsGoSingularOnlyAtOne() {
     #expect(model.rows.first { $0.id == "one" }?.subtitle.hasPrefix("1 tab ·") == true)
     #expect(model.rows.first { $0.id == "empty" }?.subtitle.hasPrefix("0 tabs ·") == true)
 }
+
+@MainActor
+private final class FakeSearchEngines: SearchEngineSettingsHost {
+    var selected = ["Default": "first", "Profile 1": "first", "Profile 2": "first"]
+
+    func searchEngines(profile: String, completion: @escaping ([SettingsSearchEngine]) -> Void) {
+        completion(["first", "second"].map { SettingsSearchEngine(id: $0, name: $0, selected: selected[profile] == $0) })
+    }
+
+    func setDefaultSearchEngine(profile: String, id: String) -> Bool {
+        selected[profile] = id
+        return true
+    }
+}
+
+@Test @MainActor
+func profilesSettingsKeepsDuplicateLabelsAndSearchEnginesSeparate() async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let fixtures = root.appendingPathComponent("core/ararat-core/tests/fixtures")
+    let sidebar = try String(contentsOf: fixtures.appendingPathComponent("arc-sidebar-synthetic.json"), encoding: .utf8)
+    let names = try String(contentsOf: fixtures.appendingPathComponent("arc-local-state-synthetic.json"), encoding: .utf8)
+    let adapter = WorkspaceAdapter(windowID: "profiles-settings")
+    let initial = try await settingsValue {
+        adapter.open(path: directory.appendingPathComponent("workspace.sqlite").path, json: { sidebar },
+                     windowsJSON: { nil }, keyBindingsJSON: { nil }, linkRoutingJSON: { nil }, completion: $0)
+    }
+    let imported = try await settingsValue {
+        adapter.importArc(files: ArcImportFiles(data: OnboardingData(sidebar: sidebar, windows: "",
+            keyBindings: "", routing: "", spaces: [], localState: names)), completion: $0)
+    }
+    var published = initial
+    let model = SettingsModel(snapshot: imported.snapshot, adapter: adapter, publish: { published = $0 },
+                              resetWidth: {}, keyBindings: KeyBindingsModel(adapter: adapter),
+                              airTraffic: AirTrafficModel(adapter: adapter))
+    #expect(model.profileDisplayName("Profile 1") == "日本語")
+    #expect(model.snapshot.profiles.contains { $0.directory == "Profile 2" })
+    model.renameProfile("Profile 1", name: " \n ")
+    #expect(model.profileDisplayName("Profile 1") == "日本語")
+    model.renameProfile("Profile 1", name: "  Personal  ")
+    try await waitUntil { published.profileDisplayName("Profile 1") == "Personal" }
+    #expect(model.profileDisplayName("Default") == "Personal")
+    #expect(model.snapshot.spaces.first { $0.id == "space-home" }?.profileName == "Profile 1")
+
+    let host = FakeSearchEngines()
+    model.searchEnginesHost = host
+    for profile in ["Default", "Profile 1", "Profile 2"] { model.readSearchEngines(profile) }
+    model.setDefaultSearchEngine("second", profile: "Profile 1")
+    #expect(host.selected == ["Default": "first", "Profile 1": "second", "Profile 2": "first"])
+    #expect(model.profileSearchEngines["Profile 1"]?.first(where: \.selected)?.id == "second")
+}

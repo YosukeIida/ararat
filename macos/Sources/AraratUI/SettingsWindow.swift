@@ -65,6 +65,9 @@ public final class SettingsWindowController: NSWindowController {
     public func setArcImport(_ action: (() -> Void)?) { model.importFromArc = action }
 
     public func refreshGeneralSettings() { model.readGeneral() }
+    public func configureSearchEngines(host: any SearchEngineSettingsHost) {
+        model.searchEnginesHost = host
+    }
     public func modelUpdate(snapshot: WorkspaceSnapshot) { model.update(snapshot: snapshot) }
     public func checkResetSidebarWidth() {
         guard CommandLine.arguments.contains("--ararat-check=keyboard") else { return }
@@ -544,8 +547,11 @@ private struct SettingsDetail: View {
                         SettingsSitePage(model: model, origin: origin, profile: profile)
                     case .extensions:
                         SettingsExtensionsSection(model: model)
+                    case .profiles:
+                        SettingsProfilesSection(model: model)
                     case .passwords:
-                        SettingsPasswordsSection(model: model.passwords, highlighted: model.highlighted)
+                        SettingsPasswordsSection(model: model.passwords, highlighted: model.highlighted,
+                                                 profileDisplayName: model.profileDisplayName)
                     case .privacy:
                         SettingsPrivacySection(model: model)
                     case .littleWindow:
@@ -687,7 +693,9 @@ private struct SettingsDetail: View {
             card("look", title: "Look", subtitle: "Colour and texture · This space") {
                 LookPopoverButton(settings: model, space: space).frame(width: 30, height: 30)
             }
-            card("profile", title: "Profile", subtitle: "Read-only · This space") { Text(space.profileName).foregroundStyle(.secondary) }
+            card("profile", title: "Profile", subtitle: "Read-only · This space") {
+                Text(model.profileDisplayName(space.profileName)).foregroundStyle(.secondary)
+            }
             card("delete", title: "Delete Space", subtitle: model.snapshot.spaces.count == 1 ? "The last space cannot be deleted." : "Move pinned and Today tabs to the Archive.") {
                 Button("Delete Space", role: .destructive) { model.requestDelete(space.id) }
                     .foregroundStyle(SettingsColor.destructive)

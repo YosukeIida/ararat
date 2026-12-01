@@ -23,7 +23,7 @@ struct SettingsExtensionsSection: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     Picker("Profile", selection: Binding(get: { model.extensionProfile },
                                                          set: model.selectExtensionProfile)) {
-                        ForEach(model.extensionProfiles, id: \.self) { Text($0).tag($0) }
+                        ForEach(model.extensionProfiles, id: \.self) { Text(model.profileDisplayName($0)).tag($0) }
                     }
                     .labelsHidden().frame(width: 120)
                     .background(SettingsMarker(id: SettingsModel.extensionsProfileMenuMarker))
