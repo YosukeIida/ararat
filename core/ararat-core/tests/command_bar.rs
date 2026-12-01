@@ -18,7 +18,7 @@ score_test!(multiple_words_prefix, "alpha beta", "Alpha Beta", "https://other.te
 fn url_detection_and_typed_rows() {
     for (input, expected) in [("https://example.com", true), ("localhost:3000/a", true), ("127.0.0.1/a", true), ("about:blank", true), ("file:///tmp/x", true), ("example.com:443/a", true), ("hello world", false), ("hello", false), ("example.com:abc", false), ("1bad://host", false)] { assert_eq!(command_bar::looks_like_url(input), expected, "{input}"); }
     assert!(matches!(&command_bar::rank("localhost:3000", &[])[0].target, Target::OpenUrl { url } if url == "http://localhost:3000"));
-    assert!(matches!(&command_bar::rank("hello world", &[])[0].target, Target::Search { url } if url.ends_with("hello+world")));
+    assert!(matches!(&command_bar::rank("hello world", &[])[0].target, Target::Search { terms } if terms == "hello world"));
 }
 // Test inputs only: `nas:`, `nas:70000`, `1.2`, `v1.2.3`, `user@example.com` and `hello world`
 // in address_classification_and_destinations below also appear in Yab's
@@ -83,17 +83,17 @@ fn pasted_wraps_rejoin_only_for_addresses_after_controls_are_removed() {
 }
 
 #[test]
-fn search_url_encodes_url_like_and_unicode_input() {
-    assert_eq!(command_bar::search_url("example.com & 日本"), "https://www.google.com/search?q=example.com+%26+%E6%97%A5%E6%9C%AC");
+fn search_terms_preserve_url_like_and_unicode_input() {
+    assert_eq!(command_bar::search_terms("example.com & 日本"), "example.com & 日本");
 }
 #[test]
 fn control_characters_never_reach_the_url() {
     // The owner's VM delivered 0x10 around "google" (2026-11-15): the form encoding wrote it
     // into the query as %10. Every other C0 control and DEL is dropped before a URL is built,
     // and a dropped control never changes whether the text opens an address or a search.
-    assert_eq!(command_bar::search_url("\u{10}\u{10}google\u{10}"), "https://www.google.com/search?q=google");
+    assert_eq!(command_bar::search_terms("\u{10}\u{10}google\u{10}"), "google");
     assert!(matches!(&command_bar::rank("\u{10}google\u{10}", &[])[0].target,
-                     Target::Search { url } if url == "https://www.google.com/search?q=google"));
+                     Target::Search { terms } if terms == "google"));
     assert!(matches!(&command_bar::rank("https://exa\u{10}mple.com/\u{7}path", &[])[0].target,
                      Target::OpenUrl { url } if url == "https://example.com/path"));
     assert!(matches!(&command_bar::rank("\u{10}google.com\u{10}", &[])[0].target,
@@ -101,8 +101,8 @@ fn control_characters_never_reach_the_url() {
     assert!(matches!(&command_bar::rank("exa\u{10}mple.com", &[])[0].target,
                      Target::OpenUrl { url } if url == "https://example.com"));
     assert!(matches!(&command_bar::rank("\u{10}foo\nbar\u{10}", &[])[0].target,
-                     Target::Search { url } if url == "https://www.google.com/search?q=foo+bar"));
-    assert_eq!(command_bar::search_url("google"), "https://www.google.com/search?q=google");
+                     Target::Search { terms } if terms == "foo bar"));
+    assert_eq!(command_bar::search_terms("google"), "google");
 }
 
 #[test]
@@ -112,14 +112,14 @@ fn line_breaks_are_a_space_in_a_search_and_dropped_in_an_address() {
     for typed in ["foo\nbar", "foo\n\nbar", "foo\tbar", "foo\rbar", "foo\u{2028}bar",
                   "foo\u{2029}bar", "foo\u{0085}bar", "foo\n\u{2028}\tbar", "foo\u{a0}bar",
                   "foo\u{b}bar", "foo\u{c}bar"] {
-        assert_eq!(command_bar::search_url(typed), "https://www.google.com/search?q=foo+bar",
+        assert_eq!(command_bar::search_terms(typed), "foo bar",
                    "typed: {typed:?}");
     }
     // A line break between non-space characters keeps the text a search, never an address.
     for typed in ["a.com\nb.com", "a.com\u{2028}b.com", "a.com\u{0085}b.com",
                   "a.com\u{b}b.com", "a.com\u{c}b.com"] {
         let rows = command_bar::rank(typed, &[]);
-        assert!(matches!(&rows[0].target, Target::Search { url } if url == "https://www.google.com/search?q=a.com+b.com"),
+        assert!(matches!(&rows[0].target, Target::Search { terms } if terms == "a.com b.com"),
                 "typed: {typed:?}");
         assert_eq!(rows[0].title, "a.com b.com");
         assert_eq!(rows[0].subtitle, "Search");
@@ -262,7 +262,7 @@ fn typed_url_and_search_cases() {
         let rows = command_bar::rank(input, &[]);
         match (&rows[0].target, expected) {
             (Target::OpenUrl { url }, Some(expected)) => assert_eq!(url, expected, "{input}"),
-            (Target::Search { url }, None) => assert!(url.starts_with(command_bar::SEARCH_URL), "{input}"),
+            (Target::Search { terms }, None) => assert!(terms == input, "{input}"),
             _ => panic!("wrong target for {input}"),
         }
     }
@@ -775,10 +775,10 @@ fn text_of_nothing_but_controls_behaves_like_an_empty_field() {
     // typed row and no empty `q=` URL can be built.
     for typed in ["\u{10}", "\u{10}\u{10}", "\u{10}\u{a0}", "\n", "\u{a0}", "\u{10}\n\u{a0}\u{10}"] {
         assert!(command_bar::rank(typed, &[]).is_empty(), "typed: {typed:?}");
-        assert_eq!(command_bar::search_url(typed), "", "typed: {typed:?}");
+        assert_eq!(command_bar::search_terms(typed), "", "typed: {typed:?}");
     }
     // A query with any real character still gets its typed row.
     assert_eq!(command_bar::rank("\u{10}google\u{10}", &[]).len(), 1);
     assert!(matches!(&command_bar::rank("\u{10}google\u{10}", &[])[0].target,
-                     Target::Search { url } if url == "https://www.google.com/search?q=google"));
+                     Target::Search { terms } if terms == "google"));
 }

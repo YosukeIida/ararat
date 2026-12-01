@@ -1031,7 +1031,7 @@ fn command_bar_query_takes_history_rows_and_the_store_creates_and_edits_tabs() {
 
     // The typed row leads (D1) and the workspace rows follow.
     let result = store.command_bar_session("test".into(), false).query("docs".into(), vec![]);
-    assert!(matches!(result.rows[0].target, ararat_ffi::SuggestionTarget::Search { .. }), "the typed row is first");
+    assert!(matches!(result.rows[0].target, ararat_ffi::SuggestionTarget::SearchTerms { .. }), "the typed row is first");
     assert!(result.rows.iter().any(|s| matches!(&s.target, ararat_ffi::SuggestionTarget::Tab { id, .. } if id == "tab-spec")));
     assert!(!result.private_window);
 

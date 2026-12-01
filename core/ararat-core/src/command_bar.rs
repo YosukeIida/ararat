@@ -2,8 +2,6 @@ use std::collections::HashSet;
 use crate::key_bindings::KeyCombination;
 use crate::model::{Id, ItemKind, Lifecycle, Workspace};
 
-pub const SEARCH_URL: &str = "https://www.google.com/search?q=";
-
 /// The characters typed text treats as a line break (design, 2026-11-16): tab, CR, LF, VT and FF
 /// from the ASCII keyboard, and U+2028, U+2029 and NEL (U+0085) as well. A run of them is one
 /// space in a search, and the address builder drops them.
@@ -54,25 +52,15 @@ fn address_text(text: &str) -> String {
         .to_string()
 }
 
-fn encode_search(text: &str) -> String {
-    let encoded: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-    format!("{SEARCH_URL}{encoded}")
-}
-
-pub fn search_url(query: &str) -> String {
-    // A text of nothing but controls, breaks and spaces has no search to build: the caller shows
-    // no row rather than an empty `q=` URL (review L2).
-    let text = search_text(query);
-    let text = text.trim();
-    if text.is_empty() { return String::new(); }
-    encode_search(text)
+pub fn search_terms(query: &str) -> String {
+    search_text(query).trim().to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Tab { id: String, space_id: Option<String> },
     OpenUrl { url: String },
-    Search { url: String },
+    Search { terms: String },
     Command { id: String },
     Space { id: String },
     Folder { id: String, space_id: String },
@@ -542,8 +530,8 @@ fn typed_row(query: &str) -> Suggestion {
         (address_text(&typed), Target::OpenUrl { url })
     } else {
         let text = search_text(&typed);
-        let url = encode_search(&text);
-        (text, Target::Search { url })
+        let terms = text.trim().to_owned();
+        (text, Target::Search { terms })
     };
     Suggestion { title, subtitle: if url_like { "Open URL" } else { "Search" }.into(), url: None, key: None, target, score: 0.0 }
 }
@@ -569,6 +557,6 @@ mod tests {
         assert_eq!(search_text("foo\n\nbar"), "foo bar");
         assert_eq!(search_text("foo\u{a0}bar"), "foo bar");
         assert_eq!(search_text("\u{10}google\u{10}"), "google");
-        assert!(search_url("\u{10}\u{a0}").is_empty());
+        assert!(search_terms("\u{10}\u{a0}").is_empty());
     }
 }

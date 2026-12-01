@@ -30,9 +30,15 @@ struct EngineSearchSuggestionsSettings {
 }
 
 extension CommandBarPresenter {
-    func connectSearchSuggestions(to host: any ARWindowHostAPI) {
+    func connectSearch(to host: any ARWindowHostAPI) {
         controller.privateWindow = host.isPrivateWindow()
         let profile = host.profileDirectory()
+        controller.resolveSearchURL = { [weak host] text, complete in
+            guard let host, host.profileDirectory() == profile else { complete(nil); return }
+            host.resolveSearchURL(text) { url in
+                MainActor.assumeIsolated { complete(url) }
+            }
+        }
         controller.onSuggestionQuery = { [weak self, weak host] text, generation in
             guard let self, let host else { return }
             guard let text, host.profileDirectory() == profile, !self.controller.privateWindow else {

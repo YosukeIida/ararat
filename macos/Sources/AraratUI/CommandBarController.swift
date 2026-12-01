@@ -14,7 +14,7 @@ public protocol CommandBarStore: AnyObject {
     /// Pure query against the session's index; the ranking and the typed row come from the core,
     /// never derived here. History rows are the engine's answer to the same text (U23 D5).
     func query(_ text: String, history: [HistoryEntry]) -> CommandBarResult
-    func searchURL(_ text: String) -> String
+    func searchTerms(_ text: String) -> String
 }
 
 @MainActor
@@ -23,7 +23,7 @@ public final class CommandBarSessionStore: CommandBarStore {
 
     public init(session: CommandBarSession) { self.session = session }
     public func query(_ text: String, history: [HistoryEntry] = []) -> CommandBarResult { session.query(text: text, history: history) }
-    public func searchURL(_ text: String) -> String { session.searchUrl(text: text) }
+    public func searchTerms(_ text: String) -> String { session.searchTerms(text: text) }
 }
 
 /// Values from the design note; each is labelled where it is used.
@@ -102,6 +102,9 @@ public final class CommandBarController {
         didSet { if oldValue != highlight { onChange() } }
     }
     public var onCommit: (Suggestion?, CommandBarMode, Bool) -> Void = { _, _, _ in }
+    public var resolveSearchURL: (String, @escaping (String?) -> Void) -> Void = { _, complete in complete(nil) }
+    public private(set) var searchUnavailable = false
+    private var searchPending = false
     public var onClose: () -> Void = {}
     public static let passwordOfferCommand = "reopen_password_offer"
     public var passwordOfferTitle: String? {
@@ -170,6 +173,8 @@ public final class CommandBarController {
         selectedIndex = 0
         previewText = nil
         pendingCommitForceNewTab = nil
+        searchPending = false
+        searchUnavailable = false
         isOpen = true
         openedAt = now()
         relist()
@@ -190,6 +195,8 @@ public final class CommandBarController {
     }
 
     public func update(query newQuery: String) {
+        searchPending = false
+        searchUnavailable = false
         query = newQuery
         searchSuggestions = []
         selectedIndex = 0
@@ -222,12 +229,10 @@ public final class CommandBarController {
     private func relist(preserving selected: SuggestionTarget? = nil) {
         var result: CommandBarResult
         if mode == .search, let store, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // A query of nothing but control characters cleans to nothing in core, which answers
-            // with no URL: no row, exactly like an empty field (review L2).
-            let url = store.searchURL(query)
-            result = url.isEmpty
+            let terms = store.searchTerms(query)
+            result = terms.isEmpty
                 ? CommandBarResult(rows: [], privateWindow: privateWindow)
-                : CommandBarResult(rows: [Suggestion(title: query, subtitle: "Search", url: nil, key: nil, target: .search(url: url), score: 0)], privateWindow: privateWindow)
+                : CommandBarResult(rows: [Suggestion(title: query, subtitle: "Search", url: nil, key: nil, target: .searchTerms(terms: terms), score: 0)], privateWindow: privateWindow)
         } else if mode == .search {
             result = CommandBarResult(rows: [], privateWindow: privateWindow)
         } else {
@@ -272,7 +277,7 @@ public final class CommandBarController {
     /// row, the name for commands and travel rows (Cra's fillText).
     private func fillText(for suggestion: Suggestion) -> String {
         switch suggestion.target {
-        case .openUrl, .search:
+        case .openUrl, .search, .searchTerms:
             return query
         case .command, .space, .folder, .moveToSpace, .moveToFolder:
             return suggestion.title
@@ -293,16 +298,39 @@ public final class CommandBarController {
             return
         }
         storeReadyAtSubmission = pendingCommitForceNewTab == nil
+        pendingCommitForceNewTab = nil
         let selected = result.rows.indices.contains(selectedIndex) ? result.rows[selectedIndex] : nil
-        close()
-        onCommit(selected, mode, forceNewTab)
+        submit(selected, forceNewTab: forceNewTab)
     }
 
     /// A click on a row commits it (Cra's commit(_ suggestion:)).
     public func commit(_ suggestion: Suggestion) {
         storeReadyAtSubmission = store != nil
+        submit(suggestion, forceNewTab: false)
+    }
+
+    private func submit(_ suggestion: Suggestion?, forceNewTab: Bool) {
+        if let suggestion, case .searchTerms(let terms) = suggestion.target {
+            guard !searchPending else { return }
+            searchPending = true
+            let generation = queryGeneration
+            resolveSearchURL(terms) { [weak self] url in
+                guard let self, self.isOpen, self.queryGeneration == generation else { return }
+                self.searchPending = false
+                guard let url else {
+                    self.searchUnavailable = true
+                    self.onChange()
+                    return
+                }
+                let resolved = Suggestion(title: suggestion.title, subtitle: suggestion.subtitle, url: nil,
+                                          key: nil, target: .search(url: url), score: suggestion.score)
+                self.close()
+                self.onCommit(resolved, self.mode, forceNewTab)
+            }
+            return
+        }
         close()
-        onCommit(suggestion, mode, false)
+        onCommit(suggestion, mode, forceNewTab)
     }
 
     public func close() {

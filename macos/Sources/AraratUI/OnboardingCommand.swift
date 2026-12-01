@@ -29,5 +29,5 @@ public final class OnboardingCommandStore: CommandBarStore {
         return result
     }
 
-    public func searchURL(_ text: String) -> String { base.searchURL(text) }
+    public func searchTerms(_ text: String) -> String { base.searchTerms(text) }
 }

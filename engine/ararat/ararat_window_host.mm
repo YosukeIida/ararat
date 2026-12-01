@@ -1678,6 +1678,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   base::OneShotTimer suggest_timer_;
   std::unique_ptr<network::SimpleURLLoader> suggest_loader_;
   PrefChangeRegistrar suggest_pref_observer_;
+  base::CallbackListSubscription search_loaded_subscription_;
   base::CancelableTaskTracker history_queries_;
   base::CancelableTaskTracker favicon_queries_;
   BOOL workspace_page_hidden_;
@@ -2665,7 +2666,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
 - (BOOL)checkUseSearchSuggestionFixture:(uint16_t)port {
   auto* args = base::CommandLine::ForCurrentProcess();
-  if (args->GetSwitchValueASCII("ararat-check") != "search-suggestions" ||
+  const auto check = args->GetSwitchValueASCII("ararat-check");
+  const auto screen = args->GetSwitchValueASCII("ararat-screen");
+  if ((check != "search-suggestions" && check != "commandbar" && check != "keyboard" &&
+       screen != "commandbar" && screen != "keyboard") ||
       !port || !browser_ || [self isPrivateWindow]) {
     return NO;
   }
@@ -2688,14 +2692,49 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return YES;
 }
 
-- (Profile*)profileForSearchSuggestions {
-  if ([self isPrivateWindow] || core_->closing() || core_->closed() ||
-      closing_all_ || closing_window_) {
+- (Profile*)profileForSearch {
+  if (core_->closing() || core_->closed() || closing_all_ || closing_window_) {
     return nullptr;
   }
   if (browser_ && !browser_->IsDeleteScheduled()) return browser_->GetProfile();
+  if ([self isPrivateWindow]) return nullptr;
   auto it = profile_keep_alives_.find(core_->profile_name());
   return it != profile_keep_alives_.end() ? it->second->profile.get() : nullptr;
+}
+
+- (void)resolveSearchURL:(NSString*)text completion:(void (^)(NSString* _Nullable))completion {
+  search_loaded_subscription_ = {};
+  Profile* profile = [self profileForSearch];
+  auto* service = profile ? TemplateURLServiceFactory::GetForProfile(profile) : nullptr;
+  if (!service || !text.length) {
+    completion(nil);
+    return;
+  }
+  __weak ARWindowHost* weakSelf = self;
+  auto resolve = base::BindOnce(^{
+    ARWindowHost* host = weakSelf;
+    if (!host || [host profileForSearch] != profile) {
+      completion(nil);
+      return;
+    }
+    const auto* provider = service->GetDefaultSearchProvider();
+    if (!provider || !provider->url_ref().SupportsReplacement(service->search_terms_data())) {
+      completion(nil);
+      return;
+    }
+    const GURL url = service->GenerateSearchURLForDefaultSearchProvider(base::SysNSStringToUTF16(text));
+    completion(url.is_valid() && url.SchemeIsHTTPOrHTTPS() ? base::SysUTF8ToNSString(url.spec()) : nil);
+  });
+  if (service->loaded()) {
+    std::move(resolve).Run();
+    return;
+  }
+  search_loaded_subscription_ = service->RegisterOnLoadedCallback(std::move(resolve));
+  service->Load();
+}
+
+- (Profile*)profileForSearchSuggestions {
+  return [self isPrivateWindow] ? nullptr : [self profileForSearch];
 }
 
 - (void)querySearchSuggestions:(NSString*)text completion:(void (^)(NSArray<NSDictionary<NSString*, NSString*>*>*))completion {
