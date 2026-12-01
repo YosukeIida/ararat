@@ -10240,11 +10240,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         }
         host.window().setFrame(closeCheckFrame(), display: false)
         quitCloseFrame = host.window().frame
-        if closeCheckCascades {
-          host.window().makeKeyAndOrderFront(nil)
-          quitPhase = 21
-          return
-        }
       }
       quitPhase = 1
       let row = sliceRows[0]
@@ -10264,7 +10259,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
     if quitPhase == 1, let host, sliceActive == sliceRows.first?.id,
        let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading, tab.navigationCount > 0 {
-      if mode == "quit" {
+      if mode == "close", closeCheckCascades {
+        host.window().makeKeyAndOrderFront(nil)
+        quitPhase = 21
+      } else if mode == "quit" {
         guard sliceRows.count == 3, let url = sliceRows[1].url else { return }
         quitPhase = 2
         adapter?.select(id: sliceRows[1].id, url: url)
