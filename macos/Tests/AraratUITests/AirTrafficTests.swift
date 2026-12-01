@@ -423,16 +423,24 @@ func ruleUrlFieldWritesOnlyAtCommit() async throws {
         let frame = try #require(probe.marker(id))
         #expect(frame.width > 0 && frame.height > 0)
     }
-    let field = try #require(rowField())
-    #expect(window.makeFirstResponder(field))
-    let editor = try #require(field.currentEditor() as? NSTextView)
+    func focusURLEditor() -> NSTextView? {
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard let field = rowField() else { return nil }
+        if let editor = field.currentEditor() as? NSTextView, window.firstResponder === editor {
+            return editor
+        }
+        field.selectText(nil)
+        guard let editor = field.currentEditor() as? NSTextView, window.firstResponder === editor else { return nil }
+        return editor
+    }
+    try await waitUntil { focusURLEditor() != nil }
+    let editor = try #require(focusURLEditor())
     editor.insertText("meet.google.com", replacementRange: editor.selectedRange())
     let afterTyping = try await atcValue { adapter.routing(completion: $0) }
     #expect(afterTyping.rules.isEmpty)
-    let enter = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-        timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-        isARepeat: false, keyCode: 36))
-    editor.keyDown(with: enter)
+    try await waitUntil { focusURLEditor()?.string == "meet.google.com" }
+    let activeEditor = try #require(focusURLEditor())
+    activeEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
     try await waitUntil { airTraffic.routing?.rules.first?.conditions.first?.text == "meet.google.com" }
     let afterCommit = try await atcValue { adapter.routing(completion: $0) }
     #expect(afterCommit.rules.first?.conditions == [UrlCondition(style: .contains, text: "meet.google.com")])

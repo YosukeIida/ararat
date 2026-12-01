@@ -2683,8 +2683,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   private weak var spacesMenu: NSMenu?
 
-  func installCoreMenu() {
-    guard !coreMenuInstalled, let menu = NSApp.mainMenu else { return }
+  func installCoreMenu(in menu: NSMenu? = nil) {
+    guard !coreMenuInstalled, let menu = menu ?? NSApp.mainMenu else { return }
     coreMenuInstalled = true
     let bindings = defaultKeyBindings()
     let app = menu.items.first?.submenu

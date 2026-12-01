@@ -149,14 +149,11 @@ func archiveActionsNeedANonemptyRegularArchive() throws {
 @Test @MainActor
 func settingsRebindingUpdatesTheInstalledAppMenu() async throws {
     _ = NSApplication.shared
-    let originalMenu = NSApp.mainMenu
-    defer { NSApp.mainMenu = originalMenu }
     let menu = NSMenu()
     let appMenu = NSMenu()
     menu.addItem(withTitle: "Ararat", action: nil, keyEquivalent: "").submenu = appMenu
     let item = appMenu.addItem(withTitle: "Settings…", action: NSSelectorFromString("showPreferences:"), keyEquivalent: ",")
     item.tag = 40015
-    NSApp.mainMenu = menu
 
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -164,14 +161,14 @@ func settingsRebindingUpdatesTheInstalledAppMenu() async throws {
     let runtime = Runtime(windowID: "settings-binding")
     let session = WorkspaceSession()
     try session.queue.sync { session.store = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path) }
-    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session))
+    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session), mainMenu: { menu })
     runtime.keyBindings = bindings
 
     let firstKey = KeyCombination(key: "s", command: true, control: false, option: false, shift: false)
     try await withCheckedThrowingContinuation { continuation in
         bindings.set(command: "settings", key: firstKey) { continuation.resume(with: $0) }
     }
-    runtime.installCoreMenu()
+    runtime.installCoreMenu(in: menu)
     #expect(item.keyEquivalent == "s" && item.keyEquivalentModifierMask == [.command])
 
     let key = KeyCombination(key: "y", command: false, control: true, option: false, shift: false)
@@ -185,8 +182,6 @@ func settingsRebindingUpdatesTheInstalledAppMenu() async throws {
 @Test @MainActor
 func chromiumNewTabMenuFollowsTheCoreBinding() async throws {
     _ = NSApplication.shared
-    let originalMenu = NSApp.mainMenu
-    defer { NSApp.mainMenu = originalMenu }
     let menu = NSMenu()
     let file = NSMenu(title: "File")
     menu.addItem(withTitle: "Ararat", action: nil, keyEquivalent: "").submenu = NSMenu()
@@ -198,7 +193,6 @@ func chromiumNewTabMenuFollowsTheCoreBinding() async throws {
     view.submenu = NSMenu(title: "View")
     let newTab = file.addItem(withTitle: "New Tab", action: NSSelectorFromString("commandDispatch:"), keyEquivalent: "t")
     newTab.tag = 34014
-    NSApp.mainMenu = menu
 
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -212,12 +206,12 @@ func chromiumNewTabMenuFollowsTheCoreBinding() async throws {
         _ = try store.setKeyBinding(command: "new_tab", key: cmdJ)
         session.store = store
     }
-    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session))
+    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session), mainMenu: { menu })
     runtime.keyBindings = bindings
     try await withCheckedThrowingContinuation { continuation in
         bindings.load { continuation.resume(with: $0) }
     }
-    runtime.installCoreMenu()
+    runtime.installCoreMenu(in: menu)
     let toggleSidebar = try #require(menu.item(withTitle: "View")?.submenu?.item(withTitle: "Toggle Sidebar"))
     #expect(bindings.binding(command: "new_tab")?.key == cmdJ)
     #expect(newTab.keyEquivalent == "j")
@@ -298,8 +292,6 @@ func chromiumCloseShortcutFollowsTheActiveCloseMenuItem() throws {
 @Test @MainActor
 func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
     _ = NSApplication.shared
-    let originalMenu = NSApp.mainMenu
-    defer { NSApp.mainMenu = originalMenu }
     let menu = NSMenu(title: "Main")
     for (title, tag) in [("Ararat", 0), ("File", 57326), ("Edit", 57343), ("View", 57327), ("Tab", 57323), ("Window", 0), ("Help", 0)] {
         let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
@@ -325,13 +317,12 @@ func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
     let tabs = try #require(menu.item(withTitle: "Tab")?.submenu)
     tabs.addItem(withTitle: "Mute Site", action: nil, keyEquivalent: "").tag = 35012
     tabs.addItem(withTitle: "Move Tab to New Window", action: nil, keyEquivalent: "").tag = 34056
-    NSApp.mainMenu = menu
 
     let runtime = Runtime(windowID: "archive-menu")
     class_addProtocol(AddSplitViewHost.self, objc_getProtocol("ARWindowHostAPI")!)
     let host = AddSplitViewHost()
     runtime.host = host as? any ARWindowHostAPI
-    runtime.installCoreMenu()
+    runtime.installCoreMenu(in: menu)
 
     #expect(menu.items.map(\.title) == ["Ararat", "File", "Edit", "View", "Spaces", "Tabs", "Archive", "Window", "Help"])
     #expect(view.index(of: back) + 1 == view.index(of: forward))
@@ -385,8 +376,6 @@ func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
 @Test @MainActor
 func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     _ = NSApplication.shared
-    let originalMenu = NSApp.mainMenu
-    defer { NSApp.mainMenu = originalMenu }
     let menu = NSMenu()
     let view = menu.addItem(withTitle: "View", action: nil, keyEquivalent: "")
     view.tag = 57327
@@ -396,7 +385,6 @@ func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     tabs.submenu = NSMenu(title: "Tab")
     let chromeNext = try #require(tabs.submenu).addItem(withTitle: "Select Next Tab", action: nil, keyEquivalent: "\u{F703}")
     chromeNext.keyEquivalentModifierMask = [.command, .option]
-    NSApp.mainMenu = menu
 
     let runtime = Runtime(windowID: "spaces-menu")
     class_addProtocol(AddSplitViewHost.self, objc_getProtocol("ARWindowHostAPI")!)
@@ -409,7 +397,7 @@ func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     try session.queue.sync {
         session.store = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path)
     }
-    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session))
+    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session), mainMenu: { menu })
     runtime.keyBindings = bindings
 
     func space(_ id: String, _ title: String, icon: String? = nil) -> SpaceSnapshot {
@@ -420,7 +408,7 @@ func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     }
     runtime.snapshot.spaces = [space("work", "Work"), space("research", "Research", icon: "🔬"), space("personal", "Personal")]
     runtime.snapshot.shownSpaceId = "research"
-    runtime.installCoreMenu()
+    runtime.installCoreMenu(in: menu)
     let spaces = try #require(menu.item(withTitle: "Spaces")?.submenu)
     let commandIDs = ["new_space", "rename_space", "next_space", "previous_space"]
     let commandItems = try commandIDs.map { id in try #require(spaces.items.first { $0.identifier?.rawValue == id }) }
@@ -450,12 +438,14 @@ func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     try await withCheckedThrowingContinuation { continuation in
         bindings.set(command: "next_space", key: rebound) { continuation.resume(with: $0) }
     }
-    #expect(commandItems[2].keyEquivalent == "j" && commandItems[2].keyEquivalentModifierMask == .control)
+    let next = try #require(spaces.items.first { $0.identifier?.rawValue == "next_space" })
+    #expect(next.keyEquivalent == "j" && next.keyEquivalentModifierMask == .control)
 
     try await withCheckedThrowingContinuation { continuation in
         bindings.set(command: "show_space_1", key: nil) { continuation.resume(with: $0) }
     }
-    #expect(numbered.first?.keyEquivalent == "")
+    let first = try #require(spaces.items.first { $0.identifier?.rawValue == "show_space_1" })
+    #expect(first.keyEquivalent.isEmpty)
     runtime.snapshot.spaces.removeLast()
     runtime.snapshot.spaces[1].title = "Lab"
     runtime.snapshot.spaces.swapAt(0, 1)
