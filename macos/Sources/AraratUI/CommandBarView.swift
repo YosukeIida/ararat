@@ -3,8 +3,7 @@ import AraratKit
 
 /// The command bar panel: a wide translucent panel with the input row on top and
 /// result rows below. Adapted from Cra's MIT
-/// `Sources/Cra/UI/CommandBar/CommandBarView.swift` (favicons and Site Search are left out
-/// until the engine brings them) and its CommandBarPanel.
+/// `Sources/Cra/UI/CommandBar/CommandBarView.swift` and its CommandBarPanel.
 @MainActor
 public final class CommandBarView: NSView {
     private let controller: CommandBarController
@@ -18,6 +17,7 @@ public final class CommandBarView: NSView {
     private let searchSuggestionsDivider = NSView()
     private let privateNote = NSTextField(labelWithString: "Nothing is added to history in a private window.")
     private var rows: [CommandBarRowView] = []
+    public var faviconImages: ([Suggestion], @escaping () -> Void) -> [Int: NSImage] = { _, _ in [:] }
 
     public init(controller: CommandBarController) {
         self.controller = controller
@@ -91,7 +91,7 @@ public final class CommandBarView: NSView {
         searchSuggestionsDivider.layer?.backgroundColor = divider.layer?.backgroundColor
         searchSuggestionsDivider.isHidden = controller.localRowCount == 0 || controller.localRowCount == items.count
         privateNote.isHidden = !controller.result.privateWindow
-        // The field's leading icon: a magnifying glass (favicon when the engine brings a cache) [Cra, F:35-41, V:138-145].
+        // The field's leading icon [Cra, F:35-41, V:138-145].
         leadingIcon.imageScaling = .scaleNone
         leadingIcon.image = NSImage(systemSymbolName: controller.mode == .editURL ? "info.circle" : "magnifyingglass", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 17, weight: .medium))
@@ -110,11 +110,17 @@ public final class CommandBarView: NSView {
             rows.append(row)
             addSubview(row)
         }
+        let favicons = controller.isOpen ? faviconImages(items) { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.controller.isOpen else { return }
+                self.sync()
+            }
+        } : [:]
         for (index, row) in rows.enumerated() {
             guard index < items.count else { row.isHidden = true; continue }
             row.isHidden = false
             row.show(items[index], selected: index == controller.selectedIndex, highlight: controller.highlight,
-                     queryEmpty: controller.query.isEmpty, dark: dark)
+                     queryEmpty: controller.query.isEmpty, dark: dark, favicon: favicons[index])
         }
         needsLayout = true
     }
@@ -163,7 +169,7 @@ final class CommandBarRowView: NSView {
     private let trailing = NSTextField(labelWithString: "")
     private let arrowBox = NSView()
     private let arrow = NSImageView()
-    private var shown: (Suggestion, Bool, NSColor, Bool, Bool)?
+    private var shown: (Suggestion, Bool, NSColor, Bool, Bool, NSImage?)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -193,23 +199,19 @@ final class CommandBarRowView: NSView {
 
     override var isFlipped: Bool { true }
 
-    func show(_ suggestion: Suggestion, selected: Bool, highlight: NSColor, queryEmpty: Bool, dark: Bool) {
-        if let shown, shown.0 == suggestion, shown.1 == selected, shown.2 == highlight, shown.3 == queryEmpty, shown.4 == dark { return }
-        shown = (suggestion, selected, highlight, queryEmpty, dark)
+    func show(_ suggestion: Suggestion, selected: Bool, highlight: NSColor, queryEmpty: Bool, dark: Bool, favicon: NSImage? = nil) {
+        if let shown, shown.0 == suggestion, shown.1 == selected, shown.2 == highlight,
+           shown.3 == queryEmpty, shown.4 == dark, shown.5 === favicon { return }
+        shown = (suggestion, selected, highlight, queryEmpty, dark, favicon)
         layer?.backgroundColor = (selected ? highlight : .clear).cgColor
         let foreground = selected ? SpaceAccent.foreground(on: highlight) : .labelColor
         let secondary = selected ? foreground : NSColor.secondaryLabelColor
         let isTab: Bool
         switch suggestion.target { case .tab: isTab = true; default: isTab = false }
         iconBox.layer?.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.06)).cgColor
-        if case .search = suggestion.target {
-            icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
-        } else {
-            icon.image = NSImage(systemSymbolName: Self.symbol(suggestion), accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
-        }
-        icon.contentTintColor = secondary
+        icon.image = favicon ?? NSImage(systemSymbolName: Self.symbol(suggestion), accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .medium))
+        icon.contentTintColor = favicon == nil ? secondary : nil
         // The title is 15 pt semibold, followed by a regular " — url" tail [Cra, V:301-302].
         let title = NSMutableAttributedString(string: suggestion.title, attributes: [
             .font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: foreground,
@@ -246,7 +248,6 @@ final class CommandBarRowView: NSView {
         needsLayout = true
     }
 
-    /// [ours] No favicon cache yet, so every kind gets a symbol by target.
     private static func symbol(_ suggestion: Suggestion) -> String {
         switch suggestion.target {
         case .tab, .openUrl: return "globe"

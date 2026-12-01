@@ -1,8 +1,12 @@
 import AppKit
+import AraratEngineAPI
 import AraratKit
+import AraratUI
 
 @MainActor
 final class SidebarFaviconCache {
+    typealias Request = (_ url: String, _ completion: @escaping (NSImage?) -> Void) -> Bool
+
     private enum Entry {
         case pending(UUID)
         case resolved(NSImage?)
@@ -26,7 +30,7 @@ final class SidebarFaviconCache {
 
     func images(existing: [Row], shown: [Row], live: [String: NSImage?],
                 switcher: [String: String] = [:],
-                request: (_ url: String, _ completion: @escaping (NSImage?) -> Void) -> Bool,
+                request: Request,
                 changed: @escaping () -> Void) -> [String: NSImage] {
         var images = live.compactMapValues { $0 }
         guard profile != nil else { return images }
@@ -43,24 +47,70 @@ final class SidebarFaviconCache {
         let urls = Set(unloadedItems.values)
         entries = entries.filter { urls.contains($0.key) }
 
-        var unavailable: Set<String> = []
         let visible = shown.compactMap { row in row.url.map { (row.id, $0) } }
-        for (item, url) in visible + Array(switcher) {
-            guard unloadedItems[item] == url else { continue }
-            if entries[url] == nil, unavailable.insert(url).inserted {
-                let token = UUID()
-                entries[url] = .pending(token)
-                let accepted = request(url) { [weak self] image in
-                    guard let self, case .pending(token)? = self.entries[url] else { return }
-                    self.entries[url] = .resolved(image)
-                    if image != nil { changed() }
-                }
-                if !accepted { entries.removeValue(forKey: url) }
-            }
+        let requested = (visible + Array(switcher)).compactMap { item, url in
+            unloadedItems[item] == url ? url : nil
         }
+        load(requested, request: request, changed: changed)
         for (id, url) in unloadedItems {
             if case .resolved(let image?)? = entries[url] { images[id] = image }
         }
         return images
+    }
+
+    func pageImages(urls: Set<String>, request: Request, changed: @escaping () -> Void) -> [String: NSImage] {
+        entries = entries.filter { urls.contains($0.key) }
+        load(urls, request: request, changed: changed)
+        return entries.compactMapValues { entry in
+            if case .resolved(let image) = entry { return image }
+            return nil
+        }
+    }
+
+    private func load(_ urls: some Sequence<String>, request: Request, changed: @escaping () -> Void) {
+        var seen: Set<String> = []
+        for url in urls where entries[url] == nil && seen.insert(url).inserted {
+            let token = UUID()
+            entries[url] = .pending(token)
+            let accepted = request(url) { [weak self] image in
+                guard let self, case .pending(token)? = self.entries[url] else { return }
+                self.entries[url] = .resolved(image)
+                if image != nil { changed() }
+            }
+            if !accepted { entries.removeValue(forKey: url) }
+        }
+    }
+}
+
+extension CommandBarPresenter {
+    func connectFavicons(to host: any ARWindowHostAPI, profile: String, spaceProfile: @escaping (String) -> String? = { _ in nil }) {
+        guard !host.isPrivateWindow() else { return }
+        // Keep the bar's changing URL set from evicting the sidebar's entries.
+        var caches: [String: SidebarFaviconCache] = [:]
+        view.faviconImages = { [weak host] rows, changed in
+            guard let host else { return [:] }
+            var pages: [String: [(index: Int, url: String)]] = [:]
+            for (index, row) in rows.enumerated() {
+                switch row.target {
+                case .tab(_, let space):
+                    let directory = space == nil ? profile : space.flatMap(spaceProfile)
+                    if let directory, let url = row.url { pages[directory, default: []].append((index, url)) }
+                case .openUrl(let url), .history(let url):
+                    pages[profile, default: []].append((index, url))
+                default: break
+                }
+            }
+            caches = caches.filter { pages[$0.key] != nil }
+            var images: [Int: NSImage] = [:]
+            for (directory, items) in pages {
+                let cache = caches[directory] ?? SidebarFaviconCache()
+                caches[directory] = cache
+                let found = cache.pageImages(urls: Set(items.map(\.url)), request: { url, completion in
+                    host.favicon(forPageURL: url, profileDirectory: directory, completion: completion)
+                }, changed: changed)
+                for item in items { images[item.index] = found[item.url] }
+            }
+            return images
+        }
     }
 }

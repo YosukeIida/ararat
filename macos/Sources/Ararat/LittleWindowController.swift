@@ -526,6 +526,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             self?.commit(suggestion, mode: mode)
         }
         presenter.connectSearchSuggestions(to: host)
+        presenter.connectFavicons(to: host, profile: host.profileDirectory())
         self.presenter = presenter
         checkActions["command_bar", default: 0] += 1
         presenter.open(mode: .editURL, prefill: pageTab?.url)
