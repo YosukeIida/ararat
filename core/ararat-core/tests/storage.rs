@@ -313,3 +313,11 @@ fn old_item_errors_name_the_record_and_explain_the_lifecycle_format() {
     assert!(error.contains("record item/tab-spec"), "{error}");
     assert!(error.contains("this database predates lifecycle; delete it or re-import"), "{error}");
 }
+#[test]
+fn a_window_record_without_departure_selections_has_no_remembered_departures() {
+    let window: ararat_core::model::WindowState = serde_json::from_str(
+        r#"{"id":"one","shown_space":"work","selected":"tab","history":["tab"],"space_history":["work"]}"#,
+    ).unwrap();
+    assert!(window.departure_selections.is_empty());
+    assert_eq!(window.selected.as_deref(), Some("tab"));
+}

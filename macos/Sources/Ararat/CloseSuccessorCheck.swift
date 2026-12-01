@@ -5,7 +5,7 @@ import AraratKit
 @MainActor
 final class CloseSuccessorCheck {
     static let mode = "close-successor"
-    static let conditionNames = ["seed", "opened", "successor_selected", "successor_loaded", "no_other_row_loaded", "closed_row_archived", "pinned_opened", "pinned_selection_cleared", "empty_card", "no_imported_web_contents"]
+    static let conditionNames = ["seed", "opened", "successor_selected", "successor_loaded", "no_other_row_loaded", "closed_row_archived", "pinned_opened", "pinned_selection_cleared", "empty_card", "no_imported_web_contents", "empty_space_restored"]
     var conditions: [String: Bool] = [:]
 
     func mark(_ name: String, _ value: Bool = true) {
@@ -24,6 +24,7 @@ final class CloseSuccessorCheck {
             guard store.snapshot(windowId: window).spaces.isEmpty else { throw CoreError.Edit(message: "the close-successor check needs an empty workspace") }
             let json = #"{"sidebar":{"containers":[{},{"spaces":["space-successor",{"id":"space-successor","title":"Successor","profile":{"default":true},"containerIDs":["pinned","pin-successor","unpinned","today-successor"]}],"items":["pin-successor",{"id":"pin-successor","parentID":null,"childrenIds":["succ-pin-a","succ-pin-b"],"data":{"itemContainer":{"containerType":{"spaceItems":{"_0":"space-successor"}}}}},"today-successor",{"id":"today-successor","parentID":null,"childrenIds":["succ-a","succ-b","succ-c"],"data":{"itemContainer":{"containerType":{"spaceItems":{"_0":"space-successor"}}}}},"succ-a",{"id":"succ-a","parentID":"today-successor","childrenIds":[],"data":{"tab":{"savedURL":"about:blank?successor-a","savedTitle":"A"}}},"succ-b",{"id":"succ-b","parentID":"today-successor","childrenIds":[],"data":{"tab":{"savedURL":"about:blank?successor-b","savedTitle":"B"}}},"succ-pin-a",{"id":"succ-pin-a","parentID":"pin-successor","childrenIds":[],"data":{"tab":{"savedURL":"about:blank?successor-pin-a","savedTitle":"Pinned A"}}},"succ-pin-b",{"id":"succ-pin-b","parentID":"pin-successor","childrenIds":[],"data":{"tab":{"savedURL":"about:blank?successor-pin-b","savedTitle":"Pinned B"}}},"succ-c",{"id":"succ-c","parentID":"today-successor","childrenIds":[],"data":{"tab":{"savedURL":"about:blank?successor-c","savedTitle":"C"}}}]}]}}"#
             _ = try store.importArcSidebar(windowId: window, json: json, windowsJson: nil, keyBindingsJson: nil, linkRoutingJson: nil, ownerProfile: nil)
+            _ = try store.createSpace(windowId: window, name: "Other", spaceId: "space-other")
             try store.showSpace(windowId: window, spaceId: "space-successor")
             session.store = store
         }
@@ -97,6 +98,16 @@ extension Runtime {
             })
             mark("empty_card", container?.checkEmptyCardVisible == true)
             mark("no_imported_web_contents", ["succ-a", "succ-b", "succ-c", "succ-pin-b"].allSatisfy { liveTab($0) == nil })
+            browserCheckPhase = 6
+            performWorkspaceCommand("next_space")
+        case 6:
+            guard snapshot.shownSpaceId == "space-other" else { return }
+            browserCheckPhase = 7
+            performWorkspaceCommand("previous_space")
+        case 7:
+            guard snapshot.shownSpaceId == "space-successor" else { return }
+            mark("empty_space_restored", snapshot.selectedId == nil && container?.checkEmptyCardVisible == true
+                 && tabs.isEmpty && ["succ-pin-a", "succ-pin-b"].allSatisfy { row($0)?.unloaded == true && liveTab($0) == nil })
             finish()
         default: break
         }
