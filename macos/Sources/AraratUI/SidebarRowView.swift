@@ -307,8 +307,8 @@ final class SidebarRowView: NSView {
     var onDragPress: ((Row, NSPoint) -> Void)?
     var onDragMove: ((NSPoint) -> Void)?
     var onDragRelease: ((NSPoint) -> Bool)?
-    var dragSource = false { didSet { updateFill() } }
-    var dropHovered = false { didSet { updateFill() } }
+    var dragSource = false { didSet { if dragSource != oldValue { updateFill() } } }
+    var dropHovered = false { didSet { if dropHovered != oldValue { updateFill() } } }
     var dragCopy = false { didSet { updateCloseButton() } }
     var shortcutPressed = false {
         didSet {
@@ -456,9 +456,14 @@ final class SidebarRowView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func update(row: Row, selected: Bool) {
+    func update(row: Row, selected: Bool, placementChanged: Bool = false) {
+        var previous = self.row
+        let reordered = previous.siblingIndex != row.siblingIndex
+        previous.siblingIndex = row.siblingIndex
+        let redraw = placementChanged || self.selected != selected || !reordered || previous != row
         self.row = row
         self.selected = selected
+        guard redraw else { return }
         title.stringValue = row.kind == .split && row.title.isEmpty ? "Split" : row.title
         toolTip = row.url ?? row.title
         if !pinned || !selected || row.kind != .tab {

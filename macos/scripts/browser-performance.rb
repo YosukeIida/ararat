@@ -131,7 +131,7 @@ begin
       .each do |endpoint, observations|
         observations.first.keys.grep(/_(?:mib|ms)$|\Ams\z/).each do |unit|
           values = observations.map { |sample| sample.fetch(unit) }
-          metrics[[endpoint, unit]] << (unit == "hitch_ms" ? values.max : median.call(values))
+          metrics[[endpoint, unit]] << (%w[hitch_ms queue_delay_ms].include?(unit) ? values.max : median.call(values))
         end
       end
   end

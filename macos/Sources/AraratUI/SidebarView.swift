@@ -2211,7 +2211,7 @@ public final class SidebarView: NSView {
         view.closeCaps = closeCaps
         let changed = placementChanged || view.row != row || view.selected != selected
         if changed {
-            view.update(row: row, selected: selected)
+            view.update(row: row, selected: selected, placementChanged: placementChanged)
         }
         let panes = row.kind == .split ? paneRows(of: row.id) : []
         let rebuilt = view.updateSegments(panes, active: snapshot.selectedId, crashed: paintedRowPresentation.crashedItems)
@@ -3503,8 +3503,10 @@ extension SidebarView {
         if let first = state.sprungFolders.first {
             changeDragFolders(at: first.id, opening: false) { drag?.sprungFolders.removeAll() }
         }
-        dragFavoriteIndex = nil
-        reloadFavorites()
+        if dragFavoriteIndex != nil {
+            dragFavoriteIndex = nil
+            reloadFavorites()
+        }
         layoutSubtreeIfNeeded()
         let destination: CGRect
         if accepted, case .dock(let space, _, _) = dropTarget,

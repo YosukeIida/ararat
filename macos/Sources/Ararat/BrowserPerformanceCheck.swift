@@ -6,6 +6,7 @@ import AraratUI
 @MainActor
 final class PerformanceHitches {
     private var samples: [(start: TimeInterval, end: TimeInterval)] = []
+    private var queueSamples: [(start: TimeInterval, end: TimeInterval)] = []
     private var busySince: TimeInterval?
     private var atIdle: CheckedContinuation<Void, Never>?
 
@@ -27,14 +28,33 @@ final class PerformanceHitches {
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), wake, .commonModes)
         CFRunLoopAddObserver(CFRunLoopGetMain(), sleep, .commonModes)
+
+        Thread.detachNewThread { [self] in
+            let receipt = DispatchSemaphore(value: 0)
+            while true {
+                let enqueued = ProcessInfo.processInfo.systemUptime
+                DispatchQueue.main.async {
+                    queueSamples.append((enqueued, ProcessInfo.processInfo.systemUptime))
+                    receipt.signal()
+                }
+                receipt.wait()
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+        }
     }
 
-    func maximum(from start: TimeInterval, through end: TimeInterval) async -> Double {
+    func maximum(from start: TimeInterval, through end: TimeInterval) async -> (busy: Double, queue: Double) {
         if busySince != nil {
             await withCheckedContinuation { atIdle = $0 }
         }
-        return samples.lazy.filter { $0.end >= start && $0.start <= end }
-            .map { ($0.end - $0.start) * 1_000 }.max() ?? 0
+        await withCheckedContinuation { (drained: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { drained.resume() }
+        }
+        func maximum(_ intervals: [(start: TimeInterval, end: TimeInterval)]) -> Double {
+            intervals.lazy.filter { $0.end >= start && $0.start <= end }
+                .map { ($0.end - $0.start) * 1_000 }.max() ?? 0
+        }
+        return (maximum(samples), maximum(queueSamples))
     }
 }
 
@@ -120,7 +140,9 @@ enum BrowserPerformanceCheck {
                 var sample = fields
                 sample["endpoint"] = endpoint
                 sample["ms"] = (end - start) * 1_000
-                sample["hitch_ms"] = await hitches.maximum(from: start, through: end)
+                let maximum = await hitches.maximum(from: start, through: end)
+                sample["hitch_ms"] = maximum.busy
+                sample["queue_delay_ms"] = maximum.queue
                 measurements.append(sample)
             }
             func ensureKeyWindow() async throws {

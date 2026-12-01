@@ -18,11 +18,11 @@ Use the following command both on the host and in the guest's logged-in Aqua ses
 macos/scripts/browser-performance.rb /path/to/Ararat.app /path/to/new-results-directory
 ```
 
-The command generates nine spaces with 448 tabs, including 320 Today rows in the first space, and 20,000 loopback history URLs. It seeds the fixture once, then launches three fresh browser processes with independent copies of the workspace and profile and a mock Keychain. Each run leaves raw JSON and stderr in the output directory. `summary.md` shows the median and range of per-run endpoint medians or per-run maximum hitch samples. The browser's OS file cache stays as-is.
+The command generates nine spaces with 448 tabs, including 320 Today rows in the first space, and 20,000 loopback history URLs. It seeds the fixture once, then launches three fresh browser processes with independent copies of the workspace and profile and a mock Keychain. Each run leaves raw JSON and stderr in the output directory. `summary.md` shows the median and range of per-run endpoint medians or per-run maximum queue delays and busy intervals. The browser's OS file cache stays as-is.
 
 The page endpoint requires a selected and attached native page with a synthetic title set after two animation frames. Restored-page readback also checks the copied surface color. A main run-loop observer in common modes records busy intervals of at least 8 ms, from wake to the next wait. Scroll timings include the event intervals, and drag release includes settling. Memory is for the browser PID. The tables below preserve historical measurements.
 
-The sidebar acceptance constraints are at most 100 ms of main-queue stall on the 320-row return and on drag release, and page usability within 500 ms on the host's 320-row return. Ararat's design sets these constraints because Arc timings for these actions are unavailable.
+The sidebar acceptance constraints are at most 100 ms of main-queue delay on the 320-row return and on drag release, and page usability within 500 ms on the host's 320-row return. A background probe enqueues one block at a time and waits for it to run before posting the next, with a 2 ms pause after receipt. `queue_delay_ms` is the largest enqueue-to-execution delay of a probe that overlaps the action. `hitch_ms` reports the largest overlapping run-loop busy interval for diagnosis. Ararat's design sets these constraints because Arc timings for these actions are unavailable.
 
 The earlier 320-row return took 3.53 s (2.48–3.70) on the host and 4.30 s (2.96–4.38) in the guest. The largest hitch on these returns was 2.36 s on the host and 2.82 s in the guest.
 

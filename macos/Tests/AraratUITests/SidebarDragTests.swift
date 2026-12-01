@@ -463,6 +463,22 @@ func favoritesStartDraggingThroughTheirOwnEvents() throws {
 }
 
 @Test @MainActor
+func reorderingARowKeepsItsRenderedIcon() throws {
+    var row = dragRow("moving", "ts")
+    let view = SidebarRowView(row: row, selected: false) { _ in }
+    let icon = try #require(view.subviews.compactMap { $0 as? SidebarIconView }.first)
+    let image = try #require(icon.image)
+    row.siblingIndex = 2
+    view.update(row: row, selected: false)
+    #expect(view.row == row)
+    #expect(icon.image === image)
+
+    row.title = "Updated title"
+    view.update(row: row, selected: false)
+    #expect(view.accessibilityLabel() == "Updated title")
+}
+
+@Test @MainActor
 func settleFinishesThroughAnimationCompletionWithoutSleep() async throws {
     let (window, sidebar) = dragWindow()
     defer { window.contentView = nil }
