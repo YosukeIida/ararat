@@ -609,6 +609,17 @@ func sidebarViewportContainsVisibleRowsAndTwoRowsOfOverscan() {
 }
 
 @Test @MainActor
+func sidebarViewportUsesMixedHeightsAndClampsAtTheBottom() {
+    let pins = [u25Row("folder", kind: .folder), u25Row("placeholder", parent: "folder", kind: .noTabs),
+                u25Row("pin")]
+    let layout = SidebarListLayout(pinned: pins, today: (0..<4).map { u25Row("today-\($0)") }, showNewTab: true)
+    #expect(layout.entries.map(\.height) == [41, 24, 41, 16, 41, 41, 41, 41, 41])
+    #expect(layout.visibleRange(origin: 122, height: 41) == 0..<7)
+    #expect(layout.visibleRange(origin: 257, height: 70) == 5..<9)
+    #expect(layout.visibleRange(origin: 300, height: 70) == 5..<9)
+}
+
+@Test @MainActor
 func scrollingKeepsOverlappingSidebarViewsAndExposesOffscreenRowsToAccessibility() throws {
     let items = (0..<320).map { u25Row("row-\($0)") }
     let (window, sidebar) = u25Sidebar(u25Space(today: items))
@@ -631,6 +642,11 @@ func scrollingKeepsOverlappingSidebarViewsAndExposesOffscreenRowsToAccessibility
     #expect(mounted("row-150") != nil)
     #expect(mounted("row-6") == nil)
     #expect(list.arrangedSubviews.count < 30)
+    let scrollAction = NSAccessibility.Action(rawValue: "AXScrollToVisible")
+    #expect(last.accessibilityActionNames().contains(scrollAction))
+    last.accessibilityPerformAction(scrollAction)
+    #expect(scroll.contentView.bounds.contains(try #require(sidebar.listRowFrame("row-319"))))
+    #expect(sidebar.selectedRowID != "row-319")
     #expect(last.accessibilityPerformPress())
     #expect(sidebar.selectedRowID == "row-319")
 }

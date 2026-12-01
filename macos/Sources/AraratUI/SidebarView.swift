@@ -272,6 +272,8 @@ public final class SidebarView: NSView {
     private lazy var aboveRowsHeight = aboveRows.heightAnchor.constraint(equalToConstant: 0)
     private lazy var belowRowsHeight = belowRows.heightAnchor.constraint(equalToConstant: 0)
     private var offscreenRows: [String: SidebarOffscreenRow] = [:]
+    private let pinnedHeading = NSAccessibilityElement()
+    private let todayHeading = NSAccessibilityElement()
     private var hintSpaceID: String?
     private var pendingPinHint: (id: String, staleSelection: String?)?
     var renameHintClock: () -> CFTimeInterval = CACurrentMediaTime
@@ -1282,8 +1284,16 @@ public final class SidebarView: NSView {
         rows.alignment = .width
         rows.setAccessibilityElement(!isScrollPreview)
         rows.setAccessibilityRole(.list)
-        rows.setAccessibilityLabel("Tabs")
         rows.allAccessibilityChildren = { [weak self] in self?.listAccessibilityChildren() ?? [] }
+        for (heading, label) in [
+            (pinnedHeading, String(localized: "Pinned", table: "SidebarAccessibility")),
+            (todayHeading, String(localized: "Today", table: "SidebarAccessibility")),
+        ] {
+            heading.setAccessibilityElement(true)
+            heading.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXHeading"))
+            heading.setAccessibilityLabel(label)
+            heading.setAccessibilityParent(rows)
+        }
         for spacer in [aboveRows, belowRows] {
             spacer.translatesAutoresizingMaskIntoConstraints = false
             spacer.setAccessibilityHidden(true)
@@ -1849,6 +1859,8 @@ public final class SidebarView: NSView {
         if nameChanged {
             spaceNameRow.space = space
             tooltip.capture(in: spaceNameRow)
+            rows.setAccessibilityLabel(space.map { String(localized: "\($0.title) sidebar", table: "SidebarAccessibility") }
+                ?? String(localized: "Sidebar"))
         }
         let pins = space?.pinned ?? []
         let today = space?.today ?? []
@@ -1996,19 +2008,48 @@ public final class SidebarView: NSView {
 
     private func listAccessibilityChildren() -> [Any] {
         guard !isScrollPreview else { return [] }
-        return rowLayout.entries.map { entry -> Any in
+        var children: [Any] = []
+        var hasPinnedHeading = false
+        var hasTodayHeading = false
+        func appendHeading(_ heading: NSAccessibilityElement, at entry: SidebarListLayout.Entry) {
+            if let document = listScroll.documentView {
+                heading.setAccessibilityFrameInParentSpace(rows.convert(entry.frame(width: rows.bounds.width), from: document))
+            }
+            children.append(heading)
+        }
+        for entry in rowLayout.entries {
             switch entry.item {
-            case .divider: return todayDivider.clearButton
-            case .newTab: return newTabRow
-            case .row(let row, _):
-                if let view = rowViews[row.id] ?? noTabsRows[row.id] { return view }
-                let id = row.id
-                let element = offscreenRows[id] ?? SidebarOffscreenRow { [weak self] in
-                    guard let self, let frame = self.listRowFrame(id), row.kind != .noTabs else { return false }
-                    self.listScroll.reveal(frame, animated: false)
-                    return self.selectRow(id: id)
+            case .divider:
+                appendHeading(todayHeading, at: entry)
+                hasTodayHeading = true
+                children.append(todayDivider.clearButton)
+            case .newTab:
+                if !hasTodayHeading { appendHeading(todayHeading, at: entry) }
+                children.append(newTabRow)
+            case .row(let row, let pinned):
+                if pinned && !hasPinnedHeading {
+                    appendHeading(pinnedHeading, at: entry)
+                    hasPinnedHeading = true
                 }
-                offscreenRows[id] = element
+                if let view = rowViews[row.id] ?? noTabsRows[row.id] {
+                    children.append(view)
+                    continue
+                }
+                let id = row.id
+                let element: SidebarOffscreenRow
+                if let cached = offscreenRows[id] {
+                    element = cached
+                } else {
+                    let activate: @MainActor @Sendable () -> Bool = { [weak self] in
+                        self?.selectRow(id: id) ?? false
+                    }
+                    element = SidebarOffscreenRow(reveal: { [weak self] in
+                        guard let self, let frame = self.listRowFrame(id) else { return false }
+                        self.listScroll.reveal(frame, animated: false)
+                        return true
+                    }, activate: row.kind == .noTabs ? nil : activate)
+                    offscreenRows[id] = element
+                }
                 element.setAccessibilityParent(rows)
                 element.setAccessibilityRole(row.kind == .noTabs ? .staticText : .button)
                 element.setAccessibilityLabel(row.kind == .noTabs ? "No tabs" : row.title)
@@ -2016,9 +2057,10 @@ public final class SidebarView: NSView {
                 if let document = listScroll.documentView {
                     element.setAccessibilityFrameInParentSpace(rows.convert(entry.frame(width: rows.bounds.width), from: document))
                 }
-                return element
+                children.append(element)
             }
         }
+        return children
     }
 
     private func updateSpaceDock() {

@@ -83,14 +83,36 @@ final class SidebarRowList: NSStackView {
 
 @MainActor
 final class SidebarOffscreenRow: NSAccessibilityElement {
-    nonisolated private let activate: @MainActor @Sendable () -> Bool
+    nonisolated private static let scrollToVisible = NSAccessibility.Action(rawValue: "AXScrollToVisible")
+    nonisolated private let activate: (@MainActor @Sendable () -> Bool)?
+    nonisolated private let reveal: @MainActor @Sendable () -> Bool
 
-    init(activate: @escaping @MainActor @Sendable () -> Bool) {
+    init(reveal: @escaping @MainActor @Sendable () -> Bool, activate: (@MainActor @Sendable () -> Bool)?) {
+        self.reveal = reveal
         self.activate = activate
         super.init()
     }
 
     override nonisolated func accessibilityPerformPress() -> Bool {
-        MainActor.assumeIsolated(activate)
+        guard let activate else { return false }
+        return accessibilityScrollToVisible() && MainActor.assumeIsolated(activate)
+    }
+
+    @objc nonisolated func accessibilityScrollToVisible() -> Bool {
+        MainActor.assumeIsolated(reveal)
+    }
+
+    override nonisolated func accessibilityActionNames() -> [NSAccessibility.Action] {
+        activate == nil ? [Self.scrollToVisible] : [Self.scrollToVisible, .press]
+    }
+
+    override nonisolated func accessibilityPerformAction(_ action: NSAccessibility.Action) {
+        switch action {
+        case Self.scrollToVisible:
+            _ = accessibilityScrollToVisible()
+        case .press:
+            _ = accessibilityPerformPress()
+        default: break
+        }
     }
 }

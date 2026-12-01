@@ -9,7 +9,7 @@ devshell から計測用の Release ビルドを作成する。既存の Chromiu
 ```sh
 macos/scripts/build-core.sh
 (cd macos && env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build -c release)
-macos/scripts/bundle-app.sh "$HOME/chromium-build/src/out/Ararat/Chromium.app" "$PWD/macos/.build/browser-perf"
+env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer macos/scripts/bundle-app.sh "$HOME/chromium-build/src/out/Ararat/Chromium.app" "$PWD/macos/.build/browser-perf"
 ```
 
 ホストとゲストで同じコマンドを実行する。ゲストではアプリとスクリプトをローカルディスクに置き、ログイン中の Aqua セッションで実行する。ホストとゲストの計測は順番に行う。
@@ -20,7 +20,7 @@ macos/scripts/browser-performance.rb /path/to/Ararat.app /path/to/new-results-di
 
 このコマンドは、先頭スペースの Today 320 行を含む 9 スペース、448 タブと、ループバックの履歴 URL 20,000 件を生成する。初期データを作成した後、ワークスペースとプロファイルを実行ごとに複製し、モック Keychain を使って新規プロセスを 3 回起動する。各実行の JSON と標準エラー出力は出力先に残る。`summary.md` は各実行の所要時間の中央値または最大停止サンプルについて、3 回の中央値と範囲を示す。OS のファイルキャッシュは保持する。
 
-ページ表示の測定点は、対象ページが選択され、ネイティブビューがウィンドウに表示され、2 回のアニメーションフレームを経て合成ページのタイトルが変わった時点である。復元ページのサーフェス読み戻しでは、取得した画像の色も確認する。メインキューの応答は 50 ms 間隔で取得し、8 ms 以上の遅れを記録する。スクロールの所要時間にはイベント間隔を、ドラッグ終了の所要時間には終了時のアニメーションを含む。メモリの測定対象はブラウザプロセスである。表中の Rust 単独計測は以前の実行結果である。
+ページ表示の測定点は、対象ページが選択され、ネイティブビューがウィンドウに表示され、2 回のアニメーションフレームを経て合成ページのタイトルが変わった時点である。復元ページのサーフェス読み戻しでは、取得した画像の色も確認する。メインランループを共通モードで監視し、待機から復帰して次の待機に入るまでの区間が 8 ms 以上なら記録する。スクロールの所要時間にはイベント間隔を、ドラッグ終了の所要時間には終了時のアニメーションを含む。メモリの測定対象はブラウザプロセスである。以下の表には以前の計測結果を掲載している。
 
 サイドバーの制約は、320 行のスペースへの復帰時とドラッグ終了時のメインキュー停止が 100 ms 以下であること、ホストでは 320 行への復帰時に 500 ms 以内にページを利用できることである。Arc でこれらの操作を計測した値がないため、Ararat の設計で定めた。
 

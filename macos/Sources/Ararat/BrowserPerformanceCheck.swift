@@ -3,28 +3,38 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
-final class PerformanceHitches: @unchecked Sendable {
-    private var samples: [(sent: TimeInterval, received: TimeInterval)] = []
+@MainActor
+final class PerformanceHitches {
+    private var samples: [(start: TimeInterval, end: TimeInterval)] = []
+    private var busySince: TimeInterval?
+    private var atIdle: CheckedContinuation<Void, Never>?
 
     func start() {
-        Thread.detachNewThread { [self] in
-            while true {
-                let sent = ProcessInfo.processInfo.systemUptime
-                let done = DispatchSemaphore(value: 0)
-                DispatchQueue.main.async {
-                    let received = ProcessInfo.processInfo.systemUptime
-                    if received - sent >= 0.008 { self.samples.append((sent, received)) }
-                    done.signal()
-                }
-                done.wait()
-                Thread.sleep(forTimeInterval: 0.05)
+        busySince = ProcessInfo.processInfo.systemUptime
+        let wake = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, Int.min) { [self] _, _ in
+            MainActor.assumeIsolated {
+                busySince = ProcessInfo.processInfo.systemUptime
             }
         }
+        let sleep = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, Int.max) { [self] _, _ in
+            MainActor.assumeIsolated {
+                let end = ProcessInfo.processInfo.systemUptime
+                if let start = busySince, end - start >= 0.008 { samples.append((start, end)) }
+                busySince = nil
+                atIdle?.resume()
+                atIdle = nil
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), wake, .commonModes)
+        CFRunLoopAddObserver(CFRunLoopGetMain(), sleep, .commonModes)
     }
 
-    @MainActor func maximum(from start: TimeInterval, through end: TimeInterval) -> Double {
-        samples.filter { $0.received >= start && $0.sent <= end }
-            .map { ($0.received - $0.sent) * 1_000 }.max() ?? 0
+    func maximum(from start: TimeInterval, through end: TimeInterval) async -> Double {
+        if busySince != nil {
+            await withCheckedContinuation { atIdle = $0 }
+        }
+        return samples.lazy.filter { $0.end >= start && $0.start <= end }
+            .map { ($0.end - $0.start) * 1_000 }.max() ?? 0
     }
 }
 
@@ -32,7 +42,7 @@ final class PerformanceHitches: @unchecked Sendable {
 enum BrowserPerformanceCheck {
     nonisolated static let argument = "--ararat-browser-perf"
     nonisolated static let seed = "--ararat-browser-perf-seed"
-    nonisolated static let hitches = PerformanceHitches()
+    static let hitches = PerformanceHitches()
 
     private struct Failed: Error {
         let endpoint: String
@@ -107,13 +117,10 @@ enum BrowserPerformanceCheck {
             let launch = now - (Date().timeIntervalSince1970 - launched)
             func observe(_ endpoint: String, from start: TimeInterval, _ fields: [String: Any] = [:]) async {
                 let end = now
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    DispatchQueue.main.async { continuation.resume() }
-                }
                 var sample = fields
                 sample["endpoint"] = endpoint
                 sample["ms"] = (end - start) * 1_000
-                sample["hitch_ms"] = hitches.maximum(from: start, through: end)
+                sample["hitch_ms"] = await hitches.maximum(from: start, through: end)
                 measurements.append(sample)
             }
             func ensureKeyWindow() async throws {

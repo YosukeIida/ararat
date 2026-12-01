@@ -50,6 +50,7 @@ private func position(_ y: CGFloat, _ scroll: NSScrollView) {
 func listRevealUsesNearestEdgeAndDoesNotMoveVisibleRows() async throws {
     let (window, sidebar, scroll) = listWindow()
     defer { window.contentView = nil }
+    #expect(try frame("t0", in: sidebar) == sidebar.listRowFrame("t0"))
     position(800, scroll)
     let top = try #require(sidebar.listRowFrame("t3")).minY
     #expect(sidebar.selectRow(id: "t3"))
@@ -291,6 +292,44 @@ func listKeyboardSelectionAndCreatedTabRevealWithoutOrderingWindow() throws {
     sidebar.applyCreatedSpace(snapshot: snapshot)
     #expect(sidebar.spaceShown == 2 && !sidebar.createSpaceOpen)
     #expect(!window.isVisible)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func listTabTraversalRevealsAndFocusesAClippedRow(backwards: Bool) throws {
+    let (window, sidebar, scroll) = listWindow()
+    defer { window.contentView = nil }
+    let target = try #require(sidebar.listRowFrame("t40"))
+    position(backwards ? target.midY : target.midY - scroll.contentView.bounds.height, scroll)
+    #expect(!scroll.contentView.bounds.contains(target))
+    let sourceID = backwards ? "t41" : "t39"
+    let source = try #require(listDescendants(sidebar).compactMap { $0 as? SidebarRowView }.first { $0.row.id == sourceID })
+    try #require(window.makeFirstResponder(source))
+    let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: backwards ? .shift : [],
+                                          timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                          characters: backwards ? "\u{19}" : "\t", charactersIgnoringModifiers: "\t",
+                                          isARepeat: false, keyCode: 48))
+    source.keyDown(with: key)
+    #expect((window.firstResponder as? SidebarRowView)?.row.id == "t40")
+    #expect(scroll.contentView.bounds.contains(try frame("t40", in: sidebar)))
+    #expect(sidebar.selectedRowID == "t0")
+}
+
+@Test @MainActor
+func sidebarAccessibilityNamesTheSpaceAndHeadsBothSections() throws {
+    let (window, sidebar, _) = listWindow()
+    defer { window.contentView = nil }
+    let list = try #require(listDescendants(sidebar).compactMap { $0 as? SidebarRowList }.first)
+    #expect(list.accessibilityRole() == .list)
+    #expect(list.accessibilityLabel() == "Work sidebar")
+    let children = try #require(list.accessibilityChildren())
+    let headings = children.compactMap { $0 as? NSAccessibilityElement }
+        .filter { $0.accessibilityRole()?.rawValue == "AXHeading" }
+    #expect(headings.compactMap { $0.accessibilityLabel() } == ["Pinned", "Today"])
+    #expect(children.first as? NSAccessibilityElement === headings.first)
+    #expect((children[1] as? SidebarRowView)?.row.id == "pin")
+    #expect(children[2] as? NSAccessibilityElement === headings.last)
+    sidebar.showSpaceWithoutNotification(id: "home")
+    #expect(list.accessibilityLabel() == "Home sidebar")
 }
 
 @Test @MainActor

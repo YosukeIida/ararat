@@ -485,10 +485,19 @@ func dragAutoscrollUsesClockAndBlocksHorizontalSpaceChanges() throws {
     defer { window.contentView = nil }
     var now = 10.0
     sidebar.dragClock = { now }
-    let row = try startDrag(sidebar, id: "t0")
-    let list = try #require(sidebar.dragGeometry()?.list)
+    let geometry = try #require(sidebar.dragGeometry())
+    let list = geometry.list
+    let unmounted = try #require(geometry.rows.first { $0.row.id == "t39" })
+    let first = try #require(geometry.rows.first { $0.row.id == "t0" })
+    #expect(unmounted.frame.minY == first.frame.minY + 39 * SidebarMetrics.rowHeight)
+    #expect(!dragDescendants(sidebar).contains { ($0 as? SidebarRowView)?.row.id == "t39" })
     let scroll = try #require(dragDescendants(sidebar).compactMap { $0 as? SidebarScrollView }.first)
-    row.mouseDragged(with: try dragEvent(.leftMouseDragged, sidebar: sidebar, position: CGPoint(x: list.midX, y: list.maxY - 1)))
+    weak var input: SidebarRowView?
+    do {
+        let row = try startDrag(sidebar, id: "t0")
+        input = row
+        row.mouseDragged(with: try dragEvent(.leftMouseDragged, sidebar: sidebar, position: CGPoint(x: list.midX, y: list.maxY - 1)))
+    }
     now += 0.1
     sidebar.stepDrag()
     #expect(abs(scroll.contentView.bounds.minY - 24) < 0.01)
@@ -496,6 +505,12 @@ func dragAutoscrollUsesClockAndBlocksHorizontalSpaceChanges() throws {
     now += 0.05
     sidebar.stepDrag()
     #expect(abs(scroll.contentView.bounds.minY - origin - 12) < 0.01)
+    for _ in 0..<12 {
+        now += 0.1
+        sidebar.stepDrag()
+    }
+    #expect(input != nil && input?.superview == nil)
+    #expect(sidebar.drag?.inputView === input)
     let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: -100, wheel3: 0))
     let event = try #require(NSEvent(cgEvent: cg))
     sidebar.scrollWheel(with: event)

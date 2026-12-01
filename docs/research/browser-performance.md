@@ -9,7 +9,7 @@ Build an instrumented Release app from this checkout using the devshell and the 
 ```sh
 macos/scripts/build-core.sh
 (cd macos && env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build -c release)
-macos/scripts/bundle-app.sh "$HOME/chromium-build/src/out/Ararat/Chromium.app" "$PWD/macos/.build/browser-perf"
+env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer macos/scripts/bundle-app.sh "$HOME/chromium-build/src/out/Ararat/Chromium.app" "$PWD/macos/.build/browser-perf"
 ```
 
 Use the following command both on the host and in the guest's logged-in Aqua session. On the guest, stage the app and script on local disk. Run the host and guest sequentially.
@@ -20,7 +20,7 @@ macos/scripts/browser-performance.rb /path/to/Ararat.app /path/to/new-results-di
 
 The command generates nine spaces with 448 tabs, including 320 Today rows in the first space, and 20,000 loopback history URLs. It seeds the fixture once, then launches three fresh browser processes with independent copies of the workspace and profile and a mock Keychain. Each run leaves raw JSON and stderr in the output directory. `summary.md` shows the median and range of per-run endpoint medians or per-run maximum hitch samples. The browser's OS file cache stays as-is.
 
-The page endpoint requires a selected and attached native page with a synthetic title set after two animation frames. Restored-page readback also checks the copied surface color. A main-queue ping samples delays every 50 ms and retains delays of at least 8 ms. Scroll timings include the event intervals, and drag release includes settling. Memory is for the browser PID. The standalone Rust measurements below are historical.
+The page endpoint requires a selected and attached native page with a synthetic title set after two animation frames. Restored-page readback also checks the copied surface color. A main run-loop observer in common modes records busy intervals of at least 8 ms, from wake to the next wait. Scroll timings include the event intervals, and drag release includes settling. Memory is for the browser PID. The tables below preserve historical measurements.
 
 The sidebar acceptance constraints are at most 100 ms of main-queue stall on the 320-row return and on drag release, and page usability within 500 ms on the host's 320-row return. Ararat's design sets these constraints because Arc timings for these actions are unavailable.
 
