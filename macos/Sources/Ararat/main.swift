@@ -678,6 +678,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
     return target
   }
 
+  private func regularWindows(forProfile profile: String) -> [Runtime] {
+    ([self] + children).filter { !$0.isPrivateWindow && $0.hasUsableHost && $0.host?.profileDirectory() == profile }
+  }
+
+  private func recentSpace(forProfile profile: String) -> String? {
+    guard let session = adapter?.session else { return nil }
+    return session.queue.sync {
+      session.store?.recentSpaceForProfile(windowId: windowID, profile: profile == "Default" ? .default : .named(profile))
+    }
+  }
+
   func openExternalSpace(_ entry: (url: String, untrusted: Bool), space: String, profile: String,
                          deadline: DispatchTime, completion: @escaping () -> Void) {
     guard let host, hasUsableHost else { completion(); return }
@@ -762,16 +773,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
       children.append(child)
       return Unmanaged.passUnretained(host as AnyObject).toOpaque()
     }
-    let windows = [self] + children
-    let matching = windows.filter { !$0.isPrivateWindow && $0.hasUsableHost && $0.host?.profileDirectory() == profile }
+    let matching = regularWindows(forProfile: profile)
     let key = matching.first { $0.host?.window().isKeyWindow == true } ?? matching.first ?? self
     if matching.contains(where: { $0 === key }), key.hasUsableHost, let host = key.host, !host.hasBrowser(forProfile: profile) {
       return Unmanaged.passUnretained(host as AnyObject).toOpaque()
     }
     guard let session = key.adapter?.session else { return fallback("no-session") }
-    let shownSpace = session.queue.sync {
-      session.store?.recentSpaceForProfile(windowId: key.windowID, profile: profile == "Default" ? .default : .named(profile))
-    }
+    let shownSpace = key.recentSpace(forProfile: profile)
     let child = Runtime(windowID: UUID().uuidString)
     child.root = self
     let opening: WindowPlacement.Opening = dispatchingNewWindow ? .ararat : .chromium(bounds: bounds)
@@ -2883,20 +2891,26 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   private var dispatchingNewWindow = false
 
-  static func chromiumNewWindowTarget(hasLiveBrowser: Bool, item: NSMenuItem, resolve: () -> Any?) -> Any? {
+  static func chromiumNewWindowTarget(windows: [Runtime], item: NSMenuItem, resolve: () -> Any?) -> Any? {
     // Chromium can reuse the empty host even when its New Window item validates.
-    guard hasLiveBrowser, let target = resolve(),
+    guard windows.contains(where: {
+      $0.host?.window().isKeyWindow == true && !$0.isPrivateWindow &&
+        $0.hasUsableHost && $0.host?.hasBrowser() == true
+    }), let target = resolve(),
           (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem(item) ?? true else { return nil }
     return target
   }
 
+  func newWindowSpace(key: Runtime?) -> String? {
+    guard let key, let profile = key.isPrivateWindow ? key.privateProfile : key.host?.profileDirectory() else { return nil }
+    let source = key.isPrivateWindow ? (regularWindows(forProfile: profile).first ?? self) : key
+    return source.recentSpace(forProfile: profile)
+  }
+
   @objc func newRegularWindow(_ item: NSMenuItem) {
-    let hasLiveBrowser = windowTree.contains {
-      !$0.isPrivateWindow && $0.hasUsableHost &&
-        $0.host?.window().isKeyWindow == true && $0.host?.hasBrowser() == true
-    }
+    let windows = windowTree
     if let original = displacedMenuItems["new_window"], let action = original.action,
-       let target = Self.chromiumNewWindowTarget(hasLiveBrowser: hasLiveBrowser, item: original, resolve: {
+       let target = Self.chromiumNewWindowTarget(windows: windows, item: original, resolve: {
          NSApp.target(forAction: action, to: original.target, from: original)
        }) {
       // The synchronous factory also handles Chromium's own tab moves and page opens.
@@ -2904,7 +2918,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
       defer { dispatchingNewWindow = false }
       if NSApp.sendAction(action, to: target, from: original) { return }
     }
-    do { try openRegularWindow(space: nil).host?.window().makeKeyAndOrderFront(nil) }
+    let key = windows.first { $0.host?.window().isKeyWindow == true }
+    do { try openRegularWindow(space: newWindowSpace(key: key)).host?.window().makeKeyAndOrderFront(nil) }
     catch { report(error) }
   }
 
@@ -10335,13 +10350,18 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       return
     }
     if quitPhase == 21, NSApp.isActive, let host, host.window().isKeyWindow {
-      guard !closeCheckStartsEmpty || !host.hasBrowser(),
-            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
-              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.window().windowNumber,
-              context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false,
-              keyCode: UInt16(kVK_ANSI_N)) else { return }
-      quitPhase = 22
-      NSApp.sendEvent(event)
+      if closeCheckStartsEmpty {
+        guard !host.hasBrowser(),
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.window().windowNumber,
+                context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false,
+                keyCode: UInt16(kVK_ANSI_N)) else { return }
+        quitPhase = 22
+        NSApp.sendEvent(event)
+      } else {
+        quitPhase = 22
+        postCheckCommandKey(kVK_ANSI_N)
+      }
       return
     }
     if quitPhase == 22, let window = children.first?.host?.window(), let reference = quitCloseFrame {
