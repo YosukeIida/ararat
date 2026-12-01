@@ -355,7 +355,7 @@ func listInsertAtTopKeepsNewUnselectedRowVisible() throws {
 @Test @MainActor
 func listArchiveDeletePublishDoesNotRevealUnchangedSelection() throws {
     var snapshot = listSnapshot()
-    snapshot.archive = [ArchiveEntry(id: "archived", title: "Archived", url: "https://example.com/archived", lifecycleChangedAt: 1)]
+    snapshot.archive = [ArchiveEntry(id: "archived", title: "Archived", url: "https://example.com/archived", lifecycleChangedAt: 1, tabCount: 1)]
     let (window, sidebar, scroll) = listWindow(snapshot)
     defer { window.contentView = nil }
     let list = try #require(scroll as? SidebarScrollView)

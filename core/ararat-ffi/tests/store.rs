@@ -605,6 +605,7 @@ fn deleting_an_archive_entry_removes_only_its_record_and_persists_the_tombstone(
     let remaining = store.delete_archive_item("test".into(), "tab-a".into()).unwrap();
     assert_eq!(remaining.archive.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["tab-b"]);
     assert!(remaining.archive[0].lifecycle_changed_at > 0);
+    assert_eq!(remaining.archive[0].tab_count, 1);
     let synced = |rows: Vec<(String, String, String)>| rows.into_iter().filter(|(kind, _, _)| !matches!(kind.as_str(), "history_purge" | "history_profile")).collect::<Vec<_>>();
     assert_eq!(synced(records(&path)), synced(before.into_iter().filter(|(kind, id, _)| !matches!(kind.as_str(), "item" | "last_selected") || id != "tab-a").collect()));
     assert_eq!(count(), journal + 1);
@@ -618,6 +619,37 @@ fn deleting_an_archive_entry_removes_only_its_record_and_persists_the_tombstone(
     }
     drop(store);
     assert_eq!(WorkspaceStore::open(path.display().to_string()).unwrap().snapshot("test".into()), remaining);
+}
+
+#[test]
+fn archived_split_count_matches_the_tabs_deleted() {
+    let path = fresh_db("archive-split-count");
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None).unwrap();
+    let archived = store.archive_item("test".into(), "split-1".into()).unwrap();
+    let row = archived.archive.iter().find(|entry| entry.id == "split-1").unwrap();
+    assert_eq!(row.tab_count, 2);
+    store.delete_archive_item("test".into(), row.id.clone()).unwrap();
+    let (_, disk) = Store::open(&path).unwrap();
+    for id in ["split-1", "tab-a", "tab-b"] { assert!(!disk.items.contains_key(id)); }
+}
+
+#[test]
+fn archive_deletes_that_fail_to_commit_preserve_the_list_and_are_not_retried() {
+    let path = fresh_db("archive-delete-busy");
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap();
+    let before = store.archive_item("test".into(), "tab-a".into()).unwrap();
+    let records_before = records(&path);
+    let blocker = Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(store.delete_archive_item("test".into(), "tab-a".into()), Err(CoreError::Store { .. })));
+    assert!(matches!(store.clear_archive("test".into()), Err(CoreError::Store { .. })));
+    assert_eq!(store.snapshot("test".into()), before);
+    blocker.execute_batch("ROLLBACK").unwrap();
+    store.flush().unwrap();
+    assert_eq!(records(&path), records_before);
+    assert!(store.clear_archive("test".into()).unwrap().archive.is_empty());
 }
 
 #[test]

@@ -12,7 +12,7 @@ private func descendants(_ view: NSView) -> [NSView] {
 private func fixture(populated: Bool) -> (NSWindow, SidebarView, SidebarContainerView) {
     _ = NSApplication.shared
     let entries = populated ? (0..<100).map {
-        ArchiveEntry(id: "closed-\($0)", title: "Entry \($0)", url: "https://example.com/\($0)", lifecycleChangedAt: UInt64($0))
+        ArchiveEntry(id: "closed-\($0)", title: "Entry \($0)", url: "https://example.com/\($0)", lifecycleChangedAt: UInt64($0), tabCount: 1)
     } : []
     let spaces = (0..<2).map {
         SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "s\($0)", title: "Space \($0)", icon: nil, look: nil, favorites: [], pinned: [], today: [])

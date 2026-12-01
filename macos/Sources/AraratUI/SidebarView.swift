@@ -611,7 +611,8 @@ public final class SidebarView: NSView {
                 "page_actions_fit": library.downloadsPage.actionButtonsFit,
                 "page_rows_layout": library.downloadsPage.rowsLeadingAndStatusFit,
                 "library_open": libraryOpen, "library_page": library.page.rawValue,
-                "page_ids": library.downloadsPage.entries.map(\.id), "flight": flight]
+                "page_ids": library.downloadsPage.entries.map(\.id), "flight": flight,
+                "clear_title": library.downloadsPage.clear.title, "clear_enabled": library.downloadsPage.clear.isEnabled]
     }
     public func downloadsCheckSearch(_ query: String) {
         guard downloadsCheckEnabled else { return }

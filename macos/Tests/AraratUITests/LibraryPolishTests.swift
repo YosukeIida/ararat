@@ -286,7 +286,7 @@ func calendarDayNotificationFromBackgroundRebuildsArchiveOnMainThread() async th
         return now
     }, calendar: calendar)
     library.update(archive: [ArchiveEntry(id: "day", title: "Tab", url: "https://example.com",
-                                         lifecycleChangedAt: UInt64(now.timeIntervalSince1970 * 1000))])
+                                         lifecycleChangedAt: UInt64(now.timeIntervalSince1970 * 1000), tabCount: 1)])
     let revision = library.listRevision
     now = calendar.date(byAdding: .day, value: 1, to: now)!
     await withCheckedContinuation { continuation in

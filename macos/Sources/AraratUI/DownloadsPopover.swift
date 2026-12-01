@@ -221,7 +221,7 @@ final class DownloadsPopover: NSObject, NSPopoverDelegate {
         }
     }
     func refresh(limit: Int) {
-        clear.isEnabled = !model.clearableItems.isEmpty
+        clear.isEnabled = !model.clearableItems().isEmpty
         let items = Array(model.items.prefix(limit))
         let ids = items.map(\.id)
         for id in Array(rows.keys) where !ids.contains(id) {

@@ -514,9 +514,9 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap();
         let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
             .map(|space| space.profile.clone()).ok_or_else(|| CoreError::Edit { message: "no shown profile".into() })?;
-        let ops = workspace.clear_archive(&profile)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let mut next = workspace.clone();
+        self.store.write_confirmed(next.clear_archive(&profile)?)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -587,9 +587,9 @@ impl WorkspaceStore {
     pub fn delete_archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.delete_archive_item(&id)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let mut next = workspace.clone();
+        self.store.write_confirmed(next.delete_archive_item(&id)?)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -1487,6 +1487,7 @@ pub struct ArchiveEntry {
     pub title: String,
     pub url: String,
     pub lifecycle_changed_at: u64,
+    pub tab_count: u32,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]
@@ -1957,6 +1958,12 @@ fn selection_view(workspace: &Workspace, window_id: &str) -> WorkspaceSnapshot {
 fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     view.repair_tree();
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
+    let mut grouped_tabs = HashMap::<&str, u32>::new();
+    for item in view.items.values().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
+        if let Some(group) = item.archive.as_ref().and_then(|info| info.group.as_deref()).filter(|group| *group != item.id.as_str()) {
+            *grouped_tabs.entry(group).or_default() += 1;
+        }
+    }
     let archive = view.archive().into_iter().filter(|item| view.archive_profile(&item.id) == profile).map(|item| {
         let members: Vec<_> = view.archived_members(&item.id).into_iter()
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
@@ -1964,7 +1971,8 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
             ItemKind::Tab { url, .. } => (item.display_title().to_string(), url.clone()),
             _ => (members.iter().map(|(title, _)| *title).collect::<Vec<_>>().join(" / "), members.first().map(|(_, url)| url.to_string()).unwrap_or_default()),
         };
-        ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at }
+        let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + grouped_tabs.get(item.id.as_str()).copied().unwrap_or_default();
+        ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at, tab_count }
     }).collect();
     // The window's current row, so a collapsed holder (folder or pinned section) keeps it
     // visible in this window's rows.
