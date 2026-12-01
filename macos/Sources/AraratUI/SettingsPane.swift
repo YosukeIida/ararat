@@ -14,7 +14,7 @@ public enum SettingsSearchKey: Sendable {
 enum SettingsPaneID: String, CaseIterable {
     case general, appearance, websites, tabs, shortcuts
     case airTraffic = "air-traffic"
-    case spaces
+    case spaces, profiles
     case littleWindow = "little-window"
     case passwords, privacy, extensions, sync, about
 }
@@ -62,6 +62,9 @@ enum SettingsRegistry {
                      subtitle: SettingsModel.airTrafficSubtitle, page: .airTraffic, rows: airTrafficRows),
         SettingsPane(id: .spaces, title: "Spaces", icon: "square.grid.2x2", subtitle: "Keep related tabs together.",
                      page: .spaces, rows: spacesRows),
+        SettingsPane(id: .profiles, title: "Profiles", icon: "person.crop.circle",
+                     subtitle: "Names and default search engines.",
+                     page: .profiles, rows: profileRows),
         SettingsPane(id: .littleWindow, title: "Little Window", icon: "rectangle.inset.filled",
                      subtitle: "A small window for links from other apps.", page: .littleWindow, rows: littleWindowRows),
         SettingsPane(id: .passwords, title: "Passwords", icon: "key", subtitle: "Saved sign-ins.", page: .passwords, rows: { model in
@@ -104,9 +107,18 @@ enum SettingsRegistry {
          SettingsModel.Row(id: "about-acknowledgements", pane: .about, title: "Acknowledgements", subtitle: "Chromium, Ardia, Cra and other open-source software")]
     }
 
+    static func profileRows(_ model: SettingsModel) -> [SettingsModel.Row] {
+        model.snapshot.profiles.flatMap { profile in
+            [SettingsModel.Row(id: "profile-name-\(profile.directory)", pane: .profiles,
+                               title: "Profile name", subtitle: profile.name),
+             SettingsModel.Row(id: "profile-search-\(profile.directory)", pane: .profiles,
+                               title: "Default search engine", subtitle: profile.name)]
+        }
+    }
+
     static let arcImportRow = SettingsModel.Row(
         id: SettingsModel.arcImportRowID, pane: .general, title: "Import from Arc",
-        subtitle: "Bring your spaces, pinned and unpinned tabs, folders, favourites, and space profile assignments."
+        subtitle: "Bring your spaces, pinned and unpinned tabs, folders, favourites, and profile names."
     )
 
     static func generalRows(_ model: SettingsModel) -> [SettingsModel.Row] {
@@ -169,7 +181,7 @@ enum SettingsRegistry {
         rows += model.siteRows.map { row in
             SettingsModel.Row(id: "website-site-\(row.id)", pane: .site(row.origin, row.profile),
                               title: row.display,
-                              subtitle: SettingsModel.siteSummary(row, profiles: model.siteProfiles))
+                              subtitle: model.siteSummary(row))
         }
         return rows
     }
@@ -184,7 +196,7 @@ enum SettingsRegistry {
     static func extensionsRows(_ model: SettingsModel) -> [SettingsModel.Row] {
         var rows = [SettingsModel.Row(id: SettingsModel.extensionsProfileRowID, pane: .extensions,
                                       title: "Profile",
-                                      subtitle: "Extensions are installed per profile · " + model.extensionProfile)]
+                                      subtitle: "Extensions are installed per profile · " + model.profileDisplayName(model.extensionProfile))]
         rows += model.extensions.map { row in
             SettingsModel.Row(id: SettingsModel.extensionRowID(row.id), pane: .extensions,
                               title: row.name, subtitle: row.summary)
@@ -239,7 +251,7 @@ enum SettingsRegistry {
         ]
         for space in model.snapshot.spaces {
             rows.append(SettingsModel.Row(id: space.id, pane: .spaces, title: space.title,
-                                          subtitle: "\(model.tabCountLabel(space)) · \(space.profileName)"))
+                                          subtitle: "\(model.tabCountLabel(space)) · \(model.profileDisplayName(space.profileName))"))
             rows += [
                 SettingsModel.Row(id: "name", pane: .space(space.id), title: "Name",
                                   subtitle: "\(space.title) · This space"),
@@ -248,7 +260,7 @@ enum SettingsRegistry {
                 SettingsModel.Row(id: "look", pane: .space(space.id), title: "Look",
                                   subtitle: "Colour and texture · \(space.title) · This space"),
                 SettingsModel.Row(id: "profile", pane: .space(space.id), title: "Profile",
-                                  subtitle: "Read-only · \(space.title) · This space · \(space.profileName)"),
+                                  subtitle: "Read-only · \(space.title) · This space · \(model.profileDisplayName(space.profileName))"),
                 SettingsModel.Row(id: "delete", pane: .space(space.id), title: "Delete Space",
                                   subtitle: "\(space.title) · " + (model.snapshot.spaces.count == 1
                                       ? "The last space cannot be deleted."
@@ -272,6 +284,7 @@ extension SettingsModel.Page {
         case .passwords: .passwords
         case .privacy: .privacy
         case .extensions: .extensions
+        case .profiles: .profiles
         case .about: .about
         case .spaces, .space: .spaces
         }

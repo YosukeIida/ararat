@@ -6,7 +6,7 @@ fn mixed_profile_matrix_keeps_exact_command_lives_and_rejects_invalid_readiness(
     assert!(!path.exists());
     let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let w = "matrix-review".to_string();
-    store.import_arc_sidebar(w.clone(), include_str!("matrix-seed.json").into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar(w.clone(), include_str!("matrix-seed.json").into(), None, None, None, None, None).unwrap();
     let mut targets = vec![];
     for space in ["default", "named"] {
         store.show_space(w.clone(), space.into()).unwrap();
@@ -132,7 +132,7 @@ fn showing_the_current_space_keeps_an_empty_selection_in_a_window_that_never_lef
     assert!(!path.exists());
     let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let window = "current-space".to_string();
-    store.import_arc_sidebar(window.clone(), include_str!("matrix-seed.json").into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar(window.clone(), include_str!("matrix-seed.json").into(), None, None, None, None, None).unwrap();
     let candidate = store.create_tab(window.clone(), "about:blank?candidate".into()).unwrap().selected_id.unwrap();
     let last = store.create_tab(window.clone(), "about:blank?last".into()).unwrap().selected_id.unwrap();
     store.move_item(window.clone(), last.clone(), "pin-default".into(), 0, false).unwrap();
@@ -157,7 +157,7 @@ fn switching_back_restores_empty_and_valid_selections_but_skips_an_archived_sele
     let open = || WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let store = open();
     let window = "departures".to_string();
-    store.import_arc_sidebar(window.clone(), include_str!("matrix-seed.json").into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar(window.clone(), include_str!("matrix-seed.json").into(), None, None, None, None, None).unwrap();
     let today = store.create_tab(window.clone(), "about:blank?today".into()).unwrap().selected_id.unwrap();
     let pin = store.create_tab(window.clone(), "about:blank?pin".into()).unwrap().selected_id.unwrap();
     store.move_item(window.clone(), pin.clone(), "pin-default".into(), 0, false).unwrap();

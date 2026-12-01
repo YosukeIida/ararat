@@ -513,7 +513,7 @@ public final class SidebarView: NSView {
         mainColumn.isHidden = open || libraryOpen
         if open {
             renameGeneration += 1
-            creation.begin(profileName: snapshotSpace?.profileName ?? "Default")
+            creation.begin(profileName: snapshot.profileDisplayName(snapshotSpace?.profileName ?? "Default"))
             let wasKey = window?.isKeyWindow == true
             deferredFocus.request(from: self) { [weak self] window in
                 guard let self, self.createSpaceOpen,
@@ -930,6 +930,9 @@ public final class SidebarView: NSView {
             spaceListOrigins = spaceListOrigins.filter { surviving.contains($0.key) }
         }
         spaceIndex = nextIndex
+        if createSpaceOpen {
+            creation.prepare(profileName: snapshot.profileDisplayName(nextSpace?.profileName ?? "Default"))
+        }
         if previous.snapshot != snapshot { selectedID = Self.sidebarSelection(snapshot) }
         renderSidebar(previous: previous)
         if layoutChanged {

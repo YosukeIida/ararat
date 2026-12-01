@@ -32,7 +32,7 @@ fn import_repair_ties_allow_a_drop_between_orphans() {
     let json = include_str!("fixtures/arc-sidebar-synthetic.json")
         .replace(r#""id": "tab-mail", "parentID": "fav-default""#, r#""id": "tab-mail", "parentID": "gone-1""#)
         .replace(r#""id": "tab-spec", "parentID": "folder-docs""#, r#""id": "tab-spec", "parentID": "gone-2""#);
-    let mut ws = arc_sidebar(&json, None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(&json, None, None, None, None, None).unwrap().0;
     assert_eq!(ws.items["tab-spec"].membership.order, ws.items["tab-mail"].membership.order);
     replay(&mut ws, |ws| ws.move_item("split-1", "today-work", 1, false).unwrap());
     assert_eq!(ids(&ws, "today-work"), ["tab-mail", "split-1", "tab-spec"]);

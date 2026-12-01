@@ -60,14 +60,14 @@ struct SettingsWebsitesSection: View {
                                     SiteLetter(letter: row.letter)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(row.display)
-                                        Text(SettingsModel.siteSummary(row, profiles: model.siteProfiles))
+                                        Text(model.siteSummary(row))
                                             .font(.caption).foregroundStyle(.secondary)
                                             .lineLimit(1).truncationMode(.tail)
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                     Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.plain)
-                                .accessibilityLabel(row.display + ", " + SettingsModel.siteSummary(row, profiles: model.siteProfiles))
+                                .accessibilityLabel(row.display + ", " + model.siteSummary(row))
                         }.id(SettingsModel.websiteSiteRowID(row))
                     }
                 }

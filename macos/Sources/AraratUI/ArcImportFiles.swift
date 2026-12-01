@@ -6,6 +6,7 @@ struct ArcImportFiles: Sendable {
     let windows: String?
     let keyBindings: String?
     let routing: String?
+    let localState: String?
     let warning: String?
 
     init(data: OnboardingData) {
@@ -13,6 +14,7 @@ struct ArcImportFiles: Sendable {
         windows = data.windows
         keyBindings = data.keyBindings
         routing = data.routing
+        localState = data.localState
         warning = nil
     }
 
@@ -45,6 +47,7 @@ struct ArcImportFiles: Sendable {
         windows = optional("StorableWindows.json")
         keyBindings = optional("StorableKeyBindings.json")
         routing = optional("StorableLinkRouting.json")
+        localState = optional("User Data/Local State")
         self.warning = warning
     }
 
@@ -58,11 +61,10 @@ struct ArcImportFiles: Sendable {
         var errorDescription: String? { message }
     }
 
-    func validate() throws -> String? {
+    func preview() throws -> ImportResult {
         do {
-            let preview = try importArcSidebar(json: sidebar, windowsJson: windows, keyBindingsJson: keyBindings,
-                                               linkRoutingJson: routing, ownerProfile: nil)
-            return warning ?? OnboardingModel.siblingError(preview.report)
+            return try importArcSidebar(json: sidebar, windowsJson: windows, keyBindingsJson: keyBindings,
+                                        linkRoutingJson: routing, ownerProfile: nil, localStateJson: localState)
         } catch CoreError.Import(let message) {
             throw ReadError(message: "StorableSidebar.json: \(message)")
         }

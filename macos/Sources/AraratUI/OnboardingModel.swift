@@ -24,18 +24,21 @@ public struct OnboardingData: Sendable {
     public let windows: String
     public let keyBindings: String
     public let routing: String
+    public let localState: String?
     public let spaces: [OnboardingSpaceSource]
     var fixturePasswordResults: [OnboardingFixturePasswordResult] = []
     /// The importers that are listed dimmed with "Later" (F-Onboarding screen 2).
     public let laterBrowsers: [String]
 
     public init(sidebar: String, windows: String, keyBindings: String, routing: String,
-                spaces: [OnboardingSpaceSource], laterBrowsers: [String] = ["Dia", "Chrome", "Safari", "Firefox"]) {
+                spaces: [OnboardingSpaceSource], laterBrowsers: [String] = ["Dia", "Chrome", "Safari", "Firefox"],
+                localState: String? = nil) {
         self.sidebar = sidebar
         self.windows = windows
         self.keyBindings = keyBindings
         self.routing = routing
         self.spaces = spaces
+        self.localState = localState
         self.laterBrowsers = laterBrowsers
     }
 }
@@ -194,9 +197,10 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public typealias ImportScheduler = @MainActor (@escaping @MainActor () -> Void) -> Void
     public let schedule: ImportScheduler
     public var onFinish: (() -> Void)?
-    private var prepareDirectory: ((@escaping WorkspaceAdapter.Completion<(ArcImportFiles, String?)>) -> Void)?
+    private var prepareDirectory: ((@escaping WorkspaceAdapter.Completion<(ArcImportFiles, ImportResult)>) -> Void)?
     private var importIntoWorkspace: ((ArcImportFiles) -> Void)?
     private var preparedFiles: ArcImportFiles?
+    private var previewSpaces: [OnboardingSpaceSource]?
     private var importCheckGeneration = 0
     private var wantsDefaultBrowser = false
     public var usesArcDirectory: Bool { prepareDirectory != nil }
@@ -231,14 +235,14 @@ public final class OnboardingModel: NSObject, ObservableObject {
         prepareDirectory = { completion in
             workspace.enqueue({
                 let files = try ArcImportFiles(directory: arcDirectory)
-                return (files, try files.validate())
+                return (files, try files.preview())
             }, completion: completion)
         }
         importIntoWorkspace = { [weak self] files in
             workspace.importArc(files: files) { [weak self] result in
                 workspaceChanged()
                 switch result {
-                case .success(let report): self?.finishImport(report, warning: files.warning)
+                case .success(let imported): self?.finishImport(imported, warning: files.warning)
                 case .failure(let error): self?.stage = Self.errorStage(error)
                 }
             }
@@ -277,7 +281,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
 
     // MARK: - Screen 3's rows
 
-    public var spaceRows: [OnboardingSpaceSource] { data.spaces }
+    public var spaceRows: [OnboardingSpaceSource] { previewSpaces ?? data.spaces }
 
     /// What the core importer actually carries (import.rs): favourites, looks, Air Traffic Control
     /// routes and folder open states.
@@ -289,7 +293,9 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public func advance() {
         switch stage {
         case .welcome: stage = .source
-        case .source: stage = .whatToImport
+        case .source:
+            stage = .whatToImport
+            previewArcSpaces()
         case .whatToImport, .importUnavailable: checkImportFiles()
         case .reviewPartialImport: stage = .defaultBrowser
         case .defaultBrowser: enterProgress()
@@ -302,6 +308,8 @@ public final class OnboardingModel: NSObject, ObservableObject {
         case .source: stage = .welcome
         case .whatToImport, .checkingImport:
             preparedFiles = nil
+            previewSpaces = nil
+            importCheckGeneration += 1
             stage = .source
         case .defaultBrowser: stage = .whatToImport
         default: break
@@ -316,6 +324,8 @@ public final class OnboardingModel: NSObject, ObservableObject {
     /// uses it to walk a second fixture through the same window.
     public func restart() {
         preparedFiles = nil
+        previewSpaces = nil
+        importCheckGeneration += 1
         wantsDefaultBrowser = false
         summary = nil
         lines = []
@@ -341,11 +351,12 @@ public final class OnboardingModel: NSObject, ObservableObject {
         importCheckGeneration += 1
         let generation = importCheckGeneration
         stage = .checkingImport
-        let checked: WorkspaceAdapter.Completion<(ArcImportFiles, String?)> = { [weak self] result in
+        let checked: WorkspaceAdapter.Completion<(ArcImportFiles, ImportResult)> = { [weak self] result in
             guard let self, self.stage == .checkingImport, self.importCheckGeneration == generation else { return }
             switch result {
-            case .success(let (files, warning)):
+            case .success(let (files, preview)):
                 self.preparedFiles = files
+                let warning = files.warning ?? Self.siblingError(preview.report)
                 self.stage = warning.map { .reviewPartialImport($0) } ?? .defaultBrowser
             case .failure(let error):
                 self.stage = .importUnavailable(error.localizedDescription)
@@ -355,7 +366,23 @@ public final class OnboardingModel: NSObject, ObservableObject {
             prepareDirectory(checked)
         } else {
             let files = ArcImportFiles(data: data)
-            checked(Result { (files, try files.validate()) })
+            checked(Result { (files, try files.preview()) })
+        }
+    }
+
+    private func previewArcSpaces() {
+        guard arcInstalled, let prepareDirectory else { return }
+        importCheckGeneration += 1
+        let generation = importCheckGeneration
+        prepareDirectory { [weak self] result in
+            guard let self, self.stage == .whatToImport, self.importCheckGeneration == generation,
+                  case .success((_, let preview)) = result else { return }
+            self.previewSpaces = preview.snapshot.spaces.map { space in
+                OnboardingSpaceSource(id: space.id, title: space.title,
+                                     profileName: preview.snapshot.profileDisplayName(space.profileName),
+                                     pinnedCount: Int(space.pinnedCount))
+            }
+            self.onChange?()
         }
     }
 
@@ -390,17 +417,20 @@ public final class OnboardingModel: NSObject, ObservableObject {
             let store = try WorkspaceStore.open(path: storePath)
             let result = try store.importArcSidebar(windowId: "onboarding", json: files.sidebar,
                                                     windowsJson: files.windows, keyBindingsJson: files.keyBindings,
-                                                    linkRoutingJson: files.routing, ownerProfile: nil)
-            finishImport(result.report)
+                                                    linkRoutingJson: files.routing, ownerProfile: nil,
+                                                    localStateJson: files.localState)
+            finishImport(result)
         } catch {
             stage = Self.errorStage(error)
         }
     }
 
-    private func finishImport(_ report: ImportReport, warning: String? = nil) {
+    private func finishImport(_ imported: ImportResult, warning: String? = nil) {
+        let report = imported.report
         self.report = report
         summary = OnboardingSummary(report: report)
-        lines = Self.reportLines(report) + data.fixturePasswordResults.flatMap(\.reportLines)
+        lines = Self.reportLines(report, profileName: imported.snapshot.profileDisplayName)
+            + data.fixturePasswordResults.flatMap(\.reportLines)
         preparedFiles = nil
         if wantsDefaultBrowser {
             wantsDefaultBrowser = false
@@ -445,7 +475,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
 
     /// The "Imported differently" rows, in the board's order, each from its own counter. A zero
     /// counter draws nothing.
-    static func reportLines(_ report: ImportReport) -> [OnboardingReportLine] {
+    static func reportLines(_ report: ImportReport, profileName: (String) -> String = { $0 }) -> [OnboardingReportLine] {
         var lines: [OnboardingReportLine] = []
         func add(_ id: String, _ count: Int, _ text: (Int) -> String) {
             guard count > 0 else { return }
@@ -464,7 +494,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         }
         for (profile, count) in report.skippedFavouritesByProfile.sorted(by: { $0.key < $1.key }) {
             add("favourites-\(profile)", Int(count)) {
-                "\($0) \($0 == 1 ? "favourite was" : "favourites were") skipped from “\(profile)” because the profile had no imported space."
+                "\($0) \($0 == 1 ? "favourite was" : "favourites were") skipped from “\(profileName(profile))” because the profile had no imported space."
             }
         }
         add("profile-routes", Int(report.skippedProfileDestinations)) {

@@ -8,7 +8,8 @@ import Testing
 // has its own keyboard model (D7: first result selected, arrows move, Return opens).
 @MainActor
 private func settingsTestModel(spaces: [SpaceSnapshot] = []) -> SettingsModel {
-    SettingsModel(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: spaces.first?.id, selectedId: nil, spaces: spaces),
+    SettingsModel(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: spaces.first?.id, selectedId: nil, spaces: spaces,
+                                             profiles: [WorkspaceProfile(directory: "Default", name: "Default")]),
                   adapter: WorkspaceAdapter(windowID: "u27a-registry"), publish: { _ in }, resetWidth: {},
                   keyBindings: KeyBindingsModel(adapter: WorkspaceAdapter(windowID: "u27a-keys")),
                   airTraffic: AirTrafficModel(adapter: WorkspaceAdapter(windowID: "u27a-atc")))
@@ -22,7 +23,7 @@ private func settingsTestSpace(_ id: String, title: String, today: [Row] = []) -
 }
 
 private let settingsPaneIDs = [
-    "general", "appearance", "websites", "tabs", "shortcuts", "air-traffic", "spaces",
+    "general", "appearance", "websites", "tabs", "shortcuts", "air-traffic", "spaces", "profiles",
     "little-window", "passwords", "privacy", "extensions", "sync", "about",
 ]
 private let builtSettingsPaneIDs = settingsPaneIDs.filter { $0 != "sync" }

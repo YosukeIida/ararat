@@ -43,7 +43,7 @@ fn initial_global_shortcut_is_independent_and_preview_can_opt_in() {
 }
 
 fn imported() -> Workspace {
-    arc_sidebar(FIXTURE, None, None, None, None).unwrap().0
+    arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0
 }
 
 fn count(path: &PathBuf) -> i64 {
