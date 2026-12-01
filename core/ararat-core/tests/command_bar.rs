@@ -681,6 +681,21 @@ fn a_history_page_of_an_open_tab_is_dropped_in_the_tab_s_favour() {
 }
 
 #[test]
+fn updating_history_keeps_the_same_rows_and_order_as_a_fresh_query() {
+    let ws = fixture();
+    let index = Index::new(&ws, "one", 1_000_000);
+    let local = index.query("spec", &[]);
+    let entries = [
+        history("Spec", "https://docs.example.com/spec", 1_000_000),
+        history("Spec notes", "https://example.org/spec-notes", 1_000_000),
+    ];
+    let updated = index.query("spec", &entries);
+    assert_ne!(updated, local);
+    assert_eq!(updated, Index::new(&ws, "one", 1_000_000).query("spec", &entries));
+    assert_eq!(local, index.query("spec", &[]));
+}
+
+#[test]
 fn a_private_command_bar_offers_only_the_commands_a_private_space_has() {
     let ws = fixture();
     let ids = |query: &str, private: bool| -> Vec<String> {

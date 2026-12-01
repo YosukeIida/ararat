@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Mutex;
 use crate::key_bindings::KeyCombination;
 use crate::model::{Id, ItemKind, Lifecycle, Workspace};
 
@@ -115,6 +116,7 @@ struct Entry {
 
 pub struct Index {
     entries: Vec<(Entry, Option<SearchKey>)>,
+    local_candidates: Mutex<Option<(String, Vec<Suggestion>)>>,
     /// The shown space's most recent tabs, built once per open: the empty query's list (D4) is
     /// the same list the ⌃Tab switcher shows.
     recent: Vec<Suggestion>,
@@ -217,14 +219,17 @@ impl Index {
             });
             (entry, key)
         }).collect();
-        Self { entries, recent: recent_tabs(ws, window, ROW_LIMIT), now, private_window: false }
+        Self { entries, local_candidates: Mutex::default(), recent: recent_tabs(ws, window, ROW_LIMIT), now, private_window: false }
     }
 
     /// A private window suggests no history and the bar shows the note (D7). The core withholds
     /// the rows itself, so a caller that passes history anyway cannot leak it.
     pub fn private_window(mut self, private: bool) -> Self {
         self.private_window = private;
-        if private { self.entries.retain(|(entry, _)| private_command_allowed(&entry.suggestion.target)); }
+        if private {
+            self.entries.retain(|(entry, _)| private_command_allowed(&entry.suggestion.target));
+            self.local_candidates = Mutex::default();
+        }
         self
     }
 
@@ -239,7 +244,13 @@ impl Source for Index {
     fn candidates(&self, query: &str) -> Vec<Suggestion> {
         let q = query.to_lowercase();
         if q.is_empty() { return self.recent.clone(); }
-        self.entries.iter().filter_map(|(e, key)| {
+        // The same edit can render before and after history arrives. Keep the untruncated
+        // candidates so history can still compete under the original deduplication and ranking.
+        let mut local = self.local_candidates.lock().unwrap();
+        if let Some((previous, candidates)) = local.as_ref() {
+            if *previous == q { return candidates.clone(); }
+        }
+        let candidates: Vec<_> = self.entries.iter().filter_map(|(e, key)| {
             let title = e.suggestion.title.to_lowercase();
             let score = if let Some(key) = key {
                 let mut score = score_key(&q, key);
@@ -260,7 +271,9 @@ impl Source for Index {
             let mut suggestion = e.suggestion.clone();
             suggestion.score = score;
             Some(suggestion)
-        }).collect()
+        }).collect();
+        *local = Some((q, candidates.clone()));
+        candidates
     }
 }
 
