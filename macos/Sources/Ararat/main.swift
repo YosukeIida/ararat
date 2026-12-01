@@ -60,7 +60,7 @@ if CommandLine.arguments.contains(SidebarPerformanceCheck.argument),
   fail("sidebar-performance requires scratch profile, database, fixture and mock keychain")
 }
 
-if CommandLine.arguments.contains(where: { ["--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=tab-switcher"].contains($0) }) {
+if CommandLine.arguments.contains(where: { ["--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=tab-switcher"].contains($0) }) {
   let args = CommandLine.arguments
   let temporary = [NSTemporaryDirectory(), "/tmp"].map { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().path + "/" }
   func scratch(_ argument: String) -> Bool {
@@ -73,6 +73,9 @@ if CommandLine.arguments.contains(where: { ["--ararat-check=atc-routing", "--ara
   // the mode's raw value, so the refusal's `check` is the same name the run would have reported.
   let settingsScreen = args.first { $0.hasPrefix("--ararat-screen=settings-") || $0 == "--ararat-screen=space-wheel-motion" || $0 == "--ararat-screen=tab-switcher" }.map { String($0.dropFirst("--ararat-screen=".count)) }
   guard args.contains("--use-mock-keychain"), scratch("--user-data-dir="), scratch("--ararat-db="), !downloads || args.contains("--disable-features=SystemNotifications") else {
+    if args.contains("--ararat-close-empty-new-window-check") {
+      fail("close-empty-new-window requires scratch profile, database and mock keychain")
+    }
     let result: [String: Any] = ["check": settingsScreen ?? args.first(where: { ["--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-check=close-successor"].contains($0) }).map { String($0.dropFirst("--ararat-check=".count)) } ?? (args.contains(where: { $0.hasSuffix("=onboarding") }) ? "onboarding" : args.contains(where: { $0.hasSuffix("=split-commands") }) ? "split-commands" : args.contains(where: { $0.hasSuffix("=split-focus") }) ? "split-focus" : args.contains(where: { $0.hasSuffix("=header") }) ? "header" : args.contains(where: { $0.hasSuffix("=urlfield") }) ? "urlfield" : args.contains(where: { $0.hasSuffix("=toasts") }) ? "toasts" : downloads ? "downloads" : args.contains(where: { $0.hasSuffix("=look") }) ? "look" : args.contains(where: { $0.hasSuffix("=dock") }) ? "dock" : args.contains(where: { $0.hasSuffix("=folder-upload") }) ? "folder-upload" : "organize"), "ok": false, "error": downloads ? "scratch profile, database, mock keychain and notification flag required" : "scratch profile, database and mock keychain required", "conditions": [:], "failed_conditions": ["scratch_guard"]]
     if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) { FileHandle.standardOutput.write(data); FileHandle.standardOutput.write(Data([10])) }
     exit(1)
@@ -986,6 +989,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   private var quitCascadeOpening: WindowPlacement.Opening?
   private var closeCheckUsesNewWindowKey: Bool { CommandLine.arguments.contains("--ararat-close-new-window-check") }
   private var closeCheckCascades: Bool { CommandLine.arguments.contains("--ararat-close-cascade-check") }
+  private var closeCheckStartsEmpty: Bool { CommandLine.arguments.contains("--ararat-close-empty-new-window-check") }
   private var closeCheckSeedsRelaunch: Bool { CommandLine.arguments.contains("--ararat-close-relaunch-seed") }
   var quitReopenedFrame = false
   var quitReopened = false
@@ -1421,7 +1425,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       ? "chrome-extension://kmgaadhbnkendcanjninlfmfgehagggl/probe.html" : "about:blank"
     let extensionPopupCheck = ["ext-popup", "ext-windows-popup", "screen-extensions"].contains(browserCheckMode ?? "")
     // The empty check's extension supplies its only tab so the close has no successor.
-    let adapter = try EngineAdapter(path: path, windowID: windowID, card: card, seedCheck: check && !wheelMotionCheckActive && !singleCheck && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window", seedSingleCheck: check && singleCheck && !linkCheck && browserCheckMode != "empty" && browserCheckMode != "relaunch-verify" && browserCheckMode != "private-durability-verify", seedLinkCheck: check && linkCheck, seedProfiles: check && profileCheck, seedSplitCheck: check && profileCheck && (arguments.contains("--ararat-split-close-check") || browserCheckMode == "screen-dialogs"), seedSplitCommands: check && (browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands"), seedToastSplit: check && (browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus"), seedOrganize: check && organize, seedDock: check && dockCheckMode, seedSidebar: check && sidebarCheckActive, seedLittleWindow: check && (browserCheckMode == "little-window" || browserCheckMode == "screen-little-window"), seedSettings: check && settingsCheckActive && !twoProfileSettingsCheck, seedWebsites: check && twoProfileSettingsCheck, profileCheckURL: profileURL, singleCheckURL: extensionPopupCheck ? "chrome-extension://kmgaadhbnkendcanjninlfmfgehagggl/probe.html" : nil, requireExisting: browserCheckMode == "relaunch-verify", private: isPrivateWindow, session: running)
+    let adapter = try EngineAdapter(path: path, windowID: windowID, card: card, seedCheck: check && !wheelMotionCheckActive && !singleCheck && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window", seedSingleCheck: check && singleCheck && !(quitMode == "close" && closeCheckStartsEmpty) && !linkCheck && browserCheckMode != "empty" && browserCheckMode != "relaunch-verify" && browserCheckMode != "private-durability-verify", seedLinkCheck: check && linkCheck, seedProfiles: check && profileCheck, seedSplitCheck: check && profileCheck && (arguments.contains("--ararat-split-close-check") || browserCheckMode == "screen-dialogs"), seedSplitCommands: check && (browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands"), seedToastSplit: check && (browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus"), seedOrganize: check && organize, seedDock: check && dockCheckMode, seedSidebar: check && sidebarCheckActive, seedLittleWindow: check && (browserCheckMode == "little-window" || browserCheckMode == "screen-little-window"), seedSettings: check && settingsCheckActive && !twoProfileSettingsCheck, seedWebsites: check && twoProfileSettingsCheck, profileCheckURL: profileURL, singleCheckURL: extensionPopupCheck ? "chrome-extension://kmgaadhbnkendcanjninlfmfgehagggl/probe.html" : nil, requireExisting: browserCheckMode == "relaunch-verify", private: isPrivateWindow, session: running)
     if check && ["screen-dialogs", "downloads", "screen-downloads"].contains(browserCheckMode ?? "") {
       let seeded = adapter.session.queue.sync { adapter.session.store?.snapshot(windowId: windowID) }
       let rows = seeded?.spaces.map { space in
@@ -2878,20 +2882,29 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   private var dispatchingNewWindow = false
-  private var hasRegularWindow: Bool { windowTree.contains { !$0.isPrivateWindow && $0.hasUsableHost } }
+
+  static func chromiumNewWindowTarget(hasLiveBrowser: Bool, item: NSMenuItem, resolve: () -> Any?) -> Any? {
+    // Chromium can reuse the empty host even when its New Window item validates.
+    guard hasLiveBrowser, let target = resolve(),
+          (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem(item) ?? true else { return nil }
+    return target
+  }
 
   @objc func newRegularWindow(_ item: NSMenuItem) {
-    if hasRegularWindow {
-      if let original = displacedMenuItems["new_window"], let action = original.action {
-        // The synchronous factory also handles Chromium's own tab moves and page opens.
-        dispatchingNewWindow = true
-        defer { dispatchingNewWindow = false }
-        NSApp.sendAction(action, to: original.target, from: original)
-      }
-      return
+    let hasLiveBrowser = windowTree.contains {
+      !$0.isPrivateWindow && $0.hasUsableHost &&
+        $0.host?.window().isKeyWindow == true && $0.host?.hasBrowser() == true
     }
-    // Chromium's factory requires an open host for this regular profile.
-    do { _ = try openRegularWindow(space: nil) }
+    if let original = displacedMenuItems["new_window"], let action = original.action,
+       let target = Self.chromiumNewWindowTarget(hasLiveBrowser: hasLiveBrowser, item: original, resolve: {
+         NSApp.target(forAction: action, to: original.target, from: original)
+       }) {
+      // The synchronous factory also handles Chromium's own tab moves and page opens.
+      dispatchingNewWindow = true
+      defer { dispatchingNewWindow = false }
+      if NSApp.sendAction(action, to: target, from: original) { return }
+    }
+    do { try openRegularWindow(space: nil).host?.window().makeKeyAndOrderFront(nil) }
     catch { report(error) }
   }
 
@@ -2931,12 +2944,6 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(newRegularWindow(_:)) {
-      if !hasRegularWindow { return true }
-      guard let original = displacedMenuItems["new_window"], let action = original.action else { return false }
-      let target = NSApp.target(forAction: action, to: original.target, from: original)
-      return (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem(original) ?? (target != nil)
-    }
     if item.action == #selector(manageSpaces(_:)) { return workspaceMenuTarget != nil }
     if item.action == #selector(showSpaceFromMenu(_:)) || item.identifier?.rawValue.hasPrefix("show_space_") == true {
       return workspaceMenuTarget?.isPrivateWindow == false
@@ -10288,6 +10295,32 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         return
       }
     }
+    if mode == "close", closeCheckStartsEmpty, let host {
+      switch quitPhase {
+      case 0:
+        guard let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
+              space.today.isEmpty, space.pinned.isEmpty, space.favorites.isEmpty else { return }
+        // Startup creates a Browser for the shown profile even when its space is empty.
+        quitPhase = 23
+        adapter?.openCommandURL("about:blank", expectedSpace: space.id, profile: space.profileName)
+        return
+      case 23:
+        guard let selected = snapshot.selectedId, host.activeItemId() == selected else { return }
+        quitPhase = 24
+        adapter?.closeSelected()
+        return
+      case 24:
+        guard !host.hasBrowser(), snapshot.selectedId == nil, sliceRows.isEmpty else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        host.window().setFrame(closeCheckFrame(), display: false)
+        quitCloseFrame = host.window().frame
+        host.window().makeKeyAndOrderFront(nil)
+        quitPhase = 21
+        return
+      default:
+        break
+      }
+    }
     if quitPhase == 0, let host, !sliceRows.isEmpty {
       if mode == "close" {
         if closeCheckUsesNewWindowKey || closeCheckCascades || closeCheckSeedsRelaunch {
@@ -10301,12 +10334,22 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if row.url != nil { selectCheckSeed(row) }
       return
     }
-    if quitPhase == 21, NSApp.isActive, host?.window().isKeyWindow == true {
+    if quitPhase == 21, NSApp.isActive, let host, host.window().isKeyWindow {
+      guard !closeCheckStartsEmpty || !host.hasBrowser(),
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
+              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.window().windowNumber,
+              context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false,
+              keyCode: UInt16(kVK_ANSI_N)) else { return }
       quitPhase = 22
-      postCheckCommandKey(kVK_ANSI_N)
+      NSApp.sendEvent(event)
       return
     }
     if quitPhase == 22, let window = children.first?.host?.window(), let reference = quitCloseFrame {
+      if closeCheckStartsEmpty {
+        guard let host, host.window().isVisible, window.isVisible,
+              children.count == 1, children.first?.isPrivateWindow == false else { return }
+        quitReopened = true
+      }
       quitReopenedFrame = window.frame.size == reference.size && window.frame.origin != reference.origin
       quitPhase = 6
       NSApp.terminate(nil)
@@ -10539,7 +10582,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
             : quitFirst["split_cancel_restored"] as? Bool == true]
       }
     case "close":
-      if closeCheckCascades {
+      if closeCheckStartsEmpty {
+        conditions = ["second_regular_window": quitReopened, "cascaded_frame": quitReopenedFrame]
+      } else if closeCheckCascades {
         let araratPlacement = if case .ararat? = quitCascadeOpening { true } else { false }
         conditions = ["ararat_placement": araratPlacement, "cascaded_frame": quitReopenedFrame]
       } else {
@@ -10574,6 +10619,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let ok = conditions.values.allSatisfy { $0 }
     let check: String
     switch mode {
+    case "close" where closeCheckStartsEmpty: check = "close-empty-new-window"
     case "close" where closeCheckCascades: check = "close-cascade"
     case "close" where closeCheckSeedsRelaunch: check = "close-relaunch-seed"
     case "close" where closeCheckUsesNewWindowKey: check = "close-new-window"
