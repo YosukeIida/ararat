@@ -1,0 +1,222 @@
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -3079,50 +3079,78 @@
+     }
+   }
+ 
++  const size_t max_results = options.max_count == 0
++                                 ? std::numeric_limits<size_t>::max()
++                                 : static_cast<size_t>(options.max_count);
+   std::vector<URLResult> matching_visits;
+-  for (const auto& text_match : text_matches) {
+-    // Get all visits for given URL match.
++  const auto append_visits = [&](const URLRow& url) {
+     VisitVector visits;
+-    db_->GetVisibleVisitsForURL(text_match.id(), options, &visits);
+-
+-    VisitSourceMap sources;
+-    GetVisitsSource(visits, &sources);
+-
++    db_->GetVisibleVisitsForURL(url.id(), options, &visits);
+     for (const auto& visit : visits) {
+-      URLResult url_result(text_match);
+-      url_result.set_visit_id(visit.visit_id);
+-      url_result.set_visit_time(visit.visit_time);
+-      url_result.set_app_id(visit.app_id);
+-
+-      VisitContentAnnotations content_annotations;
+-      db_->GetContentAnnotationsForVisit(visit.visit_id, &content_annotations);
+-      url_result.set_content_annotations(content_annotations);
++      URLResult& row = matching_visits.emplace_back(url);
++      row.set_visit_id(visit.visit_id);
++      row.set_visit_time(visit.visit_time);
++      row.set_app_id(visit.app_id);
++    }
++  };
+ 
+-      VisitSource visit_source;
+-      if (visit.source.has_value()) {
+-        visit_source = visit.source.value();
+-      } else if (sources.count(visit.visit_id) == 0) {
+-        visit_source = VisitSource::SOURCE_BROWSED;
+-      } else {
+-        visit_source = sources[visit.visit_id];
++  bool use_original_order = options.max_count <= 0 ||
++                            text_matches.size() <= max_results;
++  if (!use_original_order) {
++    std::vector<const URLRow*> newest_urls;
++    newest_urls.reserve(text_matches.size());
++    for (const auto& url : text_matches) {
++      newest_urls.push_back(&url);
++    }
++    std::ranges::sort(newest_urls, std::greater{}, &URLRow::last_visit);
++
++    // Keep one extra result to preserve reached_beginning and detect ties
++    // at the truncation point.
++    const size_t retained_count = max_results + 1;
++    for (const URLRow* url : newest_urls) {
++      if (matching_visits.size() == retained_count &&
++          url->last_visit() < matching_visits[max_results - 1].visit_time()) {
++        use_original_order = !db_->CanSkipOlderURLs(
++            matching_visits[max_results - 1].visit_time());
++        break;
+       }
+-      url_result.set_actor_source(visit_source == VisitSource::SOURCE_ACTOR);
+-
+-      matching_visits.push_back(url_result);
++      append_visits(*url);
++      if (matching_visits.size() >= retained_count) {
++        std::partial_sort(matching_visits.begin(),
++                          matching_visits.begin() + retained_count,
++                          matching_visits.end(), URLResult::CompareVisitTime);
++        matching_visits.resize(retained_count);
++      }
+     }
++    std::sort(matching_visits.begin(), matching_visits.end(),
++              URLResult::CompareVisitTime);
++    // Chromium's sort does not break ties. Preserve its exact order by
++    // sorting the full original input if a tie can affect the output.
++    use_original_order |=
++        std::ranges::adjacent_find(matching_visits, std::equal_to{},
++                                   &URLResult::visit_time) !=
++        matching_visits.end();
+   }
+-
+-  std::sort(matching_visits.begin(), matching_visits.end(),
+-            URLResult::CompareVisitTime);
+-
+-  size_t max_results = options.max_count == 0
+-                           ? std::numeric_limits<size_t>::max()
+-                           : static_cast<int>(options.max_count);
+-  bool has_more_results = false;
+-  if (matching_visits.size() > max_results) {
+-    has_more_results = true;
++  if (use_original_order) {
++    matching_visits.clear();
++    for (const auto& url : text_matches) {
++      append_visits(url);
++    }
++    std::sort(matching_visits.begin(), matching_visits.end(),
++              URLResult::CompareVisitTime);
++  }
++
++  const bool has_more_results = matching_visits.size() > max_results;
++  if (has_more_results) {
+     matching_visits.resize(max_results);
+   }
++  for (auto& row : matching_visits) {
++    row.set_actor_source(db_->GetVisitSource(row.visit_id()) ==
++                         VisitSource::SOURCE_ACTOR);
++    VisitContentAnnotations annotations;
++    db_->GetContentAnnotationsForVisit(row.visit_id(), &annotations);
++    row.set_content_annotations(std::move(annotations));
++  }
+   result->SetURLResults(std::move(matching_visits));
+ 
+   if (!has_more_results && options.begin_time <= first_recorded_time_) {
+--- a/components/history/core/browser/visit_database.cc
++++ b/components/history/core/browser/visit_database.cc
+@@ -727,6 +727,22 @@
+     return false;
+   }
+   return FillVisitVectorWithOptions(statement, options, visits);
++}
++
++bool VisitDatabase::CanSkipOlderURLs(base::Time cutoff) {
++  // AddPagesWithDetails can add a visit to an existing URL without
++  // advancing urls.last_visit_time.
++  sql::Statement statement(GetDB().GetCachedStatement(
++      SQL_FROM_HERE,
++      "SELECT 1 FROM visits JOIN urls ON visits.url = urls.id "
++      "WHERE visits.visit_time >= ? AND COALESCE(urls.last_visit_time, 0) < ? "
++      "LIMIT 1"));
++  if (!statement.is_valid()) {
++    return false;
++  }
++  statement.BindTime(0, cutoff);
++  statement.BindTime(1, cutoff);
++  return !statement.Step() && statement.Succeeded();
+ }
+ 
+ bool VisitDatabase::GetVisitsForTimes(base::span<const base::Time> times,
+--- a/components/history/core/browser/visit_database.h
++++ b/components/history/core/browser/visit_database.h
+@@ -106,6 +106,9 @@
+                               const QueryOptions& options,
+                               VisitVector* visits);
+ 
++  // Whether URL timestamps can safely exclude every visit at or above cutoff.
++  bool CanSkipOlderURLs(base::Time cutoff);
++
+   // Fills the vector with all visits with times in the given list.
+   //
+   // The results will be in no particular order.  Also, no duplicate
+--- a/components/history/core/browser/history_backend_unittest.cc
++++ b/components/history/core/browser/history_backend_unittest.cc
+@@ -2559,6 +2559,66 @@
+                   testing::AllOf(
+                       testing::Property(&URLResult::url, url2),
+                       testing::Property(&URLResult::has_actor_source, true))));
++}
++
++TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
++  const base::Time now = base::Time::Now();
++  URLRows urls;
++  for (int i = 1; i <= 20000; ++i) {
++    URLRow row(GURL("https://example.test/history/" + base::NumberToString(i)));
++    row.set_title(u"Synthetic history");
++    row.set_last_visit(now - base::Seconds(i));
++    row.set_visit_count(1);
++    urls.push_back(std::move(row));
++  }
++  backend_->AddPagesWithDetails(urls, SOURCE_SAFARI_IMPORTED);
++
++  const auto check_results = [&] {
++    QueryOptions options;
++    auto reference = backend_->QueryHistory(u"history", options);
++    options.max_count = 50;
++    auto bounded = backend_->QueryHistory(u"history", options);
++    ASSERT_GE(reference.size(), 20000u);
++    ASSERT_EQ(bounded.size(), 50u);
++    EXPECT_FALSE(bounded.reached_beginning());
++    for (size_t i = 0; i < bounded.size(); ++i) {
++      EXPECT_EQ(bounded[i].visit_id(), reference[i].visit_id());
++      EXPECT_EQ(bounded[i].url(), reference[i].url());
++      EXPECT_EQ(bounded[i].title(), reference[i].title());
++      EXPECT_EQ(bounded[i].last_visit(), reference[i].last_visit());
++      EXPECT_EQ(bounded[i].visit_time(), reference[i].visit_time());
++      EXPECT_EQ(bounded[i].has_actor_source(), reference[i].has_actor_source());
++    }
++  };
++
++  URLRow hidden(GURL("https://example.test/history/hidden"));
++  hidden.set_title(u"Synthetic history");
++  hidden.set_last_visit(now);
++  const URLID hidden_id = backend_->db()->AddURL(hidden);
++  ASSERT_NE(hidden_id, 0);
++  for (const URLID id :
++       {hidden_id, backend_->db()->GetRowForURL(urls.front().url(), nullptr)}) {
++    VisitRow visit(id, now - base::Seconds(1), 0,
++                   ui::PAGE_TRANSITION_AUTO_SUBFRAME, 0, false, 0);
++    ASSERT_NE(backend_->db()->AddVisit(&visit), 0);
++  }
++  check_results();
++
++  URLRow tied(GURL("https://example.test/history/tied"));
++  tied.set_title(u"Synthetic history");
++  tied.set_last_visit(urls[49].last_visit());
++  backend_->AddPagesWithDetails({tied}, SOURCE_SAFARI_IMPORTED);
++  check_results();
++
++  // Reimporting a newer visit can leave the existing URL's last_visit stale.
++  URLRow reimported = urls.back();
++  reimported.set_last_visit(now + base::Seconds(1));
++  backend_->AddPagesWithDetails({reimported}, SOURCE_SAFARI_IMPORTED);
++  check_results();
++  QueryOptions options;
++  options.max_count = 50;
++  EXPECT_EQ(backend_->QueryHistory(u"history", options)[0].url(),
++            reimported.url());
+ }
+ 
+ TEST_F(HistoryBackendTest, SetHasUrlKeyedImage) {
