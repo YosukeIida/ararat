@@ -2,7 +2,7 @@ import AppKit
 
 public enum WindowPlacement {
     public enum Opening {
-        case newWindow, dockReopen, startupNewWindow, other
+        case ararat
         case chromium(bounds: NSRect)
     }
 
@@ -11,18 +11,17 @@ public enum WindowPlacement {
                                       lastClosed: @autoclosure () -> NSRect?, screens: [NSRect], main: NSRect?) {
         guard !isPrivate else { return }
         switch opening {
-        case .other:
-            return
         case .chromium(let bounds):
             if valid(bounds), let desktopTop = NSScreen.screens.first?.frame.maxY {
-                window.setFrame(NSRect(x: bounds.minX, y: desktopTop - bounds.maxY,
-                                       width: bounds.width, height: bounds.height), display: false)
+                let frame = NSRect(x: bounds.minX, y: desktopTop - bounds.maxY,
+                                   width: bounds.width, height: bounds.height)
+                window.setFrame(clamped(frame, screens: screens, main: main), display: false)
             }
             return
-        case .newWindow, .dockReopen, .startupNewWindow:
+        case .ararat:
             break
         }
-        if case .newWindow = opening, let reference, valid(reference) {
+        if let reference, valid(reference) {
             window.setFrame(reference, display: false)
             let next = window.cascadeTopLeft(from: .zero)
             _ = window.cascadeTopLeft(from: next)

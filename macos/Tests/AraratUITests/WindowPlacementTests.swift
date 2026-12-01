@@ -23,7 +23,7 @@ import AraratKit
     let defaultFrame = NSRect(x: main.minX, y: main.minY, width: 800, height: 600)
     let reference = NSRect(x: main.minX + 60, y: main.maxY - 460, width: 500, height: 350)
     let closed = NSRect(x: main.maxX + 100, y: main.minY + 30, width: 600, height: 450)
-    func place(opening: WindowPlacement.Opening = .newWindow, reference: NSRect? = nil,
+    func place(opening: WindowPlacement.Opening = .ararat, reference: NSRect? = nil,
                closed: @autoclosure () -> NSRect?, isPrivate: Bool = false) {
         window.setFrame(defaultFrame, display: false)
         WindowPlacement.placeNewWindow(window, opening: opening, private: isPrivate, cascadingFrom: reference,
@@ -45,19 +45,16 @@ import AraratKit
     place(closed: nil)
     #expect(window.frame == defaultFrame)
 
-    let clamped = WindowPlacement.clamped(closed, screens: [main], main: main)
-    place(opening: .dockReopen, reference: reference, closed: closed)
-    #expect(window.frame == clamped)
-    place(opening: .startupNewWindow, reference: reference, closed: closed)
-    #expect(window.frame == clamped)
-    place(opening: .other, reference: reference, closed: unexpectedRead())
-    #expect(window.frame == defaultFrame)
     place(opening: .chromium(bounds: .zero), reference: reference, closed: unexpectedRead())
     #expect(window.frame == defaultFrame)
     let desktopTop = try #require(NSScreen.screens.first?.frame.maxY)
     let bounds = NSRect(x: reference.minX - 20, y: desktopTop - reference.maxY, width: 450, height: reference.height)
     place(opening: .chromium(bounds: bounds), reference: reference, closed: unexpectedRead())
     #expect(window.frame == NSRect(x: bounds.minX, y: reference.minY, width: bounds.width, height: bounds.height))
+
+    let offscreen = NSRect(x: main.maxX + 100, y: desktopTop - reference.maxY, width: bounds.width, height: bounds.height)
+    place(opening: .chromium(bounds: offscreen), reference: reference, closed: unexpectedRead())
+    #expect(window.frame == NSRect(x: main.maxX - bounds.width, y: reference.minY, width: bounds.width, height: bounds.height))
 
     place(reference: reference, closed: unexpectedRead(), isPrivate: true)
     #expect(window.frame == defaultFrame)
