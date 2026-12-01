@@ -646,13 +646,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
         if let existing = Self.externalWindow(windows: windows, space: id, profile: profile) {
           target = existing
         } else {
-          do { target = try openExternalWindow(space: id) }
+          do { target = try openRegularWindow(space: id) }
           catch { report(error); done(); return }
         }
         target.openExternalSpace(entry, space: id, profile: profile, deadline: .now() + 10, completion: done)
       case .littleWindow(let profile):
         let target: Runtime
-        do { target = recent.hasUsableHost ? recent : try openExternalWindow(space: current.shownSpaceId) }
+        do { target = recent.hasUsableHost ? recent : try openRegularWindow(space: current.shownSpaceId) }
         catch { report(error); done(); return }
         target.openLittleWindow(url: entry.url, profile: profile, external: true, untrusted: entry.untrusted, completion: done)
       }
@@ -665,7 +665,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       ?? windows.first { $0.host?.profileDirectory() == profile && $0.host?.window().isKeyWindow == true }
   }
 
-  func openExternalWindow(space: String?) throws -> Runtime {
+  func openRegularWindow(space: String?) throws -> Runtime {
     let target = hasUsableHost ? Runtime() : self
     let session = adapter?.session
     if target === self { adapter?.shutdown() }
@@ -980,6 +980,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var quitFirst: [String: Any] = [:]
   var quitDialogPages: [[String: Any]] = []
   var quitClosedRows: [[String]]?
+  var quitCloseFrame: NSRect?
+  var quitReopenedFrame = false
   var quitReopened = false
   var quitDockEmpty = false
   var quitStock: UInt = 0
@@ -1462,6 +1464,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     container.privateWindow = isPrivateWindow
     container.onSpaceAccentChanged = { [weak adapter] in adapter?.updateSplitFocusAccent($0) }
     if let presentation { container.restorePresentation(presentation) }
+    let openRegularWindows = (root ?? self).windowTree
+      .filter { !$0.isPrivateWindow && $0.hasUsableHost }.compactMap { $0.host?.window() }
+    let reference = (openRegularWindows.first(where: \.isKeyWindow)
+      ?? openRegularWindows.first(where: \.isMainWindow) ?? openRegularWindows.first)?.frame
     typealias Factory = @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> UnsafeMutableRawPointer?
     let factory = unsafeBitCast(createSymbol, to: Factory.self)
     let hostID = windowID as NSString
@@ -1473,6 +1479,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if let frame = presentation?.frame {
       host.window().setFrame(WindowPlacement.clamped(NSRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height),
                                                     screens: NSScreen.screens.map(\.visibleFrame), main: NSScreen.main?.visibleFrame), display: false)
+    } else if !adoptedWindow {
+      WindowPlacement.placeNewWindow(host.window(), private: isPrivateWindow, cascadingFrom: reference,
+        lastClosed: adapter.session.queue.sync {
+          adapter.session.store?.lastClosedWindowFrame().map {
+            NSRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height)
+          }
+        }, screens: NSScreen.screens.map(\.visibleFrame), main: NSScreen.main?.visibleFrame)
     }
     if WindowPlacement.valid(host.window().frame) { lastWindowFrame = host.window().frame }
     if isPrivateWindow { host.window().appearance = NSAppearance(named: .darkAqua) }
@@ -2707,6 +2720,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
 
     if let settings = app?.item(withTag: 40015) { bind(settings, "settings") } // IDC_OPTIONS
+    if let newWindow = file?.item(withTag: 34000), let original = newWindow.copy() as? NSMenuItem { // IDC_NEW_WINDOW
+      displacedMenuItems["new_window"] = original
+      newWindow.target = self
+      newWindow.action = #selector(newRegularWindow(_:))
+    }
     if let file, let reopen = file.item(withTag: 34028) { // IDC_RESTORE_TAB
       bind(reopen, "reopen_closed_tab")
       let little = NSMenuItem(title: "New Little Window", action: #selector(newLittleWindow(_:)), keyEquivalent: "")
@@ -2849,6 +2867,18 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
   }
 
+  @objc func newRegularWindow(_ item: NSMenuItem) {
+    if windowTree.contains(where: { !$0.isPrivateWindow && $0.hasUsableHost }) {
+      if let original = displacedMenuItems["new_window"], let action = original.action {
+        NSApp.sendAction(action, to: original.target, from: original)
+      }
+      return
+    }
+    // Chromium's factory requires an open host for this regular profile.
+    do { _ = try openRegularWindow(space: nil) }
+    catch { report(error) }
+  }
+
   @objc func coreMenuCommand(_ item: NSMenuItem) {
     let owner = root ?? self
     guard let command = item.representedObject as? String else { return }
@@ -2885,6 +2915,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(newRegularWindow(_:)),
+       let original = displacedMenuItems["new_window"], let action = original.action {
+      let target = NSApp.target(forAction: action, to: original.target, from: original)
+      return (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem(original) ?? (target != nil)
+    }
     if item.action == #selector(manageSpaces(_:)) { return workspaceMenuTarget != nil }
     if item.action == #selector(showSpaceFromMenu(_:)) || item.identifier?.rawValue.hasPrefix("show_space_") == true {
       return workspaceMenuTarget?.isPrivateWindow == false
@@ -10158,7 +10193,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         return
       }
     }
-    if quitPhase == 0, host != nil, !sliceRows.isEmpty {
+    if quitPhase == 0, let host, !sliceRows.isEmpty {
+      if mode == "close" {
+        let frame = WindowPlacement.clamped(NSRect(x: 120, y: 100, width: 730, height: 520),
+          screens: NSScreen.screens.map(\.visibleFrame), main: NSScreen.main?.visibleFrame)
+        host.window().setFrame(frame, display: false)
+        quitCloseFrame = host.window().frame
+      }
       quitPhase = 1
       let row = sliceRows[0]
       if row.url != nil { selectCheckSeed(row) }
@@ -10311,6 +10352,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
        let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
        unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)() == 1 {
       quitReopened = true
+      quitReopenedFrame = host.window().frame == quitCloseFrame
       quitDialogCount = host.checkDialogCount()
       quitPhase = 6
       NSApp.terminate(nil)
@@ -10323,7 +10365,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     Launcher.startupWatchdog?.cancel()
     Launcher.startupWatchdog = nil
     let after = quitPath.flatMap(checkRecords)
-    func workspaceRows(_ rows: [[String]]?) -> [[String]]? { rows?.filter { $0.first != "window" } }
+    func workspaceRows(_ rows: [[String]]?) -> [[String]]? {
+      rows?.filter { $0.first != "window" && $0.first != "last_closed_window" }
+    }
     let unchanged = quitBefore != nil && after != nil && (mode == "close" ? workspaceRows(quitBefore) == workspaceRows(after) : quitRowsUnchanged(quitBefore, after))
     let closedRowsUnchanged = quitBefore != nil && quitClosedRows != nil && workspaceRows(quitBefore) == workspaceRows(quitClosedRows)
     let windowRemoved = quitBefore?.contains(where: { $0.first == "window" }) == true && quitClosedRows?.contains(where: { $0.first == "window" }) == false
@@ -10379,7 +10423,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       }
     case "close":
       conditions = ["first_passed": firstPassed, "rows_unchanged_after_close": closedRowsUnchanged,
-        "window_removed": windowRemoved, "reopened": quitReopened, "dock_empty": quitDockEmpty,
+        "window_removed": windowRemoved, "reopened": quitReopened, "reopened_frame": quitReopenedFrame, "dock_empty": quitDockEmpty,
         "dialog_seen": dialogSeen == 2]
     case "screen-quit":
       // Why the raw shape and not the collapsed one: a collapse would also accept two attempts before

@@ -1,6 +1,19 @@
 import AppKit
 
 public enum WindowPlacement {
+    @MainActor
+    public static func placeNewWindow(_ window: NSWindow, private isPrivate: Bool, cascadingFrom reference: NSRect?,
+                                      lastClosed: @autoclosure () -> NSRect?, screens: [NSRect], main: NSRect?) {
+        guard !isPrivate else { return }
+        if let reference, valid(reference) {
+            window.setFrame(reference, display: false)
+            let next = window.cascadeTopLeft(from: .zero)
+            _ = window.cascadeTopLeft(from: next)
+        } else if let frame = lastClosed(), valid(frame) {
+            window.setFrame(clamped(frame, screens: screens, main: main), display: false)
+        }
+    }
+
     public static func valid(_ frame: NSRect) -> Bool {
         [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite) && frame.width > 0 && frame.height > 0
     }

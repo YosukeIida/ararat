@@ -907,10 +907,15 @@ impl Workspace {
     }
 
     pub fn close_window(&mut self, window: &str, quitting: bool) -> Vec<Op> {
-        if quitting || !self.windows.contains_key(window) { return Vec::new(); }
-        let op = Op::Delete(crate::model::Kind::Window, window.into());
-        self.apply(&op);
-        vec![op]
+        if quitting { return Vec::new(); }
+        let Some(state) = self.windows.get(window) else { return Vec::new(); };
+        let mut ops = Vec::new();
+        if !self.is_private() {
+            ops.extend(state.frame.map(|frame| Op::Put(Record::LastClosedWindow(frame))));
+        }
+        ops.push(Op::Delete(Kind::Window, window.into()));
+        for op in &ops { self.apply(op); }
+        ops
     }
 
     pub fn shown_space(&self, window: &str) -> Option<&str> {

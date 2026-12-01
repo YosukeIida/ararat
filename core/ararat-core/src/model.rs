@@ -214,6 +214,7 @@ pub struct Workspace {
     pub archive_after: HashMap<Profile, ArchiveAfter>,
     pub last_selected: HashMap<Id, u64>,
     pub windows: HashMap<Id, WindowState>,
+    pub last_closed_window_frame: Option<LittleWindowFrame>,
     // The Little Window's remembered frame, per device (U27h D8).
     pub little_window_frame: Option<LittleWindowFrame>,
     // The Little Window's per-device switches (U27i D8): whether this Mac remembers the frame
@@ -239,6 +240,7 @@ pub enum Kind {
     Space,
     Item,
     Window,
+    LastClosedWindow,
     LittleWindow,
     LittleWindowDevice,
     DownloadDevice,
@@ -260,6 +262,7 @@ impl Kind {
             Kind::Space => "space",
             Kind::Item => "item",
             Kind::Window => "window",
+            Kind::LastClosedWindow => "last_closed_window",
             Kind::LittleWindow => "little_window",
             Kind::LittleWindowDevice => "little_window_device",
             Kind::DownloadDevice => "download_device",
@@ -276,7 +279,7 @@ impl Kind {
     }
 
     pub fn parse(s: &str) -> Option<Kind> {
-        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile].into_iter().find(|k| k.as_str() == s)
+        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile].into_iter().find(|k| k.as_str() == s)
     }
 }
 
@@ -291,6 +294,7 @@ pub enum Record {
     Space(Space),
     Item(Item),
     Window(WindowState),
+    LastClosedWindow(LittleWindowFrame),
     LittleWindow(LittleWindowFrame),
     LittleWindowDevice(LittleWindowDevice),
     DownloadDevice(DownloadDevice),
@@ -311,6 +315,7 @@ impl Record {
             Record::Settings(_) => Kind::Settings,
             Record::Space(_) => Kind::Space,
             Record::Window(_) => Kind::Window,
+            Record::LastClosedWindow(_) => Kind::LastClosedWindow,
             Record::LittleWindow(_) => Kind::LittleWindow,
             Record::LittleWindowDevice(_) => Kind::LittleWindowDevice,
             Record::DownloadDevice(_) => Kind::DownloadDevice,
@@ -332,6 +337,7 @@ impl Record {
             Record::Settings(_) => "workspace".into(),
             Record::Space(s) => s.id.clone(),
             Record::Window(window) => window.id.clone(),
+            Record::LastClosedWindow(_) => "workspace".into(),
             Record::LittleWindow(_) => "workspace".into(),
             Record::LittleWindowDevice(_) => "workspace".into(),
             Record::DownloadDevice(_) => "workspace".into(),
@@ -353,6 +359,7 @@ impl Record {
             Record::Settings(settings) => serde_json::to_string(settings),
             Record::Space(s) => serde_json::to_string(s),
             Record::Window(window) => serde_json::to_string(window),
+            Record::LastClosedWindow(frame) => serde_json::to_string(frame),
             Record::LittleWindow(frame) => serde_json::to_string(frame),
             Record::LittleWindowDevice(device) => serde_json::to_string(device),
             Record::DownloadDevice(device) => serde_json::to_string(device),
@@ -377,6 +384,7 @@ impl Record {
             Kind::ArchiveAfter => Record::ArchiveAfter { profile: serde_json::from_str(id)?, value: serde_json::from_str(body)? },
             Kind::Space => Record::Space(serde_json::from_str(body)?),
             Kind::Window => Record::Window(serde_json::from_str(body)?),
+            Kind::LastClosedWindow => Record::LastClosedWindow(serde_json::from_str(body)?),
             Kind::LittleWindow => Record::LittleWindow(serde_json::from_str(body)?),
             Kind::LittleWindowDevice => Record::LittleWindowDevice(serde_json::from_str(body)?),
             Kind::DownloadDevice => Record::DownloadDevice(serde_json::from_str(body)?),
@@ -537,6 +545,8 @@ impl Workspace {
             Op::Delete(Kind::ArchiveAfter, id) => self.archive_after.retain(|p, _| &profile_id(p) != id),
             Op::Put(Record::Window(window)) => { let mut window = window.clone(); if self.is_private() { window.history.clear(); window.space_history.clear(); } self.windows.insert(window.id.clone(), window); },
             Op::Delete(Kind::Window, id) => { self.windows.remove(id); },
+            Op::Put(Record::LastClosedWindow(frame)) => { self.last_closed_window_frame = Some(*frame); },
+            Op::Delete(Kind::LastClosedWindow, _) => { self.last_closed_window_frame = None; },
             Op::Put(Record::LittleWindow(frame)) => { self.little_window_frame = Some(*frame); },
             Op::Delete(Kind::LittleWindow, _) => { self.little_window_frame = None; },
             Op::Put(Record::LittleWindowDevice(device)) => { self.little_window_device = device.clone(); },
@@ -580,7 +590,7 @@ impl Workspace {
             .then(|| Record::RoutingDefault { destination: self.routing_default.clone() });
         let purges = self.history_purges.iter().map(|(id, (profile, item, changed_at))| Record::HistoryPurge { id: id.clone(), profile: profile.clone(), item: item.clone(), changed_at: *changed_at });
         let history_profiles = self.history_profiles.iter().map(|(item, profile)| Record::HistoryProfile { item: item.clone(), profile: profile.clone() });
-        spaces.chain(items).chain(self.key_binding_overrides.iter().map(|(command, key)| Record::KeyBinding { command: command.clone(), key: key.clone() })).chain(self.folder_collapsed.iter().map(|(item, collapsed)| Record::FolderState { item: item.clone(), collapsed: *collapsed })).chain(self.section_collapsed.iter().map(|(space, collapsed)| Record::SectionState { space: space.clone(), collapsed: *collapsed })).chain((self.settings != Settings::default()).then(|| Record::Settings(self.settings.clone()))).chain(self.archive_after.iter().map(|(p, v)| Record::ArchiveAfter { profile: p.clone(), value: *v })).chain(self.last_selected.iter().map(|(item, at)| Record::LastSelected { item: item.clone(), at: *at })).chain(self.windows.values().cloned().map(Record::Window)).chain(self.little_window_frame.map(Record::LittleWindow)).chain((self.little_window_device != LittleWindowDevice::default()).then(|| Record::LittleWindowDevice(self.little_window_device.clone()))).chain((self.download_device != DownloadDevice::default()).then(|| Record::DownloadDevice(self.download_device.clone()))).chain(rules).chain(default.into_iter()).chain(purges).chain(history_profiles)
+        spaces.chain(items).chain(self.key_binding_overrides.iter().map(|(command, key)| Record::KeyBinding { command: command.clone(), key: key.clone() })).chain(self.folder_collapsed.iter().map(|(item, collapsed)| Record::FolderState { item: item.clone(), collapsed: *collapsed })).chain(self.section_collapsed.iter().map(|(space, collapsed)| Record::SectionState { space: space.clone(), collapsed: *collapsed })).chain((self.settings != Settings::default()).then(|| Record::Settings(self.settings.clone()))).chain(self.archive_after.iter().map(|(p, v)| Record::ArchiveAfter { profile: p.clone(), value: *v })).chain(self.last_selected.iter().map(|(item, at)| Record::LastSelected { item: item.clone(), at: *at })).chain(self.windows.values().cloned().map(Record::Window)).chain(self.last_closed_window_frame.map(Record::LastClosedWindow)).chain(self.little_window_frame.map(Record::LittleWindow)).chain((self.little_window_device != LittleWindowDevice::default()).then(|| Record::LittleWindowDevice(self.little_window_device.clone()))).chain((self.download_device != DownloadDevice::default()).then(|| Record::DownloadDevice(self.download_device.clone()))).chain(rules).chain(default.into_iter()).chain(purges).chain(history_profiles)
             .map(Op::Put).collect()
     }
 
