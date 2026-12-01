@@ -73,7 +73,7 @@ extension Runtime {
         }
         switch browserCheckPhase {
         case 0:
-            guard window.isVisible, window.isKeyWindow, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
+            guard window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow), let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
                   !sidebar.checkCreateSpace.open else { wait("key window and shown space"); return }
             check.mark("seed", !space.today.isEmpty)
             check.before = (snapshot.spaces.count, space.id)

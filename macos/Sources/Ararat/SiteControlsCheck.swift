@@ -163,7 +163,7 @@ extension Runtime {
         switch browserCheckPhase {
         case 0:
             guard let ports = fixturePorts(), let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
-                  let row = space.today.first, host.hasBrowser(), window.isVisible, window.isKeyWindow else {
+                  let row = space.today.first, host.hasBrowser(), window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow) else {
                 wait("seed, fixture and key window"); return
             }
             _ = ports
@@ -429,7 +429,7 @@ extension Runtime {
             // the key goes; the page view refuses to resign first responder, so that is not an
             // assertion (the wait trace prints both classes).
             if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
-            guard window.isKeyWindow else { wait("key window for escape"); return }
+            guard CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("key window for escape"); return }
             window.makeFirstResponder(overlay)
             FileHandle.standardError.write(Data("ararat-trace: site-controls escape first_responder=\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil") overlay_window=\(overlay.window?.windowNumber ?? -1) key=\(overlay.window?.isKeyWindow ?? false) monitor=\(overlay.checkEscapeMonitorInstalled)\n".utf8))
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],

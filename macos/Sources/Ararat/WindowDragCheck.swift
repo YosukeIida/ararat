@@ -128,7 +128,7 @@ extension Runtime {
         /// event has already moved (review M1).
         func post(_ type: CGEventType, at point: CGPoint, from previous: CGPoint? = nil) {
             guard let event = WindowDragCheckState.mouseEvent(type, at: point, from: previous) else { return }
-            event.post(tap: .cghidEventTap)
+            CheckWindowWait.postHID(event)
         }
         /// The window point in AppKit screen coordinates and in CG's top-left screen coordinates.
         func appKitScreen(_ point: NSPoint) -> NSPoint { window.convertPoint(toScreen: point) }
@@ -216,14 +216,14 @@ extension Runtime {
         }
         switch browserCheckPhase {
         case 0:
-            guard window.isVisible, window.isKeyWindow, !sidebar.checkCreateSpace.open,
+            guard window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow), !sidebar.checkCreateSpace.open,
                   let rowPoint = sidebar.checkRowPoint(), let cellPoint = sidebar.checkDockCellPoint() else {
                 wait("key window, row and dock cell"); return
             }
             // Why first: without permission to post events at the window server every gesture
             // below is dropped silently, and the "no frame change" steps would pass for the wrong
             // reason (review M2).
-            let canPost = CGPreflightPostEventAccess()
+            let canPost = CheckWindowWait.canPostHID()
             check.mark("post_permission", canPost)
             guard canPost else { finish(); return }
             check.points = sidebar.checkDragAreaPoints()

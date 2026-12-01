@@ -52,7 +52,7 @@ extension Runtime {
     case 1:
       guard snapshot.selectedId == check.id, host.activeItemId() == check.id,
             let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == check.id }), !tab.isLoading, tab.navigationCount > 0,
-            !screen || (host.window().isVisible && host.window().isKeyWindow) else { wait("active seed tab and key window"); return }
+            !screen || (host.window().isVisible && CheckWindowWait.keyWindowReady(host.window().isKeyWindow)) else { wait("active seed tab and key window"); return }
       if let reason = check.seedHeaderWait(loading: header.loading, liveId: tab.liveId, url: tab.url) {
         wait(reason)
         return

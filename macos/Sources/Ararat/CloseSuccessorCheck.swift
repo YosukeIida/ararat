@@ -80,7 +80,7 @@ extension Runtime {
             browserCheckPhase = 4
         case 4:
             let window = host.window()
-            guard window.isKeyWindow, snapshot.selectedId == "succ-pin-a", host.activeItemId() == "succ-pin-a",
+            guard CheckWindowWait.keyWindowReady(window.isKeyWindow), snapshot.selectedId == "succ-pin-a", host.activeItemId() == "succ-pin-a",
                   tabs.count == 1, let tab = tabs.first, tab.itemId == "succ-pin-a", !tab.isLoading,
                   liveTab("succ-pin-a") != nil, row("succ-pin-b")?.unloaded == true,
                   let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,

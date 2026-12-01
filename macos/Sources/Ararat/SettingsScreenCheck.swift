@@ -399,7 +399,7 @@ extension Runtime {
             return
         }
         if mode == .spaces, owner.settings == nil {
-            guard let host, host.window().isKeyWindow else { note("waiting for the browser window"); return }
+            guard let host, CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { note("waiting for the browser window"); return }
             guard let menu = NSApp.mainMenu?.item(withTitle: "Spaces")?.submenu,
                   let sidebar else { end("spaces_menu", false); return }
             let rows = menu.items.filter { $0.identifier?.rawValue.hasPrefix("show_space_") == true }

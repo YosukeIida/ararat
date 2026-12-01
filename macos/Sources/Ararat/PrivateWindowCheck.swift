@@ -164,7 +164,7 @@ extension Runtime {
                   !live.isEmpty,
                   let tabs = child.host?.tabs() as? [any ARTabAPI], tabs.count == 1,
                   tabs[0].itemId == item, tabs[0].liveId == live else { wait("private adopted tab"); return }
-            if screen, child.host?.window().isKeyWindow != true {
+            if screen, !CheckWindowWait.keyWindowReady(child.host?.window().isKeyWindow == true) {
                 child.host?.window().makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 wait("private window key"); return
@@ -262,7 +262,7 @@ extension Runtime {
                 wait("sibling tab in window 1"); return
             }
             check.mark("private_sibling_rows")
-            if screen, first.host?.window().isKeyWindow != true {
+            if screen, !CheckWindowWait.keyWindowReady(first.host?.window().isKeyWindow == true) {
                 first.host?.window().makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 wait("window 1 key"); return
@@ -364,7 +364,7 @@ extension Runtime {
                   let titleRow = s1.spaces.first?.today.first(where: { $0.title == check.title })?.id,
                   s1.spaces.first?.today.count == 1 else { wait("only the titled row left"); return }
             first.host?.window().makeKeyAndOrderFront(nil)
-            guard first.host?.window().isKeyWindow == true else { wait("private window key for the menu"); return }
+            guard CheckWindowWait.keyWindowReady(first.host?.window().isKeyWindow == true) else { wait("private window key for the menu"); return }
             let importItem = NSMenuItem(title: "Import Bookmarks and Settings…", action: nil, keyEquivalent: "")
             let pinItem = NSMenuItem(title: "Pin Tab", action: #selector(Runtime.coreMenuCommand(_:)), keyEquivalent: "")
             pinItem.representedObject = "pin_tab"

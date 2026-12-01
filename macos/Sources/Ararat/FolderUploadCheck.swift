@@ -198,7 +198,7 @@ extension Runtime {
             guard let port = promptFixturePort, let id = browserCheckSeedID,
                   let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == id }) else { wait("seed tab"); return }
             guard snapshot.selectedId == id, host.activeItemId() == id, !tab.isLoading, tab.navigationCount > 0,
-                  window.isVisible, !screen || window.isKeyWindow else { wait("active seed tab and key window"); return }
+                  window.isVisible, !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("active seed tab and key window"); return }
             check.mark("seed")
             host.checkNavigate("http://127.0.0.1:\(port)/folder-upload", disposition: "current")
             browserCheckPhase = 2
@@ -206,7 +206,7 @@ extension Runtime {
             guard let id = browserCheckSeedID,
                   let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == id }),
                   tab.url.hasSuffix("/folder-upload"), !tab.isLoading, tab.navigationCount > 0,
-                  window.isVisible, !screen || window.isKeyWindow else { wait("folder-upload page"); return }
+                  window.isVisible, !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("folder-upload page"); return }
             check.mark("page_loaded")
             check.navigation = tab.navigationCount
             check.windowsBefore = NSApp.windows.map(\.windowNumber)

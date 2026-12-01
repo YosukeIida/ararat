@@ -94,7 +94,7 @@ extension Runtime {
     switch browserCheckPhase {
     case 0:
       guard let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }), let row = space.today.first, row.url != nil,
-            host.hasBrowser(), promptFixturePort != nil, window.isVisible, window.isKeyWindow else { wait("seed and key window"); return }
+            host.hasBrowser(), promptFixturePort != nil, window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("seed and key window"); return }
       check.mark("seed")
       browserCheckSeedID = row.id
       FileHandle.standardError.write(Data("ararat-trace: downloads seed-select space=\(space.id) profile=\(space.profileName) item=\(row.id)\n".utf8))
