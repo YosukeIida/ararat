@@ -646,13 +646,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
         if let existing = Self.externalWindow(windows: windows, space: id, profile: profile) {
           target = existing
         } else {
-          do { target = try openExternalWindow(space: id) }
+          do { target = try openRegularWindow(space: id) }
           catch { report(error); done(); return }
         }
         target.openExternalSpace(entry, space: id, profile: profile, deadline: .now() + 10, completion: done)
       case .littleWindow(let profile):
         let target: Runtime
-        do { target = recent.hasUsableHost ? recent : try openExternalWindow(space: current.shownSpaceId) }
+        do { target = recent.hasUsableHost ? recent : try openRegularWindow(space: current.shownSpaceId) }
         catch { report(error); done(); return }
         target.openLittleWindow(url: entry.url, profile: profile, external: true, untrusted: entry.untrusted, completion: done)
       }
@@ -665,7 +665,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       ?? windows.first { $0.host?.profileDirectory() == profile && $0.host?.window().isKeyWindow == true }
   }
 
-  func openExternalWindow(space: String?) throws -> Runtime {
+  func openRegularWindow(space: String?) throws -> Runtime {
     let target = hasUsableHost ? Runtime() : self
     let session = adapter?.session
     if target === self { adapter?.shutdown() }
@@ -771,9 +771,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     let child = Runtime(windowID: UUID().uuidString)
     child.root = self
-    do { try child.start(session: session, shownSpace: shownSpace) }
+    let opening: WindowPlacement.Opening = dispatchingNewWindow ? .ararat : .chromium(bounds: bounds)
+    do { try child.start(session: session, shownSpace: shownSpace, opening: opening) }
     catch { report(error); return fallback("child-start") }
     guard let host = child.host, host.setProfileDirectory(profile) else { return fallback("child-profile") }
+    if quitPhase == 22, closeCheckCascades, children.isEmpty { quitCascadeOpening = opening }
     children.append(child)
     return Unmanaged.passUnretained(host as AnyObject).toOpaque()
   }
@@ -980,6 +982,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var quitFirst: [String: Any] = [:]
   var quitDialogPages: [[String: Any]] = []
   var quitClosedRows: [[String]]?
+  var quitCloseFrame: NSRect?
+  private var quitCascadeOpening: WindowPlacement.Opening?
+  private var closeCheckUsesNewWindowKey: Bool { CommandLine.arguments.contains("--ararat-close-new-window-check") }
+  private var closeCheckCascades: Bool { CommandLine.arguments.contains("--ararat-close-cascade-check") }
+  private var closeCheckSeedsRelaunch: Bool { CommandLine.arguments.contains("--ararat-close-relaunch-seed") }
+  var quitReopenedFrame = false
   var quitReopened = false
   var quitDockEmpty = false
   var quitStock: UInt = 0
@@ -1204,7 +1212,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
     ])
   }
 
-  func start(session: WorkspaceSession? = nil, shownSpace: String? = nil, reopening: Bool = false, privateProfile: String? = nil, restoringWindow: KeptWindow? = nil) throws {
+  func start(session: WorkspaceSession? = nil, shownSpace: String? = nil, reopening: Bool = false, privateProfile: String? = nil,
+             restoringWindow: KeptWindow? = nil, opening: WindowPlacement.Opening = .ararat) throws {
     let arguments = CommandLine.arguments
     let sidebarPerformance = session == nil && arguments.contains(SidebarPerformanceCheck.argument)
     let guardedOptions = PasswordsStoreCheck.guardOptions(arguments)
@@ -1462,6 +1471,15 @@ final class Runtime: NSObject, NSMenuItemValidation {
     container.privateWindow = isPrivateWindow
     container.onSpaceAccentChanged = { [weak adapter] in adapter?.updateSplitFocusAccent($0) }
     if let presentation { container.restorePresentation(presentation) }
+    var reference: NSRect?
+    if !isPrivateWindow, !adoptedWindow, case .ararat = opening {
+      let windows = (root ?? self).windowTree.filter { !$0.isPrivateWindow && $0.hasUsableHost }
+      let source = windows.first { $0.host?.window().isKeyWindow == true }
+        ?? windows.first { $0.host?.window().isMainWindow == true } ?? windows.first
+      if let source, let window = source.host?.window() {
+        reference = window.styleMask.contains(.fullScreen) ? source.lastWindowFrame : window.frame
+      }
+    }
     typealias Factory = @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> UnsafeMutableRawPointer?
     let factory = unsafeBitCast(createSymbol, to: Factory.self)
     let hostID = windowID as NSString
@@ -1473,6 +1491,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if let frame = presentation?.frame {
       host.window().setFrame(WindowPlacement.clamped(NSRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height),
                                                     screens: NSScreen.screens.map(\.visibleFrame), main: NSScreen.main?.visibleFrame), display: false)
+    } else if !adoptedWindow {
+      WindowPlacement.placeNewWindow(host.window(), opening: opening, private: isPrivateWindow, cascadingFrom: reference,
+        lastClosed: adapter.session.queue.sync {
+          adapter.session.store?.lastClosedWindowFrame().map {
+            NSRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height)
+          }
+        }, screens: NSScreen.screens.map(\.visibleFrame), main: NSScreen.main?.visibleFrame)
     }
     if WindowPlacement.valid(host.window().frame) { lastWindowFrame = host.window().frame }
     if isPrivateWindow { host.window().appearance = NSAppearance(named: .darkAqua) }
@@ -2705,6 +2730,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
 
     if let settings = app?.item(withTag: 40015) { bind(settings, "settings") } // IDC_OPTIONS
+    if let newWindow = file?.item(withTag: 34000), let original = newWindow.copy() as? NSMenuItem { // IDC_NEW_WINDOW
+      displacedMenuItems["new_window"] = original
+      newWindow.target = self
+      newWindow.action = #selector(newRegularWindow(_:))
+    }
     if let file, let reopen = file.item(withTag: 34028) { // IDC_RESTORE_TAB
       bind(reopen, "reopen_closed_tab")
       let little = NSMenuItem(title: "New Little Window", action: #selector(newLittleWindow(_:)), keyEquivalent: "")
@@ -2847,6 +2877,24 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
   }
 
+  private var dispatchingNewWindow = false
+  private var hasRegularWindow: Bool { windowTree.contains { !$0.isPrivateWindow && $0.hasUsableHost } }
+
+  @objc func newRegularWindow(_ item: NSMenuItem) {
+    if hasRegularWindow {
+      if let original = displacedMenuItems["new_window"], let action = original.action {
+        // The synchronous factory also handles Chromium's own tab moves and page opens.
+        dispatchingNewWindow = true
+        defer { dispatchingNewWindow = false }
+        NSApp.sendAction(action, to: original.target, from: original)
+      }
+      return
+    }
+    // Chromium's factory requires an open host for this regular profile.
+    do { _ = try openRegularWindow(space: nil) }
+    catch { report(error) }
+  }
+
   @objc func coreMenuCommand(_ item: NSMenuItem) {
     let owner = root ?? self
     guard let command = item.representedObject as? String else { return }
@@ -2883,6 +2931,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(newRegularWindow(_:)) {
+      if !hasRegularWindow { return true }
+      guard let original = displacedMenuItems["new_window"], let action = original.action else { return false }
+      let target = NSApp.target(forAction: action, to: original.target, from: original)
+      return (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem(original) ?? (target != nil)
+    }
     if item.action == #selector(manageSpaces(_:)) { return workspaceMenuTarget != nil }
     if item.action == #selector(showSpaceFromMenu(_:)) || item.identifier?.rawValue.hasPrefix("show_space_") == true {
       return workspaceMenuTarget?.isPrivateWindow == false
@@ -3757,6 +3811,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if ["relaunch-windows", "relaunch-windows-new"].contains(relaunchMode) {
       if relaunchWindowsCheck == nil { relaunchWindowsCheck = RelaunchWindowsCheck(runtime: self) }
       relaunchWindowsCheck?.tick(seeding: mode == "relaunch-seed", newWindow: relaunchMode == "relaunch-windows-new")
+      return
+    }
+    if mode == "relaunch-verify", relaunchMode == "last-closed-frame" {
+      let frame = closeCheckFrame()
+      let matches = host.window().frame == frame
+      finishBrowserCheck(ok: matches, values: ["frame_matches": matches])
       return
     }
     let tabs = (host.tabs() as? [any ARTabAPI]) ?? []
@@ -10030,6 +10090,18 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     _ = clickScreenDialog(stay: stay)
   }
 
+  private func closeCheckFrame() -> NSRect {
+    WindowPlacement.clamped(NSRect(x: 120, y: 100, width: 730, height: 520),
+      screens: NSScreen.screens.map(\.visibleFrame), main: NSScreen.main?.visibleFrame)
+  }
+
+  private func postCheckCommandKey(_ code: Int) {
+    for event in SettingsATCInput.events(code: CGKeyCode(code)) ?? [] {
+      event.flags = .maskCommand
+      event.post(tap: .cghidEventTap)
+    }
+  }
+
   func quitTick() {
     guard let mode = quitMode else { return }
     let sameProfileEmpty = CommandLine.arguments.contains("--ararat-same-profile-empty-quit-check")
@@ -10216,15 +10288,36 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         return
       }
     }
-    if quitPhase == 0, host != nil, !sliceRows.isEmpty {
+    if quitPhase == 0, let host, !sliceRows.isEmpty {
+      if mode == "close" {
+        if closeCheckUsesNewWindowKey || closeCheckCascades || closeCheckSeedsRelaunch {
+          NSApp.activate(ignoringOtherApps: true)
+        }
+        host.window().setFrame(closeCheckFrame(), display: false)
+        quitCloseFrame = host.window().frame
+      }
       quitPhase = 1
       let row = sliceRows[0]
       if row.url != nil { selectCheckSeed(row) }
       return
     }
+    if quitPhase == 21, NSApp.isActive, host?.window().isKeyWindow == true {
+      quitPhase = 22
+      postCheckCommandKey(kVK_ANSI_N)
+      return
+    }
+    if quitPhase == 22, let window = children.first?.host?.window(), let reference = quitCloseFrame {
+      quitReopenedFrame = window.frame.size == reference.size && window.frame.origin != reference.origin
+      quitPhase = 6
+      NSApp.terminate(nil)
+      return
+    }
     if quitPhase == 1, let host, sliceActive == sliceRows.first?.id,
        let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading, tab.navigationCount > 0 {
-      if mode == "quit" {
+      if mode == "close", closeCheckCascades {
+        host.window().makeKeyAndOrderFront(nil)
+        quitPhase = 21
+      } else if mode == "quit" {
         guard sliceRows.count == 3, let url = sliceRows[1].url else { return }
         quitPhase = 2
         adapter?.select(id: sliceRows[1].id, url: url)
@@ -10354,6 +10447,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       return
     }
     if quitPhase == 4 && mode == "close" && host == nil,
+       !(closeCheckUsesNewWindowKey || closeCheckSeedsRelaunch) || NSApp.isActive,
        let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
        unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)() == 0 {
       quitClosedRows = captureCheckRows()
@@ -10361,14 +10455,21 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       quitDockEmpty = menu?.items.isEmpty ?? true
       FileHandle.standardError.write(Data("ararat-trace: dock-menu items=\(menu?.items.count ?? 0)\n".utf8))
       quitPhase = 5
-      _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
-      FileHandle.standardError.write(Data("ararat-trace: reopen-return host=\(self.host != nil)\n".utf8))
+      if closeCheckSeedsRelaunch {
+        postCheckCommandKey(kVK_ANSI_Q)
+      } else if closeCheckUsesNewWindowKey {
+        postCheckCommandKey(kVK_ANSI_N)
+      } else {
+        _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
+        FileHandle.standardError.write(Data("ararat-trace: reopen-return host=\(self.host != nil)\n".utf8))
+      }
       return
     }
     if quitPhase == 5, let host, mode == "close",
        let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
        unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)() == 1 {
       quitReopened = true
+      quitReopenedFrame = host.window().frame == quitCloseFrame
       quitDialogCount = host.checkDialogCount()
       quitPhase = 6
       NSApp.terminate(nil)
@@ -10381,7 +10482,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     Launcher.startupWatchdog?.cancel()
     Launcher.startupWatchdog = nil
     let after = quitPath.flatMap(checkRecords)
-    func workspaceRows(_ rows: [[String]]?) -> [[String]]? { rows?.filter { $0.first != "window" } }
+    func workspaceRows(_ rows: [[String]]?) -> [[String]]? {
+      rows?.filter { $0.first != "window" && $0.first != "last_closed_window" }
+    }
     let unchanged = quitBefore != nil && after != nil && (mode == "close" ? workspaceRows(quitBefore) == workspaceRows(after) : quitRowsUnchanged(quitBefore, after))
     let closedRowsUnchanged = quitBefore != nil && quitClosedRows != nil && workspaceRows(quitBefore) == workspaceRows(quitClosedRows)
     let windowRemoved = quitBefore?.contains(where: { $0.first == "window" }) == true && quitClosedRows?.contains(where: { $0.first == "window" }) == false
@@ -10436,9 +10539,18 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
             : quitFirst["split_cancel_restored"] as? Bool == true]
       }
     case "close":
-      conditions = ["first_passed": firstPassed, "rows_unchanged_after_close": closedRowsUnchanged,
-        "window_removed": windowRemoved, "reopened": quitReopened, "dock_empty": quitDockEmpty,
-        "dialog_seen": dialogSeen == 2]
+      if closeCheckCascades {
+        let araratPlacement = if case .ararat? = quitCascadeOpening { true } else { false }
+        conditions = ["ararat_placement": araratPlacement, "cascaded_frame": quitReopenedFrame]
+      } else {
+        conditions = ["first_passed": firstPassed, "rows_unchanged_after_close": closedRowsUnchanged,
+          "window_removed": windowRemoved, "dock_empty": quitDockEmpty]
+        if !closeCheckSeedsRelaunch {
+          conditions["reopened"] = quitReopened
+          conditions["reopened_frame"] = quitReopenedFrame
+          conditions["dialog_seen"] = dialogSeen == 2
+        }
+      }
     case "screen-quit":
       // Why the raw shape and not the collapsed one: a collapse would also accept two attempts before
       // the Stay or a cancel notified twice. closingTransitions stays in the result as a diagnostic.
@@ -10460,7 +10572,15 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     conditions["stock_browsers_zero"] = quitStock == 0
     conditions["dialog_integrity"] = host?.checkDialogIntegrity() ?? true
     let ok = conditions.values.allSatisfy { $0 }
-    var result: [String: Any] = ["check": mode == "screen-quit" ? "quit" : mode,
+    let check: String
+    switch mode {
+    case "close" where closeCheckCascades: check = "close-cascade"
+    case "close" where closeCheckSeedsRelaunch: check = "close-relaunch-seed"
+    case "close" where closeCheckUsesNewWindowKey: check = "close-new-window"
+    case "screen-quit": check = "quit"
+    default: check = mode
+    }
+    var result: [String: Any] = ["check": check,
       "closing": quitEvents, "will_shut_down": quitWillShutDown,
       "stock_browsers": quitStock, "rows_before": quitBefore ?? [], "rows_after": after ?? [],
       "rows_unchanged": unchanged, "dialog_seen": dialogSeen, "exit": ok ? 0 : 1, "ok": ok,

@@ -920,10 +920,15 @@ impl Workspace {
     }
 
     pub fn close_window(&mut self, window: &str, quitting: bool) -> Vec<Op> {
-        if quitting || !self.windows.contains_key(window) { return Vec::new(); }
-        let op = Op::Delete(crate::model::Kind::Window, window.into());
-        self.apply(&op);
-        vec![op]
+        if quitting { return Vec::new(); }
+        let Some(state) = self.windows.get(window) else { return Vec::new(); };
+        let mut ops = Vec::new();
+        if !self.is_private() {
+            ops.extend(state.frame.map(|frame| Op::Put(Record::LastClosedWindow(frame))));
+        }
+        ops.push(Op::Delete(Kind::Window, window.into()));
+        for op in &ops { self.apply(op); }
+        ops
     }
 
     pub fn shown_space(&self, window: &str) -> Option<&str> {
@@ -996,10 +1001,15 @@ impl Workspace {
 
     // P5b: a launch that opens a new window throws the kept records away, one delete each, as
     // closing that window did: nothing piles up across launches and P5c finds no window to bring
-    // back. Only the Window records go; spaces, items and the rest of the workspace stay.
+    // back.
     pub fn discard_kept_windows(&mut self) -> Vec<Op> {
-        let ops: Vec<Op> = self.kept_windows().into_iter()
-            .map(|window| Op::Delete(Kind::Window, window.id)).collect();
+        let kept = self.kept_windows();
+        let mut ops = Vec::new();
+        if !self.is_private() {
+            ops.extend(kept.first().and_then(|window| window.frame)
+                .map(|frame| Op::Put(Record::LastClosedWindow(frame))));
+        }
+        ops.extend(kept.into_iter().map(|window| Op::Delete(Kind::Window, window.id)));
         for op in &ops { self.apply(op); }
         ops
     }

@@ -413,6 +413,11 @@ impl WorkspaceStore {
         Ok(())
     }
 
+    pub fn last_closed_window_frame(&self) -> Option<LittleWindowFrame> {
+        if self.private { return None; }
+        self.workspace.lock().unwrap().last_closed_window_frame.map(Into::into)
+    }
+
     pub fn set_window_presentation(&self, window_id: String, presentation: WindowPresentation) -> Result<(), CoreError> {
         self.admit(false)?;
         if self.private { return Ok(()); }
