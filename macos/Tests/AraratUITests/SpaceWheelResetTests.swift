@@ -44,6 +44,8 @@ struct SpaceWheelRecordingResetTests {
         cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: dy)
         cg.setIntegerValueField(CGEventField(rawValue: 137)!, value: inverted ? 1 : 0)
         cg.timestamp = UInt64(time * 1_000_000_000)
+        // AppKit remaps Shift-wheel deltas to the horizontal axis.
+        cg.flags = []
         return NSEvent(cgEvent: cg)!
     }
 
