@@ -583,18 +583,21 @@ private func littleWindowOpenInTransfersThePageOrRollsBackTheMove(outcome: Littl
             }
         }
         controller.performOpenIn(spaceID: space)
-        try await matrixWait(polls: 400) { target.active == saved }
+        try await matrixWait(polls: 400) { preparations == 2 }
         #expect(preparations == 2)
-        #expect(runtime.snapshot.selectedId == saved)
+        #expect(runtime.snapshot.selectedId == nil)
         #expect(snapshot().spaces.first { $0.id == space }?.today.isEmpty == true)
-        #expect(target.entries.map(\.itemId) == [saved])
+        #expect(snapshot().spaces.first { $0.id == space }?.pinned.first { $0.id == saved }?.unloaded == true)
+        #expect(target.entries.isEmpty && target.opened.isEmpty)
         #expect(target.handoffAttempts == 0)
         #expect(original.itemId == "original" && original.owner === source)
         #expect(source.entries.first === original && source.closeRequests == 0)
         return
     }
     target.refuseHandoff = outcome != .transferred
+    var preparations = 0
     target.onSetProfile = { [weak target] in
+        preparations += 1
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: target?.window())
     }
     controller.performOpenIn(spaceID: space)
@@ -629,8 +632,11 @@ private func littleWindowOpenInTransfersThePageOrRollsBackTheMove(outcome: Littl
         #expect(target.opened.isEmpty)
         #expect(target.handoffAttempts == 1)
     } else {
-        try await matrixWait(polls: 2400) { original.itemId == "original" && !target.opened.isEmpty }
-        #expect(target.entries.map(\.itemId) == [saved])
+        try await matrixWait(polls: 2400) { preparations == 2 }
+        #expect(original.itemId == "original")
+        #expect(runtime.snapshot.selectedId == nil)
+        #expect(snapshot().spaces.first { $0.id == space }?.pinned.first { $0.id == saved }?.unloaded == true)
+        #expect(target.entries.isEmpty && target.opened.isEmpty)
     }
     #expect(original.owner === source)
     #expect(source.entries.first === original)

@@ -357,9 +357,15 @@ impl WorkspaceStore {
             .filter(|row| row.url.is_some() || (row.kind == RowKind::Split && next.outline(&row.id).iter().any(|(_, item)| {
                 matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) && matches!(item.kind, ItemKind::Tab { .. })
             }))).collect();
-        let selected = view.selected_id.as_ref().filter(|id| rows.iter().any(|row| &row.id == *id))
-            .or_else(|| next.windows.get(&window_id).and_then(|state| state.history.iter().find(|id| rows.iter().any(|row| &row.id == *id))))
-            .or_else(|| rows.first().map(|row| &row.id)).cloned();
+        let state = &next.windows[&window_id];
+        let eligible = |id: &&String| rows.iter().any(|row| &row.id == *id);
+        let selected = match state.departure_selections.get(&space_id) {
+            Some(_) if workspace.shown_space(&window_id) == Some(space_id.as_str()) => state.selected.as_ref().filter(eligible),
+            Some(remembered) => remembered.as_ref().filter(eligible),
+            None => view.selected_id.as_ref().filter(eligible)
+                .or_else(|| state.history.iter().find(eligible))
+                .or_else(|| rows.first().map(|row| &row.id)),
+        }.cloned();
         match selected {
             // A row already recorded as selected still has to be selected again when the
             // engine left it Unloaded: record_active is what flips it to Open (loads it).
