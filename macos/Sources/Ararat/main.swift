@@ -775,6 +775,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     do { try child.start(session: session, shownSpace: shownSpace, opening: opening) }
     catch { report(error); return fallback("child-start") }
     guard let host = child.host, host.setProfileDirectory(profile) else { return fallback("child-profile") }
+    if quitPhase == 22, closeCheckCascades, children.isEmpty { quitCascadeOpening = opening }
     children.append(child)
     return Unmanaged.passUnretained(host as AnyObject).toOpaque()
   }
@@ -982,6 +983,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var quitDialogPages: [[String: Any]] = []
   var quitClosedRows: [[String]]?
   var quitCloseFrame: NSRect?
+  private var quitCascadeOpening: WindowPlacement.Opening?
   private var closeCheckUsesNewWindowKey: Bool { CommandLine.arguments.contains("--ararat-close-new-window-check") }
   private var closeCheckCascades: Bool { CommandLine.arguments.contains("--ararat-close-cascade-check") }
   private var closeCheckSeedsRelaunch: Bool { CommandLine.arguments.contains("--ararat-close-relaunch-seed") }
@@ -10485,7 +10487,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       }
     case "close":
       if closeCheckCascades {
-        conditions = ["cascaded_frame": quitReopenedFrame]
+        let araratPlacement = if case .ararat? = quitCascadeOpening { true } else { false }
+        conditions = ["ararat_placement": araratPlacement, "cascaded_frame": quitReopenedFrame]
       } else {
         conditions = ["first_passed": firstPassed, "rows_unchanged_after_close": closedRowsUnchanged,
           "window_removed": windowRemoved, "dock_empty": quitDockEmpty]
