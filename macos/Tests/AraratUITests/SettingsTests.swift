@@ -506,15 +506,15 @@ func theTabCountWordsGoSingularOnlyAtOne() {
 
 @MainActor
 private final class FakeSearchEngines: SearchEngineSettingsHost {
-    var selected = ["Default": "first", "Profile 1": "first", "Profile 2": "first"]
+    var selected = ["Default": "first", "Profile 1": "first"]
 
     func searchEngines(profile: String, completion: @escaping ([SettingsSearchEngine]) -> Void) {
         completion(["first", "second"].map { SettingsSearchEngine(id: $0, name: $0, selected: selected[profile] == $0) })
     }
 
-    func setDefaultSearchEngine(profile: String, id: String) -> Bool {
+    func setDefaultSearchEngine(profile: String, id: String, completion: @escaping (Bool) -> Void) {
         selected[profile] = id
-        return true
+        completion(true)
     }
 }
 
@@ -552,7 +552,12 @@ func profilesSettingsKeepsDuplicateLabelsAndSearchEnginesSeparate() async throws
     let host = FakeSearchEngines()
     model.searchEnginesHost = host
     for profile in ["Default", "Profile 1", "Profile 2"] { model.readSearchEngines(profile) }
+    #expect(host.selected["Profile 2"] == nil)
+    #expect(model.profileSearchEngines["Profile 2"]?.map(\.selected) == [false, false])
     model.setDefaultSearchEngine("second", profile: "Profile 1")
-    #expect(host.selected == ["Default": "first", "Profile 1": "second", "Profile 2": "first"])
+    #expect(host.selected == ["Default": "first", "Profile 1": "second"])
     #expect(model.profileSearchEngines["Profile 1"]?.first(where: \.selected)?.id == "second")
+    model.setDefaultSearchEngine("first", profile: "Profile 2")
+    #expect(host.selected["Profile 2"] == "first")
+    #expect(model.profileSearchEngines["Profile 2"]?.first(where: \.selected)?.id == "first")
 }

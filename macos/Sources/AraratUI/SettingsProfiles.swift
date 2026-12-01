@@ -16,7 +16,7 @@ public struct SettingsSearchEngine: Equatable, Identifiable {
 @MainActor
 public protocol SearchEngineSettingsHost {
     func searchEngines(profile: String, completion: @escaping ([SettingsSearchEngine]) -> Void)
-    func setDefaultSearchEngine(profile: String, id: String) -> Bool
+    func setDefaultSearchEngine(profile: String, id: String, completion: @escaping (Bool) -> Void)
 }
 
 extension SettingsModel {
@@ -46,6 +46,7 @@ extension SettingsModel {
     }
 
     func readSearchEngines(_ directory: String) {
+        guard !profileSearchWrites.contains(directory) else { return }
         guard let searchEnginesHost else {
             profileSearchEngines[directory] = []
             return
@@ -60,12 +61,19 @@ extension SettingsModel {
     }
 
     func setDefaultSearchEngine(_ id: String, profile directory: String) {
-        guard profileSearchEngines[directory]?.contains(where: { $0.id == id && !$0.selected }) == true else {
+        guard let searchEnginesHost,
+              profileSearchEngines[directory]?.contains(where: { $0.id == id && !$0.selected }) == true else {
             return
         }
-        error = searchEnginesHost?.setDefaultSearchEngine(profile: directory, id: id) == true
-            ? nil : "Could not change the default search engine."
-        readSearchEngines(directory)
+        profileSearchWrites.insert(directory)
+        profileSearchRequests.removeValue(forKey: directory)
+        profileSearchEngines.removeValue(forKey: directory)
+        searchEnginesHost.setDefaultSearchEngine(profile: directory, id: id) { [weak self] ok in
+            guard let self else { return }
+            self.profileSearchWrites.remove(directory)
+            self.error = ok ? nil : "Could not change the default search engine."
+            self.readSearchEngines(directory)
+        }
     }
 }
 

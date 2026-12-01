@@ -106,6 +106,7 @@ public final class SettingsModel: ObservableObject {
     @Published var importFromArc: (() -> Void)?
     @Published var profileSearchEngines: [String: [SettingsSearchEngine]] = [:]
     var profileSearchRequests: [String: UUID] = [:]
+    var profileSearchWrites: Set<String> = []
     var searchEnginesHost: (any SearchEngineSettingsHost)?
     var defaultBrowserStatus: DefaultBrowserStatus = LaunchServicesDefaultBrowserStatus()
     var defaultBrowserSetter: DefaultBrowserSetter = LaunchServicesDefaultBrowser()

@@ -6,7 +6,7 @@ final class EngineSearchEngineSettingsHost: SearchEngineSettingsHost {
     static let shared = EngineSearchEngineSettingsHost()
 
     private typealias List = @convention(c) (NSString, @escaping @convention(block) (NSArray) -> Void) -> Void
-    private typealias Select = @convention(c) (NSString, NSString) -> ObjCBool
+    private typealias Select = @convention(c) (NSString, NSString, @escaping @convention(block) (ObjCBool) -> Void) -> Void
 
     private lazy var list = dlsym(Launcher.handle, "AraratSearchEngines")
         .map { unsafeBitCast($0, to: List.self) }
@@ -28,7 +28,10 @@ final class EngineSearchEngineSettingsHost: SearchEngineSettingsHost {
         }
     }
 
-    func setDefaultSearchEngine(profile: String, id: String) -> Bool {
-        select?(profile as NSString, id as NSString).boolValue ?? false
+    func setDefaultSearchEngine(profile: String, id: String, completion: @escaping (Bool) -> Void) {
+        guard let select else { completion(false); return }
+        select(profile as NSString, id as NSString) { result in
+            MainActor.assumeIsolated { completion(result.boolValue) }
+        }
     }
 }
