@@ -2,6 +2,12 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHILDREN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static CHILDREN_BY_PARENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub type Id = String;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -482,17 +488,38 @@ impl Workspace {
         workspace
     }
 
-    // Ties fall back to the id, not to map order, so every device derives the same list.
     pub fn children(&self, parent: &str) -> Vec<&Item> {
+        #[cfg(test)]
+        CHILDREN_SCANS.with(|scans| scans.set(scans.get() + 1));
         let mut children: Vec<_> = self
             .items
             .values()
             .filter(|item| item.membership.parent.as_deref() == Some(parent))
             .collect();
+        Self::sort_children(&mut children);
+        children
+    }
+
+    pub(crate) fn children_by_parent(&self) -> HashMap<&str, Vec<&Item>> {
+        #[cfg(test)]
+        CHILDREN_BY_PARENT_SCANS.with(|scans| scans.set(scans.get() + 1));
+        let mut by_parent: HashMap<_, Vec<_>> = HashMap::new();
+        for item in self.items.values() {
+            if let Some(parent) = item.membership.parent.as_deref() {
+                by_parent.entry(parent).or_default().push(item);
+            }
+        }
+        for children in by_parent.values_mut() {
+            Self::sort_children(children);
+        }
+        by_parent
+    }
+
+    // Ties fall back to the id, not to map order, so every device derives the same list.
+    fn sort_children(children: &mut [&Item]) {
         children.sort_by(|a, b| {
             (&a.membership.order, &a.id).cmp(&(&b.membership.order, &b.id))
         });
-        children
     }
 
     pub fn outline(&self, container: &str) -> Vec<(usize, &Item)> {

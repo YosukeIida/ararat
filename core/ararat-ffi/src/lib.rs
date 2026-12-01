@@ -2925,7 +2925,7 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap().clone();
         workspace.repair_tree();
         use ararat_core::command_bar::{recent_tabs, SWITCHER_LIMIT};
-        recent_tabs(&workspace, &window_id, SWITCHER_LIMIT).into_iter().map(|s| Suggestion {
+        recent_tabs(&workspace, &window_id, SWITCHER_LIMIT, |parent| workspace.children(parent)).into_iter().map(|s| Suggestion {
             title: s.title, subtitle: s.subtitle, url: s.url, key: s.key.map(Into::into), score: s.score,
             target: s.target.into(),
         }).collect()

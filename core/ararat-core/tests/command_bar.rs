@@ -1,4 +1,4 @@
-use ararat_core::{command_bar::{self, Index, Source, Suggestion, Target}, import::arc_sidebar, model::{ItemKind, Lifecycle, Op, Record}};
+use ararat_core::{command_bar::{self, Index, Source, Suggestion, Target}, import::arc_sidebar, model::{ItemKind, Lifecycle, Op, Record, Workspace}};
 
 macro_rules! score_test {
     ($name:ident, $query:expr, $title:expr, $url:expr, $score:expr) => {
@@ -723,18 +723,19 @@ fn recent_tabs_are_the_shown_space_s_mru_minus_the_current_tab_and_favourites() 
     ws.last_selected.insert("tab-spec".into(), 20);
     ws.last_selected.insert("tab-mail".into(), 40);
     let ids = |rows: Vec<Suggestion>| rows.into_iter().map(|s| match s.target { Target::Tab { id, .. } => id, _ => panic!("not a tab") }).collect::<Vec<_>>();
-    assert_eq!(ids(command_bar::recent_tabs(&ws, "one", 5)), ["tab-b", "tab-spec", "tab-a"]);
+    let recents = |ws: &Workspace, limit| command_bar::recent_tabs(ws, "one", limit, |parent| ws.children(parent));
+    assert_eq!(ids(recents(&ws, 5)), ["tab-b", "tab-spec", "tab-a"]);
     // The selected tab leaves the list; a shown split leaves as a whole, and a tab outside it stays.
     ws.select_item("one", "tab-spec").unwrap();
-    assert_eq!(ids(command_bar::recent_tabs(&ws, "one", 5)), ["tab-b", "tab-a"]);
+    assert_eq!(ids(recents(&ws, 5)), ["tab-b", "tab-a"]);
     ws.select_item("one", "split-1").unwrap();
-    assert_eq!(ids(command_bar::recent_tabs(&ws, "one", 5)), ["tab-spec"]);
+    assert_eq!(ids(recents(&ws, 5)), ["tab-spec"]);
     // A favourite is not one of the space's tabs, and the limit is honoured.
     ws.clear_selection("one");
-    assert!(!ids(command_bar::recent_tabs(&ws, "one", 5)).contains(&"tab-mail".to_string()));
-    assert_eq!(command_bar::recent_tabs(&ws, "one", 2).len(), 2);
+    assert!(!ids(recents(&ws, 5)).contains(&"tab-mail".to_string()));
+    assert_eq!(recents(&ws, 2).len(), 2);
     // The empty command-bar list and the switcher share the rule.
-    assert_eq!(ids(command_bar::recent_tabs(&ws, "one", 5)), ids(Index::new(&ws, "one", 0).query("", &[]).rows));
+    assert_eq!(ids(recents(&ws, 5)), ids(Index::new(&ws, "one", 0).query("", &[]).rows));
 }
 
 #[test]

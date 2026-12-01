@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use crate::key_bindings::KeyCombination;
-use crate::model::{Id, ItemKind, Lifecycle, Workspace};
+use crate::model::{Id, Item, ItemKind, Lifecycle, Workspace};
 
 /// The characters typed text treats as a line break (design, 2026-11-16): tab, CR, LF, VT and FF
 /// from the ASCII keyboard, and U+2028, U+2029 and NEL (U+0085) as well. A run of them is one
@@ -107,6 +107,7 @@ pub trait Source {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Entry {
     suggestion: Suggestion,
     custom_title: bool,
@@ -144,6 +145,16 @@ fn private_command_allowed(target: &Target) -> bool {
 // Scoring and the per-open index are adapted from Cra's MIT-licensed SuggestionEngine.swift.
 impl Index {
     pub fn new(ws: &Workspace, window: &str, now: u64) -> Self {
+        let by_parent = ws.children_by_parent();
+        Self::build(ws, window, now, |parent| by_parent.get(parent).into_iter().flatten().copied())
+    }
+
+    fn build<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEndedIterator>>(
+        ws: &'a Workspace,
+        window: &str,
+        now: u64,
+        children: impl Fn(&str) -> C,
+    ) -> Self {
         let mut entries = Vec::new();
         let current = ws.selected(window);
         let shown_space = ws.shown_space(window);
@@ -161,10 +172,10 @@ impl Index {
         let mut seen = HashSet::new();
         for space in &ws.spaces {
             for (root, pinned) in [(&space.pinned, true), (&space.today, false)] {
-                let mut stack = ws.children(root).into_iter().rev().collect::<Vec<_>>();
+                let mut stack = children(root).into_iter().rev().collect::<Vec<_>>();
                 while let Some(item) = stack.pop() {
                     if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) { continue; }
-                    stack.extend(ws.children(&item.id).into_iter().rev());
+                    stack.extend(children(&item.id).into_iter().rev());
                     match &item.kind {
                         ItemKind::Tab { url, .. } if !excluded(item) => {
                             seen.insert(item.id.clone());
@@ -184,10 +195,10 @@ impl Index {
         }
         for space in &ws.spaces {
             let Some(root) = space.favorites.as_deref() else { continue };
-            let mut stack = ws.children(root).into_iter().rev().collect::<Vec<_>>();
+            let mut stack = children(root).into_iter().rev().collect::<Vec<_>>();
             while let Some(item) = stack.pop() {
                 if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) { continue; }
-                stack.extend(ws.children(&item.id).into_iter().rev());
+                stack.extend(children(&item.id).into_iter().rev());
                 if let ItemKind::Tab { url, .. } = &item.kind {
                     if !excluded(item) && seen.insert(item.id.clone()) {
                         entries.push(Entry { suggestion: Suggestion { title: item.display_title().into(), subtitle: "Favorite".into(), url: Some(url.clone()), key: None, target: Target::Tab { id: item.id.clone(), space_id: Some(space.id.clone()) }, score: 0.0 }, custom_title: item.title.is_some(), selected: ws.last_selected.get(&item.id).copied() });
@@ -217,7 +228,8 @@ impl Index {
             });
             (entry, key)
         }).collect();
-        Self { entries, recent: recent_tabs(ws, window, ROW_LIMIT), now, private_window: false }
+        let recent = recent_tabs(ws, window, ROW_LIMIT, children);
+        Self { entries, recent, now, private_window: false }
     }
 
     /// A private window suggests no history and the bar shows the note (D7). The core withholds
@@ -300,6 +312,7 @@ pub fn text_score(query: &str, title: &str, url: &str) -> f64 {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct SearchKey { title: String, saved_title: Option<String>, human: String, host: String }
 
 impl SearchKey {
@@ -415,25 +428,31 @@ pub const SWITCHER_LIMIT: usize = 5;
 /// The empty query's list and the ⌃Tab switcher's list (D4): the shown space's most recently
 /// selected tabs, newest first, with the selected tab and the shown split's members left out.
 /// Unloaded tabs take part; the list is limited to pinned and Today.
-pub fn recent_tabs(ws: &Workspace, window: &str, limit: usize) -> Vec<Suggestion> {
+pub fn recent_tabs<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEndedIterator>>(
+    ws: &'a Workspace,
+    window: &str,
+    limit: usize,
+    children: impl Fn(&str) -> C,
+) -> Vec<Suggestion> {
     ws.shown_space(window)
         .and_then(|id| ws.spaces.iter().find(|space| space.id == id))
-        .map_or_else(Vec::new, |space| recent_tabs_in_space(ws, space, ws.selected(window), limit))
+        .map_or_else(Vec::new, |space| recent_tabs_in_space(ws, space, ws.selected(window), limit, children))
 }
 
-fn recent_tabs_in_space(
-    ws: &Workspace,
+fn recent_tabs_in_space<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEndedIterator>>(
+    ws: &'a Workspace,
     space: &crate::model::Space,
     current: Option<&str>,
     limit: usize,
+    children: impl Fn(&str) -> C,
 ) -> Vec<Suggestion> {
     let current_split = current.and_then(|id| ws.outermost_split(id));
     let mut rows: Vec<(Option<u64>, Suggestion)> = Vec::new();
     for (root, pinned) in [(&space.pinned, true), (&space.today, false)] {
-        let mut stack = ws.children(root).into_iter().rev().collect::<Vec<_>>();
+        let mut stack = children(root).into_iter().rev().collect::<Vec<_>>();
         while let Some(item) = stack.pop() {
             if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) { continue; }
-            stack.extend(ws.children(&item.id).into_iter().rev());
+            stack.extend(children(&item.id).into_iter().rev());
             let ItemKind::Tab { url, .. } = &item.kind else { continue };
             if Some(item.id.as_str()) == current
                 || current_split.as_ref().is_some_and(|split| ws.outermost_split(&item.id).as_ref() == Some(split)) { continue; }
@@ -455,7 +474,7 @@ pub fn switcher_thumbnail_items(ws: &Workspace, window: &str, space: &crate::mod
         ws.is_in_space(id, &space.id)
     });
     let limit = SWITCHER_LIMIT + usize::from(current.is_none());
-    let mut items: Vec<_> = recent_tabs_in_space(ws, space, current, limit)
+    let mut items: Vec<_> = recent_tabs_in_space(ws, space, current, limit, |parent| ws.children(parent))
         .into_iter().filter_map(|row| match row.target {
             Target::Tab { id, .. } => Some(id),
             _ => None,
@@ -539,6 +558,57 @@ fn typed_row(query: &str) -> Suggestion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
+
+    #[test]
+    fn indexed_children_build_the_same_index_as_scanning_children() {
+        let mut ws = crate::import::arc_sidebar(
+            include_str!("../tests/fixtures/arc-sidebar-synthetic.json"), None, None, None, None,
+        ).unwrap().0;
+        ws.show_space("one", "space-work").unwrap();
+        for id in ["tab-a", "tab-b"] {
+            ws.items.get_mut(id).unwrap().membership.order = "a".into();
+        }
+        for selected in [None, Some("tab-spec"), Some("split-1")] {
+            if let Some(id) = selected { ws.select_item("one", id).unwrap(); }
+            let legacy = Index::build(&ws, "one", 0, |parent| ws.children(parent));
+            let indexed = Index::new(&ws, "one", 0);
+            assert_eq!(indexed.entries, legacy.entries);
+            assert_eq!(indexed.recent, legacy.recent);
+        }
+    }
+
+    #[test]
+    fn index_new_scans_items_once_at_ten_thousand_tabs() {
+        let mut ws = Workspace::default();
+        ws.create_space("one", "Work", "work").unwrap();
+        let parent = ws.spaces[0].today.clone();
+        let tab_count = 10_000;
+        for i in 0..tab_count {
+            let id = format!("tab-{i:05}");
+            ws.items.insert(id.clone(), Item {
+                id,
+                membership: crate::model::Membership {
+                    parent: Some(parent.clone()),
+                    order: format!("{i:05}"),
+                    hlc: Default::default(),
+                    previous_parent: None,
+                },
+                title: Some(format!("Synthetic tab {i}")),
+                kind: ItemKind::Tab { url: format!("https://example.test/{i}"), saved_title: None },
+                lifecycle: Lifecycle::Open,
+                lifecycle_changed_at: 0,
+                archive: None,
+            });
+        }
+        CHILDREN_SCANS.set(0);
+        CHILDREN_BY_PARENT_SCANS.set(0);
+        let index = Index::new(&ws, "one", 0);
+        assert_eq!(CHILDREN_SCANS.get(), 0, "full scans in Workspace::children");
+        assert_eq!(CHILDREN_BY_PARENT_SCANS.get(), 1, "full scans in Workspace::children_by_parent");
+        assert_eq!(index.entries.iter().filter(|(entry, _)| matches!(entry.suggestion.target, Target::Tab { .. })).count(), tab_count);
+        assert_eq!(index.recent.len(), ROW_LIMIT);
+    }
 
     /// `rank_result` cleans and trims the raw query first, so only a dropped control can keep an
     /// edge NBSP or break alive until the address builder's own trim (review L3).
