@@ -819,6 +819,7 @@ impl Workspace {
         for mut state in windows {
             let before = state.clone();
             if self.shown_space(&state.id) == Some(id) { state.shown_space = Some(neighbour.clone()); }
+            state.departure_selections.remove(id);
             if state.selected.as_ref().is_some_and(|id| changing.contains(id)) { state.selected = None; }
             state.history.retain(|id| !changing.contains(id));
             if state != before {
@@ -854,7 +855,7 @@ impl Workspace {
         let changed_at = self.lifecycle_time();
         let mut ops = self.stamp_outgoing(window, None, changed_at);
         let mut state = self.window_state(window);
-        state.shown_space = Some(id.into());
+        self.set_shown_space(&mut state, id);
         state.space_history.insert(0, id.into());
         state.select(None);
         ops.push(Op::Put(Record::Space(space)));
@@ -869,8 +870,20 @@ impl Workspace {
 
     fn window_state(&self, window: &str) -> WindowState {
         self.windows.get(window).cloned().unwrap_or_else(|| WindowState {
-            id: window.into(), shown_space: self.spaces.first().map(|space| space.id.clone()), selected: None, history: Vec::new(), space_history: Vec::new(), changed_at: 0, frame: None, sidebar_width: None, sidebar_hidden: false,
+            id: window.into(), shown_space: self.spaces.first().map(|space| space.id.clone()), selected: None, history: Vec::new(), space_history: Vec::new(), departure_selections: Default::default(), changed_at: 0, frame: None, sidebar_width: None, sidebar_hidden: false,
         })
+    }
+
+    fn set_shown_space(&self, state: &mut WindowState, space: &str) {
+        if !self.is_private() && self.windows.contains_key(&state.id)
+            && let Some(previous) = self.shown_space(&state.id).filter(|previous| *previous != space)
+        {
+            let selected = state.selected.as_ref().filter(|id| self.is_in_space(id, previous)
+                && self.items.get(*id).is_some_and(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
+                    && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. })));
+            state.departure_selections.insert(previous.into(), selected.cloned());
+        }
+        state.shown_space = Some(space.into());
     }
 
     pub fn show_space(&mut self, window: &str, space: &str) -> Result<Vec<Op>, EditError> {
@@ -881,7 +894,7 @@ impl Workspace {
                 state.space_history.push(previous.clone());
             }
         }
-        state.shown_space = Some(space.into());
+        self.set_shown_space(&mut state, space);
         state.space_history.retain(|id| id != space);
         state.space_history.insert(0, space.into());
         state.changed_at = self.lifecycle_time();
@@ -1048,7 +1061,7 @@ impl Workspace {
         let mut ops = self.expand_ancestors(item.membership.parent.as_deref());
         ops.extend(self.stamp_outgoing(window, Some(id), item.lifecycle_changed_at));
         let mut state = self.window_state(window);
-        state.shown_space = Some(space_id);
+        self.set_shown_space(&mut state, &space_id);
         state.select(Some(id.into()));
         state.changed_at = item.lifecycle_changed_at;
         for member in self.items.values().filter(|member| member.id != id
@@ -1264,7 +1277,7 @@ impl Workspace {
         }
         if let Some(id) = selected.filter(|id| ops.iter().any(|op| matches!(op, Op::Put(Record::Item(item)) if item.id == *id && matches!(item.kind, ItemKind::Tab { .. })))) {
             let mut state = self.window_state(window);
-            state.shown_space = Some(batch.space.clone());
+            self.set_shown_space(&mut state, &batch.space);
             state.select(Some(id.into()));
             state.changed_at = now;
             ops.push(Op::Put(Record::Window(state)));

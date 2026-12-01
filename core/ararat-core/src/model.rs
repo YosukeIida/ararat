@@ -141,6 +141,8 @@ pub struct WindowState {
     pub history: Vec<Id>,
     #[serde(default)]
     pub space_history: Vec<Id>,
+    #[serde(default)]
+    pub departure_selections: HashMap<Id, Option<Id>>,
     // Why the field: the kept-records query orders launch and reopen adoption by it, so
     // every write of the record stamps its instant (shown-space change, selection,
     // creation). `default` reads records stored before the field existed.

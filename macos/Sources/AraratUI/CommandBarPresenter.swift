@@ -148,6 +148,7 @@ public final class CommandBarPresenter: NSObject, NSWindowDelegate {
     }
 
     private func finish() {
+        _ = view.faviconImages([], {})
         backdrop.removeFromSuperview()
         if panel.parent != nil { parent?.removeChildWindow(panel) }
         if visible {

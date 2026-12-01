@@ -25,6 +25,8 @@ import Testing
     @objc(isClosingAll) func isClosingAll() -> Bool { false }
     @objc(profileDirectory) func profileDirectory() -> String { "Default" }
     @objc func isPrivateWindow() -> Bool { false }
+    @objc(faviconForPageURL:profileDirectory:completion:)
+    func favicon(_ url: String, profile: String, completion: @escaping (NSImage?) -> Void) -> Bool { false }
     @objc func cancelSearchSuggestions() {}
     @objc(querySearchSuggestions:completion:)
     func querySearchSuggestions(_ text: String, completion: ([[String: String]]) -> Void) {}
