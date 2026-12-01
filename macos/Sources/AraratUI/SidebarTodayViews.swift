@@ -7,7 +7,7 @@ import AraratKit
 @MainActor
 final class SidebarTodayDivider: NSView {
     private let line = NSView()
-    private let clearButton = SidebarClearButton()
+    let clearButton = SidebarClearButton()
     var onClear: (() -> Void)? { didSet { clearButton.onPress = onClear } }
 
     override var isFlipped: Bool { true }

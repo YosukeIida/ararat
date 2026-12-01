@@ -21,6 +21,8 @@ enum SidebarDragMetrics {
 }
 
 struct SidebarDragState {
+    // A drag may autoscroll its event receiver out of the row viewport.
+    let inputView: NSView
     let row: Row
     let origin: CGPoint
     let originFrame: CGRect

@@ -267,6 +267,7 @@ final class SidebarRowView: NSView {
     // for every other row and for a click outside the segments.
     var menuProvider: ((Row?) -> NSMenu?)?
     var onRename: ((Row) -> Void)?
+    var onKeyboardTraverse: ((Bool) -> Bool)?
     var onRenameCommit: ((Row, String, @escaping (Bool) -> Void) -> Void)?
     var onRenameEnd: (() -> Void)?
     private(set) var renameField: SidebarRenameField?
@@ -306,8 +307,8 @@ final class SidebarRowView: NSView {
     var onDragPress: ((Row, NSPoint) -> Void)?
     var onDragMove: ((NSPoint) -> Void)?
     var onDragRelease: ((NSPoint) -> Bool)?
-    var dragSource = false { didSet { updateFill() } }
-    var dropHovered = false { didSet { updateFill() } }
+    var dragSource = false { didSet { if dragSource != oldValue { updateFill() } } }
+    var dropHovered = false { didSet { if dropHovered != oldValue { updateFill() } } }
     var dragCopy = false { didSet { updateCloseButton() } }
     var shortcutPressed = false {
         didSet {
@@ -385,7 +386,7 @@ final class SidebarRowView: NSView {
         iconLeading = icon.leadingAnchor.constraint(equalTo: leadingAnchor)
         titleCenterY = title.centerYAnchor.constraint(equalTo: centerYAnchor)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 41),
+            heightAnchor.constraint(equalToConstant: SidebarMetrics.rowHeight),
             fillLeading,
             fill.trailingAnchor.constraint(equalTo: trailingAnchor),
             fill.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -455,9 +456,14 @@ final class SidebarRowView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func update(row: Row, selected: Bool) {
+    func update(row: Row, selected: Bool, placementChanged: Bool = false) {
+        var previous = self.row
+        let reordered = previous.siblingIndex != row.siblingIndex
+        previous.siblingIndex = row.siblingIndex
+        let redraw = placementChanged || self.selected != selected || !reordered || previous != row
         self.row = row
         self.selected = selected
+        guard redraw else { return }
         title.stringValue = row.kind == .split && row.title.isEmpty ? "Split" : row.title
         toolTip = row.url ?? row.title
         if !pinned || !selected || row.kind != .tab {
@@ -782,6 +788,11 @@ final class SidebarRowView: NSView {
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
         case " ", "\r", "\u{3}": action(row)
+        case "\t", "\u{19}":
+            if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty ||
+                onKeyboardTraverse?(event.modifierFlags.contains(.shift)) != true {
+                super.keyDown(with: event)
+            }
         default: super.keyDown(with: event)
         }
     }

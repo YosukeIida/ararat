@@ -696,6 +696,36 @@ func idlePrebuildKeepsPreviewConstructionOffTheWheelSwitch(prebuild: Bool) async
 }
 
 @Test @MainActor
+func previewPrebuildWaitsForTheUsablePageAndTheEndOfADrag() throws {
+    let (window, sidebar) = scrollTestWindow()
+    defer { window.contentView = nil }
+    sidebar.showSpaceWithoutNotification(id: "space-1")
+    sidebar.dragReduceMotion = { true }
+    var loading = true
+    var readinessChecks = 0
+    sidebar.scrollPreviewsReady = { spaceID in
+        #expect(spaceID == "space-1")
+        readinessChecks += 1
+        return !loading
+    }
+    #expect(!sidebar.prebuildScrollPages())
+    #expect(readinessChecks == 1)
+
+    let frame = try #require(sidebar.rowFrameForCheck("tab-1"))
+    let origin = NSPoint(x: frame.midX, y: frame.midY)
+    try #require(sidebar.beginDragForCheck(id: "tab-1", at: origin))
+    sidebar.moveDragForCheck(to: NSPoint(x: origin.x + 5, y: origin.y))
+    try #require(sidebar.dragStateForCheck.active)
+    loading = false
+    #expect(!sidebar.prebuildScrollPages())
+    #expect(readinessChecks == 1)
+
+    sidebar.cancelOperation(nil)
+    #expect(sidebar.prebuildScrollPages())
+    #expect(readinessChecks == 2)
+}
+
+@Test @MainActor
 func preparedWheelPagesRefreshOnlyTheChangedNeighbour() async throws {
     let (window, sidebar) = scrollTestWindow(spaces: 4)
     defer { window.contentView = nil }
