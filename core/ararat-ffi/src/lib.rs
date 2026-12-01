@@ -360,7 +360,7 @@ impl WorkspaceStore {
         let state = &next.windows[&window_id];
         let eligible = |id: &&String| rows.iter().any(|row| &row.id == *id);
         let selected = match state.departure_selections.get(&space_id) {
-            Some(_) if workspace.shown_space(&window_id) == Some(space_id.as_str()) => state.selected.as_ref().filter(eligible),
+            _ if workspace.shown_space(&window_id) == Some(space_id.as_str()) => state.selected.as_ref().filter(eligible),
             Some(remembered) => remembered.as_ref().filter(eligible),
             None => view.selected_id.as_ref().filter(eligible)
                 .or_else(|| state.history.iter().find(eligible))

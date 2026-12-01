@@ -368,6 +368,7 @@ fn space_switch_reopens_a_split_with_only_unloaded_members() {
     let (disk, _) = Store::open(&path).unwrap();
     disk.write(ws.to_ops()); disk.flush().unwrap(); drop(disk);
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.show_space("test".into(), "space-home".into()).unwrap();
     let selected = store.show_space_selecting("test".into(), "space-work".into()).unwrap();
     assert_eq!(selected.selected_id.as_deref(), Some("tab-a"));
     assert!(!selected.spaces[0].today.iter().find(|row| row.id == "tab-b").unwrap().unloaded);
