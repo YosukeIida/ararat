@@ -3396,6 +3396,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
     }
     presenter.connectSearchSuggestions(to: host)
+    if !isPrivateWindow {
+      presenter.connectFavicons(to: host, profile: capturedProfile) { [weak self] space in
+        self?.snapshot.spaces.first { $0.id == space }?.profileName
+      }
+    }
     presenter.controller.onQuery = { [weak self, weak presenter, weak host] text, generation in
       guard let presenter, let host, !presenter.controller.privateWindow, presenter.controller.mode != .search else { return }
       self?.privateHistoryQueries += 1
