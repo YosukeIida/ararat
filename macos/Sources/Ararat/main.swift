@@ -2939,7 +2939,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
     guard Self.archiveActionsEnabled(self), archiveConfirmation == nil,
           let entry = snapshot.archive.first(where: { $0.id == id }) else { return }
     let delete = { [weak self] in
-      guard let self, self.snapshot.archive.contains(where: { $0.id == id && $0.tabCount == entry.tabCount }) else { return }
+      guard let self else { return }
+      guard self.snapshot.archive.contains(where: { $0.id == id && $0.tabCount == entry.tabCount }) else {
+        self.container?.showToast("Archive changed. Try again.")
+        return
+      }
       self.workspace?.deleteArchive(id: id) { [weak self] result in self?.showArchiveDeleteResult(result) }
     }
     if let alert = Self.archiveDeleteAlert(tabCount: entry.tabCount) { confirmArchiveDelete(alert, perform: delete) }
