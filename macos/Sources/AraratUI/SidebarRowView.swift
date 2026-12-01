@@ -267,6 +267,7 @@ final class SidebarRowView: NSView {
     // for every other row and for a click outside the segments.
     var menuProvider: ((Row?) -> NSMenu?)?
     var onRename: ((Row) -> Void)?
+    var onKeyboardTraverse: ((Bool) -> Bool)?
     var onRenameCommit: ((Row, String, @escaping (Bool) -> Void) -> Void)?
     var onRenameEnd: (() -> Void)?
     private(set) var renameField: SidebarRenameField?
@@ -385,7 +386,7 @@ final class SidebarRowView: NSView {
         iconLeading = icon.leadingAnchor.constraint(equalTo: leadingAnchor)
         titleCenterY = title.centerYAnchor.constraint(equalTo: centerYAnchor)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 41),
+            heightAnchor.constraint(equalToConstant: SidebarMetrics.rowHeight),
             fillLeading,
             fill.trailingAnchor.constraint(equalTo: trailingAnchor),
             fill.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -782,6 +783,11 @@ final class SidebarRowView: NSView {
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
         case " ", "\r", "\u{3}": action(row)
+        case "\t", "\u{19}":
+            if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty ||
+                onKeyboardTraverse?(event.modifierFlags.contains(.shift)) != true {
+                super.keyDown(with: event)
+            }
         default: super.keyDown(with: event)
         }
     }

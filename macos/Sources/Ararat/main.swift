@@ -1559,6 +1559,14 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     sidebar.onEditURL = { [weak self] in self?.openCommandBar(.editURL) }
     self.sidebar = sidebar
+    sidebar.scrollPreviewsReady = { [weak self, weak host] spaceID in
+      guard let self, let host, self.hasUsableHost, self.snapshot.shownSpaceId == spaceID else { return false }
+      guard let selected = self.snapshot.selectedId else { return true }
+      guard host.activeItemId() == selected,
+            let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == selected }),
+            let page = tab.view else { return false }
+      return !tab.isLoading && page.window === host.window() && !page.isHiddenOrHasHiddenAncestor
+    }
     sidebar.onFaviconRowsChanged = { [weak self] in self?.scheduleSidebarRowPresentation() }
     sidebar.onMute = { [weak self] id, muted in self?.adapter?.setMuted(muted, item: id) }
     self.container = container
@@ -3101,6 +3109,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   private func flushSidebarRowPresentation(_ sidebar: SidebarView) {
     guard hasUsableHost, let host else { return }
+    sidebar.scheduleScrollPrebuild()
     var live: [String: NSImage?] = [:]
     for tab in (host.tabs() as? [any ARTabAPI]) ?? [] {
       if let id = tab.itemId { live.updateValue(tab.favicon, forKey: id) }

@@ -106,6 +106,7 @@ enum SidebarMetrics {
     // The U20 board's split row (`.split`): 36 pt segments 2 pt apart, the row's 11 pt radius on
     // the first and last segment's outer end and 4 pt inside (middle segments 4 pt all round);
     // each pane's glyph 16 pt at 10 pt from the segment's left and its title 13 pt at 32 pt.
+    static let rowHeight: CGFloat = 41
     static let rowFillHeight: CGFloat = 36
     static let rowIconInset: CGFloat = 10
     static let splitSegmentGap: CGFloat = 2

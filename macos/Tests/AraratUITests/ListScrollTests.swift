@@ -51,10 +51,10 @@ func listRevealUsesNearestEdgeAndDoesNotMoveVisibleRows() async throws {
     let (window, sidebar, scroll) = listWindow()
     defer { window.contentView = nil }
     position(800, scroll)
-    let top = try frame("t3", in: sidebar).minY
+    let top = try #require(sidebar.listRowFrame("t3")).minY
     #expect(sidebar.selectRow(id: "t3"))
     try await waitUntil { abs(scroll.contentView.bounds.minY - top) < 0.1 }
-    let below = try frame("t36", in: sidebar).maxY - scroll.contentView.bounds.height
+    let below = try #require(sidebar.listRowFrame("t36")).maxY - scroll.contentView.bounds.height
     #expect(sidebar.selectRow(id: "t36"))
     try await waitUntil { abs(scroll.contentView.bounds.minY - below) < 0.1 }
     let origin = scroll.contentView.bounds.origin
@@ -69,16 +69,16 @@ func listRevealsSelectionRestoreAndSpaceLandingButNotBackgroundChanges() async t
     defer { window.contentView = nil }
     snapshot.selectedId = "t40"
     sidebar.applySelection(snapshot: snapshot)
-    let selectedFrame = try frame("t40", in: sidebar)
+    let selectedFrame = try #require(sidebar.listRowFrame("t40"))
     try await waitUntil { scroll.contentView.bounds.contains(selectedFrame) }
     sidebar.showSpace(at: 1)
     sidebar.showSpace(at: 0)
-    let landedFrame = try frame("t40", in: sidebar)
+    let landedFrame = try #require(sidebar.listRowFrame("t40"))
     try await waitUntil { scroll.contentView.bounds.contains(landedFrame) }
     sidebar.setLibraryOpen(true)
     snapshot.selectedId = "t1"
     sidebar.applyRestore(snapshot: snapshot)
-    let restoredTop = try frame("t1", in: sidebar).minY
+    let restoredTop = try #require(sidebar.listRowFrame("t1")).minY
     try await waitUntil { abs(scroll.contentView.bounds.minY - restoredTop) < 0.1 }
     position(800, scroll)
     let backgroundOrigin = scroll.contentView.bounds.origin
@@ -138,7 +138,9 @@ func listPinnedScrollsWhileFavoritesAndHeaderStayFixed() throws {
     let before = sidebar.convert(pin.bounds, from: pin)
     position(400, scroll)
     #expect([tile, header].map { sidebar.convert($0.bounds, from: $0) } == fixed)
-    #expect(abs(sidebar.convert(pin.bounds, from: pin).minY - before.minY - 400) < 0.1)
+    #expect(pin.superview == nil)
+    let pinFrame = try #require(sidebar.listRowFrame("pin"))
+    #expect(abs(sidebar.convert(pinFrame, from: scroll.documentView).minY - before.minY - 400) < 0.1)
 }
 
 @Test @MainActor
@@ -243,7 +245,7 @@ func listRevealUsesPointTwentyTwoSecondsEaseOutAndReduceMotionJumps() throws {
     var time = 10.0
     list.clock = { time }
     list.reduceMotion = { false }
-    let target = try frame("t40", in: sidebar).maxY - scroll.contentView.bounds.height
+    let target = try #require(sidebar.listRowFrame("t40")).maxY - scroll.contentView.bounds.height
     #expect(sidebar.selectRow(id: "t40"))
     #expect(scroll.contentView.bounds.minY == 0)
     time += 0.11
@@ -269,6 +271,9 @@ func listKeyboardSelectionAndCreatedTabRevealWithoutOrderingWindow() throws {
     defer { window.contentView = nil }
     let list = try #require(scroll as? SidebarScrollView)
     list.reduceMotion = { true }
+    let clipped = try #require(sidebar.listRowFrame("t40"))
+    position(clipped.midY - scroll.contentView.bounds.height, scroll)
+    #expect(!scroll.contentView.bounds.contains(clipped))
     let row = try #require(listDescendants(sidebar).compactMap { $0 as? SidebarRowView }.first { $0.row.id == "t40" })
     let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                           windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))

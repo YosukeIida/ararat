@@ -595,3 +595,62 @@ func clearTodayStayPublishesOnlyTheRefusedRowWithoutCloseMotion() async throws {
     #expect(try store.pendingHistoryPurges().allSatisfy { $0.item != kept })
     #expect(closed.isEmpty)
 }
+
+@Test @MainActor
+func sidebarViewportContainsVisibleRowsAndTwoRowsOfOverscan() {
+    let items = (0..<320).map { u25Row("row-\($0)") }
+    let layout = SidebarListLayout(today: items, showNewTab: true)
+    let height = SidebarMetrics.rowHeight
+    let index = layout.rowIndices["row-100"]!
+    let origin = layout.entries[index].minY
+    #expect(layout.visibleRange(origin: origin, height: 6 * height) == (index - 2)..<(index + 8))
+    #expect(layout.visibleRange(origin: -50, height: 6 * height).lowerBound == 0)
+    #expect(layout.visibleRange(origin: layout.height + 50, height: 6 * height).upperBound == layout.entries.count)
+}
+
+@Test @MainActor
+func scrollingKeepsOverlappingSidebarViewsAndExposesOffscreenRowsToAccessibility() throws {
+    let items = (0..<320).map { u25Row("row-\($0)") }
+    let (window, sidebar) = u25Sidebar(u25Space(today: items))
+    defer { window.contentView = nil }
+    let scroll = try #require(u25Descendants(sidebar).compactMap { $0 as? SidebarScrollView }.first)
+    let list = try #require(u25Descendants(sidebar).compactMap { $0 as? SidebarRowList }.first)
+    func mounted(_ id: String) -> SidebarRowView? {
+        u25Descendants(list).compactMap { $0 as? SidebarRowView }.first { $0.row.id == id }
+    }
+    let overlapping = try #require(mounted("row-6"))
+    #expect(mounted("row-319") == nil)
+    let children = try #require(list.accessibilityChildren())
+    let last = try #require(children.compactMap { $0 as? SidebarOffscreenRow }.first { $0.accessibilityLabel() == "row-319" })
+
+    scroll.move(to: 3 * SidebarMetrics.rowHeight)
+    sidebar.layoutSubtreeIfNeeded()
+    #expect(mounted("row-6") === overlapping)
+    scroll.move(to: 150 * SidebarMetrics.rowHeight)
+    sidebar.layoutSubtreeIfNeeded()
+    #expect(mounted("row-150") != nil)
+    #expect(mounted("row-6") == nil)
+    #expect(list.arrangedSubviews.count < 30)
+    #expect(last.accessibilityPerformPress())
+    #expect(sidebar.selectedRowID == "row-319")
+}
+
+@Test @MainActor
+func scrollingAnEditedRowOutOfViewKeepsTheRenameUntilItEnds() throws {
+    let items = (0..<320).map { u25Row("pin-\($0)") }
+    let (window, sidebar) = u25Sidebar(u25Space(pinned: items))
+    defer { window.contentView = nil }
+    let scroll = try #require(u25Descendants(sidebar).compactMap { $0 as? SidebarScrollView }.first)
+    let list = try #require(u25Descendants(sidebar).compactMap { $0 as? SidebarRowList }.first)
+    let edited = try #require(list.arrangedSubviews.compactMap { $0 as? SidebarRowView }.first)
+    sidebar.beginRename(id: edited.row.id)
+    let field = try #require(edited.renameField)
+    field.stringValue = "Pending edit"
+
+    scroll.move(to: 150 * SidebarMetrics.rowHeight)
+    #expect(!list.arrangedSubviews.contains(edited))
+    #expect(edited.renameField === field)
+    #expect(field.window === window)
+    edited.finishRename(commit: false)
+    #expect(edited.superview == nil)
+}
