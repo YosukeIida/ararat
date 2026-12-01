@@ -61,9 +61,11 @@ public final class DownloadsModel {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return items.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.url.localizedCaseInsensitiveContains(query) }
     }
-    public var clearableItems: [DownloadEntry] { items.filter { [1, 2, 3].contains($0.state) && $0.actions.contains("remove") } }
-    public func clearAll() {
-        for item in clearableItems { perform("remove", id: item.id) }
+    public func clearableItems(matching query: String = "") -> [DownloadEntry] {
+        filteredItems(query).filter { [1, 2, 3].contains($0.state) && $0.actions.contains("remove") }
+    }
+    public func clearAll(matching query: String = "") {
+        for item in clearableItems(matching: query) { perform("remove", id: item.id) }
     }
     public func dragFileURL(id: String) -> URL? {
         guard let item = items.first(where: { $0.id == id }), item.state == 1,

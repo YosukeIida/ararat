@@ -6,6 +6,30 @@ import ObjectiveC.runtime
 import Testing
 @testable import Ararat
 
+@Test @MainActor
+func onlyMultiTabArchiveRowsAskBeforeDeleting() throws {
+    _ = NSApplication.shared
+    #expect(Runtime.archiveDeleteAlert(tabCount: 1) == nil)
+    let alert = try #require(Runtime.archiveDeleteAlert(tabCount: 3))
+    #expect(alert.messageText == "Delete 3 tabs permanently?")
+    #expect(alert.buttons.map(\.title) == ["Delete Tabs", "Cancel"])
+    #expect(alert.buttons.first?.hasDestructiveAction == true)
+}
+
+@Test @MainActor
+func failedArchiveDeleteUsesTheToastAndKeepsTheSnapshot() {
+    _ = NSApplication.shared
+    let before = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
+    let runtime = Runtime(windowID: "archive-delete-failure")
+    runtime.snapshot = before
+    let container = SidebarContainerView(sidebar: SidebarView(snapshot: before), page: NSView())
+    runtime.container = container
+    runtime.showArchiveDeleteResult(.failure(CoreError.Store(message: "database is locked")))
+    #expect(runtime.snapshot == before)
+    #expect(container.checkToastState.visible)
+    #expect(container.checkToastState.message == "Archive unchanged. Couldn’t save the changes.")
+}
+
 // The smallest host that survives the dispatcher's prologue: it answers the two closing
 // questions and records what it was asked to run.
 @MainActor private final class SiteCommandHost: NSObject {
@@ -97,7 +121,7 @@ func archiveActionsNeedANonemptyRegularArchive() throws {
     let runtime = Runtime(windowID: "archive-actions")
     #expect(!Runtime.archiveActionsEnabled(nil))
     #expect(!Runtime.archiveActionsEnabled(runtime))
-    runtime.snapshot = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
+    runtime.snapshot = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
     #expect(Runtime.archiveActionsEnabled(runtime))
     runtime.isPrivateWindow = true
     #expect(!Runtime.archiveActionsEnabled(runtime))
@@ -335,7 +359,7 @@ func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
     #expect(chromiumReload.representedObject as? String == "force_reload" && !chromiumReload.isAlternate)
     #expect(runtime.displacedMenuItems["force_reload"]?.action == NSSelectorFromString("commandDispatch:"))
     #expect(!runtime.validateMenuItem(chromiumReopen))
-    runtime.snapshot = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
+    runtime.snapshot = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
     #expect(runtime.validateMenuItem(chromiumReopen))
     runtime.isPrivateWindow = true
     #expect(!Runtime.archiveActionsEnabled(runtime))

@@ -392,7 +392,40 @@ private func download(_ id: String, start: Double = 0, running: Bool = false, re
     page.setModel(model)
     page.clear.performClick(nil)
     #expect(Set(removed) == ["done", "cancelled", "interrupted", "security-terminal"])
-    #expect(model.clearableItems.count == 4)
+    #expect(model.clearableItems().count == 4)
+}
+
+@Test @MainActor func clearShownRemovesOnlyRemovableSearchMatches() {
+    let model = DownloadsModel()
+    model.update([download("report-done", actions: ["remove"]),
+                  download("report-running", running: true, actions: ["cancel"]),
+                  download("hidden-done", actions: ["remove"])])
+    var removed: [String] = []
+    model.onAction = { action, id in
+        #expect(action == "remove")
+        removed.append(id)
+        return true
+    }
+    let page = DownloadsPageView(frame: .zero)
+    page.setModel(model)
+    func search(_ query: String) {
+        page.search.stringValue = query
+        page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+    }
+    for query in ["no match", "running"] {
+        search(query)
+        #expect(page.clear.title == "Clear Shown")
+        #expect(!page.clear.isEnabled)
+    }
+    search(" REPORT ")
+    #expect(page.clear.title == "Clear Shown")
+    #expect(page.clear.accessibilityLabel() == "Clear Shown Downloads")
+    #expect(page.clear.isEnabled)
+    page.clear.performClick(nil)
+    #expect(removed == ["report-done"])
+    search("   ")
+    #expect(page.clear.title == "Clear All")
+    #expect(page.clear.isEnabled)
 }
 
 @Test @MainActor func privatePopoverClearAllUsesOnlyItsOwnList() throws {

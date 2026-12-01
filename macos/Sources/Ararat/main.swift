@@ -1695,9 +1695,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       self?.restoreWorkspaceItem(id)
     }
     actions.onClearArchive = { [weak self] in self?.confirmClearArchive() }
-    actions.onArchiveDelete = { [weak self] id in
-      self?.workspace?.deleteArchive(id: id) { [weak self] result in self?.showResult(result) }
-    }
+    actions.onArchiveDelete = { [weak self] id in self?.deleteArchiveRow(id: id) }
     actions.onRenameSpace = { [weak self, weak workspace] id, name, done in
       let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !title.isEmpty, let workspace else { done(false); return }
@@ -2921,18 +2919,63 @@ final class Runtime: NSObject, NSMenuItemValidation {
     return !target.isPrivateWindow && !target.snapshot.archive.isEmpty
   }
 
-  func confirmClearArchive() {
-    guard Self.archiveActionsEnabled(self), archiveConfirmation == nil, let window = host?.window() else { return }
+  static func archiveDeleteAlert(tabCount: UInt32? = nil) -> NSAlert? {
+    if let tabCount, tabCount <= 1 { return nil }
     let alert = NSAlert()
-    alert.messageText = "Clear Archive?"
-    alert.informativeText = "All archived tabs in this profile will be permanently deleted. This cannot be undone."
-    alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
+    if let tabCount {
+      alert.messageText = "Delete \(tabCount) tabs permanently?"
+      alert.informativeText = "This cannot be undone."
+      alert.addButton(withTitle: "Delete Tabs").hasDestructiveAction = true
+    } else {
+      alert.messageText = "Clear Archive?"
+      alert.informativeText = "All archived tabs in this profile will be permanently deleted. This cannot be undone."
+      alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
+    }
     alert.addButton(withTitle: "Cancel")
+    return alert
+  }
+
+  func deleteArchiveRow(id: String) {
+    guard Self.archiveActionsEnabled(self), archiveConfirmation == nil,
+          let entry = snapshot.archive.first(where: { $0.id == id }) else { return }
+    let delete = { [weak self] in
+      guard let self, self.snapshot.archive.contains(where: { $0.id == id && $0.tabCount == entry.tabCount }) else { return }
+      self.workspace?.deleteArchive(id: id) { [weak self] result in self?.showArchiveDeleteResult(result) }
+    }
+    if let alert = Self.archiveDeleteAlert(tabCount: entry.tabCount) { confirmArchiveDelete(alert, perform: delete) }
+    else { delete() }
+  }
+
+  func confirmClearArchive() {
+    guard Self.archiveActionsEnabled(self), archiveConfirmation == nil, let alert = Self.archiveDeleteAlert() else { return }
+    confirmArchiveDelete(alert) { [weak self] in
+      self?.workspace?.clearArchive { [weak self] result in self?.showArchiveDeleteResult(result) }
+    }
+  }
+
+  private func confirmArchiveDelete(_ alert: NSAlert, perform: @escaping () -> Void) {
+    guard let window = host?.window(), window.attachedSheet == nil else { return }
     archiveConfirmation = alert
     alert.beginSheetModal(for: window) { [weak self] response in
       self?.archiveConfirmation = nil
       guard response == .alertFirstButtonReturn else { return }
-      self?.workspace?.clearArchive { [weak self] result in self?.showResult(result) }
+      perform()
+    }
+  }
+
+  func showArchiveDeleteResult(_ result: Result<WorkspaceSnapshot, Error>) {
+    switch result {
+    case .success(let snapshot):
+      show(snapshot)
+    case .failure(let error):
+      report(error)
+      let reason: String
+      switch error as? CoreError {
+      case .Store: reason = "Couldn’t save the changes."
+      case .Edit: reason = "The archive selection is unavailable."
+      default: reason = "Try again."
+      }
+      container?.showToast("Archive unchanged. \(reason)")
     }
   }
 
@@ -6213,12 +6256,24 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         browserCheckPhase = 100
         workspace?.clearArchive { [weak self] result in
           guard let self else { return }
-          self.showResult(result)
+          self.showArchiveDeleteResult(result)
           if case .success = result { self.browserCheckPhase = 3656 }
         }
         return
       }
-      guard sidebar.checkPressClearArchive() else { return }
+      guard sidebar.checkPressArchiveRowButton(id: keyboardArchiveSplitID, restore: false) else { return }
+      browserCheckPhase = 3658
+    case 3658:
+      guard let alert = archiveConfirmation, alert.window.sheetParent != nil else { return }
+      guard alert.messageText == "Delete 2 tabs permanently?", alert.buttons.first?.hasDestructiveAction == true else {
+        finishBrowserCheck(ok: false, values: ["error": "wrong split archive confirmation"])
+        return
+      }
+      alert.buttons[1].performClick(nil)
+      browserCheckPhase = 3659
+    case 3659:
+      guard archiveConfirmation == nil, snapshot.archive.contains(where: { $0.id == keyboardArchiveSplitID }),
+            sidebar?.checkPressClearArchive() == true else { return }
       browserCheckPhase = 3655
     case 3655:
       guard let alert = archiveConfirmation, alert.window.sheetParent != nil,

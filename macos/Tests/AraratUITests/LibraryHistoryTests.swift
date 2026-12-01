@@ -7,7 +7,7 @@ import Testing
 func libraryHistoryKeepsPageWheelAndCorrectedDeltaSwipeWorking() async throws {
     _ = NSApplication.shared
     let spaces = (0..<2).map { SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "s\($0)", title: "Space \($0)", icon: nil, look: nil, favorites: [], pinned: [], today: []) }
-    let archive = (0..<100).map { ArchiveEntry(id: "a\($0)", title: "Entry \($0)", url: "https://example.com", lifecycleChangedAt: UInt64($0)) }
+    let archive = (0..<100).map { ArchiveEntry(id: "a\($0)", title: "Entry \($0)", url: "https://example.com", lifecycleChangedAt: UInt64($0), tabCount: 1) }
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: archive, shownSpaceId: "s0", selectedId: nil, spaces: spaces))
     let container = SidebarContainerView(sidebar: sidebar, page: NSView())
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720), styleMask: [], backing: .buffered, defer: false)

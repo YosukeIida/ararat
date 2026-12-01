@@ -134,11 +134,15 @@ final class DownloadsPageView: NSView, NSTableViewDataSource, NSTableViewDelegat
     func setModel(_ model: DownloadsModel) { self.model = model; refresh() }
     func refresh() {
         guard let model else { return }
-        clear.isEnabled = !model.clearableItems.isEmpty
+        let query = search.stringValue
+        let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        clear.title = filtering ? "Clear Shown" : "Clear All"
+        clear.setAccessibilityLabel("\(clear.title) Downloads")
+        clear.isEnabled = !model.clearableItems(matching: query).isEmpty
         search.nextKeyView = clear
         clear.nextKeyView = table
         back.nextKeyView = previousFocus
-        let newEntries = model.filteredItems(search.stringValue)
+        let newEntries = model.filteredItems(query)
         empty.stringValue = model.items.isEmpty ? "No downloads" : "No matching downloads"
         guard entries != newEntries else { return }
         let focusedButton = window?.firstResponder as? DownloadActionButton
@@ -194,7 +198,7 @@ final class DownloadsPageView: NSView, NSTableViewDataSource, NSTableViewDelegat
     }
     func controlTextDidChange(_ notification: Notification) { refresh() }
     @objc private func searchChanged() { refresh() }
-    @objc private func clearAll() { model?.clearAll() }
+    @objc private func clearAll() { model?.clearAll(matching: search.stringValue) }
     func focusSearch() { window?.makeFirstResponder(search) }
     func focusFirst() { focus(0) }
     private func focus(_ index: Int, action: String? = nil, last: Bool = false) {

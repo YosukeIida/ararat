@@ -24,7 +24,7 @@ final class DownloadsCheck {
     guard !settings.isEmpty else { return nil }
     return settings["directory"] as? String == directory && settings["prompt"] as? Bool == false
   }
-  static let common = ["pause", "paused_bytes_stopped", "paused_ring", "paused_resume", "paused_completion", "search_name", "search_url", "search_empty", "clear_keeps_running", "clear_files_intact", "private_clear_isolated", "drag_popover", "drag_page", "seed", "empty_click_archive", "started", "ring_running", "running_actions_safe", "click_list", "popover_first", "popover_row_stable", "hover_list", "library_downloads_page", "popover_cancel_button", "library_back_arrow", "popover_remove_button", "cancel", "remove_done", "completion", "completion_ring_cleared", "resume_available", "resume", "profile_isolation", "profile_return", "private_standard", "private_custom", "private_list_live", "private_close_regular_intact"]
+  static let common = ["pause", "paused_bytes_stopped", "paused_ring", "paused_resume", "paused_completion", "search_name", "search_url", "search_empty", "clear_shown_scope", "clear_shown_keeps_hidden", "clear_keeps_running", "clear_files_intact", "private_clear_isolated", "drag_popover", "drag_page", "seed", "empty_click_archive", "started", "ring_running", "running_actions_safe", "click_list", "popover_first", "popover_row_stable", "hover_list", "library_downloads_page", "popover_cancel_button", "library_back_arrow", "popover_remove_button", "cancel", "remove_done", "completion", "completion_ring_cleared", "resume_available", "resume", "profile_isolation", "profile_return", "private_standard", "private_custom", "private_list_live", "private_close_regular_intact"]
   static let screenNames = ["capture_ring", "capture_popover", "capture_complete", "capture_library", "capture_flight", "popover_inside_above", "popover_readable", "popover_content", "popover_rows_layout", "page_actions_fit", "page_rows_layout"]
   func names(screen: Bool) -> [String] { Self.common + (screen ? Self.screenNames : []) }
   func diagnostics(screen: Bool) -> [String: Any] {
@@ -333,9 +333,22 @@ extension Runtime {
       check.mark("paused_resume", host.performDownloadAction("resume", identifier: check.slowID))
       sidebar.setLibraryOpen(true)
       sidebar.downloadsCheckShowPage()
+      sidebar.downloadsCheckSearch("no-such-download")
+      let empty = sidebar.downloadsCheckState()
+      sidebar.downloadsCheckSearch("complete-check")
+      let shown = sidebar.downloadsCheckState()
+      check.mark("clear_shown_scope", empty["clear_title"] as? String == "Clear Shown"
+        && empty["clear_enabled"] as? Bool == false && shown["clear_title"] as? String == "Clear Shown"
+        && shown["clear_enabled"] as? Bool == true)
       sidebar.downloadsCheckClearAll()
       browserCheckPhase = 21
     case 21:
+      guard !items.contains(where: { itemID($0) == check.completeID }) else { wait("Clear Shown"); return }
+      check.mark("clear_shown_keeps_hidden", items.contains { itemID($0) == check.resumeID })
+      sidebar.downloadsCheckSearch("")
+      sidebar.downloadsCheckClearAll()
+      browserCheckPhase = 23
+    case 23:
       guard !items.contains(where: { itemID($0) == check.completeID || itemID($0) == check.resumeID }) else { wait("Clear All"); return }
       check.mark("clear_keeps_running", items.contains { itemID($0) == check.slowID && number($0, "state") == 0 })
       check.mark("clear_files_intact", FileManager.default.fileExists(atPath: (check.completedDirectory as NSString).appendingPathComponent("complete-check.txt")))
