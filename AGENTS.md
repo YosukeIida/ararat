@@ -8,6 +8,8 @@ Write repository files (README, AGENTS.md, everything under `docs/`, code commen
 
 ## How work is done (the sandwich)
 
+Branch work units from `develop` and merge them into `develop`, except for Stable fixes (see §12 of `docs/architecture.md`).
+
 Every unit of work is split between design, orchestrator, implementation and review seats:
 
 1. Scope and design: Claude. It writes what to build, the files it touches, the invariants and the edge cases. The orchestrator is a Claude seat.

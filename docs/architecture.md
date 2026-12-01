@@ -497,7 +497,9 @@ A small Rust service: blob put/get/list per group, device-key verification, rate
 
 `.github/workflows/ci.yml` runs on pushes, pull requests and manual dispatch. It checks every workflow's action pins and runs the Rust core and FFI tests in the locked Nix devshell. GitHub's hosted runners stop at Xcode 26.6, whose Swift compiler crashes during IRGen in `SettingsExtensions.swift`. Swift tests and release builds run on the owner's Mac with Xcode 27.2.
 
-After building the engine from the release commit (§4.7), the owner runs `macos/scripts/release.sh <tag> [--engine <Chromium.app>] [--dry-run]`. The default engine is `~/chromium-build/src/out/Ararat/Chromium.app`. The script requires a clean checkout, verifies that HEAD matches `origin/main` after fetching, and checks that the tag is absent on the remote.
+Tag Preview releases on `develop`. For a Stable release, design merges `develop` into `main` up to a Preview tag that has been used without problems, then the release is tagged on `main`. For a Stable fix, create a short-lived branch from `main`, merge the fix into `main` and tag it there, then merge `main` back into `develop`. Do not create `release/*` branches. Get the owner's approval for every release and before merging `develop` into `main`.
+
+After building the engine from the release commit (§4.7), the owner runs `macos/scripts/release.sh <tag> [--engine <Chromium.app>] [--dry-run]`. The default engine is `~/chromium-build/src/out/Ararat/Chromium.app`. The script requires a clean checkout, fetches the channel's branch, and requires HEAD to match `origin/develop` for Preview or `origin/main` for Stable. It checks that the tag is absent on the remote.
 
 | Channel | Example tag | `CFBundleShortVersionString` | About subtitle | GitHub Release |
 |---|---|---|---|---|

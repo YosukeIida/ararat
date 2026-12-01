@@ -48,10 +48,12 @@ cd -- "$scripts/../.."
 
 changes="$(git status --porcelain --untracked-files=normal)"
 [[ -z "$changes" ]] || die "use a clean checkout (including untracked files)"
-git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+release_branch=main
+[[ "$release_channel" != preview ]] || release_branch=develop
+git fetch --no-tags origin "refs/heads/$release_branch:refs/remotes/origin/$release_branch"
 head="$(git rev-parse --verify HEAD)"
-[[ "$head" == "$(git rev-parse --verify refs/remotes/origin/main)" ]] ||
-  die "HEAD must match origin/main"
+[[ "$head" == "$(git rev-parse --verify "refs/remotes/origin/$release_branch")" ]] ||
+  die "HEAD must match origin/$release_branch for a $release_channel tag"
 
 require_new_tag() {
   local status
