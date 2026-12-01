@@ -2422,7 +2422,7 @@ public final class SidebarView: NSView {
         trace.begin(detail)
         sampleWheelMotion(source: "before-switch")
         let switchNumber = trace.switches
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak trace] in
+        trace.schedule(2) { [weak trace] in
             guard let trace, trace.switches == switchNumber else { return }
             trace.finish("trace-deadline")
         }
