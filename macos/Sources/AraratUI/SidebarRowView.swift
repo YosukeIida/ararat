@@ -5,9 +5,27 @@ import AraratKit
 final class SidebarIconView: NSImageView {
     private var drawsFavicon = false
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var contentTintColor: NSColor? {
+        get { super.contentTintColor }
+        set {
+            if newValue != super.contentTintColor { super.contentTintColor = newValue }
+        }
+    }
+
     func setIcon(favicon: NSImage?, fallback: NSImage? = nil) {
-        drawsFavicon = favicon != nil
-        image = favicon ?? fallback
+        let drawsFavicon = favicon != nil
+        let next = favicon ?? fallback
+        guard drawsFavicon != self.drawsFavicon || next !== image else { return }
+        self.drawsFavicon = drawsFavicon
+        image = next
         needsDisplay = true
     }
 
@@ -535,7 +553,7 @@ final class SidebarRowView: NSView {
     }
 
     static func tabIcon(crashed: Bool) -> NSImage {
-        crashed ? symbol(for: .tab, name: "exclamationmark.triangle.fill", description: "Crashed") : symbol(for: .tab)
+        crashed ? crashedSymbol : symbol(for: .tab)
     }
 
     @objc private func segmentClicked(_ sender: NSButton) {
@@ -911,7 +929,10 @@ final class SidebarRowView: NSView {
     func finishRename(commit: Bool) { renameField?.finish(commit: commit) }
 
     static func folderSymbol(collapsed: Bool) -> NSImage {
-        if collapsed { return symbol(for: .folder) }
+        collapsed ? symbol(for: .folder) : openFolderSymbol
+    }
+
+    private static let openFolderSymbol: NSImage = {
         let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
             NSColor.labelColor.setFill()
             let back = NSBezierPath()
@@ -933,20 +954,25 @@ final class SidebarRowView: NSView {
         }
         image.isTemplate = true
         return image
-    }
+    }()
+
+    private static let crashedSymbol = makeSymbol("exclamationmark.triangle.fill", description: "Crashed")
+    private static let tabSymbol = makeSymbol("globe")
+    private static let collapsedFolderSymbol = makeSymbol("folder.fill")
+    private static let splitSymbol = makeSymbol("rectangle.split.2x1")
+    private static let noTabsSymbol = makeSymbol("minus")
 
     static func symbol(for kind: RowKind) -> NSImage {
-        let name = switch kind {
-        case .tab: "globe"
-        case .folder: "folder.fill"
-        case .split: "rectangle.split.2x1"
+        switch kind {
+        case .tab: tabSymbol
+        case .folder: collapsedFolderSymbol
+        case .split: splitSymbol
         // The open, empty folder's line is drawn by SidebarNoTabsRow, not this symbol.
-        case .noTabs: "minus"
+        case .noTabs: noTabsSymbol
         }
-        return symbol(for: kind, name: name)
     }
 
-    static func symbol(for kind: RowKind, name: String, description: String? = nil) -> NSImage {
+    private static func makeSymbol(_ name: String, description: String? = nil) -> NSImage {
         NSImage(systemSymbolName: name, accessibilityDescription: description)?
             .withSymbolConfiguration(.init(pointSize: 16, weight: .regular)) ?? NSImage()
     }
