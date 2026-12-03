@@ -26,6 +26,21 @@ The sidebar acceptance constraints are at most 100 ms of main-queue stall on the
 
 The earlier 320-row return took 3.53 s (2.48–3.70) on the host and 4.30 s (2.96–4.38) in the guest. The largest hitch on these returns was 2.36 s on the host and 2.82 s in the guest.
 
+## Bounded history search after re-import
+
+Ararat `e4ae7892` used the arm64 Release bundle with Chromium 157.0.8103.39 C1 from `engine-perfhistory3`. The `ararat-test` guest ran macOS 26.4 (25E246) with four vCPUs and 6 GiB of RAM. Its ordinary-history median of 112.9 ms is a reference value. The 100 ms limit for the first result on ordinary history is evaluated on the host. The host remained locked, and this revision has no host measurement.
+
+Three host runs per fixture, six in total, are required before the next Preview release. The merge into `develop` can proceed before those runs.
+
+The harness measured from inserting `history` in the command bar to observing the first matching result. Each fixture ran in three fresh processes with independent profile copies. Both fixtures contained 20,000 matching URLs. The re-import fixture added 20,000 unrelated URLs with newer Safari-source visits and older stored last-visit timestamps. The newer visits were all above the cutoff. Chromium recorded the bounded-query fallback decision in each run.
+
+| Fixture | First result by run (ms) | Median (ms) | Full-sort fallbacks |
+|---|---:|---:|---:|
+| Ordinary history | 121.976, 112.886, 105.490 | 112.886 | 0/3 |
+| Re-import of unrelated URLs | 191.852, 182.168, 180.477 | 182.168 | 0/3 |
+
+The re-import fixture's 182 ms median is accepted as a known slow path. Repeat the measurement in `importvisit` after imports advance `last_visit_time`.
+
 ## Median and range
 
 Each cell shows runs / observations / median (min–max). For space switches, the median and range are over the per-run medians. Individual switch ranges and hitch data follow.
