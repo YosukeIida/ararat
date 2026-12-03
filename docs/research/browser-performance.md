@@ -54,9 +54,7 @@ During separate guest profiling at `0a50a5be`, drag-release stacks captured the 
 
 ## Bounded history search after re-import
 
-Ararat `e4ae7892` used the arm64 Release bundle with Chromium 157.0.8103.39 C1 from `engine-perfhistory3`. The `ararat-test` guest ran macOS 26.4 (25E246) with four vCPUs and 6 GiB of RAM. Its ordinary-history median of 112.9 ms is a reference value. The 100 ms limit for the first result on ordinary history is evaluated on the host. The host remained locked, and this revision has no host measurement.
-
-Three host runs per fixture, six in total, are required before the next Preview release. The merge into `develop` can proceed before those runs.
+Ararat `e4ae7892` used the arm64 Release bundle with Chromium 157.0.8103.39 C1 from `engine-perfhistory3`. The `ararat-test` guest ran macOS 26.4 (25E246) with four vCPUs and 6 GiB of RAM.
 
 The harness measured from inserting `history` in the command bar to observing the first matching result. Each fixture ran in three fresh processes with independent profile copies. Both fixtures contained 20,000 matching URLs. The re-import fixture added 20,000 unrelated URLs with newer Safari-source visits and older stored last-visit timestamps. The newer visits were all above the cutoff. Chromium recorded the bounded-query fallback decision in each run.
 
@@ -65,7 +63,16 @@ The harness measured from inserting `history` in the command bar to observing th
 | Ordinary history | 121.976, 112.886, 105.490 | 112.886 | 0/3 |
 | Re-import of unrelated URLs | 191.852, 182.168, 180.477 | 182.168 | 0/3 |
 
-The re-import fixture's 182 ms median is accepted as a known slow path. Repeat the measurement in `importvisit` after imports advance `last_visit_time`.
+The `importvisit` run used the same Swift executable code with `engine-importvisit` (`ce866391`). A Chromium test called `AddPagesWithDetails` twice on 20,000 unrelated URLs. Every URL's stored timestamp matched its newer Safari-source visit, and the cutoff check found zero stale URLs. Previously imported rows keep their stored timestamps without a one-time repair, and the cutoff guard preserves correct results by falling back to a full sort when stale timestamps could affect them. The test's mock clock dated the re-import fixture to January 1970. The command-bar query uses all history, and the fixture kept the same timestamp spacing relative to the cutoff. SQL supplied the original 20,000 matching URLs for each condition.
+
+| Fixture | First result by run (ms) | Median (ms) | Full-sort fallbacks |
+|---|---:|---:|---:|
+| Ordinary history, 20,000 URLs | 145.431, 113.001, 102.385 | 113.001 | 0/3 |
+| After re-import, 40,000 URLs | 176.638, 168.895, 166.495 | 168.895 | 0/3 |
+
+Both fixtures contained 20,000 URLs matching the search text. Text matching checks the URL and title of every visible URL row, so it has twice as many rows to examine in the 40,000-URL fixture. Treat the 169 ms and 113 ms medians as guest reference values for the two history sizes. Timing starts after import and includes the cutoff check for stale URL timestamps.
+
+Before the next Preview release, measure time to first result on the host with clean 20,000-URL and 40,000-URL histories, three runs each. Both guest medians exceed 100 ms. The release limit is evaluated on the host, which remained locked. If the 40,000-URL host result exceeds 100 ms, open a separate work unit for the work that scales with the number of rows examined. The correctness fix can merge into `develop` before the host measurement.
 
 ## Median and range
 
