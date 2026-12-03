@@ -33,7 +33,9 @@ with a valid record passes immediately. For a new UUID, the helper must press
 **Don't Allow** and see the English Ararat alert close, or the live log must
 show `nehelper` receiving that UUID for `net.iodine2.ararat` and applying the saved
 denial on the same thread. The gate reports an error if it cannot verify fresh
-evidence for an unrecorded UUID or if its record is unreadable or malformed.
+evidence for an unrecorded UUID or if its record is unreadable, malformed, or
+owned by another user. The console user must also own the record directory,
+which must lack group and other write permissions.
 
 In `ararat-test` on macOS 26.4, the same build passed on a saved-denial message
 once. Later runs hit the UUID cache without another denial message, and the
@@ -44,12 +46,18 @@ records on the same guest disk as `nehelper`'s system UUID cache under
 `/Library/Preferences/` and lets the console user write them without elevation.
 Recreating the guest from a clean image discards both.
 
+Each record contains the UUID on its first line and the denial evidence on
+its second line. A manual recovery record has a third line, `Source: /absolute/guest/path`,
+optionally followed by a space and a parenthesized note. Keep the archived
+evidence log at that readable file path for as long as the recovery record is used.
+
 To run the gate directly in the guest GUI session, use
 `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app`.
 
 If you change Ararat's Local Network decision in the guest, clear the gate
-records so the next check requires fresh evidence. To allow Ararat to reach
-the LAN again, turn its switch on. To return to the unanswered state on
+records with `rm -rf ~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate`
+so the next check requires fresh evidence. To allow Ararat to reach the LAN
+again, turn its switch on. To return to the unanswered state on
 macOS 26.4, restore a guest snapshot taken before the
 decision or use a fresh guest user. On macOS 27.2 and newer, remove the app
 entry in Local Network settings.

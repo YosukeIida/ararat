@@ -28,23 +28,32 @@ executable_uuid() {
 }
 
 record_status() {
-  local directory="$1" uuid="$2" record="$1/$2"
-  if [[ -L "$directory" || ( -e "$directory" && ! -d "$directory" ) ||
-        ( -d "$directory" && ! -x "$directory" ) ]]; then
-    return 2
-  fi
+  local directory="$1" uuid="$2" record="$1/$2" expected_uid="${3:-$(id -u)}" mode source
+  [[ ! -L "$directory" ]] || return 2
+  [[ -e "$directory" ]] || return 1
+  [[ -d "$directory" && -O "$directory" && -x "$directory" ]] || return 2
+  mode=$(/usr/bin/stat -f %Lp "$directory") || return 2
+  (( (8#$mode & 0022) == 0 )) || return 2
   if [[ ! -e "$record" && ! -L "$record" ]]; then
     return 1
   fi
   [[ -f "$record" && ! -L "$record" && -r "$record" ]] || return 2
-  LC_ALL=C /usr/bin/awk -v uuid="$uuid" '
+  [[ $(/usr/bin/stat -f %u "$record") == "$expected_uid" ]] || return 2
+  source=$(LC_ALL=C /usr/bin/awk -v uuid="$uuid" '
     NR == 1 && $0 == uuid { key = 1 }
     NR == 2 && ($0 == "helper chose Don’t Allow." ||
       ($4 ~ /^nehelper\[/ && $5 ~ /^\[com\.apple\.networkextension:/ &&
        /Local network denied by preference for .* \(net\.iodine2\.ararat\)$/)) { evidence = 1 }
-    NR == 3 && /^Source: .+$/ { source = 1 }
-    END { exit !(key && evidence && (NR == 2 || (NR == 3 && source))) }
-  ' "$record" || return 2
+    NR == 3 && /^Source: \// {
+      source = substr($0, 9)
+      sub(/ \([^()]*\)$/, "", source)
+    }
+    END {
+      if (!(key && evidence && (NR == 2 || (NR == 3 && source != "")))) exit 1
+      if (NR == 3) print source
+    }
+  ' "$record") || return 2
+  [[ -z "$source" || ( -f "$source" && -r "$source" ) ]] || return 2
 }
 
 save_evidence() (
@@ -63,7 +72,8 @@ check_evidence() {
       echo 'helper chose Don’t Allow.'
       ;;
     no-alert)
-      LC_ALL=C /usr/bin/awk -v ready="$2" -v uuid="$3" '
+      LC_ALL=C /usr/bin/awk -v ready="$2" -v uuid="$3" -v executable="$4" '
+        BEGIN { path = "Path " executable " for PID " }
         $4 ~ /^logger\[/ && $NF == ready { live = 1 }
         live && $4 ~ /^nehelper\[/ && $5 ~ /^\[com\.apple\.networkextension:/ {
           if (/Local network denied by preference for .* \(net\.iodine2\.ararat\)$/ &&
@@ -72,6 +82,9 @@ check_evidence() {
             found = 1
             exit
           }
+          if (pending[$4] && $6 == "Path" && (start = index($0, path)) &&
+              substr($0, start + length(path)) ~ /^[0-9]+ does not match generic UUIDs, allowing creation of a new rule$/)
+            next
           delete pending[$4]
           if ($6 == "Received" && $7 == "UUID" && $9 == "for" && $10 == "net.iodine2.ararat")
             pending[$4] = toupper($8)
@@ -87,19 +100,30 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   ready='ararat-vm-local-network-ready.test'
   uuid=12345678-1234-1234-1234-123456789ABC
   other=12345678-1234-1234-1234-123456789ABD
+  executable='/Users/lume/ararat-app/Ararat.app/Contents/MacOS/Ararat'
   marker="2026-12-02 20:29:50.000 Df logger[223:1234] $ready"
   event='2026-12-02 20:29:51.275 I nehelper[224:2000] [com.apple.networkextension:] Local network denied by preference for Ararat (net.iodine2.ararat)'
+  cache_hit='2026-12-02 20:29:51.270 I nehelper[224:2000] [com.apple.networkextension:] UUID cache hit for net.iodine2.ararat'
   received="2026-12-02 20:29:51.270 I nehelper[224:2000] [com.apple.networkextension:] Received UUID $uuid for net.iodine2.ararat does not match cached UUIDs ("
-  evidence_log="$marker"$'\n'"$received"$'\n    "cache entry"\n)'$'\n'"$event"
-  check_evidence denied "$ready" "$uuid" </dev/null
-  evidence=$(check_evidence no-alert "$ready" "$uuid" <<< "$evidence_log")
-  if check_evidence no-alert "$ready" "$uuid" <<< "$marker"$'\n'"$event" ||
-     check_evidence no-alert "$ready" "$uuid" <<< "$received"$'\n'"$marker"$'\n'"$event" ||
-     check_evidence no-alert "$ready" "$uuid" <<< "${evidence_log/.ararat)/.ararat.preview)}" ||
-     check_evidence no-alert "$ready" "$uuid" <<< "$marker"$'\n'"${received/224:2000/224:2001}"$'\n'"$event" ||
-     check_evidence no-alert "$ready" "$uuid" <<< "${evidence_log/com.apple.networkextension/com.apple.other}" ||
-     check_evidence no-alert "$ready" "$other" <<< "$evidence_log" ||
-     check_evidence '' "$ready" "$uuid" <<< "$evidence_log"; then
+  evidence_log="$marker"$'\n'"$cache_hit"$'\n'"$received"$'\n    "cache entry"\n)'$'\n'"$event"
+  develop_uuid=FED56C89-BE0F-3090-9FD4-770AE212A8D4
+  develop_log="$marker"$'\n''2026-12-02 22:55:41.863 I  nehelper[229:4d1d] [com.apple.networkextension:] Received UUID FED56C89-BE0F-3090-9FD4-770AE212A8D4 for net.iodine2.ararat does not match cached UUIDs (
+    "76676EA3-069E-3A4B-B351-4BB1998B9193"
+)
+2026-12-02 22:55:41.865 I  nehelper[229:4d1d] [com.apple.networkextension:] Path /Users/lume/ararat-app/Ararat.app/Contents/MacOS/Ararat for PID 1722 does not match generic UUIDs, allowing creation of a new rule
+2026-12-02 22:55:41.865 I  nehelper[229:4d1d] [com.apple.networkextension:] Local network denied by preference for Ararat (net.iodine2.ararat)'
+  check_evidence denied "$ready" "$uuid" "$executable" </dev/null >/dev/null
+  evidence=$(check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$evidence_log")
+  check_evidence no-alert "$ready" "$develop_uuid" "$executable" <<< "$develop_log" >/dev/null
+  if check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$marker"$'\n'"$event" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$received"$'\n'"$marker"$'\n'"$event" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "${evidence_log/.ararat)/.ararat.preview)}" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$marker"$'\n'"${received/224:2000/224:2001}"$'\n'"$event" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$marker"$'\n'"${received/com.apple.networkextension/com.apple.other}"$'\n'"$event" ||
+     check_evidence no-alert "$ready" "$other" "$executable" <<< "$evidence_log" ||
+     check_evidence no-alert "$ready" "$other" "$executable" <<< "$develop_log" ||
+     check_evidence no-alert "$ready" "$develop_uuid" "$executable.other" <<< "$develop_log" ||
+     check_evidence '' "$ready" "$uuid" "$executable" <<< "$evidence_log"; then
     echo 'Local Network gate self-test accepted invalid evidence.' >&2
     exit 1
   fi
@@ -108,20 +132,45 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   /usr/bin/ruby -e 'print [0xfeedfacf, 0x0100000c, 0, 2, 1, 24, 0, 0, 0x1b, 24].pack("V*"),
     [ARGV.fetch(0).delete("-")].pack("H*")' "$uuid" > "$scratch/Ararat"
   [[ $(executable_uuid "$scratch/Ararat") == "$uuid" ]]
+  expect_record_status() {
+    local expected="$1" actual=0
+    shift
+    record_status "$@" || actual=$?
+    if [[ "$actual" != "$expected" ]]; then
+      echo "Local Network gate self-test expected record status $expected, got $actual for $*." >&2
+      exit 1
+    fi
+  }
   records="$scratch/records"
-  record_status "$records" "$uuid" && exit 1
-  [[ $? == 1 ]]
+  expect_record_status 1 "$records" "$uuid"
   save_evidence "$records" "$uuid" "$evidence"
-  record_status "$records" "$uuid"
-  record_status "$records" "$other" && exit 1
-  [[ $? == 1 ]]
+  expect_record_status 0 "$records" "$uuid"
+  expect_record_status 1 "$records" "$other"
+  expect_record_status 2 "$records" "$uuid" "$(( $(id -u) + 1 ))"
+  chmod 770 "$records"
+  expect_record_status 2 "$records" "$uuid"
+  chmod 707 "$records"
+  expect_record_status 2 "$records" "$uuid"
+  chmod 700 "$records"
+  ln -s "$records" "$scratch/record-link"
+  expect_record_status 2 "$scratch/record-link" "$uuid"
+  expect_record_status 2 "$scratch/Ararat" "$uuid"
   chmod 000 "$records/$uuid"
-  record_status "$records" "$uuid" && exit 1
-  [[ $? == 2 ]]
+  expect_record_status 2 "$records" "$uuid"
   chmod 600 "$records/$uuid"
-  printf '%s\n' "$other" > "$records/$uuid"
-  record_status "$records" "$uuid" && exit 1
-  [[ $? == 2 ]]
+  printf '%s\n' "$other" "$evidence" > "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  printf '%s\n' "$uuid" > "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  printf '%s\n' "$uuid" 'garbage evidence' > "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  archive="$scratch/archived evidence.log"
+  printf '%s\n' "$uuid" "$evidence" "Source: $archive (guest log)" > "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  printf '%s\n' "$evidence_log" > "$archive"
+  expect_record_status 0 "$records" "$uuid"
+  printf '%s\n' 'extra line' >> "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
   echo 'Local Network gate self-test passed.'
   exit 0
 fi
@@ -132,7 +181,7 @@ if [[ $# != 1 || $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ||
   echo 'Run in the test guest console: bash vm-local-network-setup.sh /path/to/Ararat.app' >&2
   exit 2
 fi
-app=$1
+app=$(cd -- "$1" && pwd -P)
 /usr/bin/codesign --verify "$app"
 identity=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
 if [[ "$identity" != net.iodine2.ararat ]]; then
@@ -146,7 +195,7 @@ if record_status "$records" "$uuid"; then
   echo "Local Network gate passed: recorded denial for $uuid."
   exit 0
 elif [[ $? != 1 ]]; then
-  echo "Local Network gate failed: unreadable or malformed record for $uuid at $records." >&2
+  echo "Local Network gate failed: invalid record or record directory for $uuid at $records." >&2
   exit 1
 fi
 helper='/Applications/Ararat VM Local Network Setup.app'
@@ -205,7 +254,7 @@ fi
   --args "$app" "$scratch" "http://$gateway:65534/"
 stop_stream
 result=$(<"$scratch/result")
-if ! evidence=$(check_evidence "$result" "$ready" "$uuid" < "$scratch/log"); then
+if ! evidence=$(check_evidence "$result" "$ready" "$uuid" "$app/Contents/MacOS/$executable" < "$scratch/log"); then
   /bin/cat "$scratch/error" >&2
   /bin/cat "$scratch/log-error" >&2
   echo "Local Network gate failed: the helper did not confirm denial and no saved Ararat denial for $uuid was verified during this run." >&2
