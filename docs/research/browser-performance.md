@@ -63,7 +63,7 @@ The harness measured from inserting `history` in the command bar to observing th
 | Ordinary history | 121.976, 112.886, 105.490 | 112.886 | 0/3 |
 | Re-import of unrelated URLs | 191.852, 182.168, 180.477 | 182.168 | 0/3 |
 
-The `importvisit` run used the same Swift executable code with `engine-importvisit` (`ce866391`). A Chromium test called `AddPagesWithDetails` twice on 20,000 unrelated URLs. Every URL's stored timestamp matched its newer Safari-source visit, and the cutoff check found zero stale URLs. The test's mock clock dated the re-import fixture to January 1970. The command-bar query uses all history, and the fixture kept the same timestamp spacing relative to the cutoff. SQL supplied the original 20,000 matching URLs for each condition.
+The `importvisit` run used the same Swift executable code with `engine-importvisit` (`ce866391`). A Chromium test called `AddPagesWithDetails` twice on 20,000 unrelated URLs. Every URL's stored timestamp matched its newer Safari-source visit, and the cutoff check found zero stale URLs. Previously imported rows keep their stored timestamps without a one-time repair, and the cutoff guard preserves correct results by falling back to a full sort when stale timestamps could affect them. The test's mock clock dated the re-import fixture to January 1970. The command-bar query uses all history, and the fixture kept the same timestamp spacing relative to the cutoff. SQL supplied the original 20,000 matching URLs for each condition.
 
 | Fixture | First result by run (ms) | Median (ms) | Full-sort fallbacks |
 |---|---:|---:|---:|
