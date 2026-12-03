@@ -7,12 +7,13 @@ signing certificate.
 
 ## Prepare the test base once
 
-1. On the host, run `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR SIGNING_IDENTITY`
-   with the guest's `ararat-test-sign` code-signing identity. Alternatively,
-   build with `-` and re-sign the app with that identity in the guest. The
-   gate checks the helper's bundle ID and signing certificate. Install the
-   resulting bundle in the test base guest at
+1. On the host, build the helper with an ad-hoc signature using
+   `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR -`.
+   Copy the bundle into the guest, re-sign it with `ararat-test-sign`, and install it at
    `/Applications/Ararat VM Local Network Setup.app`.
+   The gate checks the helper's bundle ID and signing certificate.
+   If a new base image creates a new `ararat-test-sign` certificate, update the
+   pinned leaf certificate hash in `macos/scripts/vm-local-network-setup.sh`.
 2. Sign in as the usual test user in the guest's VNC console. In
    **System Settings → Privacy & Security → Accessibility**, add the helper
    with **+** and turn it on. Preserve the configured guest disk. Keep this
@@ -60,6 +61,6 @@ Local Network gate passed: helper chose Don’t Allow.
 ```
 
 The current guest has applied a saved denial for some new UUIDs and displayed
-an alert for another, and design accepted the recorded alert response as
-verification with a fresh-guest test skipped and an immediate same-build
-rerun after a helper answer still unverified.
+an alert for another. Design accepted the recorded alert response as verification
+and skipped the fresh-guest test. An immediate rerun with the same build after
+the helper answers remains unverified.
