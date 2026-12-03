@@ -34,3 +34,14 @@ LANへのアクセスを許可する場合は、Araratのスイッチを入れ�
 `window_focus_at_failure` に記録する。Araratが前面にいればキーウィンドウの有無を記録する。
 `post_event_access` は、macOSがHIDイベントの送信を許可しているかを示す。
 HIDイベントを送信する直前に記録する。キーウィンドウ待ちが送信前にタイムアウトした場合も記録する。
+
+## 実際のダイアログへの応答の検証
+
+2026年12月3日、既存の `ararat-test` ゲスト（macOS 26.4）で、`nehelper` が署名済みの開発用バンドルに対してローカルネットワーク確認ダイアログを表示した。
+ヘルパーが **Don't Allow** を押すとダイアログが閉じ、ゲートは終了コード0を返した。
+この実行を、実際のダイアログに対するヘルパーの応答の検証結果とする。ログの時刻はUTCである。
+
+```text
+2026-12-03 04:55:41.564 I  nehelper[227:5a1e] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground
+Local Network gate passed: helper chose Don’t Allow.
+```

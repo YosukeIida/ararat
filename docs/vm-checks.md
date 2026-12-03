@@ -44,3 +44,16 @@ front, it reports whether Ararat has a key window. `post_event_access`
 records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
+
+## Live-alert verification
+
+On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),
+`nehelper` displayed a Local Network alert for the signed dev bundle. The
+helper chose **Don't Allow**, the alert closed, and the gate exited 0.
+This run is the verification of the helper's response to a live alert.
+The log timestamp is in UTC.
+
+```text
+2026-12-03 04:55:41.564 I  nehelper[227:5a1e] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground
+Local Network gate passed: helper chose Don’t Allow.
+```
