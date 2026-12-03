@@ -517,7 +517,7 @@ Preview のタグは `develop` に付ける。Stable をリリースするとき
 
 タグの形式は `^v([0-9]+\.[0-9]+\.[0-9]+)(-preview\.([1-9][0-9]*))?$` である。スクリプトはタグから `ARARAT_VERSION` とチャネルを決める。両チャネルで同じビルド番号の系列を使い、UTC の `date -u +%Y%m%d%H%M` を `CFBundleVersion` に入れる。Sparkle はこの番号で新旧を判定するため、分単位でビルド時刻が後の Stable は、その Preview より新しいと判定される。バージョンを指定しない開発用バンドルは `0.0.0-dev` を使う。開発用バンドルとバージョンキーがない場合の About の副題は、どちらも `Development build · built on Chromium` である。
 
-スクリプトは Nix devshell で Rust core をビルドして Swift binding を生成し、Xcode で配布用の Swift 実行ファイルをビルドする。新しい一時ディレクトリに ad-hoc 署名済みアプリを収録した `Ararat-<version>.zip`、`Ararat-source.tar.xz`、`Ararat-source.tar.xz.sha256` を作り、3 ファイルを GitHub Release に添付する。アプリの About から、そのリリースのソースアーカイブを開ける。`--dry-run` ではファイルを作り、公開コマンドを表示するだけである。どちらの場合も出力ディレクトリのパスを表示し、ファイルを残す。Sparkle の鍵とフィードの配信先を用意するまでは、GitHub Releases からダウンロードしてインストールする。
+スクリプトは Nix devshell で Rust core をビルドして Swift binding を生成し、Xcode で配布用の Swift 実行ファイルをビルドする。新しい一時ディレクトリに ad-hoc 署名済みアプリを収録した ZIP を作る。Stable の ZIP 名は `Ararat-<version>.zip`、Preview の ZIP 名は `Ararat-Preview-<version>.zip` である。Preview のバージョンには接尾辞も含まれる（例 `Ararat-Preview-0.0.2-preview.1.zip`）。スクリプトは `Ararat-source.tar.xz` と `Ararat-source.tar.xz.sha256` も作り、3 ファイルを GitHub Release に添付する。アプリの About から、そのリリースのソースアーカイブを開ける。`--dry-run` ではファイルを作り、公開コマンドを表示するだけである。どちらの場合も出力ディレクトリのパスを表示し、ファイルを残す。Sparkle の鍵とフィードの配信先を用意するまでは、GitHub Releases からダウンロードしてインストールする。
 
 ## 13. 開発プロセス
 

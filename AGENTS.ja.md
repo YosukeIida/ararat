@@ -10,7 +10,7 @@ repo の中のファイル（README、AGENTS.md、`docs/` の下すべて、コ�
 
 ## 作業の進め方（サンドイッチ）
 
-作業ブランチは `develop` から作り、`develop` にマージする。Stable の修正手順は `docs/architecture.md` の §12 に従う。
+Stable の修正（`docs/architecture.md` の §12 を参照）を除き、作業ブランチは `develop` から作り、`develop` にマージする。
 
 作業の 1 単位ごとに、design、orchestrator、implementation、review の席で分担する。
 

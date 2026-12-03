@@ -6,10 +6,10 @@
 
 ## テスト用ベースイメージの初回設定
 
-1. ホストで `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR SIGNING_IDENTITY` を実行し、ゲストの `ararat-test-sign` でヘルパーに署名する。
-   `-` を指定してビルドし、インストール前にゲストの `ararat-test-sign` で再署名してもよい。
+1. ホストで `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR -` を実行し、アドホック署名付きのヘルパーをビルドする。
+   バンドルをゲストにコピーし、`ararat-test-sign` で再署名してから `/Applications/Ararat VM Local Network Setup.app` に配置する。
    ゲートはヘルパーのバンドルIDと署名証明書を照合する。
-   生成したバンドルをテスト用ベースイメージの `/Applications/Ararat VM Local Network Setup.app` に配置する。
+   新しいベースイメージで `ararat-test-sign` 証明書を作り直した場合は、`macos/scripts/vm-local-network-setup.sh` に固定したリーフ証明書のハッシュを更新する。
 2. ゲストのVNCコンソールで通常のテストユーザーとしてログインする。
    「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で、**＋** からヘルパーを追加し、スイッチをオンにする。
    設定済みのゲストディスクを保存し、以後のテストでも同じヘルパーと署名IDを使う。
@@ -47,4 +47,6 @@ HIDイベントを送信する直前に記録する。キーウィンドウ待�
 Local Network gate passed: helper chose Don’t Allow.
 ```
 
-現在のゲストでは、新しいUUIDに保存済みの拒否を適用した例とダイアログを表示した例があり、設計判断により上記の記録を検証結果として新規ゲストでの試験を省略し、ヘルパーの応答直後に同じビルドでゲートを再実行する挙動は未確認である。
+現在のゲストでは、新しいUUIDに保存済みの拒否を適用した例と、別の新しいUUIDにダイアログを表示した例がある。
+設計担当は上記の応答記録を検証結果として採用し、新規ゲストでの試験を省略した。
+ヘルパーが応答した直後に同じビルドでゲートを再実行する挙動は未確認である。
