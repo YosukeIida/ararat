@@ -59,7 +59,7 @@ The log timestamp is in UTC.
 Local Network gate passed: helper chose Don’t Allow.
 ```
 
-The current guest now applies the saved denial to new UUIDs without prompting,
-design accepted the recorded run as verification and skipped the fresh-guest
-test, and an immediate same-build gate rerun after the helper answers an alert
-remains unverified on a guest that still prompts.
+The current guest has applied a saved denial for some new UUIDs and displayed
+an alert for another, and design accepted the recorded alert response as
+verification with a fresh-guest test skipped and an immediate same-build
+rerun after a helper answer still unverified.
