@@ -1,30 +1,42 @@
 # Local Network permission for VM checks
 
-Pre-answer the Local Network alert on every newly staged, signed build in
-the `ararat-test` guest. A different executable can prompt again even with
-the same bundle ID and signing certificate. Choose **Don't Allow**. The
-browser fixtures use loopback and data URLs.
+In `ararat-test`, the VM runner answers new Ararat Local Network prompts
+with **Don't Allow**. The browser fixtures use loopback and data URLs. A
+different executable can prompt again even with the same bundle ID and
+signing certificate.
 
-1. Use the same guest login user and the same signed bundle for setup and
-   checks. The dev bundle ID is `net.iodine2.ararat`. The guest runner
-   `guest-u16matrix.sh` stages the bundle and signs it with `ararat-test-sign`.
-2. For a new CDHash, `guest-u16matrix.sh` and `guest-exitchecks.sh` stop before
-   launching any checks and print the setup command. Run it in the guest's GUI
-   session, for example
-   `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app`.
-   The script launches that bundle through LaunchServices with a scratch
-   profile, workspace and mock keychain, and opens a URL on the guest's gateway.
-3. Choose **Don't Allow** if macOS prompts. Verify Ararat's switch is off in
-   System Settings → Privacy & Security → Local Network. Quit the setup
-   instance and type `denied` at the terminal prompt. The script records the
-   CDHash under `~/Library/Application Support/Ararat VM Checks/Local Network/`.
-   Rerun the checks with the same build and fresh scratch data.
+## Prepare the test base once
+
+1. On the host, run `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR SIGNING_IDENTITY`
+   with the guest's `ararat-test-sign` code-signing identity. Alternatively,
+   build with `-` and re-sign the app with that identity in the guest. The
+   gate checks the helper's bundle ID and signing certificate. Install the
+   resulting bundle in the test base guest at
+   `/Applications/Ararat VM Local Network Setup.app`.
+2. Sign in as the usual test user in the guest's VNC console. In
+   **System Settings → Privacy & Security → Accessibility**, add the helper
+   with **+** and turn it on. Preserve the configured guest disk. Keep this
+   installation and its signing identity across test runs.
+
+## Run the checks
+
+`guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
+with `ararat-test-sign`. Each invocation of `guest-u16matrix.sh` or
+`guest-exitchecks.sh` runs the staged `vm-local-network-setup.sh` in the
+guest's GUI session before starting checks. The helper launches the staged
+app with a scratch profile, workspace and mock keychain, opens a URL on the
+guest's gateway and quits the setup instance when done.
+
+The gate passes if the helper presses **Don't Allow** and the English
+Ararat alert closes, or if the live log stream captures a saved denial from
+`nehelper` for `net.iodine2.ararat` during this run. It reports an error when neither
+signal is available. To run the gate directly in the guest GUI session, use
+`bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app`.
 
 To allow Ararat to reach the LAN again, turn its switch on. To return to the
 unanswered state on macOS 26.4, restore a guest snapshot taken before the
 decision or use a fresh guest user. On macOS 27.2 and newer, remove the app
-entry in Local Network settings. When you change or reset the decision,
-delete that CDHash's record so the next run requires setup again.
+entry in Local Network settings.
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
 When a key-window wait times out, `window_focus_at_failure` reports the foreign
@@ -33,3 +45,21 @@ front, it reports whether Ararat has a key window. `post_event_access`
 records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
+
+## Live-alert verification
+
+On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),
+`nehelper` displayed a Local Network alert for the signed dev bundle. The
+helper chose **Don't Allow**, the alert closed, and the gate exited 0.
+This run is the verification of the helper's response to a live alert.
+The log timestamp is in UTC.
+
+```text
+2026-12-03 04:55:41.564 I  nehelper[227:5a1e] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground
+Local Network gate passed: helper chose Don’t Allow.
+```
+
+The current guest has applied a saved denial for some new UUIDs and displayed
+an alert for another, and design accepted the recorded alert response as
+verification with a fresh-guest test skipped and an immediate same-build
+rerun after a helper answer still unverified.
