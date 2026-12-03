@@ -33,7 +33,24 @@ Ararat `ba24118f` ran three times per environment in arm64 Release with Chromium
 | Return to a 320-row space | 45.5 ms | 106.5 ms |
 | Drag release | 104.6 ms | 108.3 ms |
 
-The 100 ms criterion was exceeded in one guest return, one host drag release, and two guest drag releases. All other runs met it. The host's slowest 320-row return reached a usable page in 109.3 ms, within the 500 ms criterion. Reducing the remaining AppKit and Core Animation drawing during drag settlement is follow-up work.
+The 100 ms criterion was exceeded in one guest return, one host drag release, and two guest drag releases. All other runs met it. The host's slowest 320-row return reached a usable page in 109.3 ms, within the 500 ms criterion.
+
+### Sidebar icon redraw
+
+Ararat `a3411b00` reuses sidebar icon backing contents when a row moves with the same image and tint. In `ararat-test`, baseline `0a50a5be` and row-only `a3411b00` each ran in five fresh browser processes with the same Chromium framework. Each cell shows the maximum main-queue delay and, alongside it for diagnosis, the maximum run-loop busy interval for that action. The two maxima can occur at different times.
+
+| Run | Baseline 320-row return (ms) | Baseline drag release (ms) | Row-only 320-row return (ms) | Row-only drag release (ms) |
+|---:|---:|---:|---:|---:|
+| 1 | 70.81 / 74.90 | 82.71 / 84.43 | 65.80 / 69.35 | 80.78 / 81.84 |
+| 2 | 66.77 / 70.04 | 79.13 / 60.13 | 68.91 / 71.86 | 76.67 / 81.72 |
+| 3 | 68.31 / 72.92 | 73.85 / 123.47 | 66.34 / 69.52 | 82.79 / 84.24 |
+| 4 | 67.07 / 72.03 | 77.55 / 80.51 | 65.92 / 70.46 | 79.41 / 121.14 |
+| 5 | 72.30 / 74.88 | 111.44 / 111.80 | 66.96 / 70.75 | 85.36 / 86.04 |
+| Maximum | 72.30 / 74.90 | 111.44 / 123.47 | 68.91 / 71.86 | 85.36 / 121.14 |
+
+The row-only build met the 100 ms main-queue delay limit for both actions in all five guest runs. The 100 ms limit is evaluated on the host. The host screen remained locked, so the row-only build has no host measurement. Five host runs of the row-only build are required before the next Preview release, alongside the host runs for bounded history search. The merge into `develop` can proceed before those runs.
+
+During separate guest profiling at `0a50a5be`, drag-release stacks captured the main thread waiting in `EngineAdapter.deliverIfCurrent` while the workspace queue built a `WorkspaceStore.snapshot`. The maximum queue delays across the three corresponding drag-release actions were 96.45, 99.07, and 102.30 ms. The synchronous `queue.sync` wait on the workspace queue remains a known path. Asynchronous delivery is on hold because it would affect 18 call sites with ordering dependencies involving selection, close successors, and splits. If host queue delay exceeds 100 ms, first reduce the cost of building the snapshot by optimizing outline construction and sorting in Rust. Consider asynchronous delivery after that work, with explicit ordering invariants and tests for dropped, deferred, and stale delivery.
 
 ## Median and range
 
