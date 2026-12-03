@@ -71,6 +71,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/history-deletion-hook.patch` | ours |
 | `ararat/crash-lock-abandon.patch` | ours |
 | `ararat/history-retention.patch` | ours |
+| `ararat/history-bounded-text-query.patch` | ours, limits visible visit lookups for bounded history searches |
 | `ararat/command-line-urls-hook.patch` | ours |
 | `ararat/native-editor-ime.patch` | ours |
 | `ararat/password-manager.patch` | ours |
