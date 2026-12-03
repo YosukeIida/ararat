@@ -8,9 +8,10 @@ signing certificate.
 ## Prepare the test base once
 
 1. On the host, run `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR SIGNING_IDENTITY`
-   with a stable code-signing identity. Alternatively, build with `-` and
-   re-sign the app with the guest's `ararat-test-sign` identity before
-   installing it. Install the resulting bundle in the test base guest at
+   with the guest's `ararat-test-sign` code-signing identity. Alternatively,
+   build with `-` and re-sign the app with that identity in the guest. The
+   gate checks the helper's bundle ID and signing certificate. Install the
+   resulting bundle in the test base guest at
    `/Applications/Ararat VM Local Network Setup.app`.
 2. Sign in as the usual test user in the guest's VNC console. In
    **System Settings → Privacy & Security → Accessibility**, add the helper
@@ -27,8 +28,8 @@ app with a scratch profile, workspace and mock keychain, opens a URL on the
 guest's gateway and quits the setup instance when done.
 
 The gate passes if the helper presses **Don't Allow** and the English
-Ararat alert closes, or if `nehelper` logs a saved denial for
-`net.iodine2.ararat` during this run. It reports an error when neither
+Ararat alert closes, or if the live log stream captures a saved denial from
+`nehelper` for `net.iodine2.ararat` during this run. It reports an error when neither
 signal is available. To run the gate directly in the guest GUI session, use
 `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app`.
 
@@ -57,3 +58,8 @@ The log timestamp is in UTC.
 2026-12-03 04:55:41.564 I  nehelper[227:5a1e] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground
 Local Network gate passed: helper chose Don’t Allow.
 ```
+
+The current guest now applies the saved denial to new UUIDs without prompting,
+design accepted the recorded run as verification and skipped the fresh-guest
+test, and an immediate same-build gate rerun after the helper answers an alert
+remains unverified on a guest that still prompts.

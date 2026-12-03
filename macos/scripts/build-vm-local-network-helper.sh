@@ -6,12 +6,16 @@ if [[ $# != 2 ]]; then
   exit 2
 fi
 source_dir=$(cd "$(dirname "$0")" && pwd)
-app="$1/Ararat VM Local Network Setup.app"
 mkdir -p "$1"
-if ! mkdir "$app"; then
-  echo "Choose an output directory without an existing helper: $app" >&2
+output_dir=$(cd -- "$1" && pwd)
+output="$output_dir/Ararat VM Local Network Setup.app"
+if [[ -e "$output" || -L "$output" ]]; then
+  echo "Choose an output directory without an existing helper: $output" >&2
   exit 1
 fi
+scratch=$(mktemp -d "$output_dir/.ararat-local-network-helper.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+app="$scratch/Ararat VM Local Network Setup.app"
 mkdir -p "$app/Contents/MacOS"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,4 +39,9 @@ sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
 "$binary" --self-test
 /usr/bin/codesign --force --timestamp=none --sign "$2" "$app"
 /usr/bin/codesign --verify --strict "$app"
-printf '%s\n' "$app"
+/bin/mv -n "$app" "$output_dir/"
+if [[ -e "$app" ]]; then
+  echo "Choose an output directory without an existing helper: $output" >&2
+  exit 1
+fi
+printf '%s\n' "$output"

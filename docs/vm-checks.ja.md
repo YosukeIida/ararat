@@ -6,8 +6,9 @@
 
 ## テスト用ベースイメージの初回設定
 
-1. ホストで `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR SIGNING_IDENTITY` を実行し、固定のコード署名IDでヘルパーに署名する。
+1. ホストで `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR SIGNING_IDENTITY` を実行し、ゲストの `ararat-test-sign` でヘルパーに署名する。
    `-` を指定してビルドし、インストール前にゲストの `ararat-test-sign` で再署名してもよい。
+   ゲートはヘルパーのバンドルIDと署名証明書を照合する。
    生成したバンドルをテスト用ベースイメージの `/Applications/Ararat VM Local Network Setup.app` に配置する。
 2. ゲストのVNCコンソールで通常のテストユーザーとしてログインする。
    「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で、**＋** からヘルパーを追加し、スイッチをオンにする。
@@ -21,7 +22,7 @@
 確認を終えると、セットアップ用プロセスを終了する。
 
 ヘルパーがAraratの英語版ローカルネットワーク確認ダイアログで **Don't Allow** を押してダイアログが閉じるか、
-今回の実行中に `nehelper` が `net.iodine2.ararat` に保存済みの拒否を適用したとログに記録すれば、チェックを開始する。
+今回の実行中に `nehelper` が `net.iodine2.ararat` に保存済みの拒否を適用したことをライブのログで確認できれば、チェックを開始する。
 どちらも確認できなければ、エラーを表示して終了する。
 ゲストのGUIセッションで個別に確認するには、`bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app` を実行する。
 
@@ -45,3 +46,5 @@ HIDイベントを送信する直前に記録する。キーウィンドウ待�
 2026-12-03 04:55:41.564 I  nehelper[227:5a1e] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground
 Local Network gate passed: helper chose Don’t Allow.
 ```
+
+現在のゲストは新しいUUIDにも保存済みの拒否を適用してダイアログを表示せず、設計判断により上記の記録を検証結果として新規ゲストでの試験を省略したため、ダイアログを表示するゲストでヘルパーの応答直後に同じビルドでゲートを再実行する挙動は未確認である。
