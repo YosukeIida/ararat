@@ -16,21 +16,18 @@
 ## チェックの実行
 
 `guest-u16matrix.sh` が開発用バンドル（`net.iodine2.ararat`）を配置し、`ararat-test-sign` で署名する。
-CDHashが未登録の場合、同じランナーがゲストのGUIセッションで `vm-local-network-setup.sh` を実行する。
+`guest-u16matrix.sh` と `guest-exitchecks.sh` は、チェックの開始前に、ステージにある `vm-local-network-setup.sh` をゲストのGUIセッションで毎回実行する。
 ヘルパーは一時プロファイルと一時ワークスペース、モックキーチェーンを使ってAraratを起動し、ゲストのゲートウェイを指すURLを開く。
-Araratの英語版ローカルネットワーク確認ダイアログで **Don't Allow** を押し、セットアップ用プロセスを終了する。
-その後、スクリプトはCDHashを `~/Library/Application Support/Ararat VM Checks/Local Network/` 以下に記録する。
+確認を終えると、セットアップ用プロセスを終了する。
 
-`guest-u16matrix.sh` と `guest-exitchecks.sh` は、ステージに `vm-local-network-check.sh` があり、CDHashが記録済みの場合にチェックを開始する。
-セットアップが失敗した場合は、表示された問題を解消してゲストのGUIセッションから再試行する。
-macOSが、新しいCDHashに対して保存済みの拒否を適用する場合がある。
-ダイアログが出なければ、セットアップは新しいCDHashを記録せずに終了する。
-未回答のビルドを個別にセットアップするには、`bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app` を実行する。
+ヘルパーがAraratの英語版ローカルネットワーク確認ダイアログで **Don't Allow** を押してダイアログが閉じるか、
+今回の実行中に `nehelper` が `net.iodine2.ararat` に保存済みの拒否を適用したとログに記録すれば、チェックを開始する。
+どちらも確認できなければ、エラーを表示して終了する。
+ゲストのGUIセッションで個別に確認するには、`bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app` を実行する。
 
 LANへのアクセスを許可する場合は、Araratのスイッチを入れる。macOS 26.4で未回答の状態に戻すには、
 回答前のゲストのスナップショットに戻すか、新しいゲストユーザーを使う。macOS 27.2以降では、
 ローカルネットワーク設定から該当するアプリの項目を削除する。
-権限の設定を変更または初期化したときは、該当するCDHashの記録を削除する。次回実行時にセットアップが必要になる。
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
 キーウィンドウ待ちがタイムアウトしたときは、macOSから取得できた別アプリのウィンドウ名と所有者を

@@ -120,7 +120,7 @@ struct LocalNetworkSetup {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(25))
         var pressed = false
-        var problem = "No matching Ararat Local Network alert appeared."
+        var problem: String?
         while clock.now < deadline, !browser.isTerminated {
             let buttons = denyButtons()
             if buttons.count > 1 {
@@ -130,7 +130,9 @@ struct LocalNetworkSetup {
             if let button = buttons.first {
                 let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
                 pressed = result == .success
-                problem = "Could not deny Ararat Local Network access (AX error \(result.rawValue))."
+                if !pressed {
+                    problem = "Could not deny Ararat Local Network access (AX error \(result.rawValue))."
+                }
                 break
             }
             try? await Task.sleep(for: .milliseconds(250))
@@ -142,7 +144,9 @@ struct LocalNetworkSetup {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             pressed = denyButtons().isEmpty
-            problem = "The Ararat Local Network alert remained open after Don't Allow."
+            if !pressed {
+                problem = "The Ararat Local Network alert remained open after Don't Allow."
+            }
         }
 
         if !browser.isTerminated {
@@ -162,7 +166,7 @@ struct LocalNetworkSetup {
                 fail("The setup instance of Ararat did not quit.")
             }
         }
-        guard pressed else { fail(problem) }
-        print("denied")
+        if let problem { fail(problem) }
+        print(pressed ? "denied" : "no-alert")
     }
 }
