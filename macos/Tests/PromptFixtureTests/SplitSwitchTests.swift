@@ -329,6 +329,13 @@ func regularWindowRowsPreserveAllUnrelatedRecords() {
         Runtime.checkIncognitoRegularWindowRows(before: before, during: open, after: closed, window: "child", item: "new")
     }
     #expect(check(during, after))
+    let frame = ["last_closed_window", "workspace", #"{"x":0,"y":0,"width":800,"height":600}"#]
+    #expect(check(during, after + [frame]))
+    #expect(!check(during + [frame], after + [frame]))
+    #expect(!check(during, after + [frame, frame]))
+    let updatedFrame = ["last_closed_window", "workspace", #"{"x":10,"y":0,"width":800,"height":600}"#]
+    #expect(checkRowsAfterRegularClose(after + [frame], after + [updatedFrame]))
+    #expect(!checkRowsAfterRegularClose(after + [frame], after))
     #expect(!check(during + [["item", "private", "leaked"]], after))
     #expect(!check(during, after + [window]))
     #expect(!check(during, [["item", "existing", "changed"]] + Array(after.dropFirst())))

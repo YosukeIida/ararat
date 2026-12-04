@@ -126,6 +126,7 @@ public final class CommandBarController {
     public var now: () -> Date = { Date() }
     public private(set) var openedAt: Date?
     private var store: CommandBarStore?
+    public var hasStore: Bool { store != nil }
     public var privateWindow = false
     public var onQuery: (String, Int) -> Void = { _, _ in }
     public private(set) var queryGeneration = 0

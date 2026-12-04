@@ -61,3 +61,15 @@ func quitRowsRejectOtherWindowWrites(_ field: String) throws {
     #expect(!quitRowsUnchanged([["window", "w", "invalid"]], [["window", "w", "{}"]]))
     #expect(!quitRowsUnchanged([["window"]], [["window"]]))
 }
+
+@Test
+func quitCancelRecordsOnlyTheSpaceItLeft() {
+    let before = [["window", "w", #"{"shown_space":"empty","selected":null,"departure_selections":{"other":"tab"}}"#]]
+    func after(_ departures: String) -> [[String]] {
+        [["window", "w", "{\"shown_space\":\"other\",\"selected\":\"tab\",\"departure_selections\":\(departures)}"]]
+    }
+    #expect(checkDepartureSelection(before, after(#"{"other":"tab","empty":null}"#), windowID: "w"))
+    #expect(!checkDepartureSelection(before, after(#"{"other":"tab"}"#), windowID: "w"))
+    #expect(!checkDepartureSelection(before, after(#"{"other":"tab","empty":"tab"}"#), windowID: "w"))
+    #expect(!checkDepartureSelection(before, after(#"{"other":null,"empty":null}"#), windowID: "w"))
+}
