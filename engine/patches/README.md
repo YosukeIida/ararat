@@ -6,17 +6,14 @@ come from the commits below.
 
 | Source | Commit | Chromium |
 |---|---|---|
-| ungoogled-software/ungoogled-chromium, pull request #4032 (merged 2026-11-04, tag `157.0.8103.38-1`) | de09e0c70c6bc1ac83d4ecdfd0e82c7e250c9a3c | 157.0.8103.38 |
+| ungoogled-software/ungoogled-chromium (`158.0.8127.107-1`) | 643d2e496b5d3ba60edac287e2fd9a04c8d08dbf | 158.0.8127.107 |
 | ungoogled-software/ungoogled-chromium-macos | 31f01756a43d55b2c4211e73ca329bfab4ebfcb2 | 156.0.8078.79 |
 
-The generic patches are byte-for-byte copies of that pull request's head,
-which targets 157.0.8103.38 and applies to our 157.0.8103.39 without fuzz;
-the merge commit equals the vendored head, so re-vendoring is unnecessary. Of the two macOS
-patches, `add-local-network-usage-description.patch` is a copy and
-`disable-crashpad-handler.patch` is rebased by hand onto 157 (crashpad's
-`InitialStart` gained an `embedder_port` parameter): it keeps the original's
-effect, `InitialStart` returns an empty send right and `StartHandler` returns
-false.
+The generic patches are byte-for-byte copies of the 158.0.8127.107-1 tag.
+Of the two macOS patches, `add-local-network-usage-description.patch` is a
+copy. `disable-crashpad-handler.patch` was rebased by hand for the
+`InitialStart` signature in 157 and also applies to 158.0.8127.107.
+`InitialStart` returns an empty send right and `StartHandler` returns false.
 
 Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 `ungoogled/generic/LICENSE` and `ungoogled/macos/LICENSE`.
@@ -31,6 +28,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ungoogled/generic/core/iridium-browser/safe_browsing-disable-incident-reporting.patch` | generic, core/iridium-browser |
 | `ungoogled/generic/core/ungoogled-chromium/disable-crash-reporter.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-google-host-detection.patch` | generic, core |
+| `ararat/components-unittests-variations-header.patch` | ours, defines the header name only in `components_unittests` |
 | `ungoogled/generic/core/ungoogled-chromium/toggle-translation-via-switch.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-profile-avatar-downloading.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-gcm.patch` | generic, core |

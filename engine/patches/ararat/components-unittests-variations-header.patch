@@ -1,0 +1,25 @@
+# disable-google-host-detection removes the header definition from Chromium.
+# PersonalContextFetcherTest still links against it even when only history
+# suites run, so define it in the components_unittests executable.
+diff --git a/components/BUILD.gn b/components/BUILD.gn
+--- a/components/BUILD.gn
++++ b/components/BUILD.gn
+@@ -105,6 +105,8 @@
+ test("components_unittests") {
+   use_xvfb = use_xvfb_in_this_config
+ 
++  sources = [ "variations/net/ararat_variations_test_support.cc" ]
++
+   if (is_android || is_linux || is_chromeos || is_mac || is_win || is_fuchsia) {
+     # Ideally these would be added to the specific :unit_tests targets they are
+     # relevant for. Please try to do this rather than add to this list.
+diff --git a/components/variations/net/ararat_variations_test_support.cc b/components/variations/net/ararat_variations_test_support.cc
+new file mode 100644
+--- /dev/null
++++ b/components/variations/net/ararat_variations_test_support.cc
+@@ -0,0 +1,5 @@
++namespace variations {
++
++extern const char kClientDataHeader[] = "X-Client-Data";
++
++}  // namespace variations
