@@ -21,6 +21,7 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ungoogled/generic/core/iridium-browser/safe_browsing-disable-incident-reporting.patch` | generic, core/iridium-browser |
 | `ungoogled/generic/core/ungoogled-chromium/disable-crash-reporter.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-google-host-detection.patch` | generic, core |
+| `ararat/components-unittests-variations-header.patch` | 独自、ヘッダー名を `components_unittests` 内だけで定義 |
 | `ungoogled/generic/core/ungoogled-chromium/toggle-translation-via-switch.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-profile-avatar-downloading.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-gcm.patch` | generic, core |

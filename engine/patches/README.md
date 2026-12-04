@@ -28,6 +28,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ungoogled/generic/core/iridium-browser/safe_browsing-disable-incident-reporting.patch` | generic, core/iridium-browser |
 | `ungoogled/generic/core/ungoogled-chromium/disable-crash-reporter.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-google-host-detection.patch` | generic, core |
+| `ararat/components-unittests-variations-header.patch` | ours, defines the header name only in `components_unittests` |
 | `ungoogled/generic/core/ungoogled-chromium/toggle-translation-via-switch.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-profile-avatar-downloading.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-gcm.patch` | generic, core |
