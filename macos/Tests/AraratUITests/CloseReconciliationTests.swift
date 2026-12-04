@@ -54,7 +54,7 @@ func missingBulkAndSplitTabsSettleTheirClosesAndDrainHeldPurges(split: Bool) asy
     let change = try store.makeSplit(windowId: "one", draggedId: second, targetId: first, side: .right)
     let ids = [first, second]
     let tabs = try ids.map { id -> LiveTab in
-        let command = try store.liveOpen(item: id, url: "https://example.test/")
+        let command = try store.liveOpen(windowId: "one", item: id, url: "https://example.test/")
         return LiveTab(offTheRecord: false, profile: .default, liveId: command.id, item: id,
                        opener: nil, navigated: true, url: "https://example.test/", title: nil)
     }

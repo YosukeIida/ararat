@@ -657,12 +657,6 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 if CommandLine.arguments.contains("--ararat-check=close") {
                     FileHandle.standardError.write(Data("ararat-trace: select-open=\(needsOpen)\n".utf8))
                 }
-                let command = try needsOpen
-                    ? store.liveOpen(item: id, url: url)
-                    : store.liveActivate(item: id)
-                if needsOpen { self.traceLittleWindow("reserve source=select item=\(id) command=\(command.id)") }
-                if !needsOpen { _ = store.liveSelectionIntent(commandId: command.id, windowId: self.windowID) }
-                self.pendingSelectionCommands.insert(command.id)
                 func leaves(_ pane: SplitPane) -> [SplitPane] {
                     if pane.kind == .tab { return [pane] }
                     return pane.children.flatMap(leaves)
@@ -678,7 +672,6 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     }
                 } ?? false
                 let lone = Self.takesLoneMember(wholeSplit: wholeSplit, drawingSplit: drawing, split: split?.id, remoteSibling: remote)
-                self.tracePrivate("select decision item=\(id) generation=\(generation) whole=\(wholeSplit) drawing=\(drawing ?? "nil") split=\(split?.id ?? "nil") remoteSibling=\(remote) lone=\(lone) owner=\(store.liveWindow(item: id) ?? "nil") selected=\(snapshot.selectedId ?? "nil") needsOpen=\(needsOpen) command=\(command.id) profile=\(selectedProfile ?? "nil") space=\(selectedSpace ?? "nil")")
                 // A member taken alone is this window's row from now on, whatever the engine's
                 // handoff takes: the core selection is written here, as a restored selection is,
                 // so the row is selected and its page shown while the tab comes over (U25d S4).
@@ -695,6 +688,13 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     }
                     loneSnapshot = store.snapshot(windowId: self.windowID)
                 }
+                let command = try needsOpen
+                    ? store.liveOpen(windowId: self.windowID, item: id, url: url)
+                    : store.liveActivate(item: id)
+                if needsOpen { self.traceLittleWindow("reserve source=select item=\(id) command=\(command.id)") }
+                if !needsOpen { _ = store.liveSelectionIntent(commandId: command.id, windowId: self.windowID) }
+                self.pendingSelectionCommands.insert(command.id)
+                self.tracePrivate("select decision item=\(id) generation=\(generation) whole=\(wholeSplit) drawing=\(drawing ?? "nil") split=\(split?.id ?? "nil") remoteSibling=\(remote) lone=\(lone) owner=\(store.liveWindow(item: id) ?? "nil") selected=\(snapshot.selectedId ?? "nil") needsOpen=\(needsOpen) command=\(command.id) profile=\(selectedProfile ?? "nil") space=\(selectedSpace ?? "nil")")
                 let siblings = lone ? [] : split.map { leaves($0).filter { $0.id != id } } ?? []
                 DispatchQueue.main.async {
                     guard !self.selectionClosed, let host = self.host, !host.isClosing(), !host.isClosingAll() else {
@@ -931,7 +931,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 for entry in urls {
                     let current = try store.createTab(windowId: self.windowID, url: entry.url)
                     if let id = current.selectedId {
-                        let command = try store.liveOpen(item: id, url: entry.url)
+                        let command = try store.liveOpen(windowId: self.windowID, item: id, url: entry.url)
                         self.traceLittleWindow("reserve source=external item=\(id) command=\(command.id)")
                         self.pendingSelectionCommands.insert(command.id)
                         commands.append((command, entry.untrusted))
@@ -956,7 +956,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                       current.spaces.first(where: { $0.id == expectedSpace })?.profileName == profile else { return }
                 let snapshot = try store.createTab(windowId: self.windowID, url: url)
                 guard let item = snapshot.selectedId else { return }
-                let command = try store.liveOpen(item: item, url: url)
+                let command = try store.liveOpen(windowId: self.windowID, item: item, url: url)
                 self.traceLittleWindow("reserve source=open-command item=\(item) command=\(command.id)")
                 self.pendingSelectionCommands.insert(command.id)
                 DispatchQueue.main.async {
@@ -1821,7 +1821,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     }
                     guard let url = pane.url else { continue }
                     do {
-                        let command = try store.liveOpen(item: pane.id, url: url)
+                        let command = try store.liveOpen(windowId: self.windowID, item: pane.id, url: url)
                         self.traceLittleWindow("reserve source=split-sibling item=\(pane.id) command=\(command.id)")
                         self.pendingSelectionCommands.insert(command.id)
                         commands.append(command)

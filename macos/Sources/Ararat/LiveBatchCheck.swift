@@ -76,7 +76,7 @@ extension Runtime {
             }
             do {
                 for id in ["expired", "pinned"] {
-                    let command = try adapter.session.queue.sync { try adapter.session.store!.liveOpen(item: id, url: "about:blank?\(id)") }
+                    let command = try adapter.session.queue.sync { try adapter.session.store!.liveOpen(windowId: windowID, item: id, url: "about:blank?\(id)") }
                     guard host.openBackgroundURL("about:blank?\(id)", commandId: command.id, itemId: id, profile: "Default", historyStamp: check.expiredAt) else {
                         mark("loaded", false); finish(); return
                     }

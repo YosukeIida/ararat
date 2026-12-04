@@ -282,7 +282,7 @@ func workspaceBatchEditsPublishCommittedSnapshotsWhenLiveTabsAreMissing() async 
     _ = try store.importArcSidebar(windowId: "batch", json: json, windowsJson: nil, keyBindingsJson: nil, linkRoutingJson: nil, ownerProfile: nil)
     var reports: [String] = []
     let adapter = WorkspaceAdapter(windowID: "batch", session: session, report: { reports.append(String(describing: $0)) })
-    let archivedLive = try store.liveOpen(item: "tab-spec", url: "https://archive.test/")
+    let archivedLive = try store.liveOpen(windowId: "batch", item: "tab-spec", url: "https://archive.test/")
     let archived: WorkspaceSnapshot? = try await archiveValue { adapter.autoArchive(now: UInt64.max, completion: $0) }
     #expect(archived?.archive.contains { $0.id == "tab-spec" } == true)
     #expect(store.liveTab(item: "tab-spec") == nil)
@@ -293,7 +293,7 @@ func workspaceBatchEditsPublishCommittedSnapshotsWhenLiveTabsAreMissing() async 
     #expect(reports.count == 1)
     let created = try store.createTab(windowId: "batch", url: "https://delete.test/")
     let deletedID = try #require(created.selectedId)
-    let deletedLive = try store.liveOpen(item: deletedID, url: "https://delete.test/")
+    let deletedLive = try store.liveOpen(windowId: "batch", item: deletedID, url: "https://delete.test/")
     let deleted = try await archiveValue { adapter.deleteSpace(id: "space-work", completion: $0) }
     #expect(deleted.archive.isEmpty)
     #expect(deleted.shownSpaceId == "space-home")

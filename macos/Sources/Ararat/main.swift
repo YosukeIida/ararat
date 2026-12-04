@@ -1955,6 +1955,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var crashRecoveryAcknowledged = false
   var launchRestoreWindows: [KeptWindow] = []
   var relaunchWindowsCheck: RelaunchWindowsCheck?
+  var relaunchEmptySelectionCheck = RelaunchEmptySelectionCheck()
   var windowPlacementObservers: [NSObjectProtocol] = []
   var lastWindowFrame: NSRect?
 
@@ -3921,10 +3922,17 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
                 let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
                 let row = space.today.first(where: { $0.id == id }), row.url == tab.url,
                 let records = captureCheckRows(), host.checkStockBrowsers() == 0 {
-        let ready: [String: Any] = ["ready": true, "space": space.id, "selected": id,
+        var ready: [String: Any] = ["ready": true, "space": space.id, "selected": id,
                                     "url": tab.url, "items": space.today.map(\.id),
                                     "records": records.map { Array($0.prefix(2)) },
                                     "entry_count": tab.entryCount, "can_go_back": tab.canGoBack]
+        if relaunchMode == "relaunch" {
+          do { ready["empty_window"] = try RelaunchEmptySelectionCheck.seed(self) }
+          catch {
+            finishBrowserCheck(ok: false, values: ["error": "empty selection fixture: \(error)"])
+            return
+          }
+        }
         let validHistory = tab.entryCount == 2 && tab.canGoBack
         browserCheckPhase = 4
         tab.checkFlushHistory { written in
@@ -3991,12 +3999,21 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
     let crashExpected = CommandLine.arguments.contains("--ararat-relaunch-mode=crash")
     let crashCorrect = lastCrashed == crashExpected && !waiting
-    finishBrowserCheck(ok: allPresent && othersUnloaded && historyRestored && crashCorrect && stock == 0 && browserViews == 0,
+    var emptySelectionOK = true
+    if relaunchMode == "relaunch" {
+      guard let emptyWindow = expected["empty_window"] as? String else {
+        finishBrowserCheck(ok: false, values: ["error": "missing empty window ID"]); return
+      }
+      guard let result = relaunchEmptySelectionCheck.verify(self, windowID: emptyWindow) else { return }
+      emptySelectionOK = result
+    }
+    finishBrowserCheck(ok: allPresent && othersUnloaded && historyRestored && crashCorrect && stock == 0 && browserViews == 0 && emptySelectionOK,
                        values: ["space_restored": true, "selected_live": true, "url_restored": true,
                                 "committed_records_present": allPresent, "others_unloaded": othersUnloaded,
                                 "history_restored": historyRestored, "entry_count": tab.entryCount,
                                 "can_go_back": tab.canGoBack, "last_exit_crashed": lastCrashed,
-                                "waiting_for_ack": waiting, "stock_browsers": stock, "browser_views": browserViews])
+                                "waiting_for_ack": waiting, "stock_browsers": stock, "browser_views": browserViews,
+                                "empty_selection_checks": relaunchEmptySelectionCheck.conditions])
   }
 
   func browserCheckTick() {

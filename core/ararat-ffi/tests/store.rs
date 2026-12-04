@@ -67,7 +67,7 @@ fn reimport_keeps_a_mapped_tab_open() {
     let url = "https://mail.example.com/".to_string();
     assert!(import().spaces[0].favorites[0].unloaded);
     store.show_space("window".into(), "space-work".into()).unwrap();
-    let open = store.live_open(item.clone(), url).unwrap();
+    let open = store.live_open("window".into(), item.clone(), url).unwrap();
     store.live_apply(LiveTransaction { off_the_record: false, epoch: 1, rev: 0, cause: LiveCause::Engine,
         strips: vec![LiveStrip { window: "window".into(), tabs: vec![LiveTab {
             off_the_record: false, profile: Profile::Default, live_id: open.id.clone(), item: Some(item.clone()),
@@ -94,7 +94,7 @@ fn cancelled_close_is_flushed_and_does_not_release_a_history_purge() {
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
     let item = store.create_tab("one".into(), "https://stay.example/".into()).unwrap().selected_id.unwrap();
-    let open = store.live_open(item.clone(), "https://stay.example/".into()).unwrap();
+    let open = store.live_open("one".into(), item.clone(), "https://stay.example/".into()).unwrap();
     store.live_apply(LiveTransaction { off_the_record: false, epoch: 1, rev: 0, cause: LiveCause::Engine,
         strips: vec![LiveStrip { window: "one".into(), tabs: vec![LiveTab {
             off_the_record: false, profile: Profile::Default, live_id: open.id.clone(), item: Some(item.clone()),
@@ -116,7 +116,7 @@ fn cancelled_close_is_flushed_and_does_not_release_a_history_purge() {
     assert_eq!(store.pending_history_purges().unwrap().len(), 1);
     let prior_purge = store.pending_history_purges().unwrap()[0].id.clone();
     store.restore_item("one".into(), item.clone()).unwrap();
-    store.live_open(item.clone(), "https://stay.example/".into()).unwrap();
+    store.live_open("one".into(), item.clone(), "https://stay.example/".into()).unwrap();
     let close = store.live_archive(item.clone()).unwrap();
     assert_eq!(store.pending_history_purges().unwrap().iter().map(|purge| &purge.id).collect::<Vec<_>>(), vec![&prior_purge]);
     assert_eq!(store.history_admission(item).purges.len(), 1);
@@ -389,11 +389,12 @@ fn split_layout_projects_nested_panes_and_persists_factors() {
 fn space_switch_reopens_a_split_with_only_unloaded_members() {
     let path = fresh_db("unloaded-split-switch");
     let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
+    ws.select_item("test", "tab-a").unwrap();
+    ws.show_space("test", "space-home").unwrap();
     for id in ["tab-a", "tab-b"] { ws.items.get_mut(id).unwrap().lifecycle = ararat_core::model::Lifecycle::Unloaded; }
     let (disk, _) = Store::open(&path).unwrap();
     disk.write(ws.to_ops()); disk.flush().unwrap(); drop(disk);
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.show_space("test".into(), "space-home".into()).unwrap();
     let selected = store.show_space_selecting("test".into(), "space-work".into()).unwrap();
     assert_eq!(selected.selected_id.as_deref(), Some("tab-a"));
     assert!(!selected.spaces[0].today.iter().find(|row| row.id == "tab-b").unwrap().unloaded);
@@ -431,8 +432,8 @@ fn closing_a_live_split_returns_close_commands_for_all_members() {
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None, None).unwrap();
     store.select_item("test".into(), "split-1".into()).unwrap();
-    let a = store.live_open("tab-a".into(), "https://a.example.com".into()).unwrap();
-    let b = store.live_open("tab-b".into(), "https://b.example.com".into()).unwrap();
+    let a = store.live_open("test".into(), "tab-a".into(), "https://a.example.com".into()).unwrap();
+    let b = store.live_open("test".into(), "tab-b".into(), "https://b.example.com".into()).unwrap();
     let targets = store.live_close_split("split-1".into()).unwrap();
     assert_eq!(targets.len(), 2);
     assert!(targets.iter().any(|target| target.live_id == a.id && target.command.item == "tab-a"));
@@ -1708,8 +1709,8 @@ fn live_auto_archive_returns_close_targets_and_the_committed_snapshot() {
     let path = fresh_db("live-auto-archive");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     let before = store.import_arc_sidebar("one".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
-    let a = store.live_open("tab-a".into(), "https://a.test/".into()).unwrap();
-    let pin = store.live_open("tab-spec".into(), "https://pin.test/".into()).unwrap();
+    let a = store.live_open("one".into(), "tab-a".into(), "https://a.test/".into()).unwrap();
+    let pin = store.live_open("one".into(), "tab-spec".into(), "https://pin.test/".into()).unwrap();
     store.select_item("one".into(), "tab-b".into()).unwrap();
     let batch = store.live_auto_archive("one".into(), u64::MAX).unwrap().unwrap();
     assert_eq!(batch.targets.len(), 1);
@@ -1730,9 +1731,9 @@ fn live_delete_shown_space_returns_only_its_loaded_rows_and_the_neighbour_snapsh
     let path = fresh_db("live-delete-space");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     store.import_arc_sidebar("one".into(), today_fixture(), None, None, None, None, None).unwrap();
-    let a = store.live_open("tab-a".into(), "https://a.test/".into()).unwrap();
-    let pin = store.live_open("tab-spec".into(), "https://pin.test/".into()).unwrap();
-    let favorite = store.live_open("tab-mail".into(), "https://favorite.test/".into()).unwrap();
+    let a = store.live_open("one".into(), "tab-a".into(), "https://a.test/".into()).unwrap();
+    let pin = store.live_open("one".into(), "tab-spec".into(), "https://pin.test/".into()).unwrap();
+    let favorite = store.live_open("one".into(), "tab-mail".into(), "https://favorite.test/".into()).unwrap();
     let batch = store.live_delete_space("one".into(), "space-work".into()).unwrap();
     let mut ids: Vec<_> = batch.targets.iter().map(|target| target.live_id.clone()).collect();
     ids.sort();

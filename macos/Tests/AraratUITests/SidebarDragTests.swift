@@ -954,7 +954,7 @@ func editRepliesKeepSelectionPublishedBeforeDelivery(route: String) async throws
     }
     switch route {
     case "moveIfLive":
-        let live = try session.queue.sync { try session.store!.liveOpen(item: id, url: "about:blank") }
+        let live = try session.queue.sync { try session.store!.liveOpen(windowId: "organize", item: id, url: "about:blank") }
         sidebar.onMove = { item, container, index, openFolder, completion in
             adapter.moveIfLive(id: item, container: container, index: index, openFolder: openFolder, expectedLive: live.id) { result in
                 guard case .success(let snapshot?) = result else { Issue.record("live move unexpectedly failed"); replies.continuation.finish(); return }

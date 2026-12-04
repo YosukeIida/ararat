@@ -152,7 +152,7 @@ pub struct Item {
     pub archive: Option<ArchiveInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowState {
     pub id: Id,
     pub shown_space: Option<Id>,
@@ -162,6 +162,9 @@ pub struct WindowState {
     pub space_history: Vec<Id>,
     #[serde(default)]
     pub departure_selections: HashMap<Id, Option<Id>>,
+    // Pending Opens are process-local, so write identities need not survive a restart either.
+    #[serde(skip)]
+    pub selection_writes: SelectionWrites,
     // Why the field: the kept-records query orders launch and reopen adoption by it, so
     // every write of the record stamps its instant (shown-space change, selection,
     // creation). `default` reads records stored before the field existed.
@@ -173,6 +176,27 @@ pub struct WindowState {
     pub sidebar_width: Option<f64>,
     #[serde(default)]
     pub sidebar_hidden: bool,
+}
+
+impl PartialEq for WindowState {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.shown_space == other.shown_space
+            && self.selected == other.selected
+            && self.history == other.history
+            && self.space_history == other.space_history
+            && self.departure_selections == other.departure_selections
+            && self.changed_at == other.changed_at
+            && self.frame == other.frame
+            && self.sidebar_width == other.sidebar_width
+            && self.sidebar_hidden == other.sidebar_hidden
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SelectionWrites {
+    pub(crate) current: u64,
+    pub(crate) departures: HashMap<Id, u64>,
 }
 
 /// The Little Window's frame on this device (U27h D8). The Open-in default and close-after

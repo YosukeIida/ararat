@@ -39,7 +39,7 @@ func todayCheckWaitsForTheRestoredSidebarBeforePressingClearAgain(inSplit: Bool)
         _ = try store.makeSplit(windowId: runtime.windowID, draggedId: other, targetId: kept, side: .right)
     }
     let splitId = store.splitLayout(itemId: kept)?.id
-    let live = try store.liveOpen(item: kept, url: "https://stay.example/")
+    let live = try store.liveOpen(windowId: runtime.windowID, item: kept, url: "https://stay.example/")
     _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
         strips: [LiveStrip(window: runtime.windowID, tabs: [LiveTab(offTheRecord: false, profile: .default,
             liveId: live.id, item: kept, opener: nil, navigated: false, url: nil, title: nil)], active: live.id)]))
@@ -134,7 +134,7 @@ func todayCheckCountsTheRetainedPaneAsOneSplitArchiveEntry(screen: Bool) throws 
     let other = try #require(store.createTab(windowId: runtime.windowID, url: "https://leave.test").selectedId)
     _ = try store.makeSplit(windowId: runtime.windowID, draggedId: other, targetId: kept, side: .right)
     let split = try #require(store.splitLayout(itemId: kept)?.id)
-    let live = try store.liveOpen(item: kept, url: "https://stay.test")
+    let live = try store.liveOpen(windowId: runtime.windowID, item: kept, url: "https://stay.test")
     _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
         strips: [LiveStrip(window: runtime.windowID, tabs: [LiveTab(offTheRecord: false, profile: .default,
             liveId: live.id, item: kept, opener: nil, navigated: false, url: nil, title: nil)], active: live.id)]))

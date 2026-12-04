@@ -92,6 +92,12 @@ struct CancelledClose {
     space: Option<Id>,
 }
 
+#[derive(Debug)]
+struct OpenSelection {
+    window: Id,
+    write: u64,
+}
+
 impl From<crate::edit::EditError> for LiveError {
     fn from(error: crate::edit::EditError) -> Self {
         LiveError(error.0)
@@ -104,6 +110,7 @@ pub struct Live {
     reverse: HashMap<Id, Id>,
     windows: HashMap<Id, Id>,
     pending: HashMap<Id, (CommandKind, Id)>,
+    open_selections: HashMap<Id, OpenSelection>,
     close_undo: HashMap<Id, CancelledClose>,
     selection_intents: HashMap<Id, Id>,
     epoch: Option<u64>,
@@ -209,6 +216,16 @@ impl Live {
         self.pending.insert(command.id.clone(), (command.kind, command.item.clone()));
     }
 
+    pub fn open_sent(&mut self, workspace: &Workspace, command: &Command, window: &str) {
+        self.command_sent(command);
+        if let Some(state) = workspace.windows.get(window).filter(|state| state.selected.as_ref() == Some(&command.item)) {
+            self.open_selections.insert(command.id.clone(), OpenSelection {
+                window: window.into(),
+                write: state.selection_writes.current,
+            });
+        }
+    }
+
     pub fn selection_intent(&mut self, command_id: &str, window: &str) -> bool {
         if !self.pending.get(command_id).is_some_and(|(kind, _)| *kind == CommandKind::Activate) { return false; }
         let superseded: Vec<_> = self.selection_intents.iter().filter(|(id, owner)| owner.as_str() == window && id.as_str() != command_id)
@@ -228,8 +245,9 @@ impl Live {
             return (true, Vec::new());
         }
         let mut ops = Vec::new();
+        let selection = self.open_selections.remove(command_id);
         let cancelled = Self::cancel_open(workspace, command_id, &mut self.map, &mut self.reverse,
-                          &mut self.windows, &mut self.pending, &mut ops);
+                          &mut self.windows, &mut self.pending, selection, &mut ops);
         (cancelled, ops)
     }
 
@@ -266,6 +284,7 @@ impl Live {
                     let Op::Put(Record::Window(after)) = &expected else { continue };
                     if before.selected.as_deref() == Some(&item) && state.selected == after.selected {
                         state.selected = Some(item.clone());
+                        state.selection_writes.current = before.selection_writes.current;
                     }
                     if before.history.contains(&item) && !state.history.contains(&item) {
                         let index = before.history.iter().position(|id| id == &item).unwrap().min(state.history.len());
@@ -312,6 +331,7 @@ impl Live {
         reverse: &mut HashMap<Id, Id>,
         windows: &mut HashMap<Id, Id>,
         pending: &mut HashMap<Id, (CommandKind, Id)>,
+        selection: Option<OpenSelection>,
         ops: &mut Vec<Op>,
     ) -> bool {
         let Some((CommandKind::Open, item)) = pending.get(command_id).cloned() else {
@@ -331,9 +351,33 @@ impl Live {
                 matches!(tab.kind, ItemKind::Tab { .. }) && tab.lifecycle == Lifecycle::Open) {
                 tab.lifecycle = Lifecycle::Unloaded;
                 ops.push(Op::Put(Record::Item(tab.clone())));
+                if let Some(selection) = selection {
+                    ops.extend(Self::cancel_open_selection(workspace, &item, selection));
+                }
             }
         }
         true
+    }
+
+    fn cancel_open_selection(workspace: &mut Workspace, item: &str, selection: OpenSelection) -> Vec<Op> {
+        let Some(mut state) = workspace.windows.get(&selection.window).cloned() else { return Vec::new(); };
+        let mut changed = false;
+        if state.selected.as_deref() == Some(item) && state.selection_writes.current == selection.write {
+            state.select(None);
+            changed = true;
+        }
+        for (space, remembered) in &mut state.departure_selections {
+            if remembered.as_deref() == Some(item) && state.selection_writes.departures.get(space) == Some(&selection.write) {
+                *remembered = None;
+                state.selection_writes.departures.remove(space);
+                changed = true;
+            }
+        }
+        if !changed { return Vec::new(); }
+        state.changed_at = workspace.lifecycle_time();
+        let op = Op::Put(Record::Window(state));
+        workspace.apply(&op);
+        vec![op]
     }
 
     /// Activates a live tab. The selection is recorded when the engine's transaction
@@ -657,6 +701,7 @@ impl Live {
             self.reverse = next_reverse;
             self.windows = next_windows;
             self.pending = next_pending;
+            self.open_selections.clear();
             self.close_undo.clear();
             self.selection_intents = next_intents;
             return (ops, outcome);
@@ -672,9 +717,10 @@ impl Live {
             next_intents.remove(id).and_then(|window| self.pending.get(id).map(|(_, item)| (window, item.clone())))
         } else { None };
         if let Cause::Command(id) = &transaction.cause {
+            let selection = self.open_selections.remove(id);
             if !reported.contains(id) && next_pending.get(id).is_some_and(|(kind, _)| *kind == CommandKind::Open) {
                 Self::cancel_open(&mut next, id, &mut next_map, &mut next_reverse,
-                                  &mut next_windows, &mut next_pending, &mut ops);
+                                  &mut next_windows, &mut next_pending, selection, &mut ops);
             } else {
                 next_pending.remove(id);
             }
