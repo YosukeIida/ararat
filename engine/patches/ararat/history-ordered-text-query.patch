@@ -1,8 +1,8 @@
 diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
-index 34590cb..5110508 100644
+index 34590cb..51ea5fe 100644
 --- a/components/history/core/browser/history_backend.cc
 +++ b/components/history/core/browser/history_backend.cc
-@@ -3067,29 +3067,30 @@ std::vector<URLResult> HistoryBackend::QueryHistoryBasicLegacy(
+@@ -3067,29 +3067,31 @@ std::vector<URLResult> HistoryBackend::QueryHistoryBasicLegacy(
  // Text-based querying of history.
  void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
                                        const QueryOptions& options,
@@ -17,7 +17,8 @@ index 34590cb..5110508 100644
 -        text_query, options.matching_algorithm.value_or(
 -                        query_parser::MatchingAlgorithm::DEFAULT));
 +                                      QueryResults* result,
-+                                      bool use_optimizations) {
++                                      bool use_optimizations,
++                                      size_t* ordered_matches_for_testing) {
 +  const auto algorithm = options.matching_algorithm.value_or(
 +      query_parser::MatchingAlgorithm::DEFAULT);
 +  const auto get_text_matches = [&] {
@@ -45,7 +46,7 @@ index 34590cb..5110508 100644
  
    const size_t max_results = options.max_count == 0
                                   ? std::numeric_limits<size_t>::max()
-@@ -3106,44 +3107,90 @@ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
+@@ -3106,44 +3108,93 @@ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
      }
    };
  
@@ -132,6 +133,9 @@ index 34590cb..5110508 100644
 +            visited_urls.insert(row.id());
 +            append_bounded(row);
 +          });
++      if (ordered_matches_for_testing) {
++        *ordered_matches_for_testing = visited_urls.size();
++      }
 +      use_original_order |= !succeeded;
 +    } else {
 +      std::vector<const URLRow*> newest_urls;
@@ -164,7 +168,7 @@ index 34590cb..5110508 100644
      use_original_order |=
          std::ranges::adjacent_find(matching_visits, std::equal_to{},
                                     &URLResult::visit_time) !=
-@@ -3152,6 +3199,9 @@ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
+@@ -3152,6 +3203,9 @@ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
                              use_original_order);
    }
    if (use_original_order) {
@@ -175,32 +179,39 @@ index 34590cb..5110508 100644
      for (const auto& url : text_matches) {
        append_visits(url);
 diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
-index 794aa61..721cb75 100644
+index 794aa61..119f666 100644
 --- a/components/history/core/browser/history_backend.h
 +++ b/components/history/core/browser/history_backend.h
-@@ -988,7 +988,8 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
+@@ -988,7 +988,9 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
                                                   const VisitSourceMap& sources);
    void QueryHistoryText(const std::u16string& text_query,
                          const QueryOptions& options,
 -                        QueryResults* result);
 +                        QueryResults* result,
-+                        bool use_optimizations = true);
++                        bool use_optimizations = true,
++                        size_t* ordered_matches_for_testing = nullptr);
  
    // Performs a brute force search over the database to find any host names that
    // match the `hostname_suffix` string. Returns any matches.
 diff --git a/components/history/core/browser/history_backend_unittest.cc b/components/history/core/browser/history_backend_unittest.cc
-index f029e96..8443c10 100644
+index f029e96..d2fd6c3 100644
 --- a/components/history/core/browser/history_backend_unittest.cc
 +++ b/components/history/core/browser/history_backend_unittest.cc
-@@ -503,6 +503,31 @@ class HistoryBackendTest : public HistoryBackendTestBase {
+@@ -503,6 +503,45 @@ class HistoryBackendTest : public HistoryBackendTestBase {
    ~HistoryBackendTest() override = default;
  
   protected:
 +  void ExpectFullTextSearch(const std::u16string& query,
 +                            const QueryOptions& options) {
++    auto actual = backend_->QueryHistory(query, options);
++    ExpectFullTextSearch(query, options, actual);
++  }
++
++  void ExpectFullTextSearch(const std::u16string& query,
++                            const QueryOptions& options,
++                            QueryResults& actual) {
 +    QueryResults reference;
 +    backend_->QueryHistoryText(query, options, &reference, false);
-+    auto actual = backend_->QueryHistory(query, options);
 +    ASSERT_EQ(actual.size(), reference.size());
 +    EXPECT_EQ(actual.reached_beginning(), reference.reached_beginning());
 +    for (size_t i = 0; i < actual.size(); ++i) {
@@ -217,6 +228,14 @@ index f029e96..8443c10 100644
 +    }
 +  }
 +
++  QueryResults QueryTextWithMatchCount(const std::u16string& query,
++                                       const QueryOptions& options,
++                                       size_t& matched_urls) {
++    QueryResults actual;
++    backend_->QueryHistoryText(query, options, &actual, true, &matched_urls);
++    return actual;
++  }
++
 +  void SetFirstRecordedTime(base::Time time) {
 +    backend_->first_recorded_time_ = time;
 +  }
@@ -224,14 +243,27 @@ index f029e96..8443c10 100644
    favicon::FaviconDatabase* favicon_db() {
      return backend_->favicon_backend_ ? backend_->favicon_backend_->db()
                                        : nullptr;
-@@ -2597,26 +2622,15 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
-   const auto check_results = [&](bool expect_fallback) {
+@@ -2594,29 +2633,27 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+   }
+   backend_->AddPagesWithDetails(urls, SOURCE_SAFARI_IMPORTED);
+ 
+-  const auto check_results = [&](bool expect_fallback) {
++  const auto check_results = [&](bool expect_fallback,
++                                 std::optional<size_t> expected_matches =
++                                     std::nullopt) {
      base::HistogramTester histogram_tester;
      QueryOptions options;
 -    auto reference = backend_->QueryHistory(u"history", options);
      options.max_count = 50;
 -    auto bounded = backend_->QueryHistory(u"history", options);
-+    ExpectFullTextSearch(u"history", options);
++    size_t matched_urls = 0;
++    auto actual = QueryTextWithMatchCount(u"history", options, matched_urls);
++    ASSERT_EQ(actual.size(), 50u);
++    EXPECT_FALSE(actual.reached_beginning());
++    if (expected_matches) {
++      EXPECT_EQ(matched_urls, *expected_matches);
++    }
++    ExpectFullTextSearch(u"history", options, actual);
      histogram_tester.ExpectUniqueSample(
          "Ararat.History.BoundedTextQueryFallback", expect_fallback, 1);
 -    ASSERT_GT(reference.size(), 51u);
@@ -253,7 +285,26 @@ index f029e96..8443c10 100644
    hidden.set_last_visit(now);
    const URLID hidden_id = backend_->db()->AddURL(hidden);
    ASSERT_NE(hidden_id, 0);
-@@ -2635,6 +2649,18 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+@@ -2627,7 +2664,17 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+     visit.source = SOURCE_BROWSED;
+     ASSERT_NE(backend_->db()->AddVisit(&visit), 0);
+   }
+-  check_results(false);
++  check_results(false, 51);
++
++  URLRow processed_stale;
++  ASSERT_NE(0, backend_->db()->GetRowForURL(urls[9].url(), &processed_stale));
++  processed_stale.set_last_visit(urls[50].last_visit());
++  ASSERT_TRUE(
++      backend_->db()->UpdateURLRow(processed_stale.id(), processed_stale));
++  check_results(false, 51);
++  processed_stale.set_last_visit(urls[9].last_visit());
++  ASSERT_TRUE(
++      backend_->db()->UpdateURLRow(processed_stale.id(), processed_stale));
+ 
+   // A newer visit on an unrelated URL cannot change the search results.
+   URLRow unrelated(GURL("https://example.test/unrelated"));
+@@ -2635,6 +2682,18 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
    backend_->AddPagesWithDetails({unrelated}, SOURCE_SAFARI_IMPORTED);
    unrelated.set_last_visit(now + base::Seconds(1));
    backend_->AddPagesWithDetails({unrelated}, SOURCE_SAFARI_IMPORTED);
@@ -272,7 +323,43 @@ index f029e96..8443c10 100644
    check_results(false);
  
    URLRow reimported = urls.back();
-@@ -2674,6 +2700,69 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+@@ -2653,7 +2712,7 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+   const auto stale_urls =
+       backend_->db()->GetURLsWithStaleLastVisit(urls[49].last_visit());
+   ASSERT_TRUE(stale_urls);
+-  EXPECT_TRUE(stale_urls->empty());
++  EXPECT_FALSE(stale_urls->contains(stored.id()));
+   check_results(false);
+ 
+   // Rows written before the import fix can still invalidate the cutoff.
+@@ -2667,13 +2726,94 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+   EXPECT_EQ(results[0].url(), reimported.url());
+   backend_->DeleteURL(reimported.url());
+ 
++  URLRow equal_cutoff(GURL("https://example.test/history/stale-at-cutoff"));
++  equal_cutoff.set_last_visit(urls[100].last_visit());
++  const URLID equal_cutoff_id = backend_->db()->AddURL(equal_cutoff);
++  ASSERT_NE(0, equal_cutoff_id);
++  VisitRow at_cutoff(equal_cutoff_id, urls[49].last_visit(), 0,
++                     ui::PAGE_TRANSITION_LINK, 0, false, 0);
++  at_cutoff.source = SOURCE_BROWSED;
++  ASSERT_NE(0, backend_->db()->AddVisit(&at_cutoff));
++  check_results(true);
++  backend_->DeleteURL(equal_cutoff.url());
++
++  URLRow tied_inside(GURL("https://example.test/history/tied-inside"));
++  tied_inside.set_last_visit(urls[9].last_visit());
++  backend_->AddPagesWithDetails({tied_inside}, SOURCE_SAFARI_IMPORTED);
++  check_results(true);
++  backend_->DeleteURL(tied_inside.url());
++
+   URLRow tied(GURL("https://example.test/history/tied"));
+-  tied.set_title(u"Synthetic history");
++  URLRow tied_outside(GURL("https://example.test/history/tied-outside"));
+   tied.set_last_visit(urls[49].last_visit());
+-  backend_->AddPagesWithDetails({tied}, SOURCE_SAFARI_IMPORTED);
++  tied_outside.set_last_visit(tied.last_visit());
++  backend_->AddPagesWithDetails({tied, tied_outside}, SOURCE_SAFARI_IMPORTED);
    check_results(true);
  }
  
@@ -543,7 +630,7 @@ index 32fe12a..d5e18cc 100644
    // Keyword Search Terms ------------------------------------------------------
  
 diff --git a/components/history/core/browser/url_database_unittest.cc b/components/history/core/browser/url_database_unittest.cc
-index d3fc4c7..6be7739 100644
+index d3fc4c7..52983f3 100644
 --- a/components/history/core/browser/url_database_unittest.cc
 +++ b/components/history/core/browser/url_database_unittest.cc
 @@ -4,8 +4,10 @@
@@ -557,7 +644,7 @@ index d3fc4c7..6be7739 100644
  #include <vector>
  
  #include "base/containers/flat_map.h"
-@@ -101,6 +103,64 @@ class URLDatabaseTest : public testing::Test,
+@@ -101,6 +103,65 @@ class URLDatabaseTest : public testing::Test,
    sql::Database db_{sql::test::kTestTag};
  };
  
@@ -614,6 +701,7 @@ index d3fc4c7..6be7739 100644
 +  EXPECT_EQ(HasTextMatchInURLs(u"k", MatchingAlgorithm::DEFAULT,
 +                               base::span_from_ref(escaped)),
 +            std::optional(false));
++  // Punycode preserves ASCII order, so test a Unicode-only decoded host hit.
 +  const auto decoded_only = GetTextMatches(u"bücher");
 +  ASSERT_EQ(decoded_only.size(), 1u);
 +  EXPECT_EQ(decoded_only.front().id(), idn);
