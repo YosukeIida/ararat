@@ -26,7 +26,7 @@ func dockCheckUsesTheOwningSidebarWithANestedPreview() {
     #expect(sidebar.dockCheckView === rootDock)
 }
 
-@Test
+@Test @MainActor
 func defaultSidebarWidthIsTheFirstWidthWithThreeFavoriteColumns() {
     let gridWidth = SidebarMetrics.defaultWidth - 16
     #expect(SidebarDragMetrics.favoriteColumns(width: gridWidth, slots: 4) == 3)
@@ -385,7 +385,7 @@ func sidebarWidthClampsAndResets() {
         #expect(handle.sidebarWidth == expected)
     }
     handle.resetWidth()
-    #expect(handle.sidebarWidth == 240)
+    #expect(handle.sidebarWidth == SidebarMetrics.defaultWidth)
 }
 
 @Test @MainActor
