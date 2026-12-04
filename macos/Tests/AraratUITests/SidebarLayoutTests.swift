@@ -450,6 +450,28 @@ private func urlFieldSidebar(live: String?, width: CGFloat = 240, select: Bool =
 }
 
 @Test @MainActor
+func pinnedExtensionUsesClickableTileAt173Points() throws {
+    let sidebar = urlFieldSidebar(live: "https://docs.example.com/spec", width: 173)
+    let action = try #require(ExtensionActionItem(["id": "pinned", "pinned": true, "enabled": true]))
+    sidebar.extensionActions = [action]
+    sidebar.layoutSubtreeIfNeeded()
+
+    #expect(sidebar.bounds.width == 173)
+    #expect(sidebar.checkInFieldActionIDs.isEmpty)
+    #expect(sidebar.checkRowActionIDs == [action.id])
+    let tile = try #require(sidebar.checkActionButton(action.id))
+    let frame = tile.convert(tile.bounds, to: nil)
+    #expect(frame.height == 32)
+    #expect(frame.maxY <= sidebar.urlFieldCheckFrame.minY)
+    #expect(sidebar.hitTest(NSPoint(x: frame.midX, y: frame.midY)) === tile)
+
+    var opened: String?
+    sidebar.onExtensionAction = { opened = $0.id }
+    tile.performClick(nil)
+    #expect(opened == action.id)
+}
+
+@Test @MainActor
 func urlFieldContentRuleCoversEveryURLFamily() {
     #expect(URLFieldContent(url: "https://a.example/x", hasTab: true).text == "a.example")
     #expect(URLFieldContent(url: "file:///Users/yosuke/Notes/spec.md", hasTab: true).text == "spec.md")
