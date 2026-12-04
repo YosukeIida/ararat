@@ -23,17 +23,23 @@ regular_fixture=$(jq -n '
   ["last_selected","item","123"] as $selected |
   ["window","window",({id:"window",shown_space:"default",selected:"item"}|tojson)] as $window |
   {check:"incognito",case:"incognito-regular-window",requested_direction:"default",check_flags:["--ararat-incognito-window-check"],ok:true,exit:0,process_exit:0,build_id:"fixture",regular_window_rows:true,child_window_id:"window",child_item_id:"item",private_live:"private",child_live:"child",private_state_unchanged:true,child_live_mapping_cleared:true,rows_before:$before,rows_during:($before+[$item,$selected,$window]),rows_after:($before+[$item,$selected]),stock_browsers:0}')
+closed_frame='["last_closed_window","workspace","{\"x\":0,\"y\":0,\"width\":800,\"height\":600}"]'
 for compositor in c1 c2; do
   scope=incognito-regular-window
   if [[ "$compositor" == c2 ]]; then scope=c2-incognito-regular-window; fi
-  printf '%s\n' "$regular_fixture" | jq --arg c "$compositor" '[.compositor=$c]' | jq -f "$script_dir/u16-coverage.jq" |
-    jq -e --arg scope "$scope" '.coverage[] | select(.case == $scope) | .status == "passed"' >/dev/null
+  for mutation in '.' '.rows_after += [$frame]' \
+    '.rows_before += [$frame] | .rows_during += [$frame] | .rows_after += [($frame | .[2] |= (fromjson | .x = 10 | tojson))]'; do
+    printf '%s\n' "$regular_fixture" | jq --arg c "$compositor" --argjson frame "$closed_frame" "[.compositor=\$c | $mutation]" |
+      jq -f "$script_dir/u16-coverage.jq" | jq -e --arg scope "$scope" '.coverage[] | select(.case == $scope) | .status == "passed"' >/dev/null
+  done
   for mutation in 'del(.rows_before)' 'del(.rows_during)' 'del(.rows_after)' \
     '.rows_during[0][2]="changed"' '.rows_after += [["item","private","leak"]]' \
     '.rows_during += [.rows_during[0]]' '.rows_after += [["window","window","retained"]]' \
     '.rows_after |= map(select(.[0] != "last_selected"))' '.rows_after[2][2]="changed"' \
-    '.rows_during[2][2]="{}"' '.child_live_mapping_cleared=false' '.private_state_unchanged=false'; do
-    printf '%s\n' "$regular_fixture" | jq --arg c "$compositor" "[.compositor=\$c | $mutation]" | jq -f "$script_dir/u16-coverage.jq" |
+    '.rows_during[2][2]="{}"' '.child_live_mapping_cleared=false' '.private_state_unchanged=false' \
+    '.rows_during += [$frame]' '.rows_after += [$frame,$frame]' \
+    '.rows_before += [$frame] | .rows_during += [$frame]'; do
+    printf '%s\n' "$regular_fixture" | jq --arg c "$compositor" --argjson frame "$closed_frame" "[.compositor=\$c | $mutation]" | jq -f "$script_dir/u16-coverage.jq" |
       jq -e --arg scope "$scope" '.coverage[] | select(.case == $scope) | .status == "failed"' >/dev/null
   done
   for name in incognito-private incognito-regular-window; do

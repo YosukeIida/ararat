@@ -47,14 +47,14 @@ def valid_records:
 def regular_window_rows:
   . as $r | ["item", $r.child_item_id] as $item | ["last_selected", $r.child_item_id] as $selected |
   ["window", $r.child_window_id] as $window | [$item, $selected, $window] as $new |
+  ["last_closed_window", "workspace"] as $closed_frame |
   ($r.rows_before | valid_records) and ($r.rows_during | valid_records) and ($r.rows_after | valid_records) and
   ([$r.rows_before[] | .[0:2]] | all(.[]; . as $key | ($new | index([$key])) == null)) and
   ([$r.rows_during[] | select(.[0:2] as $key | ($new | index([$key])) == null)] | sort) == ($r.rows_before | sort) and
-  ([$r.rows_after[] | select(.[0:2] as $key | ($new | index([$key])) == null)] | sort) == ($r.rows_before | sort) and
   ([$r.rows_during[] | .[0:2] as $key | select(($new | index([$key])) != null) | $key] | sort) == ($new | sort) and
-  ([$r.rows_after[] | .[0:2] as $key | select(($new | index([$key])) != null) | $key] | sort) == ([$item, $selected] | sort) and
-  ([$r.rows_during[] | select(.[0:2] == $item or .[0:2] == $selected)] | sort) ==
-    ([$r.rows_after[] | select(.[0:2] == $item or .[0:2] == $selected)] | sort) and
+  ((any($r.rows_before[]; .[0:2] == $closed_frame) | not) or any($r.rows_after[]; .[0:2] == $closed_frame)) and
+  ([$r.rows_during[] | select(.[0:2] != $window and .[0:2] != $closed_frame)] | sort) ==
+    ([$r.rows_after[] | select(.[0:2] != $closed_frame)] | sort) and
   ([$r.rows_during[] | select(.[0:2] == $item) | .[2] | fromjson][0] |
     .id == $r.child_item_id and .lifecycle == "Open" and .membership.parent == "today-default" and
     (.kind.Tab.url | type == "string" and (. == "" or startswith("chrome://newtab/")))) and
