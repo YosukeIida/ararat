@@ -11,8 +11,8 @@ final class PrivateWindowCheckState {
         "private_sibling_rows", "private_sibling_selection", "private_cross_move_refused",
         "private_close_removes", "private_clear_no_toast_no_undo", "private_downloads_library_row",
         "private_command_bar", "private_command_bar_no_history", "private_command_bar_no_disabled",
-        "private_regular_bar_no_private_tab", "private_arc_import_disabled", "private_menu_disabled",
-        "private_import_item_fabricated", "private_last_tab_closes_window", "private_last_close_releases",
+        "private_regular_bar_no_private_tab", "private_bar_no_arc_import", "regular_bar_has_arc_import",
+        "private_menu_disabled", "private_last_tab_closes_window", "private_last_close_releases",
         "private_new_starts_empty", "private_open_without_browser_refused", "private_routing_domain",
         "private_rows_unchanged", "private_disk_recorded",
     ]
@@ -48,8 +48,7 @@ final class PrivateWindowCheckState {
          "wait": waitName, "images": images,
          "private_title": title, "private_db": db, "private_profile": userDataDir,
          "private_disk_before": diskBefore,
-         "private_disk_command": "AraratHarness --private-disk --db \(db) --profile-dir \(userDataDir) --title \(title)",
-         "private_import_item": "fabricated by the check (no Arc import menu item in this build); only the title rule is tested"]
+         "private_disk_command": "AraratHarness --private-disk --db \(db) --profile-dir \(userDataDir) --title \(title)"]
     }
 }
 
@@ -212,7 +211,8 @@ extension Runtime {
             presenter.controller.update(query: "p")
             browserCheckPhase = 21
         case 21:
-            guard let first = privateChildren().first, let presenter = first.commandPresenter else { wait("private command bar query"); return }
+            guard let first = privateChildren().first, let presenter = first.commandPresenter,
+                  presenter.controller.hasStore else { wait("private command bar query"); return }
             let noHistory = !presenter.controller.result.rows.contains { row in
                 if case .history = row.target { return true } else { return false }
             }
@@ -226,6 +226,10 @@ extension Runtime {
             check.mark("private_command_bar")
             check.mark("private_command_bar_no_history")
             check.mark("private_command_bar_no_disabled", noDisabled)
+            presenter.controller.update(query: "import from arc")
+            check.mark("private_bar_no_arc_import", !presenter.controller.result.rows.contains {
+                $0.target == .command(id: OnboardingCommandStore.commandID)
+            })
             first.commandPresenter?.close(restoreFocus: false)
             // A uniquely titled row for the disk search and for the release-vs-reuse assertion.
             let space = first.snapshot.shownSpaceId ?? "private"
@@ -312,13 +316,18 @@ extension Runtime {
             presenter.controller.update(query: check.title)
             browserCheckPhase = 7
         case 7:
-            guard let presenter = self.commandPresenter else { wait("regular command bar query"); return }
+            guard let presenter = self.commandPresenter,
+                  presenter.controller.hasStore else { wait("regular command bar query"); return }
             let leaks = presenter.controller.result.rows.contains { row in
                 guard row.title == check.title else { return false }
                 if case .tab = row.target { return true }
                 return false
             }
             check.mark("private_regular_bar_no_private_tab", !leaks)
+            presenter.controller.update(query: "import from arc")
+            check.mark("regular_bar_has_arc_import", presenter.controller.result.rows.contains {
+                $0.target == .command(id: OnboardingCommandStore.commandID)
+            })
             presenter.close(restoreFocus: false)
             guard let first = privateChildren().first(where: { $0.windowID == privateFirstWindowID }),
                   let second = privateChildren().first(where: { $0 !== first }) else { wait("private windows for the move"); return }
@@ -365,14 +374,11 @@ extension Runtime {
                   s1.spaces.first?.today.count == 1 else { wait("only the titled row left"); return }
             first.host?.window().makeKeyAndOrderFront(nil)
             guard CheckWindowWait.keyWindowReady(first.host?.window().isKeyWindow == true) else { wait("private window key for the menu"); return }
-            let importItem = NSMenuItem(title: "Import Bookmarks and Settings…", action: nil, keyEquivalent: "")
             let pinItem = NSMenuItem(title: "Pin Tab", action: #selector(Runtime.coreMenuCommand(_:)), keyEquivalent: "")
             pinItem.representedObject = "pin_tab"
             let spaceItem = NSMenuItem(title: "Show Space 2", action: #selector(Runtime.coreMenuCommand(_:)), keyEquivalent: "")
             spaceItem.representedObject = "show_space_2"
-            check.mark("private_arc_import_disabled", !first.validateMenuItem(importItem))
             check.mark("private_menu_disabled", !first.validateMenuItem(pinItem) && !first.validateMenuItem(spaceItem))
-            check.mark("private_import_item_fabricated")
             first.host?.close()
             browserCheckPhase = 10
         case 10:

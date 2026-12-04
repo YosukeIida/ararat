@@ -506,6 +506,8 @@ workspace、Air Traffic Control の規則、キーバインド、設定、パス
 
 `.github/workflows/ci.yml` は push、pull request、手動実行で動く。全ワークフローの action がコミットの SHA で固定されていることを検査し、lock 済みの Nix devshell で Rust の core と FFI のテストを実行する。GitHub のホストランナーで使える Xcode は 26.6 までで、この版の Swift コンパイラは `SettingsExtensions.swift` の IRGen でクラッシュする。Swift のテストと配布用ビルドはオーナーの Mac で Xcode 27.2 を使って実行する。
 
+Preview をリリースする前とエンジンの変更をマージする前には、対象のアプリとエンジンのリビジョンからビルドし、VM の全テスト（U16 マトリクスと exit checks）を実行して全件の合格を確認する。VM の準備は [VM チェック](vm-checks.ja.md) を参照する。
+
 Preview のタグは `develop` に付ける。Stable をリリースするときは、利用して問題がなかった Preview のタグが指すコミットまでを design が `develop` から `main` にマージし、`main` にタグを付ける。Stable を修正するときは、`main` から短期の修正ブランチを作り、`main` にマージしてタグを付けた後、`main` を `develop` にマージする。`release/*` ブランチは作らない。リリースごとにオーナーの承認を得る。`develop` を `main` にマージする場合も事前に承認を得る。
 
 オーナーは §4.7 の手順でエンジンをビルドしてから、`macos/scripts/release.sh <tag> [--engine <Chromium.app>] [--dry-run]` を実行する。既定のエンジンは `~/chromium-build/src/out/Ararat/Chromium.app` にある。スクリプトはクリーンなチェックアウトを要求する。チャネルに対応するブランチを fetch し、Preview なら `origin/develop`、Stable なら `origin/main` と HEAD が一致することを確認する。指定タグがリモートに存在しないことも確認する。

@@ -370,11 +370,35 @@ func pageOnlyTraceDiff(_ before: [[String]]?, _ after: [[String]]?) -> [[String:
   }
 }
 
-func checkWindowSelection(_ rows: [[String]]?, windowID: String) -> String? {
+func checkRowsAfterRegularClose(_ expected: [[String]]?, _ after: [[String]]?) -> Bool {
+  guard let expected, let after else { return false }
+  func isClosedFrame(_ row: [String]) -> Bool {
+    row.count == 3 && row[0] == "last_closed_window" && row[1] == "workspace"
+  }
+  let savedFrames = expected.filter(isClosedFrame).count
+  let closedFrames = after.filter(isClosedFrame).count
+  return savedFrames <= closedFrames && closedFrames <= 1 &&
+    expected.filter { !isClosedFrame($0) } == after.filter { !isClosedFrame($0) }
+}
+
+private func checkWindowRecord(_ rows: [[String]]?, windowID: String) -> [String: Any]? {
   guard let row = rows?.first(where: { $0.count == 3 && $0[0] == "window" && $0[1] == windowID }),
-        let data = row[2].data(using: .utf8),
-        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-  return body["selected"] as? String
+        let data = row[2].data(using: .utf8) else { return nil }
+  return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+}
+
+func checkWindowSelection(_ rows: [[String]]?, windowID: String) -> String? {
+  checkWindowRecord(rows, windowID: windowID)?["selected"] as? String
+}
+
+func checkDepartureSelection(_ before: [[String]]?, _ after: [[String]]?, windowID: String) -> Bool {
+  guard let old = checkWindowRecord(before, windowID: windowID),
+        let new = checkWindowRecord(after, windowID: windowID),
+        let space = old["shown_space"] as? String,
+        var expected = old["departure_selections"] as? [String: NSObject],
+        let actual = new["departure_selections"] as? [String: NSObject] else { return false }
+  expected[space] = old["selected"] as? NSObject ?? NSNull()
+  return expected == actual
 }
 
 @MainActor
@@ -2178,7 +2202,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     return compositor == "c1" || (compositor == "c2" && presentation["window"] as? Bool == true && presentation["bounds"] as? Bool == true)
   }
 
-  static func checkIncognitoRegularWindowRows(before: [[String]], during: [[String]], after: [[String]],
+  static func checkIncognitoRegularWindowRows(before: [[String]], during: [[String]], after: [[String]]? = nil,
                                                window: String, item: String) -> Bool {
     guard !window.isEmpty, !item.isEmpty else { return false }
     func records(_ rows: [[String]]) -> [String: String]? {
@@ -2191,12 +2215,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
       return result
     }
-    guard let old = records(before), let opened = records(during), let closed = records(after),
-          old.allSatisfy({ opened[$0.key] == $0.value && closed[$0.key] == $0.value }) else { return false }
+    guard let old = records(before), let opened = records(during),
+          old.allSatisfy({ opened[$0.key] == $0.value }) else { return false }
     let itemKey = "item\u{0}" + item, windowKey = "window\u{0}" + window, selectedKey = "last_selected\u{0}" + item
     guard Set(opened.keys).subtracting(old.keys) == [itemKey, windowKey, selectedKey],
-          Set(closed.keys).subtracting(old.keys) == [itemKey, selectedKey],
-          opened[itemKey] == closed[itemKey], opened[selectedKey] == closed[selectedKey],
           let itemBody = opened[itemKey]?.data(using: .utf8),
           let itemRecord = (try? JSONSerialization.jsonObject(with: itemBody)) as? [String: Any],
           itemRecord["id"] as? String == item, itemRecord["lifecycle"] as? String == "Open",
@@ -2207,7 +2229,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
           let windowRecord = (try? JSONSerialization.jsonObject(with: windowBody)) as? [String: Any],
           windowRecord["id"] as? String == window, windowRecord["shown_space"] as? String == "default",
           windowRecord["selected"] as? String == item else { return false }
-    return true
+    guard let after else { return true }
+    let expectedAfter = before + during.filter { $0[1] == item && ($0[0] == "item" || $0[0] == "last_selected") }
+    return checkRowsAfterRegularClose(expectedAfter.sorted { $0.lexicographicallyPrecedes($1) },
+                                      after.sorted { $0.lexicographicallyPrecedes($1) })
   }
 
   static func checkIncognitoCloseState(tabs: [(live: String, item: String?)], browsers: [[String: Any]],
@@ -4417,7 +4442,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if browserCheckPhase == 8, count == 1, multipleCloseChildValid(), let childHost = children.first?.host,
          let after = captureCheckRows(), let before = profileCloseBefore,
          let pages = profileCloseFinal["dialog_pages"] as? [[String: Any]] {
-        let rowsKept = before.filter { $0.first != "window" } == after.filter { $0.first != "window" }
+        let rowsKept = checkRowsAfterRegularClose(before.filter { $0.first != "window" },
+                                                 after.filter { $0.first != "window" })
         let rootRemoved = !after.contains { $0.count >= 2 && $0[0] == "window" && $0[1] == windowID }
         let childKept = after.contains { $0.count >= 2 && $0[0] == "window" && $0[1] == children[0].windowID }
         multiClosePassed = profileCheckPassed && rowsKept && rootRemoved && childKept &&
@@ -4447,8 +4473,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
        let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
        unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)() == 0 {
       let after = captureCheckRows()
-      let unchanged = profileCloseBefore != nil && after != nil &&
-        profileCloseBefore?.filter { $0.first != "window" } == after?.filter { $0.first != "window" }
+      let unchanged = checkRowsAfterRegularClose(profileCloseBefore?.filter { $0.first != "window" },
+                                                after?.filter { $0.first != "window" })
       let removed = profileCloseBefore?.contains(where: { $0.first == "window" }) == true &&
         after?.contains(where: { $0.first == "window" }) == false
       let closed = profileCloseFinal["closed"] as? Bool == true &&
@@ -8551,7 +8577,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
               adapter.session.queue.sync(execute: { adapter.session.store?.liveTab(item: item) }) == tabs[0].liveId,
               let before = quitBefore, let rows = captureCheckRows(),
               Self.checkIncognitoRegularWindowRows(before: before, during: rows,
-                after: rows.filter { $0.count != 3 || $0[0] != "window" || $0[1] != child.windowID },
                 window: child.windowID, item: item) {
       incognitoWindowRows = rows
       incognitoWindowID = child.windowID
@@ -8868,7 +8893,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       let presentation = active.map { host.checkPagePresentation($0.liveId) } ?? [:]
       let attached = presentation["presented"] as? Bool == true
       let expectedRows = profileCloseBefore?.filter { !($0.count >= 2 && $0[0] == "window" && $0[1] == multiCloseChildWindowID) }
-      let rowsUnchanged = expectedRows != nil && captureCheckRows() == expectedRows
+      let rowsUnchanged = checkRowsAfterRegularClose(expectedRows, captureCheckRows())
       let passed = wasPending == false && attached && active?.liveId == multiCloseRootLive && active?.view === multiCloseRootPage &&
         rowsUnchanged && host.checkStockBrowsers() == 0
       if passed { host.configureProfileCloseCheck(0) }
@@ -10501,14 +10526,15 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       let cancelDiff = checkRecordDiff(quitBefore, rows)
       let duringDiff = checkRecordDiff(quitBefore, quitDuringProfileSwitch)
       let outgoingItem = checkWindowSelection(quitBefore, windowID: windowID)
-      let allowedWindowFields: Set<String> = ["shown_space", "space_history", "changed_at", "selected", "history"]
+      let allowedWindowFields: Set<String> = ["shown_space", "space_history", "changed_at", "selected", "history", "departure_selections"]
       let allowedSelections = Set([outgoingItem, activeItem].compactMap { $0 } +
         (splitCheck ? ["close-split-a", "close-split-b"] + Array(splitCloseExpected.values) : []))
       let windowRecordsChanged = cancelDiff.filter { $0["kind"] as? String == "window" }.count
       let onlyWindowSpaceChanged = (outgoingItem != nil || splitCheck) && activeItem != nil && windowRecordsChanged == 1 &&
         cancelDiff.contains { ($0["fields"] as? [String] ?? []).contains("shown_space") } && cancelDiff.allSatisfy { entry in
         if entry["kind"] as? String == "window" && entry["id"] as? String == windowID {
-          return Set(entry["fields"] as? [String] ?? []).isSubset(of: allowedWindowFields)
+          return Set(entry["fields"] as? [String] ?? []).isSubset(of: allowedWindowFields) &&
+            checkDepartureSelection(quitBefore, rows, windowID: windowID)
         }
         guard entry["kind"] as? String == "last_selected", let id = entry["id"] as? String,
               allowedSelections.contains(id) else { return false }
