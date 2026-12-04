@@ -71,10 +71,10 @@ prepare_output_dir() (
   if [[ ! -d "$path" ]]; then
     parent="$(prepare_output_dir "$(dirname -- "$path")")" || exit 1
     path="$parent/$(basename -- "$path")"
-    mkdir -- "$path"
+    mkdir -- "$path" || die "cannot create output directory: $path"
   fi
-  cd -P -- "$path"
-  path="$(pwd -P)"
+  cd -P -- "$path" || die "cannot enter output directory: $path"
+  path="$(pwd -P)" || die "cannot resolve output directory: $path"
   case "$path/" in "$engine_app/"*) die "output directory is inside the engine: $path" ;; esac
   printf '%s\n' "$path"
 )

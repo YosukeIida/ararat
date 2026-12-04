@@ -2,6 +2,7 @@
 set -euo pipefail
 
 bundler="${1:-$(dirname -- "${BASH_SOURCE[0]}")/bundle-app.sh}"
+bundler="$(cd -- "$(dirname -- "$bundler")" && pwd)/$(basename -- "$bundler")"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/test-bundle-app.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -29,7 +30,7 @@ expect_failure() {
     printf 'Expected bundling to fail for %s\n' "$1" >&2
     exit 1
   fi
-  diff -r "$scratch/original.app" "$engine"
+  diff -r --no-dereference "$scratch/original.app" "$engine"
   grep -Fq "$2" "$scratch/log" || { cat "$scratch/log" >&2; exit 1; }
 }
 
@@ -39,6 +40,20 @@ expect_failure "$scratch/output" 'fixture reached Sparkle copy'
 ln -s "$engine" "$scratch/engine-alias"
 expect_failure "$scratch/engine-alias/subdir/output" 'output directory is inside the engine'
 
+mkdir "$scratch/cwd"
+touch "$scratch/regular-file"
+(
+  cd -- "$scratch/cwd"
+  expect_failure "$scratch/regular-file/output" 'cannot create output directory'
+  [[ -z "$(ls -A)" ]]
+)
+
 ln -s "$engine/Contents/MacOS/Chromium" "$engine/Contents/escape"
 ln -s "$engine/Contents/MacOS/Chromium" "$scratch/original.app/Contents/escape"
+expect_failure "$scratch/output" 'symlink escapes the staged bundle'
+rm -- "$engine/Contents/escape" "$scratch/original.app/Contents/escape"
+
+touch "$scratch/output/escape-target"
+ln -s ../../../escape-target "$engine/Contents/escape"
+ln -s ../../../escape-target "$scratch/original.app/Contents/escape"
 expect_failure "$scratch/output" 'symlink escapes the staged bundle'
