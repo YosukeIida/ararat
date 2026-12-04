@@ -88,6 +88,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   current page card; autofill save bubbles (address, card) come through our handler. Hidden checks
   `permissions`, `dialogs` (incl. a resize), `protocol`, `autofill` need `--disable-features=SystemNotifications`.
   WebAuthn is screen-only (Bluetooth may be touched before the dialog; no `NSBluetoothAlwaysUsageDescription`).
+  - Open: verify that the AppKit traffic lights stay hidden after resizing and entering full screen.
+    `--ararat-screen=quit` checks them once before closing the window.
 - Phase 3 U11 done (hidden checks): two profiles share one window; showing a space loads its profile and
   creates that profile's Browser in the host (one Browser per profile per host), extension windows APIs see
   each profile's own windows, off-the-record Browsers are hosted, Chrome's session restore is off for every
@@ -95,7 +97,7 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   beforeunload; a cancel that switched the shown profile writes that switch like a normal one. Our window's
   command handler forwards every command to AppController (validation too), except New Tab on an empty
   Browser (`chrome::NewTab`) and Search the Web (dropped until U16). The locked screen kept
-  `--ararat-screen=profiles` from running at this stage.
+  `--ararat-screen=profiles` from running at this stage. It passed in the later `screenfix` VM run.
 - Phase 3 U10 done (hidden checks): the Browser-constructor factory is always on. Default-profile
   (the shown space's profile) TYPE_NORMAL Browsers get a second app window, TYPE_POPUP a page-only popup
   host with no rows; DevTools, app/extension windows, PiP, off-the-record and other profiles stay stock and
