@@ -8,13 +8,21 @@
 namespace ararat {
 namespace {
 
-TEST(ArcFaviconsTest, GroupsPagesAndChoosesTheWidestEligibleBitmap) {
-  base::ScopedTempDir temp;
-  ASSERT_TRUE(temp.CreateUniqueTempDir());
-  const auto path = temp.GetPath().AppendASCII("Favicons");
+class ArcFaviconsTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_TRUE(temp_.CreateUniqueTempDir());
+    path_ = temp_.GetPath().AppendASCII("Favicons");
+  }
+
+  base::FilePath path_;
+  base::ScopedTempDir temp_;
+};
+
+TEST_F(ArcFaviconsTest, GroupsPagesAndChoosesTheWidestEligibleBitmap) {
   {
     sql::Database db(sql::test::kTestTag);
-    ASSERT_TRUE(db.Open(path));
+    ASSERT_TRUE(db.Open(path_));
     ASSERT_TRUE(db.Execute("CREATE TABLE favicons(id INTEGER PRIMARY KEY, url, icon_type)"));
     ASSERT_TRUE(db.Execute("CREATE TABLE icon_mapping(page_url, icon_id)"));
     ASSERT_TRUE(db.Execute("CREATE TABLE favicon_bitmaps(id INTEGER PRIMARY KEY, icon_id, width, height, image_data)"));
@@ -31,7 +39,7 @@ TEST(ArcFaviconsTest, GroupsPagesAndChoosesTheWidestEligibleBitmap) {
         "(5,2,16,16,X'16'),(6,3,15,15,X'15'),(7,3,257,257,X'27')"));
   }
 
-  auto icons = ReadArcFavicons(path);
+  auto icons = ReadArcFavicons(path_);
   ASSERT_TRUE(icons);
   ASSERT_EQ(icons->size(), 2u);
   const auto& wide = icons->front().favicon_url.host() == "wide.test"
@@ -47,16 +55,36 @@ TEST(ArcFaviconsTest, GroupsPagesAndChoosesTheWidestEligibleBitmap) {
   EXPECT_EQ(small.urls, std::set<GURL>({GURL("https://small.test/")}));
 }
 
-TEST(ArcFaviconsTest, RejectsAnUnrecognizedDatabase) {
-  base::ScopedTempDir temp;
-  ASSERT_TRUE(temp.CreateUniqueTempDir());
-  const auto path = temp.GetPath().AppendASCII("Favicons");
+TEST_F(ArcFaviconsTest, RejectsAnUnrecognizedDatabase) {
   {
     sql::Database db(sql::test::kTestTag);
-    ASSERT_TRUE(db.Open(path));
+    ASSERT_TRUE(db.Open(path_));
     ASSERT_TRUE(db.Execute("CREATE TABLE unknown_schema(id INTEGER)"));
   }
-  EXPECT_FALSE(ReadArcFavicons(path));
+  EXPECT_FALSE(ReadArcFavicons(path_));
+}
+
+TEST_F(ArcFaviconsTest, ReadsLockedDatabaseButRejectsACorruptCopy) {
+  {
+    sql::Database db(sql::test::kTestTag);
+    ASSERT_TRUE(db.Open(path_));
+    ASSERT_TRUE(db.Execute("CREATE TABLE favicons(id INTEGER PRIMARY KEY, url, icon_type)"));
+    ASSERT_TRUE(db.Execute("CREATE TABLE icon_mapping(page_url, icon_id)"));
+    ASSERT_TRUE(db.Execute("CREATE TABLE favicon_bitmaps(id INTEGER PRIMARY KEY, icon_id, width, height, image_data)"));
+    ASSERT_TRUE(db.Execute("CREATE TABLE unused(value); CREATE INDEX by_value ON unused(value)"));
+    ASSERT_TRUE(db.Execute("BEGIN EXCLUSIVE"));
+    EXPECT_TRUE(ReadArcFavicons(path_));
+    ASSERT_TRUE(db.Execute("ROLLBACK"));
+  }
+  ASSERT_TRUE(sql::test::CorruptIndexRootPage(path_, "by_value"));
+  ASSERT_TRUE(ReadArcFavicons(path_));
+  {
+    sql::Database db(sql::test::kTestTag);
+    ASSERT_TRUE(db.Open(path_));
+    ASSERT_TRUE(db.Execute("BEGIN EXCLUSIVE"));
+    EXPECT_FALSE(ReadArcFavicons(path_));
+    ASSERT_TRUE(db.Execute("ROLLBACK"));
+  }
 }
 
 }  // namespace
