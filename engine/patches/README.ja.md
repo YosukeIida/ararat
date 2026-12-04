@@ -4,10 +4,10 @@
 
 | ソース | コミット | Chromium |
 |---|---|---|
-| ungoogled-software/ungoogled-chromium、pull request #4032（2026-11-04 にマージ、タグ `157.0.8103.38-1`） | de09e0c70c6bc1ac83d4ecdfd0e82c7e250c9a3c | 157.0.8103.38 |
+| ungoogled-software/ungoogled-chromium (`158.0.8127.107-1`) | 643d2e496b5d3ba60edac287e2fd9a04c8d08dbf | 158.0.8127.107 |
 | ungoogled-software/ungoogled-chromium-macos | 31f01756a43d55b2c4211e73ca329bfab4ebfcb2 | 156.0.8078.79 |
 
-generic のパッチは pull request の head のバイト単位のコピーである。対象は 157.0.8103.38 であり、Ararat の 157.0.8103.39 に fuzz なしで適用できる。マージコミットは取り込み済みの head と同一なので、取り込み直しは不要である。macOS の 2 件のうち、`add-local-network-usage-description.patch` はコピーし、`disable-crashpad-handler.patch` は手作業で 157 にリベースした（crashpad の `InitialStart` に `embedder_port` 引数が加わったため）。元の効果は維持しており、`InitialStart` は空の send right を返し、`StartHandler` は false を返す。
+generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一のまま取り込んだ。macOS の2件のうち、`add-local-network-usage-description.patch` は上流のコピーである。`disable-crashpad-handler.patch` は157の `InitialStart` のシグネチャに合わせて手作業でリベースしたもので、158.0.8127.107にも適用できる。`InitialStart` は空の send right を返し、`StartHandler` は false を返す。
 
 両プロジェクトは BSD-3-Clause である。LICENSE ファイルは `ungoogled/generic/LICENSE` と `ungoogled/macos/LICENSE` に変更せず保存する。
 
@@ -21,6 +21,7 @@ generic のパッチは pull request の head のバイト単位のコピーで�
 | `ungoogled/generic/core/iridium-browser/safe_browsing-disable-incident-reporting.patch` | generic, core/iridium-browser |
 | `ungoogled/generic/core/ungoogled-chromium/disable-crash-reporter.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-google-host-detection.patch` | generic, core |
+| `ararat/components-unittests-variations-header.patch` | 独自、ヘッダー名を `components_unittests` 内だけで定義 |
 | `ungoogled/generic/core/ungoogled-chromium/toggle-translation-via-switch.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-profile-avatar-downloading.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-gcm.patch` | generic, core |

@@ -872,7 +872,7 @@ void AraratOpenOffTheRecordURLs(Profile* profile, NSArray* urls) {
     NSURL* url = entry[@"url"];
     if (!url) continue;
     NavigateParams params(browser, GURL(url.absoluteString.UTF8String), ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = WindowOpenDisposition::kNewForegroundTab;
     if ([entry[@"untrusted"] boolValue]) params.initiator_origin = url::Origin();
     Navigate(&params);
   }
@@ -2528,14 +2528,14 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
   NavigateParams params(browser_, GURL(url.UTF8String), ui::PAGE_TRANSITION_LINK);
   params.source_contents = browser_->GetTabStripModel()->GetActiveWebContents();
-  if ([disposition isEqualToString:@"current"]) params.disposition = WindowOpenDisposition::CURRENT_TAB;
-  else if ([disposition isEqualToString:@"foreground"]) params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
-  else if ([disposition isEqualToString:@"background"]) params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+  if ([disposition isEqualToString:@"current"]) params.disposition = WindowOpenDisposition::kCurrentTab;
+  else if ([disposition isEqualToString:@"foreground"]) params.disposition = WindowOpenDisposition::kNewForegroundTab;
+  else if ([disposition isEqualToString:@"background"]) params.disposition = WindowOpenDisposition::kNewBackgroundTab;
   else if ([screen isEqualToString:@"password-prompt"] && [disposition isEqualToString:@"private"])
-    params.disposition = WindowOpenDisposition::OFF_THE_RECORD;
-  else if ([disposition isEqualToString:@"split"]) params.disposition = WindowOpenDisposition::NEW_SPLIT_VIEW;
-  else if ([disposition isEqualToString:@"window"]) params.disposition = WindowOpenDisposition::NEW_WINDOW;
-  else if ([disposition isEqualToString:@"popup"]) params.disposition = WindowOpenDisposition::NEW_POPUP;
+    params.disposition = WindowOpenDisposition::kOffTheRecord;
+  else if ([disposition isEqualToString:@"split"]) params.disposition = WindowOpenDisposition::kNewSplitView;
+  else if ([disposition isEqualToString:@"window"]) params.disposition = WindowOpenDisposition::kNewWindow;
+  else if ([disposition isEqualToString:@"popup"]) params.disposition = WindowOpenDisposition::kNewPopup;
   else return;
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate begin\n");
@@ -3305,7 +3305,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (void)checkNavigateOffTheRecord {
   if (!IsProfileCheck() || !browser_) return;
   NavigateParams params(browser_, GURL("data:text/html,<title>ararat-otr-navigation</title>"), ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::OFF_THE_RECORD;
+  params.disposition = WindowOpenDisposition::kOffTheRecord;
   Navigate(&params);
 }
 
@@ -3546,7 +3546,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   GURL parsed(url.UTF8String);
   if (!parsed.is_valid()) return NO;
   NavigateParams params(browser, parsed, external ? ui::PAGE_TRANSITION_AUTO_TOPLEVEL : ui::PAGE_TRANSITION_TYPED);
-  params.disposition = WindowOpenDisposition::NEW_POPUP;
+  params.disposition = WindowOpenDisposition::kNewPopup;
   params.user_gesture = true;
   if (untrusted) params.initiator_origin = url::Origin();
   if (external) {
@@ -3924,7 +3924,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   content::WebContents* contents = nullptr;
   if (external) {
     NavigateParams params(target, parsed_url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = WindowOpenDisposition::kNewForegroundTab;
     if (untrusted) params.initiator_origin = url::Origin();
     params.web_app_navigation_data.emplace();
     params.web_app_navigation_data->SetNavigationCapturingForceOff(true);

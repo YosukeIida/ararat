@@ -34,8 +34,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Phase 3 U19 rehearsal done on branch `practice-rebase-158` (5967411, not on main) and root
   `~/chromium-build-next`: 158.0.8127.18 builds, smoke passes, the VM suite passes (63 U16, 22 exit checks,
   split, transfer, transfer-ext). Five generic patches are hand-ported (ungoogled had no 158). Measurements in
-  architecture §4.7 (6f17c17). **Open for the owner: make 158 the pin or not** (conditions in §4.9; review
-  Low: the new `--google-base-suggestion-url` switch stays live). Discarding = deleting that root and branch.
+  architecture §4.7 (6f17c17). The owner chose 158.0.8127.107 with ungoogled-chromium
+  158.0.8127.107-1. The port is on `feat/engine158` for validation on the second root.
 - screenfix (67db1bc): the U9-U12 screen checks (quit, links, profiles, prompts) pass in the VM; quit checks
   print JSON before teardown and name failed conditions; the window calls
   `TearDownPreBrowserWindowDestruction()` first (latent use-after-free on 157, crash on 158). All 92 VM runs
@@ -372,7 +372,7 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 
 1. Owner decisions open (§14): content blocker, page translation, the Natural scroll direction on the trackball, a date to verify Arc sign-in import, favicon drawing. Owner work: a VoiceOver pass on the Look popover, and the grain's strength on the real app (one gain on the tile's alpha, now 1, U24 part 2).
 2. Measure on Arc: how long a dragged tab rests on a collapsed folder before it opens (now 0.6 s, ours, `folderHoverDelay`).
-3. Phase 5: every unit is merged on main (p5atc, p5general, p5restore, p5split, p5dl, p5archive and p5docs), and the full VM suite passes on that tree (c2 cases run in the matrix only; atc-routing-ls passed on a rebooted guest). Next is the owner's hands-on check for Phase 5's workflow, then Phase 6. Phase 4 is done (U22–U27 on main, not pushed); Phase 3 is complete except the owner's 158 pin decision (U19). The team runs on herdr-agent-team. Seats never write to `~/chromium-build` (Codex's sandbox refuses it): design runs apply, gen, build and the checks at each unit's exit. Run `macos/scripts/build-core.sh` in the plain devshell; Xcode's environment (README's `xc`) is for `swift` only. A new worktree needs `direnv allow` before a seat uses it. Engine scripts need a clean PATH (no `/nix`) and run under `/bin/bash` 3.2: `env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash engine/scripts/<cmd>`. Every engine launch passes `--use-mock-keychain`.
+3. Phase 5: every unit is merged on main (p5atc, p5general, p5restore, p5split, p5dl, p5archive and p5docs), and the full VM suite passes on that tree (c2 cases run in the matrix only; atc-routing-ls passed on a rebooted guest). Next is the owner's hands-on check for Phase 5's workflow, then Phase 6. Phase 4 is done (U22–U27 on main, not pushed); Phase 3 has completed the U19 rehearsal and the owner has chosen the 158 pin; validation of the pinned engine is in progress. The team runs on herdr-agent-team. Seats never write to `~/chromium-build` (Codex's sandbox refuses it): design runs apply, gen, build and the checks at each unit's exit. Run `macos/scripts/build-core.sh` in the plain devshell; Xcode's environment (README's `xc`) is for `swift` only. A new worktree needs `direnv allow` before a seat uses it. Engine scripts need a clean PATH (no `/nix`) and run under `/bin/bash` 3.2: `env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash engine/scripts/<cmd>`. Every engine launch passes `--use-mock-keychain`.
 
 ## Known loose ends
 
