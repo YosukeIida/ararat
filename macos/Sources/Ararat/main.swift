@@ -9268,7 +9268,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 
   func extensionScreenTick(_ host: any ARWindowHostAPI) {
     let id = "kmgaadhbnkendcanjninlfmfgehagggl"
-    if browserCheckPhase == 0, let row = sliceRows.first, let url = row.url {
+    if browserCheckPhase == 0, let row = sliceRows.first, let url = row.url, let container {
+      // The chrome-extension: seed's gear needs 24 pt beyond the usual 176 pt action boundary.
+      container.resizeHandle.sidebarWidth = 200
+      container.layoutSubtreeIfNeeded()
       browserCheckSeedID = row.id
       browserCheckPhase = 1
       adapter?.select(id: row.id, url: url)
