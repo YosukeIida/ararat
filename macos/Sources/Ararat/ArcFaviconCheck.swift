@@ -6,12 +6,16 @@ import SQLite3
 @MainActor
 final class ArcFaviconCheck {
     nonisolated static let mode = "arc-favicons"
+    nonisolated static let argument = "--ararat-arc-favicons"
     private enum Phase: String { case importing, personal, work, backfill }
 
     private let directory: URL
     private let model: OnboardingModel
     private var phase = Phase.importing
     private var results: [String: Bool] = [:]
+    private var shownSpace = ""
+    private var presentedRows: [String] = []
+    private var iconRows: [String] = []
 
     init(runtime: Runtime) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("arc-favicons-\(UUID())")
@@ -19,7 +23,7 @@ final class ArcFaviconCheck {
         try OnboardingFixtures.showcaseSidebar.replacingOccurrences(of: ".example.com", with: ".example.test")
             .write(to: directory.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
         try Self.writeDatabase(directory, profile: "Default",
-                               pages: ["https://mail.example.test/", "https://fav.example.test/1"])
+                               pages: ["https://calendar.example.test/", "https://fav.example.test/1"])
         guard let model = runtime.arcImportModel(directory: directory, detector: OnboardingFixtures.FixtureSourceDetector()) else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -28,9 +32,15 @@ final class ArcFaviconCheck {
         for _ in 0..<3 { model.advance() }
     }
 
-    var diagnostics: [String: Any] { ["phase": phase.rawValue, "stage": String(describing: model.stage), "conditions": results] }
+    var diagnostics: [String: Any] {
+        ["favicon_phase": phase.rawValue, "stage": String(describing: model.stage),
+         "shown_space": shownSpace, "presented_rows": presentedRows, "favicon_rows": iconRows, "conditions": results]
+    }
 
     func tick(_ runtime: Runtime, host: any ARWindowHostAPI) {
+        shownSpace = runtime.snapshot.shownSpaceId ?? ""
+        presentedRows = runtime.sidebar?.faviconRows(in: shownSpace).map(\.id).sorted() ?? []
+        iconRows = runtime.sidebar?.rowPresentation.favicons.keys.sorted() ?? []
         switch phase {
         case .importing:
             if model.stage == .defaultBrowser { model.notNow() }
@@ -40,7 +50,7 @@ final class ArcFaviconCheck {
         case .personal:
             guard runtime.snapshot.shownSpaceId == "space-personal",
                   let sidebar = runtime.sidebar else { return }
-            let ids: Set<String> = ["tab-mail", "tab-fav-1", "tab-fav-2"]
+            let ids: Set<String> = ["tab-calendar", "tab-fav-1", "tab-fav-2"]
             guard ids.isSubset(of: Set(sidebar.rowPresentation.favicons.keys)) else { return }
             results["exact_pin"] = true
             results["exact_favourite"] = true
@@ -51,11 +61,11 @@ final class ArcFaviconCheck {
         case .work:
             guard runtime.snapshot.shownSpaceId == "space-work" else { return }
             phase = .backfill
-            let accepted = host.favicon(forPageURL: "https://weekly.example.test/", profileDirectory: "University") { [weak self, weak runtime] image in
+            let accepted = host.favicon(forPageURL: "https://metrics.example.test/a", profileDirectory: "University") { [weak self, weak runtime] image in
                 guard let self, let runtime else { return }
                 self.results["named_profile_initial_miss"] = image == nil
                 do {
-                    try Self.writeDatabase(self.directory, profile: "University", pages: ["https://weekly.example.test/"])
+                    try Self.writeDatabase(self.directory, profile: "University", pages: ["https://metrics.example.test/a"])
                     runtime.backfillArcFavicons(directory: self.directory)
                 } catch {
                     runtime.finishBrowserCheck(ok: false, values: ["error": String(describing: error)])
@@ -63,9 +73,9 @@ final class ArcFaviconCheck {
             }
             if !accepted { phase = .work }
         case .backfill:
-            guard runtime.sidebar?.rowPresentation.favicons["tab-weekly"] != nil else { return }
+            guard runtime.sidebar?.rowPresentation.favicons["tab-metrics-a"] != nil else { return }
             results["backfilled_named_profile"] = true
-            results["named_row_never_opened"] = Self.unopened(["tab-weekly"], runtime: runtime, host: host)
+            results["named_row_never_opened"] = Self.unopened(["tab-metrics-a"], runtime: runtime, host: host)
             runtime.finishBrowserCheck(ok: results.values.allSatisfy { $0 }, values: diagnostics)
         }
     }
@@ -89,8 +99,9 @@ final class ArcFaviconCheck {
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16,
                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let color = NSColor(deviceRed: 0.25, green: 0.45, blue: 0.8, alpha: 1)
         for y in 0..<16 {
-            for x in 0..<16 { bitmap.setColor(.systemBlue, atX: x, y: y) }
+            for x in 0..<16 { bitmap.setColor(color, atX: x, y: y) }
         }
         let bytes = bitmap.representation(using: .png, properties: [:])!
         let hex = bytes.map { String(format: "%02x", $0) }.joined()
