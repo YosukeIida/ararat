@@ -63,6 +63,13 @@ pub struct WorkspaceStore {
 }
 
 impl WorkspaceStore {
+    fn cancel_live_command(&self, command_id: &str, reason: ararat_core::live::Cancellation<'_>) -> bool {
+        let mut workspace = self.workspace.lock().unwrap();
+        let (cancelled, ops) = self.live.lock().unwrap().cancel(&mut workspace, command_id, reason);
+        self.store.write(ops);
+        cancelled
+    }
+
     fn admit(&self, restricted: bool) -> Result<(), CoreError> {
         if self.private && restricted { Err(CoreError::Edit { message: "operation unavailable in a private workspace".into() }) } else { Ok(()) }
     }
@@ -383,8 +390,7 @@ impl WorkspaceStore {
             _ if workspace.shown_space(&window_id) == Some(space_id.as_str()) => state.selected.as_ref().filter(eligible),
             Some(remembered) => remembered.as_ref().filter(eligible),
             None => view.selected_id.as_ref().filter(eligible)
-                .or_else(|| state.history.iter().find(eligible))
-                .or_else(|| rows.first().map(|row| &row.id)),
+                .or_else(|| state.history.iter().find(eligible)),
         }.cloned();
         match selected {
             // A row already recorded as selected still has to be selected again when the
@@ -892,14 +898,14 @@ impl WorkspaceStore {
     // one transaction, and the lifecycle change of a close is flushed before the command
     // is handed to the engine. The open's map entry and its in-flight marker land only
     // after that flush succeeded.
-    pub fn live_open(&self, item: String, url: String) -> Result<LiveCommand, CoreError> {
+    pub fn live_open(&self, window_id: String, item: String, url: String) -> Result<LiveCommand, CoreError> {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut live = self.live.lock().unwrap();
         let (ops, command) = live.open(&mut workspace, &item, &url)?;
         self.store.write(ops);
         self.store.flush()?;
-        live.command_sent(&command);
+        live.open_sent(&workspace, &command, &window_id);
         Ok(command.into())
     }
 
@@ -916,11 +922,12 @@ impl WorkspaceStore {
         self.live.lock().unwrap().selection_intent(&command_id, &window_id)
     }
 
-    pub fn live_cancel(&self, command_id: String) -> bool {
-        let mut workspace = self.workspace.lock().unwrap();
-        let (cancelled, ops) = self.live.lock().unwrap().cancel(&mut workspace, &command_id);
-        self.store.write(ops);
-        cancelled
+    pub fn live_cancel(&self, command_id: String, displayed_item: Option<String>) -> bool {
+        self.cancel_live_command(&command_id, ararat_core::live::Cancellation::Failed { displayed_item: displayed_item.as_deref() })
+    }
+
+    pub fn live_withdraw(&self, command_id: String) -> bool {
+        self.cancel_live_command(&command_id, ararat_core::live::Cancellation::Withdraw)
     }
 
     pub fn live_settle_close(&self, command_id: String) -> bool {
@@ -2285,18 +2292,21 @@ mod tests {
         assert_eq!(store.snapshot("one".into()).selected_id, None);
         assert_eq!(store.restoration_candidate("one".into()), Some(candidate));
         store.select_item("one".into(), id.clone()).unwrap();
-        let command = store.live_open(id.clone(), "https://restore.example/".into()).unwrap();
+        let command = store.live_open("one".into(), id.clone(), "https://restore.example/".into()).unwrap();
         assert_eq!(store.live_tab(id.clone()), Some(command.id.clone()));
-        assert!(store.live_cancel(command.id.clone()));
-        assert!(!store.live_cancel(command.id));
+        assert!(store.live_cancel(command.id.clone(), None));
+        assert!(!store.live_cancel(command.id, None));
         assert_eq!(store.live_tab(id.clone()), None);
+        assert_eq!(store.restoration_candidate("one".into()), None);
         assert_eq!(store.workspace.lock().unwrap().items[&id].lifecycle, Lifecycle::Unloaded);
         assert!(store.snapshot("one".into()).spaces.iter().flat_map(|space| &space.today).find(|row| row.id == id).unwrap().unloaded);
         store.select_item("one".into(), id.clone()).unwrap();
-        let command = store.live_open(id.clone(), "https://restore.example/".into()).unwrap();
+        let command = store.live_open("one".into(), id.clone(), "https://restore.example/".into()).unwrap();
         store.live_apply(LiveTransaction { off_the_record: false, epoch: 1, rev: 1, cause: LiveCause::Command(command.id), strips: vec![] }).unwrap();
         assert_eq!(store.workspace.lock().unwrap().items[&id].lifecycle, Lifecycle::Unloaded);
         assert!(store.snapshot("one".into()).spaces.iter().flat_map(|space| &space.today).find(|row| row.id == id).unwrap().unloaded);
+        assert_eq!(store.restoration_candidate("one".into()), None);
+        store.select_item("one".into(), id.clone()).unwrap();
         {
             let mut workspace = store.workspace.lock().unwrap();
             workspace.items.get_mut(&id).unwrap().lifecycle = Lifecycle::Closed;
@@ -2670,7 +2680,7 @@ mod tests {
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
-        let opened = store.live_open("tab-mail".into(), "https://mail.example.com/".into()).unwrap();
+        let opened = store.live_open("one".into(), "tab-mail".into(), "https://mail.example.com/".into()).unwrap();
         assert_eq!(opened.kind, LiveCommandKind::Open);
         assert_eq!(opened.url.as_deref(), Some("https://mail.example.com/"));
         assert_eq!(store.live_tab("tab-mail".into()).as_deref(), Some(opened.id.as_str()));

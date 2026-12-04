@@ -1917,6 +1917,7 @@ func pendingProfileOpenIsWithdrawnOrRejectedWhenItsCommandChanges() async throws
             let store = try #require(session.store)
             _ = try store.showSpaceSelecting(windowId: "pending", spaceId: "named")
             let row = try #require(store.snapshot(windowId: "pending").spaces.first(where: { $0.id == "named" })?.today.first)
+            _ = try store.selectItem(windowId: "pending", id: row.id)
             return (row.id, try #require(row.url))
         }
         engine.select(id: row.0, url: row.1)
@@ -1932,8 +1933,9 @@ func pendingProfileOpenIsWithdrawnOrRejectedWhenItsCommandChanges() async throws
             }
             #expect(fake.pendingOpens.isEmpty)
             try await matrixWait { session.queue.sync { session.store?.liveTab(item: row.0) == nil } }
+            #expect(session.queue.sync { session.store?.selectedItem(windowId: "pending") } == row.0)
         } else if action == "core" {
-            _ = session.queue.sync { session.store?.liveCancel(commandId: command) }
+            _ = session.queue.sync { session.store?.liveCancel(commandId: command, displayedItem: nil) }
             #expect(!engine.windowHost(host, shouldOpenCommand: command, itemId: row.0))
         } else {
             try session.queue.sync { try session.store?.showSpace(windowId: "pending", spaceId: "default") }
@@ -1941,8 +1943,43 @@ func pendingProfileOpenIsWithdrawnOrRejectedWhenItsCommandChanges() async throws
         }
         if action == "core" {
             #expect(session.queue.sync { session.store?.liveTab(item: row.0) } == nil)
+            #expect(session.queue.sync { session.store?.selectedItem(windowId: "pending") } == nil)
         }
     }
+}
+
+@Test @MainActor
+func cancelledQuitReopensTheStoredSelection() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "quit", card: NSView(), session: session)
+    let (fake, host) = matrixFake()
+    fake.deferOpen = true
+    engine.attach(host)
+    defer { engine.shutdown() }
+    var displayed: String?
+    engine.onSnapshot = { displayed = $0.selectedId }
+    let url = "https://example.test/"
+    let item = try session.queue.sync { try #require(session.store?.createTab(windowId: "quit", url: url).selectedId) }
+    engine.select(id: item, url: url)
+    try await matrixWait { fake.opened.count == 1 }
+
+    fake.closingAll = true
+    engine.windowHostWillBeginClosing(host)
+    #expect(fake.pendingOpens.isEmpty)
+    #expect(session.queue.sync { session.store?.snapshot(windowId: "quit").selectedId } == nil)
+    #expect(session.queue.sync { session.store?.selectedItem(windowId: "quit") } == item)
+
+    fake.closingAll = false
+    fake.deferOpen = false
+    engine.windowHostClosingAllCancelled(host)
+    try await matrixWait { fake.opened.count == 2 }
+    #expect(fake.active == item)
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: "quit", epoch: 1, rev: 0, command: fake.opened[1]))
+    try await matrixWait { displayed == item }
+    #expect(session.queue.sync { session.store?.selectedItem(windowId: "quit") } == item)
 }
 
 @Test @MainActor

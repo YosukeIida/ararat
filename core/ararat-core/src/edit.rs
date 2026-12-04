@@ -26,6 +26,10 @@ pub struct ClearTodayBatch {
 
 impl WindowState {
     pub(crate) fn select(&mut self, id: Option<Id>) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_SELECTION_WRITE: AtomicU64 = AtomicU64::new(1);
+        self.selection_writes.previous = self.selected.clone().map(|id| (id, self.selection_writes.current));
+        self.selection_writes.current = NEXT_SELECTION_WRITE.fetch_add(1, Ordering::Relaxed);
         if let Some(id) = &id {
             self.history.retain(|entry| entry != id);
             self.history.insert(0, id.clone());
@@ -820,6 +824,7 @@ impl Workspace {
             let before = state.clone();
             if self.shown_space(&state.id) == Some(id) { state.shown_space = Some(neighbour.clone()); }
             state.departure_selections.remove(id);
+            state.selection_writes.departures.remove(id);
             if state.selected.as_ref().is_some_and(|id| changing.contains(id)) { state.selected = None; }
             state.history.retain(|id| !changing.contains(id));
             if state != before {
@@ -870,7 +875,7 @@ impl Workspace {
 
     fn window_state(&self, window: &str) -> WindowState {
         self.windows.get(window).cloned().unwrap_or_else(|| WindowState {
-            id: window.into(), shown_space: self.spaces.first().map(|space| space.id.clone()), selected: None, history: Vec::new(), space_history: Vec::new(), departure_selections: Default::default(), changed_at: 0, frame: None, sidebar_width: None, sidebar_hidden: false,
+            id: window.into(), shown_space: self.spaces.first().map(|space| space.id.clone()), selected: None, history: Vec::new(), space_history: Vec::new(), departure_selections: Default::default(), selection_writes: Default::default(), changed_at: 0, frame: None, sidebar_width: None, sidebar_hidden: false,
         })
     }
 
@@ -882,6 +887,7 @@ impl Workspace {
                 && self.items.get(*id).is_some_and(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
                     && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. })));
             state.departure_selections.insert(previous.into(), selected.cloned());
+            state.selection_writes.departures.insert(previous.into(), state.selection_writes.current);
         }
         state.shown_space = Some(space.into());
     }

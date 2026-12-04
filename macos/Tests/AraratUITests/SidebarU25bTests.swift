@@ -506,7 +506,7 @@ func aRefusedCloseDoesNotAnimateALaterRemoval(removal: String) async throws {
                                    windowsJson: nil, keyBindingsJson: nil, linkRoutingJson: nil, ownerProfile: nil)
     let created = try store.createTab(windowId: "cancel", url: "https://cancel.example/")
     let id = try #require(created.selectedId)
-    let live = try store.liveOpen(item: id, url: "https://cancel.example/")
+    let live = try store.liveOpen(windowId: "cancel", item: id, url: "https://cancel.example/")
     func keptTransaction(_ rev: UInt64) -> LiveTransaction {
         LiveTransaction(offTheRecord: false, epoch: 1, rev: rev, cause: .engine,
                         strips: [LiveStrip(window: "cancel", tabs: [LiveTab(offTheRecord: false, profile: .default,
@@ -548,7 +548,7 @@ func aCancelledLiveClosePublishesTheRestoredRow() async throws {
     _ = try store.createSpace(windowId: "stay", name: "Work", spaceId: "work")
     let created = try store.createTab(windowId: "stay", url: "https://stay.example/")
     let id = try #require(created.selectedId)
-    let live = try store.liveOpen(item: id, url: "https://stay.example/")
+    let live = try store.liveOpen(windowId: "stay", item: id, url: "https://stay.example/")
     _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
         strips: [LiveStrip(window: "stay", tabs: [LiveTab(offTheRecord: false, profile: .default, liveId: live.id,
             item: id, opener: nil, navigated: false, url: nil, title: nil)], active: live.id)]))
@@ -577,7 +577,7 @@ func clearTodayStayPublishesOnlyTheRefusedRowWithoutCloseMotion() async throws {
     _ = try store.createSpace(windowId: "stay", name: "Work", spaceId: "work")
     let kept = try #require(store.createTab(windowId: "stay", url: "https://stay.example/").selectedId)
     let other = try #require(store.createTab(windowId: "stay", url: "https://leave.example/").selectedId)
-    let live = try store.liveOpen(item: kept, url: "https://stay.example/")
+    let live = try store.liveOpen(windowId: "stay", item: kept, url: "https://stay.example/")
     _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
         strips: [LiveStrip(window: "stay", tabs: [LiveTab(offTheRecord: false, profile: .default, liveId: live.id,
             item: kept, opener: nil, navigated: false, url: nil, title: nil)], active: live.id)]))

@@ -92,6 +92,19 @@ struct CancelledClose {
     space: Option<Id>,
 }
 
+#[derive(Debug, Clone)]
+struct OpenSelection {
+    window: Id,
+    write: u64,
+    previous: Option<(Id, u64)>,
+    departures: HashMap<Id, (Option<Id>, u64)>,
+}
+
+pub enum Cancellation<'a> {
+    Withdraw,
+    Failed { displayed_item: Option<&'a str> },
+}
+
 impl From<crate::edit::EditError> for LiveError {
     fn from(error: crate::edit::EditError) -> Self {
         LiveError(error.0)
@@ -104,6 +117,7 @@ pub struct Live {
     reverse: HashMap<Id, Id>,
     windows: HashMap<Id, Id>,
     pending: HashMap<Id, (CommandKind, Id)>,
+    open_selections: HashMap<Id, OpenSelection>,
     close_undo: HashMap<Id, CancelledClose>,
     selection_intents: HashMap<Id, Id>,
     epoch: Option<u64>,
@@ -209,6 +223,20 @@ impl Live {
         self.pending.insert(command.id.clone(), (command.kind, command.item.clone()));
     }
 
+    pub fn open_sent(&mut self, workspace: &Workspace, command: &Command, window: &str) {
+        self.command_sent(command);
+        if let Some(state) = workspace.windows.get(window).filter(|state| state.selected.as_ref() == Some(&command.item)) {
+            self.open_selections.insert(command.id.clone(), OpenSelection {
+                window: window.into(),
+                write: state.selection_writes.current,
+                previous: state.selection_writes.previous.clone(),
+                departures: state.departure_selections.iter().map(|(space, remembered)| {
+                    (space.clone(), (remembered.clone(), state.selection_writes.departures.get(space).copied().unwrap_or_default()))
+                }).collect(),
+            });
+        }
+    }
+
     pub fn selection_intent(&mut self, command_id: &str, window: &str) -> bool {
         if !self.pending.get(command_id).is_some_and(|(kind, _)| *kind == CommandKind::Activate) { return false; }
         let superseded: Vec<_> = self.selection_intents.iter().filter(|(id, owner)| owner.as_str() == window && id.as_str() != command_id)
@@ -221,15 +249,19 @@ impl Live {
         true
     }
 
-    pub fn cancel(&mut self, workspace: &mut Workspace, command_id: &str) -> (bool, Vec<Op>) {
+    pub fn cancel(&mut self, workspace: &mut Workspace, command_id: &str, reason: Cancellation<'_>) -> (bool, Vec<Op>) {
         self.selection_intents.remove(command_id);
         if self.pending.get(command_id).is_some_and(|(kind, _)| *kind == CommandKind::Activate) {
             self.pending.remove(command_id);
             return (true, Vec::new());
         }
         let mut ops = Vec::new();
+        let selection = match (reason, self.open_selections.remove(command_id)) {
+            (Cancellation::Failed { displayed_item }, Some(selection)) => Some((selection, displayed_item)),
+            _ => None,
+        };
         let cancelled = Self::cancel_open(workspace, command_id, &mut self.map, &mut self.reverse,
-                          &mut self.windows, &mut self.pending, &mut ops);
+                          &mut self.windows, &mut self.pending, selection, &mut ops);
         (cancelled, ops)
     }
 
@@ -266,6 +298,8 @@ impl Live {
                     let Op::Put(Record::Window(after)) = &expected else { continue };
                     if before.selected.as_deref() == Some(&item) && state.selected == after.selected {
                         state.selected = Some(item.clone());
+                        state.selection_writes.current = before.selection_writes.current;
+                        state.selection_writes.previous = before.selection_writes.previous.clone();
                     }
                     if before.history.contains(&item) && !state.history.contains(&item) {
                         let index = before.history.iter().position(|id| id == &item).unwrap().min(state.history.len());
@@ -312,6 +346,7 @@ impl Live {
         reverse: &mut HashMap<Id, Id>,
         windows: &mut HashMap<Id, Id>,
         pending: &mut HashMap<Id, (CommandKind, Id)>,
+        selection: Option<(OpenSelection, Option<&str>)>,
         ops: &mut Vec<Op>,
     ) -> bool {
         let Some((CommandKind::Open, item)) = pending.get(command_id).cloned() else {
@@ -331,9 +366,44 @@ impl Live {
                 matches!(tab.kind, ItemKind::Tab { .. }) && tab.lifecycle == Lifecycle::Open) {
                 tab.lifecycle = Lifecycle::Unloaded;
                 ops.push(Op::Put(Record::Item(tab.clone())));
+                if let Some((selection, displayed_item)) = selection {
+                    ops.extend(Self::cancel_open_selection(workspace, &item, selection, displayed_item));
+                }
             }
         }
         true
+    }
+
+    fn cancel_open_selection(workspace: &mut Workspace, item: &str, mut selection: OpenSelection, displayed_item: Option<&str>) -> Vec<Op> {
+        let Some(mut state) = workspace.windows.get(&selection.window).cloned() else { return Vec::new(); };
+        let mut changed = false;
+        if state.selected.as_deref() == Some(item) && state.selection_writes.current == selection.write {
+            let previous = selection.previous.filter(|(id, _)| Some(id.as_str()) == displayed_item
+                && workspace.shown_space(&state.id).is_some_and(|space| workspace.is_in_space(id, space))
+                && workspace.items.get(id).is_some_and(|row| row.lifecycle == Lifecycle::Open));
+            let (selected, write) = previous.map_or((None, 0), |(id, write)| (Some(id), write));
+            state.selected = selected;
+            state.selection_writes.current = write;
+            state.selection_writes.previous = None;
+            changed = true;
+        }
+        for (space, remembered) in &mut state.departure_selections {
+            if remembered.as_deref() == Some(item) && state.selection_writes.departures.get(space) == Some(&selection.write) {
+                if let Some((prior, write)) = selection.departures.remove(space) {
+                    *remembered = prior;
+                    state.selection_writes.departures.insert(space.clone(), write);
+                } else {
+                    *remembered = None;
+                    state.selection_writes.departures.remove(space);
+                }
+                changed = true;
+            }
+        }
+        if !changed { return Vec::new(); }
+        state.changed_at = workspace.lifecycle_time();
+        let op = Op::Put(Record::Window(state));
+        workspace.apply(&op);
+        vec![op]
     }
 
     /// Activates a live tab. The selection is recorded when the engine's transaction
@@ -657,6 +727,7 @@ impl Live {
             self.reverse = next_reverse;
             self.windows = next_windows;
             self.pending = next_pending;
+            self.open_selections.clear();
             self.close_undo.clear();
             self.selection_intents = next_intents;
             return (ops, outcome);
@@ -673,8 +744,14 @@ impl Live {
         } else { None };
         if let Cause::Command(id) = &transaction.cause {
             if !reported.contains(id) && next_pending.get(id).is_some_and(|(kind, _)| *kind == CommandKind::Open) {
+                let selection = self.open_selections.get(id).cloned().map(|selection| {
+                    let displayed_item = transaction.strips.iter().find(|strip| strip.window == selection.window)
+                        .and_then(|strip| strip.active.as_ref())
+                        .and_then(|active| self.reverse.get(active)).map(String::as_str);
+                    (selection, displayed_item)
+                });
                 Self::cancel_open(&mut next, id, &mut next_map, &mut next_reverse,
-                                  &mut next_windows, &mut next_pending, &mut ops);
+                                  &mut next_windows, &mut next_pending, selection, &mut ops);
             } else {
                 next_pending.remove(id);
             }
@@ -839,6 +916,7 @@ impl Live {
         self.reverse = next_reverse;
         self.windows = next_windows;
         self.pending = next_pending;
+        if let Cause::Command(id) = &transaction.cause { self.open_selections.remove(id); }
         self.close_undo.retain(|id, _| self.pending.contains_key(id));
         self.selection_intents = next_intents;
         (ops, outcome)
