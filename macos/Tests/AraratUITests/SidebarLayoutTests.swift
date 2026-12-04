@@ -26,6 +26,13 @@ func dockCheckUsesTheOwningSidebarWithANestedPreview() {
     #expect(sidebar.dockCheckView === rootDock)
 }
 
+@Test
+func defaultSidebarWidthIsTheFirstWidthWithThreeFavoriteColumns() {
+    let gridWidth = SidebarMetrics.defaultWidth - 16
+    #expect(SidebarDragMetrics.favoriteColumns(width: gridWidth, slots: 4) == 3)
+    #expect(SidebarDragMetrics.favoriteColumns(width: gridWidth - 1, slots: 4) == 2)
+}
+
 @Test @MainActor
 func favoritesUseColumnsThatFit() {
     let favorites = (0..<5).map {
@@ -34,7 +41,7 @@ func favoritesUseColumnsThatFit() {
     let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [
         SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "space", title: "Work", icon: nil, look: nil, favorites: favorites, pinned: [favorites[0]], today: [])
     ])
-    for (width, columns) in [(240.0, 4), (228, 4), (227, 3), (164, 2)] {
+    for (width, columns) in [(240.0, 4), (228, 4), (227, 3), (SidebarMetrics.defaultWidth, 3), (SidebarMetrics.defaultWidth - 1, 2), (164, 2)] {
         let sidebar = SidebarView(snapshot: snapshot)
         let rowBeforeLayout = descendants(of: sidebar).first { $0 is SidebarRowView }!
         sidebar.frame = NSRect(x: 0, y: 0, width: width, height: 720)

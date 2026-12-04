@@ -953,7 +953,6 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var spaceMatrixWasPinned = false
   var spaceMatrixSidebarBefore = ""
   var spaceMatrixLibraryBefore = false
-  var spaceMatrixDefaultWidth: CGFloat = 0
   var spaceMatrixBeforeRows: [[String]]?
   var spaceMatrixBeforeTabCount = 0
   var spaceMatrixBeforeSelected: String?
@@ -5530,8 +5529,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 407:
       guard let sidebar, sidebar.libraryOpen == keyboardLibraryBefore, let container else { return }
       keyboardResults["core_menu_library"] = true
-      container.resizeHandle.resetWidth()
-      let defaultWidth = container.resizeHandle.sidebarWidth
+      let defaultWidth = sidebar.checkDefaultWidth
       container.resizeHandle.sidebarWidth = defaultWidth + 40
       guard let item = NSApp.mainMenu?.item(withTitle: "View")?.submenu?.items.first(where: {
         $0.representedObject as? String == "reset_sidebar_width"
@@ -5640,8 +5638,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         if command == "toggle_library" && sidebar.libraryOpen == previousLibrary { fail("library suggestion did not toggle"); return }
       }
       guard container.sidebarState == initialSidebar, sidebar.libraryOpen == initialLibrary else { fail("command suggestion toggles"); return }
-      container.resizeHandle.resetWidth()
-      let defaultWidth = container.resizeHandle.sidebarWidth
+      let defaultWidth = sidebar.checkDefaultWidth
       container.resizeHandle.sidebarWidth = defaultWidth + 40
       openCommandBar(.newTab)
       guard let bar = commandPresenter?.controller else { fail("reset width suggestion panel"); return }
@@ -6719,9 +6716,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       spaceMatrixBeforeSelected = snapshot.selectedId
       guard spaceMatrixBeforeRows != nil else { return }
       if binding.command == "reset_sidebar_width" {
-        container.resizeHandle.resetWidth()
-        spaceMatrixDefaultWidth = container.resizeHandle.sidebarWidth
-        container.resizeHandle.sidebarWidth = spaceMatrixDefaultWidth + 40
+        container.resizeHandle.sidebarWidth = sidebar.checkDefaultWidth + 40
       }
       if binding.command == "pin_tab" || binding.command == "close_tab" {
         guard let item = snapshot.selectedId, let active = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == item }) else { return }
@@ -6759,7 +6754,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         presenter.close()
       case "toggle_sidebar": guard container.sidebarState != spaceMatrixSidebarBefore else { return }
       case "toggle_library": guard sidebar.libraryOpen != spaceMatrixLibraryBefore else { return }
-      case "reset_sidebar_width": guard container.resizeHandle.sidebarWidth == spaceMatrixDefaultWidth else { return }
+      case "reset_sidebar_width": guard container.resizeHandle.sidebarWidth == sidebar.checkDefaultWidth else { return }
       case "pin_tab":
         guard snapshot.spaces.flatMap(\.pinned).contains(where: { $0.id == spaceMatrixCommandItem }) != spaceMatrixWasPinned,
               host.activeItemId() == spaceMatrixCommandItem,

@@ -150,7 +150,7 @@ enum SettingsRegistry {
 
     static func tabsRows(_ model: SettingsModel) -> [SettingsModel.Row] {
         [SettingsModel.Row(id: "width", pane: .tabs, title: "Sidebar width",
-                           subtitle: "Reset the sidebar to its default width of 240 pt."),
+                           subtitle: "Reset the sidebar to its default width of \(Int(SidebarMetrics.defaultWidth)) pt."),
          SettingsModel.Row(id: "archive-after", pane: .tabs, title: "Archive Today's tabs after",
                            subtitle: model.archiveSubtitle)]
     }

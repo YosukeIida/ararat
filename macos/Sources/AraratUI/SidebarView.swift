@@ -637,7 +637,7 @@ public final class SidebarView: NSView {
                 "list": downloadsPopover?.isShown ?? false, "library_action": downloadsPopover?.library.title ?? "",
                 "rows": downloadsPopover?.rows.mapValues { UInt(bitPattern: ObjectIdentifier($0)) } ?? [:],
                 "popover_inside_above": panel != nil && inside && panelFrame.minY >= buttonFrame.maxY - 1,
-                "popover_readable": panel != nil && panelFrame.width >= SidebarMetrics.defaultWidth && panelFrame.height >= fittingHeight,
+                "popover_readable": panel != nil && panelFrame.width >= DownloadsPopover.contentWidth && panelFrame.height >= fittingHeight,
                 "popover_metrics": metrics, "hover_fired": downloadsHoverFired,
                 "page_actions_fit": library.downloadsPage.actionButtonsFit,
                 "page_rows_layout": library.downloadsPage.rowsLeadingAndStatusFit,

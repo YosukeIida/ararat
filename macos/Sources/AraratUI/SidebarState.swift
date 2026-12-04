@@ -44,7 +44,7 @@ enum SidebarMetrics {
     static let archiveRowRadius: CGFloat = 8
     static let archiveHoverAlpha: CGFloat = 0.08
     static let libraryFontSize: CGFloat = 14
-    static let defaultWidth: CGFloat = 240
+    static let defaultWidth: CGFloat = 173
     static let minimumWidth: CGFloat = 164
     static let maximumWidth: CGFloat = 500
     static let collapseX: CGFloat = 81

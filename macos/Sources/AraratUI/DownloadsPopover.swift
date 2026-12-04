@@ -111,6 +111,7 @@ final class DownloadsPopoverContentView: NSView {
 @MainActor
 final class DownloadsPopover: NSObject, NSPopoverDelegate {
     static let rowHeight: CGFloat = 48
+    static let contentWidth: CGFloat = 240
     static let headerHeight: CGFloat = 40
     private let popover = NSPopover()
     private let model: DownloadsModel
@@ -155,7 +156,7 @@ final class DownloadsPopover: NSObject, NSPopoverDelegate {
         stack.addArrangedSubview(header)
         header.heightAnchor.constraint(equalToConstant: Self.headerHeight).isActive = true
         let controller = NSViewController()
-        let content = DownloadsPopoverContentView(frame: NSRect(x: 0, y: 0, width: SidebarMetrics.defaultWidth, height: Self.headerHeight))
+        let content = DownloadsPopoverContentView(frame: NSRect(x: 0, y: 0, width: Self.contentWidth, height: Self.headerHeight))
         content.addSubview(stack)
         stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor), stack.trailingAnchor.constraint(equalTo: content.trailingAnchor), stack.topAnchor.constraint(equalTo: content.topAnchor), stack.bottomAnchor.constraint(equalTo: content.bottomAnchor)])
@@ -210,7 +211,7 @@ final class DownloadsPopover: NSObject, NSPopoverDelegate {
         let available = max(0, window.frame.maxY - anchorRect.maxY - 16)
         let count = max(0, min(model.items.count, Int(max(0, available - Self.headerHeight) / Self.rowHeight)))
         refresh(limit: count)
-        let size = NSSize(width: SidebarMetrics.defaultWidth, height: Self.headerHeight + CGFloat(count) * Self.rowHeight)
+        let size = NSSize(width: Self.contentWidth, height: Self.headerHeight + CGFloat(count) * Self.rowHeight)
         popover.contentViewController?.view.setFrameSize(size)
         popover.contentSize = size
         if !present { return }

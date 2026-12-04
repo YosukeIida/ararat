@@ -519,7 +519,9 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             }
         case .state: reply("state space \(sidebar.spaceShown) selected \(sidebar.selectedRowID ?? "-") library \(sidebar.libraryOpen ? "open" : "closed") spaces \(snapshot.spaces.count)")
         case .width: reply(String(format: "ok %g", Double(resizeHandle.sidebarWidth)))
-        case .resetWidth: resetSidebarWidth(nil); reply("ok 240")
+        case .resetWidth:
+            resetSidebarWidth(nil)
+            reply(String(format: "ok %g", Double(resizeHandle.sidebarWidth)))
         case .sidebar: reply("ok \(sidebarContainer.sidebarState)")
         case .toggleSidebar: toggleSidebar(nil); reply("ok \(sidebarContainer.sidebarState)")
         case .invalid(let error): reply(error)
