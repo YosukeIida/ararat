@@ -177,6 +177,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     // creates and rebinds its own PageInfo, so the app only reads and forwards.
     public var onSiteStateChanged: (@MainActor () -> Void)?
     public var onExtensionActionsChanged: (@MainActor () -> Void)?
+    public var onSavedFaviconsChanged: (@MainActor (String) -> Void)?
+
+    public func windowHost(_ host: any ARWindowHostAPI, savedFaviconsChangedForProfile profile: String) {
+        MainActor.assumeIsolated { onSavedFaviconsChanged?(profile) }
+    }
 
     public func siteStateChanged(forWindowHost host: any ARWindowHostAPI) {
         MainActor.assumeIsolated { onSiteStateChanged?() }

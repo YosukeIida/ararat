@@ -267,6 +267,30 @@ struct SidebarFaviconCacheTests {
         #expect(requests.urls.count == 2)
     }
 
+    @Test func savedFaviconChangeRetriesUnloadedMissesAndDiscardsOlderReplies() throws {
+        let requests = FaviconRequests()
+        let missing = faviconRow("missing", "https://missing.test/")
+        let pending = faviconRow("pending", "https://pending.test/")
+        let known = faviconRow("known", "https://known.test/")
+        let rows = [missing, pending, known]
+        let icon = NSImage(size: NSSize(width: 16, height: 16))
+        _ = requests.images(rows)
+        try #require(requests.replies.count == 3)
+        requests.replies[0](nil)
+        requests.replies[2](icon)
+
+        #expect(requests.cache.invalidateMisses())
+        #expect(requests.images(rows)[known.id] === icon)
+        try #require(requests.urls == [missing.url!, pending.url!, known.url!, missing.url!, pending.url!])
+        requests.replies[1](icon)
+        #expect(requests.images(rows)[pending.id] == nil)
+        requests.replies[3](icon)
+        requests.replies[4](icon)
+        #expect(requests.images(rows)[missing.id] === icon)
+        #expect(requests.images(rows)[pending.id] === icon)
+        #expect(!requests.cache.invalidateMisses())
+    }
+
     @Test func liveTabWinsAndLateReplyIsIgnored() {
         let requests = FaviconRequests()
         let row = faviconRow()

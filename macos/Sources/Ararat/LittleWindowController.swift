@@ -580,6 +580,10 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     func checkCommitCommandBar() {
         presenter?.controller.commit(forceNewTab: false)
     }
+    func savedFaviconsChanged(profile: String) {
+        presenter?.faviconStoreChanged?(profile)
+    }
+
     var checkCommandBar: CommandBarPresenter? { presenter }
 
     // MARK: - Keys

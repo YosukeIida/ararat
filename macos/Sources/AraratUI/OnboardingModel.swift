@@ -228,7 +228,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public convenience init(storePath: String, workspace: WorkspaceAdapter, arcDirectory: URL,
                             detector: OnboardingSourceDetector = LaunchServicesSourceDetector(),
                             defaultBrowser: DefaultBrowserSetter = LaunchServicesDefaultBrowser(),
-                            workspaceChanged: @escaping @MainActor @Sendable () -> Void) {
+                            workspaceChanged: @escaping @MainActor @Sendable (ImportResult?) -> Void) {
         self.init(storePath: storePath, data: OnboardingData(sidebar: "", windows: "", keyBindings: "",
                                                             routing: "", spaces: []),
                   detector: detector, defaultBrowser: defaultBrowser)
@@ -240,7 +240,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         }
         importIntoWorkspace = { [weak self] files in
             workspace.importArc(files: files) { [weak self] result in
-                workspaceChanged()
+                workspaceChanged(try? result.get())
                 switch result {
                 case .success(let imported): self?.finishImport(imported, warning: files.warning)
                 case .failure(let error): self?.stage = Self.errorStage(error)

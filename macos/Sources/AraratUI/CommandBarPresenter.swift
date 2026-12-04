@@ -147,6 +147,8 @@ public final class CommandBarPresenter: NSObject, NSWindowDelegate {
         panel.setFrame(frame, display: visible)
     }
 
+    public var faviconStoreChanged: ((String) -> Void)?
+
     private func finish() {
         _ = view.faviconImages([], {})
         backdrop.removeFromSuperview()

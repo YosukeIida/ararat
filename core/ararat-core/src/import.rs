@@ -307,6 +307,15 @@ fn window_pairs<'a>(value: &'a Value, report: &mut ImportReport) -> Vec<(Id, &'a
     }).collect()
 }
 
+pub fn space_favicon_pages<'a>(workspace: &'a Workspace, space: &Space) -> Vec<&'a str> {
+    space.favorites.iter().chain([&space.pinned, &space.today])
+        .flat_map(|container| workspace.outline_entries(container))
+        .filter_map(|(_, item, _)| match &item.kind {
+            ItemKind::Tab { url, .. } if matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) => Some(url.as_str()),
+            _ => None,
+        }).collect()
+}
+
 fn arc_date(value: &Value, now: u64) -> Option<u64> {
     let millis = (value.as_f64()? + 978_307_200.0) * 1_000.0;
     (millis.is_finite() && millis >= 0.0 && millis <= now as f64 && millis < u64::MAX as f64)
