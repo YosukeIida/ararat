@@ -1,0 +1,156 @@
+--- a/components/history/core/browser/history_backend.h
++++ b/components/history/core/browser/history_backend.h
+@@ -511,6 +511,10 @@
+ 
+   void SetImportedFavicons(
+       const favicon_base::FaviconUsageDataList& favicon_usage);
++
++  bool SetImportedFaviconsForWorkspace(
++      const favicon_base::FaviconUsageDataList& favicon_usage,
++      const std::set<GURL>& workspace_urls);
+ 
+   // Downloads -----------------------------------------------------------------
+ 
+@@ -996,6 +1000,10 @@
+   // match the `hostname_suffix` string. Returns any matches.
+   URLRows GetMatchesForHost(const std::string& hostname_suffix);
+ 
++  bool SetImportedFaviconsImpl(
++      const favicon_base::FaviconUsageDataList& favicon_usage,
++      const std::set<GURL>* workspace_urls);
++
+   // Committing ----------------------------------------------------------------
+ 
+   // We always keep a transaction open on the history database so that multiple
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -3584,70 +3584,80 @@
+ 
+ void HistoryBackend::SetImportedFavicons(
+     const favicon_base::FaviconUsageDataList& favicon_usage) {
++  SetImportedFaviconsImpl(favicon_usage, nullptr);
++}
++
++bool HistoryBackend::SetImportedFaviconsForWorkspace(
++    const favicon_base::FaviconUsageDataList& favicon_usage,
++    const std::set<GURL>& workspace_urls) {
++  return SetImportedFaviconsImpl(favicon_usage, &workspace_urls);
++}
++
++bool HistoryBackend::SetImportedFaviconsImpl(
++    const favicon_base::FaviconUsageDataList& favicon_usage,
++    const std::set<GURL>* workspace_urls) {
+   TRACE_EVENT0("browser", "HistoryBackend::SetImportedFavicons");
+ 
+   if (!db_ || !favicon_backend_) {
+-    return;
+-  }
+-
+-  Time now = Time::Now();
+-
+-  // Track all URLs that had their favicons set or updated.
++    return false;
++  }
++
++  const Time now = Time::Now();
+   std::set<GURL> favicons_changed;
++  bool succeeded = true;
+ 
+   favicon::FaviconDatabase* favicon_db = favicon_backend_->db();
+-  for (const auto& favicon_usage_data : favicon_usage) {
+-    favicon_base::FaviconID favicon_id = favicon_db->GetFaviconIDForFaviconURL(
+-        favicon_usage_data.favicon_url, favicon_base::IconType::kFavicon);
+-    if (!favicon_id) {
+-      // This favicon doesn't exist yet, so we create it using the given data.
+-      // TODO(pkotwicz): Pass in real pixel size.
+-      favicon_id = favicon_db->AddFavicon(
+-          favicon_usage_data.favicon_url, favicon_base::IconType::kFavicon,
+-          new base::RefCountedBytes(favicon_usage_data.png_data),
+-          FaviconBitmapType::ON_VISIT, now, gfx::Size());
+-    }
+-
+-    // Save the mapping from all the URLs to the favicon.
+-    for (const auto& url : favicon_usage_data.urls) {
+-      URLRow url_row;
+-      if (!db_->GetRowForURL(url, &url_row)) {
+-        // If the URL is present as a bookmark, add the url in history to
+-        // save the favicon mapping. This will match with what history db does
+-        // for regular bookmarked URLs with favicons - when history db is
+-        // cleaned, we keep an entry in the db with 0 visits as long as that
+-        // url is bookmarked. The same is applicable to the saved credential's
+-        // URLs.
+-        if (backend_client_ && backend_client_->IsPinnedURL(url)) {
+-          DCHECK(url.is_valid());
+-          URLRow url_info(url);
+-          url_info.set_visit_count(0);
+-          url_info.set_typed_count(0);
+-          url_info.set_last_visit(base::Time());
+-          url_info.set_hidden(false);
+-          db_->AddURL(url_info);
+-          favicon_db->AddIconMapping(url, favicon_id,
+-                                     favicon::PageUrlType::kRegular);
+-          favicons_changed.insert(url);
++  for (const auto& usage : favicon_usage) {
++    favicon_base::FaviconID favicon_id = 0;
++    for (const auto& url : usage.urls) {
++      URLRow row;
++      // Workspace URLs can own favicon mappings without creating visits or
++      // synthetic URL rows in History.
++      if ((!workspace_urls || !workspace_urls->contains(url)) &&
++          !db_->GetRowForURL(url, &row)) {
++        if (workspace_urls || !backend_client_ ||
++            !backend_client_->IsPinnedURL(url)) {
++          continue;
+         }
+-      } else {
+-        if (!favicon_db->GetIconMappingsForPageURL(
+-                url, {favicon_base::IconType::kFavicon},
+-                /*mapping_data=*/nullptr)) {
+-          // URL is present in history, update the favicon *only* if it is not
+-          // set already.
+-          favicon_db->AddIconMapping(url, favicon_id,
+-                                     favicon::PageUrlType::kRegular);
+-          favicons_changed.insert(url);
++        row = URLRow(url);
++        if (!db_->AddURL(row)) {
++          succeeded = false;
++          continue;
+         }
+       }
++
++      if (favicon_db->GetIconMappingsForPageURL(
++              url, {favicon_base::IconType::kFavicon},
++              /*mapping_data=*/nullptr)) {
++        continue;
++      }
++      if (!favicon_id) {
++        favicon_id = favicon_db->GetFaviconIDForFaviconURL(
++            usage.favicon_url, favicon_base::IconType::kFavicon);
++        if (!favicon_id) {
++          // The importer API carries PNG data without the pixel size.
++          favicon_id = favicon_db->AddFavicon(
++              usage.favicon_url, favicon_base::IconType::kFavicon,
++              new base::RefCountedBytes(usage.png_data),
++              FaviconBitmapType::ON_VISIT, now, gfx::Size());
++        }
++      }
++      if (favicon_id && favicon_db->AddIconMapping(
++                            url, favicon_id, favicon::PageUrlType::kRegular)) {
++        favicons_changed.insert(url);
++      } else {
++        succeeded = false;
++      }
+     }
+   }
+ 
+   if (!favicons_changed.empty()) {
+-    // Send the notification about the changed favicon URLs.
++    if (workspace_urls) {
++      Commit();
++    }
+     NotifyFaviconsChanged(favicons_changed, GURL());
+   }
++  return succeeded;
+ }
+ 
+ RedirectList HistoryBackend::GetCachedRecentRedirects(const GURL& page_url) {
