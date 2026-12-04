@@ -453,26 +453,13 @@ private func scrollTestWindow(spaces: Int = 3) -> (NSWindow, SidebarView) {
     return (window, sidebar)
 }
 
-private func blockScrollCleanup(for duration: TimeInterval) {
-    Thread.sleep(forTimeInterval: duration)
-}
-
-@MainActor
-private final class ScrollCleanupProbe: NSView {
-    var onRemoval: (() -> Void)?
-    private var attached = false
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil { attached = true }
-        else if attached { attached = false; onRemoval?() }
-    }
-}
-
-@Test(.timeLimit(.minutes(1))) @MainActor
+@Test @MainActor
 func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() async throws {
     let (window, sidebar) = scrollTestWindow(spaces: 2)
     defer { window.orderOut(nil); window.contentView = nil }
+    let clockLayer = try #require(sidebar.layer)
+    clockLayer.speed = 0
+    clockLayer.timeOffset = 1
     let scroll = try #require(scrollDescendants(sidebar).compactMap { $0 as? NSScrollView }.first)
     scroll.scrollWheel(with: trackpadEvent(dx: -360, phase: .began, time: 100))
     scroll.scrollWheel(with: trackpadEvent(dx: 0, phase: .ended, time: 100.020))
@@ -480,10 +467,6 @@ func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() async throws 
     CATransaction.flush()
     let outgoing = try #require(scrollDescendants(sidebar).compactMap { $0 as? SidebarView }.first)
     let page = try #require(outgoing.superview)
-    let (removals, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    let probe = ScrollCleanupProbe()
-    probe.onRemoval = { continuation.yield(()); continuation.finish() }
-    page.addSubview(probe)
     let parked = page.frame.origin
     page.setFrameOrigin(NSPoint(x: parked.x + 1, y: parked.y))
     page.setFrameOrigin(parked)
@@ -491,15 +474,16 @@ func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() async throws 
     CATransaction.flush()
     #expect(page.layer?.transform.m41 == 0)
     let spring = try #require(page.layer?.animation(forKey: "space.scroll") as? CASpringAnimation)
-    blockScrollCleanup(for: spring.duration * 1.25)
+    clockLayer.timeOffset += spring.duration * 1.25
     window.displayIfNeeded()
     CATransaction.flush()
     #expect(page.superview != nil)
     #expect(try page.frame.minX + #require(page.layer?.presentation()).transform.m41 <= -224)
-    var iterator = removals.makeAsyncIterator()
-    let removed: Void? = await iterator.next()
-    #expect(removed != nil)
-    #expect(page.superview == nil)
+    clockLayer.timeOffset = 0
+    clockLayer.beginTime = 0
+    clockLayer.speed = 1
+    CATransaction.flush()
+    try await waitUntil { page.superview == nil }
     #expect(sidebar.spaceShown == 1)
 }
 
@@ -627,34 +611,41 @@ func trackpadViewTakesOverAWheelSlideAtItsPresentedOffset() async throws {
     #expect(scrollDescendants(sidebar).contains { $0 is SidebarView })
 }
 
-@Test(arguments: [0.0, 0.08]) @MainActor
-func wheelSpringStartsAfterPreparedTransactionAndLookWork(lookDelay: Double) async throws {
+@Test @MainActor
+func wheelSpringStartsAfterPreparedTransactionAndLookWork() async throws {
     let (window, sidebar) = scrollTestWindow()
     defer { window.contentView = nil }
     sidebar.showSpaceWithoutNotification(id: "space-2")
     let trace = SpaceWheelMotionTrace()
+    var expire: (@MainActor @Sendable () -> Void)?
+    trace.schedule = { delay, action in
+        #expect(delay == 2)
+        expire = action
+    }
     sidebar.wheelMotionTrace = trace
-    var delayed = false
+    var sampledLook = false
     sidebar.onLookChanged = { _, _, _ in
-        if !delayed && trace.marks.contains(where: { $0["name"] as? String == "prepareScrollPages-end" }) {
-            delayed = true
-            Thread.sleep(forTimeInterval: lookDelay)
+        if !sampledLook && trace.marks.contains(where: { $0["name"] as? String == "prepareScrollPages-end" }) {
+            sampledLook = true
+            trace.mark("look-work-completed")
         }
     }
     sidebar.scrollWheel(with: trackpadEvent(dx: 2, phase: nil, time: 100))
     let current = try currentScrollColumn(sidebar)
     let layer = try #require(current.layer)
+    layer.speed = 0
     #expect(layer.animation(forKey: "space.scroll") == nil)
     try await waitUntil { layer.animation(forKey: "space.scroll") != nil }
     let spring = try #require(layer.animation(forKey: "space.scroll") as? CASpringAnimation)
-    #expect(delayed)
     #expect(spring.fromValue as? Double == -240)
-    let committed = try #require(trace.marks.first { $0["name"] as? String == "wheel-preparation-committed" }?["t"] as? Double)
-    let started = try #require(trace.marks.first { $0["name"] as? String == "animation-start" }?["t"] as? Double)
-    let completed = try #require(trace.marks.first { $0["name"] as? String == "wheel-preparation-completed" }?["t"] as? Double)
-    #expect(completed >= committed && started >= completed)
+    let expected = ["prepareScrollPages-end", "look-work-completed", "wheel-preparation-committed",
+                    "wheel-preparation-completed", "animation-start", "spring-committed"]
+    #expect(trace.marks.compactMap { $0["name"] as? String }.filter { expected.contains($0) } == expected)
     #expect(!window.isVisible)
-    trace.finish("offscreen-clock-test")
+    let expireTrace = try #require(expire)
+    expireTrace()
+    #expect(trace.marks.last?["detail"] as? String == "trace-deadline")
+    sidebar.finishScrollPresentation()
 }
 
 @Test(arguments: ["update", "selection", "close", "trackpad"]) @MainActor
@@ -745,6 +736,36 @@ func idlePrebuildWaitsForLiveResizeToEnd() async throws {
     try await waitUntil {
         scrollDescendants(sidebar).compactMap { ($0 as? SidebarView)?.spaceShown }.sorted() == [0, 2]
     }
+}
+
+@Test @MainActor
+func previewPrebuildWaitsForTheUsablePageAndTheEndOfADrag() throws {
+    let (window, sidebar) = scrollTestWindow()
+    defer { window.contentView = nil }
+    sidebar.showSpaceWithoutNotification(id: "space-1")
+    sidebar.dragReduceMotion = { true }
+    var loading = true
+    var readinessChecks = 0
+    sidebar.scrollPreviewsReady = { spaceID in
+        #expect(spaceID == "space-1")
+        readinessChecks += 1
+        return !loading
+    }
+    #expect(!sidebar.prebuildScrollPages())
+    #expect(readinessChecks == 1)
+
+    let frame = try #require(sidebar.rowFrameForCheck("tab-1"))
+    let origin = NSPoint(x: frame.midX, y: frame.midY)
+    try #require(sidebar.beginDragForCheck(id: "tab-1", at: origin))
+    sidebar.moveDragForCheck(to: NSPoint(x: origin.x + 5, y: origin.y))
+    try #require(sidebar.dragStateForCheck.active)
+    loading = false
+    #expect(!sidebar.prebuildScrollPages())
+    #expect(readinessChecks == 1)
+
+    sidebar.cancelOperation(nil)
+    #expect(sidebar.prebuildScrollPages())
+    #expect(readinessChecks == 2)
 }
 
 @Test @MainActor

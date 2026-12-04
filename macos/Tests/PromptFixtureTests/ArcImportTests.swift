@@ -52,7 +52,7 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     let controller = OnboardingWindowController(model: model)
     let probe = try #require(controller.checkProbe())
     func begin(_ controller: OnboardingWindowController) {
-        for id in ["onboarding-next", "onboarding-next", "onboarding-next", "onboarding-not-now"] {
+        for id in ["onboarding-next", "onboarding-next", "onboarding-next"] {
             #expect(controller.checkClick(id))
         }
     }
@@ -64,25 +64,28 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     }
 
     begin(controller)
-    try await waitFor { model.stage != .progress }
-    #expect(model.stage == .error("StorableSidebar.json was not found.", mayHaveImported: false))
-    #expect(probe.subtitle == "Nothing was imported. Nothing in Arc was changed.")
+    try await waitFor { model.stage != .checkingImport }
+    #expect(model.stage == .importUnavailable("StorableSidebar.json was not found."))
+    #expect(probe.buttonTitle("onboarding-start-fresh") == "Start Without Import")
     #expect(runtime.snapshot.spaces == initial.spaces)
 
     let file = directory.appendingPathComponent("StorableSidebar.json")
     try "{".write(to: file, atomically: true, encoding: .utf8)
-    #expect(controller.checkClick("onboarding-retry"))
-    try await waitFor { model.stage != .progress }
-    guard case .error(let reason, _) = model.stage else {
+    #expect(controller.checkClick("onboarding-next"))
+    try await waitFor { model.stage != .checkingImport }
+    guard case .importUnavailable(let reason) = model.stage else {
         Issue.record("Invalid JSON did not stop import")
         return
     }
     #expect(reason.hasPrefix("StorableSidebar.json: "))
-    #expect(probe.subtitle == "Nothing was imported. Nothing in Arc was changed.")
+    #expect(probe.buttonTitle("onboarding-set-default") == nil)
     #expect(runtime.snapshot.spaces == initial.spaces)
 
     try OnboardingFixtures.showcaseSidebar.write(to: file, atomically: true, encoding: .utf8)
-    #expect(controller.checkClick("onboarding-retry"))
+    #expect(controller.checkClick("onboarding-next"))
+    try await waitFor { model.stage == .defaultBrowser }
+    try "{".write(to: file, atomically: true, encoding: .utf8)
+    #expect(controller.checkClick("onboarding-not-now"))
     try await waitFor { model.stage == .done && sidebar.checkDockShowsSpace("space-work") }
     #expect(model.summary?.spaces == 3)
     #expect(model.report?.missingWindows == true)
@@ -91,8 +94,12 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     #expect(runtime.snapshot.spaces.count == initial.spaces.count + 3)
     #expect(sidebar.checkDockShowsSpace("space-work"))
 
+    try OnboardingFixtures.showcaseSidebar.write(to: file, atomically: true, encoding: .utf8)
     let second = try #require(runtime.arcImportModel(directory: directory, detector: detector))
-    begin(OnboardingWindowController(model: second))
+    let secondController = OnboardingWindowController(model: second)
+    begin(secondController)
+    try await waitFor { second.stage == .defaultBrowser }
+    #expect(secondController.checkClick("onboarding-not-now"))
     try await waitFor { second.stage == .done }
     #expect(second.summary?.spaces == 3)
     let storedIDs = try session.queue.sync {
@@ -106,6 +113,8 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     let storeErrorController = OnboardingWindowController(model: storeError)
     let storeErrorProbe = try #require(storeErrorController.checkProbe())
     begin(storeErrorController)
+    try await waitFor { storeError.stage == .defaultBrowser }
+    #expect(storeErrorController.checkClick("onboarding-not-now"))
     try await waitFor { storeError.stage != .progress }
     #expect(storeError.stage == .error("workspace is not open", mayHaveImported: true))
     #expect(storeErrorProbe.subtitle == "Nothing in Arc was changed.")

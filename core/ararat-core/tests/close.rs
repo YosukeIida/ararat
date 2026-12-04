@@ -3,11 +3,11 @@ use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Orientation, Pro
 use ararat_core::storage::Store;
 
 fn set_selection(ws: &mut Workspace, id: &str) {
-    ws.windows.insert("test".into(), WindowState { id: "test".into(), shown_space: ws.spaces.first().map(|space| space.id.clone()), selected: Some(id.into()), history: vec![], space_history: vec![], frame: None, sidebar_width: None, sidebar_hidden: false, changed_at: 0 });
+    ws.windows.insert("test".into(), WindowState { id: "test".into(), shown_space: ws.spaces.first().map(|space| space.id.clone()), selected: Some(id.into()), history: vec![], space_history: vec![], departure_selections: Default::default(), frame: None, sidebar_width: None, sidebar_hidden: false, changed_at: 0 });
 }
 
 fn workspace() -> Workspace {
-    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     for (id, order) in [("a", "a"), ("b", "b"), ("c", "c")] {
         add(&mut ws, id, "today-work", order, ItemKind::Tab { url: format!("https://{id}.example"), saved_title: None });
     }
@@ -64,6 +64,28 @@ fn selected_only_tab_clears_selection() {
     let mut ws = workspace(); ws.items.remove("a"); ws.items.remove("c");
     ws.close_item("b").unwrap();
     assert_eq!(ws.selected("test"), None);
+}
+
+#[test]
+fn pinned_and_favorite_closes_skip_unloaded_history_and_neighbours() {
+    for root in ["pin-work", "space-work:favorites"] {
+        let mut ws = workspace();
+        for id in ["a", "b", "c"] {
+            ws.items.get_mut(id).unwrap().membership.parent = Some(root.into());
+        }
+        ws.items.get_mut("c").unwrap().lifecycle = Lifecycle::Unloaded;
+        ws.windows.get_mut("test").unwrap().history = vec!["b".into(), "c".into()];
+
+        ws.close_item("b").unwrap();
+        assert_eq!(ws.selected("test"), Some("a"));
+        assert_eq!(ws.windows["test"].history, ["a", "c"]);
+        ws.close_item("a").unwrap();
+        assert_eq!(ws.selected("test"), None);
+        assert_eq!(ws.windows["test"].history, ["c"]);
+        for id in ["a", "b", "c"] {
+            assert_eq!(ws.items[id].lifecycle, Lifecycle::Unloaded);
+        }
+    }
 }
 
 #[test]

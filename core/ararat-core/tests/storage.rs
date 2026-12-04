@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use ararat_core::import::arc_sidebar;
-use ararat_core::model::{Kind, LittleWindowHotKey, Op, Record, Workspace};
+use ararat_core::model::{Kind, LittleWindowFrame, LittleWindowHotKey, Op, Record, Workspace};
 use ararat_core::storage::Store;
 use rusqlite::Connection;
 
@@ -43,7 +43,7 @@ fn initial_global_shortcut_is_independent_and_preview_can_opt_in() {
 }
 
 fn imported() -> Workspace {
-    arc_sidebar(FIXTURE, None, None, None, None).unwrap().0
+    arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0
 }
 
 fn count(path: &PathBuf) -> i64 {
@@ -302,6 +302,47 @@ fn selection_time_and_window_selection_stay_local() {
 }
 
 #[test]
+fn closing_remembers_the_last_regular_frame_on_this_device() {
+    let path = fresh_db("last-closed-window");
+    let mut ws = fixtures::arc_workspace_with_open_tabs();
+    ws.select_item("test", "tab-a").unwrap();
+    let (store, _) = Store::open(&path).unwrap();
+    let frame = LittleWindowFrame { x: -120.0, y: 80.0, width: 1000.0, height: 700.0 };
+    ws.set_window_presentation("test", Some(frame), 260.0, false).unwrap();
+    store.write(ws.to_ops());
+    store.flush().unwrap();
+    drop(store);
+
+    let (store, mut ws) = Store::open(&path).unwrap();
+    assert_eq!(ws.last_closed_window_frame, None);
+    assert!(ws.close_window("test", true).is_empty());
+    assert_eq!(ws.windows["test"].frame, Some(frame));
+    assert_eq!(ws.last_closed_window_frame, None);
+    let ops = ws.close_window("test", false);
+    assert_eq!(ops, vec![Op::Put(Record::LastClosedWindow(frame)), Op::Delete(Kind::Window, "test".into())]);
+    assert_eq!(ws.last_closed_window_frame, Some(frame));
+    store.write(ops);
+    store.flush().unwrap();
+    drop(store);
+
+    let (_, reopened) = Store::open(&path).unwrap();
+    assert_eq!(reopened.last_closed_window_frame, Some(frame));
+    assert!(!reopened.windows.contains_key("test"));
+    assert_eq!(Connection::open(&path).unwrap().query_row(
+        "SELECT count(*) FROM journal WHERE kind = 'last_closed_window'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn closing_a_private_window_does_not_remember_its_frame() {
+    let mut ws = Workspace::private(Default::default());
+    ws.show_space("test", "private").unwrap();
+    let frame = LittleWindowFrame { x: 20.0, y: 80.0, width: 900.0, height: 700.0 };
+    ws.set_window_presentation("test", Some(frame), 260.0, false).unwrap();
+    assert_eq!(ws.close_window("test", false), vec![Op::Delete(Kind::Window, "test".into())]);
+    assert_eq!(ws.last_closed_window_frame, None);
+}
+
+#[test]
 fn old_item_errors_name_the_record_and_explain_the_lifecycle_format() {
     let path = fresh_db("old-lifecycle");
     drop(Store::open(&path).unwrap());
@@ -312,4 +353,12 @@ fn old_item_errors_name_the_record_and_explain_the_lifecycle_format() {
     let error = Store::open(&path).err().unwrap().0;
     assert!(error.contains("record item/tab-spec"), "{error}");
     assert!(error.contains("this database predates lifecycle; delete it or re-import"), "{error}");
+}
+#[test]
+fn a_window_record_without_departure_selections_has_no_remembered_departures() {
+    let window: ararat_core::model::WindowState = serde_json::from_str(
+        r#"{"id":"one","shown_space":"work","selected":"tab","history":["tab"],"space_history":["work"]}"#,
+    ).unwrap();
+    assert!(window.departure_selections.is_empty());
+    assert_eq!(window.selected.as_deref(), Some("tab"));
 }

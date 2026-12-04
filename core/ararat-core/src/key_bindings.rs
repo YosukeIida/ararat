@@ -55,8 +55,8 @@ pub fn commands() -> Vec<Command> {
         ("copy_link", "Copy Link", "Tabs", "Copy the selected tab's URL.", None),
         ("cycle_tabs_next", "Next Recent Tab", "Tabs", "Switch to the next recent tab.", key("\t", false, true, false, false)),
         ("cycle_tabs_previous", "Previous Recent Tab", "Tabs", "Switch to the previous recent tab.", key("\t", false, true, false, true)),
-        ("focus_next_pane", "Focus Next Pane", "Tabs", "Focus the next split pane.", key("\u{f703}", true, false, true, false)),
-        ("focus_previous_pane", "Focus Previous Pane", "Tabs", "Focus the previous split pane.", key("\u{f702}", true, false, true, false)),
+        ("focus_next_pane", "Focus Next Pane", "Tabs", "Focus the next split pane.", None),
+        ("focus_previous_pane", "Focus Previous Pane", "Tabs", "Focus the previous split pane.", None),
         // P5d: Arc's Add Split View (⌃⇧=, arc-dia-components.md). The core op is add_split_pane,
         // which wraps a lone row or joins the focused pane's split; the new pane opens New Tab.
         ("add_split_view", "Add Split View", "Tabs", "Add a pane to the right of the selected tab.", key("=", false, true, false, true)),
@@ -76,6 +76,10 @@ pub fn commands() -> Vec<Command> {
         ("clear_cache_site", "Clear Cache", "View", "Clear the cache for the current site.", None),
         ("clear_cookies_site", "Clear Cookies", "View", "Clear cookies for the current site.", None),
         ("reset_sidebar_width", "Reset Sidebar Width", "View", "Reset the sidebar width.", None),
+        ("new_space", "New Space…", "Spaces", "Open the form to create a space.", None),
+        ("rename_space", "Rename Space", "Spaces", "Edit the current space's name in the sidebar.", None),
+        ("next_space", "Next Space", "Spaces", "Show the next space in sidebar order.", key("\u{f703}", true, false, true, false)),
+        ("previous_space", "Previous Space", "Spaces", "Show the previous space in sidebar order.", key("\u{f702}", true, false, true, false)),
     ].into_iter().map(|(id, title, menu, description, default_key)| Command {
         id: id.into(), title: title.into(), menu: menu.into(), description: description.into(), default_key,
     }).collect();

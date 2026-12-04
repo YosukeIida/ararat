@@ -79,7 +79,8 @@ extension Runtime {
       adapter.select(id: row.id, url: initialURL)
       step(1, "select seed")
     case 1:
-      guard host.activeItemId() == commandBarInitialID, let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading else { return }
+      guard host.activeItemId() == commandBarInitialID, let tab = (host.tabs() as? [any ARTabAPI])?.first,
+            !tab.isLoading, host.checkUseSearchSuggestionFixture(port) else { return }
       trace("navigate fixture")
       host.checkNavigate(url, disposition: "current")
       step(2, "navigate fixture")
@@ -113,7 +114,7 @@ extension Runtime {
       let rows = bar.result.rows
       let generation = bar.queryGeneration
       let selection = bar.selectedIndex
-      if let first = rows.first, case .search = first.target {
+      if let first = rows.first, case .searchTerms = first.target {
         commandBarConditions["marked_text"] = editor.hasMarkedText() && bar.query == query && first.title == query
       }
       for selector in [#selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)),
@@ -132,15 +133,20 @@ extension Runtime {
       let rows = presenter.controller.result.rows
       guard let first = rows.first else { return }
       guard rows.contains(where: { if case .history = $0.target { return $0.url == url }; return false }) else { return }
-      if case .search = first.target { commandBarConditions["search_first"] = true }
+      if case .searchTerms = first.target { commandBarConditions["search_first"] = true }
       commandBarConditions["history"] = true
       capture("search", presenter.panel)
       trace("return runs search")
       if screen { key(36, chars: "\r") } else { presenter.controller.commit(forceNewTab: false) }
       step(51, "return runs search")
     case 51:
+      let searchURL = "http://127.0.0.1:\(port)/search?q=keyboard"
       guard let id = snapshot.selectedId, id != commandBarInitialID,
-            host.activeItemId() == id, snapshot.spaces.flatMap(\.today).contains(where: { $0.id == id && $0.url?.contains("google.com/search") == true }) else { return }
+            host.activeItemId() == id,
+            snapshot.spaces.flatMap(\.today).contains(where: { $0.id == id && $0.url == searchURL }),
+            let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == id }),
+            tab.url == searchURL, !tab.isLoading,
+            promptFixture?.suggestRequests().searches == ["keyboard"] else { return }
       commandBarSearchID = id
       commandBarConditions["search_return"] = true
       trace("open settings query")

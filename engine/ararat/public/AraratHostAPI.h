@@ -343,6 +343,7 @@ typedef struct {
 // checks read it, and so does `settings-general` (P5b): the pane's folder and switch are only
 // proved to reach Chromium by reading them back here.
 - (NSDictionary<NSString*, id>*)downloadsCheckSettings;
+- (void)resolveSearchURL:(NSString*)text completion:(void (^)(NSString* _Nullable))completion;
 - (void)querySearchSuggestions:(NSString*)text completion:(void (^)(NSArray<NSDictionary<NSString*, NSString*>*>*))completion;
 - (void)cancelSearchSuggestions;
 - (BOOL)checkUseSearchSuggestionFixture:(uint16_t)port;
@@ -403,6 +404,15 @@ BOOL AraratSetSiteException(NSString* profile, NSString* origin, NSString* kind,
 // not a count, and is always called.
 __attribute__((visibility("default")))
 void AraratClearSiteData(NSString* profile, NSString* origin, void (^completion)(uint64_t failedDataTypes));
+// Replies on the UI thread with rows {id: sync GUID, name, selected}. An uncreated regular
+// profile gets unselected built-in choices. The list is empty for invalid, guest or system
+// profiles, or when no search service or choices are available.
+__attribute__((visibility("default")))
+void AraratSearchEngines(NSString* profile, void (^completion)(NSArray<NSDictionary<NSString*, id>*>*));
+// Creates a regular profile on its first valid engine choice. Replies on the UI thread with
+// NO if the default is locked, the engine is unknown, or the selection could not be applied.
+__attribute__((visibility("default")))
+void AraratSetDefaultSearchEngine(NSString* profile, NSString* engine, void (^completion)(BOOL));
 // U27x: Settings › Extensions. One profile's extensions, as Chromium's own extensions page lists
 // them: id, name, icon (NSImage or NSNull), enabled, needsReview (disabled for a permissions
 // increase), disableReasons (raw values), siteAccess ("all", "specific", "click" or "none" when the

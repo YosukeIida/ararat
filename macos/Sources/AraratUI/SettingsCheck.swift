@@ -168,6 +168,10 @@ public final class SettingsCheckProbe: NSObject {
     public var canGoBack: Bool { model.historyIndex > 0 }
     public var spaceIDs: [String] { model.snapshot.spaces.map(\.id) }
     public func searchKey(_ key: SettingsSearchKey) -> Bool { model.handleSearchKey(key) }
+    public func clickSelectedSearchResult() -> Bool {
+        guard let id = selectedResultMarker, let rect = marker(id), let point = windowPoint(topDown: rect) else { return false }
+        return clickWindowPoint(point, enqueue: true)
+    }
 
     // MARK: U27c, the Spaces pane's scroll direction
 
@@ -176,6 +180,10 @@ public final class SettingsCheckProbe: NSObject {
     public func setSpaceScrollDirection(_ value: SpaceScrollDirection) { model.setSpaceScrollDirection(value) }
     /// The Spaces pane itself, so the check can return to it after pushing a space page.
     public func openSpacesPane() { model.navigate(.spaces) }
+    public func openProfilesPane() { model.navigate(.profiles) }
+    public var profiles: [WorkspaceProfile] { model.snapshot.profiles }
+    public func searchEngines(profile: String) -> [SettingsSearchEngine]? { model.profileSearchEngines[profile] }
+    public func setDefaultSearchEngine(profile: String, id: String) { model.setDefaultSearchEngine(id, profile: profile) }
 
     // MARK: U27d, the Appearance pane
 

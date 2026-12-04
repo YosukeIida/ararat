@@ -12,7 +12,7 @@ private func descendants(_ view: NSView) -> [NSView] {
 private func fixture(populated: Bool) -> (NSWindow, SidebarView, SidebarContainerView) {
     _ = NSApplication.shared
     let entries = populated ? (0..<100).map {
-        ArchiveEntry(id: "closed-\($0)", title: "Entry \($0)", url: "https://example.com/\($0)", lifecycleChangedAt: UInt64($0))
+        ArchiveEntry(id: "closed-\($0)", title: "Entry \($0)", url: "https://example.com/\($0)", lifecycleChangedAt: UInt64($0), tabCount: 1)
     } : []
     let spaces = (0..<2).map {
         SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "s\($0)", title: "Space \($0)", icon: nil, look: nil, favorites: [], pinned: [], today: [])
@@ -42,7 +42,7 @@ private func send(_ window: NSWindow, sidebar: SidebarView, x: CGFloat, dx: Int3
 }
 
 @Test @MainActor
-func librarySwipeFadesTheStaticColumnAndStopsItTakingPresses() async throws {
+func librarySwipeFadesTheStaticColumnAndStopsItTakingPresses() throws {
     let (window, sidebar, container) = fixture(populated: false)
     defer { window.contentView = nil }
     let parts = sidebar.libraryFadedColumnParts
@@ -55,17 +55,20 @@ func librarySwipeFadesTheStaticColumnAndStopsItTakingPresses() async throws {
     for part in parts { #expect(abs(part.alphaValue - 0.5) < 0.01) }
     // The URL field (the first part) must not take that press.
     let urlField = parts[0]
-    let inSidebar = sidebar.convert(NSPoint(x: urlField.bounds.midX, y: urlField.bounds.midY), from: urlField)
-    let hitPoint = try #require(sidebar.superview).convert(inSidebar, from: sidebar)
-    let duringSwipe = sidebar.hitTest(hitPoint)
+    let parent = try #require(sidebar.superview)
+    func hitURLFieldCenter() -> NSView? {
+        sidebar.hitTest(parent.convert(NSPoint(x: urlField.bounds.midX, y: urlField.bounds.midY), from: urlField))
+    }
+    let duringSwipe = hitURLFieldCenter()
     #expect(duringSwipe == nil || !(duringSwipe === urlField || duringSwipe!.isDescendant(of: urlField)))
     // A release with no velocity past the gesture window sends the page back.
     try send(window, sidebar: sidebar, x: 310, phase: .ended, time: 101)
-    try await waitUntil { !sidebar.libraryOpen && sidebar.libraryOpenFraction == 0 }
-    #expect(parts.allSatisfy { $0.alphaValue == 1 })
-    let restored = try #require(sidebar.hitTest(hitPoint))
-    #expect(restored === urlField || restored.isDescendant(of: urlField))
+    sidebar.finishScrollPresentation()
     container.layoutSubtreeIfNeeded()
+    #expect(!sidebar.libraryOpen && sidebar.libraryOpenFraction == 0)
+    #expect(parts.allSatisfy { $0.alphaValue == 1 })
+    let restored = try #require(hitURLFieldCenter())
+    #expect(restored === urlField || restored.isDescendant(of: urlField))
     // Library fully open: the column parts are hidden behind it; fully closed: back to full alpha.
     sidebar.setLibraryOpen(true)
     #expect(sidebar.libraryFadedColumnParts.allSatisfy { $0.alphaValue == 0 })

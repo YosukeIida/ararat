@@ -37,7 +37,7 @@ func archiveSearchFieldHasTheMeasuredHeight() throws {
 private func archiveDate(_ value: String) -> Date { ISO8601DateFormatter().date(from: value)! }
 
 private func archiveEntry(_ id: String, _ title: String, _ url: String, _ time: String) -> ArchiveEntry {
-    ArchiveEntry(id: id, title: title, url: url, lifecycleChangedAt: UInt64(archiveDate(time).timeIntervalSince1970 * 1000))
+    ArchiveEntry(id: id, title: title, url: url, lifecycleChangedAt: UInt64(archiveDate(time).timeIntervalSince1970 * 1000), tabCount: 1)
 }
 
 @Test @MainActor
@@ -155,7 +155,7 @@ func archiveBackArrowClosesTheLibrary() throws {
 }
 
 private func virtualArchiveEntries(_ count: Int) -> [ArchiveEntry] {
-    (0..<count).map { ArchiveEntry(id: "archive-\($0)", title: "Entry \($0)", url: "https://example.com/\($0)", lifecycleChangedAt: UInt64(1_790_000_000_000 - ($0 / 40) * 86_400_000)) }
+    (0..<count).map { ArchiveEntry(id: "archive-\($0)", title: "Entry \($0)", url: "https://example.com/\($0)", lifecycleChangedAt: UInt64(1_790_000_000_000 - ($0 / 40) * 86_400_000), tabCount: 1) }
 }
 
 @Test @MainActor
@@ -182,7 +182,7 @@ func archiveVirtualListBudgetsAndDeferredUpdates() throws {
         let revision = library.listRevision, creations = library.rowCreationCount, headings = library.headingCreationCount
         render { snapshot.selectedId = "tab-1"; sidebar.applySelection(snapshot: snapshot) }
         #expect(library.listRevision == revision && library.rowCreationCount == creations && library.headingCreationCount == headings)
-        snapshot.archive.append(ArchiveEntry(id: "deferred", title: "Deferred", url: "https://deferred.example", lifecycleChangedAt: 1_800_000_000_000))
+        snapshot.archive.append(ArchiveEntry(id: "deferred", title: "Deferred", url: "https://deferred.example", lifecycleChangedAt: 1_800_000_000_000, tabCount: 1))
         sidebar.applySelection(snapshot: snapshot)
         #expect(library.listRevision == revision && library.rowCreationCount == creations && library.headingCreationCount == headings)
         render { sidebar.setLibraryOpen(true) }
@@ -296,7 +296,7 @@ func archiveArrowsSkipHeadingsAndNavigateActionsAndEscapeClearsBeforeExit() thro
 @Test @MainActor
 func archiveTwoThousandEntriesKeepOnlyVisibleViews() throws {
     _ = NSApplication.shared
-    let items = (0..<2000).map { ArchiveEntry(id: "archive-\($0)", title: "Entry \($0)", url: "https://example.com/\($0)", lifecycleChangedAt: UInt64(1_790_000_000_000 - ($0 / 40) * 86_400_000)) }
+    let items = (0..<2000).map { ArchiveEntry(id: "archive-\($0)", title: "Entry \($0)", url: "https://example.com/\($0)", lifecycleChangedAt: UInt64(1_790_000_000_000 - ($0 / 40) * 86_400_000), tabCount: 1) }
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: items, shownSpaceId: nil, selectedId: nil, spaces: []))
     sidebar.frame = NSRect(x: 0, y: 0, width: 417, height: 720)
     let window = NSWindow(contentRect: sidebar.bounds, styleMask: [], backing: .buffered, defer: false)

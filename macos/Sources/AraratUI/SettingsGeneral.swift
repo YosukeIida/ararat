@@ -65,11 +65,13 @@ struct SettingsGeneralSection: View {
             }
             if let action = model.importFromArc {
                 SettingsGroupCard {
-                    SettingsCardRow(first: true, hit: false) {
-                        Button(OnboardingCommandStore.title, action: action)
+                    SettingsCardRow(first: true, hit: model.highlighted == SettingsModel.arcImportRowID,
+                                    marker: SettingsModel.rowMarker(SettingsModel.arcImportRowID)) {
+                        SettingsRowLabel(title: SettingsRegistry.arcImportRow.title,
+                                         subtitle: SettingsRegistry.arcImportRow.subtitle)
+                        Button("Import…", action: action)
                             .background(SettingsMarker(id: OnboardingCommandStore.commandID))
-                        Spacer()
-                    }
+                    }.id(SettingsModel.arcImportRowID)
                 }
             }
             SettingsGroupCard(heading: "Downloads", marker: SettingsModel.rowMarker("downloads-card")) {
@@ -90,8 +92,8 @@ struct SettingsGeneralSection: View {
                 }.id(SettingsModel.downloadsFolderRowID)
                 SettingsCardRow(hit: model.highlighted == SettingsModel.downloadsAskRowID,
                                 marker: SettingsModel.rowMarker(SettingsModel.downloadsAskRowID)) {
-                    Text("Ask where to save each file")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SettingsRowLabel(title: "Ask where to save each file",
+                                     subtitle: "Private windows always save to the folder above.")
                     Toggle("Ask where to save each file",
                            isOn: Binding(get: { model.downloads.askWhereToSave }, set: model.setAskWhereToSave))
                         .toggleStyle(.switch).labelsHidden().fixedSize()

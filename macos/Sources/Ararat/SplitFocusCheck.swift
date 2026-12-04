@@ -16,6 +16,8 @@ final class SplitFocusCheck {
   let pasteboard = NSPasteboard(name: NSPasteboard.Name("ararat-split-focus-\(UUID().uuidString)"))
   var presses: [[String: String]] = []
   var observations: [[String: String]] = []
+  static let nextKey = KeyCombination(key: "\u{F703}", command: true, control: false, option: true, shift: true)
+  static let previousKey = KeyCombination(key: "\u{F702}", command: true, control: false, option: true, shift: true)
   func mark(_ name: String, _ value: Bool = true) {
     conditions[name] = value
     FileHandle.standardError.write(Data("ararat-trace: split-focus \(name)=\(value)\n".utf8))
@@ -63,8 +65,8 @@ extension Runtime {
     }
     func key(_ right: Bool) {
       check.presses.append(["action": right ? "next" : "previous", "selected": snapshot.selectedId ?? "nil", "active": host.activeItemId() ?? "nil"])
-      let character = String(UnicodeScalar(right ? 0xf703 : 0xf702)!)
-      guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option, .function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: right ? 124 : 123) else { return }
+      let character = (right ? SplitFocusCheck.nextKey : SplitFocusCheck.previousKey).key
+      guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option, .shift, .function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: right ? 124 : 123) else { return }
       NSApp.postEvent(event, atStart: false)
     }
     func mouse(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent? {
@@ -83,10 +85,20 @@ extension Runtime {
     }
     switch browserCheckPhase {
     case 0:
-      guard window.isKeyWindow, window.isVisible, host.hasBrowser(), promptFixturePort != nil,
+      guard CheckWindowWait.keyWindowReady(window.isKeyWindow), window.isVisible, host.hasBrowser(), promptFixturePort != nil,
             let row = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId })?.today.first, row.url != nil else { wait("single seed"); return }
-      sidebar.pasteboard = check.pasteboard
-      browserCheckSeedID = row.id; selectCheckSeed(row); browserCheckPhase = 1
+      guard let keyBindings else { wait("shortcut catalog"); return }
+      browserCheckPhase = 100
+      keyBindings.set(command: "focus_next_pane", key: SplitFocusCheck.nextKey) { result in
+        guard case .success = result else { fail("bind Focus Next Pane"); return }
+        keyBindings.set(command: "focus_previous_pane", key: SplitFocusCheck.previousKey) { result in
+          guard case .success = result else { fail("bind Focus Previous Pane"); return }
+          sidebar.pasteboard = check.pasteboard
+          self.browserCheckSeedID = row.id
+          self.selectCheckSeed(row)
+          self.browserCheckPhase = 1
+        }
+      }
     case 1:
       guard let id = browserCheckSeedID, snapshot.selectedId == id, host.activeItemId() == id,
             tabs.contains(where: { $0.itemId == id && !$0.isLoading }) else { wait("single active"); return }

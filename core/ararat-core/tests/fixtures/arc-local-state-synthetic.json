@@ -1,0 +1,11 @@
+{
+  "profile": {
+    "info_cache": {
+      "Default": {"name": "Personal"},
+      "Profile 1": {"name": "日本語"},
+      "Profile 2": {"name": "   "},
+      "Profile 3": {},
+      "../not-a-profile": {"name": "Invalid directory"}
+    }
+  }
+}

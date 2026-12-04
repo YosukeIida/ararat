@@ -13,7 +13,7 @@ func libraryButtonEscapeAndRestorePreserveUserWidthAndLastPage() throws {
     _ = NSApplication.shared
     let entry = Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: "closed", title: "A closed tab", url: "https://closed.example", depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
     let space = SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "home", title: "Home", icon: nil, look: nil, favorites: [], pinned: [], today: [])
-    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [ArchiveEntry(id: entry.id, title: entry.title, url: entry.url ?? "", lifecycleChangedAt: 0)], shownSpaceId: "home", selectedId: nil, spaces: [space]))
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [ArchiveEntry(id: entry.id, title: entry.title, url: entry.url ?? "", lifecycleChangedAt: 0, tabCount: 1)], shownSpaceId: "home", selectedId: nil, spaces: [space]))
     let container = SidebarContainerView(sidebar: sidebar, page: NSView())
     container.frame = NSRect(x: 0, y: 0, width: 1000, height: 720)
     container.resizeHandle.sidebarWidth = 347
@@ -232,7 +232,7 @@ func libraryRailTilePressedDimsItsFillIconAndLabel() throws {
 func clearArchiveButtonTracksTheWholeArchiveRatherThanSearchResults() {
     let library = LibraryView(frame: NSRect(x: 0, y: 0, width: 600, height: 500))
     #expect(!library.clearArchiveButton.isEnabled)
-    library.update(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1)])
+    library.update(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 1)])
     library.setSearchQuery("missing")
     #expect(library.clearArchiveButton.isEnabled)
     var clears = 0

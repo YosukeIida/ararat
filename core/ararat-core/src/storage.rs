@@ -57,7 +57,7 @@ impl From<std::io::Error> for StoreError {
 
 enum Msg {
     Write(Vec<Op>),
-    Flush(Sender<Result<(), StoreError>>),
+    Flush(Vec<Op>, Sender<Result<(), StoreError>>),
 }
 
 pub struct Store {
@@ -119,9 +119,13 @@ impl Store {
 
     // On failure the batch stays queued for the next retry; nothing is dropped.
     pub fn flush(&self) -> Result<(), StoreError> {
+        self.write_confirmed(Vec::new())
+    }
+
+    pub fn write_confirmed(&self, ops: Vec<Op>) -> Result<(), StoreError> {
         if self.tx.is_none() { return Ok(()); }
         let (ack, done) = mpsc::channel();
-        self.send(Msg::Flush(ack));
+        self.send(Msg::Flush(ops, ack));
         done.recv().expect("storage writer stopped")
     }
 
@@ -186,11 +190,15 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>) {
                 due.get_or_insert_with(|| Instant::now() + BATCH_WINDOW);
                 continue;
             }
-            Ok(Msg::Flush(ack)) => {
+            Ok(Msg::Flush(ops, ack)) => {
+                let queued = pending.len();
+                pending.extend(ops);
                 let result = commit(&mut conn, &mut pending, error);
-                let ok = result.is_ok();
+                // Why not retry everything: a failed confirmed write must stay unapplied.
+                if result.is_err() { pending.truncate(queued); }
+                let drained = pending.is_empty();
                 let _ = ack.send(result);
-                ok
+                drained
             }
             Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error).is_ok(),
             Err(RecvTimeoutError::Disconnected) => {
@@ -235,7 +243,7 @@ fn write_batch(conn: &mut Connection, ops: &[Op]) -> Result<(), StoreError> {
                 Some(body) => put.execute(params![kind.as_str(), id, body])?,
                 None => delete.execute(params![kind.as_str(), id])?,
             };
-            if !matches!(kind, Kind::Window | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile) {
+            if !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile) {
                 journal.execute(params![kind.as_str(), id, body])?;
             }
         }

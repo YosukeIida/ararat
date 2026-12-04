@@ -1,6 +1,35 @@
 import AppKit
 
 public enum WindowPlacement {
+    public enum Opening {
+        case ararat
+        case chromium(bounds: NSRect)
+    }
+
+    @MainActor
+    public static func placeNewWindow(_ window: NSWindow, opening: Opening, private isPrivate: Bool, cascadingFrom reference: NSRect?,
+                                      lastClosed: @autoclosure () -> NSRect?, screens: [NSRect], main: NSRect?) {
+        guard !isPrivate else { return }
+        switch opening {
+        case .chromium(let bounds):
+            if valid(bounds), let desktopTop = NSScreen.screens.first?.frame.maxY {
+                let frame = NSRect(x: bounds.minX, y: desktopTop - bounds.maxY,
+                                   width: bounds.width, height: bounds.height)
+                window.setFrame(clamped(frame, screens: screens, main: main), display: false)
+            }
+            return
+        case .ararat:
+            break
+        }
+        if let reference, valid(reference) {
+            window.setFrame(reference, display: false)
+            let next = window.cascadeTopLeft(from: .zero)
+            _ = window.cascadeTopLeft(from: next)
+        } else if let frame = lastClosed(), valid(frame) {
+            window.setFrame(clamped(frame, screens: screens, main: main), display: false)
+        }
+    }
+
     public static func valid(_ frame: NSRect) -> Bool {
         [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite) && frame.width > 0 && frame.height > 0
     }

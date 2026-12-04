@@ -1,0 +1,123 @@
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -1576,7 +1576,8 @@
+ 
+     URLRow existing_url;
+     URLID url_id = db_->GetRowForURL(i->url(), &existing_url);
+-    if (!url_id) {
++    const bool url_exists = url_id != 0;
++    if (!url_exists) {
+       // Add the page if it doesn't exist.
+       url_id = db_->AddURL(*i);
+       if (!url_id) {
+@@ -1604,6 +1605,16 @@
+         return;
+       }
+ 
++      if (url_exists && visit_info.visit_time > existing_url.last_visit()) {
++        existing_url.set_last_visit(visit_info.visit_time);
++        if (db_->UpdateURLRow(url_id, existing_url)) {
++          changed_urls.push_back(std::move(existing_url));
++        } else {
++          DLOG(ERROR) << "AddPagesWithDetails: Updating URL failed: "
++                      << i->url();
++        }
++      }
++
+       if (visit_info.visit_time < first_recorded_time_) {
+         first_recorded_time_ = visit_info.visit_time;
+       }
+--- a/components/history/core/browser/history_backend_unittest.cc
++++ b/components/history/core/browser/history_backend_unittest.cc
+@@ -22,6 +22,7 @@
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/ref_counted.h"
+ #include "base/run_loop.h"
+@@ -39,6 +40,7 @@
+ #include "components/favicon/core/favicon_backend.h"
+ #include "components/favicon/core/favicon_types.h"
+ #include "components/favicon_base/favicon_usage_data.h"
++#include "components/history/core/browser/expire_history_backend.h"
+ #include "components/history/core/browser/features.h"
+ #include "components/history/core/browser/history_backend_client.h"
+ #include "components/history/core/browser/history_constants.h"
+@@ -1522,6 +1524,10 @@
+ 
+ TEST_F(HistoryBackendTest, AddPagesWithDetails) {
+   ASSERT_TRUE(backend_.get());
++  const int previous_retention = g_ararat_history_retention_days.exchange(90);
++  base::ScopedClosureRunner restore_retention(base::BindOnce(
++      [](int days) { g_ararat_history_retention_days.store(days); },
++      previous_retention));
+ 
+   // Import one non-typed URL, and two recent and one expired typed URLs.
+   URLRow row1(GURL("https://news.google.com/"));
+@@ -1579,6 +1585,21 @@
+   EXPECT_EQ(stored_row3.id(), it_row3->id());
+ }
+ 
++TEST_F(HistoryBackendTest, AddPagesWithDetailsKeepsOldVisitsByDefault) {
++  ASSERT_EQ(g_ararat_history_retention_days.load(), 0);
++  URLRow row(GURL("https://example.test/old"));
++  row.set_last_visit(base::Time::Now() - base::Days(367));
++  backend_->AddPagesWithDetails({row}, SOURCE_SAFARI_IMPORTED);
++
++  URLRow stored;
++  ASSERT_NE(0, backend_->db()->GetRowForURL(row.url(), &stored));
++  EXPECT_EQ(row.last_visit(), stored.last_visit());
++  VisitVector visits;
++  ASSERT_TRUE(backend_->db()->GetVisitsForURL(stored.id(), &visits));
++  ASSERT_EQ(1u, visits.size());
++  EXPECT_EQ(row.last_visit(), visits[0].visit_time);
++}
++
+ // This verifies that a notification is fired. In-depth testing of logic should
+ // be done in HistoryTest.SetTitle.
+ TEST_F(HistoryBackendTest, SetPageTitleFiresNotificationWithCorrectDetails) {
+@@ -2616,10 +2637,28 @@
+   backend_->AddPagesWithDetails({unrelated}, SOURCE_SAFARI_IMPORTED);
+   check_results(false);
+ 
+-  // Reimporting a newer visit can leave the existing URL's last_visit stale.
+   URLRow reimported = urls.back();
+   reimported.set_last_visit(now + base::Seconds(1));
+   backend_->AddPagesWithDetails({reimported}, SOURCE_SAFARI_IMPORTED);
++  URLRow stored;
++  ASSERT_NE(0, backend_->db()->GetRowForURL(reimported.url(), &stored));
++  EXPECT_EQ(reimported.last_visit(), stored.last_visit());
++  EXPECT_EQ(urls.back().visit_count(), stored.visit_count());
++
++  URLRow older = urls.back();
++  older.set_last_visit(now - base::Seconds(301));
++  backend_->AddPagesWithDetails({older}, SOURCE_SAFARI_IMPORTED);
++  ASSERT_NE(0, backend_->db()->GetRowForURL(reimported.url(), &stored));
++  EXPECT_EQ(reimported.last_visit(), stored.last_visit());
++  const auto stale_urls =
++      backend_->db()->GetURLsWithStaleLastVisit(urls[49].last_visit());
++  ASSERT_TRUE(stale_urls);
++  EXPECT_TRUE(stale_urls->empty());
++  check_results(false);
++
++  // Rows written before the import fix can still invalidate the cutoff.
++  stored.set_last_visit(urls.back().last_visit());
++  ASSERT_TRUE(backend_->db()->UpdateURLRow(stored.id(), stored));
+   check_results(true);
+   QueryOptions options;
+   options.max_count = 50;
+--- a/components/history/core/browser/visit_database.cc
++++ b/components/history/core/browser/visit_database.cc
+@@ -731,8 +731,8 @@
+ 
+ std::optional<base::flat_set<URLID>> VisitDatabase::GetURLsWithStaleLastVisit(
+     base::Time cutoff) {
+-  // AddPagesWithDetails can add a visit to an existing URL without
+-  // advancing urls.last_visit_time.
++  // Imports written before the timestamp fix can leave a visit newer than
++  // urls.last_visit_time.
+   sql::Statement statement(GetDB().GetCachedStatement(
+       SQL_FROM_HERE,
+       "SELECT DISTINCT visits.url FROM visits JOIN urls ON visits.url = urls.id "

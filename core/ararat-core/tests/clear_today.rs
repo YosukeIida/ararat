@@ -11,14 +11,14 @@ fn add(ws: &mut Workspace, id: &str, parent: &str, order: &str, kind: ItemKind) 
 }
 
 fn workspace() -> Workspace {
-    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     // today-work is empty in the fixture; add a loaded and an unloaded tab and select the latter.
     add(&mut ws, "a", "today-work", "a0", ItemKind::Tab { url: "https://a.example".into(), saved_title: None });
     add(&mut ws, "b", "today-work", "b0", ItemKind::Tab { url: "https://b.example".into(), saved_title: None });
     ws.items.get_mut("b").unwrap().lifecycle = Lifecycle::Unloaded;
     ws.windows.insert("one".into(), WindowState {
         id: "one".into(), shown_space: Some("space-work".into()), selected: Some("b".into()),
-        history: vec!["b".into()], space_history: vec![], frame: None, sidebar_width: None, sidebar_hidden: false, changed_at: 0,
+        history: vec!["b".into()], space_history: vec![], departure_selections: Default::default(), frame: None, sidebar_width: None, sidebar_hidden: false, changed_at: 0,
     });
     ws
 }

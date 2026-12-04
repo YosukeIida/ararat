@@ -25,6 +25,8 @@ import Testing
     @objc(isClosingAll) func isClosingAll() -> Bool { false }
     @objc(profileDirectory) func profileDirectory() -> String { "Default" }
     @objc func isPrivateWindow() -> Bool { false }
+    @objc(faviconForPageURL:profileDirectory:completion:)
+    func favicon(_ url: String, profile: String, completion: @escaping (NSImage?) -> Void) -> Bool { false }
     @objc func cancelSearchSuggestions() {}
     @objc(querySearchSuggestions:completion:)
     func querySearchSuggestions(_ text: String, completion: ([[String: String]]) -> Void) {}
@@ -112,7 +114,7 @@ func littleWindowFixtureAndWebAddressAreOpenURLInTheRealStore() throws {
         #expect(!URLFieldContent(url: url, hasTab: true).showsPlaceholder)
     }
     bar.update(query: "data:text/html,<title>Little Window page</title>")
-    if case .search = bar.result.rows.first?.target {} else { Issue.record("The old fixture must be classified as search") }
+    if case .searchTerms = bar.result.rows.first?.target {} else { Issue.record("The old fixture must be classified as search") }
     bar.update(query: "https://example.test/")
     bar.commit(forceNewTab: false)
     #expect(bar.storeReadyAtSubmission)

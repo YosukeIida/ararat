@@ -98,6 +98,9 @@ final class SpaceWheelMotionCheck {
     var finishing = false
     var switches: [SpaceWheelDrawnCapture.Switch] = []
     var captureError: String?
+    var sleepUntilCaptureDeadline: @MainActor (ContinuousClock.Instant) async throws -> Void = {
+        try await ContinuousClock().sleep(until: $0)
+    }
     private var captureStage = "not_started"
     private var captureTimeout = false
 
@@ -147,8 +150,8 @@ final class SpaceWheelMotionCheck {
                 output.yield(.finished(String(describing: error)))
             }
         }
-        let timer = Task { @MainActor in
-            do { try await ContinuousClock().sleep(until: deadline) }
+        let timer = Task { @MainActor [sleepUntilCaptureDeadline] in
+            do { try await sleepUntilCaptureDeadline(deadline) }
             catch { return }
             output.yield(.timedOut)
         }

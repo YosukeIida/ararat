@@ -27,7 +27,9 @@ _AraratPurgeTabHistory
 _AraratQuit
 _AraratRemoveExtension
 _AraratReviewExtension
+_AraratSearchEngines
 _AraratSearchSuggestionsEnabled
+_AraratSetDefaultSearchEngine
 _AraratSetExtensionEnabled
 _AraratSetExtensionPinned
 _AraratSetExtensionSiteAccess

@@ -61,6 +61,9 @@ generic のパッチは pull request の head のバイト単位のコピーで�
 | `ararat/history-deletion-hook.patch` | 独自 |
 | `ararat/crash-lock-abandon.patch` | 独自 |
 | `ararat/history-retention.patch` | 独自 |
+| `ararat/history-bounded-text-query.patch` | 独自、件数上限付きの履歴検索で表示対象の訪問の取得を打ち切る |
+| `ararat/history-import-last-visit.patch` | 独自、インポートで新しい訪問を追加したときにURLの最終訪問日時を更新する |
+| `ararat/history-ordered-text-query.patch` | 独自、件数上限付きのテキスト検索を最終訪問日時の降順で打ち切り、ASCIIの検索語に一致しないと判定できる行では単語抽出を省く |
 | `ararat/command-line-urls-hook.patch` | 独自 |
 | `ararat/native-editor-ime.patch` | 独自 |
 | `ararat/password-manager.patch` | 独自 |

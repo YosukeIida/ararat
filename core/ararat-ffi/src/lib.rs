@@ -2,7 +2,7 @@
 // the core's internal representation.
 
 use ararat_core::import;
-use ararat_core::model::{Id, Item, ItemKind, Lifecycle, Space, Workspace};
+use ararat_core::model::{Id, Item, ItemKind, Lifecycle, ProfileName, Space, Workspace};
 use ararat_core::storage::{Store, StoreError};
 use std::collections::HashMap;
 use std::path::Path;
@@ -226,11 +226,22 @@ impl WorkspaceStore {
         Ok(SplitChange { snapshot: snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
     }
 
-    pub fn import_arc_sidebar(&self, window_id: String, json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>) -> Result<ImportResult, CoreError> {
+    #[uniffi::method(default(local_state_json = None))]
+    pub fn import_arc_sidebar(&self, window_id: String, json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
         self.admit(true)?;
-        let (mut imported, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into)).map_err(|e| CoreError::Import { message: e.0 })?;
+        let (mut imported, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let mut workspace = self.workspace.lock().unwrap();
+        imported.profile_names.retain(|directory, _| {
+            !workspace.profile_names.get(directory).is_some_and(|name| name.user_renamed)
+        });
+        for directory in imported.spaces.iter().map(|space| space.profile.directory()) {
+            if directory != "Default" && !workspace.profile_names.contains_key(directory) {
+                imported.profile_names.entry(directory.into()).or_insert_with(|| ProfileName {
+                    name: directory.into(), user_renamed: false,
+                });
+            }
+        }
         let live = self.live.lock().unwrap();
         for item in imported.items.values_mut().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
             imported.last_selected.entry(item.id.clone()).or_insert(now);
@@ -254,6 +265,15 @@ impl WorkspaceStore {
         drop(workspace);
         self.store.flush()?;
         Ok(ImportResult { snapshot: snapshot(view, &window_id), report: report.into() })
+    }
+
+    pub fn rename_profile(&self, window_id: String, directory: String, name: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let op = workspace.rename_profile(directory, &name)?;
+        self.store.write(vec![op]);
+        self.store.flush()?;
+        Ok(snapshot(workspace.clone(), &window_id))
     }
 
     // Routing crosses as its own snapshot type, not a full workspace snapshot: the pane only
@@ -357,9 +377,15 @@ impl WorkspaceStore {
             .filter(|row| row.url.is_some() || (row.kind == RowKind::Split && next.outline(&row.id).iter().any(|(_, item)| {
                 matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) && matches!(item.kind, ItemKind::Tab { .. })
             }))).collect();
-        let selected = view.selected_id.as_ref().filter(|id| rows.iter().any(|row| &row.id == *id))
-            .or_else(|| next.windows.get(&window_id).and_then(|state| state.history.iter().find(|id| rows.iter().any(|row| &row.id == *id))))
-            .or_else(|| rows.first().map(|row| &row.id)).cloned();
+        let state = &next.windows[&window_id];
+        let eligible = |id: &&String| rows.iter().any(|row| &row.id == *id);
+        let selected = match state.departure_selections.get(&space_id) {
+            _ if workspace.shown_space(&window_id) == Some(space_id.as_str()) => state.selected.as_ref().filter(eligible),
+            Some(remembered) => remembered.as_ref().filter(eligible),
+            None => view.selected_id.as_ref().filter(eligible)
+                .or_else(|| state.history.iter().find(eligible))
+                .or_else(|| rows.first().map(|row| &row.id)),
+        }.cloned();
         match selected {
             // A row already recorded as selected still has to be selected again when the
             // engine left it Unloaded: record_active is what flips it to Open (loads it).
@@ -405,6 +431,11 @@ impl WorkspaceStore {
         self.store.write(ops);
         self.store.flush()?;
         Ok(())
+    }
+
+    pub fn last_closed_window_frame(&self) -> Option<LittleWindowFrame> {
+        if self.private { return None; }
+        self.workspace.lock().unwrap().last_closed_window_frame.map(Into::into)
     }
 
     pub fn set_window_presentation(&self, window_id: String, presentation: WindowPresentation) -> Result<(), CoreError> {
@@ -508,9 +539,9 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap();
         let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
             .map(|space| space.profile.clone()).ok_or_else(|| CoreError::Edit { message: "no shown profile".into() })?;
-        let ops = workspace.clear_archive(&profile)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let mut next = workspace.clone();
+        self.store.write_confirmed(next.clear_archive(&profile)?)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -581,9 +612,9 @@ impl WorkspaceStore {
     pub fn delete_archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.delete_archive_item(&id)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let mut next = workspace.clone();
+        self.store.write_confirmed(next.delete_archive_item(&id)?)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -1481,6 +1512,7 @@ pub struct ArchiveEntry {
     pub title: String,
     pub url: String,
     pub lifecycle_changed_at: u64,
+    pub tab_count: u32,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]
@@ -1489,6 +1521,14 @@ pub struct WorkspaceSnapshot {
     pub shown_space_id: Option<String>,
     pub selected_id: Option<String>,
     pub spaces: Vec<SpaceSnapshot>,
+    #[uniffi(default = [])]
+    pub profiles: Vec<WorkspaceProfile>,
+}
+
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct WorkspaceProfile {
+    pub directory: String,
+    pub name: String,
 }
 
 #[derive(uniffi::Record)]
@@ -1896,9 +1936,9 @@ impl From<ararat_core::live::ApplyOutcome> for LiveApplyOutcome {
     }
 }
 
-#[uniffi::export]
-pub fn import_arc_sidebar(json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>) -> Result<ImportResult, CoreError> {
-    let (ws, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into)).map_err(|e| CoreError::Import { message: e.0 })?;
+#[uniffi::export(default(local_state_json = None))]
+pub fn import_arc_sidebar(json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
+    let (ws, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
     Ok(ImportResult { snapshot: snapshot(ws, ""), report: report.into() })
 }
 
@@ -1951,6 +1991,12 @@ fn selection_view(workspace: &Workspace, window_id: &str) -> WorkspaceSnapshot {
 fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     view.repair_tree();
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
+    let mut grouped_tabs = HashMap::<&str, u32>::new();
+    for item in view.items.values().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
+        if let Some(group) = item.archive.as_ref().and_then(|info| info.group.as_deref()).filter(|group| *group != item.id.as_str()) {
+            *grouped_tabs.entry(group).or_default() += 1;
+        }
+    }
     let archive = view.archive().into_iter().filter(|item| view.archive_profile(&item.id) == profile).map(|item| {
         let members: Vec<_> = view.archived_members(&item.id).into_iter()
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
@@ -1958,12 +2004,16 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
             ItemKind::Tab { url, .. } => (item.display_title().to_string(), url.clone()),
             _ => (members.iter().map(|(title, _)| *title).collect::<Vec<_>>().join(" / "), members.first().map(|(_, url)| url.to_string()).unwrap_or_default()),
         };
-        ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at }
+        let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + grouped_tabs.get(item.id.as_str()).copied().unwrap_or_default();
+        ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at, tab_count }
     }).collect();
     // The window's current row, so a collapsed holder (folder or pinned section) keeps it
     // visible in this window's rows.
     let current = view.selected(window_id);
-    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, s, current)).collect() }
+    let profiles = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
+        directory: directory.into(), name: view.profile_display_name(directory).into(),
+    }).collect();
+    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, s, current)).collect(), profiles }
 }
 
 fn space(ws: &Workspace, s: &Space, current: Option<&str>) -> SpaceSnapshot {
@@ -1975,7 +2025,7 @@ fn space(ws: &Workspace, s: &Space, current: Option<&str>) -> SpaceSnapshot {
         today_id: s.today.clone(),
         favorites_id: s.favorites.clone(),
         archive_after: ws.archive_after.get(&s.profile).copied().unwrap_or_default().into(),
-        profile_name: match &s.profile { ararat_core::model::Profile::Default => "Default".into(), ararat_core::model::Profile::Named(name) => name.clone() },
+        profile_name: s.profile.directory().into(),
         profile: s.profile.clone().into(),
         id: s.id.clone(),
         title: s.title.clone(),
@@ -2223,7 +2273,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ararat-ffi-restore-candidate-{}.sqlite", std::process::id()));
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None).unwrap();
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
         store.show_space("one".into(), "space-home".into()).unwrap();
         let id = store.create_tab("one".into(), "https://restore.example/".into()).unwrap().selected_id.unwrap();
         let candidate = store.restoration_candidate("one".into()).unwrap();
@@ -2341,7 +2391,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ararat-ffi-space-groups-{}.sqlite", std::process::id()));
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None).unwrap();
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
         store.show_space("one".into(), "space-work".into()).unwrap();
         store.select_item("one".into(), "split-1".into()).unwrap();
         store.show_space_selecting("one".into(), "space-home".into()).unwrap();
@@ -2486,7 +2536,7 @@ mod tests {
             destination: Destination::Space(SpaceTarget::MostRecent),
             profile: Profile::Default,
         }).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None).unwrap();
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
         // The rules survive an Arc import that carried no link-routing file.
         let routing = store.routing();
         assert_eq!(routing.rules.len(), 1);
@@ -2518,7 +2568,7 @@ mod tests {
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         let result = store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None).unwrap();
+            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None, None).unwrap();
         let report = result.report;
         assert!(!report.missing_link_routing);
         assert_eq!(report.link_routing_error, None);
@@ -2534,7 +2584,7 @@ mod tests {
         // A second import of the same file overwrites its own rows and changes nothing else.
         store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None).unwrap();
+            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None, None).unwrap();
         assert_eq!(store.routing(), routing);
         // The rules reached the journal: one row per rule, all in the import's one batch.
         drop(store);
@@ -2564,7 +2614,7 @@ mod tests {
         }).unwrap();
         let result = store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some("{\"version\":1,\"rules\":}".into()), None).unwrap();
+            Some("{\"version\":1,\"rules\":}".into()), None, None).unwrap();
         assert_eq!(result.snapshot.spaces.len(), 2);
         assert!(result.report.link_routing_error.is_some());
         assert!(!result.report.missing_link_routing);
@@ -2583,7 +2633,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ararat-ffi-duplicate-{}.sqlite", std::process::id()));
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None).unwrap();
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
         let snapshot = store.duplicate_item("one".into(), "folder-docs".into()).unwrap();
         let rows: Vec<_> = snapshot.spaces[0].pinned.iter().filter(|row| row.depth == 0).collect();
         let position = rows.iter().position(|row| row.id == "folder-docs").unwrap();
@@ -2604,7 +2654,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ararat-ffi-item-profile-{}.sqlite", std::process::id()));
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None).unwrap();
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
         store.show_space("one".into(), "space-home".into()).unwrap();
         let snapshot = store.create_tab("one".into(), "about:blank".into()).unwrap();
         let item = snapshot.selected_id.unwrap();
@@ -2619,7 +2669,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ararat-ffi-live-{}.sqlite", std::process::id()));
         assert!(!path.exists());
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None).unwrap();
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
         let opened = store.live_open("tab-mail".into(), "https://mail.example.com/".into()).unwrap();
         assert_eq!(opened.kind, LiveCommandKind::Open);
         assert_eq!(opened.url.as_deref(), Some("https://mail.example.com/"));
@@ -2661,7 +2711,7 @@ mod tests {
 
     #[test]
     fn drag_snapshot_exposes_membership_roots_indices_profiles_and_fold_state() {
-        let mut ws = import::arc_sidebar(include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+        let mut ws = import::arc_sidebar(include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
         ws.set_folder_collapsed("folder-docs", true).unwrap();
         let snapshot = snapshot(ws, "drag");
         let space = &snapshot.spaces[0];
@@ -2682,7 +2732,7 @@ mod tests {
 
     #[test]
     fn item_edits_snapshot_titles_and_keep_selection_when_hidden_or_moved_to_another_space() {
-        let mut ws = import::arc_sidebar(include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+        let mut ws = import::arc_sidebar(include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
         ws.spaces[1].profile = ararat_core::model::Profile::Default;
         ws.select_item("one", "tab-spec").unwrap();
         ws.rename_tab("tab-spec", "Custom").unwrap();
@@ -2703,7 +2753,7 @@ mod tests {
         let json = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json")
             .replace(r#""id": "pin-work", "parentID": null"#, r#""id": "pin-work", "parentID": "tab-spec""#);
         assert!(json.contains(r#""id": "pin-work", "parentID": "tab-spec""#));
-        let snapshot = import_arc_sidebar(json, None, None, None, None).unwrap().snapshot;
+        let snapshot = import_arc_sidebar(json, None, None, None, None, None).unwrap().snapshot;
         assert!(!snapshot.spaces.is_empty());
     }
 }
@@ -2785,6 +2835,7 @@ pub enum SuggestionTarget {
     Tab { id: String, space_id: Option<String> },
     OpenUrl { url: String },
     Search { url: String },
+    SearchTerms { terms: String },
     Command { id: String },
     Space { id: String },
     Folder { id: String, space_id: String },
@@ -2799,7 +2850,7 @@ impl From<ararat_core::command_bar::Target> for SuggestionTarget {
         match target {
             Target::Tab { id, space_id } => Self::Tab { id, space_id },
             Target::OpenUrl { url } => Self::OpenUrl { url },
-            Target::Search { url } => Self::Search { url },
+            Target::SearchTerms { terms } => Self::SearchTerms { terms },
             Target::Command { id } => Self::Command { id },
             Target::Space { id } => Self::Space { id },
             Target::Folder { id, space_id } => Self::Folder { id, space_id },
@@ -2838,8 +2889,8 @@ pub struct CommandBarResult {
 
 #[uniffi::export]
 impl CommandBarSession {
-    pub fn search_url(&self, text: String) -> String {
-        ararat_core::command_bar::search_url(&text)
+    pub fn search_terms(&self, text: String) -> String {
+        ararat_core::command_bar::search_terms(&text)
     }
 
     pub fn query(&self, text: String, history: Vec<HistoryEntry>) -> CommandBarResult {
@@ -2874,7 +2925,7 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap().clone();
         workspace.repair_tree();
         use ararat_core::command_bar::{recent_tabs, SWITCHER_LIMIT};
-        recent_tabs(&workspace, &window_id, SWITCHER_LIMIT).into_iter().map(|s| Suggestion {
+        recent_tabs(&workspace, &window_id, SWITCHER_LIMIT, |parent| workspace.children(parent)).into_iter().map(|s| Suggestion {
             title: s.title, subtitle: s.subtitle, url: s.url, key: s.key.map(Into::into), score: s.score,
             target: s.target.into(),
         }).collect()

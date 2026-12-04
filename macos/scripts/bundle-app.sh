@@ -65,7 +65,8 @@ fi
 engine_app="$(cd -- "$1" && pwd)"
 out_dir="$2"
 [[ -d "$engine_app/Contents/MacOS" ]] || die "no engine app: $engine_app"
-exe="$package_dir/.build/release/Ararat"
+products_dir="$(swift build -c release --show-bin-path --package-path "$package_dir")"
+exe="$products_dir/Ararat"
 
 # The engine's entitlements live in its source tree (the ad-hoc engine build
 # signs nothing, so no compiled copies exist under out/); gen/chrome would
@@ -78,7 +79,8 @@ if [[ "$release" == 1 ]]; then
     ARARAT_BUILD_ROOT="$(dirname -- "$engine_src")" \
     /bin/bash "$package_dir/../engine/scripts/series-check" --release
 elif [[ ! -x "$exe" ]]; then
-  exe="$package_dir/.build/debug/Ararat"
+  products_dir="$(swift build -c debug --show-bin-path --package-path "$package_dir")"
+  exe="$products_dir/Ararat"
 fi
 [[ -x "$exe" ]] || die "no Ararat executable: run swift build -c release in $package_dir"
 
@@ -111,6 +113,11 @@ cp -- "$package_dir/../third_party/cra/LICENSE" "$app/Contents/Resources/Cra-LIC
 cp -- "$package_dir/../third_party/yab/LICENSE" "$app/Contents/Resources/Yab-LICENSE.txt"
 cp -- "$package_dir/../third_party/yab/NOTICE" "$app/Contents/Resources/Yab-NOTICE.txt"
 cp -- "$package_dir/.build/artifacts/sparkle/Sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+for language in en ja; do
+  resources="$app/Contents/Resources/$language.lproj"
+  mkdir -p -- "$resources"
+  cp -- "$package_dir/Resources/$language.lproj/SidebarAccessibility.strings" "$resources/"
+done
 
 plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable Ararat" "$plist"

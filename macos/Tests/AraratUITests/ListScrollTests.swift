@@ -50,11 +50,12 @@ private func position(_ y: CGFloat, _ scroll: NSScrollView) {
 func listRevealUsesNearestEdgeAndDoesNotMoveVisibleRows() async throws {
     let (window, sidebar, scroll) = listWindow()
     defer { window.contentView = nil }
+    #expect(try frame("t0", in: sidebar) == sidebar.listRowFrame("t0"))
     position(800, scroll)
-    let top = try frame("t3", in: sidebar).minY
+    let top = try #require(sidebar.listRowFrame("t3")).minY
     #expect(sidebar.selectRow(id: "t3"))
     try await waitUntil { abs(scroll.contentView.bounds.minY - top) < 0.1 }
-    let below = try frame("t36", in: sidebar).maxY - scroll.contentView.bounds.height
+    let below = try #require(sidebar.listRowFrame("t36")).maxY - scroll.contentView.bounds.height
     #expect(sidebar.selectRow(id: "t36"))
     try await waitUntil { abs(scroll.contentView.bounds.minY - below) < 0.1 }
     let origin = scroll.contentView.bounds.origin
@@ -69,16 +70,16 @@ func listRevealsSelectionRestoreAndSpaceLandingButNotBackgroundChanges() async t
     defer { window.contentView = nil }
     snapshot.selectedId = "t40"
     sidebar.applySelection(snapshot: snapshot)
-    let selectedFrame = try frame("t40", in: sidebar)
+    let selectedFrame = try #require(sidebar.listRowFrame("t40"))
     try await waitUntil { scroll.contentView.bounds.contains(selectedFrame) }
     sidebar.showSpace(at: 1)
     sidebar.showSpace(at: 0)
-    let landedFrame = try frame("t40", in: sidebar)
+    let landedFrame = try #require(sidebar.listRowFrame("t40"))
     try await waitUntil { scroll.contentView.bounds.contains(landedFrame) }
     sidebar.setLibraryOpen(true)
     snapshot.selectedId = "t1"
     sidebar.applyRestore(snapshot: snapshot)
-    let restoredTop = try frame("t1", in: sidebar).minY
+    let restoredTop = try #require(sidebar.listRowFrame("t1")).minY
     try await waitUntil { abs(scroll.contentView.bounds.minY - restoredTop) < 0.1 }
     position(800, scroll)
     let backgroundOrigin = scroll.contentView.bounds.origin
@@ -138,7 +139,9 @@ func listPinnedScrollsWhileFavoritesAndHeaderStayFixed() throws {
     let before = sidebar.convert(pin.bounds, from: pin)
     position(400, scroll)
     #expect([tile, header].map { sidebar.convert($0.bounds, from: $0) } == fixed)
-    #expect(abs(sidebar.convert(pin.bounds, from: pin).minY - before.minY - 400) < 0.1)
+    #expect(pin.superview == nil)
+    let pinFrame = try #require(sidebar.listRowFrame("pin"))
+    #expect(abs(sidebar.convert(pinFrame, from: scroll.documentView).minY - before.minY - 400) < 0.1)
 }
 
 @Test @MainActor
@@ -243,7 +246,7 @@ func listRevealUsesPointTwentyTwoSecondsEaseOutAndReduceMotionJumps() throws {
     var time = 10.0
     list.clock = { time }
     list.reduceMotion = { false }
-    let target = try frame("t40", in: sidebar).maxY - scroll.contentView.bounds.height
+    let target = try #require(sidebar.listRowFrame("t40")).maxY - scroll.contentView.bounds.height
     #expect(sidebar.selectRow(id: "t40"))
     #expect(scroll.contentView.bounds.minY == 0)
     time += 0.11
@@ -269,6 +272,9 @@ func listKeyboardSelectionAndCreatedTabRevealWithoutOrderingWindow() throws {
     defer { window.contentView = nil }
     let list = try #require(scroll as? SidebarScrollView)
     list.reduceMotion = { true }
+    let clipped = try #require(sidebar.listRowFrame("t40"))
+    position(clipped.midY - scroll.contentView.bounds.height, scroll)
+    #expect(!scroll.contentView.bounds.contains(clipped))
     let row = try #require(listDescendants(sidebar).compactMap { $0 as? SidebarRowView }.first { $0.row.id == "t40" })
     let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                           windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
@@ -286,6 +292,44 @@ func listKeyboardSelectionAndCreatedTabRevealWithoutOrderingWindow() throws {
     sidebar.applyCreatedSpace(snapshot: snapshot)
     #expect(sidebar.spaceShown == 2 && !sidebar.createSpaceOpen)
     #expect(!window.isVisible)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func listTabTraversalRevealsAndFocusesAClippedRow(backwards: Bool) throws {
+    let (window, sidebar, scroll) = listWindow()
+    defer { window.contentView = nil }
+    let target = try #require(sidebar.listRowFrame("t40"))
+    position(backwards ? target.midY : target.midY - scroll.contentView.bounds.height, scroll)
+    #expect(!scroll.contentView.bounds.contains(target))
+    let sourceID = backwards ? "t41" : "t39"
+    let source = try #require(listDescendants(sidebar).compactMap { $0 as? SidebarRowView }.first { $0.row.id == sourceID })
+    try #require(window.makeFirstResponder(source))
+    let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: backwards ? .shift : [],
+                                          timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                          characters: backwards ? "\u{19}" : "\t", charactersIgnoringModifiers: "\t",
+                                          isARepeat: false, keyCode: 48))
+    source.keyDown(with: key)
+    #expect((window.firstResponder as? SidebarRowView)?.row.id == "t40")
+    #expect(scroll.contentView.bounds.contains(try frame("t40", in: sidebar)))
+    #expect(sidebar.selectedRowID == "t0")
+}
+
+@Test @MainActor
+func sidebarAccessibilityNamesTheSpaceAndHeadsBothSections() throws {
+    let (window, sidebar, _) = listWindow()
+    defer { window.contentView = nil }
+    let list = try #require(listDescendants(sidebar).compactMap { $0 as? SidebarRowList }.first)
+    #expect(list.accessibilityRole() == .list)
+    #expect(list.accessibilityLabel() == "Work sidebar")
+    let children = try #require(list.accessibilityChildren())
+    let headings = children.compactMap { $0 as? NSAccessibilityElement }
+        .filter { $0.accessibilityRole()?.rawValue == "AXHeading" }
+    #expect(headings.compactMap { $0.accessibilityLabel() } == ["Pinned", "Today"])
+    #expect(children.first as? NSAccessibilityElement === headings.first)
+    #expect((children[1] as? SidebarRowView)?.row.id == "pin")
+    #expect(children[2] as? NSAccessibilityElement === headings.last)
+    sidebar.showSpaceWithoutNotification(id: "home")
+    #expect(list.accessibilityLabel() == "Home sidebar")
 }
 
 @Test @MainActor
@@ -355,7 +399,7 @@ func listInsertAtTopKeepsNewUnselectedRowVisible() throws {
 @Test @MainActor
 func listArchiveDeletePublishDoesNotRevealUnchangedSelection() throws {
     var snapshot = listSnapshot()
-    snapshot.archive = [ArchiveEntry(id: "archived", title: "Archived", url: "https://example.com/archived", lifecycleChangedAt: 1)]
+    snapshot.archive = [ArchiveEntry(id: "archived", title: "Archived", url: "https://example.com/archived", lifecycleChangedAt: 1, tabCount: 1)]
     let (window, sidebar, scroll) = listWindow(snapshot)
     defer { window.contentView = nil }
     let list = try #require(scroll as? SidebarScrollView)

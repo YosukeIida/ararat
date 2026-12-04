@@ -33,18 +33,45 @@ private final class FaviconHost: NSObject {
     var urls: [String] = []
     var profiles: [String] = []
     var tabReads = 0
+    var privateWindow = false
+    var deferReplies = false
+    var replies: [(NSImage?) -> Void] = []
 
     @objc func isClosing() -> Bool { false }
     @objc func isClosingAll() -> Bool { false }
+    @objc func isPrivateWindow() -> Bool { privateWindow }
     @objc func tabs() -> [Any] { tabReads += 1; return [] }
 
     @objc(faviconForPageURL:profileDirectory:completion:)
     func favicon(_ url: String, profile: String, completion: @escaping (NSImage?) -> Void) -> Bool {
         urls.append(url)
         profiles.append(profile)
-        completion(nil)
+        if deferReplies { replies.append(completion) }
+        else { completion(nil) }
         return true
     }
+}
+
+@MainActor
+private final class CommandFaviconStore: CommandBarStore {
+    var rows: [Suggestion] = []
+
+    func query(_ text: String, history: [HistoryEntry]) -> CommandBarResult {
+        CommandBarResult(rows: rows, privateWindow: false)
+    }
+
+    func searchTerms(_ text: String) -> String { text }
+}
+
+@MainActor
+private func commandFaviconImages(_ presenter: CommandBarPresenter) -> [NSImageView] {
+    presenter.view.subviews.filter { !$0.isHidden }.compactMap { row in
+        row.subviews.compactMap { $0 as? NSImageView }.first { $0.identifier?.rawValue == "command-result-icon" }
+    }
+}
+
+private func commandFaviconRow(_ target: SuggestionTarget, url: String? = nil) -> Suggestion {
+    Suggestion(title: "Result", subtitle: "", url: url, key: nil, target: target, score: 0)
 }
 
 private func faviconRow(_ id: String = "item", _ url: String = "https://example.test/", parent: String = "") -> Row {
@@ -54,6 +81,115 @@ private func faviconRow(_ id: String = "item", _ url: String = "https://example.
 
 @Suite @MainActor
 struct SidebarFaviconCacheTests {
+    @Test(arguments: [false, true])
+    func commandBarLooksUpSiteRowsInTheirOwnProfiles(privateWindow: Bool) async throws {
+        _ = NSApplication.shared
+        class_addProtocol(FaviconHost.self, objc_getProtocol("ARWindowHostAPI")!)
+        let host = FaviconHost()
+        host.privateWindow = privateWindow
+        host.deferReplies = true
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        let presenter = CommandBarPresenter(parent: window, visible: false, bindings: [], highlight: .clear)
+        presenter.connectFavicons(to: try #require(host as? any ARWindowHostAPI), profile: "Default") {
+            $0 == "work" ? "Work" : nil
+        }
+        let url = "https://shared.test/"
+        let store = CommandFaviconStore()
+        store.rows = [commandFaviconRow(.tab(id: "work-tab", spaceId: "work"), url: url),
+                      commandFaviconRow(.openUrl(url: url)), commandFaviconRow(.history(url: url)),
+                      commandFaviconRow(.search(url: url)), commandFaviconRow(.command(id: "reload"), url: url)]
+        presenter.controller.open(mode: .newTab, prefill: "site", store: store)
+        let icons = commandFaviconImages(presenter)
+        try #require(icons.count == store.rows.count)
+        let fallback = try icons.map { icon in try #require(icon.image) }
+        if privateWindow {
+            #expect(host.urls.isEmpty)
+            return
+        }
+        #expect(host.urls == [url, url])
+        #expect(host.profiles.sorted() == ["Default", "Work"])
+        let work = NSImage(size: NSSize(width: 16, height: 16))
+        let personal = NSImage(size: NSSize(width: 16, height: 16))
+        for (profile, reply) in zip(host.profiles, host.replies) { reply(profile == "Work" ? work : personal) }
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+
+        #expect(icons[0].image === work)
+        #expect(icons[1].image === personal)
+        #expect(icons[2].image === personal)
+        for index in 3..<icons.count { #expect(icons[index].image === fallback[index]) }
+
+        store.rows[4] = commandFaviconRow(.tab(id: "unknown-tab", spaceId: "unknown"), url: url)
+        presenter.controller.update(query: "unknown space")
+        #expect(host.urls == [url, url])
+        #expect(icons[4].image != nil)
+        #expect(icons[4].image !== personal && icons[4].image !== work)
+    }
+
+    @Test func commandBarDiscardsLateImagesWhenRowsAreReusedOrRemoved() async throws {
+        _ = NSApplication.shared
+        class_addProtocol(FaviconHost.self, objc_getProtocol("ARWindowHostAPI")!)
+        let host = FaviconHost()
+        host.deferReplies = true
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        let presenter = CommandBarPresenter(parent: window, visible: false, bindings: [], highlight: .clear)
+        presenter.connectFavicons(to: try #require(host as? any ARWindowHostAPI), profile: "Default")
+        let old = commandFaviconRow(.openUrl(url: "https://old.test/"))
+        let new = commandFaviconRow(.openUrl(url: "https://new.test/"))
+        let store = CommandFaviconStore()
+        store.rows = [old]
+        presenter.controller.open(mode: .newTab, prefill: "old", store: store)
+        let oldReply = try #require(host.replies.first)
+        store.rows = [new]
+        presenter.controller.update(query: "new")
+        let icon = try #require(commandFaviconImages(presenter).first)
+        let fallback = try #require(icon.image)
+        oldReply(NSImage(size: NSSize(width: 16, height: 16)))
+        try #require(host.replies.count == 2)
+        host.replies[1](nil)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        #expect(icon.image === fallback)
+        presenter.view.sync()
+        #expect(host.replies.count == 2)
+
+        store.rows = []
+        presenter.controller.update(query: "empty")
+        #expect(commandFaviconImages(presenter).isEmpty)
+        store.rows = [old]
+        presenter.controller.update(query: "old")
+        #expect(host.replies.count == 3)
+        #expect(icon.image != nil)
+    }
+
+    @Test func commandBarDiscardsPendingFaviconsOnClose() async throws {
+        _ = NSApplication.shared
+        class_addProtocol(FaviconHost.self, objc_getProtocol("ARWindowHostAPI")!)
+        let host = FaviconHost()
+        host.deferReplies = true
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        let presenter = CommandBarPresenter(parent: window, visible: false, bindings: [], highlight: .clear)
+        presenter.connectFavicons(to: try #require(host as? any ARWindowHostAPI), profile: "Default")
+        let store = CommandFaviconStore()
+        store.rows = [commandFaviconRow(.openUrl(url: "https://example.test/"))]
+        presenter.controller.open(mode: .newTab, prefill: "example", store: store)
+        let icon = try #require(commandFaviconImages(presenter).first)
+        let fallback = try #require(icon.image)
+        let oldReply = try #require(host.replies.first)
+
+        presenter.close()
+        oldReply(NSImage(size: NSSize(width: 16, height: 16)))
+        presenter.controller.open(mode: .newTab, prefill: "example", store: store)
+
+        try #require(host.replies.count == 2)
+        #expect(icon.image === fallback)
+        let fresh = NSImage(size: NSSize(width: 16, height: 16))
+        host.replies[1](fresh)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        #expect(icon.image === fresh)
+    }
+
     @Test func loadsPresentedRowsAndSharesTheirURL() {
         let requests = FaviconRequests()
         let row = faviconRow()

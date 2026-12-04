@@ -44,6 +44,9 @@ ararat/page-dialog-queue.patch
 ararat/history-deletion-hook.patch
 ararat/crash-lock-abandon.patch
 ararat/history-retention.patch
+ararat/history-bounded-text-query.patch
+ararat/history-import-last-visit.patch
+ararat/history-ordered-text-query.patch
 ararat/command-line-urls-hook.patch
 ararat/native-editor-ime.patch
 ararat/password-manager.patch

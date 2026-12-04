@@ -179,9 +179,10 @@ func keyboardClearArchiveOnlyRequestsConfirmationOnScreen(screen: Bool) async th
     runtime.keyboardArchiveSplitID = archived
     runtime.browserCheckSeedID = "seed"
     runtime.promptFixturePort = 1234
-    runtime.browserCheckPhase = 3654
+    runtime.browserCheckPhase = screen ? 3659 : 3654
     let sidebar = SidebarView(snapshot: runtime.snapshot)
     runtime.sidebar = sidebar
+    if screen { sidebar.setLibraryOpen(true) }
     var confirmations = 0
     sidebar.onClearArchive = { confirmations += 1 }
     let fake = KeyboardProfileHost()

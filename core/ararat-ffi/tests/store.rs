@@ -8,6 +8,31 @@ use rusqlite::Connection;
 const FIXTURE: &str = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
 
 #[test]
+fn reimport_preserves_a_profile_rename_across_reopen() {
+    let path = fresh_db("profile-rename").display().to_string();
+    let window = "window".to_string();
+    let store = WorkspaceStore::open(path.clone()).unwrap();
+    let import = |store: &WorkspaceStore, names: &str| {
+        store.import_arc_sidebar(window.clone(), FIXTURE.into(), None, None, None, None, Some(names.into()))
+            .unwrap().snapshot
+    };
+    let first = import(&store, include_str!("../../ararat-core/tests/fixtures/arc-local-state-synthetic.json"));
+    assert_eq!(first.profiles[1].name, "日本語");
+    assert!(store.rename_profile(window.clone(), "Profile 1".into(), " \t".into()).is_err());
+    let renamed = store.rename_profile(window.clone(), "Profile 1".into(), "  Personal  ".into()).unwrap();
+    assert_eq!(renamed.profiles[0].name, renamed.profiles[1].name);
+    assert_eq!(renamed.spaces[1].profile, first.spaces[1].profile);
+    drop(store);
+
+    let store = WorkspaceStore::open(path).unwrap();
+    let final_view = import(&store, r#"{"profile":{"info_cache":{"Default":{"name":"New default"},"Profile 1":{"name":"Arc edit"}}}}"#);
+    assert_eq!(final_view.profiles[0].name, "New default");
+    assert_eq!(final_view.profiles[1].name, "Personal");
+    assert_eq!(final_view.profiles[1].directory, "Profile 1");
+    assert_eq!(final_view.profiles[2].directory, "Profile 2");
+}
+
+#[test]
 fn favorites_container_survives_reopen() {
     let path = fresh_db("new-favorites").display().to_string();
     let store = WorkspaceStore::open(path.clone()).unwrap();
@@ -24,7 +49,7 @@ fn reimport_does_not_duplicate_favorites_or_write_profile_ownership() {
     let path = fresh_db("reimport-favorites");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     for _ in 0..2 {
-        let imported = store.import_arc_sidebar("window".into(), FIXTURE.into(), None, None, None, None).unwrap();
+        let imported = store.import_arc_sidebar("window".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
         assert_eq!(imported.report.favourite_tabs, 1);
         assert_eq!(imported.snapshot.spaces[0].favorites.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["tab-mail"]);
         assert!(imported.snapshot.spaces[1].favorites.is_empty());
@@ -37,7 +62,7 @@ fn reimport_does_not_duplicate_favorites_or_write_profile_ownership() {
 fn reimport_keeps_a_mapped_tab_open() {
     let path = fresh_db("reimport-live-tab");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let import = || store.import_arc_sidebar("window".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    let import = || store.import_arc_sidebar("window".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     let item = "tab-mail".to_string();
     let url = "https://mail.example.com/".to_string();
     assert!(import().spaces[0].favorites[0].unloaded);
@@ -110,8 +135,8 @@ fn import_close_and_reopen_preserves_the_snapshot() {
     let path = fresh_db("reopen").display().to_string();
     let store = WorkspaceStore::open(path.clone()).unwrap();
     assert!(store.snapshot("test".into()).spaces.is_empty());
-    let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
-    let mut preview = import_arc_sidebar(FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
+    let mut preview = import_arc_sidebar(FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     for space in &mut preview.spaces {
         let actual = imported.spaces.iter().find(|s| s.id == space.id).unwrap();
         for row in space.favorites.iter_mut().chain(&mut space.pinned).chain(&mut space.today) {
@@ -128,8 +153,8 @@ fn import_close_and_reopen_preserves_the_snapshot() {
 fn a_second_import_merges_records_and_matches_reopening() {
     let path = fresh_db("merge").display().to_string();
     let store = WorkspaceStore::open(path.clone()).unwrap();
-    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
-    let merged = store.import_arc_sidebar("test".into(), FIXTURE.replace("tab-a", "tab-new"), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
+    let merged = store.import_arc_sidebar("test".into(), FIXTURE.replace("tab-a", "tab-new"), None, None, None, None, None).unwrap().snapshot;
     let rows = &merged.spaces[0].pinned;
     assert!(rows.iter().any(|r| r.id == "tab-a"));
     assert!(rows.iter().any(|r| r.id == "tab-new"));
@@ -140,7 +165,7 @@ fn a_second_import_merges_records_and_matches_reopening() {
 #[test]
 fn a_stored_cycle_is_repaired_only_in_the_snapshot() {
     let path = fresh_db("cycle");
-    let mut workspace = import::arc_sidebar(FIXTURE, None, None, None, None).unwrap().0;
+    let mut workspace = import::arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0;
     workspace.items.get_mut("folder-docs").unwrap().membership.parent = Some("tab-spec".into());
     assert!(workspace.check_tree().is_err());
     let (store, _) = Store::open(&path).unwrap();
@@ -164,7 +189,7 @@ fn the_store_can_be_shared_between_two_threads() {
     std::thread::scope(|scope| {
         let writer = Arc::clone(&store);
         let reader = Arc::clone(&store);
-        let imported = scope.spawn(move || writer.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot);
+        let imported = scope.spawn(move || writer.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot);
         let read = scope.spawn(move || {
             reader.snapshot("test".into());
             reader.flush().unwrap();
@@ -178,13 +203,13 @@ fn the_store_can_be_shared_between_two_threads() {
 #[test]
 fn store_failures_cross_the_ffi_boundary() {
     let store = WorkspaceStore::open(fresh_db("errors").display().to_string()).unwrap();
-    assert!(matches!(store.import_arc_sidebar("test".into(), "invalid".into(), None, None, None, None), Err(CoreError::Import { .. })));
+    assert!(matches!(store.import_arc_sidebar("test".into(), "invalid".into(), None, None, None, None, None), Err(CoreError::Import { .. })));
     assert!(store.snapshot("test".into()).spaces.is_empty());
     let path = fresh_db("busy");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     let blocker = Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert!(matches!(store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None), Err(CoreError::Store { .. })));
+    assert!(matches!(store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None), Err(CoreError::Store { .. })));
     assert!(store.last_error().is_some());
     blocker.execute_batch("ROLLBACK").unwrap();
     store.flush().unwrap();
@@ -195,7 +220,7 @@ fn store_failures_cross_the_ffi_boundary() {
 fn empty_purge_query_does_not_flush_unrelated_pending_changes() {
     let path = fresh_db("empty-purge-no-flush");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     let blocker = Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     store.select_item("test".into(), "tab-a".into()).unwrap();
@@ -209,7 +234,7 @@ fn empty_purge_query_does_not_flush_unrelated_pending_changes() {
 fn set_tab_url_flushes_and_reports_a_write_error() {
     let path = fresh_db("set-url");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     let blocker = Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     // Every other content edit flushes; the edit's write error must reach the caller too.
@@ -231,7 +256,7 @@ fn today_fixture() -> String {
 fn closing_a_today_tab_persists_lifecycle_and_successor_before_returning() {
     let path = fresh_db("close-today");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     store.select_item("test".into(), "tab-b".into()).unwrap();
     store.select_item("test".into(), "tab-a".into()).unwrap();
     let closed = store.close_item("test".into(), "tab-a".into()).unwrap();
@@ -252,7 +277,7 @@ fn closing_a_today_tab_persists_lifecycle_and_successor_before_returning() {
 fn invalid_closes_write_neither_records_nor_journal() {
     let path = fresh_db("invalid-close");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let original = store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    let original = store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     let before = records(&path);
     let journal_count = || Connection::open(&path).unwrap().query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0)).unwrap();
     let count = journal_count();
@@ -269,7 +294,7 @@ fn invalid_closes_write_neither_records_nor_journal() {
 fn a_failed_close_flush_keeps_the_edit_for_retry() {
     let path = fresh_db("close-busy");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     store.select_item("test".into(), "tab-b".into()).unwrap();
     store.select_item("test".into(), "tab-a".into()).unwrap();
     store.flush().unwrap();
@@ -292,7 +317,7 @@ fn a_failed_close_flush_keeps_the_edit_for_retry() {
 fn live_apply_delivers_adoption_when_flush_fails_and_storage_retries() {
     let path = fresh_db("live-busy");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap();
     let blocker = Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     let transaction = LiveTransaction { off_the_record: false, epoch:  1, rev: 0, cause: LiveCause::Chrome,
@@ -321,7 +346,7 @@ fn split_today_fixture() -> String {
 #[test]
 fn a_surviving_split_with_an_unloaded_member_stays_selected_and_can_be_closed() {
     let path = fresh_db("surviving-split");
-    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None).unwrap().0;
+    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
     ws.select_item("test", "tab-spec").unwrap();
     ws.select_item("test", "tab-a").unwrap();
     ws.items.get_mut("tab-b").unwrap().lifecycle = ararat_core::model::Lifecycle::Unloaded;
@@ -339,7 +364,7 @@ fn a_surviving_split_with_an_unloaded_member_stays_selected_and_can_be_closed() 
 fn split_layout_projects_nested_panes_and_persists_factors() {
     use ararat_core::model::{ItemKind, Orientation};
     let path = fresh_db("split-layout");
-    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None).unwrap().0;
+    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
     let mut nested = ws.items["tab-a"].clone();
     nested.id = "nested".into();
     nested.kind = ItemKind::Split { orientation: Orientation::Vertical, width_factors: vec![] };
@@ -363,11 +388,12 @@ fn split_layout_projects_nested_panes_and_persists_factors() {
 #[test]
 fn space_switch_reopens_a_split_with_only_unloaded_members() {
     let path = fresh_db("unloaded-split-switch");
-    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None).unwrap().0;
+    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
     for id in ["tab-a", "tab-b"] { ws.items.get_mut(id).unwrap().lifecycle = ararat_core::model::Lifecycle::Unloaded; }
     let (disk, _) = Store::open(&path).unwrap();
     disk.write(ws.to_ops()); disk.flush().unwrap(); drop(disk);
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.show_space("test".into(), "space-home".into()).unwrap();
     let selected = store.show_space_selecting("test".into(), "space-work".into()).unwrap();
     assert_eq!(selected.selected_id.as_deref(), Some("tab-a"));
     assert!(!selected.spaces[0].today.iter().find(|row| row.id == "tab-b").unwrap().unloaded);
@@ -376,7 +402,7 @@ fn space_switch_reopens_a_split_with_only_unloaded_members() {
 #[test]
 fn space_switch_reopens_unloaded_siblings_of_the_selected_member() {
     let path = fresh_db("unloaded-split-sibling");
-    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None).unwrap().0;
+    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
     ws.select_item("test", "tab-a").unwrap();
     ws.items.get_mut("tab-b").unwrap().lifecycle = ararat_core::model::Lifecycle::Unloaded;
     let (disk, _) = Store::open(&path).unwrap();
@@ -391,7 +417,7 @@ fn space_switch_reopens_unloaded_siblings_of_the_selected_member() {
 fn restoration_candidate_keeps_the_selected_split_member() {
     let path = fresh_db("restore-split-member");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None, None).unwrap();
     store.select_item("test".into(), "tab-b".into()).unwrap();
     store.flush().unwrap();
     drop(store);
@@ -403,7 +429,7 @@ fn restoration_candidate_keeps_the_selected_split_member() {
 fn closing_a_live_split_returns_close_commands_for_all_members() {
     let path = fresh_db("close-live-split");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None, None).unwrap();
     store.select_item("test".into(), "split-1".into()).unwrap();
     let a = store.live_open("tab-a".into(), "https://a.example.com".into()).unwrap();
     let b = store.live_open("tab-b".into(), "https://b.example.com".into()).unwrap();
@@ -421,7 +447,7 @@ fn split_close_and_both_member_orders_leave_no_empty_selection_after_reopen() {
     for (index, order) in [vec!["split-1"], vec!["tab-a", "tab-b"], vec!["tab-b", "tab-a"]].into_iter().enumerate() {
         let path = fresh_db(&format!("split-close-{index}"));
         let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-        store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None).unwrap().snapshot;
+        store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None, None).unwrap().snapshot;
         store.select_item("test".into(), "split-1".into()).unwrap();
         for id in order { store.close_item("test".into(), id.into()).unwrap(); }
         let closed = store.snapshot("test".into());
@@ -440,7 +466,7 @@ fn split_close_and_both_member_orders_leave_no_empty_selection_after_reopen() {
 #[test]
 fn selecting_rows_persists_time_and_history_locally() {
     let path = fresh_db("local-clicks");
-    let mut workspace = import::arc_sidebar(&split_today_fixture(), None, None, None, None).unwrap().0;
+    let mut workspace = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
     for id in ["tab-spec", "tab-mail", "tab-a", "tab-b"] {
         workspace.items.get_mut(id).unwrap().lifecycle = ararat_core::model::Lifecycle::Open;
     }
@@ -459,7 +485,7 @@ fn selecting_rows_persists_time_and_history_locally() {
 #[test]
 fn folders_are_rejected_and_selecting_hidden_tabs_persists_local_expansion() {
     let path = fresh_db("hidden-selection");
-    let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None).unwrap().0;
+    let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0;
     ws.folder_collapsed.insert("folder-docs".into(), true);
     let (store, _) = Store::open(&path).unwrap(); store.write(ws.to_ops()); store.flush().unwrap(); drop(store);
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
@@ -478,7 +504,7 @@ fn folders_are_rejected_and_selecting_hidden_tabs_persists_local_expansion() {
 fn recent_selection_wins_and_unloading_is_visible_and_persistent() {
     let path = fresh_db("mru-unload");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("one".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     store.select_item("one".into(), "tab-b".into()).unwrap();
     store.select_item("one".into(), "tab-a".into()).unwrap();
     let closed = store.close_item("one".into(), "tab-a".into()).unwrap();
@@ -507,7 +533,7 @@ fn recent_selection_wins_and_unloading_is_visible_and_persistent() {
 #[test]
 fn shown_space_is_local_persistent_and_limits_successors_after_reopen() {
     let path = fresh_db("shown-space");
-    let mut ws = import::arc_sidebar(&today_fixture(), None, None, None, None).unwrap().0;
+    let mut ws = import::arc_sidebar(&today_fixture(), None, None, None, None, None).unwrap().0;
     for id in ["tab-a", "tab-b"] { ws.items.get_mut(id).unwrap().membership.parent = Some("today-home".into()); }
     for id in ["tab-spec", "tab-a", "tab-b"] {
         ws.items.get_mut(id).unwrap().lifecycle = ararat_core::model::Lifecycle::Open;
@@ -539,7 +565,7 @@ fn shown_space_is_local_persistent_and_limits_successors_after_reopen() {
 fn archive_and_restore_cross_the_boundary_and_persist() {
     let path = fresh_db("archive-restore");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     store.close_item("test".into(), "tab-a".into()).unwrap();
     let closed = store.close_item("test".into(), "tab-b".into()).unwrap();
     assert_eq!(closed.archive.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["tab-b", "tab-a"]);
@@ -557,7 +583,7 @@ fn archive_and_restore_cross_the_boundary_and_persist() {
 fn creating_a_space_persists_the_snapshot_and_journals_one_complete_change() {
     let path = fresh_db("create-space");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     store.show_space("test".into(), "space-home".into()).unwrap();
     store.flush().unwrap();
     let conn = Connection::open(&path).unwrap();
@@ -578,7 +604,7 @@ fn creating_a_space_persists_the_snapshot_and_journals_one_complete_change() {
 fn rejected_space_names_write_no_records_or_journal() {
     let path = fresh_db("reject-space");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     let before = records(&path);
     let conn = Connection::open(&path).unwrap();
     let count = || conn.query_row("SELECT count(*) FROM journal", [], |row| row.get::<_, i64>(0)).unwrap();
@@ -595,7 +621,7 @@ fn rejected_space_names_write_no_records_or_journal() {
 fn deleting_an_archive_entry_removes_only_its_record_and_persists_the_tombstone() {
     let path = fresh_db("archive-delete");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     for id in ["tab-a", "tab-b"] { store.close_item("test".into(), id.into()).unwrap(); }
     let before = records(&path);
     let conn = Connection::open(&path).unwrap();
@@ -604,6 +630,7 @@ fn deleting_an_archive_entry_removes_only_its_record_and_persists_the_tombstone(
     let remaining = store.delete_archive_item("test".into(), "tab-a".into()).unwrap();
     assert_eq!(remaining.archive.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["tab-b"]);
     assert!(remaining.archive[0].lifecycle_changed_at > 0);
+    assert_eq!(remaining.archive[0].tab_count, 1);
     let synced = |rows: Vec<(String, String, String)>| rows.into_iter().filter(|(kind, _, _)| !matches!(kind.as_str(), "history_purge" | "history_profile")).collect::<Vec<_>>();
     assert_eq!(synced(records(&path)), synced(before.into_iter().filter(|(kind, id, _)| !matches!(kind.as_str(), "item" | "last_selected") || id != "tab-a").collect()));
     assert_eq!(count(), journal + 1);
@@ -620,10 +647,41 @@ fn deleting_an_archive_entry_removes_only_its_record_and_persists_the_tombstone(
 }
 
 #[test]
+fn archived_split_count_matches_the_tabs_deleted() {
+    let path = fresh_db("archive-split-count");
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.import_arc_sidebar("test".into(), split_today_fixture(), None, None, None, None, None).unwrap();
+    let archived = store.archive_item("test".into(), "split-1".into()).unwrap();
+    let row = archived.archive.iter().find(|entry| entry.id == "split-1").unwrap();
+    assert_eq!(row.tab_count, 2);
+    store.delete_archive_item("test".into(), row.id.clone()).unwrap();
+    let (_, disk) = Store::open(&path).unwrap();
+    for id in ["split-1", "tab-a", "tab-b"] { assert!(!disk.items.contains_key(id)); }
+}
+
+#[test]
+fn archive_deletes_that_fail_to_commit_preserve_the_list_and_are_not_retried() {
+    let path = fresh_db("archive-delete-busy");
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap();
+    let before = store.archive_item("test".into(), "tab-a".into()).unwrap();
+    let records_before = records(&path);
+    let blocker = Connection::open(&path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(store.delete_archive_item("test".into(), "tab-a".into()), Err(CoreError::Store { .. })));
+    assert!(matches!(store.clear_archive("test".into()), Err(CoreError::Store { .. })));
+    assert_eq!(store.snapshot("test".into()), before);
+    blocker.execute_batch("ROLLBACK").unwrap();
+    store.flush().unwrap();
+    assert_eq!(records(&path), records_before);
+    assert!(store.clear_archive("test".into()).unwrap().archive.is_empty());
+}
+
+#[test]
 fn archive_pinned_tab_survives_reopen() {
     let path = fresh_db("archive-pin").display().to_string();
     let store = WorkspaceStore::open(path.clone()).unwrap();
-    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     store.select_item("test".into(), "tab-spec".into()).unwrap();
     let archived = store.archive_item("test".into(), "tab-spec".into()).unwrap();
     assert!(!archived.spaces[0].pinned.iter().any(|row| row.id == "tab-spec"));
@@ -635,7 +693,7 @@ fn archive_pinned_tab_survives_reopen() {
 #[test]
 fn folder_archive_restore_keeps_order_and_survives_reopen() {
     let path = fresh_db("folder-restore");
-    let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None).unwrap().0;
+    let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0;
     ws.items.get_mut("tab-a").unwrap().membership.parent = Some("folder-docs".into());
     ws.items.get_mut("tab-a").unwrap().membership.order = "A".into();
     ws.items.get_mut("tab-spec").unwrap().membership.order = "B".into();
@@ -658,7 +716,7 @@ fn folder_archive_restore_keeps_order_and_survives_reopen() {
 fn folder_restore_fallbacks_and_missing_neighbours_cross_the_boundary() {
     for situation in ["deleted", "archived", "neighbours gone", "collapsed"] {
         let path = fresh_db(&format!("folder-restore-{situation}"));
-        let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None).unwrap().0;
+        let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0;
         ws.items.get_mut("tab-a").unwrap().membership.parent = Some("folder-docs".into());
         ws.archive_item("tab-a").unwrap();
         match situation {
@@ -687,7 +745,7 @@ fn space_edits_flush_complete_records_and_local_window_changes() {
     use ararat_ffi::{Appearance, Look, LookColor};
     let path = fresh_db("space-look-edits");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     let view = store.rename_space("one".into(), "space-work".into(), "  Research  ".into()).unwrap();
     assert_eq!(view.spaces[0].title, "Research");
     let view = store.set_space_icon("one".into(), "space-work".into(), Some("👩🏽‍💻".into())).unwrap();
@@ -719,7 +777,7 @@ fn space_edits_flush_complete_records_and_local_window_changes() {
 fn rejected_space_edits_write_neither_records_nor_journal() {
     let path = fresh_db("space-edit-rejections");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let original = store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    let original = store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     let before = records(&path);
     let conn = Connection::open(&path).unwrap();
     let count = || conn.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0)).unwrap(); let journal = count();
@@ -738,7 +796,7 @@ fn rejected_space_edits_write_neither_records_nor_journal() {
 fn snapshot_repairs_live_items_in_deleted_space_roots_without_writing_the_view_back() {
     for root in ["pin-work", "today-work", "space-work:favorites"] {
         let path = fresh_db(&format!("space-delete-concurrent-{root}"));
-        let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None).unwrap().0;
+        let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0;
         let mut moved = ws.items["tab-mail"].clone();
         ws.delete_space("space-work").unwrap();
         moved.membership.parent = Some(root.into());
@@ -757,7 +815,7 @@ fn profile_archive_options_times_and_auto_archive_persist_across_ffi_reopen() {
     use ararat_ffi::ArchiveAfter;
     let path = fresh_db("auto-archive");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let imported = store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    let imported = store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     let row = imported.spaces[0].today.iter().find(|r| r.id == "tab-a").unwrap();
     let started = row.last_selected_at.unwrap();
     for value in [ArchiveAfter::Hours12, ArchiveAfter::Hours24, ArchiveAfter::Days7, ArchiveAfter::Days30] {
@@ -777,7 +835,7 @@ fn profile_archive_options_times_and_auto_archive_persist_across_ffi_reopen() {
 fn idle_auto_archive_returns_none_without_publishing_or_writing() {
     let path = fresh_db("auto-archive-idle");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let imported = store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    let imported = store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     let now = imported.spaces[0].today.iter().find(|r| r.id == "tab-a").unwrap().last_selected_at.unwrap();
     let before = records(&path);
     assert_eq!(store.live_auto_archive("test".into(), now).unwrap(), None);
@@ -788,7 +846,7 @@ fn idle_auto_archive_returns_none_without_publishing_or_writing() {
 fn item_edit_calls_flush_synced_changes_and_local_folder_state_before_returning() {
     let path = fresh_db("item-edits");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").replace(r#""profile": { "custom": { "_0": { "directoryBasename": "Profile 1" } } }"#, r#""profile": { "default": true }"#), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").replace(r#""profile": { "custom": { "_0": { "directoryBasename": "Profile 1" } } }"#, r#""profile": { "default": true }"#), None, None, None, None, None).unwrap().snapshot;
     store.select_item("one".into(), "tab-spec".into()).unwrap();
     store.create_folder("one".into(), "new".into(), "New".into(), "pin-home".into(), 0, vec![]).unwrap();
     store.move_item("one".into(), "tab-spec".into(), "new".into(), 0, false).unwrap();
@@ -814,7 +872,7 @@ fn item_edit_calls_flush_synced_changes_and_local_folder_state_before_returning(
 #[test]
 fn a_same_position_move_writes_no_records_or_journal_rows() {
     let path = fresh_db("noop-item-move"); let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     let before = records(&path);
     let conn = Connection::open(&path).unwrap();
     let count = || conn.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0)).unwrap();
@@ -826,7 +884,7 @@ fn a_same_position_move_writes_no_records_or_journal_rows() {
 #[test]
 fn unpin_refreshes_local_usage_in_the_same_persisted_edit() {
     let path = fresh_db("unpin-usage");
-    let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None).unwrap().0; ws.stamp_selection("tab-spec", 1_000);
+    let mut ws = import::arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0; ws.stamp_selection("tab-spec", 1_000);
     let (disk, _) = Store::open(&path).unwrap(); disk.write(ws.to_ops()); disk.flush().unwrap(); drop(disk);
     let conn = Connection::open(&path).unwrap();
     let count = || conn.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0)).unwrap();
@@ -845,7 +903,7 @@ fn unpin_refreshes_local_usage_in_the_same_persisted_edit() {
 fn folder_drop_opens_in_the_move_call_and_flushes_both_states() {
     let path = fresh_db("folder-drop");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("drag".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    store.import_arc_sidebar("drag".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     store.set_folder_collapsed("drag".into(), "folder-docs".into(), true).unwrap();
     let conn = Connection::open(&path).unwrap();
     let before: i64 = conn.query_row("SELECT max(seq) FROM journal", [], |r| r.get(0)).unwrap();
@@ -863,12 +921,12 @@ fn folder_drop_opens_in_the_move_call_and_flushes_both_states() {
 #[test]
 fn window_import_reports_and_preserves_dates_and_local_state() {
     let windows = include_str!("../../ararat-core/tests/fixtures/StorableWindows.json");
-    let preview = import_arc_sidebar(FIXTURE.into(), Some(windows.into()), None, None, None).unwrap();
+    let preview = import_arc_sidebar(FIXTURE.into(), Some(windows.into()), None, None, None, None).unwrap();
     assert_eq!(preview.report.differing_folder_states, 1);
     assert_eq!(preview.report.skipped_dates, 1);
     let path = fresh_db("import-windows");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), Some(windows.into()), None, None, None).unwrap();
+    let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), Some(windows.into()), None, None, None, None).unwrap();
     assert_eq!(imported.report, preview.report);
     let rows = &imported.snapshot.spaces[0].pinned;
     assert!(rows.iter().find(|r| r.id == "folder-docs").unwrap().collapsed);
@@ -880,12 +938,12 @@ fn window_import_reports_and_preserves_dates_and_local_state() {
     let count: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind IN ('folder_state','last_selected')", [], |r| r.get(0)).unwrap();
     assert_eq!(count, 0);
     for windows in [None, Some("{".into())] {
-        let imported = import_arc_sidebar(FIXTURE.into(), windows.clone(), None, None, None).unwrap();
+        let imported = import_arc_sidebar(FIXTURE.into(), windows.clone(), None, None, None, None).unwrap();
         assert_eq!(imported.report.missing_windows, windows.is_none());
         assert_eq!(imported.report.windows_error.is_some(), windows.is_some());
         assert!(!imported.snapshot.spaces.is_empty());
         let store = WorkspaceStore::open(fresh_db(if windows.is_none() { "missing-windows" } else { "bad-windows" }).display().to_string()).unwrap();
-        let stored = store.import_arc_sidebar("test".into(), FIXTURE.into(), windows, None, None, None).unwrap();
+        let stored = store.import_arc_sidebar("test".into(), FIXTURE.into(), windows, None, None, None, None).unwrap();
         assert_eq!(stored.report, imported.report);
         assert_eq!(stored.snapshot.spaces.len(), imported.snapshot.spaces.len());
     }
@@ -898,7 +956,7 @@ fn key_bindings_ffi_reads_sets_clears_resets_and_reopens() {
     let store = WorkspaceStore::open(path.clone()).unwrap();
     let defaults = store.key_bindings();
     assert_eq!(defaults, ararat_ffi::default_key_bindings());
-    assert_eq!(defaults.len(), 42);
+    assert_eq!(defaults.len(), 46);
     let binding = |rows: Vec<ararat_ffi::KeyBinding>, id: &str| rows.into_iter().find(|row| row.command == id).unwrap();
     // U27b: the two site commands cross the boundary with no key, like every row.
     for id in ["clear_cache_site", "clear_cookies_site"] {
@@ -934,15 +992,15 @@ fn key_bindings_import_report_crosses_ffi_and_preserves_existing_overrides() {
     })).unwrap();
     for (json, count) in [(r#"{"version":1,"userOverrides":[]}"#, 0),
         (r#"{"version":1,"userOverrides":[{"opaque":true}]}"#, 1)] {
-        let preview = import_arc_sidebar(FIXTURE.into(), None, Some(json.into()), None, None).unwrap();
-        let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), None, Some(json.into()), None, None).unwrap();
+        let preview = import_arc_sidebar(FIXTURE.into(), None, Some(json.into()), None, None, None).unwrap();
+        let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), None, Some(json.into()), None, None, None).unwrap();
         assert_eq!(preview.report, imported.report);
         assert_eq!(imported.report.skipped_key_bindings, count);
         assert!(!imported.report.missing_key_bindings);
         assert_eq!(imported.report.key_bindings_error, None);
         assert_eq!(store.key_bindings(), changed);
     }
-    let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), None, Some("\u{fffd}".into()), None, None).unwrap();
+    let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), None, Some("\u{fffd}".into()), None, None, None).unwrap();
     assert!(imported.report.key_bindings_error.is_some());
     assert_eq!(store.key_bindings(), changed);
 }
@@ -995,7 +1053,7 @@ fn merged_key_binding_conflicts_cross_ffi_without_writes_and_can_be_taken_over()
 // called "Default" is not the built-in one, though its display name is "Default".
 #[test]
 fn the_snapshot_carries_each_spaces_profile() {
-    let snapshot = import_arc_sidebar(FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    let snapshot = import_arc_sidebar(FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     let work = snapshot.spaces.iter().find(|s| s.id == "space-work").unwrap();
     let home = snapshot.spaces.iter().find(|s| s.id == "space-home").unwrap();
     assert_eq!(work.profile, Profile::Default);
@@ -1004,7 +1062,7 @@ fn the_snapshot_carries_each_spaces_profile() {
     assert_eq!(home.profile_name, "Profile 1");
     // The same space under a custom profile named "Default": the field keeps it named while
     // the display name collapses to "Default".
-    let renamed = import_arc_sidebar(FIXTURE.replace("\"directoryBasename\": \"Profile 1\"", "\"directoryBasename\": \"Default\"").into(), None, None, None, None).unwrap().snapshot;
+    let renamed = import_arc_sidebar(FIXTURE.replace("\"directoryBasename\": \"Profile 1\"", "\"directoryBasename\": \"Default\"").into(), None, None, None, None, None).unwrap().snapshot;
     let renamed_home = renamed.spaces.iter().find(|s| s.id == "space-home").unwrap();
     assert_eq!(renamed_home.profile, Profile::Named("Default".into()));
     assert_eq!(renamed_home.profile_name, "Default");
@@ -1013,7 +1071,7 @@ fn the_snapshot_carries_each_spaces_profile() {
 #[test]
 fn command_bar_session_keeps_a_snapshot_and_can_be_dropped() {
     let store = WorkspaceStore::open(fresh_db("command-bar").display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     let session = store.command_bar_session("test".into(), false);
     assert!(session.query("settings".into(), vec![]).rows.iter().any(|s| matches!(&s.target, ararat_ffi::SuggestionTarget::Command { id } if id == "settings")));
     store.set_key_binding("settings".into(), None).unwrap();
@@ -1025,12 +1083,12 @@ fn command_bar_session_keeps_a_snapshot_and_can_be_dropped() {
 #[test]
 fn command_bar_query_takes_history_rows_and_the_store_creates_and_edits_tabs() {
     let store = WorkspaceStore::open(fresh_db("command-bar-actions").display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     store.rename_tab("test".into(), "tab-a".into(), "GitHub".into()).unwrap();
 
     // The typed row leads (D1) and the workspace rows follow.
     let result = store.command_bar_session("test".into(), false).query("docs".into(), vec![]);
-    assert!(matches!(result.rows[0].target, ararat_ffi::SuggestionTarget::Search { .. }), "the typed row is first");
+    assert!(matches!(result.rows[0].target, ararat_ffi::SuggestionTarget::SearchTerms { .. }), "the typed row is first");
     assert!(result.rows.iter().any(|s| matches!(&s.target, ararat_ffi::SuggestionTarget::Tab { id, .. } if id == "tab-spec")));
     assert!(!result.private_window);
 
@@ -1066,7 +1124,7 @@ fn command_bar_query_takes_history_rows_and_the_store_creates_and_edits_tabs() {
 fn a_collapsed_pinned_section_survives_reopen_and_keeps_the_current_pin_visible() {
     let path = fresh_db("section");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let imported = store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    let imported = store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     assert!(!store.section_collapsed("space-work".into()));
     store.select_item("one".into(), "tab-spec".into()).unwrap();
     let collapsed = store.set_section_collapsed("one".into(), "space-work".into(), true).unwrap();
@@ -1100,7 +1158,7 @@ fn a_collapsed_pinned_section_survives_reopen_and_keeps_the_current_pin_visible(
 fn an_open_empty_folder_emits_the_no_tabs_row_the_ui_draws() {
     let path = fresh_db("no-tabs");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     store.create_folder("one".into(), "empty".into(), "Empty".into(), "pin-work".into(), 1, vec![]).unwrap();
     let snapshot = store.snapshot("one".into());
     let pinned = &snapshot.spaces[0].pinned;
@@ -1134,7 +1192,7 @@ fn an_open_empty_folder_emits_the_no_tabs_row_the_ui_draws() {
 fn clear_today_archives_every_today_row_at_once_and_keeps_pins() {
     let path = fresh_db("clear-today");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let imported = store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    let imported = store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     assert!(imported.spaces[0].today.is_empty());
     let a = store.create_tab("one".into(), "https://a.example/".into()).unwrap().selected_id.unwrap();
     let b = store.create_tab("one".into(), "https://b.example/".into()).unwrap().selected_id.unwrap();
@@ -1166,7 +1224,7 @@ fn clear_today_archives_every_today_row_at_once_and_keeps_pins() {
 fn live_clear_undo_persists_the_selected_split_member() {
     let path = fresh_db("undo-clear-split");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), split_today_fixture(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("one".into(), split_today_fixture(), None, None, None, None, None).unwrap();
     store.select_item("one".into(), "tab-b".into()).unwrap();
     let cleared = store.live_clear_today("one".into(), "space-work".into()).unwrap();
     let restored = store.undo_clear_today("one".into(), cleared.batch.unwrap()).unwrap();
@@ -1377,7 +1435,7 @@ fn the_space_scroll_direction_reads_through_the_ffi_and_survives_reopen() {
 fn choosing_a_row_ignores_the_sections_collapse() {
     let path = fresh_db("section-selection");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let imported = store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap().snapshot;
+    let imported = store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap().snapshot;
     assert_eq!(imported.spaces[0].today_count, 0);
     store.select_item("one".into(), "tab-mail".into()).unwrap();
     store.set_section_collapsed("one".into(), "space-work".into(), true).unwrap();
@@ -1400,7 +1458,7 @@ fn choosing_a_row_ignores_the_sections_collapse() {
 fn deleting_a_space_removes_its_section_record() {
     let path = fresh_db("section-delete");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     store.set_section_collapsed("one".into(), "space-work".into(), true).unwrap();
     assert!(store.section_collapsed("space-work".into()));
     store.live_delete_space("one".into(), "space-work".into()).unwrap();
@@ -1420,7 +1478,7 @@ fn deleting_a_space_removes_its_section_record() {
 fn choosing_a_row_ignores_a_closed_folder() {
     let path = fresh_db("folder-selection");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     store.select_item("one".into(), "tab-mail".into()).unwrap();
     store.set_folder_collapsed("one".into(), "folder-docs".into(), true).unwrap();
     // A link routed to a pin inside the closed folder selects it. Selecting a hidden row
@@ -1447,7 +1505,7 @@ fn choosing_a_row_ignores_a_closed_folder() {
 fn privacy_mismatch_is_an_error_before_any_state_or_revision_changes() {
     let path = fresh_db("privacy-contract");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("test".into(), today_fixture(), None, None, None, None, None).unwrap();
     let before = store.snapshot("test".into());
     let db = Connection::open(&path).unwrap();
     let journal_before: i64 = db.query_row("SELECT count(*) FROM journal", [], |row| row.get(0)).unwrap();
@@ -1484,7 +1542,7 @@ fn private_workspace_is_volatile_isolated_and_rejects_persistent_operations() {
     assert_eq!(snapshot.spaces.len(), 1);
     assert!(snapshot.spaces[0].pinned.is_empty() && snapshot.spaces[0].favorites.is_empty());
     assert!(other.snapshot("w".into()).spaces[0].today.is_empty());
-    assert!(one.import_arc_sidebar("w".into(), today_fixture(), None, None, None, None).is_err());
+    assert!(one.import_arc_sidebar("w".into(), today_fixture(), None, None, None, None, None).is_err());
     assert!(one.create_space("w".into(), "x".into(), "x".into()).is_err());
     assert!(one.create_folder("w".into(), "f".into(), "f".into(), "private:today".into(), 0, vec![]).is_err());
     assert!(one.move_item("w".into(), id.clone(), "private:pinned".into(), 0, false).is_err());
@@ -1649,7 +1707,7 @@ fn the_startup_choice_reads_through_the_ffi_and_survives_reopen() {
 fn live_auto_archive_returns_close_targets_and_the_committed_snapshot() {
     let path = fresh_db("live-auto-archive");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let before = store.import_arc_sidebar("one".into(), today_fixture(), None, None, None, None).unwrap().snapshot;
+    let before = store.import_arc_sidebar("one".into(), today_fixture(), None, None, None, None, None).unwrap().snapshot;
     let a = store.live_open("tab-a".into(), "https://a.test/".into()).unwrap();
     let pin = store.live_open("tab-spec".into(), "https://pin.test/".into()).unwrap();
     store.select_item("one".into(), "tab-b".into()).unwrap();
@@ -1671,7 +1729,7 @@ fn live_auto_archive_returns_close_targets_and_the_committed_snapshot() {
 fn live_delete_shown_space_returns_only_its_loaded_rows_and_the_neighbour_snapshot() {
     let path = fresh_db("live-delete-space");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), today_fixture(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("one".into(), today_fixture(), None, None, None, None, None).unwrap();
     let a = store.live_open("tab-a".into(), "https://a.test/".into()).unwrap();
     let pin = store.live_open("tab-spec".into(), "https://pin.test/".into()).unwrap();
     let favorite = store.live_open("tab-mail".into(), "https://favorite.test/".into()).unwrap();
@@ -1693,7 +1751,7 @@ fn live_delete_shown_space_returns_only_its_loaded_rows_and_the_neighbour_snapsh
 fn archive_groups_and_clear_are_profile_scoped_and_persist_in_one_edit() {
     let path = fresh_db("archive-groups-clear");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar("one".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     store.move_item("one".into(), "split-1".into(), "today-work".into(), 0, false).unwrap();
     let archived = store.archive_item("one".into(), "split-1".into()).unwrap();
     assert_eq!(archived.archive.len(), 1);

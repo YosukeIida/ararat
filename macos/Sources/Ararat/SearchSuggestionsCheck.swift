@@ -138,10 +138,16 @@ final class SearchSuggestionsCheck {
             runtime.browserCheckPhase = 12
         case 12:
             guard Date() >= waitUntil else { return }
-            let child = runtime.children.first(where: \.isPrivateWindow)
+            guard let child = runtime.children.first(where: \.isPrivateWindow),
+                  let privateBar = child.commandPresenter?.controller,
+                  privateBar.localRowCount > 0 else { return }
             conditions["private_sends_no_request"] = requests.suggestions == expectedQueries
-                && hasSuggestions([], in: child?.commandPresenter?.controller)
-            child?.commandPresenter?.close(restoreFocus: false)
+                && hasSuggestions([], in: privateBar)
+            privateBar.commit(forceNewTab: false)
+            runtime.browserCheckPhase = 13
+        case 13:
+            guard requests.searches == ["ドラえもん", "private query"] else { return }
+            conditions["private_commit_uses_default_engine"] = requests.suggestions == expectedQueries
             let failed = conditions.filter { !$0.value }.keys.sorted()
             finish(failed.isEmpty ? nil : failed.joined(separator: ", "))
         default: break

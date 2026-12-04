@@ -20,12 +20,12 @@ final class FakeDefaultBrowserSetter: DefaultBrowserSetter {
 @MainActor
 final class OnboardingCheckState {
     static let conditions = [
-        "window_open", "window_size", "entry_settings", "entry_command_bar",
+        "window_open", "window_size", "entry_settings", "entry_settings_search", "entry_command_bar",
         "welcome", "welcome_buttons", "source_rows", "source_later", "space_rows", "also_rows",
         "no_signin_rows", "default_browser", "setter_called", "real_default_unchanged",
-        "progress_steps", "report_numbers", "report_lines", "no_signin_line",
+        "progress_step", "report_numbers", "report_lines", "no_signin_line",
         "fixture_store_only", "error_screen", "error_message", "copy_details",
-        "sibling_screen", "sibling_message", "sibling_continue", "done_continue", "spaces_imported",
+        "sibling_preflight", "sibling_screen", "sibling_message", "sibling_continue", "done_continue", "spaces_imported",
     ]
     /// Every screen the check captures. `capture` is set once at the end from this list (L8).
     static let screens = ["welcome", "source", "what-to-import", "default-browser", "progress", "done", "error", "sibling-file"]
@@ -36,7 +36,6 @@ final class OnboardingCheckState {
     var lastWait = ""
     var details: [String: Any] = [:]
     var realDefaultBefore = ""
-    var errorMessage = ""
 
     func report(_ name: String, _ ok: Bool) {
         values[name] = ok
@@ -126,13 +125,12 @@ extension Runtime {
         }
         func mark(_ name: String, _ ok: Bool) { check.report(name, ok) }
         /// The flow's own buttons, so the check proves the window rather than the model.
-        func walkToProgressThroughTheWindow(_ model: OnboardingModel, probe: OnboardingCheckProbe) {
+        func walkToImportCheckThroughTheWindow(_ model: OnboardingModel, probe: OnboardingCheckProbe) {
             model.restart()
             probe.render()
             _ = probe.click("onboarding-next")        // welcome → source
             _ = probe.click("onboarding-next")        // source → what to import
-            _ = probe.click("onboarding-next")        // what to import → default browser
-            _ = probe.click("onboarding-not-now")     // default browser → progress; its import is scheduled
+            _ = probe.click("onboarding-next")        // what to import → check files
         }
 
         switch browserCheckPhase {
@@ -156,13 +154,24 @@ extension Runtime {
             mark("entry_command_bar", rows.contains { $0.title == "Import from Arc…" })
             presenter.close()
             openSettings()
-            (root ?? self).settings?.checkProbe()?.openGeneralPane()
+            (root ?? self).settings?.checkProbe()?.setQuery("import")
             (root ?? self).settings?.window?.makeKeyAndOrderFront(nil)
             browserCheckPhase = 12
         case 12:
             guard let settings = (root ?? self).settings, let settingsProbe = settings.checkProbe() else { wait("Settings"); return }
             settingsProbe.layout()
-            guard settingsProbe.pressArcImport() else { wait("Import from Arc button"); return }
+            guard settingsProbe.selectedResultTitle == "Import from Arc",
+                  settingsProbe.clickSelectedSearchResult() else { wait("Import from Arc search result"); return }
+            browserCheckPhase = 13
+        case 13:
+            guard let settingsProbe = owner.settings?.checkProbe() else { wait("Settings"); return }
+            settingsProbe.layout()
+            guard settingsProbe.pageID == "general", settingsProbe.highlightedRowID == settingsProbe.selectedResultID,
+                  let marker = settingsProbe.highlightedMarker, settingsProbe.marker(marker) != nil else {
+                wait("highlighted import row"); return
+            }
+            mark("entry_settings_search", true)
+            guard settingsProbe.pressArcImport() else { wait("Import… button"); return }
             browserCheckPhase = 2
         case 2:
             guard let probe = probe(), probe.stage == .welcome else { wait("welcome"); return }
@@ -175,7 +184,7 @@ extension Runtime {
             let start = probe.frame("onboarding-start-fresh")
             let next = probe.frame("onboarding-next")
             mark("welcome", probe.title == "Welcome to Ararat" && probe.subtitle.contains("Vertical tabs")
-                 && probe.dots == 5 && probe.filledDot == 0)
+                 && probe.dots == 5 && probe.filledDots == 1)
             mark("welcome_buttons", start != nil && next != nil && (start?.minX ?? 0) < (next?.minX ?? 0)
                  && abs((next?.height ?? 0) - OnboardingMetrics.buttonHeight) <= 1)
             guard capture("welcome") else { wait("capture welcome"); return }
@@ -214,25 +223,15 @@ extension Runtime {
                  && probe.frame("onboarding-set-default") != nil && probe.frame("onboarding-not-now") != nil)
             guard let model = owner.onboardingWindow?.model else { wait("model"); return }
             guard capture("default-browser") else { wait("capture default browser"); return }
-            let calls = model.defaultBrowserCalls
             probe.click("onboarding-set-default")
-            mark("setter_called", model.defaultBrowserCalls == calls + 1
-                 && owner.onboardingDefaultBrowser?.calls == 1)
-            mark("real_default_unchanged", onboardingDefaultHandler() == check.realDefaultBefore)
+            mark("setter_called", model.defaultBrowserCalls == 0 && owner.onboardingDefaultBrowser?.calls == 0)
             // The click moved the window to screen 5, whose import the check holds. Phase 6
             // reads and captures the held progress screen; a retry there cannot re-enter this
             // phase's screen-4 guard.
             browserCheckPhase = 6
         case 6:
             guard let probe = probe(), probe.stage == .progress else { wait("progress after set as default"); return }
-            let steps = probe.progressRows.map(\.text)
-            let expectedSteps = OnboardingModel.progressSteps
-            if steps != expectedSteps {
-                check.details["progress_rows"] = steps
-                check.details["progress_expected"] = expectedSteps
-                FileHandle.standardError.write(Data("ararat-trace: onboarding progress_steps read=\(steps) expected=\(expectedSteps)\n".utf8))
-            }
-            mark("progress_steps", steps == expectedSteps)
+            mark("progress_step", probe.currentImportStep == "Importing workspace")
             guard capture("progress") else { wait("capture progress"); return }
             // The screenshot spins the run loop; the import was held, so the window still shows
             // screen 5 here, and it runs only now, after the capture.
@@ -242,6 +241,9 @@ extension Runtime {
         case 7:
             guard let probe = probe(), let model = owner.onboardingWindow?.model else { wait("done model"); return }
             guard probe.stage == .done else { wait("done"); return }
+            mark("setter_called", check.values["setter_called"] == true && model.defaultBrowserCalls == 1
+                 && owner.onboardingDefaultBrowser?.calls == 1)
+            mark("real_default_unchanged", onboardingDefaultHandler() == check.realDefaultBefore)
             let line = OnboardingFixtureLine(OnboardingFixtures.expected).line
             mark("report_numbers", probe.summaryLine == line
                  && model.summary?.line == line && probe.title == "Your spaces are here")
@@ -271,30 +273,35 @@ extension Runtime {
             check.details["lines"] = texts
             check.details["store_titles"] = titles.sorted()
             guard capture("done") else { wait("capture done"); return }
-            // Screen 7: the malformed sidebar, walked through the window with "Not Now".
+            // The malformed sidebar must stop on the import step.
             model.data = OnboardingFixtures.malformedSidebar
-            walkToProgressThroughTheWindow(model, probe: probe)
-            owner.releaseHeldOnboardingImport()
+            walkToImportCheckThroughTheWindow(model, probe: probe)
             browserCheckPhase = 8
         case 8:
             guard let probe = probe(), let model = owner.onboardingWindow?.model else { wait("error model"); return }
-            guard case .error(let message, _) = probe.stage else { wait("error stage"); return }
-            check.errorMessage = message
-            mark("error_screen", probe.title == "The import stopped")
+            guard case .importUnavailable(let message) = probe.stage else { wait("import unavailable"); return }
+            mark("error_screen", probe.title == "Ararat couldn’t read your Arc data"
+                 && probe.filledDots == 3 && probe.buttonTitle("onboarding-start-fresh") == "Start Without Import"
+                 && probe.frame("onboarding-set-default") == nil && model.defaultBrowserCalls == 1)
             mark("error_message", message.contains("sidebar.containers has no container with spaces"))
             check.details["error"] = message
             guard capture("error") else { wait("capture error"); return }
             model.copyDetails()
             mark("copy_details", NSPasteboard.general.string(forType: .string) == message)
-            // Screen 8: the sibling file, through the window's "Not Now" again.
             model.data = OnboardingFixtures.badKeyBindings
-            walkToProgressThroughTheWindow(model, probe: probe)
+            walkToImportCheckThroughTheWindow(model, probe: probe)
+            mark("sibling_preflight", probe.stage == .reviewPartialImport("StorableKeyBindings.json: unsupported key bindings version")
+                 && probe.buttonTitle("onboarding-next") == "Import Available Data")
+            probe.click("onboarding-next")
+            probe.click("onboarding-not-now")
             owner.releaseHeldOnboardingImport()
             browserCheckPhase = 9
         case 9:
             guard let probe = probe(), let model = owner.onboardingWindow?.model else { wait("sibling model"); return }
             guard case .siblingFile(let message) = probe.stage else { wait("sibling-file stage"); return }
-            mark("sibling_screen", probe.title == "One file could not be read")
+            mark("sibling_screen", probe.title == "One file could not be read"
+                 && probe.buttonTitle("onboarding-continue") == "Keep What Came In"
+                 && probe.frame("onboarding-start-fresh") == nil)
             mark("sibling_message", message == "StorableKeyBindings.json: unsupported key bindings version"
                  && probe.warningMessage.contains("unsupported key bindings version"))
             check.details["sibling"] = message

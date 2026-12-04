@@ -61,6 +61,8 @@ public final class SidebarView: NSView {
     public var confirmFolderDeletion: ((Row, @escaping (Bool) -> Void) -> Void)?
     public var pasteboard: NSPasteboard = .general
     private(set) var renamingID: String?
+    private var renameGeneration = 0
+    private let deferredFocus = DeferredWindowFocus()
     public var onSelect: ((Row) -> Void)?
     public var onClose: ((String) -> Void)?
     public var onCloseSelected: (() -> Void)?
@@ -261,7 +263,17 @@ public final class SidebarView: NSView {
     private var favoriteColumns = 0
     private var favoritesHeight: NSLayoutConstraint!
     private let listScroll = SidebarScrollView()
-    private let rows = NSStackView()
+    private let rows = SidebarRowList()
+    private var rowLayout = SidebarListLayout()
+    private var renderedRange: Range<Int>?
+    private var updatingRowRange = false
+    private let aboveRows = NSView()
+    private let belowRows = NSView()
+    private lazy var aboveRowsHeight = aboveRows.heightAnchor.constraint(equalToConstant: 0)
+    private lazy var belowRowsHeight = belowRows.heightAnchor.constraint(equalToConstant: 0)
+    private var offscreenRows: [String: SidebarOffscreenRow] = [:]
+    private let pinnedHeading = NSAccessibilityElement()
+    private let todayHeading = NSAccessibilityElement()
     private var hintSpaceID: String?
     private var pendingPinHint: (id: String, staleSelection: String?)?
     var renameHintClock: () -> CFTimeInterval = CACurrentMediaTime
@@ -297,13 +309,7 @@ public final class SidebarView: NSView {
     public var newTabRowShown = true {
         didSet {
             guard oldValue != newTabRowShown else { return }
-            if newTabRowShown {
-                let list = rows.arrangedSubviews
-                let index = list.firstIndex(of: todayDivider).map { $0 + 1 } ?? list.count
-                rows.insertArrangedSubview(newTabRow, at: index)
-            } else {
-                newTabRow.removeFromSuperview()
-            }
+            reconcileRows(pinned: snapshotSpace?.pinned ?? [], today: snapshotSpace?.today ?? [])
             scheduleScrollPrebuild()
         }
     }
@@ -479,6 +485,20 @@ public final class SidebarView: NSView {
         dock.subviews.contains { ($0 as? SpaceDockButton)?.spaceID == id }
     }
 
+    public func clickSpaceForPerformanceCheck(_ id: String) -> Bool {
+        guard let button = dock.subviews.compactMap({ $0 as? SpaceDockButton }).first(where: { $0.spaceID == id }),
+              let window else { return false }
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return false }
+            if type == .leftMouseDown { button.mouseDown(with: event) }
+            else { button.mouseUp(with: event) }
+        }
+        return true
+    }
+
     /// The row list's scroller with the polish rule applied (P4 item 5): the style and whether
     /// the overlay knob is currently allowed to show.
     public var checkListScroller: (style: NSScroller.Style, hasVerticalScroller: Bool) {
@@ -511,7 +531,16 @@ public final class SidebarView: NSView {
         creation.isHidden = !open
         creation.active = open
         mainColumn.isHidden = open || libraryOpen
-        if open { creation.begin(profileName: snapshotSpace?.profileName ?? "Default") }
+        if open {
+            renameGeneration += 1
+            creation.begin(profileName: snapshot.profileDisplayName(snapshotSpace?.profileName ?? "Default"))
+            let wasKey = window?.isKeyWindow == true
+            deferredFocus.request(from: self) { [weak self] window in
+                guard let self, self.createSpaceOpen,
+                      wasKey || WorkspaceCommands.allowsPageCommand(window.firstResponder) else { return }
+                self.creation.focusName()
+            }
+        }
         refreshLook()
         onCreatePageChanged?()
     }
@@ -613,7 +642,8 @@ public final class SidebarView: NSView {
                 "page_actions_fit": library.downloadsPage.actionButtonsFit,
                 "page_rows_layout": library.downloadsPage.rowsLeadingAndStatusFit,
                 "library_open": libraryOpen, "library_page": library.page.rawValue,
-                "page_ids": library.downloadsPage.entries.map(\.id), "flight": flight]
+                "page_ids": library.downloadsPage.entries.map(\.id), "flight": flight,
+                "clear_title": library.downloadsPage.clear.title, "clear_enabled": library.downloadsPage.clear.isEnabled]
     }
     public func downloadsCheckSearch(_ query: String) {
         guard downloadsCheckEnabled else { return }
@@ -677,7 +707,10 @@ public final class SidebarView: NSView {
         if open && createSpaceOpen { setCreateSpaceOpen(false, scrolling: scrolling) }
         finishRowMotion()
         if !scrolling { clearScrollPresentation(); spaceScroll = SpaceScrollState() }
-        if open { libraryLookSpaceID = snapshotSpace?.id }
+        if open {
+            renameGeneration += 1
+            libraryLookSpaceID = snapshotSpace?.id
+        }
         libraryOpen = open
         libraryNeedsFocus = open
         if open && library.superview == nil { addSubview(library, positioned: .below, relativeTo: libraryButton) }
@@ -696,7 +729,13 @@ public final class SidebarView: NSView {
     func libraryDidLand() {
         if libraryOpen && libraryNeedsFocus && !showingScrollPages {
             libraryNeedsFocus = false
-            library.focusSearch()
+            let generation = renameGeneration
+            let wasKey = window?.isKeyWindow == true
+            deferredFocus.request(from: self) { [weak self] window in
+                guard let self, self.renameGeneration == generation, self.libraryOpen, !self.showingScrollPages,
+                      wasKey || WorkspaceCommands.allowsPageCommand(window.firstResponder) else { return }
+                self.library.focusSearch()
+            }
         }
     }
 
@@ -914,14 +953,16 @@ public final class SidebarView: NSView {
             spaceListOrigins = spaceListOrigins.filter { surviving.contains($0.key) }
         }
         spaceIndex = nextIndex
+        if createSpaceOpen {
+            creation.prepare(profileName: snapshot.profileDisplayName(nextSpace?.profileName ?? "Default"))
+        }
         if previous.snapshot != snapshot { selectedID = Self.sidebarSelection(snapshot) }
         renderSidebar(previous: previous)
         if previous.snapshot != snapshot { scheduleScrollPrebuild() }
         if layoutChanged {
             layoutSubtreeIfNeeded()
-            if let document = listScroll.documentView,
-               let anchor = anchors.first(where: { rowViews[$0.0] != nil }), let row = rowViews[anchor.0] {
-                listScroll.move(to: document.convert(row.bounds, from: row).minY - anchor.1)
+            if let anchor = anchors.first(where: { rowLayout.rowIndices[$0.0] != nil }), let frame = listRowFrame(anchor.0) {
+                listScroll.move(to: frame.minY - anchor.1)
             }
             refreshPointer()
         }
@@ -929,8 +970,8 @@ public final class SidebarView: NSView {
 
     private func visibleRowAnchors() -> [(String, CGFloat)] {
         let viewport = listScroll.contentView.bounds
-        guard viewport.minY > 0.5, let document = listScroll.documentView else { return [] }
-        return rowViews.values.map { ($0.row.id, document.convert($0.bounds, from: $0)) }
+        guard viewport.minY > 0.5 else { return [] }
+        return rowViews.keys.compactMap { id in listRowFrame(id).map { (id, $0) } }
             .filter { $0.1.intersects(viewport) && $0.0 != drag?.row.id }
             .sorted { $0.1.minY < $1.1.minY }
             .map { ($0.0, $0.1.minY - viewport.minY) }
@@ -1044,6 +1085,12 @@ public final class SidebarView: NSView {
 
     public func showSpace(at index: Int) {
         showSpace(at: index, animatedReveal: true)
+    }
+
+    public func showAdjacentSpace(backwards: Bool) {
+        let index = spaceIndex + (backwards ? -1 : 1)
+        guard snapshot.spaces.indices.contains(index) else { return }
+        showSpace(at: index)
     }
 
     public func restoreShownSpace() {
@@ -1244,11 +1291,30 @@ public final class SidebarView: NSView {
         rows.orientation = .vertical
         rows.spacing = 0
         rows.alignment = .width
+        rows.setAccessibilityElement(!isScrollPreview)
+        rows.setAccessibilityRole(.list)
+        rows.allAccessibilityChildren = { [weak self] in self?.listAccessibilityChildren() ?? [] }
+        for (heading, label) in [
+            (pinnedHeading, String(localized: "Pinned", table: "SidebarAccessibility")),
+            (todayHeading, String(localized: "Today", table: "SidebarAccessibility")),
+        ] {
+            heading.setAccessibilityElement(true)
+            heading.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXHeading"))
+            heading.setAccessibilityLabel(label)
+            heading.setAccessibilityParent(rows)
+        }
+        for spacer in [aboveRows, belowRows] {
+            spacer.translatesAutoresizingMaskIntoConstraints = false
+            spacer.setAccessibilityHidden(true)
+            rows.addArrangedSubview(spacer)
+        }
+        NSLayoutConstraint.activate([aboveRowsHeight, belowRowsHeight])
 
         let scroll = listScroll
         scroll.onRevealEnd = { [weak self] in self?.notifyAutoArchiveReady() }
         scroll.onBoundsChanged = { [weak self] in
             guard let self else { return }
+            self.materializeRows()
             self.refreshRowColors()
             self.refreshPointer()
             if self.drag?.active == true && !self.dragSettling { self.resolveDrag() }
@@ -1487,6 +1553,7 @@ public final class SidebarView: NSView {
 
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        deferredFocus.cancel()
         scrollGestureActive = false
         gestureExpiryTimer?.invalidate()
         gestureExpiryTimer = nil
@@ -1579,6 +1646,7 @@ public final class SidebarView: NSView {
         updateExtensionLayout()
         hostClip.needsLayout = true
         hostClip.layoutSubtreeIfNeeded()
+        materializeRows()
         if window?.inLiveResize == false { scheduleScrollPrebuild() }
     }
 
@@ -1807,6 +1875,8 @@ public final class SidebarView: NSView {
         if nameChanged {
             spaceNameRow.space = space
             tooltip.capture(in: spaceNameRow)
+            rows.setAccessibilityLabel(space.map { String(localized: "\($0.title) sidebar", table: "SidebarAccessibility") }
+                ?? String(localized: "Sidebar"))
         }
         let pins = space?.pinned ?? []
         let today = space?.today ?? []
@@ -1859,38 +1929,154 @@ public final class SidebarView: NSView {
     }
 
     private func reconcileRows(pinned: [Row], today: [Row]) {
-        let allRows = pinned + today
-        let byID = Dictionary(allRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let hidden = Set(allRows.filter { row in
-            var parent = row.parentId
-            while let ancestor = byID[parent] {
-                if ancestor.kind == .split { return true }
-                parent = ancestor.parentId
+        rowLayout = SidebarListLayout(pinned: pinned, today: today, showNewTab: newTabRowShown)
+        offscreenRows = offscreenRows.filter { rowLayout.rowIndices[$0.key] != nil }
+        todayDivider.onClear = { [weak self] in self?.onClearToday?() }
+        materializeRows(force: true)
+    }
+
+    private func materializeRows(force: Bool = false) {
+        guard !updatingRowRange else { return }
+        let viewport = listScroll.contentView.bounds
+        let viewportHeight = viewport.height > 0 ? viewport.height : max(bounds.height, 8 * SidebarMetrics.rowHeight)
+        let range = rowLayout.visibleRange(origin: viewport.minY, height: viewportHeight)
+        guard force || range != renderedRange else { return }
+        updatingRowRange = true
+        defer { updatingRowRange = false }
+        renderedRange = range
+        let entries = rowLayout.entries[range]
+        let ids = Set(entries.compactMap { entry -> String? in
+            if case .row(let row, _) = entry.item { return row.id }
+            return nil
+        })
+        for id in Array(rowViews.keys) where !ids.contains(id) {
+            if renamingID == id, let view = rowViews[id] {
+                // Removing the editor from its window would commit a rename during scrolling.
+                if let frame = listRowFrame(id), let document = listScroll.documentView {
+                    rows.removeArrangedSubview(view)
+                    view.frame = rows.convert(frame, from: document)
+                    continue
+                }
+                view.finishRename(commit: true)
+                renamingID = nil
             }
-            return false
-        }.map(\.id))
-        let ids = Set(allRows.map(\.id)).subtracting(hidden)
-        for id in Array(rowViews.keys) where !ids.contains(id) { removeRow(id: id) }
+            removeRow(id: id)
+        }
         for id in Array(noTabsRows.keys) where !ids.contains(id) {
             noTabsRows.removeValue(forKey: id)?.removeFromSuperview()
         }
         splitOwners.removeAll(keepingCapacity: true)
-        var ordered: [NSView] = pinned.filter { !hidden.contains($0.id) }.map { listView(for: $0, pinned: true) }
-        if today.isEmpty {
-            todayDivider.removeFromSuperview()
-        } else {
-            if todayDivider.superview == nil {
-                todayDivider.onClear = { [weak self] in self?.onClearToday?() }
+        var hasDivider = false
+        var hasNewTab = false
+        let visible: [NSView] = entries.map { entry in
+            switch entry.item {
+            case .row(let row, let pinned):
+                return listView(for: row, pinned: pinned)
+            case .divider:
+                hasDivider = true
+                return todayDivider
+            case .newTab:
+                hasNewTab = true
+                return newTabRow
             }
-            ordered.append(todayDivider)
         }
-        if newTabRowShown {
-            ordered.append(newTabRow)
-        } else {
-            newTabRow.removeFromSuperview()
+        if !hasDivider { todayDivider.removeFromSuperview() }
+        if !hasNewTab { newTabRow.removeFromSuperview() }
+        aboveRowsHeight.constant = entries.first?.minY ?? 0
+        belowRowsHeight.constant = rowLayout.height - (entries.last?.maxY ?? 0)
+        arrange([aboveRows] + visible + [belowRows], in: rows)
+        if !force {
+            rows.layoutSubtreeIfNeeded()
+            onFaviconRowsChanged?()
         }
-        ordered.append(contentsOf: today.filter { !hidden.contains($0.id) }.map { listView(for: $0, pinned: false) })
-        arrange(ordered, in: rows)
+    }
+
+    func listRowFrame(_ id: String) -> NSRect? {
+        guard let index = rowLayout.rowIndices[id] else { return nil }
+        return rowLayout.entries[index].frame(width: listScroll.contentView.bounds.width)
+    }
+
+    private func focusClippedRow(nextTo id: String, backwards: Bool) -> Bool {
+        guard let index = rowLayout.rowIndices[id], let window else { return false }
+        let step = backwards ? -1 : 1
+        let viewport = listScroll.contentView.bounds
+        for next in stride(from: index + step, to: backwards ? -1 : rowLayout.entries.count, by: step) {
+            let entry = rowLayout.entries[next]
+            let frame = entry.frame(width: viewport.width)
+            switch entry.item {
+            case .row(let row, _) where row.kind != .noTabs:
+                guard !viewport.contains(frame) else { return false }
+                listScroll.reveal(frame, animated: false)
+                return rowViews[row.id].map { window.makeFirstResponder($0) } ?? false
+            case .newTab:
+                guard !viewport.contains(frame) else { return false }
+                listScroll.reveal(frame, animated: false)
+                return window.makeFirstResponder(newTabRow)
+            case .divider:
+                guard !viewport.contains(frame) else { return false }
+                listScroll.reveal(frame, animated: false)
+                return window.makeFirstResponder(todayDivider.clearButton)
+            default: continue
+            }
+        }
+        return false
+    }
+
+    private func listAccessibilityChildren() -> [Any] {
+        guard !isScrollPreview else { return [] }
+        var children: [Any] = []
+        var hasPinnedHeading = false
+        var hasTodayHeading = false
+        func appendHeading(_ heading: NSAccessibilityElement, at entry: SidebarListLayout.Entry) {
+            if let document = listScroll.documentView {
+                heading.setAccessibilityFrameInParentSpace(rows.convert(entry.frame(width: rows.bounds.width), from: document))
+            }
+            children.append(heading)
+        }
+        for entry in rowLayout.entries {
+            switch entry.item {
+            case .divider:
+                appendHeading(todayHeading, at: entry)
+                hasTodayHeading = true
+                children.append(todayDivider.clearButton)
+            case .newTab:
+                if !hasTodayHeading { appendHeading(todayHeading, at: entry) }
+                children.append(newTabRow)
+            case .row(let row, let pinned):
+                if pinned && !hasPinnedHeading {
+                    appendHeading(pinnedHeading, at: entry)
+                    hasPinnedHeading = true
+                }
+                if let view = rowViews[row.id] ?? noTabsRows[row.id] {
+                    children.append(view)
+                    continue
+                }
+                let id = row.id
+                let element: SidebarOffscreenRow
+                if let cached = offscreenRows[id] {
+                    element = cached
+                } else {
+                    let activate: @MainActor @Sendable () -> Bool = { [weak self] in
+                        self?.selectRow(id: id) ?? false
+                    }
+                    element = SidebarOffscreenRow(reveal: { [weak self] in
+                        guard let self, let frame = self.listRowFrame(id) else { return false }
+                        self.listScroll.reveal(frame, animated: false)
+                        return true
+                    }, activate: row.kind == .noTabs ? nil : activate)
+                    offscreenRows[id] = element
+                }
+                element.setAccessibilityParent(rows)
+                element.setAccessibilityRole(row.kind == .noTabs ? .staticText : .button)
+                element.setAccessibilityLabel(row.kind == .noTabs ? "No tabs" : row.title)
+                element.setAccessibilitySelected(id == selectedID)
+                if let document = listScroll.documentView {
+                    element.setAccessibilityFrameInParentSpace(rows.convert(entry.frame(width: rows.bounds.width), from: document))
+                }
+                children.append(element)
+            }
+        }
+        return children
     }
 
     private func updateSpaceDock() {
@@ -2014,10 +2200,18 @@ public final class SidebarView: NSView {
                 }
             }
             view.onRename = { [weak self] row in self?.beginRename(id: row.id) }
+            view.onKeyboardTraverse = { [weak self, weak view] backwards in
+                guard let view else { return false }
+                return self?.focusClippedRow(nextTo: view.row.id, backwards: backwards) == true
+            }
             view.onRenameCommit = { [weak self] row, title, done in self?.commitRename(row: row, title: title, completion: done) }
             view.onRenameEnd = { [weak self] in
                 guard let self, self.renamingID == row.id else { return }
-                self.renamingID = nil; self.notifyAutoArchiveReady()
+                self.renamingID = nil
+                if let index = self.rowLayout.rowIndices[row.id], self.renderedRange?.contains(index) == false {
+                    self.removeRow(id: row.id)
+                }
+                self.notifyAutoArchiveReady()
             }
             view.onClose = { [weak self] id in
                 guard let self, let target = self.closeTarget(for: id) else { return }
@@ -2033,7 +2227,7 @@ public final class SidebarView: NSView {
         view.closeCaps = closeCaps
         let changed = placementChanged || view.row != row || view.selected != selected
         if changed {
-            view.update(row: row, selected: selected)
+            view.update(row: row, selected: selected, placementChanged: placementChanged)
         }
         let panes = row.kind == .split ? paneRows(of: row.id) : []
         let rebuilt = view.updateSegments(panes, active: snapshot.selectedId, crashed: paintedRowPresentation.crashedItems)
@@ -2044,6 +2238,7 @@ public final class SidebarView: NSView {
         applyPresentation(view)
         if existing == nil || changed || rebuilt { tooltip.capture(in: view) }
         view.acceptsKeyboardFocus = !isScrollPreview
+        view.dragSource = drag?.active == true && drag?.row.id == row.id
         return view
     }
 
@@ -2184,9 +2379,9 @@ public final class SidebarView: NSView {
     }
 
     public func revealSelection(animated: Bool = true) {
-        guard let id = selectedID, let row = rowViews[id] else { return }
+        guard let id = selectedID, let frame = listRowFrame(id) else { return }
         layoutSubtreeIfNeeded()
-        listScroll.reveal(listScroll.documentView!.convert(row.bounds, from: row), animated: animated)
+        listScroll.reveal(frame, animated: animated)
     }
 
     @objc private func dockClicked(_ sender: NSButton) {
@@ -2442,7 +2637,7 @@ public final class SidebarView: NSView {
         trace.begin(detail)
         sampleWheelMotion(source: "before-switch")
         let switchNumber = trace.switches
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak trace] in
+        trace.schedule(2) { [weak trace] in
             guard let trace, trace.switches == switchNumber else { return }
             trace.finish("trace-deadline")
         }
@@ -2551,7 +2746,9 @@ public final class SidebarView: NSView {
         for apply in applies { apply(self) }
     }
 
-    private func scheduleScrollPrebuild() {
+    public var scrollPreviewsReady: ((String) -> Bool)?
+
+    public func scheduleScrollPrebuild() {
         guard !isScrollPreview, !scrollPrebuildScheduled else { return }
         scrollPrebuildScheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -2564,7 +2761,8 @@ public final class SidebarView: NSView {
     @discardableResult
     func prebuildScrollPages() -> Bool {
         guard !isScrollPreview, window?.inLiveResize == false, canPublishAutoArchive, pullStep == nil,
-              !spaceViewport.bounds.isEmpty else { return false }
+              !spaceViewport.bounds.isEmpty, let spaceID = snapshotSpace?.id,
+              scrollPreviewsReady?(spaceID) != false else { return false }
         let indices = [scrollPageIndex - 1, scrollPageIndex + 1].filter {
             snapshot.spaces.indices.contains($0) && $0 != spaceIndex
         }
@@ -3045,7 +3243,7 @@ extension SidebarView {
         }
         let source = rowViews[item.id] ?? view
         let point = dragPoint(windowPoint)
-        drag = SidebarDragState(row: item, origin: point, originFrame: dragRect(source), position: point)
+        drag = SidebarDragState(inputView: view, row: item, origin: point, originFrame: dragRect(source), position: point)
         dropTarget = .refused
         dragShownPane = shown
         // The zone set is fixed for the drag: only the shown split's own axis offers halves.
@@ -3094,24 +3292,11 @@ extension SidebarView {
 
     func dragGeometry() -> SidebarDragGeometry? {
         guard let space = snapshotSpace else { return nil }
-        let models = space.pinned + space.today
-        func inSplit(_ row: Row) -> Bool {
-            var parent = models.first { $0.id == row.parentId }
-            while let item = parent {
-                if item.kind == .split { return true }
-                parent = models.first { $0.id == item.parentId }
-            }
-            return false
-        }
-        var entries = models.filter { !inSplit($0) }.compactMap { row -> SidebarDragGeometry.Entry? in
-            guard let view = rowViews[row.id] ?? noTabsRows[row.id] else { return nil }
-            return .init(row: row, frame: dragRect(view))
-        }
-        for i in entries.indices where entries[i].row.kind == .split {
-            let split = entries[i].row.id
-            for row in models where row.parentId == split {
-                if let view = rowViews[row.id] { entries[i].frame = entries[i].frame.union(dragRect(view)) }
-            }
+        guard let document = listScroll.documentView else { return nil }
+        let origin = dragRect(document).origin
+        let entries = rowLayout.entries.compactMap { entry -> SidebarDragGeometry.Entry? in
+            guard case .row(let row, _) = entry.item else { return nil }
+            return .init(row: row, frame: entry.frame(width: document.bounds.width).offsetBy(dx: origin.x, dy: origin.y))
         }
         var favoriteFrame = dragRect(favorites)
         if space.favorites.isEmpty {
@@ -3365,8 +3550,10 @@ extension SidebarView {
         if let first = state.sprungFolders.first {
             changeDragFolders(at: first.id, opening: false) { drag?.sprungFolders.removeAll() }
         }
-        dragFavoriteIndex = nil
-        reloadFavorites()
+        if dragFavoriteIndex != nil {
+            dragFavoriteIndex = nil
+            reloadFavorites()
+        }
         layoutSubtreeIfNeeded()
         let destination: CGRect
         if accepted, case .dock(let space, _, _) = dropTarget,
@@ -3408,6 +3595,7 @@ extension SidebarView {
         tooltip.dismiss()
         refreshPointer()
         notifyAutoArchiveReady()
+        scheduleScrollPrebuild()
     }
 }
 
@@ -3607,8 +3795,13 @@ extension SidebarView: NSMenuDelegate {
         ])
     }
 
+    public func renameShownSpace() {
+        if let id = snapshotSpace?.id { renameSpace(id) }
+    }
+
     private func renameSpace(_ id: String) {
         guard let index = snapshot.spaces.firstIndex(where: { $0.id == id }) else { return }
+        renameGeneration += 1
         if spaceIndex != index || libraryOpen || createSpaceOpen { dockClicked(dock.subviews[index] as! NSButton) }
         spaceNameRow.finishRename(commit: true)
         spaceNameRow.beginRename { [weak self] title, done in
@@ -3802,6 +3995,22 @@ extension SidebarView: NSMenuDelegate {
     }
 
     func createFolder(in container: String) {
+        let generation = renameGeneration
+        createFolder(in: container) { [weak self, weak origin = window] id in
+            guard let self, let origin, self.window === origin, self.renameGeneration == generation else { return }
+            let wasKey = origin.isKeyWindow
+            self.deferredFocus.request(from: self) { [weak self] window in
+                guard let self, self.renameGeneration == generation,
+                      self.rowViews[id]?.row.kind == .folder,
+                      wasKey || (self.renamingID == nil && self.spaceRenameField == nil &&
+                                 !self.libraryOpen && !self.createSpaceOpen &&
+                                 WorkspaceCommands.allowsPageCommand(window.firstResponder)) else { return }
+                self.beginRename(id: id)
+            }
+        }
+    }
+
+    private func createFolder(in container: String, didCreate: @escaping (String) -> Void) {
         guard let space = snapshotSpace else { return }
         let id = UUID().uuidString
         // Why not count every row: the open, empty folder's "No tabs" marker is not an item,
@@ -3811,12 +4020,12 @@ extension SidebarView: NSMenuDelegate {
         // Why not use the visible child count: collapsed folders omit their children.
         if let folder = space.pinned.first(where: { $0.id == container }), folder.collapsed {
             performEdit(.collapse(id: container, collapsed: false)) { [weak self] success in
-                if success { self?.createFolder(in: container) }
+                if success { self?.createFolder(in: container, didCreate: didCreate) }
             }
             return
         }
-        performEdit(.createFolder(id: id, container: container, index: index)) { [weak self] success in
-            if success { self?.beginRename(id: id) }
+        performEdit(.createFolder(id: id, container: container, index: index)) { success in
+            if success { didCreate(id) }
         }
     }
 
@@ -3827,10 +4036,15 @@ extension SidebarView: NSMenuDelegate {
             favoriteTiles[old]?.renameField?.finish(commit: true)
         }
         tooltip.dismiss()
+        if rowViews[id] == nil, let frame = listRowFrame(id) {
+            listScroll.reveal(frame, animated: false)
+        }
         if let view = rowViews[id] {
+            renameGeneration += 1
             renamingID = id
             view.beginRename()
         } else if let tile = favoriteTiles[id] {
+            renameGeneration += 1
             renamingID = id
             tile.beginRename { [weak self, weak tile] title, done in
                 guard let self, let tile else { done(false); return }

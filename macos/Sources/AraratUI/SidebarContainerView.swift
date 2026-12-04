@@ -60,6 +60,7 @@ public final class SidebarContainerView: NSView {
     private var state = SidebarState()
     private var localMonitor: Any?
     private var shortcutMonitor: Any?
+    public var onWorkspaceKeyEquivalent: ((NSEvent) -> Bool)?
     private var shortcutKeys: Set<String> = []
     private var shortcutFlags: NSEvent.ModifierFlags = []
     public func checkShortcutKeys(_ keys: Set<String>, event: NSEvent) {
@@ -473,6 +474,10 @@ public final class SidebarContainerView: NSView {
         emptyPageHints.update(bindings: sidebar.keyBindings)
     }
 
+    public var checkEmptyCardVisible: Bool {
+        emptyPageHints.window != nil && !emptyPageHints.isHiddenOrHasHiddenAncestor
+    }
+
     public func showLinkCopied() {
         showToast("Link copied", seconds: 2, action: nil, showsLinkIcon: true)
     }
@@ -772,10 +777,14 @@ public final class SidebarContainerView: NSView {
         if let previousWindow { WindowChrome.layout(window: previousWindow, lights: nil) }
         guard let window else { return }
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
-            MainActor.assumeIsolated {
-                self?.handleShortcutEvent(event)
+            let handled = MainActor.assumeIsolated {
+                guard let self else { return false }
+                if event.type == .keyDown, event.window === self.window,
+                   self.onWorkspaceKeyEquivalent?(event) == true { return true }
+                self.handleShortcutEvent(event)
+                return false
             }
-            return event
+            return handled ? nil : event
         }
         let buttons = SidebarWindowButtons(window: window)
         windowButtons = buttons

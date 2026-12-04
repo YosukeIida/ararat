@@ -119,6 +119,34 @@ func snapshotDuringStagingKeepsTheLastPaintedLoadingAndUnreadMarks() {
 }
 
 @Test @MainActor
+func unchangedSidebarIconKeepsItsBackingContents() throws {
+    let row = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 32))
+    row.wantsLayer = true
+    let icon = SidebarIconView(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
+    icon.wantsLayer = true
+    row.addSubview(icon)
+    let layer = try #require(icon.layer)
+    let image = SidebarRowView.symbol(for: .tab)
+    icon.setIcon(favicon: nil, fallback: image)
+    icon.contentTintColor = .red
+    layer.displayIfNeeded()
+
+    row.setFrameOrigin(NSPoint(x: 0, y: 30))
+    let sameSymbol = SidebarRowView.symbol(for: .tab)
+    #expect(sameSymbol === image)
+    icon.setIcon(favicon: nil, fallback: sameSymbol)
+    icon.contentTintColor = .red
+    #expect(!layer.needsDisplay())
+
+    icon.setIcon(favicon: image)
+    #expect(layer.needsDisplay())
+
+    layer.displayIfNeeded()
+    icon.contentTintColor = .blue
+    #expect(layer.needsDisplay())
+}
+
+@Test @MainActor
 func faviconDrawingUsesSixteenPointsWithEitherBitmapDensity() throws {
     func bitmap(_ pixels: Int) throws -> NSBitmapImageRep {
         try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,

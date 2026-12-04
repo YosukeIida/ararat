@@ -1,11 +1,22 @@
 import Foundation
+import AraratKit
 
-struct ArcImportFiles {
+struct ArcImportFiles: Sendable {
     let sidebar: String
     let windows: String?
     let keyBindings: String?
     let routing: String?
+    let localState: String?
     let warning: String?
+
+    init(data: OnboardingData) {
+        sidebar = data.sidebar
+        windows = data.windows
+        keyBindings = data.keyBindings
+        routing = data.routing
+        localState = data.localState
+        warning = nil
+    }
 
     init(directory: URL) throws {
         var warning: String?
@@ -36,6 +47,7 @@ struct ArcImportFiles {
         windows = optional("StorableWindows.json")
         keyBindings = optional("StorableKeyBindings.json")
         routing = optional("StorableLinkRouting.json")
+        localState = optional("User Data/Local State")
         self.warning = warning
     }
 
@@ -47,5 +59,14 @@ struct ArcImportFiles {
     struct ReadError: LocalizedError {
         let message: String
         var errorDescription: String? { message }
+    }
+
+    func preview() throws -> ImportResult {
+        do {
+            return try importArcSidebar(json: sidebar, windowsJson: windows, keyBindingsJson: keyBindings,
+                                        linkRoutingJson: routing, ownerProfile: nil, localStateJson: localState)
+        } catch CoreError.Import(let message) {
+            throw ReadError(message: "StorableSidebar.json: \(message)")
+        }
     }
 }

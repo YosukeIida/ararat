@@ -69,22 +69,26 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         }, completion: completion)
     }
 
-    func importArc(directory: URL, completion: @escaping Completion<(report: ImportReport, warning: String?)>) {
+    func importArc(files: ArcImportFiles, completion: @escaping Completion<ImportResult>) {
         enqueue({
             guard !self.isPrivate else { throw CoreError.Import(message: "Import requires a regular window.") }
             let store = try self.opened()
-            let files = try ArcImportFiles(directory: directory)
             do {
-                let result = try store.importArcSidebar(windowId: self.windowID, json: files.sidebar,
-                                                        windowsJson: files.windows, keyBindingsJson: files.keyBindings,
-                                                        linkRoutingJson: files.routing, ownerProfile: nil)
-                return (result.report, files.warning)
+                return try store.importArcSidebar(windowId: self.windowID, json: files.sidebar,
+                                                  windowsJson: files.windows, keyBindingsJson: files.keyBindings,
+                                                  linkRoutingJson: files.routing, ownerProfile: nil,
+                                                  localStateJson: files.localState)
             } catch CoreError.Import(let message) {
                 throw CoreError.Import(message: "StorableSidebar.json: \(message)")
             } catch CoreError.Store(let message) {
                 throw CoreError.Store(message: "Ararat could not save the imported changes yet and will retry saving them. \(message)")
             }
         }, completion: completion)
+    }
+
+    func renameProfile(_ directory: String, name: String, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.opened().renameProfile(windowId: self.windowID, directory: directory, name: name) },
+                completion: completion)
     }
 
     // The edits write one op batch each and flush before the

@@ -6,6 +6,47 @@ import ObjectiveC.runtime
 import Testing
 @testable import Ararat
 
+@Test @MainActor
+func onlyMultiTabArchiveRowsAskBeforeDeleting() throws {
+    _ = NSApplication.shared
+    #expect(Runtime.archiveDeleteAlert(tabCount: 1) == nil)
+    let alert = try #require(Runtime.archiveDeleteAlert(tabCount: 3))
+    #expect(alert.messageText == "Delete 3 tabs permanently?")
+    #expect(alert.buttons.map(\.title) == ["Delete Tabs", "Cancel"])
+    #expect(alert.buttons.first?.hasDestructiveAction == true)
+}
+
+@Test @MainActor
+func failedArchiveDeleteUsesTheToastAndKeepsTheSnapshot() {
+    _ = NSApplication.shared
+    let before = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
+    let runtime = Runtime(windowID: "archive-delete-failure")
+    runtime.snapshot = before
+    let container = SidebarContainerView(sidebar: SidebarView(snapshot: before), page: NSView())
+    runtime.container = container
+    runtime.showArchiveDeleteResult(.failure(CoreError.Store(message: "database is locked")))
+    #expect(runtime.snapshot == before)
+    #expect(container.checkToastState.visible)
+    #expect(container.checkToastState.message == "Archive unchanged. Couldn’t save the changes.")
+}
+
+@Test(arguments: [false, true]) @MainActor
+func confirmingAnOutdatedArchiveDeleteShowsTheToast(rowDisappears: Bool) {
+    _ = NSApplication.shared
+    let row = ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 3)
+    let updated = WorkspaceSnapshot(archive: rowDisappears ? [] : [row], shownSpaceId: nil, selectedId: nil, spaces: [])
+    let runtime = Runtime(windowID: "archive-delete-outdated")
+    runtime.snapshot = updated
+    let container = SidebarContainerView(sidebar: SidebarView(snapshot: updated), page: NSView())
+    runtime.container = container
+
+    runtime.deleteArchiveRow(id: row.id, expectedTabCount: 2)
+
+    #expect(runtime.snapshot == updated)
+    #expect(container.checkToastState.visible)
+    #expect(container.checkToastState.message == "Archive changed. Try again.")
+}
+
 // The smallest host that survives the dispatcher's prologue: it answers the two closing
 // questions and records what it was asked to run.
 @MainActor private final class SiteCommandHost: NSObject {
@@ -21,10 +62,13 @@ import Testing
 @MainActor private final class AddSplitViewHost: NSObject {
     let value = AddSplitViewKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [], backing: .buffered, defer: false)
     @objc(window) func window() -> NSWindow { value }
+    @objc(isClosing) func isClosing() -> Bool { false }
+    @objc(isClosingAll) func isClosingAll() -> Bool { false }
 }
 
 @MainActor private final class AddSplitViewKeyWindow: NSWindow {
-    override var isKeyWindow: Bool { true }
+    var holdsKey = true
+    override var isKeyWindow: Bool { holdsKey }
 }
 
 @Test @MainActor
@@ -94,7 +138,7 @@ func archiveActionsNeedANonemptyRegularArchive() throws {
     let runtime = Runtime(windowID: "archive-actions")
     #expect(!Runtime.archiveActionsEnabled(nil))
     #expect(!Runtime.archiveActionsEnabled(runtime))
-    runtime.snapshot = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
+    runtime.snapshot = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
     #expect(Runtime.archiveActionsEnabled(runtime))
     runtime.isPrivateWindow = true
     #expect(!Runtime.archiveActionsEnabled(runtime))
@@ -105,14 +149,11 @@ func archiveActionsNeedANonemptyRegularArchive() throws {
 @Test @MainActor
 func settingsRebindingUpdatesTheInstalledAppMenu() async throws {
     _ = NSApplication.shared
-    let originalMenu = NSApp.mainMenu
-    defer { NSApp.mainMenu = originalMenu }
     let menu = NSMenu()
     let appMenu = NSMenu()
     menu.addItem(withTitle: "Ararat", action: nil, keyEquivalent: "").submenu = appMenu
     let item = appMenu.addItem(withTitle: "Settings…", action: NSSelectorFromString("showPreferences:"), keyEquivalent: ",")
     item.tag = 40015
-    NSApp.mainMenu = menu
 
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -120,14 +161,14 @@ func settingsRebindingUpdatesTheInstalledAppMenu() async throws {
     let runtime = Runtime(windowID: "settings-binding")
     let session = WorkspaceSession()
     try session.queue.sync { session.store = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path) }
-    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session))
+    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session), mainMenu: { menu })
     runtime.keyBindings = bindings
 
     let firstKey = KeyCombination(key: "s", command: true, control: false, option: false, shift: false)
     try await withCheckedThrowingContinuation { continuation in
         bindings.set(command: "settings", key: firstKey) { continuation.resume(with: $0) }
     }
-    runtime.installCoreMenu()
+    runtime.installCoreMenu(in: menu)
     #expect(item.keyEquivalent == "s" && item.keyEquivalentModifierMask == [.command])
 
     let key = KeyCombination(key: "y", command: false, control: true, option: false, shift: false)
@@ -141,8 +182,6 @@ func settingsRebindingUpdatesTheInstalledAppMenu() async throws {
 @Test @MainActor
 func chromiumNewTabMenuFollowsTheCoreBinding() async throws {
     _ = NSApplication.shared
-    let originalMenu = NSApp.mainMenu
-    defer { NSApp.mainMenu = originalMenu }
     let menu = NSMenu()
     let file = NSMenu(title: "File")
     menu.addItem(withTitle: "Ararat", action: nil, keyEquivalent: "").submenu = NSMenu()
@@ -154,7 +193,6 @@ func chromiumNewTabMenuFollowsTheCoreBinding() async throws {
     view.submenu = NSMenu(title: "View")
     let newTab = file.addItem(withTitle: "New Tab", action: NSSelectorFromString("commandDispatch:"), keyEquivalent: "t")
     newTab.tag = 34014
-    NSApp.mainMenu = menu
 
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -168,12 +206,12 @@ func chromiumNewTabMenuFollowsTheCoreBinding() async throws {
         _ = try store.setKeyBinding(command: "new_tab", key: cmdJ)
         session.store = store
     }
-    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session))
+    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session), mainMenu: { menu })
     runtime.keyBindings = bindings
     try await withCheckedThrowingContinuation { continuation in
         bindings.load { continuation.resume(with: $0) }
     }
-    runtime.installCoreMenu()
+    runtime.installCoreMenu(in: menu)
     let toggleSidebar = try #require(menu.item(withTitle: "View")?.submenu?.item(withTitle: "Toggle Sidebar"))
     #expect(bindings.binding(command: "new_tab")?.key == cmdJ)
     #expect(newTab.keyEquivalent == "j")
@@ -254,8 +292,6 @@ func chromiumCloseShortcutFollowsTheActiveCloseMenuItem() throws {
 @Test @MainActor
 func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
     _ = NSApplication.shared
-    let originalMenu = NSApp.mainMenu
-    defer { NSApp.mainMenu = originalMenu }
     let menu = NSMenu(title: "Main")
     for (title, tag) in [("Ararat", 0), ("File", 57326), ("Edit", 57343), ("View", 57327), ("Tab", 57323), ("Window", 0), ("Help", 0)] {
         let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
@@ -281,13 +317,12 @@ func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
     let tabs = try #require(menu.item(withTitle: "Tab")?.submenu)
     tabs.addItem(withTitle: "Mute Site", action: nil, keyEquivalent: "").tag = 35012
     tabs.addItem(withTitle: "Move Tab to New Window", action: nil, keyEquivalent: "").tag = 34056
-    NSApp.mainMenu = menu
 
     let runtime = Runtime(windowID: "archive-menu")
     class_addProtocol(AddSplitViewHost.self, objc_getProtocol("ARWindowHostAPI")!)
     let host = AddSplitViewHost()
     runtime.host = host as? any ARWindowHostAPI
-    runtime.installCoreMenu()
+    runtime.installCoreMenu(in: menu)
 
     #expect(menu.items.map(\.title) == ["Ararat", "File", "Edit", "View", "Spaces", "Tabs", "Archive", "Window", "Help"])
     #expect(view.index(of: back) + 1 == view.index(of: forward))
@@ -322,11 +357,9 @@ func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
         let submenu = try #require(menu.item(withTitle: title)?.submenu)
         try check(submenu.items, ids: ids)
     }
-    for (parent, title, prefix) in [("Spaces", "Go to Space", "show_space"), ("Tabs", "Move to Space", "move_to_space")] {
-        let submenu = try #require(menu.item(withTitle: parent)?.submenu?.item(withTitle: title)?.submenu)
-        #expect(submenu.items.map(\.title) == (1...9).map(String.init))
-        try check(submenu.items, ids: (1...9).map { "\(prefix)_\($0)" })
-    }
+    let move = try #require(menu.item(withTitle: "Tabs")?.submenu?.item(withTitle: "Move to Space")?.submenu)
+    #expect(move.items.map(\.title) == (1...9).map(String.init))
+    try check(move.items, ids: (1...9).map { "move_to_space_\($0)" })
     let library = try #require(menu.item(withTitle: "Archive")?.submenu?.item(withTitle: "Show Library"))
     #expect(library.representedObject as? String == "toggle_library")
     #expect(library.keyEquivalent.isEmpty)
@@ -334,8 +367,111 @@ func nativeMenuKeepsTheCoreBindingsInTheirNewHomes() throws {
     #expect(chromiumReload.representedObject as? String == "force_reload" && !chromiumReload.isAlternate)
     #expect(runtime.displacedMenuItems["force_reload"]?.action == NSSelectorFromString("commandDispatch:"))
     #expect(!runtime.validateMenuItem(chromiumReopen))
-    runtime.snapshot = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
+    runtime.snapshot = WorkspaceSnapshot(archive: [ArchiveEntry(id: "closed", title: "Closed", url: "https://closed.test", lifecycleChangedAt: 1, tabCount: 1)], shownSpaceId: nil, selectedId: nil, spaces: [])
     #expect(runtime.validateMenuItem(chromiumReopen))
     runtime.isPrivateWindow = true
     #expect(!Runtime.archiveActionsEnabled(runtime))
+}
+
+@Test @MainActor
+func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
+    _ = NSApplication.shared
+    let menu = NSMenu()
+    let view = menu.addItem(withTitle: "View", action: nil, keyEquivalent: "")
+    view.tag = 57327
+    view.submenu = NSMenu(title: "View")
+    let tabs = menu.addItem(withTitle: "Tab", action: nil, keyEquivalent: "")
+    tabs.tag = 57323
+    tabs.submenu = NSMenu(title: "Tab")
+    let chromeNext = try #require(tabs.submenu).addItem(withTitle: "Select Next Tab", action: nil, keyEquivalent: "\u{F703}")
+    chromeNext.keyEquivalentModifierMask = [.command, .option]
+
+    let runtime = Runtime(windowID: "spaces-menu")
+    class_addProtocol(AddSplitViewHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let host = AddSplitViewHost()
+    runtime.host = host as? any ARWindowHostAPI
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    try session.queue.sync {
+        session.store = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path)
+    }
+    let bindings = KeyBindingsModel(adapter: WorkspaceAdapter(windowID: runtime.windowID, session: session), mainMenu: { menu })
+    runtime.keyBindings = bindings
+
+    func space(_ id: String, _ title: String, icon: String? = nil) -> SpaceSnapshot {
+        SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "pin-\(id)",
+                      todayId: "today-\(id)", favoritesId: nil, archiveAfter: .hours12, profileName: "Default",
+                      profile: .default, id: id, title: title, icon: icon, look: nil, pinnedCollapsed: false,
+                      favorites: [], pinned: [], today: [])
+    }
+    runtime.snapshot.spaces = [space("work", "Work"), space("research", "Research", icon: "🔬"), space("personal", "Personal")]
+    runtime.snapshot.shownSpaceId = "research"
+    runtime.installCoreMenu(in: menu)
+    let spaces = try #require(menu.item(withTitle: "Spaces")?.submenu)
+    let commandIDs = ["new_space", "rename_space", "next_space", "previous_space"]
+    let commandItems = try commandIDs.map { id in try #require(spaces.items.first { $0.identifier?.rawValue == id }) }
+    #expect(spaces.items.map { $0.isSeparatorItem ? nil : $0.title } ==
+            ["New Space…", "Rename Space", nil, "Next Space", "Previous Space", nil, "Work", "🔬 Research", "Personal", nil, "Space Settings…", "Manage Spaces…"])
+    #expect(commandItems.map(\.keyEquivalent) == ["", "", "\u{F703}", "\u{F702}"])
+    #expect(commandItems.suffix(2).allSatisfy { $0.keyEquivalentModifierMask == [.command, .option] })
+    #expect(commandItems.allSatisfy { runtime.validateMenuItem($0) })
+    #expect(chromeNext.keyEquivalent.isEmpty)
+    #expect(spaces.items.filter { $0.state == .on }.map(\.title) == ["🔬 Research"])
+    #expect(spaces.items.allSatisfy { $0.submenu == nil })
+    let numbered = spaces.items.filter { $0.identifier?.rawValue.hasPrefix("show_space_") == true }
+    #expect(numbered.compactMap { $0.identifier?.rawValue } == ["show_space_1", "show_space_2", "show_space_3"])
+    #expect(numbered.map(\.keyEquivalent) == ["1", "2", "3"])
+    #expect(numbered.allSatisfy { $0.keyEquivalentModifierMask == .control })
+
+    let sidebar = SidebarView(snapshot: runtime.snapshot)
+    runtime.sidebar = sidebar
+    var visited: [Int] = []
+    sidebar.onShowSpace = { [weak sidebar] _ in if let sidebar { visited.append(sidebar.spaceShown) } }
+    for commandIndex in [2, 2, 3, 3, 3] { runtime.coreMenuCommand(commandItems[commandIndex]) }
+    #expect(visited == [2, 1, 0])
+    runtime.coreMenuCommand(commandItems[0])
+    #expect(sidebar.checkCreateSpace.open)
+
+    let rebound = KeyCombination(key: "j", command: false, control: true, option: false, shift: false)
+    try await withCheckedThrowingContinuation { continuation in
+        bindings.set(command: "next_space", key: rebound) { continuation.resume(with: $0) }
+    }
+    let next = try #require(spaces.items.first { $0.identifier?.rawValue == "next_space" })
+    #expect(next.keyEquivalent == "j" && next.keyEquivalentModifierMask == .control)
+
+    try await withCheckedThrowingContinuation { continuation in
+        bindings.set(command: "show_space_1", key: nil) { continuation.resume(with: $0) }
+    }
+    let first = try #require(spaces.items.first { $0.identifier?.rawValue == "show_space_1" })
+    #expect(first.keyEquivalent.isEmpty)
+    runtime.snapshot.spaces.removeLast()
+    runtime.snapshot.spaces[1].title = "Lab"
+    runtime.snapshot.spaces.swapAt(0, 1)
+    runtime.snapshot.spaces += (3...10).map { space("extra-\($0)", "Extra \($0)") }
+    #expect(spaces.items.filter { $0.state == .on }.map(\.title) == ["🔬 Lab"])
+    let numberedIDs = spaces.items.compactMap { $0.identifier?.rawValue }.filter { $0.hasPrefix("show_space_") }
+    #expect(numberedIDs == (1...9).map { "show_space_\($0)" })
+    #expect(spaces.item(withTitle: "🔬 Lab")?.keyEquivalent == "")
+    #expect(spaces.item(withTitle: "Work")?.keyEquivalent == "2")
+    #expect(spaces.item(withTitle: "Extra 10")?.keyEquivalent == "")
+    #expect(spaces.item(withTitle: "Personal") == nil)
+
+    let privateWindow = Runtime()
+    let privateHost = AddSplitViewHost()
+    privateWindow.root = runtime
+    privateWindow.host = privateHost as? any ARWindowHostAPI
+    privateWindow.isPrivateWindow = true
+    privateWindow.snapshot.spaces = [space("private", "Private")]
+    privateWindow.snapshot.shownSpaceId = "private"
+    host.value.holdsKey = false
+    runtime.children = [privateWindow]
+    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: privateHost.value)
+    #expect(spaces.items.map { $0.isSeparatorItem ? nil : $0.title } ==
+            ["New Space…", "Rename Space", nil, "Next Space", "Previous Space", nil, "Private", nil, "Manage Spaces…"])
+    #expect(spaces.items.filter { commandIDs.contains($0.identifier?.rawValue ?? "") }.allSatisfy { !runtime.validateMenuItem($0) })
+    let privateItem = try #require(spaces.item(withTitle: "Private"))
+    #expect(privateItem.state == .on)
+    #expect(!runtime.validateMenuItem(privateItem))
 }

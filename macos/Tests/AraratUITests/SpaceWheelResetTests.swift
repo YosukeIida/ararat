@@ -44,6 +44,8 @@ struct SpaceWheelRecordingResetTests {
         cg.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: dy)
         cg.setIntegerValueField(CGEventField(rawValue: 137)!, value: inverted ? 1 : 0)
         cg.timestamp = UInt64(time * 1_000_000_000)
+        // Why not keep the nil source's flags? They copy the session's live modifiers, and AppKit turns Shift-wheel into horizontal deltas.
+        cg.flags = []
         return NSEvent(cgEvent: cg)!
     }
 
