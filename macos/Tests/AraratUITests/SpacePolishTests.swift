@@ -150,13 +150,13 @@ private func finishPolishScroll(_ sidebar: SidebarView, switching: () -> Void = 
     switching()
     CATransaction.commit()
     CATransaction.flush()
-    try await waitUntil { sidebar.lookSampling != nil || !polishViews(sidebar).contains { $0 is SidebarView && $0 !== sidebar } }
+    try await waitUntil { sidebar.lookSampling != nil || sidebar.canPublishAutoArchive }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     for view in polishViews(sidebar) { view.layer?.removeAnimation(forKey: "space.scroll") }
     CATransaction.commit()
     CATransaction.flush()
-    try await waitUntil { !polishViews(sidebar).contains { $0 is SidebarView && $0 !== sidebar } }
+    try await waitUntil { sidebar.lookSampling == nil }
 }
 
 @Test @MainActor
@@ -172,16 +172,16 @@ func fiftySwitchesKeepResourcesBoundedAndFloatingInputWorking() async throws {
         let retainedPreviews = NSHashTable<SidebarView>.weakObjects()
         for iteration in 0..<50 {
             let direction: Int32 = iteration.isMultiple(of: 2) ? -5 : 5
-            weak var preview: SidebarView?
-            weak var previewList: SidebarScrollView?
+            weak var outgoingPage: NSView?
             try await finishPolishScroll(sidebar) {
                 sidebar.scrollWheel(with: polishScroll(direction, nil, 100 + Double(iteration)))
-                preview = polishViews(sidebar).compactMap { $0 as? SidebarView }.first { $0 !== sidebar }
+                let preview = polishViews(sidebar).compactMap { $0 as? SidebarView }.first { $0 !== sidebar }
                 if let preview { retainedPreviews.add(preview) }
-                previewList = preview.flatMap { polishViews($0).compactMap { $0 as? SidebarScrollView }.first }
+                outgoingPage = preview?.superview
             }
-            #expect(preview?.window == nil && previewList?.window == nil)
+            #expect(outgoingPage?.superview == nil)
             #expect(retainedPreviews.allObjects.count <= 2)
+            while sidebar.prebuildScrollPages() {}
             for row in polishViews(sidebar).compactMap({ $0 as? SidebarRowView }) { row.updateTrackingAreas() }
             let counts = polishCounts(sidebar)
             if iteration == 0 { baseline = counts } else { #expect(counts == baseline) }
@@ -193,6 +193,7 @@ func fiftySwitchesKeepResourcesBoundedAndFloatingInputWorking() async throws {
         sidebar.stepMomentumQuiet()
         #expect(sidebar.spaceShown == 1)
         try await finishPolishScroll(sidebar)
+        while sidebar.prebuildScrollPages() {}
         for row in polishViews(sidebar).compactMap({ $0 as? SidebarRowView }) { row.updateTrackingAreas() }
         #expect(polishCounts(sidebar) == baseline)
         #expect(!window.isVisible)
@@ -319,10 +320,13 @@ func sampledSpaceFramesKeepEachPagesHeadingPinsAndRowsTogether() async throws {
         }
         for (page, _, transform, _) in saved { page.layer?.transform = transform }
         try await finishPolishScroll(sidebar)
+        try await waitUntil { sidebar.canPublishAutoArchive }
+        while sidebar.prebuildScrollPages() {}
         let landed = try polishPixels(try #require(viewport.layer))
         let matches = landed == references[sidebar.spaceShown]
         #expect(matches, "landed gesture \(gesture), space \(sidebar.spaceShown)")
-        #expect(viewport.subviews.count == 1)
+        let visiblePages = viewport.subviews.filter { ($0.layer?.frame ?? $0.frame).intersects(viewport.bounds) }
+        #expect(visiblePages == [current])
         #expect(current.layer?.transform.m41 == 0)
     }
     #expect(!window.isVisible)
