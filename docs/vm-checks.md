@@ -29,13 +29,28 @@ app with a scratch profile, workspace and mock keychain, opens a URL on the
 guest's gateway and quits the setup instance when done.
 
 The gate reads the Mach-O UUID of the staged bundle's main executable. A UUID
-with a valid record passes immediately. For a new UUID, the helper must press
-**Don't Allow** and see the English Ararat alert close, or the live log must
-show `nehelper` receiving that UUID for `net.iodine2.ararat` and applying the saved
-denial on the same thread. The gate reports an error if it cannot verify fresh
-evidence for an unrecorded UUID or if its record is unreadable, malformed, or
-owned by another user. The console user must also own the record directory,
-which must lack group and other write permissions.
+with a valid record passes immediately. For an unrecorded UUID, the gate
+requires one of these observations from the current run.
+
+1. The helper presses **Don't Allow** and sees the English Ararat alert close.
+2. The live log shows `nehelper` receiving the UUID for `net.iodine2.ararat`
+   and applying the saved denial on the same thread.
+3. The guest gateway returns a TCP SYN-ACK or RST-ACK that matches the probe's
+   SYN to the port chosen for this launch. The helper reports no alert, and the
+   live log contains no Ararat alert between the run's start and finish markers.
+
+The third condition uses `tcpdump` on the guest's IPv4 default-route interface.
+The default Lume test account uses the same `sudo -S` convention as the VM
+runner. If capture is unavailable, the first two conditions still apply.
+An observed alert without a confirmed response fails the gate. The gate also
+fails if it lacks fresh evidence for an unrecorded UUID or if the record is
+unreadable, malformed, or owned by another user. The console user must also own
+the record directory, which must lack group and other write permissions.
+
+On December 4, 2026, the Chromium 158 `out/Dev` probe received TCP resets
+from the gateway in `ararat-test`. Local Network privacy did not mediate that
+probe. The capture showed neither an Ararat `nehelper` event nor an alert.
+The reason remains unexplained.
 
 In `ararat-test` on macOS 26.4, the same build passed on a saved-denial message
 once. Later runs hit the UUID cache without another denial message, and the
@@ -46,7 +61,7 @@ records on the same guest disk as `nehelper`'s system UUID cache under
 `/Library/Preferences/` and lets the console user write them without elevation.
 Recreating the guest from a clean image discards both.
 
-Each record contains the UUID on its first line and the denial evidence on
+Each record contains the UUID on its first line and the evidence on
 its second line. A manual recovery record has a third line, `Source: /absolute/guest/path`,
 optionally followed by a space and a parenthesized note. Keep the archived
 evidence log at that readable file path for as long as the recovery record is used.

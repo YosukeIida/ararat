@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
+lan_evidence='probe received a TCP response from the guest gateway without a Local Network alert.'
+
 executable_uuid() {
   # The arm64 test guest runs without Xcode or the command-line tools.
   /usr/bin/ruby -e '
@@ -39,9 +41,9 @@ record_status() {
   fi
   [[ -f "$record" && ! -L "$record" && -r "$record" ]] || return 2
   [[ $(/usr/bin/stat -f %u "$record") == "$expected_uid" ]] || return 2
-  source=$(LC_ALL=C /usr/bin/awk -v uuid="$uuid" '
+  source=$(LC_ALL=C /usr/bin/awk -v uuid="$uuid" -v lan_evidence="$lan_evidence" '
     NR == 1 && $0 == uuid { key = 1 }
-    NR == 2 && ($0 == "helper chose Don’t Allow." ||
+    NR == 2 && ($0 == "helper chose Don’t Allow." || $0 == lan_evidence ||
       ($4 ~ /^nehelper\[/ && $5 ~ /^\[com\.apple\.networkextension:/ &&
        /Local network denied by preference for .* \(net\.iodine2\.ararat\)$/)) { evidence = 1 }
     NR == 3 && /^Source: \// {
@@ -66,22 +68,38 @@ save_evidence() (
     /bin/mv -f -- "$temporary" "$directory/$uuid"
 )
 
+probe_received_response() {
+  LC_ALL=C /usr/bin/awk -v target="$1.$2:" '
+    $1 != "IP" || $3 != ">" || $5 != "Flags" { next }
+    $4 == target && $6 == "[S]," && $7 == "seq" && $8 ~ /^[0-9]+,$/ {
+      expected[$2] = ($8 + 1) % 4294967296
+    }
+    $2 ":" == target && ($6 == "[S.]," || $6 == "[R.],") {
+      peer = substr($4, 1, length($4) - 1)
+      for (i = 7; i < NF; i++)
+        if ($i == "ack" && $(i+1) ~ /^[0-9]+,$/ &&
+            peer in expected && $(i+1) + 0 == expected[peer]) matched = 1
+    }
+    END { exit !matched }
+  '
+}
+
 check_evidence() {
   case "$1" in
     denied)
       echo 'helper chose Don’t Allow.'
       ;;
     no-alert)
-      LC_ALL=C /usr/bin/awk -v ready="$2" -v uuid="$3" -v executable="$4" '
+      LC_ALL=C /usr/bin/awk -v ready="$2" -v uuid="$3" -v executable="$4" \
+        -v finished="${5:-}" -v probe_response="${6:-false}" -v lan_evidence="$lan_evidence" '
         BEGIN { path = "Path " executable " for PID " }
         $4 ~ /^logger\[/ && $NF == ready { live = 1 }
-        live && $4 ~ /^nehelper\[/ && $5 ~ /^\[com\.apple\.networkextension:/ {
+        live && $4 ~ /^logger\[/ && $NF == finished { complete = 1 }
+        live && !complete && $4 ~ /^nehelper\[/ && $5 ~ /^\[com\.apple\.networkextension:/ {
+          if (/Showing local network alert for net\.iodine2\.ararat( |$)/)
+            alert = 1
           if (/Local network denied by preference for .* \(net\.iodine2\.ararat\)$/ &&
-              pending[$4] == uuid) {
-            print $0
-            found = 1
-            exit
-          }
+              pending[$4] == uuid) denial = $0
           if (pending[$4] && $6 == "Path" && (start = index($0, path)) &&
               substr($0, start + length(path)) ~ /^[0-9]+ does not match generic UUIDs, allowing creation of a new rule$/)
             next
@@ -89,7 +107,12 @@ check_evidence() {
           if ($6 == "Received" && $7 == "UUID" && $9 == "for" && $10 == "net.iodine2.ararat")
             pending[$4] = toupper($8)
         }
-        END { exit !found }
+        END {
+          if (alert) exit 1
+          if (denial != "") print denial
+          else if (complete && probe_response == "true") print lan_evidence
+          else exit 1
+        }
       '
       ;;
     *) return 1 ;;
@@ -102,6 +125,9 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   other=12345678-1234-1234-1234-123456789ABD
   executable='/Users/lume/ararat-app/Ararat.app/Contents/MacOS/Ararat'
   marker="2026-12-02 20:29:50.000 Df logger[223:1234] $ready"
+  finished='ararat-vm-local-network-finished.test'
+  end_marker="2026-12-02 20:30:21.000 Df logger[225:1234] $finished"
+  alert='2026-12-02 20:29:51.275 I nehelper[224:2000] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground'
   event='2026-12-02 20:29:51.275 I nehelper[224:2000] [com.apple.networkextension:] Local network denied by preference for Ararat (net.iodine2.ararat)'
   cache_hit='2026-12-02 20:29:51.270 I nehelper[224:2000] [com.apple.networkextension:] UUID cache hit for net.iodine2.ararat'
   received="2026-12-02 20:29:51.270 I nehelper[224:2000] [com.apple.networkextension:] Received UUID $uuid for net.iodine2.ararat does not match cached UUIDs ("
@@ -123,8 +149,31 @@ if [[ $# == 1 && $1 == --self-test ]]; then
      check_evidence no-alert "$ready" "$other" "$executable" <<< "$evidence_log" ||
      check_evidence no-alert "$ready" "$other" "$executable" <<< "$develop_log" ||
      check_evidence no-alert "$ready" "$develop_uuid" "$executable.other" <<< "$develop_log" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$evidence_log"$'\n'"$alert" ||
      check_evidence '' "$ready" "$uuid" "$executable" <<< "$evidence_log"; then
     echo 'Local Network gate self-test accepted invalid evidence.' >&2
+    exit 1
+  fi
+  gateway=192.168.64.1
+  port=65534
+  syn='IP 192.168.64.3.49164 > 192.168.64.1.65534: Flags [S], seq 1202555647, win 65535, length 0'
+  rst='IP 192.168.64.1.65534 > 192.168.64.3.49164: Flags [R.], seq 0, ack 1202555648, win 0, length 0'
+  syn_ack='IP 192.168.64.1.65534 > 192.168.64.3.49164: Flags [S.], seq 123, ack 1202555648, win 65535, length 0'
+  probe_received_response "$gateway" "$port" <<< "$syn"$'\n'"$rst"
+  probe_received_response "$gateway" "$port" <<< "$syn"$'\n'"$syn_ack"
+  no_alert="$marker"$'\n'"$end_marker"
+  [[ $(check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" true <<< "$no_alert") == "$lan_evidence" ]]
+  if probe_received_response "$gateway" "$port" <<< "$syn" ||
+     probe_received_response "$gateway" "$port" <<< "$rst" ||
+     probe_received_response "$gateway" "$port" <<< "$syn"$'\n'"${rst/49164/49165}" ||
+     probe_received_response "$gateway" "$port" <<< "$syn"$'\n'"${rst/1202555648/1202555649}" ||
+     probe_received_response "$gateway" 65535 <<< "$syn"$'\n'"$rst" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" false <<< "$no_alert" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" true <<< "$marker" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" true <<< "$end_marker" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" true <<< "$marker"$'\n'"$alert"$'\n'"$end_marker" ||
+     check_evidence '' "$ready" "$uuid" "$executable" "$finished" true <<< "$no_alert"; then
+    echo 'Local Network gate self-test accepted invalid TCP response or alert evidence.' >&2
     exit 1
   fi
   scratch=$(mktemp -d)
@@ -143,6 +192,8 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   }
   records="$scratch/records"
   expect_record_status 1 "$records" "$uuid"
+  save_evidence "$records" "$uuid" "$lan_evidence"
+  expect_record_status 0 "$records" "$uuid"
   save_evidence "$records" "$uuid" "$evidence"
   expect_record_status 0 "$records" "$uuid"
   expect_record_status 1 "$records" "$other"
@@ -192,7 +243,7 @@ executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Conten
 uuid=$(executable_uuid "$app/Contents/MacOS/$executable")
 records="$HOME/Library/Preferences/net.iodine2.ararat.vm-local-network-gate"
 if record_status "$records" "$uuid"; then
-  echo "Local Network gate passed: recorded denial for $uuid."
+  echo "Local Network gate passed: recorded evidence for $uuid."
   exit 0
 elif [[ $? != 1 ]]; then
   echo "Local Network gate failed: invalid record or record directory for $uuid at $records." >&2
@@ -206,10 +257,16 @@ fi
 /usr/bin/codesign --verify --strict \
   -R='identifier "net.iodine2.ararat.vm-local-network-setup" and certificate leaf = H"630bc0802b06bae0a78f7394dc3c288aff552706"' \
   "$helper"
-gateway=$(/sbin/route -n get default | awk '/gateway:/{print $2}')
-[[ -n "$gateway" ]] || { echo 'Local Network gate failed: no guest gateway found.' >&2; exit 1; }
+route=$(/sbin/route -n get -inet default)
+gateway=$(/usr/bin/awk '$1 == "gateway:" { print $2 }' <<< "$route")
+interface=$(/usr/bin/awk '$1 == "interface:" { print $2 }' <<< "$route")
+[[ "$gateway" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+  { echo 'Local Network gate failed: no IPv4 guest gateway found.' >&2; exit 1; }
+# A port selected for this launch keeps unrelated gateway traffic out of the evidence.
+port=$(/usr/bin/jot -r 1 49152 65535)
 scratch=$(mktemp -d "${TMPDIR%/}/ararat-local-network.XXXXXX")
 stream_pid=
+capture_pid=
 stop_stream() {
   if [[ -n "$stream_pid" ]]; then
     kill "$stream_pid" 2>/dev/null || true
@@ -217,7 +274,14 @@ stop_stream() {
     stream_pid=
   fi
 }
-trap 'stop_stream; rm -rf -- "$scratch"' EXIT
+stop_capture() {
+  if [[ -n "$capture_pid" ]]; then
+    kill "$capture_pid" 2>/dev/null || true
+    wait "$capture_pid" 2>/dev/null || true
+    capture_pid=
+  fi
+}
+trap 'stop_capture; stop_stream; rm -rf -- "$scratch"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir "$scratch/home"
@@ -225,43 +289,78 @@ mkdir "$scratch/home"
 : > "$scratch/result"
 : > "$scratch/error"
 ready="ararat-vm-local-network-ready.${scratch##*.}.$$"
+finished="ararat-vm-local-network-finished.${scratch##*.}.$$"
 /usr/bin/log stream --info --style compact --color none --predicate \
-  "(process == \"nehelper\" AND subsystem == \"com.apple.networkextension\") OR (process == \"logger\" AND eventMessage == \"$ready\")" \
+  "(process == \"nehelper\" AND subsystem == \"com.apple.networkextension\") OR (process == \"logger\" AND (eventMessage == \"$ready\" OR eventMessage == \"$finished\"))" \
   > "$scratch/log" 2> "$scratch/log-error" &
 stream_pid=$!
 
 # The filter banner can appear before the stream delivers its first event.
-stream_ready=false
-for ((attempt = 0; attempt < 50; attempt++)); do
-  kill -0 "$stream_pid" 2>/dev/null || break
-  /usr/bin/logger "$ready" || break
-  /bin/sleep 0.1
-  if LC_ALL=C /usr/bin/awk -v ready="$ready" '
-    $4 ~ /^logger\[/ && $NF == ready { found = 1 }
-    END { exit !found }
-  ' "$scratch/log" && kill -0 "$stream_pid" 2>/dev/null; then
-    stream_ready=true
-    break
-  fi
-done
-if [[ "$stream_ready" != true ]]; then
+wait_for_log_marker() {
+  local marker="$1" attempt
+  for ((attempt = 0; attempt < 50; attempt++)); do
+    kill -0 "$stream_pid" 2>/dev/null || return 1
+    /usr/bin/logger "$marker" || return 1
+    /bin/sleep 0.1
+    if LC_ALL=C /usr/bin/awk -v marker="$marker" '
+      $4 ~ /^logger\[/ && $NF == marker { found = 1 }
+      END { exit !found }
+    ' "$scratch/log" && kill -0 "$stream_pid" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+if ! wait_for_log_marker "$ready"; then
   /bin/cat "$scratch/log-error" >&2
   echo 'Local Network gate failed: the guest’s live log stream did not start.' >&2
   exit 1
 fi
 
+capture_ready=false
+if [[ "$interface" =~ ^[a-zA-Z][a-zA-Z0-9]*$ ]]; then
+  capture=(/usr/sbin/tcpdump -i "$interface" -nn -t -l -S -p)
+  if [[ "$console_user" == lume ]]; then
+    # The disposable Lume guest uses its default test account for sudo, like the runner.
+    capture=(/usr/bin/sudo -S -p '' -- "${capture[@]}" -Z "$console_user")
+  fi
+  LC_ALL=C "${capture[@]}" "ip and tcp and host $gateway and port $port and tcp[tcpflags] & (tcp-syn|tcp-rst) != 0" \
+    <<< "$console_user" > "$scratch/packets" 2> "$scratch/capture-error" &
+  capture_pid=$!
+  for ((attempt = 0; attempt < 20; attempt++)); do
+    kill -0 "$capture_pid" 2>/dev/null || break
+    if /usr/bin/grep -q '^listening on ' "$scratch/capture-error" "$scratch/packets"; then
+      capture_ready=true
+      break
+    fi
+    /bin/sleep 0.1
+  done
+else
+  echo 'Could not capture packets: no guest default-route interface found.' > "$scratch/capture-error"
+fi
+
 /usr/bin/open -n -W -a "$helper" --stdout "$scratch/result" --stderr "$scratch/error" \
-  --args "$app" "$scratch" "http://$gateway:65534/"
+  --args "$app" "$scratch" "http://$gateway:$port/"
+stop_capture
+probe_response=false
+if [[ "$capture_ready" == true ]] && wait_for_log_marker "$finished" &&
+    probe_received_response "$gateway" "$port" < "$scratch/packets"; then
+  probe_response=true
+fi
 stop_stream
 result=$(<"$scratch/result")
-if ! evidence=$(check_evidence "$result" "$ready" "$uuid" "$app/Contents/MacOS/$executable" < "$scratch/log"); then
+if ! evidence=$(check_evidence "$result" "$ready" "$uuid" "$app/Contents/MacOS/$executable" \
+    "$finished" "$probe_response" < "$scratch/log"); then
   /bin/cat "$scratch/error" >&2
   /bin/cat "$scratch/log-error" >&2
-  echo "Local Network gate failed: the helper did not confirm denial and no saved Ararat denial for $uuid was verified during this run." >&2
+  if [[ "$capture_ready" != true ]]; then
+    /bin/cat "$scratch/capture-error" >&2
+  fi
+  echo "Local Network gate failed: no qualifying evidence for $uuid during this run (alert denied, saved denial, or gateway TCP response with no alert)." >&2
   exit 1
 fi
 if ! save_evidence "$records" "$uuid" "$evidence"; then
-  echo "Local Network gate failed: could not record denial for $uuid at $records." >&2
+  echo "Local Network gate failed: could not record evidence for $uuid at $records." >&2
   exit 1
 fi
 echo "Local Network gate passed: recorded $uuid after $evidence"
