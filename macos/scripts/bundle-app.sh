@@ -62,16 +62,33 @@ if [[ -n "$feed_url" || -n "${ARARAT_ED_PUBLIC_KEY:-}" ]]; then
   validate_update_configuration "$feed_url"
 fi
 
-engine_app="$(cd -- "$1" && pwd)"
-out_dir="$2"
+engine_layout="$(cd -- "$1" && pwd)"
+engine_app="$(cd -P -- "$engine_layout" && pwd -P)"
 [[ -d "$engine_app/Contents/MacOS" ]] || die "no engine app: $engine_app"
+
+prepare_output_dir() (
+  path="$1"
+  if [[ ! -d "$path" ]]; then
+    parent="$(prepare_output_dir "$(dirname -- "$path")")" || exit 1
+    path="$parent/$(basename -- "$path")"
+    mkdir -- "$path"
+  fi
+  cd -P -- "$path"
+  path="$(pwd -P)"
+  case "$path/" in "$engine_app/"*) die "output directory is inside the engine: $path" ;; esac
+  printf '%s\n' "$path"
+)
+
+out_dir="$(prepare_output_dir "$2")"
+destination="$out_dir/$app_name.app"
+case "$engine_app/" in "$destination/"*) die "output bundle contains the engine: $destination" ;; esac
 products_dir="$(swift build -c release --show-bin-path --package-path "$package_dir")"
 exe="$products_dir/Ararat"
 
 # The engine's entitlements live in its source tree (the ad-hoc engine build
 # signs nothing, so no compiled copies exist under out/); gen/chrome would
 # carry them only in a build that signs.
-engine_src="$(cd -- "$engine_app/../../.." && pwd)"
+engine_src="$(cd -- "$engine_layout/../../.." && pwd)"
 if [[ "$release" == 1 ]]; then
   changes="$(git -C "$package_dir" status --porcelain --untracked-files=normal)"
   [[ -z "$changes" ]] || die "use a clean checkout before bundling a release (including untracked files)"
@@ -97,14 +114,28 @@ if [[ "$release" == 1 ]]; then
   /bin/bash "$package_dir/../engine/scripts/corresponding-source" "$out_dir/Ararat-source"
 fi
 
-app="$out_dir/$app_name.app"
-rm -rf -- "$app"
-mkdir -p -- "$out_dir"
+scratch="$(mktemp -d "$out_dir/.bundle-app.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+app="$scratch/$app_name.app"
 cp -R -- "$engine_app" "$app"
+
+check_bundle_links() {
+  /usr/bin/perl -MCwd=abs_path -MFile::Find -e '
+    my $root = abs_path(shift);
+    find({no_chdir => 1, wanted => sub {
+      return unless -l $_;
+      my $target = abs_path($_);
+      die "bundle-app: symlink escapes the staged bundle: $_\n"
+        unless readlink($_) !~ m{^/} && defined($target) && index("$target/", "$root/") == 0;
+    }}, $root);
+  ' "$1"
+}
+check_bundle_links "$app"
 
 rm -f -- "$app/Contents/MacOS/Chromium"
 cp -- "$exe" "$app/Contents/MacOS/Ararat"
 ditto "$sparkle" "$app/Contents/Frameworks/Sparkle.framework"
+check_bundle_links "$app"
 cp -- "$package_dir/../LICENSE" "$app/Contents/Resources/Ararat-LICENSE.txt"
 cp -- "$package_dir/../third_party/ardia/LICENSE" "$app/Contents/Resources/Ardia-LICENSE.txt"
 cp -- "$package_dir/../third_party/ardia/LICENSE.Apache-2.0" "$app/Contents/Resources/Ardia-LICENSE.Apache-2.0.txt"
@@ -177,9 +208,6 @@ if [[ -n "$feed_url" ]]; then
   configure_updates "$plist" "$feed_url"
 fi
 
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/bundle-app.XXXXXX")"
-trap 'rm -rf -- "$scratch"' EXIT
-
 entitlements() {
   local name="$1"
   local dst="$scratch/$name.plist" keys key value drop
@@ -221,4 +249,6 @@ sign() {
 
 . "$script_dir/sign-bundle.sh"
 sign_bundle "$app"
-printf 'bundle-app: %s ready\n' "$app"
+rm -rf -- "$destination"
+/bin/mv -h -- "$app" "$destination"
+printf 'bundle-app: %s ready\n' "$destination"
