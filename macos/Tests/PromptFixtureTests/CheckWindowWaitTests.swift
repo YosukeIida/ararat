@@ -29,11 +29,20 @@ import Testing
     #expect(frontAlert.title == "Local Network")
 
     let alertAboveArarat = CheckWindowWait.foreignWindow(in: [alert, ararat], frontPID: 1, frontName: "Ararat", ownPID: 1)
+    #expect(alertAboveArarat.isOnScreen)
+    #expect(alertAboveArarat.owner == "UserNotificationCenter")
     #expect(alertAboveArarat.title == "Local Network")
+    var untitledAlert = alert
+    untitledAlert.removeValue(forKey: "kCGWindowName")
+    let untitledAboveArarat = CheckWindowWait.foreignWindow(in: [untitledAlert, ararat], frontPID: 1, frontName: "Ararat", ownPID: 1)
+    #expect(untitledAboveArarat.isOnScreen)
+    #expect(untitledAboveArarat.owner == "UserNotificationCenter")
+    #expect(untitledAboveArarat.title == nil)
     let alertBelowArarat = CheckWindowWait.foreignWindow(in: [ararat, alert], frontPID: 1, frontName: "Ararat", ownPID: 1)
     #expect(alertBelowArarat.owner == nil)
 
     let noWindow = CheckWindowWait.foreignWindow(in: [ararat, floating], frontPID: 2, frontName: "Editor", ownPID: 1)
+    #expect(!noWindow.isOnScreen)
     #expect(noWindow.owner == "Editor")
     #expect(noWindow.title == nil)
 }

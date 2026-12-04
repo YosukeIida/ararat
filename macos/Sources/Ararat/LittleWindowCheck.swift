@@ -277,6 +277,16 @@ extension Runtime {
             guard let controller = controller() else { wait("little window"); return }
             controller.update()
             check.mark("open_enabled", controller.bar.checkOpenEnabled)
+            if let popup = controller.window, !popup.isKeyWindow {
+                let foreign = CheckWindowWait.foreignWindow()
+                if foreign.isOnScreen, let owner = foreign.owner {
+                    let title = foreign.title.flatMap { $0.isEmpty ? nil : $0 } ?? "unavailable"
+                    check.details["foreign_foreground_window"] = ["owner": owner, "title": title]
+                    check.wait("foreign foreground window before drag", "\(owner), title \(title)")
+                    finish()
+                    return
+                }
+            }
             browserCheckPhase = 28
         case 28:
             guard let controller = controller(), let popup = popupWindow(), CheckWindowWait.keyWindowReady(popup.isKeyWindow) else {
