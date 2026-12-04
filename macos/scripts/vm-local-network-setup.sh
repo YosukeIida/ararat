@@ -3,6 +3,26 @@ set -euo pipefail
 
 lan_evidence='probe received a TCP response from the guest gateway without a Local Network alert.'
 
+check_guest_alerts() {
+  /usr/bin/osascript -l JavaScript - "$@" <<'JXA'
+function run(args) {
+    ObjC.import('CoreGraphics');
+    const windows = args.length ? JSON.parse(args[0]) : ObjC.deepUnwrap(ObjC.castRefToObject(
+        $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements,
+                                     $.kCGNullWindowID)));
+    if (!Array.isArray(windows)) {
+        throw new Error('Local Network gate failed: could not inspect the guest’s on-screen windows.');
+    }
+    const alert = windows.find(window => window.kCGWindowOwnerName === 'UserNotificationCenter');
+    if (alert) {
+        const title = alert.kCGWindowName || 'unavailable';
+        throw new Error(`Local Network gate failed: on-screen alert owned by ${alert.kCGWindowOwnerName} ` +
+                        `(title: ${title}). Dismiss it in the guest console.`);
+    }
+}
+JXA
+}
+
 executable_uuid() {
   # The arm64 test guest runs without Xcode or the command-line tools.
   /usr/bin/ruby -e '
@@ -120,6 +140,18 @@ check_evidence() {
 }
 
 if [[ $# == 1 && $1 == --self-test ]]; then
+  check_guest_alerts '[{"kCGWindowOwnerName":"Finder"}]'
+  for expected_title in 'Local Network' 'unavailable'; do
+    alert_json='{"kCGWindowOwnerName":"UserNotificationCenter"}'
+    if [[ "$expected_title" != unavailable ]]; then
+      alert_json='{"kCGWindowOwnerName":"UserNotificationCenter","kCGWindowName":"Local Network"}'
+    fi
+    if diagnostic=$(check_guest_alerts "[{\"kCGWindowOwnerName\":\"Finder\"},$alert_json]" 2>&1) ||
+       [[ "$diagnostic" != *"UserNotificationCenter (title: $expected_title)"* ]]; then
+      echo "Expected the alert gate to fail with title $expected_title, got: $diagnostic" >&2
+      exit 1
+    fi
+  done
   ready='ararat-vm-local-network-ready.test'
   uuid=12345678-1234-1234-1234-123456789ABC
   other=12345678-1234-1234-1234-123456789ABD
@@ -232,6 +264,7 @@ if [[ $# != 1 || $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ||
   echo 'Run in the test guest console: bash vm-local-network-setup.sh /path/to/Ararat.app' >&2
   exit 2
 fi
+check_guest_alerts
 app=$(cd -- "$1" && pwd -P)
 /usr/bin/codesign --verify "$app"
 identity=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
@@ -341,6 +374,7 @@ fi
 
 /usr/bin/open -n -W -a "$helper" --stdout "$scratch/result" --stderr "$scratch/error" \
   --args "$app" "$scratch" "http://$gateway:$port/"
+check_guest_alerts
 stop_capture
 probe_response=false
 if [[ "$capture_ready" == true ]] && wait_for_log_marker "$finished" &&

@@ -28,9 +28,15 @@ guest's GUI session before starting checks. The helper launches the staged
 app with a scratch profile, workspace and mock keychain, opens a URL on the
 guest's gateway and quits the setup instance when done.
 
-The gate reads the Mach-O UUID of the staged bundle's main executable. A UUID
-with a valid record passes immediately. For an unrecorded UUID, the gate
-requires one of these observations from the current run.
+The gate stops the suite if `UserNotificationCenter` owns an on-screen window
+when the gate starts or when the helper returns. It reports the owner and the
+window title, or `unavailable` if macOS withholds the title. Dismiss the alert
+in the guest console before retrying the suite.
+
+After checking the screen, the gate reads the Mach-O UUID of the staged
+bundle's main executable. A UUID with a valid record needs no new probe. For
+an unrecorded UUID, the gate requires one of these observations from the
+current run.
 
 1. The helper presses **Don't Allow** and sees the English Ararat alert close.
 2. The live log shows `nehelper` receiving the UUID for `net.iodine2.ararat`
