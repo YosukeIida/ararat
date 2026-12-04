@@ -110,7 +110,7 @@
   {"source": "C-SiteControlsStates.dc.html:78", "selector": ".c3-pill", "property": "border-radius", "css": "8px", "swift": "SiteControlsContent.pillRadius", "expected": 8.0},
   {"source": "C-SiteControlsStates.dc.html:79", "selector": ".c3-lnk", "property": "height", "css": "24px", "swift": "SiteControlsContent.linkHeight", "expected": 24.0},
   {"source": "A-BottomDock.dc.html:120", "selector": ".dc.dotc span", "property": "opacity", "css": ".55", "swift": "SpaceDockButton.dotAlpha", "expected": 0.55},
-  {"source": "A-Layout.dc.html:111", "selector": ".pg", "property": "left", "css": "240px", "swift": "SidebarMetrics.defaultWidth", "expected": 240.0},
+  {"source": "A-Layout.dc.html:111", "selector": ".pg", "property": "left", "css": "240px", "swift": "SidebarMetrics.defaultWidth", "expected": 173.0, "reason": "The owner chose the narrowest width that fits three favorite columns (2026-12-05)."},
   {"source": "A-Layout.dc.html:85", "selector": ".tile", "property": "border-radius", "css": "11px", "swift": "SidebarMetrics.cornerRadius", "expected": 11.0},
   {"source": "A-Layout.dc.html:90", "selector": ".tile.is-off>*", "property": "opacity", "css": ".45", "swift": "SidebarMetrics.unloadedOpacity", "expected": 0.45},
   {"source": "E-Sync.dc.html:54", "selector": ".hd .ic", "property": "height", "css": "56px", "swift": "not built", "reason": "Sync is planned (mock-decisions.md:100)."},

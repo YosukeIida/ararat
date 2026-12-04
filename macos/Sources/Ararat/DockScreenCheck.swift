@@ -452,7 +452,6 @@ extension Runtime {
             browserCheckPhase = 21
         case 21:
             guard !container.sidebarAnimating, sidebar.libraryOpen else { return }
-            // libwidth: the Library takes its own measured width, not the user's 240 pt sidebar.
             let width = sidebar.bounds.width
             let arc = SidebarContainerView.libraryWidthsForCheck
             check.report("library_own_width", width == arc.library)

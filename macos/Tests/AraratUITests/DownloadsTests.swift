@@ -656,7 +656,7 @@ private func labels(_ view: NSView) -> [NSTextField] { (view as? NSTextField).ma
     model.update([download("a")])
     let popover = DownloadsPopover(model: model, anchor: NSView())
     let content = try #require(popover.checkContentView)
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: SidebarMetrics.defaultWidth, height: 88), styleMask: [.borderless], backing: .buffered, defer: false)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: DownloadsPopover.contentWidth, height: 88), styleMask: [.borderless], backing: .buffered, defer: false)
     window.contentView = content
     defer { window.contentView = nil }
     window.layoutIfNeeded()

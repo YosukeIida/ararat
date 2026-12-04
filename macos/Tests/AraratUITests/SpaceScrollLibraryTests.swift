@@ -16,6 +16,7 @@ private struct LibraryScrollFixture {
         }
         sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "space-\(space)", selectedId: nil, spaces: spaces))
         let container = SidebarContainerView(sidebar: sidebar, page: NSView())
+        container.resizeHandle.sidebarWidth = 240
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720), styleMask: [], backing: .buffered, defer: false)
         window.contentView = container
         if floating { container.toggleSidebar() }

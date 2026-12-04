@@ -99,7 +99,7 @@ func dockWidthsTouchAndKeepTheSelectedCell() throws {
             dock.layoutSubtreeIfNeeded()
             #expect(dock.subviews.map(\.frame.width) == SpaceDockView.cellWidths(count: count, selected: count - 1, width: available))
             #expect(dock.subviews.last?.frame.width == 22)
-            #expect(dock.subviews.first?.frame.width == 6)
+            #expect(dock.subviews.first?.frame.width == 3)
         }
     }
 }

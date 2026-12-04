@@ -94,6 +94,7 @@ extension Runtime {
             (host.tabs() as? [any ARTabAPI])?.first { $0.itemId == snapshot.selectedId }
         }
         func iconHash(_ item: ExtensionActionItem) -> Data? { item.icon.tiffRepresentation }
+        let singleActionBoundary: CGFloat = 176
         func setWidth(_ width: CGFloat) {
             container.resizeHandle.sidebarWidth = width
             container.layoutSubtreeIfNeeded()
@@ -250,7 +251,7 @@ extension Runtime {
             check.mark("overflow_row")
             check.mark("overflow_geometry", abs(tile - expectedTile) <= 1 && rowFrame.height == 32)
             if screen { check.mark("capture_overflow", capture("overflow")) }
-            setWidth(sidebar.checkDefaultWidth)
+            setWidth(singleActionBoundary)
             browserCheckPhase = 7
         case 7:
             guard sidebar.checkInFieldActionIDs.contains(check.fixtureID),
@@ -454,7 +455,7 @@ extension Runtime {
             check.mark("fit_two_164")
             _ = adapter?.setExtensionPinned(check.secondID, pinned: false)
             refreshExtensionActions()
-            setWidth(sidebar.checkDefaultWidth)
+            setWidth(singleActionBoundary)
             browserCheckPhase = 19
         case 19:
             guard extensionItems.first(where: { $0.id == check.secondID })?.pinned == false,

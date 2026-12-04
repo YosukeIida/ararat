@@ -525,7 +525,7 @@ private struct SettingsDetail: View {
                     case .general:
                         SettingsGeneralSection(model: model)
                     case .tabs:
-                        card("width", title: "Sidebar width", subtitle: "Reset the sidebar to its default width of 240 pt.") { Button("Reset to default", action: model.resetWidth) }
+                        card("width", title: "Sidebar width", subtitle: "Reset the sidebar to its default width of \(Int(SidebarMetrics.defaultWidth)) pt.") { Button("Reset to default", action: model.resetWidth) }
                         card("archive-after", title: "Archive Today's tabs after", subtitle: model.archiveSubtitle) {
                             Picker("Archive Today's tabs after", selection: Binding<ArchiveAfter>(get: { model.archiveAfter }, set: model.setArchiveAfter)) {
                                 Text("12 hours").tag(ArchiveAfter.hours12)
