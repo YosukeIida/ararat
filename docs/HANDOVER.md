@@ -375,13 +375,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - The owner removed `~/chromium-build/src/out/Dev` and `~/chromium-build-next/src/out/Dev`
   to tidy the Spotlight index. Run `gen --dev` and then `build --dev` in the chosen
   build root before running `smoke --dev` there.
-- Before the next Preview release, unlock the host screen and run the required
-  measurements. For `perfhistory`, measure time to first result with clean
-  20,000-URL and 40,000-URL histories, three runs each. If the 40,000-URL host
-  measurement exceeds 100 ms, open a work unit for the work that scales with
-  the number of rows examined ([bounded history search](research/browser-performance.md#bounded-history-search-after-re-import)).
-  For `perfsettle`, run the 320-row return and drag release in each of five runs
-  ([sidebar icon redraw](research/browser-performance.md#sidebar-icon-redraw)).
 - `macos/scripts/build-core.sh` exits non-zero in a checkout whose path contains spaces
   (uniffi step, "No such file or directory"); not fixed yet.
 - `macos/Generated/` is a stale leftover (gitignored); delete when allowed.
