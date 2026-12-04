@@ -927,10 +927,15 @@ fn window_import_reports_and_preserves_dates_and_local_state() {
     assert_eq!(preview.report.skipped_dates, 1);
     let path = fresh_db("import-windows");
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    assert!(store.arc_favicon_backfill(FIXTURE.into()).unwrap().is_empty());
     let imported = store.import_arc_sidebar("test".into(), FIXTURE.into(), Some(windows.into()), None, None, None, None).unwrap();
     assert_eq!(imported.report, preview.report);
     let rows = &imported.snapshot.spaces[0].pinned;
     assert!(rows.iter().find(|r| r.id == "folder-docs").unwrap().collapsed);
+    assert!(!rows.iter().any(|r| r.id == "tab-spec"));
+    assert!(imported.favicon_profiles.iter().any(|profile|
+        profile.page_urls.iter().any(|url| url == "https://docs.example.com/spec")));
+    assert_eq!(store.arc_favicon_backfill(FIXTURE.into()).unwrap(), imported.favicon_profiles);
     assert_eq!(rows.iter().find(|r| r.id == "tab-a").unwrap().last_selected_at, Some(1_678_307_200_000));
     assert!(imported.snapshot.spaces[0].favorites.iter().find(|r| r.id == "tab-mail").unwrap().last_selected_at.is_some());
     drop(store);

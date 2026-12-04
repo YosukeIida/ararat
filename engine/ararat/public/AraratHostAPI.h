@@ -192,6 +192,9 @@ typedef struct {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (void)windowHost:(id<ARWindowHostAPI>)host
+    savedFaviconsChangedForProfile:(NSString*)directory
+                     changedHosts:(NSSet<NSString*>*)hosts;
 - (void)windowHost:(id<ARWindowHostAPI>)host captureSwitcherThumbnailsForTabs:(NSArray<id<ARTabAPI>>*)tabs;
 - (void)windowHost:(id<ARWindowHostAPI>)host reserveSwitcherThumbnailForTab:(id<ARTabAPI>)tab afterDelay:(NSTimeInterval)delay;
 - (void)windowHost:(id<ARWindowHostAPI>)host switcherThumbnailTrace:(NSDictionary<NSString*, id>*)event;
@@ -294,6 +297,16 @@ typedef struct {
         profileDirectory:(NSString*)directory
                completion:(void (^)(NSImage* _Nullable))completion
     NS_SWIFT_NAME(favicon(forPageURL:profileDirectory:completion:));
+- (void)importArcFaviconsFrom:(NSString*)arcDirectory
+             profileDirectory:(NSString*)directory
+                     pageURLs:(NSArray<NSString*>*)pageURLs
+                     backfill:(BOOL)backfill
+                   completion:(void (NS_SWIFT_MAIN_ACTOR ^)(BOOL))completion
+    NS_SWIFT_NAME(importArcFavicons(from:profileDirectory:pageURLs:backfill:completion:));
+- (void)checkFaviconHistoryRowsForPageURLs:(NSArray<NSString*>*)urls
+                         profileDirectory:(NSString*)directory
+                               completion:(void (NS_SWIFT_MAIN_ACTOR ^)(NSInteger))completion
+    NS_SWIFT_NAME(checkFaviconHistoryRows(forPageURLs:profileDirectory:completion:));
 - (double)checkZoomLevel;
 - (NSDictionary<NSString*, id>*)checkSiteClearResults;
 - (void)close;

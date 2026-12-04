@@ -339,7 +339,7 @@ func aMissingSidebarDirectoryStopsBeforeTheDefaultBrowserStep() throws {
     let model = OnboardingModel(storePath: directory.appendingPathComponent("onboarding.sqlite").path,
                                 workspace: WorkspaceAdapter(windowID: "onboarding"), arcDirectory: directory,
                                 detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: setter,
-                                workspaceChanged: {})
+                                workspaceChanged: { _ in })
     model.advance(); model.advance(); model.advance()
     #expect(model.stage == .checkingImport)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -372,7 +372,7 @@ func goingBackChecksTheArcFilesAgainAndIgnoresAbandonedChecks() async throws {
     let model = OnboardingModel(storePath: directory.appendingPathComponent("onboarding.sqlite").path,
                                 workspace: workspace, arcDirectory: directory,
                                 detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
-                                workspaceChanged: {})
+                                workspaceChanged: { _ in })
     func drainChecks() async {
         await withCheckedContinuation { continuation in
             workspace.enqueue({}) { _ in continuation.resume() }

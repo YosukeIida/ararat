@@ -4,7 +4,7 @@
 use ararat_core::import;
 use ararat_core::model::{Id, Item, ItemKind, Lifecycle, ProfileName, Space, Workspace};
 use ararat_core::storage::{Store, StoreError};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -237,6 +237,7 @@ impl WorkspaceStore {
     pub fn import_arc_sidebar(&self, window_id: String, json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
         self.admit(true)?;
         let (mut imported, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
+        let favicon_profiles = arc_favicon_profiles(&imported, imported.profile_names.keys().map(String::as_str));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let mut workspace = self.workspace.lock().unwrap();
         imported.profile_names.retain(|directory, _| {
@@ -271,7 +272,18 @@ impl WorkspaceStore {
         let view = workspace.clone();
         drop(workspace);
         self.store.flush()?;
-        Ok(ImportResult { snapshot: snapshot(view, &window_id), report: report.into() })
+        Ok(ImportResult { snapshot: snapshot(view, &window_id), report: report.into(), favicon_profiles })
+    }
+
+    pub fn arc_favicon_backfill(&self, sidebar: String) -> Result<Vec<ArcFaviconProfile>, CoreError> {
+        let (arc, _) = import::arc_sidebar(&sidebar, None, None, None, None, None)
+            .map_err(|error| CoreError::Import { message: error.0 })?;
+        let workspace = self.workspace.lock().unwrap();
+        let imported_spaces = arc.spaces.iter().map(|space| (&space.id, &space.profile)).collect::<std::collections::HashSet<_>>();
+        let profiles = workspace.spaces.iter().filter(|space| imported_spaces.contains(&(&space.id, &space.profile)))
+            .map(|space| space.profile.directory()).collect::<BTreeSet<_>>();
+        Ok(arc_favicon_profiles(&workspace, []).into_iter()
+            .filter(|profile| profiles.contains(profile.directory.as_str())).collect())
     }
 
     pub fn rename_profile(&self, window_id: String, directory: String, name: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1614,6 +1626,26 @@ impl From<import::ImportReport> for ImportReport {
 pub struct ImportResult {
     pub snapshot: WorkspaceSnapshot,
     pub report: ImportReport,
+    pub favicon_profiles: Vec<ArcFaviconProfile>,
+}
+
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct ArcFaviconProfile {
+    pub directory: String,
+    pub page_urls: Vec<String>,
+}
+
+fn arc_favicon_profiles<'a>(workspace: &'a Workspace, extra_profiles: impl IntoIterator<Item = &'a str>) -> Vec<ArcFaviconProfile> {
+    let mut profiles = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for directory in extra_profiles {
+        profiles.entry(directory).or_default();
+    }
+    for space in &workspace.spaces {
+        profiles.entry(space.profile.directory()).or_default().extend(import::space_favicon_pages(workspace, space));
+    }
+    profiles.into_iter().map(|(directory, pages)| ArcFaviconProfile {
+        directory: directory.into(), page_urls: pages.into_iter().map(str::to_string).collect(),
+    }).collect()
 }
 
 // Snapshots cross the FFI boundary instead of the core's types, so Swift cannot come to
@@ -1946,7 +1978,8 @@ impl From<ararat_core::live::ApplyOutcome> for LiveApplyOutcome {
 #[uniffi::export(default(local_state_json = None))]
 pub fn import_arc_sidebar(json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
     let (ws, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
-    Ok(ImportResult { snapshot: snapshot(ws, ""), report: report.into() })
+    let favicon_profiles = arc_favicon_profiles(&ws, ws.profile_names.keys().map(String::as_str));
+    Ok(ImportResult { snapshot: snapshot(ws, ""), report: report.into(), favicon_profiles })
 }
 
 // Arc's StorableLinkRouting.json on its own, for the pane and tests; the sibling import

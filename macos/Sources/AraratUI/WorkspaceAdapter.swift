@@ -86,6 +86,16 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         }, completion: completion)
     }
 
+    public func arcFaviconBackfill(directory: URL, completion: @escaping Completion<[ArcFaviconProfile]>) {
+        enqueue({
+            guard !self.isPrivate else { return [] }
+            let store = try self.opened()
+            guard !store.snapshot(windowId: self.windowID).spaces.isEmpty else { return [] }
+            let sidebar = try String(contentsOf: directory.appendingPathComponent("StorableSidebar.json"), encoding: .utf8)
+            return try store.arcFaviconBackfill(sidebar: sidebar)
+        }, completion: completion)
+    }
+
     func renameProfile(_ directory: String, name: String, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({ try self.opened().renameProfile(windowId: self.windowID, directory: directory, name: name) },
                 completion: completion)

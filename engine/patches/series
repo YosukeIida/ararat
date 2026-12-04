@@ -47,6 +47,8 @@ ararat/crash-lock-abandon.patch
 ararat/history-retention.patch
 ararat/history-bounded-text-query.patch
 ararat/history-import-last-visit.patch
+ararat/workspace-imported-favicons.patch
+ararat/arc-favicon-sql-tag.patch
 ararat/history-ordered-text-query.patch
 ararat/command-line-urls-hook.patch
 ararat/native-editor-ime.patch
