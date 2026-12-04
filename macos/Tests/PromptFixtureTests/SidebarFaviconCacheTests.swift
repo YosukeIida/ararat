@@ -269,26 +269,28 @@ struct SidebarFaviconCacheTests {
 
     @Test func savedFaviconChangeRetriesUnloadedMissesAndDiscardsOlderReplies() throws {
         let requests = FaviconRequests()
-        let missing = faviconRow("missing", "https://missing.test/")
-        let pending = faviconRow("pending", "https://pending.test/")
-        let known = faviconRow("known", "https://known.test/")
-        let rows = [missing, pending, known]
+        let missing = faviconRow("missing", "https://affected.test/missing")
+        let pending = faviconRow("pending", "https://AFFECTED.test/pending")
+        let known = faviconRow("known", "https://affected.test/known")
+        let unrelated = faviconRow("unrelated", "https://other.affected.test/")
+        let rows = [missing, pending, known, unrelated]
         let icon = NSImage(size: NSSize(width: 16, height: 16))
         _ = requests.images(rows)
-        try #require(requests.replies.count == 3)
+        try #require(requests.replies.count == 4)
         requests.replies[0](nil)
         requests.replies[2](icon)
+        requests.replies[3](nil)
 
-        #expect(requests.cache.invalidateMisses())
+        #expect(requests.cache.invalidateMisses(forHosts: ["affected.test"]))
         #expect(requests.images(rows)[known.id] === icon)
-        try #require(requests.urls == [missing.url!, pending.url!, known.url!, missing.url!, pending.url!])
+        try #require(requests.urls == rows.compactMap(\.url) + [missing.url!, pending.url!])
         requests.replies[1](icon)
         #expect(requests.images(rows)[pending.id] == nil)
-        requests.replies[3](icon)
         requests.replies[4](icon)
+        requests.replies[5](icon)
         #expect(requests.images(rows)[missing.id] === icon)
         #expect(requests.images(rows)[pending.id] === icon)
-        #expect(!requests.cache.invalidateMisses())
+        #expect(!requests.cache.invalidateMisses(forHosts: ["affected.test"]))
     }
 
     @Test func liveTabWinsAndLateReplyIsIgnored() {

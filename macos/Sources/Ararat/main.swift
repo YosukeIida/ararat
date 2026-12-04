@@ -413,8 +413,8 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   /// U27h: set for a Little Window; nil for every other page-only popup.
   var littleWindow: LittleWindowController?
   func isLittleWindow(forWindowHost host: any ARWindowHostAPI) -> Bool { littleWindow != nil }
-  func windowHost(_ host: any ARWindowHostAPI, savedFaviconsChangedForProfile profile: String) {
-    littleWindow?.savedFaviconsChanged(profile: profile)
+  func windowHost(_ host: any ARWindowHostAPI, savedFaviconsChangedForProfile profile: String, changedHosts: Set<String>) {
+    littleWindow?.savedFaviconsChanged(profile: profile, hosts: changedHosts)
   }
   var closeObserver: NSObjectProtocol?
   private var windowID: String?
@@ -1736,13 +1736,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
     }
     adapter.onWorkspaceChange = { [weak self] in self?.refreshOtherWindows() }
-    adapter.onSavedFaviconsChanged = { [weak self] profile in
+    adapter.onSavedFaviconsChanged = { [weak self] profile, hosts in
       guard let self, self.hasUsableHost else { return }
       if self.snapshot.spaces.first(where: { $0.id == self.snapshot.shownSpaceId })?.profileName == profile,
-         self.sidebarFaviconCache.invalidateMisses() {
+         self.sidebarFaviconCache.invalidateMisses(forHosts: hosts) {
         self.scheduleSidebarRowPresentation()
       }
-      self.commandPresenter?.faviconStoreChanged?(profile)
+      self.commandPresenter?.faviconStoreChanged?(profile, hosts)
     }
     adapter.onRowClose = { [weak self] id in self?.sidebar?.expectRowClose(id: id) }
     adapter.onQuitProfileSwitch = { [weak self] in self?.quitDuringProfileSwitch = self?.captureCheckRows() }
@@ -4601,7 +4601,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "onboarding" || mode == "screen-onboarding" { onboardingCheckTick(host, screen: mode == "screen-onboarding"); return }
     if mode == ArcFaviconCheck.mode {
       do {
-        if arcFaviconCheck == nil { arcFaviconCheck = try ArcFaviconCheck(runtime: self) }
+        if arcFaviconCheck == nil { arcFaviconCheck = try ArcFaviconCheck(runtime: self, host: host) }
         arcFaviconCheck?.tick(self, host: host)
       } catch {
         finishBrowserCheck(ok: false, values: ["error": String(describing: error)])

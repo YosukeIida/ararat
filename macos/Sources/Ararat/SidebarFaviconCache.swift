@@ -29,11 +29,12 @@ final class SidebarFaviconCache {
     }
 
     @discardableResult
-    func invalidateMisses() -> Bool {
+    func invalidateMisses(forHosts hosts: Set<String>) -> Bool {
         let previousCount = entries.count
-        entries = entries.filter { _, entry in
+        entries = entries.filter { url, entry in
             if case .resolved(_?) = entry { return true }
-            return false
+            guard let host = URL(string: url)?.host(percentEncoded: false) else { return true }
+            return !hosts.contains(host.lowercased())
         }
         return entries.count != previousCount
     }
@@ -122,8 +123,8 @@ extension CommandBarPresenter {
             }
             return images
         }
-        faviconStoreChanged = { [weak view] directory in
-            guard caches[directory]?.invalidateMisses() == true else { return }
+        faviconStoreChanged = { [weak view] directory, hosts in
+            guard caches[directory]?.invalidateMisses(forHosts: hosts) == true else { return }
             view?.sync()
         }
     }

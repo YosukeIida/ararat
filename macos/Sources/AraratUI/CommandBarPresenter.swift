@@ -147,7 +147,7 @@ public final class CommandBarPresenter: NSObject, NSWindowDelegate {
         panel.setFrame(frame, display: visible)
     }
 
-    public var faviconStoreChanged: ((String) -> Void)?
+    public var faviconStoreChanged: ((_ profile: String, _ hosts: Set<String>) -> Void)?
 
     private func finish() {
         _ = view.faviconImages([], {})

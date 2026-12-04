@@ -69,6 +69,7 @@
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/history/core/browser/history_types.h"
+#include "components/history/core/browser/url_database.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
@@ -4808,11 +4809,21 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (history) {
     __weak ARWindowHost* weak_host = self;
     saved_favicon_observations_.Observe(history, base::BindRepeating(^(
-        const std::set<GURL>&, const GURL&) {
+        const std::set<GURL>& page_urls, const GURL&) {
       ARWindowHost* host = weak_host;
       id<ARWindowHostDelegate> delegate = host.delegate;
-      if ([delegate respondsToSelector:@selector(windowHost:savedFaviconsChangedForProfile:)]) {
-        [delegate windowHost:host savedFaviconsChangedForProfile:directory];
+      if (page_urls.empty() ||
+          ![delegate respondsToSelector:@selector(windowHost:savedFaviconsChangedForProfile:changedHosts:)]) {
+        return;
+      }
+      NSMutableSet<NSString*>* hosts = [NSMutableSet set];
+      for (const GURL& changed_url : page_urls) {
+        if (changed_url.has_host()) {
+          [hosts addObject:base::SysUTF8ToNSString(changed_url.HostNoBracketsPiece())];
+        }
+      }
+      if (hosts.count) {
+        [delegate windowHost:host savedFaviconsChangedForProfile:directory changedHosts:hosts];
       }
     }));
   }
@@ -4878,6 +4889,44 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
           }))) {
     completion(NO);
   }
+}
+
+- (void)checkFaviconHistoryRowsForPageURLs:(NSArray<NSString*>*)urls
+                         profileDirectory:(NSString*)directory
+                               completion:(void (^)(NSInteger))completion {
+  auto* args = base::CommandLine::ForCurrentProcess();
+  if (args->GetSwitchValueASCII("ararat-check") != "onboarding" ||
+      !args->HasSwitch("ararat-arc-favicons") || [self isPrivateWindow]) {
+    completion(-1);
+    return;
+  }
+  auto* window = core_->windowForProfile(base::SysNSStringToUTF8(directory));
+  auto* service = window && !window->browser()->IsDeleteScheduled()
+                      ? HistoryServiceFactory::GetForProfile(window->browser()->GetProfile(),
+                                                            ServiceAccessType::IMPLICIT_ACCESS)
+                      : nullptr;
+  if (!service) {
+    completion(-1);
+    return;
+  }
+  std::vector<GURL> pages;
+  for (NSString* url in urls) {
+    pages.emplace_back(base::SysNSStringToUTF8(url));
+  }
+  service->ScheduleDBTaskForUI(base::BindOnce(
+      [](const std::vector<GURL>& pages, base::OnceCallback<void(NSInteger)> done,
+         history::HistoryBackend*, history::URLDatabase* db) {
+        NSInteger rows = 0;
+        if (db) {
+          for (const GURL& page : pages) {
+            if (db->GetRowForURL(page, nullptr)) {
+              ++rows;
+            }
+          }
+        }
+        std::move(done).Run(db ? rows : -1);
+      },
+      std::move(pages), base::BindPostTaskToCurrentDefault(base::BindOnce(completion))));
 }
 
 - (double)checkZoomLevel {

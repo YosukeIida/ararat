@@ -18,7 +18,7 @@ std::optional<favicon_base::FaviconUsageDataList> ReadDatabase(
     bool verify_copy) {
   sql::Database db(
       sql::DatabaseOptions().set_read_only(true).set_exclusive_locking(false),
-      "Thumbnail");
+      "AraratArcFavicons");
   if (!db.Open(path)) {
     return std::nullopt;
   }
