@@ -88,8 +88,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   current page card; autofill save bubbles (address, card) come through our handler. Hidden checks
   `permissions`, `dialogs` (incl. a resize), `protocol`, `autofill` need `--disable-features=SystemNotifications`.
   WebAuthn is screen-only (Bluetooth may be touched before the dialog; no `NSBluetoothAlwaysUsageDescription`).
-  - Open: verify that the AppKit traffic lights stay hidden after resizing and entering full screen.
-    `--ararat-screen=quit` checks them once before closing the window.
 - Phase 3 U11 done (hidden checks): two profiles share one window; showing a space loads its profile and
   creates that profile's Browser in the host (one Browser per profile per host), extension windows APIs see
   each profile's own windows, off-the-record Browsers are hosted, Chrome's session restore is off for every
@@ -127,6 +125,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
     window closes while its downloads continue, and `download-close` covers both since p5dl.
   - Recorded for later units: `OnClosingAllBrowsers(false)` is a broadcast (multi-window); the
     quit-with-apps path never resets `closing_all_` (U10/U11).
+  - Open: verify that the AppKit traffic lights stay hidden after resizing and entering full screen.
+    `--ararat-screen=quit` checks them once before closing the window.
 - Phase 3 U8 done, so the vertical slice (U1–U8) is complete. The compositor was measured on screen
   (§4.6 table) and **C1 stays**: tab switch 2 ms median vs 15 ms for C2. The tooling is
   `--ararat-compositor=c1|c2` and `--ararat-measure=switch|background|occlusion|resize|display`
