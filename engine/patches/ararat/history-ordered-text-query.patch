@@ -189,7 +189,7 @@ index 794aa61..721cb75 100644
    // Performs a brute force search over the database to find any host names that
    // match the `hostname_suffix` string. Returns any matches.
 diff --git a/components/history/core/browser/history_backend_unittest.cc b/components/history/core/browser/history_backend_unittest.cc
-index f029e96..bf87b83 100644
+index f029e96..8443c10 100644
 --- a/components/history/core/browser/history_backend_unittest.cc
 +++ b/components/history/core/browser/history_backend_unittest.cc
 @@ -503,6 +503,31 @@ class HistoryBackendTest : public HistoryBackendTestBase {
@@ -200,7 +200,7 @@ index f029e96..bf87b83 100644
 +                            const QueryOptions& options) {
 +    QueryResults reference;
 +    backend_->QueryHistoryText(query, options, &reference, false);
-+    const auto actual = backend_->QueryHistory(query, options);
++    auto actual = backend_->QueryHistory(query, options);
 +    ASSERT_EQ(actual.size(), reference.size());
 +    EXPECT_EQ(actual.reached_beginning(), reference.reached_beginning());
 +    for (size_t i = 0; i < actual.size(); ++i) {
