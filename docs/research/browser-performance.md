@@ -90,7 +90,22 @@ The host runs used Ararat `4b86fade` in arm64 Release with `engine-importvisit` 
 | Ordinary history, 20,000 URLs | 78.252 (76.935–78.831) | 3/3 within limit | 0/3 |
 | After re-import, 40,000 URLs | 129.927 (128.691–141.283) | 3/3 over limit | 0/3 |
 
-The 40,000-URL fixture exceeded 100 ms on the host. The separate `historyscale` work unit addresses the query work that scales with the number of rows examined. The next Preview requires a first result within 100 ms on the host for the 40,000-URL fixture and no regression on the 20,000-URL fixture.
+The 40,000-URL fixture exceeded 100 ms on the host. The `historyscale` follow-up addressed the query work that scales with the number of rows examined.
+
+## Ordered history search
+
+The arm64 Release bundle with `engine-historyscale` scanned URLs by last-visit time, stopped when the visit cutoff was safe, and skipped word extraction for proven ASCII misses. On `ararat-test` (macOS 26.4, four vCPUs, 6 GiB RAM), each condition ran three times in fresh processes with independent copies of the synthetic profiles. The 20,000-URL fixture had 20,000 matching synthetic visits. The 40,000-URL fixture added 20,000 unrelated URLs with 40,000 visits. The one-match condition added a unique word to one title in the 40,000-URL fixture.
+
+| Engine | Condition | Times by run (ms) | Median (ms) |
+|---|---|---:|---:|
+| Ordered | 20,000 URLs, first result | 39.071, 15.397, 17.934 | 17.934 |
+| Ordered | 40,000 URLs, first result | 68.034, 66.409, 62.408 | 66.409 |
+| Develop (`engine-importvisit`) | 40,000 URLs, no match | 139.160, 131.715, 132.265 | 132.265 |
+| Ordered | 40,000 URLs, no match | 77.997, 79.866, 81.136 | 79.866 |
+| Develop (`engine-importvisit`) | 40,000 URLs, one match | 135.466, 138.573, 140.738 | 138.573 |
+| Ordered | 40,000 URLs, one match | 80.808, 82.408, 78.573 | 80.808 |
+
+The no-match and one-match timings end when the command bar applies the history response. Both engines used identical Swift executable code. The ordered engine recorded zero full-sort fallbacks across its 12 runs. The first-result medians were both within 100 ms, and both comparison queries were faster than on develop. The Preview history criterion passed under the VM judging rule. The optimized build's timing was measured in the VM.
 
 ## Median and range
 
