@@ -108,6 +108,9 @@ pub struct KeyBinding {
 impl Workspace {
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
         let mut claimed = Vec::new();
+        if let Some(hot_key) = &self.little_window_device.hot_key {
+            claimed.push(hot_key.combination.clone());
+        }
         commands().into_iter().map(|command| {
             let key = self.assigned_key(&command);
             let conflicting = key.as_ref().is_some_and(|key| claimed.contains(key));
@@ -130,6 +133,9 @@ impl Workspace {
     pub fn set_key_binding(&mut self, id: &str, key: Option<KeyCombination>) -> Result<Vec<Op>, EditError> {
         let command = command(id)?;
         let key = key.map(|key| key.validated(command.default_key.as_ref())).transpose()?;
+        if self.little_window_device.hot_key.as_ref().is_some_and(|hot_key| Some(&hot_key.combination) == key.as_ref()) {
+            return Err(EditError("Used by New Little Window (global)".into()));
+        }
         Ok(self.assign_key_binding(command, key))
     }
 

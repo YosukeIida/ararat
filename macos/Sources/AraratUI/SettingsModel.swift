@@ -776,6 +776,9 @@ public final class SettingsModel: ObservableObject {
             case .success:
                 self.littleWindowHotKey = value
                 self.registerHotKey(value, generation: generation)
+                self.keyBindings.load { [weak self] result in
+                    if case .failure(let error) = result { self?.report(error) }
+                }
             case .failure(let error):
                 self.littleWindowHotKey = previous
                 self.report(error)
@@ -1374,12 +1377,10 @@ public final class SettingsModel: ObservableObject {
     /// The display (key caps, "None", right-click Reset/Remove, click-to-record) is reused from Cra's MIT
     /// `Sources/Cra/UI/Settings/ShortcutsPane.swift`. Internal so tests can build rows from synthesized tables.
     static func shortcutRows(_ table: [KeyBinding]) -> [Row] {
-        let holder = { (key: KeyCombination, loser: String) -> String? in
-            table.first { $0.key == key && $0.command != loser && $0.conflicting == false }?.title
-        }
         return table.map { binding in
             var subtitle = binding.description
-            if binding.conflicting, let assigned = binding.assignedKey, let holder = holder(assigned, binding.command) {
+            if binding.conflicting, let assigned = binding.assignedKey {
+                let holder = table.first { $0.key == assigned }?.title ?? "New Little Window (global)"
                 subtitle += " Conflicting: \(SidebarTooltip.display(for: assigned)) is held by \(holder)."
             }
             return Row(id: "shortcut-\(binding.command)", pane: .shortcuts, title: binding.title, subtitle: subtitle,
