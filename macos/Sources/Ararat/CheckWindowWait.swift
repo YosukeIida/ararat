@@ -71,18 +71,22 @@ enum CheckWindowWait {
     }
 
     private static func foreignFocus() -> String? {
-        let front = NSWorkspace.shared.frontmostApplication
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] ?? []
-        let identity = foreignWindow(in: windows, frontPID: front?.processIdentifier,
-                                     frontName: front?.localizedName ?? front?.bundleIdentifier,
-                                     ownPID: ProcessInfo.processInfo.processIdentifier)
+        let identity = foreignWindow()
         guard let owner = identity.owner else { return nil }
         return describe(owner: owner, title: identity.title, key: nil, active: false)
     }
 
+    static func foreignWindow() -> (owner: String?, title: String?, isOnScreen: Bool) {
+        let front = NSWorkspace.shared.frontmostApplication
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return foreignWindow(in: windows, frontPID: front?.processIdentifier,
+                             frontName: front?.localizedName ?? front?.bundleIdentifier,
+                             ownPID: ProcessInfo.processInfo.processIdentifier)
+    }
+
     static func foreignWindow(in windows: [[String: Any]], frontPID: Int32?, frontName: String?, ownPID: Int32)
-        -> (owner: String?, title: String?) {
+        -> (owner: String?, title: String?, isOnScreen: Bool) {
         let ownerPID = kCGWindowOwnerPID as String
         let ownerName = kCGWindowOwnerName as String
         let foreignPID = frontPID == ownPID ? nil : frontPID
@@ -97,7 +101,7 @@ enum CheckWindowWait {
             }
         }
         return ((window?[ownerName] as? String) ?? (foreignPID == nil ? nil : frontName),
-                window?[kCGWindowName as String] as? String)
+                window?[kCGWindowName as String] as? String, window != nil)
     }
 
     static func describe(owner: String?, title: String?, key: Int?, active: Bool) -> String {
