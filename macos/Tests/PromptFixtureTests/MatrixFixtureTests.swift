@@ -1949,6 +1949,40 @@ func pendingProfileOpenIsWithdrawnOrRejectedWhenItsCommandChanges() async throws
 }
 
 @Test @MainActor
+func cancelledQuitReopensTheStoredSelection() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "quit", card: NSView(), session: session)
+    let (fake, host) = matrixFake()
+    fake.deferOpen = true
+    engine.attach(host)
+    defer { engine.shutdown() }
+    var displayed: String?
+    engine.onSnapshot = { displayed = $0.selectedId }
+    let url = "https://example.test/"
+    let item = try session.queue.sync { try #require(session.store?.createTab(windowId: "quit", url: url).selectedId) }
+    engine.select(id: item, url: url)
+    try await matrixWait { fake.opened.count == 1 }
+
+    fake.closingAll = true
+    engine.windowHostWillBeginClosing(host)
+    #expect(fake.pendingOpens.isEmpty)
+    #expect(session.queue.sync { session.store?.snapshot(windowId: "quit").selectedId } == nil)
+    #expect(session.queue.sync { session.store?.selectedItem(windowId: "quit") } == item)
+
+    fake.closingAll = false
+    fake.deferOpen = false
+    engine.windowHostClosingAllCancelled(host)
+    try await matrixWait { fake.opened.count == 2 }
+    #expect(fake.active == item)
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: "quit", epoch: 1, rev: 0, command: fake.opened[1]))
+    try await matrixWait { displayed == item }
+    #expect(session.queue.sync { session.store?.selectedItem(windowId: "quit") } == item)
+}
+
+@Test @MainActor
 func restoredSelectionIsRevalidatedWhenDeferredOpenDrains() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

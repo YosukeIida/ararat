@@ -1206,17 +1206,19 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         setSelectionClosed(false)
         handoffGeneration += 1
         let profile = host.profileDirectory()
-        let snapshot: WorkspaceSnapshot? = queue.sync {
-            guard let store = self.store else { return nil }
-            do { return try Self.snapshotAfterCloseCancellation(store: store, windowID: windowID, forcedProfile: profile) }
-            catch { report(error); return store.snapshot(windowId: windowID) }
+        let (snapshot, selectedId): (WorkspaceSnapshot?, String?) = queue.sync {
+            guard let store = self.store else { return (nil, nil) }
+            let snapshot: WorkspaceSnapshot
+            do { snapshot = try Self.snapshotAfterCloseCancellation(store: store, windowID: windowID, forcedProfile: profile) }
+            catch { report(error); snapshot = store.snapshot(windowId: windowID) }
+            return (snapshot, store.selectedItem(windowId: windowID))
         }
         guard let snapshot, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }) else { return }
         host.setWorkspacePageHidden(true)
         guard host.setProfileDirectory(space.profileName) else { return }
         invalidateSelection()
         MainActor.assumeIsolated { deliverIfCurrent(snapshot) }
-        if let id = snapshot.selectedId,
+        if let id = selectedId,
            let row = (space.today + space.pinned + space.favorites).first(where: { $0.id == id }),
            let url = row.url { select(id: id, url: url) }
     }
