@@ -40,9 +40,15 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   print JSON before teardown and name failed conditions; the window calls
   `TearDownPreBrowserWindowDestruction()` first (latent use-after-free on 157, crash on 158). All 92 VM runs
   pass with exit 0.
+- On `f1b5f850` with `engine-historyscale`, `--ararat-screen=links` passed 4/4 and `--ararat-screen=quit`
+  passed 11/11 in `ararat-test`, both with exit 0. Each ran once for pass/fail while a separate engine
+  build ran on the host.
 - VM runner reboots `ararat-test` before each run: after ~10 h its paravirtual GPU wedges the GPU process at
   exit (teardown watchdog, exit 2) and checks slow down; a fresh guest runs the full suite in minutes.
   `exit.sh` passes `TOOLCHAINS` because xcrun stopped resolving the installed Metal toolchain (2026-11-10).
+  The guest's standalone screenshot pre-check returned `could not create image from display`. This had
+  no effect on the two passing runs. `links` captures a screenshot only on timeout, and `quit` has no
+  screenshot step.
 - vmkeys (d46224a): a late selection report no longer selects a tab outside the shown space (core
   re-activates the selected tab); keyboard checks wait for their own selection to apply.
 - focusnone (a3cafc3): extensions get `windows.onFocusChanged(WINDOW_ID_NONE)` when Ararat loses focus.
@@ -88,8 +94,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   Browser and the startup pref is pinned to Chrome's default. Quit and close ask every hosted profile's
   beforeunload; a cancel that switched the shown profile writes that switch like a normal one. Our window's
   command handler forwards every command to AppController (validation too), except New Tab on an empty
-  Browser (`chrome::NewTab`) and Search the Web (dropped until U16). `--ararat-screen=profiles`, `quit` and
-  `links` have not been run (screen locked).
+  Browser (`chrome::NewTab`) and Search the Web (dropped until U16). The locked screen kept
+  `--ararat-screen=profiles` from running at this stage.
 - Phase 3 U10 done (hidden checks): the Browser-constructor factory is always on. Default-profile
   (the shown space's profile) TYPE_NORMAL Browsers get a second app window, TYPE_POPUP a page-only popup
   host with no rows; DevTools, app/extension windows, PiP, off-the-record and other profiles stay stock and
@@ -99,9 +105,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   adoption leaves the selection alone. Window records carry `changed_at`: close deletes, quit keeps, launch
   and reopen adopt the newest kept one. `GetThemeProvider` now returns the profile's (the NTP crashed).
   Checks `newtab`, `popup`, `menu`, `deferred` pass with every earlier check.
-  - Open: `--ararat-screen=links` and `--ararat-screen=quit` not yet run (screen locked); the popup check
-    loads `about:blank` (renderer-initiated `data:` popups are blocked by Chrome), so a real page loading in
-    a popup host is shown only on screen.
+  - The hidden popup check loads `about:blank` because Chrome blocks renderer-initiated `data:` popups.
+    `--ararat-screen=links` checks a loaded page in a visible popup host.
   - Recorded: second-launch URL arguments are dropped under `--no-startup-window` (phase 5); openURLs
     bypasses `safeProfileForNewWindows` (U11); a navigation flag can be lost if the core drops a
     transaction.
@@ -115,9 +120,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   full-size with the sidebar's traffic lights (shared with the harness `BrowserWindow`). ⌘ key equivalents
   from a focused page go to the main menu. Checks `quit`, `quit-cancel`, `close` pass; `started` runs
   without `--no-startup-window`.
-  - Open: `--ararat-screen=quit` (⌘Q from the page, the real beforeunload `NSAlert`, sidebar top-row
-    clicks under the titlebar, AppKit lights hidden after resize and full screen) not yet run: the screen
-    was locked at the exit.
   - Window close with a download running: the last private window shows Chromium's download
     confirmation (`ararat_browser_window.cc` `ConfirmBrowserCloseWithPendingDownloads`), a regular
     window closes while its downloads continue, and `download-close` covers both since p5dl.
