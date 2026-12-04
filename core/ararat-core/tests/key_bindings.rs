@@ -1,10 +1,57 @@
 use ararat_core::key_bindings::{commands, KeyCombination};
-use ararat_core::model::{Kind, Op, Record, Workspace};
+use ararat_core::model::{Kind, LittleWindowHotKey, Op, Record, Workspace};
 use ararat_core::storage::Store;
 use rusqlite::Connection;
 
 fn command(key: &str) -> KeyCombination {
     KeyCombination { key: key.into(), command: true, control: false, option: false, shift: false }
+}
+
+#[test]
+fn reset_keeps_the_global_shortcut_out_of_the_effective_bindings() {
+    let mut ws = Workspace::default();
+    let key = command("s");
+    ws.set_key_binding("toggle_sidebar", None).unwrap();
+    ws.set_little_window_hot_key(Some(LittleWindowHotKey { key_code: 1, combination: key.clone() }));
+    ws.reset_key_binding("toggle_sidebar").unwrap();
+    assert_eq!(ws.key_binding("toggle_sidebar").unwrap(), None);
+    assert!(ws.key_bindings().iter().any(|row| row.command.id == "toggle_sidebar" && row.conflicting));
+    assert!(!ws.key_binding_overrides.contains_key("toggle_sidebar"));
+    ws.set_little_window_hot_key(None);
+    assert_eq!(ws.key_binding("toggle_sidebar").unwrap(), Some(key));
+}
+
+#[test]
+fn reset_all_keeps_the_global_shortcut_out_of_the_effective_bindings() {
+    let mut ws = Workspace::default();
+    ws.set_key_binding("toggle_sidebar", None).unwrap();
+    ws.set_key_binding("new_tab", None).unwrap();
+    ws.set_little_window_hot_key(Some(LittleWindowHotKey { key_code: 1, combination: command("s") }));
+    ws.reset_all_key_bindings();
+    assert_eq!(ws.key_binding("toggle_sidebar").unwrap(), None);
+    assert!(ws.key_bindings().iter().any(|row| row.command.id == "toggle_sidebar" && row.conflicting));
+    assert_eq!(ws.key_binding("new_tab").unwrap(), Some(command("t")));
+    assert!(ws.key_binding_overrides.is_empty());
+}
+
+#[test]
+fn synced_assignment_conflicts_only_on_the_device_holding_the_global_shortcut() {
+    let mut local = Workspace::default();
+    let mut remote = Workspace::default();
+    remote.set_little_window_hot_key(None);
+    let key = LittleWindowHotKey::default_shortcut().combination;
+    for op in remote.set_key_binding("toggle_library", Some(key.clone())).unwrap() {
+        local.apply(&op);
+    }
+    assert_eq!(remote.key_binding("toggle_library").unwrap(), Some(key.clone()));
+    assert_eq!(local.key_binding("toggle_library").unwrap(), None);
+    assert!(local.key_bindings().iter().any(|row| row.command.id == "toggle_library" && row.conflicting));
+    assert_eq!(local.key_binding_overrides.get("toggle_library"), Some(&Some(key.clone())));
+    let uppercase = KeyCombination { key: "N".into(), ..key.clone() };
+    assert_eq!(local.set_key_binding("toggle_sidebar", Some(uppercase)).unwrap_err().0,
+               "Used by New Little Window (global)");
+    local.set_little_window_hot_key(None);
+    assert_eq!(local.key_binding("toggle_library").unwrap(), Some(key));
 }
 
 #[test]

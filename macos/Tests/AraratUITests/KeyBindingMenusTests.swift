@@ -38,14 +38,15 @@ private final class ShortcutTarget: NSObject {
 }
 
 @Test @MainActor
-func shiftedCoreMenuShortcutMatchesTheNativeKeyEvent() throws {
+func applyingShiftedMenuShortcutMatchesOnlyTheShiftedEvent() throws {
     _ = NSApplication.shared
     let target = ShortcutTarget()
     let menu = NSMenu()
     let item = menu.addItem(withTitle: "Toggle Library", action: #selector(ShortcutTarget.toggle(_:)), keyEquivalent: "")
     item.target = target
-    let key = try #require(defaultKeyBindings().first { $0.command == "toggle_library" }?.key)
-    KeyBindingsModel.setCoreMenuShortcut(key, on: item)
+    item.identifier = NSUserInterfaceItemIdentifier("toggle_library")
+    KeyBindingsModel.apply(defaultKeyBindings(), to: menu)
+    #expect(item.keyEquivalent == "L" && item.keyEquivalentModifierMask == [.command])
     let event = try routingEvent(keyCode: 37, characters: "l", charactersIgnoringModifiers: "L", flags: [.command, .shift])
     #expect(menu.performKeyEquivalent(with: event))
     #expect(target.calls == 1)
@@ -91,6 +92,28 @@ private func openBindings(_ directory: URL) async throws -> (WorkspaceAdapter, W
         adapter.open(path: directory.appendingPathComponent("keys.sqlite").path, json: { json }, windowsJSON: { nil }, keyBindingsJSON: { nil }, linkRoutingJSON: { nil }, completion: $0)
     }
     return (adapter, snapshot)
+}
+
+@Test @MainActor
+func resettingToTheGlobalShortcutShowsAConflictWithoutInstallingAMenuKey() async throws {
+    _ = NSApplication.shared
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let (adapter, _) = try await openBindings(directory)
+    let model = KeyBindingsModel(adapter: adapter)
+    let menu = NSMenu()
+    let item = menu.addItem(withTitle: "Toggle Sidebar", action: nil, keyEquivalent: "")
+    item.identifier = NSUserInterfaceItemIdentifier("toggle_sidebar")
+    model.register(menu)
+    try await bindingValue { model.set(command: "toggle_sidebar", key: nil, completion: $0) }
+    let hotKey = LittleWindowHotKey(keyCode: 1, key: "s", command: true, control: false, option: false, shift: false)
+    try await bindingValue { adapter.setLittleWindowHotKey(hotKey, completion: $0) }
+    try await bindingValue { model.reset(command: "toggle_sidebar", completion: $0) }
+    #expect(item.keyEquivalent.isEmpty)
+    let row = try #require(SettingsModel.shortcutRows(model.bindings).first { $0.command == "toggle_sidebar" })
+    #expect(row.conflicting && row.keys == ["⌘", "S"])
+    #expect(row.subtitle.contains("New Little Window (global)"))
+    _ = try await bindingValue { adapter.shutdown(completion: $0) }
 }
 
 @Test @MainActor
