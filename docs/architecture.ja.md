@@ -95,10 +95,10 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 ### 4.2 ベースとパッチの管理
 
 - クリーンな Chromium の revision とベースのパッチセットは、`engine/build-inputs.toml` で別々に固定する。
-- ベースは ungoogled-chromium とする（オーナーの選択、2026-11-04。Helium と比べた理由は 1 節）。ungoogled-chromium の全パッチを、維持・スキップ・対抗パッチのいずれかに分け、セキュリティ上の帰結を記した一覧は `docs/research/ungoogled-inventory.md` の 8 節にある。phase 2 では、選択した upstream のパッチと、こちらのパッチ（component updater を保つ対抗パッチは同 8.6 節、もう一方は ScreenAI の sandbox パラメータを除く `ararat/remove-screenai-sandbox-parameter.patch`）をビルドする。評判のソース（14）をオーナーが決めるまで、Google Safe Browsing をビルドに残すので、9 の拡張の kill switch は有効のままである。ドメインの置き換えとバイナリの削除は行わない（我々の規則、暫定）。固定する版は、phase 2 で 1 回計測したリベース（後述）の後の 157.0.8103.39 である。
+- ベースは ungoogled-chromium とする（オーナーの選択、2026-11-04。Helium と比べた理由は 1 節）。ungoogled-chromium の全パッチを、維持・スキップ・対抗パッチのいずれかに分け、セキュリティ上の帰結を記した一覧は `docs/research/ungoogled-inventory.md` の 8 節にある。phase 2 では、選択した upstream のパッチと、こちらのパッチ（component updater を保つ対抗パッチは同 8.6 節、もう一方は ScreenAI の sandbox パラメータを除く `ararat/remove-screenai-sandbox-parameter.patch`）をビルドする。評判のソース（14）をオーナーが決めるまで、Google Safe Browsing をビルドに残すので、9 の拡張の kill switch は有効のままである。ドメインの置き換えとバイナリの削除は行わない（我々の規則、暫定）。Chromium 158.0.8127.107 と ungoogled-chromium の汎用パッチのタグ 158.0.8127.107-1 を固定する。
 - それまでは Helium を暫定のベースとしていた。一覧やリベースで ungoogled-chromium の手間が見込みより大きいと分かった場合は、Helium を比較の候補とし、Ardia に倣ってこちらの選択と衝突するものをスキップする（Ardia ledger 1.2）。
 - パッチの順序の唯一の正本は `engine/patches/series` である。パッチ名は関心事を表し、順序を示す接頭辞は付けない。
-- パッチの実体は、固定した ungoogled のコミットから `engine/patches/ungoogled/{generic,macos}/` に取り込み、両プロジェクトの BSD-3 の LICENSE も合わせて置く。generic のパッチは、ungoogled-chromium の 157 向けの pull request（#4032、2026-11-04 に merge、タグ `157.0.8103.38-1`。merge コミットは取り込み済みの head と同一なので、取り込み直しは不要）の head からバイト単位で同一のまま取り込む。macOS のパッチは 156 の macOS のコミットから取り込み、`disable-crashpad-handler.patch` だけを手で 157 に当て直した。コミットの一覧は `engine/patches/README.md` にある。`engine/patches/ararat/` はこちらのパッチを置く場所である（我々の規則）。
+- パッチの実体は、固定した ungoogled のコミットから `engine/patches/ungoogled/{generic,macos}/` に取り込み、両プロジェクトの BSD-3 の LICENSE も合わせて置く。generic のパッチは ungoogled-chromium のタグ 158.0.8127.107-1 とバイト単位で一致する。macOS のパッチは156のmacOS向けコミットに由来し、`disable-crashpad-handler.patch` は手作業で移植した。コミットの一覧は `engine/patches/README.md` にある。`engine/patches/ararat/` はこちらのパッチを置く場所である（我々の規則）。
 - `series` 全体を適用・検証するのは `engine/scripts/` の bash スクリプト群である: `env.sh` が共通の環境とユーティリティを担い、`fetch` がタグの取得と DEPS 同期、`apply` がリセットと no fuzz の系列適用に加えてレイヤーのコピー（`engine/ararat/` → `src/ararat/core/`、`engine/chrome/` → `src/chrome/browser/ararat/`）、`series-check` が系列のバイトとコピーされたレイヤーの検証、`gen` が args と GN の生成、`build` がロックと autoninja、`smoke` が headless 確認（我々の規則）。
 - `series-check` は、系列が触る全ファイルとコピーされたレイヤーのファイルの SHA-256 を、前回の正常な apply で記録したマニフェスト（`engine/patch-state.sha256`, `engine/` にコミットする）と、読み取り専用で比較し、コピー先のレイヤーディレクトリの余分なファイルも拒否する。リセットも適用もせず、マニフェストが別の series のために記録されたものであるときも拒否する。エンジンのビルドの前に毎回実行する。`build` は自身の前にこれを実行し、1 バイトでも違えば、ツリーに触れずに「`apply` を実行せよ」と言って止まる。`build` はリセットも再適用もしない（我々の規則）。
 - `apply` は、パッチ済みのファイルをディスク上のバイトと違うときにだけ書く。ツリーが前回の正常な apply のバイトに一致し、series も変わっていなければ何も書かず、mtime をすべてそのままにする。そうでなければツリーを pristine にリセットし（src と系列が触るすべての DEPS リポジトリ）、series を順に fuzz なしで適用し、マニフェストを書き直す。最初の失敗でパッチ名とファイル名を出して止まり、ツリーを半適用ではなくリセット済みで残す（我々の規則）。
@@ -258,7 +258,7 @@ Ararat が保存レコードを引き継がずに通常ウィンドウを開く�
 
 ### 4.7 ビルドと成果物の同一性
 
-- ビルドはリポジトリ外に置き、`~/chromium-build`（固定している Chromium の版、157.0.8103.39）と `~/chromium-build-next`（試行中の次の版、2026-11-16 時点で 158.0.8127.18）を使う。通常の作業中はインクリメンタルビルドのみを行う。ディスクを空けるためにどちらのディレクトリも削除しない。ビルドを実行していないときも同じである。削除したツリーを戻すには、再取得（約 20 分）とフルビルド（1〜1.5 時間）が必要になる。
+- ビルドはリポジトリ外に置き、`~/chromium-build`（既存のビルドルート）と `~/chromium-build-next`（既存ルートを切り替える前に158.0.8127.107を検証するルート）を使う。通常の作業中はインクリメンタルビルドのみを行う。ディスクを空けるためにどちらのディレクトリも削除しない。ビルドを実行していないときも同じである。削除したツリーを戻すには、再取得（約 20 分）とフルビルド（1〜1.5 時間）が必要になる。
 - Ardia の数値: M5 Pro で初回ビルドに約 2〜2.5 時間、インクリメンタルビルドに約 7 分（コンパイルと ThinLTO の再リンク）、ディスクは約 45 GB。こちらの数値（2026-11-04、Mac Studio M3 Ultra、28 コア。素の Chromium 157.0.8103.39 の Release で `symbol_level=0` とプロプライエタリのコーデックを有効にし、ThinLTO と PGO は使わない。テストの席と CPU を分け合っていた）: 浅いソースの取得に 9.5 分、依存の取得に約 9 分（gclient の既定の並列数では googlesource が 429 を返し、`-j 4` で通った）、初回ビルドに 1 時間 16 分（57,508 手順）、`chrome/browser/ui/browser.cc` を変えた後のインクリメンタルビルドに 36 秒、ディスクは 39 GB。エンジンのビルドは nix の devshell の外で行う。devshell の `MACOSX_DEPLOYMENT_TARGET` が Chromium の rustc に渡り、ビルド用のツールのリンクを壊すからである。
 - phase 2 の正式なビルド（2026-11-05、同じ機体。`engine/args.gn` は official、ThinLTO、`chrome_pgo_phase=0`、Xcode 27.2、series は 27 件）: 156.0.8078.79 の初回のフルビルドは、リンクエラーで止まるまでに 1 時間 31 分（56,691 手順）であった。series にパッチを 1 本足すと、当たっているファイルをすべて戻して書き直すため、再ビルドに 3,343 秒（50,522 手順）かかった。`chrome/browser/ui/browser.cc` を変えた後のインクリメンタルビルドは 155 秒（6 手順で、ほとんどが ThinLTO の再リンク）、`out/Ararat` は 24 GB である。157.0.8103.39 のフルビルドは 4,821 秒（57,021 手順）であった。`smoke` は両方で通った。157 では、ビルド直後の初回の起動が 1 度失敗し、その後の 4 回は通った（`smoke` が終了コードと stderr を出す前の計測である）。
 - phase 3 の日々の作業は out/Dev で行う。`gen --dev` が書き、`build --dev` がビルドする（我々の規則。2026-11-05 に 157 で計測）。`engine/args.gn` に `is_official_build=false`、`use_thin_lto=false`、`symbol_level=0`、`blink_symbol_level=0`、`dcheck_always_on=false`、`enable_precompiled_headers=false` を加える（このツールチェーンでは base の `precompile.h` が module interface unit としてコンパイルされて失敗するため、precompiled header を切る）。フルビルドは 8,154 手順目で 1 度中断し、再開した分が 2,673 秒（36,301 手順）であった。ディスクは 7.2 GB、変更なしのビルドは 6 秒、`chrome/browser/ui/browser.cc` を変えた後は 31 秒（9 手順）である。配る版は `out/Ararat` で作る。こちらの層をリンクした後（2026-11-05）: 層を加えた後の最初の `build --dev` は 205 秒（1,374 手順）、変更なしの `build --dev` は 6 秒であった。`engine/ararat/` の 1 行を変えると、`apply` に 28 秒、`gen --dev` に 3 秒、`build --dev` に 28 秒（5 手順）かかる。
@@ -293,7 +293,7 @@ Ararat が保存レコードを引き継がずに通常ウィンドウを開く�
 - パッチの遅延の上限は、upstream の stable リリースの時点から数える。実際に悪用されている脆弱性の修正は 48 時間以内に出荷し、それ以外の High と Critical の修正は 7 日以内に出荷する。
 - 同じ Chromium の milestone 上でのセキュリティ修正のみの再ビルドはインクリメンタルとし、事前に承認済みとする。milestone の更新にはフルビルドが必要であり、それを事前承認とするかはオーナーの判断である（14）。
 - ベースのパッチセットが上限を超えて Chromium から遅れた場合は、自らより新しい Chromium にリベースし、ベースのパッチを引き継ぐ。
-- リベースは第 2 の build root で行う。`out` を除いて `src` をクローンし、gclient の状態をコピーし、既存の root と depot_tools およびエンジンのロックを共有する。パッチの manifest を分離するため、Ararat の別ブランチを使う。第 2 の root でビルドと検査を行い、固定する版はオーナーが決める。練習を破棄するときは、オーナーの承認を得て第 2 の root とブランチを削除する（我々の規則）。次のリベースでは、手作業で移植した `disable-google-host-detection` の差異を確認する。新しい suggestion URL getter は対応するコマンドラインスイッチを渡すと有効のままである。M162 では `sad_tab_controller` と `bubble_anchor_util_views` の CHECK が fatal になるため、sad tab のガードを維持し、bubble anchor の不変条件を確認する。
+- リベースは第 2 の build root で行う。`out` を除いて `src` をクローンし、gclient の状態をコピーし、既存の root と depot_tools およびエンジンのロックを共有する。パッチの manifest を分離するため、Ararat の別ブランチを使う。第 2 の root でビルドと検査を行い、固定する版はオーナーが決める。練習を破棄するときは、オーナーの承認を得て第 2 の root とブランチを削除する（我々の規則）。158.0.8127.107-1 の `disable-google-host-detection` は、U19の練習では有効だった候補URLのコマンドライン上書きを無効にする。M162 では `sad_tab_controller` と `bubble_anchor_util_views` の CHECK が fatal になるため、sad tab のガードを維持し、bubble anchor の不変条件を確認する。
 - オーナーを含め、誰かが日常的に使用するには、次の 2 点が必要である: 機能する更新の経路（Sparkle）と、URL とダウンロードの評判の検査（Safe Browsing、または選定した同等のもの、14）。
 
 ## 5. 状態の所有
@@ -540,7 +540,7 @@ Preview のタグは `develop` に付ける。Stable をリリースするとき
 
 ## 15. ロードマップ
 
-U19 は別のブランチと root で練習リベースを完了した。158 を固定するかどうかはオーナーの判断待ちである（我々の規則）。
+U19で別のブランチとビルドルートを使ってリベースを試した後、オーナーは Chromium 158.0.8127.107 と ungoogled-chromium 158.0.8127.107-1 を選んだ。
 
 U18 の検査: `--ararat-check=split` は 2、3、および nested の配置を検査し、C2 は未対応を返す。`--ararat-check=transfer` は往復移動と surface capture を検査する。`transfer-ext` は現在 `TabListInterface` の経路を検査し、拡張 API そのものの実行は未確認である。`--ararat-measure=split` は rAF、focus 切替時の gap、ドラッグ中の resize と frame を記録する。実表示時刻は取得できておらず null とする。`split`、`transfer`、`transfer-ext` は `ararat-test` の VM で通過した。`split` はドラッグ中に各 pane が新しい枠に clip されることも検査する。split の計測は未実施である（我々の規則）。
 
