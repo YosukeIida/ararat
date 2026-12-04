@@ -180,6 +180,7 @@ pub struct WindowState {
 
 impl PartialEq for WindowState {
     fn eq(&self, other: &Self) -> bool {
+        // Process-local selection writes do not affect equality of persisted window records.
         self.id == other.id
             && self.shown_space == other.shown_space
             && self.selected == other.selected
@@ -196,6 +197,7 @@ impl PartialEq for WindowState {
 #[derive(Debug, Clone, Default)]
 pub struct SelectionWrites {
     pub(crate) current: u64,
+    pub(crate) previous: Option<(Id, u64)>,
     pub(crate) departures: HashMap<Id, u64>,
 }
 

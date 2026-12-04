@@ -57,7 +57,7 @@ fn mixed_profile_matrix_keeps_exact_command_lives_and_rejects_invalid_readiness(
     assert!(!apply(1, 10, LiveCause::Engine, bad, None).applied);
     assert_eq!(store.snapshot(w.clone()), before);
     let activate = store.live_activate(item.clone()).unwrap();
-    assert!(store.live_cancel(activate.id.clone()));
+    assert!(store.live_cancel(activate.id.clone(), None));
     assert!(!apply(1, 11, LiveCause::Command(activate.id), tabs.clone(), tabs.first().map(|t| t.live_id.clone())).applied);
     let missing = tabs.remove(0);
     assert!(apply(1, 12, LiveCause::Engine, tabs.clone(), None).applied);

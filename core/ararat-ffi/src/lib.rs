@@ -63,6 +63,13 @@ pub struct WorkspaceStore {
 }
 
 impl WorkspaceStore {
+    fn cancel_live_command(&self, command_id: &str, reason: ararat_core::live::Cancellation<'_>) -> bool {
+        let mut workspace = self.workspace.lock().unwrap();
+        let (cancelled, ops) = self.live.lock().unwrap().cancel(&mut workspace, command_id, reason);
+        self.store.write(ops);
+        cancelled
+    }
+
     fn admit(&self, restricted: bool) -> Result<(), CoreError> {
         if self.private && restricted { Err(CoreError::Edit { message: "operation unavailable in a private workspace".into() }) } else { Ok(()) }
     }
@@ -915,11 +922,12 @@ impl WorkspaceStore {
         self.live.lock().unwrap().selection_intent(&command_id, &window_id)
     }
 
-    pub fn live_cancel(&self, command_id: String) -> bool {
-        let mut workspace = self.workspace.lock().unwrap();
-        let (cancelled, ops) = self.live.lock().unwrap().cancel(&mut workspace, &command_id);
-        self.store.write(ops);
-        cancelled
+    pub fn live_cancel(&self, command_id: String, displayed_item: Option<String>) -> bool {
+        self.cancel_live_command(&command_id, ararat_core::live::Cancellation::Failed { displayed_item: displayed_item.as_deref() })
+    }
+
+    pub fn live_withdraw(&self, command_id: String) -> bool {
+        self.cancel_live_command(&command_id, ararat_core::live::Cancellation::Withdraw)
     }
 
     pub fn live_settle_close(&self, command_id: String) -> bool {
@@ -2286,8 +2294,8 @@ mod tests {
         store.select_item("one".into(), id.clone()).unwrap();
         let command = store.live_open("one".into(), id.clone(), "https://restore.example/".into()).unwrap();
         assert_eq!(store.live_tab(id.clone()), Some(command.id.clone()));
-        assert!(store.live_cancel(command.id.clone()));
-        assert!(!store.live_cancel(command.id));
+        assert!(store.live_cancel(command.id.clone(), None));
+        assert!(!store.live_cancel(command.id, None));
         assert_eq!(store.live_tab(id.clone()), None);
         assert_eq!(store.restoration_candidate("one".into()), None);
         assert_eq!(store.workspace.lock().unwrap().items[&id].lifecycle, Lifecycle::Unloaded);

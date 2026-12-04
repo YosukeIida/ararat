@@ -33,9 +33,9 @@ final class RelaunchEmptySelectionCheck {
       let unseenOpen = try reserve(window: temporary, space: unvisited)
       let departedOpen = try reserve(window: child.windowID, space: departed)
       let shownOpen = try reserve(window: child.windowID, space: shown)
-      guard store.liveCancel(commandId: unseenOpen.id),
-            store.liveCancel(commandId: departedOpen.id),
-            store.liveCancel(commandId: shownOpen.id) else { throw CocoaError(.featureUnsupported) }
+      guard store.liveCancel(commandId: unseenOpen.id, displayedItem: nil),
+            store.liveCancel(commandId: departedOpen.id, displayedItem: nil),
+            store.liveCancel(commandId: shownOpen.id, displayedItem: nil) else { throw CocoaError(.featureUnsupported) }
       try store.closeWindow(windowId: temporary, quitting: false)
       try store.flush()
       return store.snapshot(windowId: child.windowID)

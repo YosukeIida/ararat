@@ -8888,7 +8888,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if CommandLine.arguments.contains(where: { $0 == "--ararat-cross-window-selection-check" || $0.hasPrefix("--ararat-cross-window-selection-check=") }) {
         guard childRaceActivated, childRaceCompleted, let command = childRaceCommand,
               let childAdapter = children.first?.adapter else { return }
-        let wasPending = childAdapter.session.queue.sync { childAdapter.session.store?.liveCancel(commandId: command) }
+        let wasPending = childAdapter.session.queue.sync { childAdapter.session.store?.liveWithdraw(commandId: command) }
         guard wasPending == false else { finishBrowserCheck(ok: false, values: ["cross_window_pending": true]); return }
         profileCheckResult["cross_window_selection"] = true
       }
@@ -8905,7 +8905,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
               let command = childRaceCommand, let adapter,
               snapshot.shownSpaceId == "named", snapshot.selectedId == splitCloseExpected["Profile 1"],
               host.profileDirectory() == "Profile 1", host.activeItemId() == snapshot.selectedId {
-      let wasPending = adapter.session.queue.sync { adapter.session.store?.liveCancel(commandId: command) }
+      let wasPending = adapter.session.queue.sync { adapter.session.store?.liveWithdraw(commandId: command) }
       let active = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == snapshot.selectedId })
       let presentation = active.map { host.checkPagePresentation($0.liveId) } ?? [:]
       let attached = presentation["presented"] as? Bool == true
@@ -9172,7 +9172,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     guard CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-selection-race=") || $0.hasPrefix("--ararat-selection-supersede=") }) else { return true }
     if splitCloseRaceSettled { return true }
     guard let command = splitCloseRaceCommand, let adapter else { return false }
-    let wasPending = adapter.session.queue.sync { adapter.session.store?.liveCancel(commandId: command) }
+    let wasPending = adapter.session.queue.sync { adapter.session.store?.liveWithdraw(commandId: command) }
     guard let wasPending else { return false }
     splitCloseRaceFailed = wasPending || splitCloseRaceActivated
     splitCloseRaceSettled = true

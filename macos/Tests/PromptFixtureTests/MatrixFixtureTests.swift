@@ -1917,6 +1917,7 @@ func pendingProfileOpenIsWithdrawnOrRejectedWhenItsCommandChanges() async throws
             let store = try #require(session.store)
             _ = try store.showSpaceSelecting(windowId: "pending", spaceId: "named")
             let row = try #require(store.snapshot(windowId: "pending").spaces.first(where: { $0.id == "named" })?.today.first)
+            _ = try store.selectItem(windowId: "pending", id: row.id)
             return (row.id, try #require(row.url))
         }
         engine.select(id: row.0, url: row.1)
@@ -1932,8 +1933,9 @@ func pendingProfileOpenIsWithdrawnOrRejectedWhenItsCommandChanges() async throws
             }
             #expect(fake.pendingOpens.isEmpty)
             try await matrixWait { session.queue.sync { session.store?.liveTab(item: row.0) == nil } }
+            #expect(session.queue.sync { session.store?.selectedItem(windowId: "pending") } == row.0)
         } else if action == "core" {
-            _ = session.queue.sync { session.store?.liveCancel(commandId: command) }
+            _ = session.queue.sync { session.store?.liveCancel(commandId: command, displayedItem: nil) }
             #expect(!engine.windowHost(host, shouldOpenCommand: command, itemId: row.0))
         } else {
             try session.queue.sync { try session.store?.showSpace(windowId: "pending", spaceId: "default") }
@@ -1941,6 +1943,7 @@ func pendingProfileOpenIsWithdrawnOrRejectedWhenItsCommandChanges() async throws
         }
         if action == "core" {
             #expect(session.queue.sync { session.store?.liveTab(item: row.0) } == nil)
+            #expect(session.queue.sync { session.store?.selectedItem(windowId: "pending") } == nil)
         }
     }
 }

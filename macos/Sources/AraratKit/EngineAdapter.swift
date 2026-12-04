@@ -699,7 +699,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 DispatchQueue.main.async {
                     guard !self.selectionClosed, let host = self.host, !host.isClosing(), !host.isClosingAll() else {
                         self.tracePrivate("select cancel before dispatch item=\(id) generation=\(generation) host closed")
-                        self.cancelSelectionCommand(command); return
+                        self.cancelSelectionCommand(command, withdrawing: true); return
                     }
                     if self.selectionRequest?.generation == generation { self.selectionRequest?.command = command.id }
                     self.loneSplitPane = lone ? id : nil
@@ -714,7 +714,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                                   (restoring == nil || self.store?.restorationCandidate(windowId: self.windowID) == restoring)
                               }) else {
                             self.tracePrivate("select cancel registered item=\(id) generation=\(generation) currentGeneration=\(self.selectionGeneration) command=\(command.id)")
-                            self.cancelSelectionCommand(command)
+                            self.cancelSelectionCommand(command, withdrawing: true)
                             return
                         }
                         self.checkSelectionCommand?(id, command.id, needsOpen)
@@ -750,8 +750,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         let withdrawn = openingSelections.keys.filter { host?.cancelPendingOpen($0) == true }
         openingSelections.removeAll()
         queue.async {
-            for id in withdrawn { _ = self.store?.liveCancel(commandId: id) }
-            for id in self.pendingSelectionCommands { _ = self.store?.liveCancel(commandId: id) }
+            for id in withdrawn { _ = self.store?.liveWithdraw(commandId: id) }
+            for id in self.pendingSelectionCommands { _ = self.store?.liveWithdraw(commandId: id) }
             self.pendingSelectionCommands.removeAll()
         }
     }
@@ -1332,7 +1332,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 let reactivations = outcome.commands.compactMap { command -> (LiveCommand, EngineAdapter, Int)? in
                     guard let window = command.targetWindow else { return nil }
                     guard let (target, generation) = selections.first(where: { $0.0.windowID == window }) else {
-                        _ = store.liveCancel(commandId: command.id)
+                        _ = store.liveWithdraw(commandId: command.id)
                         return nil
                     }
                     target.pendingSelectionCommands.insert(command.id)
@@ -1787,9 +1787,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         return true
     }
 
-    private func cancelSelectionCommand(_ command: LiveCommand) {
+    private func cancelSelectionCommand(_ command: LiveCommand, withdrawing: Bool = false) {
         tracePrivate("cancel command=\(command.id) item=\(command.item)")
         guard command.kind == .open || command.kind == .activate else { return }
+        let displayedItem = host?.activeItemId()
         DispatchQueue.main.async {
             if self.selectionRequest?.command == command.id { self.finishSelectionRequest() }
             self.pendingSplitOpens.removeValue(forKey: command.id)
@@ -1802,8 +1803,12 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
         queue.async {
             self.pendingSelectionCommands.remove(command.id)
-            _ = self.store?.liveCancel(commandId: command.id)
-            self.publish()
+            if withdrawing {
+                _ = self.store?.liveWithdraw(commandId: command.id)
+            } else {
+                _ = self.store?.liveCancel(commandId: command.id, displayedItem: displayedItem)
+                self.publish()
+            }
         }
     }
 
@@ -1845,7 +1850,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                         self.transferBackground(item: item, live: live, context: context, deadline: .now() + 5)
                     }
                 } else {
-                    for command in prepared { self.cancelSelectionCommand(command) }
+                    for command in prepared { self.cancelSelectionCommand(command, withdrawing: true) }
                 }
                 self.maybeFinishCrashRecovery()
             }
@@ -1948,11 +1953,15 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         traceLittleWindow("execute command=\(command.id) kind=\(command.kind) item=\(command.item) requested=\(selectionRequest?.item ?? "nil") host_active=\(host?.activeItemId() ?? "nil")")
         tracePrivate("execute command=\(command.id) item=\(command.item) kind=\(command.kind) generation=\(selectionGeneration) expected=\(selection?.generation.description ?? "nil") background=\(background)")
         guard let host else {
-            cancelSelectionCommand(command)
+            cancelSelectionCommand(command, withdrawing: true)
             return
         }
         switch command.kind {
         case .open:
+            guard !host.isClosing(), !host.isClosingAll() else {
+                cancelSelectionCommand(command, withdrawing: true)
+                return
+            }
             let opening: (String, HistoryAdmission)? = queue.sync {
                 guard self.pendingSelectionCommands.remove(command.id) != nil else { return nil }
                 guard let store = self.store, let profile = store.itemProfile(itemId: command.item) else { return nil }
@@ -1960,7 +1969,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 switch profile { case .default: directory = "Default"; case .named(let name): directory = name }
                 return (directory, store.historyAdmission(item: command.item))
             }
-            guard let (profile, admission) = opening, !host.isClosing(), !host.isClosingAll() else {
+            guard let (profile, admission) = opening else {
                 cancelSelectionCommand(command)
                 return
             }

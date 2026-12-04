@@ -28,6 +28,7 @@ impl WindowState {
     pub(crate) fn select(&mut self, id: Option<Id>) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_SELECTION_WRITE: AtomicU64 = AtomicU64::new(1);
+        self.selection_writes.previous = self.selected.clone().map(|id| (id, self.selection_writes.current));
         self.selection_writes.current = NEXT_SELECTION_WRITE.fetch_add(1, Ordering::Relaxed);
         if let Some(id) = &id {
             self.history.retain(|entry| entry != id);

@@ -42,7 +42,7 @@ public final class WorkspaceSession: @unchecked Sendable {
             if let tab = self.tab(target.liveId) { tab.close(withCommandId: target.command.id) }
             else if self.cancelPendingOpen(target.liveId) {
                 self.queue.async {
-                    _ = self.store?.liveCancel(commandId: target.liveId)
+                    _ = self.store?.liveWithdraw(commandId: target.liveId)
                     _ = self.store?.liveSettleClose(commandId: target.command.id)
                     self.drainHistoryPurges()
                 }
