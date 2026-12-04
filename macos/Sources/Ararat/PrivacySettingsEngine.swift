@@ -54,9 +54,7 @@ final class EnginePrivacySettingsHost: PrivacySettingsHost {
     }
 }
 
-/// The Privacy screen check's history fixtures: a visit at a chosen age and the visit times a URL
-/// holds today. The two entries are check-gated engine calls like `AraratCheckDeleteHistory`, used
-/// only by `--ararat-screen=settings-privacy`.
+/// Check-gated History fixtures for the Privacy and Arc favicon checks.
 @MainActor
 enum PrivacyCheckEngine {
     private typealias Seed = @convention(c) (UnsafeRawPointer, UnsafeRawPointer, Double,
