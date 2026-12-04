@@ -1556,6 +1556,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
         for runtime in [self] + self.children {
           runtime.sidebar?.keyBindings = bindings.bindings
         }
+        self.settings?.refreshShortcuts()
       }
       bindings.load { [weak self] result in
         if case .failure(let error) = result { self?.report(error) }
