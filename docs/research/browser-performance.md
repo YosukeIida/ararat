@@ -48,7 +48,18 @@ Ararat `a3411b00` reuses sidebar icon backing contents when a row moves with the
 | 5 | 72.30 / 74.88 | 111.44 / 111.80 | 66.96 / 70.75 | 85.36 / 86.04 |
 | Maximum | 72.30 / 74.90 | 111.44 / 123.47 | 68.91 / 71.86 | 85.36 / 121.14 |
 
-The row-only build met the 100 ms main-queue delay limit for both actions in all five guest runs. The 100 ms limit is evaluated on the host. The host screen remained locked, so the row-only build has no host measurement. Five host runs of the row-only build are required before the next Preview release, alongside the host runs for bounded history search. The merge into `develop` can proceed before those runs.
+The host ran the row-only build from `4b86fade` in arm64 Release with `engine-importvisit`. The cells use the same queue-delay and busy-interval format as the guest table.
+
+| Run | Host 320-row return (ms) | Host drag release (ms) |
+|---:|---:|---:|
+| 1 | 70.00 / 119.47 | 87.28 / 247.42 |
+| 2 | 32.84 / 83.28 | 76.81 / 128.90 |
+| 3 | 65.61 / 108.75 | 79.84 / 239.45 |
+| 4 | 66.25 / 153.96 | 80.65 / 243.15 |
+| 5 | 34.39 / 147.71 | 81.69 / 246.00 |
+| Maximum | 70.00 / 153.96 | 87.28 / 247.42 |
+
+Both actions met the 100 ms main-queue delay limit in all five host runs and all five guest runs. The run-loop busy intervals are diagnostic. On the host they exceeded 100 ms in all five drag releases (maximum 247.42 ms, with a guest maximum of 121.14 ms) and four of five 320-row returns (maximum 153.96 ms, with a guest maximum of 71.86 ms). Open a follow-up work unit only if drag-release jank becomes perceptible.
 
 During separate guest profiling at `0a50a5be`, drag-release stacks captured the main thread waiting in `EngineAdapter.deliverIfCurrent` while the workspace queue built a `WorkspaceStore.snapshot`. The maximum queue delays across the three corresponding drag-release actions were 96.45, 99.07, and 102.30 ms. The synchronous `queue.sync` wait on the workspace queue remains a known path. Asynchronous delivery is on hold because it would affect 18 call sites with ordering dependencies involving selection, close successors, and splits. If host queue delay exceeds 100 ms, first reduce the cost of building the snapshot by optimizing outline construction and sorting in Rust. Consider asynchronous delivery after that work, with explicit ordering invariants and tests for dropped, deferred, and stale delivery.
 
@@ -72,7 +83,14 @@ The `importvisit` run used the same Swift executable code with `engine-importvis
 
 Both fixtures contained 20,000 URLs matching the search text. Text matching checks the URL and title of every visible URL row, so it has twice as many rows to examine in the 40,000-URL fixture. Treat the 169 ms and 113 ms medians as guest reference values for the two history sizes. Timing starts after import and includes the cutoff check for stale URL timestamps.
 
-Before the next Preview release, measure time to first result on the host with clean 20,000-URL and 40,000-URL histories, three runs each. Both guest medians exceed 100 ms. The release limit is evaluated on the host, which remained locked. If the 40,000-URL host result exceeds 100 ms, open a separate work unit for the work that scales with the number of rows examined. The correctness fix can merge into `develop` before the host measurement.
+The host runs used Ararat `4b86fade` in arm64 Release with `engine-importvisit` on a Mac15,14 with 28 logical CPUs, 96 GiB of RAM, and macOS 27.2.1 (26B131).
+
+| Fixture | Host first result median (range), ms | 100 ms limit | Full-sort fallbacks |
+|---|---:|---|---:|
+| Ordinary history, 20,000 URLs | 78.252 (76.935–78.831) | 3/3 within limit | 0/3 |
+| After re-import, 40,000 URLs | 129.927 (128.691–141.283) | 3/3 over limit | 0/3 |
+
+The 40,000-URL fixture exceeded 100 ms on the host. The separate `historyscale` work unit addresses the query work that scales with the number of rows examined. The next Preview requires a first result within 100 ms on the host for the 40,000-URL fixture and no regression on the 20,000-URL fixture.
 
 ## Median and range
 
