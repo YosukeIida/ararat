@@ -42,6 +42,21 @@
  }
 
  void DeveloperPrivateAutoUpdateFunction::OnComplete() {
+--- a/chrome/browser/enterprise/remote_commands/extension_update_check_job.cc
++++ b/chrome/browser/enterprise/remote_commands/extension_update_check_job.cc
+@@ -70,6 +70,12 @@
+   extensions::ExtensionUpdater* updater =
+       extensions::ExtensionUpdater::Get(profile);
+   CHECK(updater);
++  if (!updater->enabled()) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(result_callback),
++                                  policy::ResultType::kFailure, std::nullopt));
++    return;
++  }
+
+   extensions::ExtensionUpdater::CheckParams params;
+   params.install_immediately = true;
 --- a/extensions/browser/updater/extension_update_data.h
 +++ b/extensions/browser/updater/extension_update_data.h
 @@ -9,10 +9,14 @@

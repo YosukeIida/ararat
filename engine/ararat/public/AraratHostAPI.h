@@ -501,6 +501,8 @@ void AraratCheckLoadUnpackedExtension(NSString* profile, NSString* path,
 __attribute__((visibility("default")))
 void AraratCheckDisableExtensionForReview(NSString* profile, NSString* identifier);
 // Check-only. The VM's accessibility tree cannot drive Chromium's Views dialogs.
+// The post-install and policy probes match the generic BubbleDialogModelHostContentsView
+// class and cannot distinguish it from other DialogModel bubbles.
 // A missing dialog returns an empty string.
 __attribute__((visibility("default")))
 NSString* AraratCheckExtensionDialog(NSWindow* _Nullable parent, NSString* action);

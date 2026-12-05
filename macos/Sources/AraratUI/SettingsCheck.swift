@@ -428,12 +428,9 @@ public final class SettingsCheckProbe: NSObject {
     }
     @discardableResult
     public func toggleExtensionPin(_ id: String) -> Bool { model.toggleExtensionPin(id) }
-    public var extensionUpdateResult: Bool? {
-        switch model.extensionUpdateStatus {
-        case nil, .checking: nil
-        case .finished: true
-        case .failed: false
-        }
+    public var extensionUpdateResult: (title: String, succeeded: Bool)? {
+        guard let status = model.extensionUpdateStatus, status != .checking else { return nil }
+        return (status.title, status != .failed)
     }
     public func pressCheckForExtensionUpdates() -> Bool {
         guard model.canCheckExtensionUpdates, let rect = marker("extensions-check-for-updates"),

@@ -60,6 +60,7 @@
 #include "components/search_engines/template_url_prepopulate_data_resolver.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/update_client/crx_update_item.h"
+#include "components/update_client/update_client_errors.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_prefs.h"
@@ -989,14 +990,27 @@ void AraratCheckForExtensionUpdates(NSString* profile, void (^completion)(NSInte
     return;
   }
 
-  auto successful = base::MakeRefCounted<base::RefCountedData<std::set<std::string>>>();
+  auto checked = base::MakeRefCounted<base::RefCountedData<std::set<std::string>>>();
   params.state_change_callback = base::BindRepeating(
-      [](const scoped_refptr<base::RefCountedData<std::set<std::string>>>& successful,
+      [](const scoped_refptr<base::RefCountedData<std::set<std::string>>>& checked,
          const update_client::CrxUpdateItem& item) {
-        if (item.state == update_client::ComponentState::kUpToDate ||
-            item.state == update_client::ComponentState::kUpdated)
-          successful->data.insert(item.id);
-      }, successful);
+        using update_client::ComponentState;
+        using update_client::ErrorCategory;
+        using update_client::ProtocolError;
+        const auto error = static_cast<ProtocolError>(item.error_code);
+        // Chromium also reports transport and malformed responses as kUpdateCheck.
+        const bool unavailable =
+            item.state == ComponentState::kUpdateError &&
+            item.error_category == ErrorCategory::kUpdateCheck &&
+            (error == ProtocolError::UNKNOWN_APPLICATION ||
+             error == ProtocolError::RESTRICTED_APPLICATION ||
+             error == ProtocolError::INVALID_APPID ||
+             error == ProtocolError::OS_NOT_SUPPORTED ||
+             error == ProtocolError::HW_NOT_SUPPORTED);
+        if (item.state == ComponentState::kUpToDate ||
+            item.state == ComponentState::kUpdated || unavailable)
+          checked->data.insert(item.id);
+      }, checked);
   const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
   if (check == "webstore-fixture" || check == "webstore-live")
     std::fprintf(stderr, "ararat-webstore-manual-check\n");
@@ -1005,7 +1019,7 @@ void AraratCheckForExtensionUpdates(NSString* profile, void (^completion)(NSInte
       base::BindOnce(
           [](std::unique_ptr<ScopedProfileKeepAlive>, Profile* profile,
              std::map<extensions::ExtensionId, base::Version> versions,
-             scoped_refptr<base::RefCountedData<std::set<std::string>>> successful,
+             scoped_refptr<base::RefCountedData<std::set<std::string>>> checked,
              void (^completion)(NSInteger)) {
             auto* registry = extensions::ExtensionRegistry::Get(profile);
             NSInteger updated = 0;
@@ -1013,6 +1027,6 @@ void AraratCheckForExtensionUpdates(NSString* profile, void (^completion)(NSInte
               const auto version = registry->GetStoredVersion(id);
               if (version.IsValid() && version > previous) ++updated;
             }
-            completion(successful->data.size() == versions.size() ? updated : -1);
-          }, std::move(keep_alive), target, std::move(versions), std::move(successful), completion));
+            completion(checked->data.size() == versions.size() ? updated : -1);
+          }, std::move(keep_alive), target, std::move(versions), std::move(checked), completion));
 }

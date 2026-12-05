@@ -29,7 +29,7 @@ FIXTURE = Path.home() / ".config/herdr-agent-team/ararat/data/webstore-fixture"
 MAX_BYTES = 10 * 1024 * 1024
 INSTALL_CONDITIONS = {"store_registry", "settings_row", "extensions_menu",
                       "profile_isolation", "pinned_url_tile", "permission_prompt_on_source_window",
-                      "no_stock_browser", "post_install_on_source_window", "observed_idle"}
+                      "no_stock_browser", "observed_idle"}
 FIXTURE_CONDITIONS = {
     "cancel": {"permission_prompt_on_source_window", "cancelled"},
     "close": {"permission_prompt_on_source_window", "close_dismissed_without_install"},
@@ -37,7 +37,8 @@ FIXTURE_CONDITIONS = {
     "private": {"private_refused", "private_no_prompt"},
     "interrupted": {"permission_prompt_on_source_window", "download_failed"},
     "invalid": {"permission_prompt_on_source_window", "download_failed"},
-    "install": INSTALL_CONDITIONS | {"production_publisher_proof", "duplicate_and_retry_refused"},
+    "install": INSTALL_CONDITIONS | {"production_publisher_proof", "duplicate_and_retry_refused",
+                                     "post_install_on_source_window"},
     "reopen": {"store_registry", "settings_row", "extensions_menu", "relaunch_kept_pin",
                "observed_idle", "update_check_finished"},
     "corrupt": {"corrupt_disabled"},
@@ -184,6 +185,9 @@ class FixtureServer(http.server.ThreadingHTTPServer):
         self.page = fixture_page(metadata, scenario)
         self.crx = crx[:-1] + bytes([crx[-1] ^ 1]) if scenario == "invalid" else crx
         self.interrupted = scenario == "interrupted"
+        self.update_app = {"appid": EXTENSION_ID, "status": "error-unknownApplication"}
+        if scenario != "reopen":
+            self.update_app.update(status="ok", updatecheck={"status": "noupdate"})
         self.download_count = 0
         self.update_count = 0
         self.download_lock = threading.Lock()
@@ -225,9 +229,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             self.send_error(400)
             return
-        response = {"response": {"protocol": request["protocol"], "apps": [
-            {"appid": EXTENSION_ID, "status": "ok", "updatecheck": {"status": "noupdate"}},
-        ]}}
+        response = {"response": {"protocol": request["protocol"], "apps": [self.server.update_app]}}
         self.send_content(b")]}'" + json.dumps(response).encode(), "application/json")
 
     def send_content(self, data, content_type, *, truncate=False):

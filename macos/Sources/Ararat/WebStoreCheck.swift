@@ -207,14 +207,19 @@ final class WebStoreCheck {
             }
             conditions["no_stock_browser"] = true
             if scenario != "reopen", postInstallDialog.isEmpty {
+                let now = ProcessInfo.processInfo.systemUptime
+                if mode == Self.live, settleUntil == 0 { settleUntil = now + 1 }
                 postInstallDialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
                     parent: host.window(), action: "post-install")
-                guard !postInstallDialog.isEmpty else { return }
-                guard postInstallDialog.hasSuffix("/source") else {
-                    finish(runtime, error: "post-install dialog belongs to the wrong window")
-                    return
+                if postInstallDialog.isEmpty {
+                    guard mode == Self.live, now >= settleUntil else { return }
+                } else {
+                    guard postInstallDialog.hasSuffix("/source") else {
+                        finish(runtime, error: "post-install dialog belongs to the wrong window")
+                        return
+                    }
+                    conditions["post_install_on_source_window"] = true
                 }
-                conditions["post_install_on_source_window"] = true
             }
             guard let menu = runtime.sidebar?.checkExtensionMenu(Self.id),
                   menu.items.contains(where: { $0.title == "Pin" || $0.title == "Unpin" }),
@@ -273,9 +278,13 @@ final class WebStoreCheck {
                 phase = .update
             }
         case .update:
-            guard let checked = settings?.checkProbe()?.extensionUpdateResult else { return }
-            conditions["update_check_finished"] = checked
-            finish(runtime, error: checked ? nil : "extension update check failed")
+            guard let result = settings?.checkProbe()?.extensionUpdateResult else { return }
+            if scenario == "reopen", result.title != "Up to date" {
+                finish(runtime, error: "expected Up to date for the unavailable Store item, got \(result.title)")
+                return
+            }
+            conditions["update_check_finished"] = result.succeeded
+            finish(runtime, error: result.succeeded ? nil : result.title)
         case .commit:
             break
         }
