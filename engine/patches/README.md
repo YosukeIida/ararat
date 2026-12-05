@@ -72,7 +72,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/history-bounded-text-query.patch` | ours, limits visible visit lookups for bounded history searches |
 | `ararat/history-import-last-visit.patch` | ours, advances the URL's last visit time when an import adds a newer visit |
 | `ararat/history-ordered-text-query.patch` | ours, stops bounded text searches in recency order and skips word extraction for proven ASCII misses |
-| `ararat/arc-history-import.patch` | ours, imports Arc visits with retention and per-URL timestamp deduplication |
+| `ararat/arc-history-import.patch` | ours, reserves the Arc visit source and keeps imported URL counts current |
 | `ararat/command-line-urls-hook.patch` | ours |
 | `ararat/native-editor-ime.patch` | ours |
 | `ararat/password-manager.patch` | ours |

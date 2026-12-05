@@ -64,7 +64,7 @@ source_set("arc_database") {
 
 source_set("arc_history") {
   sources = [ "ararat_arc_history.cc", "ararat_arc_history.h" ]
-  deps = [ ":arc_database", "//base", "//sql", "//url" ]
+  deps = [ ":arc_database", "//base", "//sql", "//ui/base", "//url" ]
   public_deps = [ "//components/history/core/browser" ]
 }
 
@@ -75,6 +75,7 @@ test("arc_history_unittests") {
     "//base",
     "//base/test:run_all_unittests",
     "//base/test:test_support",
+    "//components/version_info",
     "//sql",
     "//sql:test_support",
     "//testing/gtest",

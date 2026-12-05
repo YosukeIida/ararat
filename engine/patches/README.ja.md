@@ -65,7 +65,7 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/history-bounded-text-query.patch` | 独自、件数上限付きの履歴検索で表示対象の訪問の取得を打ち切る |
 | `ararat/history-import-last-visit.patch` | 独自、インポートで新しい訪問を追加したときにURLの最終訪問日時を更新する |
 | `ararat/history-ordered-text-query.patch` | 独自、件数上限付きのテキスト検索を最終訪問日時の降順で打ち切り、ASCIIの検索語に一致しないと判定できる行では単語抽出を省く |
-| `ararat/arc-history-import.patch` | 独自、履歴の保持期間を適用し、URLと訪問時刻で重複を除いてArcの履歴を取り込む |
+| `ararat/arc-history-import.patch` | 独自、Arcの訪問元を定義し、取り込んだ訪問をURL行の件数に反映する |
 | `ararat/command-line-urls-hook.patch` | 独自 |
 | `ararat/native-editor-ime.patch` | 独自 |
 | `ararat/password-manager.patch` | 独自 |
