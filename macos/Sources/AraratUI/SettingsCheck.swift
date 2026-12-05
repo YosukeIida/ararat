@@ -428,6 +428,18 @@ public final class SettingsCheckProbe: NSObject {
     }
     @discardableResult
     public func toggleExtensionPin(_ id: String) -> Bool { model.toggleExtensionPin(id) }
+    public var extensionUpdateResult: Bool? {
+        switch model.extensionUpdateStatus {
+        case nil, .checking: nil
+        case .finished: true
+        case .failed: false
+        }
+    }
+    public func pressCheckForExtensionUpdates() -> Bool {
+        guard model.canCheckExtensionUpdates, let rect = marker("extensions-check-for-updates"),
+              let point = windowPoint(topDown: rect) else { return false }
+        return clickWindowPoint(point, enqueue: true)
+    }
     public func reviewExtension(_ id: String) { model.reviewExtension(id) }
     public func requestRemoveExtension(_ id: String) { model.requestRemoveExtension(id) }
     public var pendingRemoval: SettingsExtension? { model.pendingRemoval }

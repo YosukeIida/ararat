@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import threading
 import tomllib
+from urllib.parse import urlsplit
 import zipfile
 
 
@@ -27,16 +28,19 @@ CRX_URL = "https://clients2.google.com/service/update2/crx"
 FIXTURE = Path.home() / ".config/herdr-agent-team/ararat/data/webstore-fixture"
 MAX_BYTES = 10 * 1024 * 1024
 INSTALL_CONDITIONS = {"store_registry", "settings_row", "extensions_menu",
-                      "profile_isolation", "pinned_url_tile", "permission_prompt_on_source_window"}
+                      "profile_isolation", "pinned_url_tile", "permission_prompt_on_source_window",
+                      "no_stock_browser", "post_install_on_source_window", "observed_idle"}
 FIXTURE_CONDITIONS = {
     "cancel": {"permission_prompt_on_source_window", "cancelled"},
     "close": {"permission_prompt_on_source_window", "close_dismissed_without_install"},
-    "policy": {"policy_refused"},
-    "private": {"private_refused"},
-    "offline": {"permission_prompt_on_source_window", "download_failed"},
+    "policy": {"policy_refused", "policy_dialog_on_source_window"},
+    "private": {"private_refused", "private_no_prompt"},
+    "interrupted": {"permission_prompt_on_source_window", "download_failed"},
     "invalid": {"permission_prompt_on_source_window", "download_failed"},
-    "install": INSTALL_CONDITIONS | {"production_publisher_proof", "duplicate_refused"},
-    "reopen": {"store_registry", "settings_row", "extensions_menu", "relaunch_kept_pin"},
+    "install": INSTALL_CONDITIONS | {"production_publisher_proof", "duplicate_and_retry_refused"},
+    "reopen": {"store_registry", "settings_row", "extensions_menu", "relaunch_kept_pin",
+               "observed_idle", "update_check_finished"},
+    "corrupt": {"corrupt_disabled"},
 }
 
 
@@ -119,21 +123,34 @@ def fixture_page(metadata, scenario):
 const {options, scenario} = """ + data + """;
 const report = name => { document.title = 'ararat/result/' + name; };
 const error = () => chrome.runtime?.lastError?.message ?? '';
+let started = false;
+let duplicateRefused = false;
 window.araratStart = () => {
-  document.title = 'ararat/started';
   const store = chrome.webstorePrivate;
   if (!store) { report('api_missing'); return true; }
+  if (started) {
+    store.beginInstallWithManifest3(options, result => {
+      const message = error();
+      duplicateRefused = result === 'already_installed' || message === 'This item is already installed';
+      if (duplicateRefused) document.title = 'ararat/duplicate/refused';
+      else report('duplicate_begin_not_refused');
+    });
+    return true;
+  }
+  started = true;
+  document.title = 'ararat/started';
   if (scenario === 'private') {
     store.isInIncognitoMode(privateMode => {
-      store.completeInstall(options.id, () => {
-        report(privateMode && /guest\\/incognito/.test(error()) ? 'private_refused' : 'private_failed');
+      store.beginInstallWithManifest3(options, () => {
+        report(privateMode && error() === 'Apps cannot be installed in guest/incognito mode'
+          ? 'private_refused' : 'private_failed');
       });
     });
   } else if (scenario === 'policy') {
-    store.getExtensionStatus(options.id, options.manifest, status => {
-      store.completeInstall(options.id, () => {
-        report(status === 'blocked_by_policy' && error() ? 'policy_refused' : 'policy_failed');
-      });
+    store.beginInstallWithManifest3(options, result => {
+      const message = error();
+      report(result === 'blocked_by_policy' && message === 'Extension installation is blocked by policy'
+        ? 'policy_refused' : 'policy_failed');
     });
   } else {
     store.beginInstallWithManifest3(options, result => {
@@ -145,7 +162,14 @@ window.araratStart = () => {
       } else if (message || !['', 'success'].includes(result)) {
         report('begin_failed');
       } else {
-        store.completeInstall(options.id, () => report(error() ? 'download_failed' : 'installed'));
+        store.completeInstall(options.id, () => {
+          if (error()) { report('download_failed'); return; }
+          if (scenario !== 'install') { report('unexpected_install'); return; }
+          store.completeInstall(options.id, () => {
+            report(duplicateRefused && error().endsWith('does not match a previous call to beginInstallWithManifest3')
+              ? 'duplicate_and_retry_refused' : 'duplicate_completion_not_refused');
+          });
+        });
       }
     });
   }
@@ -159,32 +183,61 @@ class FixtureServer(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), FixtureHandler)
         self.page = fixture_page(metadata, scenario)
         self.crx = crx[:-1] + bytes([crx[-1] ^ 1]) if scenario == "invalid" else crx
-        self.offline = scenario == "offline"
+        self.interrupted = scenario == "interrupted"
         self.download_count = 0
+        self.update_count = 0
         self.download_lock = threading.Lock()
 
 
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/extension.crx":
+        parsed = urlsplit(self.path)
+        if parsed.path == "/extension.crx":
             with self.server.download_lock:
-                self.server.download_count += 1
-            if self.server.offline:
-                self.connection.shutdown(socket.SHUT_RDWR)
-                return
-            self.send_content(self.server.crx, "application/x-chrome-extension")
+                if parsed.query:
+                    self.server.update_count += 1
+                else:
+                    self.server.download_count += 1
+            if parsed.query:
+                self.send_error(404)
+            else:
+                self.send_content(self.server.crx, "application/x-chrome-extension",
+                                  truncate=self.server.interrupted)
         elif self.path == "/":
             self.send_content(self.server.page, "text/html; charset=utf-8")
         else:
             self.send_error(404)
 
-    def send_content(self, data, content_type):
+    def do_POST(self):
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if self.path != "/extension.crx" or not 0 < size <= MAX_BYTES:
+                raise ValueError("unexpected update request")
+            request = json.loads(self.rfile.read(size))["request"]
+            app, = request["app"]
+            if app["appid"] != EXTENSION_ID or "updatecheck" not in app:
+                raise ValueError("unexpected app in update request")
+        except (ValueError, KeyError, TypeError):
+            self.send_error(400)
+            return
+        with self.server.download_lock:
+            self.server.update_count += 1
+        response = {"response": {"protocol": request["protocol"], "apps": [
+            {"appid": EXTENSION_ID, "status": "ok", "updatecheck": {"status": "noupdate"}},
+        ]}}
+        self.send_content(b")]}'" + json.dumps(response).encode(), "application/json")
+
+    def send_content(self, data, content_type, *, truncate=False):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        if truncate:
+            self.wfile.write(data[:len(data) // 2])
+            self.connection.shutdown(socket.SHUT_WR)
+        else:
+            self.wfile.write(data)
 
     def log_message(self, *_args):
         pass
@@ -210,7 +263,8 @@ def run_browser(executable, scratch, mode, *flags):
     ], env=env, capture_output=True, text=True, timeout=260 if mode == "webstore-live" else 55)
     check = next((entry for entry in reversed(list(json_lines(result.stdout)))
                   if entry.get("check") == mode), {})
-    summary = {key: check[key] for key in ("webstore_phase", "conditions", "error") if key in check}
+    summary = {key: check[key] for key in ("webstore_phase", "conditions", "error",
+                                         "post_install_dialog", "policy_dialog") if key in check}
     print(json.dumps({"mode": mode, "exit": result.returncode, **summary}), flush=True)
     if result.returncode or check.get("ok") is not True:
         raise ValueError(f"{mode} did not pass")
@@ -230,7 +284,7 @@ def run_fixture(executable, metadata, crx, scenario, scratch):
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}/"
         try:
-            _, conditions = run_browser(
+            stderr, conditions = run_browser(
                 executable, scratch, "webstore-fixture", "--disable-background-networking",
                 "--ararat-webstore-case=" + scenario, "--apps-gallery-url=" + url,
                 "--apps-gallery-download-url=" + url + "extension.crx",
@@ -242,11 +296,47 @@ def run_fixture(executable, metadata, crx, scenario, scratch):
         if scenario == "install":
             if server.download_count != 1:
                 raise ValueError(f"install and repeat used {server.download_count} CRX downloads")
-        elif bool(server.download_count) != (scenario in {"offline", "invalid"}):
+        elif bool(server.download_count) != (scenario in {"interrupted", "invalid"}):
             raise ValueError(f"unexpected CRX download behavior in {scenario}")
-        require_conditions(conditions, FIXTURE_CONDITIONS[scenario])
+        expected_updates = int(scenario == "reopen")
+        if server.update_count != expected_updates:
+            raise ValueError(f"expected {expected_updates} update requests, got {server.update_count}")
+        check_update_requests(stderr, scenario == "reopen")
+        require_conditions(conditions, FIXTURE_CONDITIONS[scenario] | {"automatic_updates_disabled"})
         print(json.dumps({"case": scenario, "crx_downloads": server.download_count,
-                          "conditions": conditions}), flush=True)
+                          "update_requests": server.update_count, "conditions": conditions}), flush=True)
+
+
+def check_update_requests(stderr, pressed):
+    before, marker, after = stderr.partition("ararat-webstore-manual-check\n")
+    prefix = "ararat-webstore-update "
+    updates = list(json_lines(after, prefix))
+    if (list(json_lines(before, prefix)) or bool(marker) != pressed
+            or "ararat-webstore-manual-check\n" in after or len(updates) != int(pressed)):
+        raise ValueError("expected one update POST after the button and none before it" if pressed
+                         else "an extension update ran without the button")
+    for update in updates:
+        if (not update["credentials_omitted"]
+                or not {"appid", "version", "updatecheck"} <= set(update["app_fields"])):
+            raise ValueError("unexpected extension update request")
+        print(json.dumps({"update": update}), flush=True)
+
+
+def corrupt_worker(scratch, metadata):
+    worker = Path(metadata["manifest"]["background"]["service_worker"])
+    version = metadata["version"]
+    if worker.is_absolute() or ".." in worker.parts or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,3}", version):
+        raise ValueError("invalid fixture worker path or version")
+    root = scratch / "profile/Default/Extensions" / EXTENSION_ID
+    candidates = list(root.glob(version + "_*/" + worker.as_posix()))
+    if len(candidates) != 1 or candidates[0].resolve() != candidates[0] or not candidates[0].is_file():
+        raise ValueError("expected one installed service worker inside the scratch profile")
+    with candidates[0].open("r+b") as file:
+        b = file.read(1)
+        if not b:
+            raise ValueError("installed service worker is empty")
+        file.seek(0)
+        file.write(bytes([b[0] ^ 1]))
 
 
 def require_conditions(conditions, expected):
@@ -261,24 +351,19 @@ def run_checks(executable, operation, fixture_path):
         print("In Ararat, click the Store listing's Add button. The check accepts the visible permission prompt.", flush=True)
         with tempfile.TemporaryDirectory(prefix="ararat-webstore.", dir=temp) as directory:
             stderr, conditions = run_browser(executable, Path(directory), "webstore-live")
-        require_conditions(conditions, INSTALL_CONDITIONS | {"update_check_finished"})
-        updates = list(json_lines(stderr, "ararat-webstore-update "))
-        if not updates:
-            raise ValueError("no extension update POST observed")
-        for update in updates:
-            if (update["cookie_header"] or not update["credentials_omitted"]
-                    or not {"appid", "version", "updatecheck"} <= set(update["app_fields"])):
-                raise ValueError("unexpected extension update request")
-            print(json.dumps({"update": update}), flush=True)
+        require_conditions(conditions, INSTALL_CONDITIONS | {"update_check_finished", "automatic_updates_disabled"})
+        check_update_requests(stderr, True)
         return
     metadata, crx = load_fixture(fixture_path)
-    for scenario in ("cancel", "close", "policy", "private", "offline", "invalid", "install"):
+    for scenario in ("cancel", "close", "policy", "private", "interrupted", "invalid", "install"):
         with tempfile.TemporaryDirectory(prefix="ararat-webstore.", dir=temp) as directory:
             scratch = Path(directory)
             try:
                 run_fixture(executable, metadata, crx, scenario, scratch)
                 if scenario == "install":
                     run_fixture(executable, metadata, crx, "reopen", scratch)
+                    corrupt_worker(scratch, metadata)
+                    run_fixture(executable, metadata, crx, "corrupt", scratch)
             except ValueError as error:
                 raise ValueError(f"{scenario}: {error}") from error
 

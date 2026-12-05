@@ -142,6 +142,7 @@ public final class SettingsModel: ObservableObject {
     /// X1: a profile that exists but whose space has not been shown is loaded on demand; while the
     /// engine answers "loading", the pane keeps its rows and does not draw the empty state.
     @Published private(set) var extensionsLoading = false
+    @Published private var extensionUpdates: [String: ExtensionUpdateStatus] = [:]
     var extensionHost: ExtensionSettingsHost?
     /// Opens chrome://extensions/?id= in a tab of the extension's profile, as the action's menu
     /// does; the app supplies it because it owns the tab.
@@ -988,6 +989,37 @@ public final class SettingsModel: ObservableObject {
 
     func extensionRow(id: String) -> SettingsExtension? {
         extensions.first { $0.id == id }
+    }
+
+    enum ExtensionUpdateStatus: Equatable {
+        case checking, finished(Int), failed
+
+        var title: String {
+            switch self {
+            case .checking: "Checking…"
+            case .finished(0): "Up to date"
+            case .finished(let count): "\(count) updated"
+            case .failed: "Update check failed"
+            }
+        }
+    }
+
+    var extensionUpdateStatus: ExtensionUpdateStatus? { extensionUpdates[extensionProfile] }
+
+    var canCheckExtensionUpdates: Bool {
+        extensionHost != nil && !extensionProfile.isEmpty && !extensions.isEmpty
+            && !extensionsLoading && extensionUpdateStatus != .checking
+    }
+
+    func checkForExtensionUpdates() {
+        guard canCheckExtensionUpdates, let extensionHost else { return }
+        let profile = extensionProfile
+        extensionUpdates[profile] = .checking
+        extensionHost.checkForUpdates(profile: profile) { [weak self] updated in
+            guard let self else { return }
+            self.extensionUpdates[profile] = updated.map(ExtensionUpdateStatus.finished) ?? .failed
+            if self.extensionProfile == profile { self.refreshExtensions() }
+        }
     }
 
     /// The switch: written through the engine, then read back, so the row never restates a state

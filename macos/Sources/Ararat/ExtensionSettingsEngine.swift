@@ -16,6 +16,8 @@ final class EngineExtensionSettingsHost: ExtensionSettingsHost {
     private typealias SetPinned = @convention(c) (NSString, NSString, ObjCBool) -> Unmanaged<NSString>?
     private typealias Review = @convention(c) (NSString, NSString, NSWindow?,
                                               @escaping @convention(block) (ObjCBool) -> Void) -> Void
+    private typealias CheckUpdates = @convention(c) (NSString,
+                                                     @escaping @convention(block) (Int) -> Void) -> Void
     private typealias Remove = @convention(c) (NSString, NSString) -> Unmanaged<NSString>?
     private typealias SetChangeHandler = @convention(c) (@escaping @convention(block) () -> Void) -> Void
     private typealias CheckLoad = @convention(c) (NSString, NSString,
@@ -28,6 +30,7 @@ final class EngineExtensionSettingsHost: ExtensionSettingsHost {
     private lazy var setSiteAccessSymbol: SetSiteAccess? = Self.symbol("AraratSetExtensionSiteAccess")
     private lazy var setPinnedSymbol: SetPinned? = Self.symbol("AraratSetExtensionPinned")
     private lazy var reviewSymbol: Review? = Self.symbol("AraratReviewExtension")
+    private lazy var checkUpdatesSymbol: CheckUpdates? = Self.symbol("AraratCheckForExtensionUpdates")
     private lazy var removeSymbol: Remove? = Self.symbol("AraratRemoveExtension")
     private lazy var changeHandlerSymbol: SetChangeHandler? = Self.symbol("AraratSetExtensionsChangedHandler")
     private lazy var checkLoadSymbol: CheckLoad? = Self.symbol("AraratCheckLoadUnpackedExtension")
@@ -91,6 +94,13 @@ final class EngineExtensionSettingsHost: ExtensionSettingsHost {
         guard let reviewSymbol else { completion(false); return }
         reviewSymbol(profile as NSString, identifier as NSString, window) { allowed in
             MainActor.assumeIsolated { completion(allowed.boolValue) }
+        }
+    }
+
+    func checkForUpdates(profile: String, completion: @escaping (Int?) -> Void) {
+        guard let checkUpdatesSymbol else { completion(nil); return }
+        checkUpdatesSymbol(profile as NSString) { updated in
+            MainActor.assumeIsolated { completion(updated >= 0 ? updated : nil) }
         }
     }
 

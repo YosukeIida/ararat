@@ -29,7 +29,8 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ungoogled/generic/core/ungoogled-chromium/disable-crash-reporter.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-google-host-detection.patch` | generic, core |
 | `ararat/webstore-frame-protection.patch` | ours, restores Chromium's Store response frame protection |
-| `ararat/webstore-content-verification.patch` | ours, enforces signed content verification for Store extensions |
+| `ararat/webstore-content-verification.patch` | ours, starts Chromium's strict content verifier for eligible Store and policy-repaired extensions |
+| `ararat/webstore-private-install.patch` | ours, refuses private and guest installs before the permission prompt |
 | `ararat/components-unittests-variations-header.patch` | ours, defines the header name only in `components_unittests` |
 | `ungoogled/generic/core/ungoogled-chromium/toggle-translation-via-switch.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-profile-avatar-downloading.patch` | generic, core |
@@ -42,7 +43,8 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | ours |
-| `ararat/webstore-check-update-request.patch` | ours, emits a redacted update request summary in the signed-out Store smoke check |
+| `ararat/webstore-check-update-request.patch` | ours, observes Omaha POSTs in fixture and signed-out Store checks |
+| `ararat/webstore-manual-updates.patch` | ours, disables automatic extension checks and carries results to the manual check in Settings |
 | `ungoogled/generic/core/ungoogled-chromium/remove-navigation-source-param.patch` | generic, core |
 | `ungoogled/generic/core/bromite/disable-fetching-field-trials.patch` | generic, core/bromite |
 | `ungoogled/generic/extra/ungoogled-chromium/disable-intranet-redirect-detector.patch` | generic, extra |

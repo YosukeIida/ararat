@@ -37,6 +37,7 @@ done
 release_flag=--latest
 [[ "$release_channel" != preview ]] || release_flag=--prerelease
 printf -v notes '%s channel. Unzip the download and move `%s.app` to Applications. This build is ad-hoc signed. In Terminal, run `xattr -dr com.apple.quarantine "/Applications/%s.app"`.\n' "$channel_name" "$app_name" "$app_name"
+notes+=$'\nArarat now verifies previously installed Chrome Web Store extensions when they next load and can disable extensions with missing or invalid signed content.\n'
 if [[ "$dry_run" == 1 ]]; then
   printf 'App: %s.app\nBundle ID: %s\nZip: %s\nRelease: %s %s (%s)\n%s' \
     "$app_name" "$bundle_id" "$archive_name" "$app_name" "$release_version" "$release_flag" "$notes"

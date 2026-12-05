@@ -1,57 +1,40 @@
 --- a/components/update_client/net/network_impl.cc
 +++ b/components/update_client/net/network_impl.cc
-@@ -7,10 +7,14 @@
- #include <stddef.h>
- #include <stdint.h>
-
-+#include <cstdio>
+@@ -10,6 +10,7 @@
  #include <memory>
  #include <utility>
 
++#include "ararat/core/ararat_update_hooks.h"
  #include "base/check.h"
-+#include "base/command_line.h"
-+#include "base/json/json_reader.h"
-+#include "base/json/json_writer.h"
  #include "base/functional/bind.h"
  #include "base/functional/callback.h"
- #include "base/functional/callback_helpers.h"
-@@ -133,6 +137,39 @@
+@@ -108,6 +109,9 @@
+
+ }  // namespace
+
++void (*g_ararat_observe_update_post)(const network::ResourceRequest&,
++                                    const std::string&) = nullptr;
++
+ namespace update_client {
+
+ NetworkFetcherImpl::NetworkFetcherImpl(
+@@ -132,6 +136,9 @@
+   resource_request->credentials_mode = network::mojom::CredentialsMode::kOmit;
    for (const auto& [name, value] : post_additional_headers) {
      resource_request->headers.SetHeader(name, value);
-   }
-+  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+          "ararat-check") == "webstore-live" &&
-+      url.SchemeIs("https") && url.host_piece() == "update.googleapis.com" &&
-+      url.path_piece() == "/service/update2/json") {
-+    auto body = base::JSONReader::ReadDict(post_data, base::JSON_PARSE_RFC);
-+    const auto* request = body ? body->FindDict("request") : nullptr;
-+    const auto* apps = request ? request->FindList("app") : nullptr;
-+    if (apps && apps->size() == 1 && (*apps)[0].is_dict()) {
-+      const auto& app = (*apps)[0].GetDict();
-+      const auto* id = app.FindString("appid");
-+      if (id && *id == "aapbdbdomjkkjkaonfhkkikfgjllcleb" &&
-+          app.FindDict("updatecheck")) {
-+        base::ListValue request_fields;
-+        for (const auto [key, value] : *request) {
-+          request_fields.Append(key);
-+        }
-+        base::ListValue app_fields;
-+        for (const auto [key, value] : app) {
-+          app_fields.Append(key);
-+        }
-+        base::DictValue summary;
-+        summary.Set("endpoint", "https://update.googleapis.com/service/update2/json");
-+        summary.Set("cookie_header", resource_request->headers.HasHeader("Cookie"));
-+        summary.Set("credentials_omitted",
-+                    resource_request->credentials_mode == network::mojom::CredentialsMode::kOmit);
-+        summary.Set("request_fields", std::move(request_fields));
-+        summary.Set("app_fields", std::move(app_fields));
-+        if (auto json = base::WriteJson(summary)) {
-+          std::fprintf(stderr, "ararat-webstore-update %s\n", json->c_str());
-+        }
-+      }
-+    }
 +  }
++  if (g_ararat_observe_update_post) {
++    g_ararat_observe_update_post(*resource_request, post_data);
+   }
    std::unique_ptr<network::SimpleURLLoader> simple_url_loader =
        network::SimpleURLLoader::Create(std::move(resource_request),
-                                        traffic_annotation);
+--- a/components/update_client/BUILD.gn
++++ b/components/update_client/BUILD.gn
+@@ -15,6 +15,7 @@
+
+   deps = [
+     ":update_client",
++    "//ararat/core:update_hooks",
+     "//base",
+     "//build:branding_buildflags",
+     "//net",

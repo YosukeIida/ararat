@@ -5,13 +5,12 @@ import AraratUI
 @MainActor
 final class WebStoreCheck {
     static let fixture = "webstore-fixture"
-    static let live = "webstore-live"
-    static let reopen = "--ararat-webstore-case=reopen"
+    nonisolated static let live = "webstore-live"
     static let id = "aapbdbdomjkkjkaonfhkkikfgjllcleb"
 
     private enum Phase: String {
         case start, proof, privateWindow, page, prompt, result, closed, installed
-        case repeatInstall, settings, otherProfile, pinned, commit, update
+        case corrupt, settings, otherProfile, pinned, idle, commit, update
     }
 
     private let mode: String
@@ -23,6 +22,10 @@ final class WebStoreCheck {
     private var fixtureTabID: String?
     private weak var privateRuntime: Runtime?
     private var requestedSeed = false
+    private var requestedDuplicate = false
+    private var postInstallDialog = ""
+    private var policyDialog = ""
+    private var settleUntil: TimeInterval = 0
 
     init(mode: String) {
         self.mode = mode
@@ -56,9 +59,18 @@ final class WebStoreCheck {
                 }
                 return
             }
+            guard registry["automatic_updates_disabled"]?.boolValue == true else {
+                finish(runtime, error: "the automatic extension updater started")
+                return
+            }
+            conditions["automatic_updates_disabled"] = true
             if scenario == "reopen" {
                 phase = .installed
                 host.checkNavigate("about:blank", disposition: "current")
+            } else if scenario == "corrupt" {
+                guard installed == true else { return }
+                phase = .corrupt
+                host.checkReadWebStoreWorker(Self.id)
             } else if scenario == "install" {
                 phase = .proof
                 host.checkWebStoreFixtureProof(Self.id) { [weak self, weak runtime] valid in
@@ -77,6 +89,11 @@ final class WebStoreCheck {
             }
         case .proof:
             break
+        case .corrupt:
+            guard installed == true, registry["enabled"]?.boolValue == false,
+                  registry["corrupted"]?.boolValue == true else { return }
+            conditions["corrupt_disabled"] = true
+            finish(runtime)
         case .privateWindow:
             guard let child = runtime.children.first(where: { $0.isPrivateWindow }),
                   let privateHost = child.host, privateHost.isPrivateWindow(), privateHost.hasBrowser() else { return }
@@ -100,6 +117,7 @@ final class WebStoreCheck {
             switch scenario {
             case "cancel": action = "cancel"
             case "close": action = "probe"
+            case "install": action = fixtureTab?.title == "ararat/duplicate/refused" ? "accept" : "probe"
             default: action = "accept"
             }
             let dialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(parent: host.window(), action: action)
@@ -109,21 +127,46 @@ final class WebStoreCheck {
                 return
             }
             conditions["permission_prompt_on_source_window"] = true
+            if scenario == "install", action == "probe" {
+                if !requestedDuplicate, let tab = fixtureTab {
+                    requestedDuplicate = true
+                    startFixture(tab, runtime: runtime)
+                }
+                return
+            }
             if scenario == "close" {
+                settleUntil = ProcessInfo.processInfo.systemUptime + 0.5
                 phase = .closed
                 host.checkCloseWebStoreTab()
             } else {
                 phase = mode == Self.live ? .installed : .result
             }
         case .result:
+            if scenario == "private" {
+                let dialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
+                    parent: tabHost.window(), action: "probe")
+                guard dialog.isEmpty else {
+                    finish(runtime, error: "private begin showed an install prompt")
+                    return
+                }
+                conditions["private_no_prompt"] = true
+            }
+            if scenario == "policy", policyDialog.isEmpty {
+                policyDialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
+                    parent: host.window(), action: "close-policy")
+                if !policyDialog.isEmpty && !policyDialog.hasSuffix("/source") {
+                    finish(runtime, error: "policy dialog belongs to the wrong window")
+                    return
+                }
+            }
             guard let tab = fixtureTab, tab.title.hasPrefix("ararat/result/") else { return }
             let expected: String
             switch scenario {
             case "cancel": expected = "cancelled"
             case "private": expected = "private_refused"
             case "policy": expected = "policy_refused"
-            case "offline", "invalid": expected = "download_failed"
-            default: expected = "installed"
+            case "interrupted", "invalid": expected = "download_failed"
+            default: expected = "duplicate_and_retry_refused"
             }
             guard tab.title == "ararat/result/" + expected else {
                 finish(runtime, error: "unexpected Web Store API result")
@@ -131,25 +174,48 @@ final class WebStoreCheck {
             }
             if scenario == "install" {
                 guard installed == true else { return }
-                phase = .repeatInstall
-                startFixture(tab, runtime: runtime)
+                conditions[expected] = true
+                phase = .installed
             } else {
                 guard installed == false else { finish(runtime, error: "negative case installed the extension"); return }
+                if scenario == "policy" {
+                    guard !policyDialog.isEmpty else {
+                        finish(runtime, error: "blocked install did not show the policy dialog")
+                        return
+                    }
+                    conditions["policy_dialog_on_source_window"] = true
+                }
                 conditions[expected] = true
                 finish(runtime)
             }
         case .closed:
-            guard tabs.allSatisfy({ $0.liveId != fixtureTabID }) else { return }
+            guard tabs.allSatisfy({ $0.liveId != fixtureTabID }),
+                  ProcessInfo.processInfo.systemUptime >= settleUntil else { return }
             let dialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(parent: host.window(), action: "probe")
-            guard dialog.isEmpty, installed == false else { return }
+            guard dialog.isEmpty else {
+                finish(runtime, error: "install prompt survived the tab close")
+                return
+            }
+            guard installed == false else { return }
             conditions["close_dismissed_without_install"] = true
             finish(runtime)
-        case .repeatInstall:
-            guard let tab = fixtureTab, tab.title == "ararat/result/already_installed" else { return }
-            conditions["duplicate_refused"] = true
-            phase = .installed
         case .installed:
             guard registry["from_store"]?.boolValue == true, registry["enabled"]?.boolValue == true else { return }
+            guard host.checkStockBrowsers() == 0 else {
+                finish(runtime, error: "Store install opened a stock browser")
+                return
+            }
+            conditions["no_stock_browser"] = true
+            if scenario != "reopen", postInstallDialog.isEmpty {
+                postInstallDialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
+                    parent: host.window(), action: "post-install")
+                guard !postInstallDialog.isEmpty else { return }
+                guard postInstallDialog.hasSuffix("/source") else {
+                    finish(runtime, error: "post-install dialog belongs to the wrong window")
+                    return
+                }
+                conditions["post_install_on_source_window"] = true
+            }
             guard let menu = runtime.sidebar?.checkExtensionMenu(Self.id),
                   menu.items.contains(where: { $0.title == "Pin" || $0.title == "Unpin" }),
                   let settings else { return }
@@ -187,26 +253,30 @@ final class WebStoreCheck {
                 return
             }
             conditions["profile_isolation"] = true
+            probe.selectExtensionProfile(host.profileDirectory())
             phase = .pinned
         case .pinned:
             guard runtime.sidebar?.checkInFieldActionIDs.contains(Self.id) == true else { return }
             conditions[scenario == "reopen" ? "relaunch_kept_pin" : "pinned_url_tile"] = true
-            if mode == Self.live {
-                phase = .update
-                host.checkWebStoreUpdate(Self.id) { [weak self, weak runtime] checked in
-                    MainActor.assumeIsolated {
-                        guard let self, let runtime else { return }
-                        self.conditions["update_check_finished"] = checked
-                        self.finish(runtime, error: checked ? nil : "extension update checker unavailable")
-                    }
-                }
-            } else if scenario == "install" {
+            settleUntil = ProcessInfo.processInfo.systemUptime + 3
+            phase = .idle
+        case .idle:
+            guard ProcessInfo.processInfo.systemUptime >= settleUntil else { return }
+            conditions["observed_idle"] = true
+            if scenario == "install" {
                 phase = .commit
                 commitProfile(host.profileDirectory(), runtime: runtime)
             } else {
-                finish(runtime)
+                guard let probe = settings?.checkProbe(), probe.isVisible,
+                      probe.extensionProfile == host.profileDirectory(),
+                      probe.pressCheckForExtensionUpdates() else { return }
+                phase = .update
             }
-        case .commit, .update:
+        case .update:
+            guard let checked = settings?.checkProbe()?.extensionUpdateResult else { return }
+            conditions["update_check_finished"] = checked
+            finish(runtime, error: checked ? nil : "extension update check failed")
+        case .commit:
             break
         }
     }
@@ -243,6 +313,8 @@ final class WebStoreCheck {
 
     private func finish(_ runtime: Runtime, error: String? = nil) {
         var values: [String: Any] = ["webstore_phase": phase.rawValue, "conditions": conditions]
+        if !postInstallDialog.isEmpty { values["post_install_dialog"] = postInstallDialog }
+        if !policyDialog.isEmpty { values["policy_dialog"] = policyDialog }
         if let error { values["error"] = error }
         runtime.finishBrowserCheck(ok: error == nil, values: values)
     }

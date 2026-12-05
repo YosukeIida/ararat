@@ -1467,7 +1467,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     // U27x's Extensions check seeds the same two profiles as Websites, not the three spaces: its
     // chooser switches between them (X1).
     let extensionCheckActive = browserCheckMode == "screen-settings-extensions"
-    let webStoreReopen = isWebStoreCheck && arguments.contains(WebStoreCheck.reopen)
+    let webStoreReopen = isWebStoreCheck && arguments.contains {
+      $0 == "--ararat-webstore-case=reopen" || $0 == "--ararat-webstore-case=corrupt"
+    }
     let twoProfileSettingsCheck = websitesCheckActive || extensionCheckActive || passwordsTouchIDScreen || isWebStoreCheck
     // U27j: the onboarding flow imports Arc into the check's db itself, so the window starts with
     // an empty workspace and no seed of any kind.
@@ -11115,7 +11117,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = browserPerformance ? 180 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {

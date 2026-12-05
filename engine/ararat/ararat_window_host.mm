@@ -177,12 +177,15 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/management_policy.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "extensions/common/manifest.h"
+#include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_host_registry.h"
 #include "components/remote_cocoa/common/native_widget_ns_window.mojom.h"
@@ -2662,8 +2665,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if ((check != "webstore-fixture" && check != "webstore-live") || !browser_) return @{};
   auto* registry = extensions::ExtensionRegistry::Get(browser_->GetProfile());
   const auto* installed = registry->GetInstalledExtension(identifier.UTF8String);
+  auto* prefs = extensions::ExtensionPrefs::Get(browser_->GetProfile());
   return @{@"installed": @(installed != nullptr),
            @"from_store": @(installed && installed->from_webstore()),
+           @"automatic_updates_disabled": @(!extensions::ExtensionUpdater::Get(browser_->GetProfile())->enabled()),
+           @"corrupted": @(installed && prefs->HasDisableReason(
+               installed->id(), extensions::disable_reason::DISABLE_CORRUPTED)),
            @"enabled": @(registry->enabled_extensions().Contains(identifier.UTF8String))};
 }
 
@@ -2677,22 +2684,15 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     strip->CloseWebContentsAt(strip->active_index(), TabCloseTypes::CLOSE_NONE);
 }
 
-- (void)checkWebStoreUpdate:(NSString*)identifier completion:(void (^)(BOOL))completion {
-  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") !=
-          "webstore-live" || !browser_ ||
-      ![[self checkWebStoreRegistry:identifier][@"from_store"] boolValue]) {
-    completion(NO);
-    return;
-  }
-  auto* updater = extensions::ExtensionUpdater::Get(browser_->GetProfile());
-  if (!updater || !updater->enabled()) {
-    completion(NO);
-    return;
-  }
-  extensions::ExtensionUpdater::CheckParams params;
-  params.ids.push_back(identifier.UTF8String);
-  params.callback = base::BindOnce(^{ completion(YES); });
-  updater->CheckNow(std::move(params));
+- (void)checkReadWebStoreWorker:(NSString*)identifier {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if (!browser_ || command->GetSwitchValueASCII("ararat-check") != "webstore-fixture" ||
+      command->GetSwitchValueASCII("ararat-webstore-case") != "corrupt") return;
+  auto* registry = extensions::ExtensionRegistry::Get(browser_->GetProfile());
+  const auto* extension = registry->GetInstalledExtension(identifier.UTF8String);
+  if (!extension || !extensions::BackgroundInfo::IsServiceWorkerBased(extension)) return;
+  const auto& url = extensions::BackgroundInfo::GetBackgroundServiceWorkerScriptURL(extension);
+  [self checkNavigate:base::SysUTF8ToNSString(url.spec()) disposition:@"current"];
 }
 
 - (void)checkWebStoreFixtureProof:(NSString*)identifier completion:(void (^)(BOOL))completion {

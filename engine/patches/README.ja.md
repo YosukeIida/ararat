@@ -22,7 +22,8 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ungoogled/generic/core/ungoogled-chromium/disable-crash-reporter.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-google-host-detection.patch` | generic, core |
 | `ararat/webstore-frame-protection.patch` | 独自。Chromiumのストア応答のフレーム保護を復元 |
-| `ararat/webstore-content-verification.patch` | 独自。ストア拡張機能の署名付きコンテンツ検証を強制 |
+| `ararat/webstore-content-verification.patch` | 独自．対象のストア拡張機能とポリシー修復対象にChromiumの厳格なコンテンツ検証を適用 |
+| `ararat/webstore-private-install.patch` | 独自．プライベートウィンドウとゲストでは権限ダイアログの前にインストールを拒否 |
 | `ararat/components-unittests-variations-header.patch` | 独自、ヘッダー名を `components_unittests` 内だけで定義 |
 | `ungoogled/generic/core/ungoogled-chromium/toggle-translation-via-switch.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-profile-avatar-downloading.patch` | generic, core |
@@ -35,7 +36,8 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | 独自 |
-| `ararat/webstore-check-update-request.patch` | 独自。サインアウト状態のストア検証で更新リクエストの項目名とCookieの有無を記録 |
+| `ararat/webstore-check-update-request.patch` | 独自．fixtureとサインアウト状態の実ストア検査でOmahaのPOSTを観測 |
+| `ararat/webstore-manual-updates.patch` | 独自．拡張機能の自動更新確認を無効化し，手動確認の結果をSettingsに返す |
 | `ungoogled/generic/core/ungoogled-chromium/remove-navigation-source-param.patch` | generic, core |
 | `ungoogled/generic/core/bromite/disable-fetching-field-trials.patch` | generic, core/bromite |
 | `ungoogled/generic/extra/ungoogled-chromium/disable-intranet-redirect-detector.patch` | generic, extra |

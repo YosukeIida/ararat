@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ararat/core/ararat_hooks.h"
+#include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/ararat_password_prompt.h"
 #include "ararat/core/ararat_passwords.h"
 #include "ararat/core/ararat_permission_prompt.h"
@@ -291,8 +292,8 @@ void CheckWebStoreArguments(int argc, const char** argv,
   if (fixture) {
     const auto& scenario = args["ararat-webstore-case"];
     if (scenario != "cancel" && scenario != "close" && scenario != "policy" &&
-        scenario != "private" && scenario != "offline" && scenario != "invalid" &&
-        scenario != "install" && scenario != "reopen")
+        scenario != "private" && scenario != "interrupted" && scenario != "invalid" &&
+        scenario != "install" && scenario != "reopen" && scenario != "corrupt")
       refuse();
     const GURL gallery(args["apps-gallery-url"]);
     const GURL download(args["apps-gallery-download-url"]);
@@ -626,12 +627,17 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   content::g_ararat_leave_beforeunload_manager = &AraratCheckLeaveBeforeUnloadManager;
   bool profiles = false;
   bool reverse = false;
+  bool webstore_fixture = false;
+  bool webstore_live = false;
   for (int i = 1; i < argc; ++i) {
     if (!argv[i]) continue;
     if (strcmp(argv[i], "--") == 0) break;
     if (strcmp(argv[i], "--ararat-check=profiles") == 0) profiles = true;
+    if (strcmp(argv[i], "--ararat-check=webstore-fixture") == 0) webstore_fixture = true;
+    if (strcmp(argv[i], "--ararat-check=webstore-live") == 0) webstore_live = true;
     if (strncmp(argv[i], "--ararat-cross-window-reverse-check=", 36) == 0) reverse = true;
   }
+  AraratInstallExtensionUpdateHooks(webstore_fixture, webstore_live);
   g_trace_teardown = profiles && reverse;
   AraratInstallWindowFactory();
   AraratInstallPermissionPrompt();

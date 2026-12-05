@@ -33,6 +33,10 @@ source_set("hooks") {
   public_deps = [ "//components/permissions" ]
 }
 
+source_set("update_hooks") {
+  public = [ "ararat_update_hooks.h" ]
+}
+
 source_set("core") {
   sources = [ "ararat_version.cc" ]
   deps = [ "//base" ]
@@ -182,6 +186,7 @@ source_set("passwords_unit_tests") {
   deps = [
     ":password_prompt",
     ":passwords",
+    ":update_hooks",
     "//base/test:test_support",
     "//chrome/browser/affiliations",
     "//chrome/browser/password_manager/factories",
@@ -280,6 +285,7 @@ source_set("entry") {
     "//components/favicon/core",
     "//components/page_info",
     "//components/security_state/core",
+    "//components/update_client",
     "//third_party/blink/public/common",
     "//third_party/boringssl",
     "//url",
@@ -389,6 +395,7 @@ source_set("entry") {
     "//content/public/browser",
     "//content/public/common",
     "//extensions/browser",
+    "//extensions/browser/updater",
     "//extensions/common",
     "//extensions/common:extension_features",
     "//net",

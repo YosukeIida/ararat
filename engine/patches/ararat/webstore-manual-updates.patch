@@ -1,0 +1,166 @@
+--- a/chrome/browser/extensions/extension_service.cc
++++ b/chrome/browser/extensions/extension_service.cc
+@@ -13,6 +13,7 @@
+ #include <set>
+ #include <utility>
+
++#include "ararat/core/ararat_update_hooks.h"
+ #include "base/auto_reset.h"
+ #include "base/check_op.h"
+ #include "base/command_line.h"
+@@ -266,7 +267,8 @@
+         extension_install_policy_service);
+   }
+
+-  if (autoupdate_enabled) {
++  if (autoupdate_enabled && !(g_ararat_use_manual_extension_updates &&
++                              g_ararat_use_manual_extension_updates())) {
+     // Initialize and enable the ExtensionUpdater.
+     updater_->InitAndEnable(
+         extension_prefs, profile->GetPrefs(), kDefaultUpdateFrequency,
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -494,6 +494,7 @@
+   ]
+   deps = [
+     "//base",
++    "//ararat/core:update_hooks",
+     "//chrome/app:command_ids",
+     "//chrome/app/theme:chrome_unscaled_resources",
+     "//chrome/browser:browser_features",
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -458,8 +458,9 @@
+     params.callback =
+         base::BindOnce(&DeveloperPrivateAutoUpdateFunction::OnComplete, this);
+     updater->CheckNow(std::move(params));
+-  }
+-  return RespondLater();
++    return RespondLater();
++  }
++  return RespondNow(Error("Use Check for Updates in Ararat Settings"));
+ }
+
+ void DeveloperPrivateAutoUpdateFunction::OnComplete() {
+--- a/extensions/browser/updater/extension_update_data.h
++++ b/extensions/browser/updater/extension_update_data.h
+@@ -9,10 +9,14 @@
+ #include <optional>
+ #include <string>
+
+-#include "base/functional/callback_forward.h"
++#include "base/functional/callback.h"
+
+ namespace base {
+ class Version;
++}
++
++namespace update_client {
++struct CrxUpdateItem;
+ }
+
+ namespace extensions {
+@@ -24,6 +28,9 @@
+
+ // Called with the extension id and version of the update that was
+ // found.
++using UpdateStateCallback =
++    base::RepeatingCallback<void(const update_client::CrxUpdateItem&)>;
++
+ using UpdateFoundCallback =
+     base::RepeatingCallback<void(const std::string&, const base::Version&)>;
+
+@@ -53,6 +60,7 @@
+   ExtensionUpdateDataMap update_info;
+   UpdateCheckPriority priority;
+   bool install_immediately;
++  UpdateStateCallback state_change_callback;
+ };
+
+ }  // namespace extensions
+--- a/extensions/browser/updater/update_service.cc
++++ b/extensions/browser/updater/update_service.cc
+@@ -10,6 +10,7 @@
+ #include <utility>
+ #include <vector>
+
++#include "ararat/core/ararat_update_hooks.h"
+ #include "base/barrier_closure.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -35,6 +36,9 @@
+ #include "extensions/common/extension_features.h"
+ #include "extensions/common/extension_id.h"
+
++bool (*g_ararat_use_manual_extension_updates)() = nullptr;
++bool (*g_ararat_allow_fixture_extension_updates)() = nullptr;
++
+ namespace extensions {
+
+ namespace {
+@@ -103,8 +107,12 @@
+ }
+
+ void UpdateService::OnCrxStateChange(UpdateFoundCallback update_found_callback,
++                                     const UpdateStateCallback& state_change,
+                                      const update_client::CrxUpdateItem& item) {
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (state_change) {
++    state_change.Run(item);
++  }
+
+   // Custom attributes can only be sent for NOT_UPDATED/UPDATE_FOUND events.
+   bool should_perform_action_on_omaha_attributes = false;
+@@ -166,7 +174,9 @@
+
+   VLOG(2) << "UpdateService::StartUpdateCheck";
+
+-  if (!ExtensionsBrowserClient::Get()->IsBackgroundUpdateAllowed()) {
++  if (!ExtensionsBrowserClient::Get()->IsBackgroundUpdateAllowed() &&
++      !(g_ararat_allow_fixture_extension_updates &&
++        g_ararat_allow_fixture_extension_updates())) {
+     VLOG(1) << "UpdateService - Extension update not allowed.";
+     if (!callback.is_null()) {
+       std::move(callback).Run();
+@@ -197,7 +207,10 @@
+                    ExtensionUpdateCheckParams::FOREGROUND) {
+       data.install_source = "ondemand";
+     }
+-    if (update_ids.empty() || update_ids.back().size() >= 25) {
++    if (update_ids.empty() ||
++        (update_ids.back().size() >= 25 &&
++         !(g_ararat_use_manual_extension_updates &&
++           g_ararat_use_manual_extension_updates()))) {
+       update_ids.emplace_back();
+     }
+     all_ids.push_back(extension_id);
+@@ -227,7 +240,8 @@
+                 update_id_group, get_data,
+                 base::BindRepeating(&UpdateService::OnCrxStateChange,
+                                     weak_ptr_factory_.GetWeakPtr(),
+-                                    update_found_callback),
++                                    update_found_callback,
++                                    update_params.state_change_callback),
+                 update_params.priority ==
+                     ExtensionUpdateCheckParams::FOREGROUND,
+                 base::BindOnce(
+--- a/extensions/browser/updater/update_service.h
++++ b/extensions/browser/updater/update_service.h
+@@ -105,6 +105,7 @@
+       update_client::UpdateClient::Observer* observer);
+
+   void OnCrxStateChange(UpdateFoundCallback update_found_callback,
++                        const UpdateStateCallback& state_change,
+                         const update_client::CrxUpdateItem& item);
+
+   void HandleComponentUpdateErrorEvent(const ExtensionId& extension_id) const;
+--- a/extensions/browser/updater/BUILD.gn
++++ b/extensions/browser/updater/BUILD.gn
+@@ -41,6 +41,7 @@
+   ]
+
+   deps = [
++    "//ararat/core:update_hooks",
+     "//base",
+     "//components/crx_file",
+     "//components/keyed_service/content",

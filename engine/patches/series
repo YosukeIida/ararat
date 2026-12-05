@@ -6,6 +6,7 @@ ungoogled/generic/core/ungoogled-chromium/disable-crash-reporter.patch
 ungoogled/generic/core/ungoogled-chromium/disable-google-host-detection.patch
 ararat/webstore-frame-protection.patch
 ararat/webstore-content-verification.patch
+ararat/webstore-private-install.patch
 ararat/components-unittests-variations-header.patch
 ungoogled/generic/core/ungoogled-chromium/toggle-translation-via-switch.patch
 ungoogled/generic/core/ungoogled-chromium/disable-profile-avatar-downloading.patch
@@ -19,6 +20,7 @@ ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch
 ungoogled/generic/core/ungoogled-chromium/block-requests.patch
 ararat/restore-component-updater.patch
 ararat/webstore-check-update-request.patch
+ararat/webstore-manual-updates.patch
 ungoogled/generic/core/ungoogled-chromium/remove-navigation-source-param.patch
 ungoogled/generic/core/bromite/disable-fetching-field-trials.patch
 ungoogled/generic/extra/ungoogled-chromium/disable-intranet-redirect-detector.patch

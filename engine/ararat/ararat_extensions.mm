@@ -15,9 +15,11 @@
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/public/AraratHostAPI.h"
 
 #include "base/command_line.h"
@@ -25,7 +27,10 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted.h"
 #include "base/no_destructor.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
@@ -34,9 +39,13 @@
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/values.h"
+#include "base/version.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
+#include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/shared_module_service_factory.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -50,6 +59,7 @@
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_prepopulate_data_resolver.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/update_client/crx_update_item.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_prefs.h"
@@ -64,11 +74,13 @@
 #include "extensions/browser/ui_util.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/browser/unpacked_installer.h"
+#include "extensions/browser/updater/update_service.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/icons/extension_icon_set.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/manifest_handlers/icons_handler.h"
 #include "extensions/common/permissions/permission_set.h"
+#include "services/network/public/cpp/resource_request.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
@@ -79,6 +91,40 @@ namespace {
 bool IsCheckRun() {
   auto* command = base::CommandLine::ForCurrentProcess();
   return command->HasSwitch("ararat-check") || command->HasSwitch("ararat-screen");
+}
+
+void ObserveWebStoreUpdatePost(const network::ResourceRequest& request,
+                               const std::string& post_data) {
+  const GURL& url = request.url;
+  const bool fixture = url.SchemeIs("http") && url.host_piece() == "127.0.0.1" &&
+                       url.path_piece() == "/extension.crx";
+  const bool live = url.SchemeIs("https") && url.host_piece() == "update.googleapis.com" &&
+                    url.path_piece() == "/service/update2/json";
+  if (!fixture && !live) return;
+
+  const auto body = base::JSONReader::ReadDict(post_data, base::JSON_PARSE_RFC);
+  const auto* envelope = body ? body->FindDict("request") : nullptr;
+  const auto* apps = envelope ? envelope->FindList("app") : nullptr;
+  if (!apps) return;
+  for (const auto& value : *apps) {
+    const auto* app = value.GetIfDict();
+    if (!app || !app->FindDict("updatecheck")) continue;
+    const auto* id = app->FindString("appid");
+    if (!id || *id != "aapbdbdomjkkjkaonfhkkikfgjllcleb") continue;
+    base::ListValue request_fields;
+    for (const auto [key, field] : *envelope) request_fields.Append(key);
+    base::ListValue app_fields;
+    for (const auto [key, field] : *app) app_fields.Append(key);
+    base::DictValue summary;
+    summary.Set("endpoint", fixture ? "loopback" : "https://update.googleapis.com/service/update2/json");
+    summary.Set("credentials_omitted",
+                request.credentials_mode == network::mojom::CredentialsMode::kOmit);
+    summary.Set("request_fields", std::move(request_fields));
+    summary.Set("app_fields", std::move(app_fields));
+    if (auto json = base::WriteJson(summary))
+      std::fprintf(stderr, "ararat-webstore-update %s\n", json->c_str());
+    return;
+  }
 }
 
 bool IsRegularProfile(Profile* profile) {
@@ -842,11 +888,6 @@ void AraratCheckDisableExtensionForReview(NSString* profile, NSString* identifie
   registrar->DisableExtension(id, {extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE});
 }
 
-// Check-only: accepts the re-enable prompt the Review… action opened, and returns the dialog's
-// contents class (ExtensionInstallDialogView), or an empty string when it is not up. It is the seam
-// accept-download-close uses (views::Widget::GetWidgetForNativeWindow, then the dialog delegate),
-// because the VM's in-process accessibility tree is empty. Only that prompt's class is accepted, so
-// no other Views dialog is touched; the pane's Remove… is an AppKit sheet and needs no seam.
 namespace {
 
 // The contents class of a Views dialog window, and the dialog itself; empty class means the window
@@ -867,20 +908,29 @@ std::string DialogClassForWindow(NSWindow* window, views::DialogDelegate** dialo
 NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
   const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
   const bool webstore = check == "webstore-live" || check == "webstore-fixture";
+  const bool post_install = webstore && [action isEqual:@"post-install"];
+  const bool close_policy = check == "webstore-fixture" && [action isEqual:@"close-policy"];
+  const bool model_dialog = post_install || close_policy;
   if (!IsCheckRun() || !parent ||
-      (![action isEqual:@"accept"] &&
+      (!model_dialog && ![action isEqual:@"accept"] &&
        !(webstore && ([action isEqual:@"probe"] || [action isEqual:@"cancel"]))))
     return @"";
-  constexpr char kInstallDialogClass[] = "ExtensionInstallDialogView";
+  const char* expected = model_dialog ? "BubbleDialogModelHostContentsView"
+                                      : "ExtensionInstallDialogView";
   auto resolve = [&](NSWindow* window, const char* pass) -> NSString* {
     if (!window.isVisible) return nil;
     views::DialogDelegate* dialog = nullptr;
     const std::string name = DialogClassForWindow(window, &dialog);
-    if (!dialog || name != kInstallDialogClass) return nil;
+    if (!dialog || name != expected) return nil;
     std::fprintf(stderr, "ararat-trace: extension-dialog pass=%s action=%s class=%s\n", pass,
                  action.UTF8String, name.c_str());
-    if (webstore && window.parentWindow != parent && window.sheetParent != parent)
-      return @"detached";
+    const bool attached = window.parentWindow == parent || window.sheetParent == parent;
+    if (model_dialog) {
+      if (attached && close_policy) dialog->AcceptDialog();
+      if (attached && post_install) dialog->GetWidget()->Close();
+      return base::SysUTF8ToNSString(name + (attached ? "/source" : "/detached"));
+    }
+    if (webstore && !attached) return @"detached";
     if ([action isEqual:@"accept"]) dialog->AcceptDialog();
     if ([action isEqual:@"cancel"]) dialog->CancelDialog();
     return base::SysUTF8ToNSString(name);
@@ -902,4 +952,67 @@ NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
     if (NSString* name = resolve(window, window.parentWindow == parent ? "parented" : "free")) return name;
   }
   return @"";
+}
+
+void AraratInstallExtensionUpdateHooks(bool fixture, bool live) {
+  g_ararat_use_manual_extension_updates = [] { return true; };
+  if (fixture) g_ararat_allow_fixture_extension_updates = [] { return true; };
+  if (fixture || live) g_ararat_observe_update_post = &ObserveWebStoreUpdatePost;
+}
+
+void AraratCheckForExtensionUpdates(NSString* profile, void (^completion)(NSInteger)) {
+  Profile* target = LoadedProfileForDirectory(profile);
+  auto* service = target ? extensions::UpdateService::Get(target) : nullptr;
+  auto keep_alive = target ? ScopedProfileKeepAlive::TryAcquire(
+      target, ProfileKeepAliveOrigin::kExtensionUpdater) : nullptr;
+  if (!service || !keep_alive) {
+    completion(-1);
+    return;
+  }
+
+  auto* registry = extensions::ExtensionRegistry::Get(target);
+  auto* management = extensions::ExtensionManagementFactory::GetForBrowserContext(target);
+  extensions::ExtensionUpdateCheckParams params;
+  params.priority = extensions::ExtensionUpdateCheckParams::FOREGROUND;
+  params.install_immediately = true;
+  std::map<extensions::ExtensionId, base::Version> versions;
+  for (const auto& extension : registry->GenerateInstalledExtensionsSet(
+           extensions::ExtensionRegistry::EVERYTHING & ~extensions::ExtensionRegistry::BLOCKED)) {
+    if (extension->from_webstore() && !management->IsUpdateUrlOverridden(extension->id()) &&
+        extensions::Manifest::IsAutoUpdateableLocation(extension->location())) {
+      params.update_info.try_emplace(extension->id());
+      versions.emplace(extension->id(), extension->version());
+    }
+  }
+  if (versions.empty()) {
+    completion(0);
+    return;
+  }
+
+  auto successful = base::MakeRefCounted<base::RefCountedData<std::set<std::string>>>();
+  params.state_change_callback = base::BindRepeating(
+      [](const scoped_refptr<base::RefCountedData<std::set<std::string>>>& successful,
+         const update_client::CrxUpdateItem& item) {
+        if (item.state == update_client::ComponentState::kUpToDate ||
+            item.state == update_client::ComponentState::kUpdated)
+          successful->data.insert(item.id);
+      }, successful);
+  const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
+  if (check == "webstore-fixture" || check == "webstore-live")
+    std::fprintf(stderr, "ararat-webstore-manual-check\n");
+  service->StartUpdateCheck(
+      params, {},
+      base::BindOnce(
+          [](std::unique_ptr<ScopedProfileKeepAlive>, Profile* profile,
+             std::map<extensions::ExtensionId, base::Version> versions,
+             scoped_refptr<base::RefCountedData<std::set<std::string>>> successful,
+             void (^completion)(NSInteger)) {
+            auto* registry = extensions::ExtensionRegistry::Get(profile);
+            NSInteger updated = 0;
+            for (const auto& [id, previous] : versions) {
+              const auto version = registry->GetStoredVersion(id);
+              if (version.IsValid() && version > previous) ++updated;
+            }
+            completion(successful->data.size() == versions.size() ? updated : -1);
+          }, std::move(keep_alive), target, std::move(versions), std::move(successful), completion));
 }
