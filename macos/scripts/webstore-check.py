@@ -209,19 +209,22 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        if self.path != "/extension.crx":
+            self.send_error(404)
+            return
+        with self.server.download_lock:
+            self.server.update_count += 1
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if self.path != "/extension.crx" or not 0 < size <= MAX_BYTES:
+            if not 0 < size <= MAX_BYTES:
                 raise ValueError("unexpected update request")
             request = json.loads(self.rfile.read(size))["request"]
-            app, = request["app"]
+            app, = request["apps"]
             if app["appid"] != EXTENSION_ID or "updatecheck" not in app:
                 raise ValueError("unexpected app in update request")
         except (ValueError, KeyError, TypeError):
             self.send_error(400)
             return
-        with self.server.download_lock:
-            self.server.update_count += 1
         response = {"response": {"protocol": request["protocol"], "apps": [
             {"appid": EXTENSION_ID, "status": "ok", "updatecheck": {"status": "noupdate"}},
         ]}}

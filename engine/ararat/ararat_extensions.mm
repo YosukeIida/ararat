@@ -104,7 +104,7 @@ void ObserveWebStoreUpdatePost(const network::ResourceRequest& request,
 
   const auto body = base::JSONReader::ReadDict(post_data, base::JSON_PARSE_RFC);
   const auto* envelope = body ? body->FindDict("request") : nullptr;
-  const auto* apps = envelope ? envelope->FindList("app") : nullptr;
+  const auto* apps = envelope ? envelope->FindList("apps") : nullptr;
   if (!apps) return;
   for (const auto& value : *apps) {
     const auto* app = value.GetIfDict();
