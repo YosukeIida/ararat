@@ -69,6 +69,18 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         }, completion: completion)
     }
 
+    func prepareArcImport(directory: URL, completion: @escaping Completion<PreparedArcImport>) {
+        enqueue({
+            guard !self.isPrivate else { throw CoreError.Import(message: "Import requires a regular window.") }
+            let files = try ArcImportFiles(directory: directory)
+            let preview = try files.preview()
+            let store = try self.opened()
+            return PreparedArcImport(files: files, preview: preview,
+                                     existingProfiles: try store.arcFaviconBackfill(sidebar: files.sidebar),
+                                     snapshot: store.snapshot(windowId: self.windowID))
+        }, completion: completion)
+    }
+
     func importArc(files: ArcImportFiles, completion: @escaping Completion<ImportResult>) {
         enqueue({
             guard !self.isPrivate else { throw CoreError.Import(message: "Import requires a regular window.") }

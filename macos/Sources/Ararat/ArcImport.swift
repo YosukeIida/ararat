@@ -1,4 +1,5 @@
 import AppKit
+import AraratEngineAPI
 import AraratKit
 import AraratUI
 
@@ -39,7 +40,31 @@ extension Runtime {
 
     func arcImportModel(directory: URL, detector: OnboardingSourceDetector = LaunchServicesSourceDetector()) -> OnboardingModel? {
         guard let workspace, let path = (root ?? self).quitPath, !isPrivateWindow else { return nil }
-        return OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory, detector: detector) { [weak self, weak owner = root ?? self] imported in
+        return OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory, detector: detector) {
+            [weak self] choices, profiles, snapshot in
+            let missing = OnboardingReportLine(id: "arc-profiles", text: "No Arc profiles were available to import.")
+            guard let self, let host = self.host, !self.isPrivateWindow, !profiles.isEmpty else { return [missing] }
+            var lines: [OnboardingReportLine] = []
+            var keychainDenied = false
+            for profile in profiles {
+                let name = snapshot.profileDisplayName(profile.directory)
+                if choices.contains(.history) {
+                    lines.append(await self.importArcHistory(directory: directory, profile: profile.directory,
+                                                             name: name, host: host))
+                }
+                if choices.contains(.passwords) {
+                    let outcome: OnboardingPasswordResult.Outcome
+                    if keychainDenied {
+                        outcome = .skippedAfterKeychainDenial
+                    } else {
+                        outcome = await self.importArcPasswords(directory: directory, profile: profile.directory)
+                        if case .noKey = outcome { keychainDenied = true }
+                    }
+                    lines += OnboardingPasswordResult(profile: name, outcome: outcome, directory: profile.directory).reportLines
+                }
+            }
+            return lines
+        } workspaceChanged: { [weak self, weak owner = root ?? self] imported in
             guard let owner else { return }
             if let imported {
                 self?.importArcFavicons(directory: directory, profiles: imported.faviconProfiles, backfill: false)
@@ -47,6 +72,56 @@ extension Runtime {
             for window in [owner] + owner.children where !window.isPrivateWindow {
                 window.adapter?.refresh()
             }
+        }
+    }
+
+    private func importArcHistory(directory: URL, profile: String, name: String,
+                                  host: any ARWindowHostAPI) async -> OnboardingReportLine {
+        await withCheckedContinuation { continuation in
+            host.importArcHistory(from: directory.path, profileDirectory: profile, createProfile: true) { status, counts in
+                let text: String
+                switch status {
+                case .imported:
+                    text = "\(name) history: \(counts.added) added, \(counts.existing) existing, \(counts.expired) skipped by retention."
+                case .unreadable:
+                    text = "\(name): Arc history could not be read."
+                default:
+                    text = counts.added == 0 ? "\(name): Ararat’s history store was unavailable."
+                        : "\(name) history: \(counts.added) added before the history store became unavailable."
+                }
+                continuation.resume(returning: OnboardingReportLine(id: "history-" + profile, text: text))
+            }
+        }
+    }
+
+    private func importArcPasswords(directory: URL, profile: String) async -> OnboardingPasswordResult.Outcome {
+        await withCheckedContinuation { continuation in
+            func finish(_ outcome: OnboardingPasswordResult.Outcome) {
+                continuation.resume(returning: outcome)
+            }
+            let start: ((any ARPasswordsAPI)?) -> Void = { handle in
+                guard let handle else {
+                    finish(.storeUnavailable)
+                    return
+                }
+                let source = directory.appendingPathComponent("User Data").appendingPathComponent(profile)
+                    .appendingPathComponent("Login Data")
+                handle.importArcPasswords(from: source.path) { status, counts in
+                    withExtendedLifetime(handle) {
+                        switch status {
+                        case .imported:
+                            finish(.imported(added: counts.added, existing: counts.existing,
+                                             conflicts: counts.conflicts, neverSaved: counts.neverSaved,
+                                             undecryptable: counts.undecryptable, invalid: counts.invalid))
+                        case .noKey: finish(.noKey)
+                        case .unsupportedVersion: finish(.unsupportedVersion)
+                        case .unreadable: finish(.unreadable)
+                        default: finish(.storeUnavailable)
+                        }
+                    }
+                }
+            }
+            if let handle = passwordsHandle(profile: profile, loaded: start) { start(handle) }
         }
     }
 

@@ -89,7 +89,7 @@ public final class OnboardingWindowController: NSWindowController {
 
     @discardableResult
     public func checkClick(_ id: String) -> Bool {
-        guard let content = window?.contentView as? OnboardingContentView, let button = content.button(id) else { return false }
+        guard let content = window?.contentView as? OnboardingContentView, let button = content.button(id), button.isEnabled else { return false }
         button.performClick(nil)
         content.render()
         return true
@@ -132,8 +132,8 @@ public final class OnboardingCheckProbe {
     public var spaceRows: [(id: String, text: String)] {
         content.markers(prefix: "onboarding-space-").map { ($0.id, content.text($0.id)) }
     }
-    public var alsoRows: [(id: String, text: String)] {
-        content.markers(prefix: "onboarding-also-").map { ($0.id, content.text($0.id)) }
+    public var importChoices: [String] {
+        content.markers(prefix: "onboarding-choice-").compactMap { content.button($0.id)?.title }
     }
     public var currentImportStep: String { content.text("onboarding-current-step") }
     public func buttonTitle(_ id: String) -> String? { content.button(id)?.title }
@@ -206,7 +206,7 @@ final class OnboardingContentView: NSView {
         let height = bounds.height > 0 ? bounds.height : OnboardingMetrics.size.height
         let contentWidth = width - OnboardingMetrics.margin * 2
         let footerY = height - OnboardingMetrics.bottom - OnboardingMetrics.footerHeight
-        let importTitle = model.usesArcDirectory ? "What comes along" : "Choose what comes along"
+        let importTitle = "Choose what comes along"
         var y = OnboardingMetrics.top
 
         switch model.stage {
@@ -216,39 +216,47 @@ final class OnboardingContentView: NSView {
             body("Vertical tabs, spaces and a command bar, on Chromium.", width: width, y: &y, centered: true)
         case .source:
             title("Bring your browser with you", width: width, y: &y)
-            body("Ararat imports the spaces, tabs and looks you have in Arc. Nothing in Arc is changed.", width: width, y: &y)
+            body("Bring your workspace, history and saved passwords from Arc.", width: width, y: &y)
             y += 16
             let rows = sourceRows()
             let card = card(rows: rows, x: OnboardingMetrics.margin, y: y, width: contentWidth)
             addSubview(card)
         case .whatToImport:
             title(importTitle, width: width, y: &y)
-            body("Spaces keep their order, folders and looks. Keyboard shortcuts are counted in the report, not imported.", width: width, y: &y)
+            body("Workspace includes your spaces, tabs, favorites, looks and Air Traffic Control routes.",
+                 width: width, y: &y)
             y += 16
             let column = (contentWidth - OnboardingMetrics.columnGap) / 2
             let leftHeading = label("Spaces, with their profiles", size: 11, weight: .semibold, color: OnboardingColor.secondary)
             leftHeading.frame = NSRect(x: OnboardingMetrics.margin, y: y, width: column, height: 16)
             addSubview(leftHeading)
-            let rightHeading = label("Also", size: 11, weight: .semibold, color: OnboardingColor.secondary)
-            rightHeading.frame = NSRect(x: OnboardingMetrics.margin + column + OnboardingMetrics.columnGap, y: y, width: column, height: 16)
-            addSubview(rightHeading)
             y += 20
             let spaceCard = card(rows: spaceRows(), x: OnboardingMetrics.margin, y: y, width: column)
-            let previewHeight = max(0, footerY - y - 12)
-            if spaceCard.frame.height > previewHeight {
-                let scroll = NSScrollView(frame: NSRect(x: OnboardingMetrics.margin, y: y,
-                                                       width: column, height: previewHeight))
-                scroll.drawsBackground = false
-                scroll.hasVerticalScroller = true
-                scroll.scrollerStyle = .overlay
-                spaceCard.setFrameOrigin(.zero)
-                scroll.documentView = spaceCard
-                addSubview(scroll)
-            } else {
-                addSubview(spaceCard)
+            addSubview(fitCard(spaceCard, height: footerY - y - 12))
+            var choices: [NSView] = OnboardingImportChoice.allCases.map { choice in
+                let button = NSButton(checkboxWithTitle: choice.rawValue, target: self,
+                                      action: #selector(toggleImportChoice(_:)))
+                button.identifier = NSUserInterfaceItemIdentifier("onboarding-choice-\(choice.rawValue)")
+                button.state = model.importChoices.contains(choice) ? .on : .off
+                button.appearance = NSAppearance(named: .aqua)
+                button.isEnabled = model.canChooseImport
+                return button
             }
-            let alsoCard = card(rows: alsoRows(), x: OnboardingMetrics.margin + column + OnboardingMetrics.columnGap, y: y, width: column)
-            addSubview(alsoCard)
+            if model.hasEarlierArcImport {
+                let hint = label("Checking this imports your spaces again.", size: 11,
+                                 weight: .regular, color: OnboardingColor.secondary)
+                choices.insert(hint, at: 1)
+            }
+            let choicesX = OnboardingMetrics.margin + column + OnboardingMetrics.columnGap
+            let choicesCard = card(rows: choices, x: choicesX, y: y, width: column)
+            addSubview(choicesCard)
+            let keychain = label("macOS may ask for access to Arc Safe Storage when you import passwords.",
+                                 size: 11, weight: .regular, color: OnboardingColor.secondary)
+            keychain.lineBreakMode = .byWordWrapping
+            keychain.maximumNumberOfLines = 2
+            keychain.frame = NSRect(x: choicesX + 12, y: choicesCard.frame.maxY + 8,
+                                    width: column - 24, height: 32)
+            addSubview(keychain)
         case .checkingImport:
             title(importTitle, width: width, y: &y)
             currentImportStep(y: y, width: contentWidth)
@@ -273,17 +281,18 @@ final class OnboardingContentView: NSView {
             title("Importing from Arc", width: width, y: &y)
             currentImportStep(y: y, width: contentWidth)
         case .done:
-            title("Your spaces are here", width: width, y: &y)
+            title(model.summary == nil ? "Arc import complete" : "Your spaces are here", width: width, y: &y)
             if let summary = model.summary {
                 body(summary.line, width: width, y: &y, id: "onboarding-summary")
             }
             y += 16
             if !model.lines.isEmpty {
-                let heading = label("Imported differently", size: 11, weight: .semibold, color: OnboardingColor.secondary)
+                let heading = label("Import report", size: 11, weight: .semibold, color: OnboardingColor.secondary)
                 heading.frame = NSRect(x: OnboardingMetrics.margin + 12, y: y, width: contentWidth - 12, height: 16)
                 addSubview(heading)
                 y += 20
-                addSubview(card(rows: model.lines.map { lineRow($0) }, x: OnboardingMetrics.margin, y: y, width: contentWidth))
+                let report = card(rows: model.lines.map { lineRow($0) }, x: OnboardingMetrics.margin, y: y, width: contentWidth)
+                addSubview(fitCard(report, height: footerY - y - 12))
             }
         case .siblingFile(let message):
             title("One file could not be read", width: width, y: &y)
@@ -299,6 +308,19 @@ final class OnboardingContentView: NSView {
         }
 
         addSubview(footer(width: width, y: footerY))
+        updateImportButton()
+    }
+
+    @objc private func toggleImportChoice(_ sender: NSButton) {
+        guard let choice = OnboardingImportChoice(rawValue: sender.title) else { return }
+        model.setImportChoice(choice, enabled: sender.state == .on)
+        updateImportButton()
+    }
+
+    private func updateImportButton() {
+        guard model.stage == .whatToImport, let button = button("onboarding-next") else { return }
+        button.isEnabled = model.canImport
+        button.alphaValue = button.isEnabled ? 1 : 0.45
     }
 
     // MARK: pieces
@@ -433,15 +455,16 @@ final class OnboardingContentView: NSView {
         }
     }
 
-    private func alsoRows() -> [OnboardingRowView] {
-        var rows = model.alsoRows.enumerated().map { index, title in
-            OnboardingRowView(id: "onboarding-also-\(index)", title: title, subtitle: "", dimmed: false)
-        }
-        if !model.passwordProfileNames.isEmpty {
-            rows.append(OnboardingRowView(id: "onboarding-also-passwords", title: "Passwords",
-                                          subtitle: model.passwordProfileNames.joined(separator: ", "), dimmed: false))
-        }
-        return rows
+    private func fitCard(_ card: NSView, height: CGFloat) -> NSView {
+        guard card.frame.height > height else { return card }
+        let scroll = NSScrollView(frame: NSRect(origin: card.frame.origin,
+                                                size: NSSize(width: card.frame.width, height: height)))
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        card.setFrameOrigin(.zero)
+        scroll.documentView = card
+        return scroll
     }
 
     private func currentImportStep(y: CGFloat, width: CGFloat) {
@@ -467,7 +490,10 @@ final class OnboardingContentView: NSView {
     /// line and 48 pt for two, as F-Import's "Imported differently" card draws them, and the fixed
     /// rows keep the board's 40 pt.
     private func card(rows: [NSView], x: CGFloat, y: CGFloat, width: CGFloat) -> NSView {
-        let heights = rows.map { ($0 as? OnboardingRowView)?.height(forWidth: width) ?? OnboardingMetrics.rowHeight }
+        let heights = rows.map { row in
+            if row is NSTextField { return CGFloat(18) }
+            return (row as? OnboardingRowView)?.height(forWidth: width) ?? OnboardingMetrics.rowHeight
+        }
         let height = heights.reduce(0, +) + 2
         let card = OnboardingFlippedView(frame: NSRect(x: x, y: y, width: width, height: height))
         card.wantsLayer = true
@@ -477,6 +503,13 @@ final class OnboardingContentView: NSView {
         var top: CGFloat = 1
         for (index, row) in rows.enumerated() {
             row.frame = NSRect(x: 0, y: top, width: width, height: heights[index])
+            if let checkbox = row as? NSButton {
+                let inset: CGFloat = 12
+                checkbox.frame = checkbox.frame.insetBy(dx: inset, dy: 6)
+            } else if row is NSTextField {
+                row.frame.origin.x = 32
+                row.frame.size.width -= 44
+            }
             card.addSubview(row)
             if index > 0 {
                 let hairline = NSView(frame: NSRect(x: 12, y: top, width: width - 24, height: 1))

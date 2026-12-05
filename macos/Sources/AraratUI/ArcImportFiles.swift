@@ -70,3 +70,11 @@ struct ArcImportFiles: Sendable {
         }
     }
 }
+
+
+struct PreparedArcImport: Sendable {
+    let files: ArcImportFiles
+    let preview: ImportResult
+    let existingProfiles: [ArcFaviconProfile]
+    let snapshot: WorkspaceSnapshot
+}

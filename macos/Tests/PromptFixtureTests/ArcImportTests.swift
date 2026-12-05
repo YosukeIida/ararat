@@ -51,10 +51,17 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     let model = try #require(runtime.arcImportModel(directory: directory, detector: detector))
     let controller = OnboardingWindowController(model: model)
     let probe = try #require(controller.checkProbe())
-    func begin(_ controller: OnboardingWindowController) {
-        for id in ["onboarding-next", "onboarding-next", "onboarding-next"] {
-            #expect(controller.checkClick(id))
+    func begin(_ controller: OnboardingWindowController, choices: Set<OnboardingImportChoice>,
+               workspaceOnly: Bool = false) async throws {
+        #expect(controller.checkClick("onboarding-next"))
+        #expect(controller.checkClick("onboarding-next"))
+        try await waitFor { controller.model.canImport }
+        #expect(controller.model.importChoices == choices)
+        if workspaceOnly {
+            #expect(controller.checkClick("onboarding-choice-History"))
+            #expect(controller.checkClick("onboarding-choice-Passwords"))
         }
+        #expect(controller.checkClick("onboarding-next"))
     }
     func waitFor(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
@@ -63,7 +70,7 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
         }
     }
 
-    begin(controller)
+    try await begin(controller, choices: Set(OnboardingImportChoice.allCases), workspaceOnly: true)
     try await waitFor { model.stage != .checkingImport }
     #expect(model.stage == .importUnavailable("StorableSidebar.json was not found."))
     #expect(probe.buttonTitle("onboarding-start-fresh") == "Start Without Import")
@@ -89,7 +96,7 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     try await waitFor { model.stage == .done && sidebar.checkDockShowsSpace("space-work") }
     #expect(model.summary?.spaces == 3)
     #expect(model.report?.missingWindows == true)
-    #expect(model.passwordProfileNames.isEmpty)
+    #expect(!model.lines.contains { $0.id.hasPrefix("history-") || $0.id.hasPrefix("passwords-") })
     #expect(runtime.snapshot.spaces.first { $0.id == "space-work" }?.profileName == "University")
     #expect(runtime.snapshot.spaces.count == initial.spaces.count + 3)
     #expect(sidebar.checkDockShowsSpace("space-work"))
@@ -97,11 +104,11 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     try OnboardingFixtures.showcaseSidebar.write(to: file, atomically: true, encoding: .utf8)
     let second = try #require(runtime.arcImportModel(directory: directory, detector: detector))
     let secondController = OnboardingWindowController(model: second)
-    begin(secondController)
+    try await begin(secondController, choices: [.history, .passwords])
     try await waitFor { second.stage == .defaultBrowser }
     #expect(secondController.checkClick("onboarding-not-now"))
     try await waitFor { second.stage == .done }
-    #expect(second.summary?.spaces == 3)
+    #expect(second.summary == nil)
     let storedIDs = try session.queue.sync {
         try #require(session.store).snapshot(windowId: runtime.windowID).spaces.map(\.id)
     }
@@ -111,11 +118,7 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     runtime.workspace = WorkspaceAdapter(windowID: runtime.windowID)
     let storeError = try #require(runtime.arcImportModel(directory: directory, detector: detector))
     let storeErrorController = OnboardingWindowController(model: storeError)
-    let storeErrorProbe = try #require(storeErrorController.checkProbe())
-    begin(storeErrorController)
-    try await waitFor { storeError.stage == .defaultBrowser }
-    #expect(storeErrorController.checkClick("onboarding-not-now"))
-    try await waitFor { storeError.stage != .progress }
-    #expect(storeError.stage == .error("workspace is not open", mayHaveImported: true))
-    #expect(storeErrorProbe.subtitle == "Nothing in Arc was changed.")
+    try await begin(storeErrorController, choices: Set(OnboardingImportChoice.allCases))
+    try await waitFor { storeError.stage != .checkingImport }
+    #expect(storeError.stage == .importUnavailable("workspace is not open"))
 }

@@ -17,6 +17,18 @@ typedef NS_ENUM(NSInteger, ARTouchIDCheckOutcome) {
   ARTouchIDCheckOutcomeUnresolved,
 };
 
+typedef NS_ENUM(NSInteger, ARArcHistoryImportStatus) {
+  ARArcHistoryImportStatusImported,
+  ARArcHistoryImportStatusUnreadable,
+  ARArcHistoryImportStatusStoreUnavailable,
+};
+
+typedef struct {
+  NSUInteger added;
+  NSUInteger existing;
+  NSUInteger expired;
+} ARArcHistoryImportCounts;
+
 typedef NS_ENUM(NSInteger, ARArcPasswordImportStatus) {
   ARArcPasswordImportStatusImported,
   ARArcPasswordImportStatusNoKey,
@@ -297,6 +309,12 @@ typedef struct {
         profileDirectory:(NSString*)directory
                completion:(void (^)(NSImage* _Nullable))completion
     NS_SWIFT_NAME(favicon(forPageURL:profileDirectory:completion:));
+- (void)importArcHistoryFrom:(NSString*)arcDirectory
+             profileDirectory:(NSString*)directory
+                 createProfile:(BOOL)createProfile
+                   completion:(void (NS_SWIFT_MAIN_ACTOR ^)(ARArcHistoryImportStatus status,
+                                                            ARArcHistoryImportCounts counts))completion
+    NS_SWIFT_NAME(importArcHistory(from:profileDirectory:createProfile:completion:));
 - (void)importArcFaviconsFrom:(NSString*)arcDirectory
              profileDirectory:(NSString*)directory
                      pageURLs:(NSArray<NSString*>*)pageURLs

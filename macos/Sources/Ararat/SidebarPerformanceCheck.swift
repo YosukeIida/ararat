@@ -83,11 +83,18 @@ enum SidebarPerformanceCheck {
                 return
             }
             let directory = URL(fileURLWithPath: String(fixture.dropFirst(fixtureOption.count)), isDirectory: true)
-            guard let model = runtime.arcImportModel(directory: directory) else {
+            guard let model = runtime.arcImportModel(directory: directory, detector: OnboardingFixtures.FixtureSourceDetector()) else {
                 conditions["fixture"] = false
                 return
             }
-            for _ in 0..<4 { model.advance() }
+            model.advance()
+            model.advance()
+            try await wait("Arc import choices") { model.canImport }
+            model.setImportChoice(.history, enabled: false)
+            model.setImportChoice(.passwords, enabled: false)
+            model.advance()
+            try await wait("Arc default browser screen") { model.stage == .defaultBrowser }
+            model.notNow()
             try await wait("Arc import completed") {
                 if case .error = model.stage { return true }
                 return model.stage == .done

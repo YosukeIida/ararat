@@ -57,9 +57,34 @@ test("history_files_unittests") {
   ]
 }
 
+source_set("arc_database") {
+  sources = [ "ararat_arc_database.cc", "ararat_arc_database.h" ]
+  deps = [ "//base", "//sql" ]
+}
+
+source_set("arc_history") {
+  sources = [ "ararat_arc_history.cc", "ararat_arc_history.h" ]
+  deps = [ ":arc_database", "//base", "//sql", "//ui/base", "//url" ]
+  public_deps = [ "//components/history/core/browser" ]
+}
+
+test("arc_history_unittests") {
+  sources = [ "ararat_arc_history_unittest.cc" ]
+  deps = [
+    ":arc_history",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//components/version_info",
+    "//sql",
+    "//sql:test_support",
+    "//testing/gtest",
+  ]
+}
+
 source_set("arc_favicons") {
   sources = [ "ararat_arc_favicons.cc", "ararat_arc_favicons.h" ]
-  deps = [ "//base", "//sql", "//url" ]
+  deps = [ ":arc_database", "//base", "//sql", "//url" ]
   public_deps = [ "//components/favicon_base" ]
 }
 
@@ -215,6 +240,7 @@ source_set("entry") {
   public = [ "public/AraratEngine.h", "public/AraratHostAPI.h", "public/ARWindowHost.h", "public/ARTab.h" ]
   deps = [
     ":arc_favicons",
+    ":arc_history",
     ":core",
     ":history_files",
     ":hooks",

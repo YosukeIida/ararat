@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "ararat/core/ararat_arc_favicons.h"
+#include "ararat/core/ararat_arc_history.h"
 #include "ararat/core/ararat_browser_window.h"
 #include "ararat/core/ararat_capture.h"
 #include "ararat/core/ararat_downloads.h"
@@ -67,6 +68,7 @@
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_backend.h"
+#include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/browser/url_database.h"
@@ -450,10 +452,57 @@ void SaveArcFavicons(const base::FilePath& marker,
          history::URLDatabase*) {
         const bool saved =
             backend->SetImportedFaviconsForWorkspace(icons, workspace_urls);
-        std::move(done).Run(saved && base::WriteFile(marker, ""));
+        std::move(done).Run(saved && (marker.empty() || base::WriteFile(marker, "")));
       },
       marker, std::move(workspace_urls), std::move(icons),
       base::BindPostTaskToCurrentDefault(base::BindOnce(completion))));
+}
+
+struct ArcHistoryFiles {
+  std::optional<history::URLRows> visits;
+  std::optional<favicon_base::FaviconUsageDataList> icons;
+};
+
+void SaveArcHistory(ArcHistoryFiles files,
+                    void (^completion)(ARArcHistoryImportStatus, ARArcHistoryImportCounts),
+                    Profile* profile) {
+  auto* service = profile && profile->IsRegularProfile() && !profile->IsOffTheRecord()
+                      ? HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS)
+                      : nullptr;
+  if (!service) {
+    completion(ARArcHistoryImportStatusStoreUnavailable, {});
+    return;
+  }
+  auto [done, dropped] = base::SplitOnceCallback(
+      base::BindPostTaskToCurrentDefault(base::BindOnce(completion)));
+  base::ScopedClosureRunner on_drop(base::BindOnce(
+      std::move(dropped), ARArcHistoryImportStatusStoreUnavailable,
+      ARArcHistoryImportCounts{}));
+  service->ScheduleDBTaskForUI(base::BindOnce(
+      [](ArcHistoryFiles files,
+         base::OnceCallback<void(ARArcHistoryImportStatus, ARArcHistoryImportCounts)> done,
+         base::ScopedClosureRunner on_drop, history::HistoryBackend* backend,
+         history::URLDatabase* db) {
+        if (!db) {
+          return;
+        }
+        on_drop.ReplaceClosure({});
+        // RunDBTask supplies its HistoryDatabase here. HistoryBackend::db() is test-only.
+        auto& history_db = static_cast<history::HistoryDatabase&>(*db);
+        auto result = ararat::AddArcHistoryVisits(*backend, history_db, *files.visits);
+        if (files.icons && !result.page_urls.empty()) {
+          for (auto& icon : *files.icons) {
+            std::erase_if(icon.urls, [&](const GURL& url) {
+              return !result.page_urls.contains(url);
+            });
+          }
+          backend->SetImportedFaviconsForWorkspace(*files.icons, {});
+        }
+        const auto status = result.succeeded ? ARArcHistoryImportStatusImported
+                                             : ARArcHistoryImportStatusStoreUnavailable;
+        std::move(done).Run(status, {result.added, result.existing, result.expired});
+      },
+      std::move(files), std::move(done), std::move(on_drop)));
 }
 
 NSUInteger g_check_page_only_save_count = 0;
@@ -4842,6 +4891,55 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
              &favicon_queries_) != base::CancelableTaskTracker::kBadTaskId;
 }
 
+- (void)importArcHistoryFrom:(NSString*)arcDirectory
+             profileDirectory:(NSString*)directory
+                 createProfile:(BOOL)createProfile
+                   completion:(void (^)(ARArcHistoryImportStatus, ARArcHistoryImportCounts))completion {
+  DCHECK([NSThread isMainThread]);
+  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  const base::FilePath name(base::SysNSStringToUTF8(directory));
+  const base::FilePath arc(base::SysNSStringToUTF8(arcDirectory));
+  if (!manager || [self isPrivateWindow] || [self isClosing] || closing_all_ ||
+      name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
+      name.BaseName() != name || name.value() == "." || !arc.IsAbsolute() ||
+      arc.ReferencesParent()) {
+    completion(ARArcHistoryImportStatusStoreUnavailable, {});
+    return;
+  }
+  const auto source = arc.AppendASCII("User Data").Append(name);
+  const auto target = manager->user_data_dir().Append(name);
+  if (!base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+          base::BindOnce([](const base::FilePath& source) {
+            auto visits = ararat::ReadArcHistory(source.AppendASCII("History"));
+            auto icons = visits && !visits->empty()
+                             ? ararat::ReadArcFavicons(source.AppendASCII("Favicons"))
+                             : std::nullopt;
+            return ArcHistoryFiles{std::move(visits), std::move(icons)};
+          }, source),
+          base::BindOnce(^(ArcHistoryFiles files) {
+            auto* profiles = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+            if (!files.visits) {
+              completion(ARArcHistoryImportStatusUnreadable, {});
+              return;
+            }
+            if (!profiles || browser_shutdown::IsTryingToQuit()) {
+              completion(ARArcHistoryImportStatusStoreUnavailable, {});
+              return;
+            }
+            auto save = base::BindOnce(&SaveArcHistory, std::move(files), completion);
+            if (auto* profile = profiles->GetProfileByPath(target)) {
+              std::move(save).Run(profile);
+            } else if (createProfile) {
+              profiles->CreateProfileAsync(target, std::move(save));
+            } else {
+              profiles->LoadProfileByPath(target, /*incognito=*/false, std::move(save));
+            }
+          }))) {
+    completion(ARArcHistoryImportStatusStoreUnavailable, {});
+  }
+}
+
 - (void)importArcFaviconsFrom:(NSString*)arcDirectory
              profileDirectory:(NSString*)directory
                      pageURLs:(NSArray<NSString*>*)pageURLs
@@ -4853,7 +4951,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   base::FilePath arc(base::SysNSStringToUTF8(arcDirectory));
   if (!manager || [self isPrivateWindow] || [self isClosing] || closing_all_ ||
       name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
-      name.BaseName() != name || name.value() == "." || !arc.IsAbsolute()) {
+      name.BaseName() != name || name.value() == "." || !arc.IsAbsolute() ||
+      arc.ReferencesParent()) {
     completion(NO);
     return;
   }

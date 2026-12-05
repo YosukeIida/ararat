@@ -8,7 +8,7 @@
 
 76 ページから抽出した CSS 宣言の候補は 27,870 件で、124 件を確認し、27,746 件の分類が残った。集計では、ファイル名と行番号、セレクタ、プロパティ名、CSS の値の組み合わせを 1 件と数え、照合元の記述と一致することを検査する。候補には、ページ間で共有する規則、注釈、インラインで指定した状態差、未実装画面の値も含む。この件数は残りの候補数の上限であり、Swift に対応付ける必要がある件数は未確定である。
 
-下の台帳には 113 行ある。各行を状態別に 1 件と数えると、一致 39 件、未解決の相違 23 件、修正済みで VM 再確認待ち 29 件、その他の VM 再確認待ち 2 件、承認済みの相違 7 件、判定不能 3 件、未実装 9 件、ボードなしの設計判断 1 件である。
+下の台帳には 113 行ある。各行を状態別に 1 件と数えると、一致 39 件、未解決の相違 26 件、修正済みで VM 再確認待ち 28 件、その他の VM 再確認待ち 2 件、承認済みの相違 7 件、判定不能 3 件、未実装 7 件、ボードなしの設計判断 1 件である。
 
 
 ```sh
@@ -151,18 +151,18 @@ VM チェック欄にはチェック名と段階、またはファイル名の�
 | `E-Tabs` | タブ設定とスペースへの移動 | `settings-tabs-settings-tabs`, `settings-spaces-space-page` | 修正済み、VM 再確認待ち | `settings-tabs-settings-tabs` に 2 行ともある。Archive Today’s tabs after のポップアップは内容に合わせた幅（モックでは 110 pt）で、行の右端に他の右寄せコントロールと同じく揃う。幅と位置はオフスクリーンのテストで確認する。 |
 | `E-Websites` | 既定とサイト別の権限 | `settings-websites-websites`, `settings-websites-site-row`, `settings-websites-site-page` | 相違 | `settings-websites-websites` の既定値の一覧は一致する。`settings-websites-site-page` は上書きした Camera のみを表示する（モックは全権限を並べる。決定 94）。Clear… は Delete Space と同じボードの赤になり、オフスクリーンのテストが描画後の画素を読む。 |
 | `Extensions` | ピン留めした拡張機能の概要 | `ext-actions-overflow`, `ext-actions-action` | 相違（承認済み） | サイドバーの既定幅 173 pt では、ピン留めしたアクションを URL 欄の下にタイルとして表示する（`ext-actions-overflow`、2026-12-05 にオーナーが承認）。幅が広い場合の `ext-actions-action` では、ピン留めしたアクションが URL 欄にあり、ヘッダーにはない（決定 42）。概要図のアクションメニューと権限プロンプトは撮影待ちである。 |
-| `F-Import` | インポート対象の選択、進捗、完了 | `onboarding (what-to-import, progress, done)` | 相違 | フィクスチャを使うフローでは、ログイン状態、パスワード、履歴、アーカイブの行を省いている（§7）。Arc のパスワード取り込みは単位 (c) で扱う。 |
-| `F-Import` | ログイン状態の引き継ぎとキーチェーン権限 | — | 未実装 | キーチェーンを使うフローにはインポートの調査が必要である（決定 105–106）。 |
+| `F-Import` | インポート対象の選択、進捗、完了 | `onboarding (what-to-import, progress, done)` | 相違 | Workspace、History、Passwords をチェックボックスで選ぶ。完了画面にプロファイルごとの履歴とパスワードの結果を載せる（§7）。 |
+| `F-Import` | ログイン状態の引き継ぎとキーチェーン権限 | — | 相違 | パスワードの取り込み中に、必要に応じて macOS が Arc Safe Storage へのアクセス許可を求める。サインイン状態は対象外である。 |
 | `F-LookControls` | 透明度、Glass のデテント、粒状感、メニュー | `look-55-popover`, `look-detent-popover`, `look-glass-popover` | 一致 | VM capture design-rowcontrast-1, `look-55-popover`、`look-detent-popover`、`look-glass-popover` で、外観選択、波形、デテント、点灯した Glass ソケット、Grain ノブを確認した（決定 107、108、113）。Transparency 欄にはネイティブの青いフォーカス枠が残り、モックの描画には未展開のラベルがあり、… メニューは撮影待ちである。 |
 | `F-LookGallery` | プリセットとカラーピッカー | `look-55-popover` | 判定不能 | `look-55-popover` で極座標の色選択欄、チップのページ切替、色数を確認した（決定 109）。モックの描画がほぼ空で、照合には正常なモック画像が必要である。 |
 | `F-LookPopover` | Look ポップオーバーと色の入力欄 | `look-55-popover`, `look-glass-popover` | 修正済み、VM 再確認待ち | ポップオーバーの幅は 380 pt。色選択欄の上に外観の操作部を置き、最下段では Transparency と Grain を横に並べる（決定 109、113）。 |
 | `F-LookSidebar` | 設定値ごとのスペース色とサイドバー | `look-55-sidebar`, `look-detent-sidebar`, `look-glass-sidebar` | 一致 | `look-55-sidebar`、`look-detent-sidebar`、`look-glass-sidebar` で透明度に応じた着色と、スペース名を起点とするポップオーバーを確認した。着色の強さの厳密な一致は確認待ちである（決定 111）。 |
 | `F-LookStates` | カラーピッカー、プリセット、粒状感の各状態 | `look-55-popover`, `look-grain0-sidebar`, `look-grain5-sidebar`, `look-grain50-sidebar`, `look-grain100-sidebar` | 一致 | VM capture design-rowcontrast-1, `look-grain0-sidebar`、`look-grain5-sidebar`、`look-grain50-sidebar`、`look-grain100-sidebar` で、細かい粒状ノイズと紺の Look 上での Auto の明るい文字を確認した（決定 112、114）。ダーク外観で最も明るい不透明色とグラデーションの Look は VM で再確認待ちで、ユニットテストでは確認済みである。 |
-| `F-Onboarding` | ようこそ、ソース、対象選択、既定ブラウザ、進捗、完了、二つのエラー | `onboarding-welcome`, `onboarding-source`, `onboarding-what-to-import`, `onboarding-default-browser`, `onboarding-progress`, `onboarding-done`, `onboarding-error`, `onboarding-sibling-file` | 相違 | `onboarding-*` で決定 106 の流れとボタンを確認した。インポート項目に不足がある。完了報告の切れは修正済み（当該行を参照）。キーチェーンの手順 3a は撮影待ちである。 |
+| `F-Onboarding` | ようこそ、ソース、対象選択、既定ブラウザ、進捗、完了、二つのエラー | `onboarding-welcome`, `onboarding-source`, `onboarding-what-to-import`, `onboarding-default-browser`, `onboarding-progress`, `onboarding-done`, `onboarding-error`, `onboarding-sibling-file` | 相違 | 取り込み対象と完了報告は §7 のとおり。パスワードの取り込み中に macOS が表示するキーチェーンの確認が、手順 3a に相当する。 |
 | `F-Onboarding` | ようこそとインポート元の検出 | `onboarding-welcome`, `onboarding-source` | 一致 | `onboarding-welcome` と `onboarding-source` で見出し、ボタン、ページドット、検索結果を確認した（決定 106）。Arc の行にはモックのラジオマークがない。 |
-| `F-Onboarding` | インポート対象と既定ブラウザの設定 | `onboarding-what-to-import`, `onboarding-default-browser` | 相違 | `onboarding-what-to-import` にはチェックボックス、未選択の Travel 2025、Archive、Sign-in state、Passwords、History がない（決定 106）。`onboarding-default-browser` は一致する。 |
-| `F-Onboarding` | キーチェーンのアクセス要求 | — | 未実装 | 3a はログイン状態を引き継げるか確認した後に実装する（決定 106）。 |
-| `F-Onboarding` | 進捗と完了報告 | `onboarding-progress`, `onboarding-done` | 修正済み、VM 再確認待ち | `onboarding-progress` は一致する。`onboarding-done` では報告行を文字に合わせた高さの行（1 行 31 pt、2 行 48 pt）でカード内に折り返し、モックと同じくカードの端を越えない。各行の高さと、最も長いフォルダー状態の行が折り返すことをオフスクリーンのテストで確認する。 |
+| `F-Onboarding` | インポート対象と既定ブラウザの設定 | `onboarding-what-to-import`, `onboarding-default-browser` | 相違 | Workspace、History、Passwords を項目ごとに選ぶ。モックには space 単位の選択とサインイン状態の項目もある（決定 106）。既定ブラウザの画面は一致する。 |
+| `F-Onboarding` | キーチェーンのアクセス要求 | — | 相違 | 取り込み中に macOS が Arc Safe Storage へのアクセスを確認する。Ararat に画面 3a は置かない。 |
+| `F-Onboarding` | 進捗と完了報告 | `onboarding-progress`, `onboarding-done` | 相違 | 処理中の項目を表示する。完了報告にはプロファイルごとの履歴とパスワードの結果を載せる。行はカードの中で折り返し、報告全体をスクロールできる。 |
 | `F-Onboarding` | インポートエラーと関連ファイルの警告 | `onboarding-error`, `onboarding-sibling-file` | 一致 | `onboarding-error` と `onboarding-sibling-file` で、エラーと警告の文言、重大度を示す色、各ボタンの一致を確認した（決定 106）。 |
 | `Floating` | フローティングサイドバーの概要 | `fullscreen-edge` | 相違 | `fullscreen-edge` のパネル配置は一致するが、中立灰色の箇所が青緑に着色され、ブラウザー全画面で Chromium の Esc 長押しメッセージが出る。非全画面の概要は撮影待ちである。 |
 | `Main` | メインウィンドウの概要 | `header-240` | 一致 | VM capture design-rowcontrast-1, `header-240` で白い選択 Today カード、ヘッダー、Today の区切り線、dock を確認した。Main のモック画像ではお気に入りがページに並ぶため、選択カードは A-TabRows を参照し、Main の細部の照合には正常なモック画像が必要である。 |

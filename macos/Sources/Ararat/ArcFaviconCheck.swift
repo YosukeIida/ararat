@@ -51,6 +51,11 @@ final class ArcFaviconCheck {
         case .seeding, .checkingDefault, .checkingNamed:
             break
         case .importing:
+            if model.stage == .whatToImport, model.canImport {
+                model.setImportChoice(.history, enabled: false)
+                model.setImportChoice(.passwords, enabled: false)
+                model.advance()
+            }
             if model.stage == .defaultBrowser { model.notNow() }
             guard model.stage == .done, runtime.snapshot.spaces.contains(where: { $0.id == "space-personal" }) else { return }
             phase = .personal
@@ -123,7 +128,8 @@ final class ArcFaviconCheck {
                     }
                     self.originalIcon = data
                     self.phase = .importing
-                    for _ in 0..<3 { self.model.advance() }
+                    self.model.advance()
+                    self.model.advance()
                 }) else {
                     runtime.finishBrowserCheck(ok: false, values: ["error": "Could not seed existing favicon mapping"])
                     return
@@ -144,7 +150,7 @@ final class ArcFaviconCheck {
         return ids.isSubset(of: unloaded) && ids.isDisjoint(with: live)
     }
 
-    private static func writeDatabase(_ source: URL, profile: String, pages: [String],
+    static func writeDatabase(_ source: URL, profile: String, pages: [String],
                                       iconURL: String = "https://fixture.example.test/icon.png",
                                       color: NSColor = NSColor(deviceRed: 0.25, green: 0.45, blue: 0.8, alpha: 1)) throws {
         let directory = source.appendingPathComponent("User Data").appendingPathComponent(profile)

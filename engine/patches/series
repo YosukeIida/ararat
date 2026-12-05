@@ -50,9 +50,11 @@ ararat/history-import-last-visit.patch
 ararat/workspace-imported-favicons.patch
 ararat/arc-favicon-sql-tag.patch
 ararat/history-ordered-text-query.patch
+ararat/arc-history-import.patch
 ararat/command-line-urls-hook.patch
 ararat/native-editor-ime.patch
 ararat/password-manager.patch
+ararat/arc-password-import-status.patch
 ararat/password-prompt.patch
 ararat/password-prompt-trace.patch
 ararat/passwords-touch-id-check.patch
