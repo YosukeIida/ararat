@@ -95,7 +95,7 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 ### 4.2 ベースとパッチの管理
 
 - クリーンな Chromium の revision とベースのパッチセットは、`engine/build-inputs.toml` で別々に固定する。
-- ベースは ungoogled-chromium とする（オーナーの選択、2026-11-04。Helium と比べた理由は 1 節）。ungoogled-chromium の全パッチを、維持・スキップ・対抗パッチのいずれかに分け、セキュリティ上の帰結を記した一覧は `docs/research/ungoogled-inventory.md` の 8 節にある。phase 2 では、選択した upstream のパッチと、こちらのパッチ（component updater を保つ対抗パッチは同 8.6 節、もう一方は ScreenAI の sandbox パラメータを除く `ararat/remove-screenai-sandbox-parameter.patch`）をビルドする。評判のソース（14）をオーナーが決めるまで、Google Safe Browsing をビルドに残すので、9 の拡張の kill switch は有効のままである。ドメインの置き換えとバイナリの削除は行わない（我々の規則、暫定）。Chromium 158.0.8127.107 と ungoogled-chromium の汎用パッチのタグ 158.0.8127.107-1 を固定する。
+- ベースは ungoogled-chromium とする（オーナーの選択、2026-11-04。Helium と比べた理由は 1 節）。ungoogled-chromium の全パッチを、維持・スキップ・対抗パッチのいずれかに分け、セキュリティ上の帰結を記した一覧は `docs/research/ungoogled-inventory.md` の 8 節にある。phase 2 では、選択した upstream のパッチと、こちらのパッチ（component updater を保つ対抗パッチは同 8.6 節、もう一方は ScreenAI の sandbox パラメータを除く `ararat/remove-screenai-sandbox-parameter.patch`）をビルドする。評判のソース（14）をオーナーが決めるまで、Google Safe Browsing をビルドに残す。キーなしの V4 更新の方針は §9 に記す。ドメインの置き換えとバイナリの削除は行わない（我々の規則、暫定）。Chromium 158.0.8127.107 と ungoogled-chromium の汎用パッチのタグ 158.0.8127.107-1 を固定する。
 - それまでは Helium を暫定のベースとしていた。一覧やリベースで ungoogled-chromium の手間が見込みより大きいと分かった場合は、Helium を比較の候補とし、Ardia に倣ってこちらの選択と衝突するものをスキップする（Ardia ledger 1.2）。
 - パッチの順序の唯一の正本は `engine/patches/series` である。パッチ名は関心事を表し、順序を示す接頭辞は付けない。
 - パッチの実体は、固定した ungoogled のコミットから `engine/patches/ungoogled/{generic,macos}/` に取り込み、両プロジェクトの BSD-3 の LICENSE も合わせて置く。generic のパッチは ungoogled-chromium のタグ 158.0.8127.107-1 とバイト単位で一致する。macOS のパッチは156のmacOS向けコミットに由来し、`disable-crashpad-handler.patch` は手作業で移植した。コミットの一覧は `engine/patches/README.md` にある。`engine/patches/ararat/` はこちらのパッチを置く場所である（我々の規則）。
@@ -103,6 +103,7 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 - `series-check` は、系列が触る全ファイルとコピーされたレイヤーのファイルの SHA-256 を、前回の正常な apply で記録したマニフェスト（`engine/patch-state.sha256`, `engine/` にコミットする）と、読み取り専用で比較し、コピー先のレイヤーディレクトリの余分なファイルも拒否する。リセットも適用もせず、マニフェストが別の series のために記録されたものであるときも拒否する。エンジンのビルドの前に毎回実行する。`build` は自身の前にこれを実行し、1 バイトでも違えば、ツリーに触れずに「`apply` を実行せよ」と言って止まる。`build` はリセットも再適用もしない（我々の規則）。
 - `apply` は、パッチ済みのファイルをディスク上のバイトと違うときにだけ書く。ツリーが前回の正常な apply のバイトに一致し、series も変わっていなければ何も書かず、mtime をすべてそのままにする。そうでなければツリーを pristine にリセットし（src と系列が触るすべての DEPS リポジトリ）、series を順に fuzz なしで適用し、マニフェストを書き直す。最初の失敗でパッチ名とファイル名を出して止まり、ツリーを半適用ではなくリセット済みで残す（我々の規則）。
 - 対抗パッチの `ararat/restore-component-updater.patch` は、`block-requests` の `components/update_client/update_checker.cc` の 1 hunk だけを打ち消すので、apply の後にはこのファイルが素の Chromium とバイト単位で同一に戻る（156 で確認済み）。もう一方の `ararat/remove-screenai-sandbox-parameter.patch` は、ScreenAI サービスの sandbox パラメータ（コンポーネントのバイナリのパスを渡す branch）を `chrome/browser/chrome_content_browser_client.cc` から除く。
+- コンポーネントの自動更新は、Local State に記録した前回の成功から24時間が経過すると確認できる（オーナーの判断、2026-12-05）。Chromium は起動後の初期待機が終わった時点と、以後はスリープを除く稼働時間の5時間ごとに、確認してよいかを判定する。24時間の判定にはスリープ中も進むシステムの時刻を使う。成功時刻が未記録か未来にある場合は、次回のタイマー発火時に確認する。バッチ全体が成功した場合は、個別のコンポーネントが失敗しても完了時刻を記録する。バッチ全体が失敗した場合は前回の成功時刻を保持し、次回のタイマー発火時に再試行できる。オンデマンド更新には既存の経路を使う。日常的に起動して確認が成功していても、CRLSet、PKI メタデータ、ファイル種別のポリシー、Safety Tips の更新の反映には、配布開始から最大1日と次のタイマー発火までの待ち時間がかかる。
 - ソースは tarball でなく、固定タグの git + gclient と Chromium 固有の固定ツールチェーンから取り、ungoogled の pruning.list は実行しない（gclient が置くプリビルドのツールチェーンを消すから）（我々の規則）。
 - PGO: 156 の固定の `chrome/build/mac-arm.pgo.txt` が指す mac-arm のプロファイル（約 88.9 MB）は公開の optimization-profiles バケットにあり、gclient のフックが取得できる。ただし `.gclient` で `checkout_pgo_profiles` を立てたときだけで、`chrome_pgo_phase=2` のままでは `gn gen` が拒否する。phase 2 は `chrome_pgo_phase=0` で走り、プロファイルは取得していない。約 89 MB の取得を払うかどうかは design の判断である（我々の規則）。
 - series の適用は 156 のツリーで 11 秒であった（2026-11-05、リセット込み）。mtime を保つ再適用は何も書かず、約 10 秒、すべて検証の時間である。
@@ -476,7 +477,9 @@ workspace、Air Traffic Control の規則、キーバインド、設定、パス
 - ネイティブメッセージング: 他のブラウザ向けに登録されたホストのマニフェストは、マニフェストと実行ファイルのコード署名を検証した後にだけ独自のプロファイルにリンクする。Chrome 自体を操作するホストはリンクしない（Cra ledger 29）。
 - Web Storeからのインストールは，通常プロファイルで開いたストアの商品ページから始まる．Chromiumは操作元のタブが属するネイティブウィンドウをViewsの権限ダイアログの親にする．Araratはインストール済みの拡張機能をSettingsとツールバーに表示する．Chromiumはストアの発行者証明を要求し，インストール済みのストア拡張機能の署名を検証する．導入済みの拡張機能も次に読み込むときに検証する．プライベートウィンドウでは権限ダイアログを表示する前に要求を拒否する．Chromiumはインストールに管理ポリシーを適用し，権限が増える更新にはReviewで承認を求める．ストアのオリジンには専用プロセスとフレーム保護を適用する．
 - パッケージの取得と更新確認ではGoogleに直接接続する．オーナーの判断（2026-12-05）により，拡張機能の更新はSettings › Extensionsの**Check for Updates**を押したときだけ確認する．対象のIDが25件を超える場合も，選択中のプロファイルにある更新対象のストア拡張機能のIDと版を，Chromiumの更新プロトコルのメタデータとともに1件のリクエストで送る．ストア拡張機能のセキュリティ修正とOmahaの応答に基づくマルウェアの無効化は，利用者が更新を確認したときに反映する．`ExtensionUpdater`の無効化により，ポリシーによる強制インストールと外部インストールは保留のままとなり，最低バージョンのポリシーで無効になった拡張機能は再確認されず，ポリシーによる修復対象の拡張機能は破損時に無効のままとなり，ストア以外の更新URLを持つ拡張機能は更新されず，`runtime.requestUpdateCheck`は更新を確認せず，`developerPrivate.autoUpdate`はエラーを返す．コンテンツ検証は不足する署名付きハッシュを別途取得することがある．コンポーネントの更新は独自のスケジュールに従う．公開前に，サインアウトした状態で実ストア接続を検証する．
-- コンテンツブロッカーは組み込まない（owner の判断、2026-11-15）。使いたい利用者は拡張を入れるので、設定 › Privacy と site controls に Block Ads & Trackers の行は置かない。DRM と Safe Browsing はオーナーの判断である（14）。第 2 のページエンジンを採用するとページの API が変わるため、DRM は phase 6 の API 凍結の前に決定する。設定 › Privacy のペイン（U27p）は危険なサイトの警告を持たない。Protection のカードは無効な行もなく置かず、その行は Safe Browsing の判断とともに来る。
+- コンテンツブロッカーは組み込まない（オーナーの判断、2026-11-15）。使いたい利用者は拡張を入れるので、設定 › Privacy と site controls に Block Ads & Trackers の行は置かない。第2のページエンジンを採用するとページの API が変わるため、DRM は phase 6 の API 凍結の前に決定する（14）。
+- 既定では、起動後にスリープを除く稼働時間で最低2分経過してから初回のコンポーネント更新を確認する。それより早く終了した場合、自動確認は行わない。初期待機はコンポーネントアップデーターの `initial-delay` と `fast-update` スイッチで変更できる。成功したバッチの中で失敗したコンポーネントは、バッチ完了から24時間が経過した後、最初のタイマー発火時に再確認する。新規プロファイルで Widevine の初回ダウンロードが失敗すると、保護されたメディアを再生できるまで1日とタイマーの待ち時間がかかることがある。`chrome://components` の「Check for update」からすぐに再試行を要求できる。
+- Ararat には Google Safe Browsing の API キーを設定しない（オーナーの判断、2026-12-05）。Chromium は未設定を表す `dummytoken` をキーとして返す。この値と空文字列のどちらでも、起動時とアイドル中の V4 ローカルリスト更新を止める。設定 › Privacy のペイン（U27p）には危険なサイトの警告を設定する項目がなく、Protection カードも表示しない。URL、ダウンロード、拡張機能の検査では保存済みのリストを参照できるが、V4 経由で新しい項目は追加されない。新しいユーザーデータディレクトリには V4 のリストが届かない。Omaha の拡張機能ブロックリストの属性は更新応答を通じて受け取る。
 
 ## 10. 他のプラットフォーム
 
@@ -550,7 +553,7 @@ Preview のタグは `develop` に付ける。Stable をリリースするとき
 | space を切り替える横スクロールの向き | 全機器で 1 つの Natural / Reversed の設定 / トラックパッドとマウスで別の向き。macOS のナチュラルスクロールに従って反転する / 無視する | U27c で実装した。同期する 1 つの設定を、サイドバーと設定の space のページがともに入る処理の入口で 1 回だけ適用し、Spaces のペインに 2 つの区画のカードを置く。Natural は今の振る舞い（ホイールは `isDirectionInvertedFromDevice` を打ち消し、トラックパッドのイベントは符号を保つ）で、Reversed はそれを全機器で反転する。2026-11-16 に owner のトラックボールの記録で決めた: Natural が Arc の向き（ボールを右に回すと左の space）であるため、既定は Natural のままとし、Reversed をもう一方の選択とする。分類器の回数は 2 つの記録のどちらでも Arc と一致し、実際の操作で確かめるのは `--ararat-trace-space-scroll` のトレースである（§7） |
 | Liquid Glass の見た目 | 作ったとおりの `NSGlassEffectView` / mock の近似に合わせる | macOS 26 では `NSGlassEffectView` で作ってある。画面で mock と比べる |
 | ライブフォルダ（GitHub の PR などの仕事のサービス） | 後で、作るときにサービスごとに設計する | 後で望む。YouTube のようなサイト向けではない（2026-11-11） |
-| Safe Browsing | API キーを用いた Google Safe Browsing / 別の評判のソース | 日常的な使用の前に必須（4.9）。ソースは未決（owner が 2026-11-15 に判断を先送りした）。U27p は 設定 › Privacy を危険なサイトの行なしで出した（Protection のカードも無効の行も置かない） |
+| Safe Browsing | URL とダウンロードの評判の情報源は未決 | オーナーは2026-12-05に、API キーを設定せず V4 リスト更新を止めると決めた（§9）。日常利用の前には引き続き評判の検査が必要である（§4.9）。 |
 | 同期サーバーのホスティング | 自前の VPS / Cloudflare（Workers + R2）/ その他 | phase 8 で決定する |
 
 ## 15. ロードマップ

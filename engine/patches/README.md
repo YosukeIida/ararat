@@ -92,6 +92,8 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/webstore-private-install.patch` | ours, refuses private and guest installs before the permission prompt |
 | `ararat/webstore-check-update-request.patch` | ours, observes Omaha POSTs in fixture and signed-out Store checks |
 | `ararat/webstore-manual-updates.patch` | ours, disables automatic extension checks and carries results to the manual check in Settings |
+| `ararat/daily-component-updater.patch` | ours |
+| `ararat/stop-keyless-safe-browsing-updates.patch` | ours |
 
 ## Why these upstream patches
 
@@ -145,6 +147,24 @@ performs its network update checks again; every other hunk of that patch stays
 in force. Google Safe Browsing likewise stays in the build:
 `fix-building-without-safebrowsing` is not vendored and `engine/args.gn` does
 not set `safe_browsing_mode=0` (no API key is set either way).
+
+`ararat/daily-component-updater.patch` limits automatic checks to one batch
+per 24 hours after a successful batch, using the wall time saved in Local
+State. The startup delay defaults to two minutes and honors Chromium's delay
+switches. Subsequent timer ticks occur every five awake hours. Missing or
+future timestamps make the check due. A batch-level error keeps the previous
+timestamp. A successful batch advances it even if one component fails. That
+component can be checked automatically after 24 hours at the next timer
+tick. A failed first Widevine download can therefore leave protected media
+unavailable on a fresh profile for a day plus that wait. “Check for update”
+in `chrome://components` can request an immediate retry. The mock-clock test
+covers the daily limit after a component failure, overlap prevention,
+relaunch, wall-time expiry and clock rollback.
+
+`ararat/stop-keyless-safe-browsing-updates.patch` skips the V4 Safe Browsing
+local-list timer for an empty API key or the unset token `dummytoken` used
+when Ararat ships without a configured key. A fake-clock test covers both
+values and counts URL loader requests across startup, idle time and restart.
 
 `ararat/link-ararat-layer.patch` adds `//ararat/core` to the framework's deps,
 passes `ararat.exports` to the linker and adds our symbols to

@@ -85,6 +85,8 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/webstore-private-install.patch` | 独自．プライベートウィンドウとゲストでは権限ダイアログの前にインストールを拒否 |
 | `ararat/webstore-check-update-request.patch` | 独自．fixtureとサインアウト状態の実ストア検査でOmahaのPOSTを観測 |
 | `ararat/webstore-manual-updates.patch` | 独自．拡張機能の自動更新確認を無効化し，手動確認の結果をSettingsに返す |
+| `ararat/daily-component-updater.patch` | 独自 |
+| `ararat/stop-keyless-safe-browsing-updates.patch` | 独自 |
 
 ## 取り込んだパッチを選んだ理由
 
@@ -126,6 +128,10 @@ mode 1 の検査は `DeleteURLs` を要求し、ファイル用シーケンス�
 `ararat/remove-screenai-sandbox-parameter.patch` は `chrome/browser/chrome_content_browser_client.cc` の sandbox パラメータから ScreenAI の分岐を削除する。`disable-ai` が ScreenAI を削除するため、この分岐を残すと `ScreenAIInstallState::GetInstance()` が未定義シンボルになり、リンクに失敗する。
 
 `ararat/restore-component-updater.patch` は `components/update_client/update_checker.cc` にある `block-requests` の hunk だけを元に戻す。これにより component updater はネットワーク経由の更新確認を再び実行する。他の hunk はすべて有効のままとする。Google Safe Browsing もビルドに残す。`fix-building-without-safebrowsing` を取り込まず、`engine/args.gn` に `safe_browsing_mode=0` を設定しないためである（いずれの場合も API キーは設定していない）。
+
+`ararat/daily-component-updater.patch` は、コンポーネントの自動確認が成功した時刻を Local State に保存し、その時刻から24時間は新たな自動確認を始めない。起動時は既定で2分待つ。Chromium のスイッチで初期待機を変更でき、以後のタイマーはスリープを除く稼働時間の5時間ごとに発火する。成功時刻が未記録か未来にある場合は、次回の発火時に確認する。バッチ全体が失敗した場合は前回の成功時刻を保持する。バッチ全体が成功した場合は、個別のコンポーネントが失敗しても完了時刻を記録し、24時間の経過後に最初のタイマー発火時に再確認する。新規プロファイルで Widevine の初回ダウンロードが失敗すると、保護されたメディアを再生できるまで1日とタイマーの待ち時間がかかることがある。`chrome://components` の「Check for update」からすぐに再試行を要求できる。テストでは偽時計で、個別のコンポーネントが失敗した場合の1日1回の制限、実行中のバッチとの重複防止、再起動、24時間の経過、時計の巻き戻しを確かめる。
+
+`ararat/stop-keyless-safe-browsing-updates.patch` は、キーが未設定を表す `dummytoken` か空文字列の場合に Safe Browsing V4 のローカルリスト更新タイマーを開始しない。Ararat の出荷構成はキーを設定していないため、`dummytoken` が使われる。テストでは偽時計で両方の値を検査し、起動直後、アイドル中、再起動後の URL ローダーへの要求を数える。
 
 `ararat/link-ararat-layer.patch` は `//ararat/core` を framework の依存に追加し、`ararat.exports` をリンカに渡し、独自のシンボルを `chrome/app/framework.order` に追加する。`ararat/extra-parts-hook.patch` は `ChromeContentBrowserClient::CreateBrowserMainParts` の末尾で `g_ararat_add_browser_main_extra_parts` が設定されていれば呼び出す。未設定の場合、Chrome は標準どおりに動作する。`ararat/browser-window-factory.patch` は `Browser` のコンストラクタで独自の window factory が設定されていれば呼び出す。未設定の場合と null が返った場合は、Chrome が標準ウィンドウを生成する。location bar がないウィンドウでは、その状態の保存も省く。hook の一覧は architecture §4.3 にある。
 
