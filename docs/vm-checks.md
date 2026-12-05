@@ -29,70 +29,19 @@ signing certificate.
 
 ## Run the checks
 
-`guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
-with `ararat-test-sign`. Stage `vm-run-in-console.sh` beside
-`vm-local-network-setup.sh`. From SSH, start each guest runner with
-`bash vm-run-in-console.sh TIMEOUT_SECONDS /bin/zsh RUNNER [ARGS...]`. The
-temporary LaunchAgent starts the runner in the console session and
-returns its output and exit status. This keeps screen capture initiated by
-the runner out of the SSH process tree.
+The runners `guest-u16matrix.sh` and `guest-exitchecks.sh` are not in this
+repository; they live in `~/.config/herdr-agent-team/ararat/design/vm/`. Start
+each from SSH through `vm-run-in-console.sh`, staged beside
+`vm-local-network-setup.sh`: `osascript` and `open` under SSH can prompt for
+screen access on behalf of `sshd-session`. Rebuild and reinstall the helper
+from step 1 when updating an existing guest. When the gate stops on a system
+alert, dismiss it in the guest console before retrying. An immediate rerun
+with the same build after the helper answers a live alert remains unverified.
 
-Each runner invokes the staged `vm-local-network-setup.sh` before starting
-checks. The helper launches the staged app with a scratch profile,
-workspace and mock keychain, opens a URL on the guest's gateway and quits
-the setup instance when done.
-
-The signed helper inspects the on-screen windows at the start of the gate
-and again after a probe. The gate uses the same console wrapper to launch
-the helper through LaunchServices. Both `osascript` and `open` under SSH
-can prompt for screen access on behalf of `sshd-session`. Rebuild and
-reinstall the helper from step 1 when updating an existing guest.
-
-The gate requires `lume` on the active console. It stops the suite when it finds a window owned by
-`UserNotificationCenter`, `CoreServicesUIAgent` or the Command Line Tools
-installer. It reports the owner and title, using `unavailable` when macOS
-withholds the title. Dismiss the alert in the guest console before retrying.
-For an additional check before or after a case, run
-`bash vm-local-network-setup.sh --check-alerts` as `lume`, from the guest
-console or over SSH.
-
-The setup probe and VM check launches pass
-`--disable-features=SystemNotifications` to keep Chromium's native
-notification setup out of the guest checks.
-
-After checking the screen, the gate reads the Mach-O UUID of the staged
-bundle's main executable. A UUID with a valid record needs no new probe. For
-an unrecorded UUID, the gate requires one of these observations from the
-current run.
-
-1. The helper presses **Don't Allow** and sees the English Ararat alert close.
-2. The live log shows `nehelper` receiving the UUID for `net.iodine2.ararat`
-   and applying the saved denial on the same thread.
-3. The guest gateway returns a TCP SYN-ACK or RST-ACK that matches the probe's
-   SYN to the port chosen for this launch. The helper reports no alert, and the
-   live log contains no Ararat alert between the run's start and finish markers.
-
-The third condition uses `tcpdump` on the guest's IPv4 default-route interface.
-The default Lume test account uses the same `sudo -S` convention as the VM
-runner. If capture is unavailable, the first two conditions still apply.
-An observed alert without a confirmed response fails the gate. The gate also
-fails if it lacks fresh evidence for an unrecorded UUID or if the record is
-unreadable, malformed, or owned by another user. The console user must also own
-the record directory, which must lack group and other write permissions.
-
-On December 4, 2026, the Chromium 158 `out/Dev` probe received TCP resets
-from the gateway in `ararat-test`. Local Network privacy did not mediate that
-probe. The capture showed neither an Ararat `nehelper` event nor an alert.
-The reason remains unexplained.
-
-In `ararat-test` on macOS 26.4, the same build passed on a saved-denial message
-once. Later runs hit the UUID cache without another denial message, and the
-first run after a guest reboot also produced no new evidence. The gate saves
-one record per verified UUID in the guest user's
-`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`. This keeps the
-records on the same guest disk as `nehelper`'s system UUID cache under
-`/Library/Preferences/` and lets the console user write them without elevation.
-Recreating the guest from a clean image discards both.
+The gate keeps one record per verified executable UUID in the guest user's
+`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`, on the same
+guest disk as `nehelper`'s UUID cache; recreating the guest from a clean image
+discards both.
 
 Each record contains the UUID on its first line and the evidence on
 its second line. A manual recovery record has a third line, `Source: /absolute/guest/path`,
@@ -117,21 +66,3 @@ front, it reports whether Ararat has a key window. `post_event_access`
 records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
-
-## Live-alert verification
-
-On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),
-`nehelper` displayed a Local Network alert for the signed dev bundle. The
-helper chose **Don't Allow**, the alert closed, and the gate exited 0.
-This run is the verification of the helper's response to a live alert.
-The log timestamp is in UTC.
-
-```text
-2026-12-03 04:55:41.564 I  nehelper[227:5a1e] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground
-Local Network gate passed: helper chose Don’t Allow.
-```
-
-The current guest has applied a saved denial for some new UUIDs and displayed
-an alert for another. Design accepted the recorded alert response as verification
-and skipped the fresh-guest test. An immediate rerun with the same build after
-the helper answers remains unverified.
