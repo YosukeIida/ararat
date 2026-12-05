@@ -9,6 +9,7 @@ _AraratCheckCrashState
 _AraratCheckDeleteHistory
 _AraratCheckDisableExtensionForReview
 _AraratCheckExtensionDialog
+_AraratCheckForExtensionUpdates
 _AraratCheckHistoryVisitTimes
 _AraratCheckLoadUnpackedExtension
 _AraratCheckSeedHistoryVisit

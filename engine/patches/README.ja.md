@@ -64,8 +64,8 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/history-retention.patch` | 独自 |
 | `ararat/history-bounded-text-query.patch` | 独自、件数上限付きの履歴検索で表示対象の訪問の取得を打ち切る |
 | `ararat/history-import-last-visit.patch` | 独自、インポートで新しい訪問を追加したときにURLの最終訪問日時を更新する |
-| `ararat/workspace-imported-favicons.patch` | 自作 |
-| `ararat/arc-favicon-sql-tag.patch` | 自作 |
+| `ararat/workspace-imported-favicons.patch` | 独自 |
+| `ararat/arc-favicon-sql-tag.patch` | 独自 |
 | `ararat/history-ordered-text-query.patch` | 独自、件数上限付きのテキスト検索を最終訪問日時の降順で打ち切り、ASCIIの検索語に一致しないと判定できる行では単語抽出を省く |
 | `ararat/arc-history-import.patch` | 独自、Arcの訪問元を定義し、取り込んだ訪問をURL行の件数に反映する |
 | `ararat/command-line-urls-hook.patch` | 独自 |
@@ -80,6 +80,11 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/macos-preview-identity.patch` | 自作 |
 | `ararat/quit-lifecycle-logging.patch` | 独自 |
 | `ararat/safe-storage-startup.patch` | 独自。キーチェーンの鍵を取得してからプロファイルを開く |
+| `ararat/webstore-frame-protection.patch` | 独自。Chromiumのストア応答のフレーム保護を復元 |
+| `ararat/webstore-content-verification.patch` | 独自．対象のストア拡張機能とポリシー修復対象にChromiumの厳格なコンテンツ検証を適用 |
+| `ararat/webstore-private-install.patch` | 独自．プライベートウィンドウとゲストでは権限ダイアログの前にインストールを拒否 |
+| `ararat/webstore-check-update-request.patch` | 独自．fixtureとサインアウト状態の実ストア検査でOmahaのPOSTを観測 |
+| `ararat/webstore-manual-updates.patch` | 独自．拡張機能の自動更新確認を無効化し，手動確認の結果をSettingsに返す |
 
 ## 取り込んだパッチを選んだ理由
 

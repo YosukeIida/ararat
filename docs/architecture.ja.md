@@ -87,7 +87,7 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 | 部分 | 結合 | 場所 | 規則 |
 |---|---|---|---|
 | 独自の `BrowserWindow`、`BrowserDelegate`、UI の seam の実装、セッションの永続化、ObjC API | 密結合、ツリー内 | `//ararat/core`、`//chrome/browser/ararat` | 新規ファイルのみとする。Chrome の GN ルールでビルドする |
-| Chrome 自体のファイルへの編集 | 最小限、hook として分離 | `engine/patches/` | 各編集は、1 つの共有ヘッダーで宣言する関数ポインタの hook とする。1 パッチにつき 1 つの関心事とする |
+| Chrome自体のファイルへの編集 | 最小限 | `engine/patches/` | Ararat固有の処理は関数ポインタのhookに置く．上流の挙動の復元，Chromiumの既定値の変更，ネイティブAPIでの拒否，およびhookに伴うビルドとコールバックの接続には小さな直接編集を使う．パッチは関心事ごとに分ける |
 | ベースのパッチセット（ungoogled-chromium） | 取り込み、ガード付き | `engine/patches/series` | スキップリストとガードにより、スキップしたパッチが含まれないこと、およびスキップによって保護している箇所に何も手が入らないことを検査する |
 | Rust のコア、同期、インポート | 分離 | `core/` | Chromium の型を使用しない |
 | AppKit の UI | 分離 | `macos/` | エンジンとは `AraratKit` を介してのみ通信する |
@@ -469,12 +469,13 @@ workspace、Air Traffic Control の規則、キーバインド、設定、パス
 
 ## 9. 拡張、コンテンツブロック、DRM、Safe Browsing
 
-- Arc からはワークスペース、保存済みの favicon、履歴、パスワードを取り込む（§7）。拡張機能の「Add from Arc」には、取り込み元の拡張機能一覧とこの節の承認規則が必要である。Settings › Extensions のペイン（U27x）は通常のプロファイル 1 つの拡張を一覧して操作するが、「Add from Arc」の区画も「Find more」の行も置かない。Arc の拡張の一覧は Arc のファイルを読み、Chrome Web Store からのインストールの道もまだ無いので、どちらも owner の Arc の確認（§14）を待つ。製品版は Arc のデータディレクトリにあるワークスペース用の5ファイルを読み、実行中のセッションのストアに書き込む。その後、取り込み元のプロファイルごとのfaviconデータベースを読む。ブラウザのウィンドウには、再起動なしで取り込んだ space が表示される。再度取り込むと、同じ ID のレコードを上書きし、ほかのレコードを保持する。オンボーディングの検査では、一時データベースで別のストアを開く。
+- Arcからはワークスペース，保存済みのfavicon，履歴，パスワードを取り込む（§7）．拡張機能の「Add from Arc」は取り込み元の一覧の確認（§14）を待ち，この節の承認規則を適用する．Settings › Extensionsペイン（U27x）は通常プロファイルごとに拡張機能を管理する．利用者はURLからChrome Web Storeを開く．製品版はArcのデータディレクトリにあるワークスペース用の5ファイルを読み，実行中のセッションのストアに書き込む．その後に取り込み元のプロファイルごとのfaviconデータベースを読む．ブラウザのウィンドウには再起動なしで取り込んだspaceが表示される．再度取り込むと同じIDのレコードを上書きし，ほかのレコードを保持する．オンボーディングの検査では一時データベースで別のストアを開く．
 
 - 拡張は実際の `Browser` と `TabStripModel` のオブジェクト上で動作する。このため、`chrome.tabs`、`chrome.windows`、アクションのポップアップ、サイドパネルは Chrome の実装を用いる。
-- インポート: Web Store の拡張は Web Store から再インストールし（検証済みのパッケージ）、ツールバーの順序は移行元のブラウザのピン留めリストから取得する（Cra ledger 8b）。パッケージ化されていない拡張は、拡張ごとに明示的な承認を得た後にだけインポートする。Chromium の権限、ブロックリスト、シークレットの検査は変更せずに適用する。
+- 拡張機能の取り込みを実装した際は，Web Storeから検証済みのパッケージを再インストールし，移行元のピン留めリストからツールバーの順序を取得する（Cra ledger 8b）．パッケージ化されていない拡張機能は，拡張機能ごとに承認を求める．Chromiumの権限，ブロックリスト，プライベートウィンドウに関する規則をそのまま適用する．
 - ネイティブメッセージング: 他のブラウザ向けに登録されたホストのマニフェストは、マニフェストと実行ファイルのコード署名を検証した後にだけ独自のプロファイルにリンクする。Chrome 自体を操作するホストはリンクしない（Cra ledger 29）。
-- Web Store からのインストールと更新は Google に直接接続し、Google の拡張の kill switch は有効のままとする（Ardia ledger 1.7）。
+- Web Storeからのインストールは，通常プロファイルで開いたストアの商品ページから始まる．Chromiumは操作元のタブが属するネイティブウィンドウをViewsの権限ダイアログの親にする．Araratはインストール済みの拡張機能をSettingsとツールバーに表示する．Chromiumはストアの発行者証明を要求し，インストール済みのストア拡張機能の署名を検証する．導入済みの拡張機能も次に読み込むときに検証する．プライベートウィンドウでは権限ダイアログを表示する前に要求を拒否する．Chromiumはインストールに管理ポリシーを適用し，権限が増える更新にはReviewで承認を求める．ストアのオリジンには専用プロセスとフレーム保護を適用する．
+- パッケージの取得と更新確認ではGoogleに直接接続する．オーナーの判断（2026-12-05）により，拡張機能の更新はSettings › Extensionsの**Check for Updates**を押したときだけ確認する．対象のIDが25件を超える場合も，選択中のプロファイルにある更新対象のストア拡張機能のIDと版を，Chromiumの更新プロトコルのメタデータとともに1件のリクエストで送る．ストア拡張機能のセキュリティ修正とOmahaの応答に基づくマルウェアの無効化は，利用者が更新を確認したときに反映する．`ExtensionUpdater`の無効化により，ポリシーによる強制インストールと外部インストールは保留のままとなり，最低バージョンのポリシーで無効になった拡張機能は再確認されず，ポリシーによる修復対象の拡張機能は破損時に無効のままとなり，ストア以外の更新URLを持つ拡張機能は更新されず，`runtime.requestUpdateCheck`は更新を確認せず，`developerPrivate.autoUpdate`はエラーを返す．コンテンツ検証は不足する署名付きハッシュを別途取得することがある．コンポーネントの更新は独自のスケジュールに従う．公開前に，サインアウトした状態で実ストア接続を検証する．
 - コンテンツブロッカーは組み込まない（owner の判断、2026-11-15）。使いたい利用者は拡張を入れるので、設定 › Privacy と site controls に Block Ads & Trackers の行は置かない。DRM と Safe Browsing はオーナーの判断である（14）。第 2 のページエンジンを採用するとページの API が変わるため、DRM は phase 6 の API 凍結の前に決定する。設定 › Privacy のペイン（U27p）は危険なサイトの警告を持たない。Protection のカードは無効な行もなく置かず、その行は Safe Browsing の判断とともに来る。
 
 ## 10. 他のプラットフォーム
@@ -483,6 +484,8 @@ workspace、Air Traffic Control の規則、キーバインド、設定、パス
 - **iPhone。** App Store のブラウザは WebKit を使用する。例外は日本（iOS 26.2 以降）と EU（iOS 17.4 以降）であり、これらの地域では Apple のブラウザエンジンの entitlement のもとで別のエンジンを使用できる。この entitlement は、適時のセキュリティ更新を含む Apple の基準を満たすことを要求する。iPhone のアプリは、WKWebView と SwiftUI/UIKit の UI、および同一の Rust のコアと同期で構成する計画である。iPhone では Chrome 拡張は使用できない。iOS 向けの Blink のビルドは計画していない。
 
 ## 11. テストと計測
+
+- Chrome Web Store．テスト用ゲストで`uv run --script macos/scripts/webstore-check.py fixture /path/to/Ararat.app --fixture-dir /path/to/webstore-fixture`を実行する．fixtureはGitの管理外に置く．実運用の発行者による署名，再起動後の破損検知と無効化，自動更新確認が発生しないことを検証する．接続可能なホストでは同じスクリプトに`live /path/to/Ararat.app`を渡し，ストアの商品ページで追加ボタンを押す．どちらの検査でも一時プロファイル，一時ワークスペース，mock Keychainを使い，Settingsのボタンを押して更新を確認する．更新先，資格情報を省く設定，送信項目名を出力する．
 
 - コア: 誤っているとデータを失うか漏らすもの（merge、ツリーの不変条件、クラッシュ時の照合、インポート、ATC の照合、archive の規則）と、出荷済みのバグ（Ardia ledger 1.9）に対するユニットテスト。
 - UI: harness は fixture のデータでコンポーネントを実行する。コマンドのチャネルにより、ポインタを使わずに harness を操作する。
@@ -520,7 +523,7 @@ Preview をリリースする前とエンジンの変更をマージする前に
 
 Preview のタグは `develop` に付ける。Stable をリリースするときは、利用して問題がなかった Preview のタグが指すコミットまでを design が `develop` から `main` にマージし、`main` にタグを付ける。Stable を修正するときは、`main` から短期の修正ブランチを作り、`main` にマージしてタグを付けた後、`main` を `develop` にマージする。`release/*` ブランチは作らない。Preview は VM の全テストに合格すれば、オーナーの承認なしでリリースできる（オーナーの決定、2026-12-04）。Stable のリリースと `develop` から `main` へのマージは、実施前に毎回オーナーの承認を得る。
 
-§4.7 の手順でエンジンをビルドしてから、`macos/scripts/release.sh <tag> [--engine <Chromium.app>] [--dry-run]` を実行する。既定のエンジンは `~/chromium-build/src/out/Ararat/Chromium.app` にある。スクリプトはクリーンなチェックアウトを要求する。チャネルに対応するブランチを fetch し、Preview なら `origin/develop`、Stable なら `origin/main` と HEAD が一致することを確認する。指定タグがリモートに存在しないことも確認する。
+§4.7の手順でエンジンをビルドしてから，`macos/scripts/release.sh <tag> [--engine <Chromium.app>] [--notes-file <file>] [--dry-run]`を実行する．既定のエンジンは`~/chromium-build/src/out/Ararat/Chromium.app`にある．`--notes-file`を指定すると，そのリリースの変更点をインストール手順の後に追加できる．スクリプトはクリーンなチェックアウトを要求する．チャネルに対応するブランチをfetchし，Previewなら`origin/develop`，Stableなら`origin/main`とHEADが一致することを確認する．指定タグがリモートに存在しないことも確認する．
 
 | チャネル | タグの例 | `CFBundleShortVersionString` | About の副題 | GitHub Release |
 |---|---|---|---|---|

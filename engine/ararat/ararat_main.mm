@@ -7,12 +7,14 @@
 #include <atomic>
 #include <cstdio>
 #include <iostream>
+#include <map>
 #include <os/log.h>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ararat/core/ararat_hooks.h"
+#include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/ararat_password_prompt.h"
 #include "ararat/core/ararat_passwords.h"
 #include "ararat/core/ararat_permission_prompt.h"
@@ -56,6 +58,8 @@
 #import "ui/base/cocoa/nsmenuitem_additions.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 #import "ararat/core/public/AraratHostAPI.h"
 
 // 157 declares ChromeMain file-locally (chrome/app/chrome_main.cc:89-93) and
@@ -252,6 +256,75 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
   }
 };
 
+void CheckWebStoreArguments(int argc, const char** argv,
+                            const std::string& temp_dir) {
+  bool requested = false;
+  for (int i = 1; i < argc; ++i) {
+    std::string_view arg(argv[i] ? argv[i] : "");
+    if (arg.starts_with("-") && !arg.starts_with("--"))
+      arg.remove_prefix(1);
+    else if (arg.starts_with("--"))
+      arg.remove_prefix(2);
+    requested |= arg.starts_with("ararat-check=webstore-") ||
+                 arg.starts_with("apps-gallery-") ||
+                 arg.starts_with("ararat-webstore-");
+  }
+  if (!requested) return;
+
+  auto refuse = [] {
+    std::cerr << "engine: Web Store checks require the runner's scratch profile and workspace\n";
+    exit(2);
+  };
+  std::map<std::string, std::string> args;
+  for (int i = 1; i < argc; ++i) {
+    std::string_view arg(argv[i] ? argv[i] : "");
+    if (!arg.starts_with("--") || arg == "--") refuse();
+    arg.remove_prefix(2);
+    auto equals = arg.find('=');
+    std::string key(arg.substr(0, equals));
+    std::string value(equals == std::string_view::npos ? "" : arg.substr(equals + 1));
+    if (key != "ararat-check" && key != "user-data-dir" &&
+        key != "ararat-db" && key != "use-mock-keychain" &&
+        key != "ararat-webstore-case" && key != "apps-gallery-url" &&
+        key != "apps-gallery-download-url" && key != "apps-gallery-update-url" &&
+        key != "disable-background-networking")
+      refuse();
+    if (!args.emplace(key, value).second) refuse();
+  }
+
+  const base::FilePath profile(args["user-data-dir"]);
+  const base::FilePath workspace(args["ararat-db"]);
+  const auto scratch = profile.DirName();
+  const auto canonical_temp = base::MakeAbsoluteFilePath(base::FilePath(temp_dir));
+  if (canonical_temp.empty() || !scratch.BaseName().value().starts_with("ararat-webstore.") ||
+      profile != scratch.Append("profile") || workspace != scratch.Append("workspace.sqlite") ||
+      base::MakeAbsoluteFilePath(scratch) != scratch || scratch.DirName() != canonical_temp ||
+      base::IsLink(profile) || base::IsLink(workspace) || !base::DirectoryExists(profile) ||
+      base::IsLink(profile.Append("Default")) || base::IsLink(profile.Append("Local State")) ||
+      !args.contains("use-mock-keychain") || !args.at("use-mock-keychain").empty())
+    refuse();
+
+  const bool fixture = args["ararat-check"] == "webstore-fixture";
+  if (fixture) {
+    const auto& scenario = args["ararat-webstore-case"];
+    if (scenario != "cancel" && scenario != "close" && scenario != "policy" &&
+        scenario != "private" && scenario != "interrupted" && scenario != "invalid" &&
+        scenario != "install" && scenario != "reopen" && scenario != "corrupt")
+      refuse();
+    const GURL gallery(args["apps-gallery-url"]);
+    const GURL download(args["apps-gallery-download-url"]);
+    if (!gallery.SchemeIs("http") || gallery.host_piece() != "127.0.0.1" ||
+        !gallery.has_port() || gallery != url::Origin::Create(gallery).GetURL() ||
+        download != gallery.Resolve("extension.crx") ||
+        download != GURL(args["apps-gallery-update-url"]) ||
+        !args.contains("disable-background-networking") ||
+        !args.at("disable-background-networking").empty())
+      refuse();
+  } else if (args["ararat-check"] != "webstore-live" || args.size() != 4) {
+    refuse();
+  }
+}
+
 // Why not base::CommandLine: ChromeMain initialises it later, and the guards
 // must run before the engine starts at all. Why not base::GetTempDir: on macOS
 // it reads NSTemporaryDirectory(), not the $TMPDIR the rules name.
@@ -259,6 +332,7 @@ void CheckGuards(int argc, const char** argv) {
   const char* temp = getenv("TMPDIR");
   std::string temp_dir = temp ? temp : "";
   while (!temp_dir.empty() && temp_dir.back() == '/') { temp_dir.pop_back(); }
+  CheckWebStoreArguments(argc, argv, temp_dir);
   bool has_check = false;
   bool bare_check = false;
   bool check_started = false;
@@ -432,6 +506,7 @@ void CheckGuards(int argc, const char** argv) {
       browser_check = browser_check || name == "close-successor" || name == "search-suggestions";
       browser_check = browser_check || name == "safe-storage-seed" ||
                       name == "safe-storage-denied" || name == "safe-storage-verify";
+      browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -580,12 +655,17 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   content::g_ararat_leave_beforeunload_manager = &AraratCheckLeaveBeforeUnloadManager;
   bool profiles = false;
   bool reverse = false;
+  bool webstore_fixture = false;
+  bool webstore_live = false;
   for (int i = 1; i < argc; ++i) {
     if (!argv[i]) continue;
     if (strcmp(argv[i], "--") == 0) break;
     if (strcmp(argv[i], "--ararat-check=profiles") == 0) profiles = true;
+    if (strcmp(argv[i], "--ararat-check=webstore-fixture") == 0) webstore_fixture = true;
+    if (strcmp(argv[i], "--ararat-check=webstore-live") == 0) webstore_live = true;
     if (strncmp(argv[i], "--ararat-cross-window-reverse-check=", 36) == 0) reverse = true;
   }
+  AraratInstallExtensionUpdateHooks(webstore_fixture, webstore_live);
   g_trace_teardown = profiles && reverse;
   AraratInstallWindowFactory();
   AraratInstallPermissionPrompt();

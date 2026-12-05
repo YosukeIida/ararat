@@ -87,6 +87,11 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/macos-preview-identity.patch` | ours |
 | `ararat/quit-lifecycle-logging.patch` | ours |
 | `ararat/safe-storage-startup.patch` | ours, requires the startup Keychain result before opening profiles |
+| `ararat/webstore-frame-protection.patch` | ours, restores Chromium's Store response frame protection |
+| `ararat/webstore-content-verification.patch` | ours, starts Chromium's strict content verifier for eligible Store and policy-repaired extensions |
+| `ararat/webstore-private-install.patch` | ours, refuses private and guest installs before the permission prompt |
+| `ararat/webstore-check-update-request.patch` | ours, observes Omaha POSTs in fixture and signed-out Store checks |
+| `ararat/webstore-manual-updates.patch` | ours, disables automatic extension checks and carries results to the manual check in Settings |
 
 ## Why these upstream patches
 

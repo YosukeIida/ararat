@@ -63,3 +63,8 @@ ararat/search-suggestions-pref.patch
 ararat/macos-preview-identity.patch
 ararat/quit-lifecycle-logging.patch
 ararat/safe-storage-startup.patch
+ararat/webstore-frame-protection.patch
+ararat/webstore-content-verification.patch
+ararat/webstore-private-install.patch
+ararat/webstore-check-update-request.patch
+ararat/webstore-manual-updates.patch
