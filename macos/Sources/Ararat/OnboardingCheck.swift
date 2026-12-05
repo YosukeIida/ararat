@@ -209,11 +209,10 @@ extension Runtime {
                             "Personal Profile Default · 4 pinned",
                             "Reading Profile Default · 11 pinned"]
             mark("space_rows", spaces == expected)
-            let also = probe.alsoRows.map(\.text)
-            mark("also_rows", also == ["Favourites", "Looks", "Air Traffic Control routes", "Folder open states",
-                                       "Passwords Default, University"])
-            let all = (spaces + also).joined(separator: " ").lowercased()
-            mark("no_signin_rows", !all.contains("sign-in") && !all.contains("archive") && !all.contains("history"))
+            let choices = probe.importChoices
+            mark("import_choices", choices == ["Workspace", "History", "Passwords"])
+            let all = (spaces + choices).joined(separator: " ").lowercased()
+            mark("no_signin_rows", !all.contains("sign-in") && !all.contains("archive"))
             guard capture("what-to-import") else { wait("capture what to import"); return }
             probe.click("onboarding-next")
             browserCheckPhase = 5

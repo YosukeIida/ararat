@@ -73,6 +73,8 @@ final class ProfileNamesCheck {
             conditions["onboarding_names"] = names.allSatisfy { directory, name in
                 probe.spaceRows.contains { $0.id == "onboarding-space-\(spaces[directory] ?? "")" && $0.text.contains(name) }
             }
+            probe.model.setImportChoice(.history, enabled: false)
+            probe.model.setImportChoice(.passwords, enabled: false)
             probe.click("onboarding-next")
             runtime.browserCheckPhase = 2
         case 2:
