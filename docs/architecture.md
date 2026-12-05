@@ -20,6 +20,7 @@ Constraints, set by the owner:
 - The cross-platform core is Rust.
 - Sync runs through our own server and never requires an account or a login.
 - Licence: GPL-3.0.
+- Yab is Apache-2.0 since 2026-11-14 and Ardia's code is GPL-3.0, so both may be reused under the rules in `AGENTS.md`; Yab's names, logo and app icons are trademarks and its Central Icon System icons are licensed separately, so those are never copied.
 
 ## 2. Decisions at a glance
 
@@ -186,6 +187,8 @@ When a beforeunload dialog cancels navigation, the tab refreshes its cached visi
 ## 8. Sync
 
 ### 8.1 Model
+
+Each normal space uses a favorites root ID derived from its space ID. Sync uses that ID for the root Item and the Space record references it.
 
 - No account. A sync group is created on one device and backed by a 256-bit group secret, shown as a 24-word BIP-39 recovery phrase.
 - The server never sees plaintext, names or secrets. It stores opaque blobs and serves them back.
