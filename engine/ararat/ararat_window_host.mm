@@ -91,6 +91,8 @@
 #include "chrome/browser/extensions/commands/command_service.h"
 #include "chrome/browser/extensions/extension_commands_global_registry.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
+#include "chrome/browser/extensions/updater/extension_updater.h"
+#include "components/crx_file/crx_verifier.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
 #include "chrome/browser/chrome_browser_application_mac.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
@@ -175,12 +177,15 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/management_policy.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "extensions/common/manifest.h"
+#include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_host_registry.h"
 #include "components/remote_cocoa/common/native_widget_ns_window.mojom.h"
@@ -2655,6 +2660,59 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate end\n");
 }
+- (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier {
+  const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
+  if ((check != "webstore-fixture" && check != "webstore-live") || !browser_) return @{};
+  auto* registry = extensions::ExtensionRegistry::Get(browser_->GetProfile());
+  const auto* installed = registry->GetInstalledExtension(identifier.UTF8String);
+  auto* prefs = extensions::ExtensionPrefs::Get(browser_->GetProfile());
+  return @{@"installed": @(installed != nullptr),
+           @"from_store": @(installed && installed->from_webstore()),
+           @"automatic_updates_disabled": @(!extensions::ExtensionUpdater::Get(browser_->GetProfile())->enabled()),
+           @"corrupted": @(installed && prefs->HasDisableReason(
+               installed->id(), extensions::disable_reason::DISABLE_CORRUPTED)),
+           @"enabled": @(registry->enabled_extensions().Contains(identifier.UTF8String))};
+}
+
+- (void)checkCloseWebStoreTab {
+  auto* command = base::CommandLine::ForCurrentProcess();
+  if (!browser_ || command->GetSwitchValueASCII("ararat-check") != "webstore-fixture" ||
+      command->GetSwitchValueASCII("ararat-webstore-case") != "close") return;
+  auto* strip = browser_->GetTabStripModel();
+  auto* tab = strip->GetActiveWebContents();
+  if (tab && tab->GetLastCommittedURL() == GURL(command->GetSwitchValueASCII("apps-gallery-url")))
+    strip->CloseWebContentsAt(strip->active_index(), TabCloseTypes::CLOSE_NONE);
+}
+
+- (void)checkReadWebStoreWorker:(NSString*)identifier {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if (!browser_ || command->GetSwitchValueASCII("ararat-check") != "webstore-fixture" ||
+      command->GetSwitchValueASCII("ararat-webstore-case") != "corrupt") return;
+  auto* registry = extensions::ExtensionRegistry::Get(browser_->GetProfile());
+  const auto* extension = registry->GetInstalledExtension(identifier.UTF8String);
+  if (!extension || !extensions::BackgroundInfo::IsServiceWorkerBased(extension)) return;
+  const auto& url = extensions::BackgroundInfo::GetBackgroundServiceWorkerScriptURL(extension);
+  [self checkNavigate:base::SysUTF8ToNSString(url.spec()) disposition:@"current"];
+}
+
+- (void)checkWebStoreFixtureProof:(NSString*)identifier completion:(void (^)(BOOL))completion {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if (command->GetSwitchValueASCII("ararat-check") != "webstore-fixture") {
+    completion(NO);
+    return;
+  }
+  auto path = command->GetSwitchValuePath("user-data-dir").DirName().Append("extension.crx");
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock()},
+      base::BindOnce([](const base::FilePath& path, const std::string& expected_id) {
+        std::string crx_id;
+        return crx_file::Verify(path, crx_file::VerifierFormat::CRX3_WITH_PUBLISHER_PROOF,
+                                {}, {}, nullptr, &crx_id, nullptr) ==
+                   crx_file::VerifierResult::OK_FULL && crx_id == expected_id;
+      }, std::move(path), base::SysNSStringToUTF8(identifier)),
+      base::BindOnce(^(bool valid) { completion(valid); }));
+}
+
 - (void)checkCreateDeferredBrowsers {
   if (!browser_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "deferred") return;
   Profile* profile = browser_->GetProfile();
@@ -3378,7 +3436,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (void)checkCreateIncognito {
   const auto screen = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen");
   const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
-  if ((IsProfileCheck() || check == "search-suggestions" || screen == "tab-switcher") && browser_)
+  if ((IsProfileCheck() || check == "search-suggestions" ||
+       (check == "webstore-fixture" &&
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-webstore-case") == "private") ||
+       screen == "tab-switcher") && browser_)
     chrome::NewIncognitoWindow(browser_->GetProfile());
 }
 

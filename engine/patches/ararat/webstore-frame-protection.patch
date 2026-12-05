@@ -1,0 +1,33 @@
+--- a/chrome/common/google_url_loader_throttle.cc
++++ b/chrome/common/google_url_loader_throttle.cc
+@@ -26,6 +26,10 @@
+ #include "services/network/public/mojom/x_frame_options.mojom.h"
+ #include "url/origin.h"
+
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++#include "extensions/common/extension_urls.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)
+ #include "chrome/common/bound_session_request_throttled_handler.h"
+ #include "net/cookies/cookie_util.h"
+@@ -184,6 +188,19 @@
+     const GURL& response_url,
+     network::mojom::URLResponseHead* response_head,
+     bool* defer) {
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++  if (response_url.SchemeIsHTTPOrHTTPS() &&
++      extension_urls::IsWebstoreDomain(response_url)) {
++    CHECK(response_head);
++    CHECK(response_head->parsed_headers);
++    if (response_head->parsed_headers->xfo !=
++        network::mojom::XFrameOptionsValue::kDeny) {
++      response_head->headers->SetHeader("X-Frame-Options", "SAMEORIGIN");
++      response_head->parsed_headers->xfo =
++          network::mojom::XFrameOptionsValue::kSameOrigin;
++    }
++  }
++#endif
+ }
+
+ #if BUILDFLAG(ENABLE_BOUND_SESSION_CREDENTIALS)

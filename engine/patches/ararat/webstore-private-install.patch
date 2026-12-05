@@ -1,0 +1,13 @@
+--- a/extensions/browser/api/webstore_private/webstore_private_api.cc
++++ b/extensions/browser/api/webstore_private/webstore_private_api.cc
+@@ -547,6 +547,10 @@
+   EXTENSION_FUNCTION_VALIDATE(params_);
+
+   browser_context_ = browser_context();
++  if (ExtensionsBrowserClient::Get()->IsGuestSession(browser_context_) ||
++      browser_context_->IsOffTheRecord()) {
++    return RespondNow(Error(kIncognitoError));
++  }
+   if (!crx_file::id_util::IdIsValid(details().id)) {
+     return RespondNow(BuildResponse(api::webstore_private::Result::kInvalidId,
+                                     kWebstoreInvalidIdError));

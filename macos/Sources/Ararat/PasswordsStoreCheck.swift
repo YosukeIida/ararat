@@ -8,6 +8,10 @@ final class PasswordsStoreCheck {
         "--ararat-screen=passwords-real-auth", "--ararat-screen=passwords-touch-id",
         "--ararat-check=" + ArcPasswordImportCheck.mode,
     ]
+    nonisolated static let safeStorageModes: Set<String> = [
+        "--ararat-check=safe-storage-seed", "--ararat-check=safe-storage-denied",
+        "--ararat-check=safe-storage-verify",
+    ]
 
     nonisolated static func guardOptions(_ arguments: [String]) -> [String] {
         let whitespace = CharacterSet(charactersIn: " \t\n\r\u{000B}\u{000C}")
@@ -27,7 +31,8 @@ final class PasswordsStoreCheck {
             URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().path + "/"
         }
         let selected = args.filter { $0.hasPrefix("--ararat-check") || $0.hasPrefix("--ararat-screen") || $0.hasPrefix("--ararat-measure") }
-        return !args.contains("--") && selected.count == 1 && selected.contains(where: modes.contains)
+        return !args.contains("--") && selected.count == 1
+            && selected.contains(where: modes.union(safeStorageModes).contains)
             && !(selected.contains("--ararat-screen=password-prompt")
                 && args.contains(where: { $0 == "--enable-automation" || $0.hasPrefix("--enable-automation=") }))
             && args.contains("--use-mock-keychain") && ["--user-data-dir", "--ararat-db"].allSatisfy { name in

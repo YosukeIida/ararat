@@ -1,0 +1,12 @@
+--- a/chrome/browser/extensions/chrome_content_verifier_delegate.cc
++++ b/chrome/browser/extensions/chrome_content_verifier_delegate.cc
+@@ -106,7 +106,8 @@
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   experiment_value = VerifyInfo::Mode::ENFORCE_STRICT;
+ #else
+-  experiment_value = VerifyInfo::Mode::NONE;
++  // NONE would prevent the verifier from starting even for Store installs.
++  experiment_value = VerifyInfo::Mode::ENFORCE_STRICT;
+ #endif
+   const std::string group =
+       base::FieldTrialList::FindFullName(kContentVerificationExperimentName);

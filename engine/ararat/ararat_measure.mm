@@ -187,7 +187,7 @@ void ReadFrameTimes(ARTab* tab, void (^completion)(NSString*)) {
     [cover_ orderOut:nil];
     [host_.window setFrame:initial_frame_ display:YES];
     observer_.reset();
-    AraratQuit();
+    AraratQuit(AraratQuitMeasurement);
     return;
   }
   before_ = nil;

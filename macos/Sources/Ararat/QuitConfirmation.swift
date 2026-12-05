@@ -2,7 +2,10 @@ import AppKit
 import AraratKit
 import AraratUI
 import Carbon.HIToolbox
+import OSLog
 import SwiftUI
+
+let lifecycleLog = Logger(subsystem: "net.iodine2.ararat", category: "lifecycle")
 
 enum QuitConfirmation {
     enum Source: Equatable {
@@ -11,6 +14,25 @@ enum QuitConfirmation {
 
     enum BrowserWindow {
         case regular, privateWindow, littleWindow
+    }
+
+    enum Origin: String {
+        case menuKeyboard, commandBar, quitAppleEvent, sessionEnd, sparkle, other
+    }
+
+    enum Outcome: String {
+        case deferred, accepted, bypassed, cancelled
+    }
+
+    static func origin(source: Source, requested: Origin?, quitAppleEvent: Bool, shortcut: Bool) -> Origin {
+        if source == .sessionEnd { return .sessionEnd }
+        if source == .sparkle { return .sparkle }
+        if quitAppleEvent { return .quitAppleEvent }
+        return requested ?? (shortcut ? .menuKeyboard : .other)
+    }
+
+    static func log(_ origin: Origin, _ outcome: Outcome) {
+        lifecycleLog.notice("quit_confirmation origin=\(origin.rawValue, privacy: .public) outcome=\(outcome.rawValue, privacy: .public)")
     }
 
     static func source(poweringOff: Bool, quitReason: OSType?, sparkleRelaunching: Bool,

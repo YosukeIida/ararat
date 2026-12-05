@@ -142,6 +142,7 @@ public final class SettingsModel: ObservableObject {
     /// X1: a profile that exists but whose space has not been shown is loaded on demand; while the
     /// engine answers "loading", the pane keeps its rows and does not draw the empty state.
     @Published private(set) var extensionsLoading = false
+    @Published private var extensionUpdates: [String: ExtensionUpdateStatus] = [:]
     var extensionHost: ExtensionSettingsHost?
     /// Opens chrome://extensions/?id= in a tab of the extension's profile, as the action's menu
     /// does; the app supplies it because it owns the tab.
@@ -990,6 +991,37 @@ public final class SettingsModel: ObservableObject {
         extensions.first { $0.id == id }
     }
 
+    enum ExtensionUpdateStatus: Equatable {
+        case checking, finished(Int), failed
+
+        var title: String {
+            switch self {
+            case .checking: "Checking…"
+            case .finished(0): "Up to date"
+            case .finished(let count): "\(count) updated"
+            case .failed: "Update check failed"
+            }
+        }
+    }
+
+    var extensionUpdateStatus: ExtensionUpdateStatus? { extensionUpdates[extensionProfile] }
+
+    var canCheckExtensionUpdates: Bool {
+        extensionHost != nil && !extensionProfile.isEmpty && !extensions.isEmpty
+            && !extensionsLoading && extensionUpdateStatus != .checking
+    }
+
+    func checkForExtensionUpdates() {
+        guard canCheckExtensionUpdates, let extensionHost else { return }
+        let profile = extensionProfile
+        extensionUpdates[profile] = .checking
+        extensionHost.checkForUpdates(profile: profile) { [weak self] updated in
+            guard let self else { return }
+            self.extensionUpdates[profile] = updated.map(ExtensionUpdateStatus.finished) ?? .failed
+            if self.extensionProfile == profile { self.refreshExtensions() }
+        }
+    }
+
     /// The switch: written through the engine, then read back, so the row never restates a state
     /// Chromium no longer holds. A "review" answer leaves the row disabled (X3) and names why; an
     /// extension Chromium does not let the user switch offers no switch (X2, design).
@@ -1001,8 +1033,8 @@ public final class SettingsModel: ObservableObject {
         refreshExtensions()
         switch result {
         case "done", "unchanged": return true
-        case "review": error = "Chromium disabled this extension for new permissions. Use Review…"
-        case "policy": error = "Chromium does not allow changing this extension."
+        case "review": error = "This extension needs new permissions. Use Review…"
+        case "policy": error = "This extension cannot be changed."
         default: error = "The extension could not be found."
         }
         return false
@@ -1033,7 +1065,7 @@ public final class SettingsModel: ObservableObject {
         let result = host.setPinned(profile: extensionProfile, identifier: id, pinned: !row.pinned)
         refreshExtensions()
         guard result == "done" || result == "unchanged" else {
-            error = result == "forced" ? "Chromium pins this extension." : "The extension could not be found."
+            error = result == "forced" ? "This extension must stay pinned." : "The extension could not be found."
             return false
         }
         return true
@@ -1072,7 +1104,7 @@ public final class SettingsModel: ObservableObject {
         pendingRemoval = nil
         let result = host.uninstall(profile: extensionProfile, identifier: id)
         if !result.isEmpty {
-            error = result == "forced" ? "Chromium does not allow removing this extension." : result
+            error = result == "forced" ? "This extension cannot be removed." : result
         }
         refreshExtensions()
     }

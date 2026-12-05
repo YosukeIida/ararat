@@ -1,10 +1,11 @@
 // Why not NSApplicationMain or @main: Chrome's BrowserCrApplication must be
-// the first NSApplication; AppKit objects are created only from started.
+// the first NSApplication. Use AppKit after Chromium has registered it.
 
 import Darwin
 import Foundation
 import AppKit
 import Carbon.HIToolbox
+import OSLog
 import SQLite3
 import AraratEngineAPI
 import AraratKit
@@ -89,6 +90,18 @@ if CommandLine.arguments.contains(where: { ["--ararat-close-empty-new-window-che
 if PasswordsStoreCheck.requiresScratchGuard(CommandLine.arguments),
    !PasswordsStoreCheck.validArguments(CommandLine.arguments) {
   fail("passwords check requires one scratch profile, one scratch database and --use-mock-keychain")
+}
+
+let safeStorageCheck = PasswordsStoreCheck.guardOptions(CommandLine.arguments)
+  .first(where: PasswordsStoreCheck.safeStorageModes.contains)
+let showSafeStorageAlert = CommandLine.arguments.contains("--ararat-safe-storage-show-alert")
+if let safeStorageCheck {
+  let args = CommandLine.arguments.dropFirst()
+  guard PasswordsStoreCheck.validArguments(CommandLine.arguments), args.allSatisfy({
+    $0 == safeStorageCheck || $0 == "--use-mock-keychain"
+      || $0.hasPrefix("--user-data-dir=") || $0.hasPrefix("--ararat-db=")
+      || ($0 == "--ararat-safe-storage-show-alert" && safeStorageCheck == "--ararat-check=safe-storage-denied")
+  }) else { fail("Safe Storage check requires a scratch profile and database, and mock Keychain") }
 }
 
 if PasswordsStoreCheck.guardOptions(CommandLine.arguments).contains("--ararat-screen=passwords-real-auth") {
@@ -542,6 +555,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
   var quitConfirmationChecks: [Bool] = []
   var screenQuitCancelled = false
+  private var requestedQuitOrigin: QuitConfirmation.Origin?
+  private var pendingQuitOrigin: QuitConfirmation.Origin?
 
   func confirmQuit(poweringOff: Bool, shortcut: Bool, repeatKey: Bool,
                    continueQuit: @escaping () -> Void) -> Bool {
@@ -554,8 +569,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let source = QuitConfirmation.source(poweringOff: poweringOff, quitReason: reason,
                                          sparkleRelaunching: AppUpdates.isRelaunching(owner: NSApp.delegate),
                                          checkBypass: checkBypass)
+    let origin = QuitConfirmation.origin(source: source, requested: requestedQuitOrigin,
+                                         quitAppleEvent: quitEvent != nil, shortcut: shortcut)
     if source != .user {
+      if let pendingQuitOrigin { QuitConfirmation.log(pendingQuitOrigin, .cancelled) }
+      pendingQuitOrigin = nil
       quitConfirmation.cancel()
+      QuitConfirmation.log(origin, .bypassed)
       return false
     }
     if repeatKey, quitEvent == nil { return true }
@@ -578,10 +598,16 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let visible = browserWindows.filter { $0.0.isVisible && !$0.0.isMiniaturized }
     let ordered = [NSApp.keyWindow, NSApp.mainWindow].compactMap { $0 } + NSApp.orderedWindows
     guard let owner = ordered.first(where: { window in visible.contains { $0.0 === window } })
-        ?? visible.first?.0 else { return false }
+        ?? visible.first?.0 else {
+      QuitConfirmation.log(origin, .bypassed)
+      return false
+    }
     let session = adapter?.session
     let warn = session?.queue.sync { session?.store?.settings().warnBeforeQuitting } ?? true
-    guard QuitConfirmation.shouldAsk(source: source, warn: warn, visible: visible.map { $0.1 }) else { return false }
+    guard QuitConfirmation.shouldAsk(source: source, warn: warn, visible: visible.map { $0.1 }) else {
+      QuitConfirmation.log(origin, .bypassed)
+      return false
+    }
 
     let inspect: ((NSPanel) -> Void)?
     if checksQuitConfirmation, let host {
@@ -595,10 +621,14 @@ final class Runtime: NSObject, NSMenuItemValidation {
     } else {
       inspect = nil
     }
+    pendingQuitOrigin = origin
+    QuitConfirmation.log(origin, .deferred)
     quitConfirmation.show(over: owner, message: QuitConfirmation.message(for: browserWindows.map { $0.1 }),
                           quitBinding: { [weak self] in self?.keyBindings?.binding(command: "quit")?.key },
                           onModal: inspect) { [weak self] accepted, checked in
       guard let self else { return }
+      self.pendingQuitOrigin = nil
+      QuitConfirmation.log(origin, accepted ? .accepted : .cancelled)
       if self.checksQuitConfirmation, self.quitPhase == 8, !accepted, self.quitConfirmationChecks == [true],
          let host = self.host {
         self.screenQuitCancelled = !host.checkTryingToQuit() &&
@@ -1045,6 +1075,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var searchSuggestionsCheck: SearchSuggestionsCheck?
   var profileNamesCheck: ProfileNamesCheck?
   var browserCheckMode: String?
+  private var webStoreCheck: WebStoreCheck?
   var profileCheckStates: [[String: Any]] = []
   var extensionFocusProbe: [String: Any] = [:]
   var extensionSwitchedAway = false
@@ -1264,14 +1295,16 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let arcPasswordImport = guardedOptions.contains("--ararat-check=" + ArcPasswordImportCheck.mode)
     let checkName = arcPasswordImport ? ArcPasswordImportCheck.mode
       : arguments.first(where: { $0.hasPrefix("--ararat-check=") }).map { String($0.dropFirst(15)) }
+    let isWebStoreCheck = [WebStoreCheck.fixture, WebStoreCheck.live].contains(checkName ?? "")
     let passwordPromptScreen = session == nil && guardedOptions.contains("--ararat-screen=password-prompt")
     let passwordsTouchIDScreen = session == nil && guardedOptions.contains("--ararat-screen=passwords-touch-id")
     let screenName = guardedOptions.first(where: {
       $0 == "--ararat-screen=password-prompt" || $0 == "--ararat-screen=passwords-real-auth" || $0 == "--ararat-screen=passwords-touch-id"
     }).map { String($0.dropFirst(16)) }
       ?? arguments.first(where: { $0.hasPrefix("--ararat-screen=") }).map { String($0.dropFirst(16)) }
-    if session == nil, let checkName, !["slice", "quit", "quit-cancel", "close", "newtab", "popup", "menu", "empty", "deferred", "profiles", "ext-windows", "ext-popup", "ext-windows-popup", "incognito", "permissions", "dialogs", "protocol", "autofill", "devtools", "fullscreen", "keyboard", "organize", "look", "downloads", "download-close", "errorpages", "dock", "commandbar", "sadtab", "relaunch-seed", "relaunch-verify", "history-clear", "history-purge", "private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "sidebar-rows", "folder-empty", "today", "space-name", "toasts", "split-focus", "split-commands", "header", "urlfield", "site-controls", "passwords", ArcPasswordImportCheck.mode, "ext-actions", "little-window", "onboarding", "window-drag", "create-space", "folder-upload", "auto-archive", "delete-space-live", "atc-routing", CloseSuccessorCheck.mode, SearchSuggestionsCheck.mode].contains(checkName) { return }
+    if session == nil, !isWebStoreCheck, let checkName, !["slice", "quit", "quit-cancel", "close", "newtab", "popup", "menu", "empty", "deferred", "profiles", "ext-windows", "ext-popup", "ext-windows-popup", "incognito", "permissions", "dialogs", "protocol", "autofill", "devtools", "fullscreen", "keyboard", "organize", "look", "downloads", "download-close", "errorpages", "dock", "commandbar", "sadtab", "relaunch-seed", "relaunch-verify", "history-clear", "history-purge", "private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "sidebar-rows", "folder-empty", "today", "space-name", "toasts", "split-focus", "split-commands", "header", "urlfield", "site-controls", "passwords", ArcPasswordImportCheck.mode, "ext-actions", "little-window", "onboarding", "window-drag", "create-space", "folder-upload", "auto-archive", "delete-space-live", "atc-routing", CloseSuccessorCheck.mode, SearchSuggestionsCheck.mode].contains(checkName) { return }
     if session == nil {
+      if isWebStoreCheck { browserCheckMode = checkName }
       quitMode = screenName == "quit" ? "screen-quit" : (["quit", "quit-cancel", "close"].contains(checkName ?? "") ? checkName : nil)
       if ["atc-routing", "newtab", "popup", "menu", "empty", "deferred", "profiles", "ext-windows", "ext-popup", "ext-windows-popup", "incognito", "permissions", "dialogs", "protocol", "autofill", "devtools", "fullscreen", "keyboard", "organize", "look", "downloads", "download-close", "errorpages", "dock", "commandbar", "sadtab", "relaunch-seed", "relaunch-verify", "history-clear", "history-purge", "private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "sidebar-rows", "folder-empty", "today", "space-name", "toasts", "split-focus", "split-commands", "header", "urlfield", "site-controls", "passwords", ArcPasswordImportCheck.mode, "ext-actions", "little-window", "onboarding", "window-drag", "create-space", "folder-upload", "auto-archive", "delete-space-live", CloseSuccessorCheck.mode, SearchSuggestionsCheck.mode].contains(checkName ?? "") { browserCheckMode = checkName }
       if checkName == "onboarding" {
@@ -1464,17 +1497,20 @@ final class Runtime: NSObject, NSMenuItemValidation {
     // U27x's Extensions check seeds the same two profiles as Websites, not the three spaces: its
     // chooser switches between them (X1).
     let extensionCheckActive = browserCheckMode == "screen-settings-extensions"
-    let twoProfileSettingsCheck = websitesCheckActive || extensionCheckActive || passwordsTouchIDScreen
+    let webStoreReopen = isWebStoreCheck && arguments.contains {
+      $0 == "--ararat-webstore-case=reopen" || $0 == "--ararat-webstore-case=corrupt"
+    }
+    let twoProfileSettingsCheck = websitesCheckActive || extensionCheckActive || passwordsTouchIDScreen || isWebStoreCheck
     // U27j: the onboarding flow imports Arc into the check's db itself, so the window starts with
     // an empty workspace and no seed of any kind.
     let onboardingCheckActive = ["onboarding", "screen-onboarding", ProfileNamesCheck.mode, ArcFaviconCheck.mode, ArcDataImportCheck.mode].contains(browserCheckMode ?? "")
-    let singleCheck = (browserCheckMode != nil && !wheelMotionCheckActive && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window" && browserCheckMode != "relaunch-seed") || (quitMode != nil && quitMode != "quit")
+    let singleCheck = (browserCheckMode != nil && !wheelMotionCheckActive && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !isWebStoreCheck && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window" && browserCheckMode != "relaunch-seed") || (quitMode != nil && quitMode != "quit")
     let linkCheck = browserCheckMode == "screen-links"
     let profileURL = ["ext-windows", "screen-profiles"].contains(browserCheckMode ?? "")
       ? "chrome-extension://kmgaadhbnkendcanjninlfmfgehagggl/probe.html" : "about:blank"
     let extensionPopupCheck = ["ext-popup", "ext-windows-popup", "screen-extensions"].contains(browserCheckMode ?? "")
     // The empty check's extension supplies its only tab so the close has no successor.
-    let adapter = try EngineAdapter(path: path, windowID: windowID, card: card, seedCheck: check && !wheelMotionCheckActive && !singleCheck && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window", seedSingleCheck: check && singleCheck && !(quitMode == "close" && closeCheckStartsEmpty) && !linkCheck && browserCheckMode != "empty" && browserCheckMode != "relaunch-verify" && browserCheckMode != "private-durability-verify", seedLinkCheck: check && linkCheck, seedProfiles: check && profileCheck, seedSplitCheck: check && profileCheck && (arguments.contains("--ararat-split-close-check") || browserCheckMode == "screen-dialogs"), seedSplitCommands: check && (browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands"), seedToastSplit: check && (browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus"), seedOrganize: check && organize, seedDock: check && dockCheckMode, seedSidebar: check && sidebarCheckActive, seedLittleWindow: check && (browserCheckMode == "little-window" || browserCheckMode == "screen-little-window"), seedSettings: check && settingsCheckActive && !twoProfileSettingsCheck, seedWebsites: check && twoProfileSettingsCheck, profileCheckURL: profileURL, singleCheckURL: extensionPopupCheck ? "chrome-extension://kmgaadhbnkendcanjninlfmfgehagggl/probe.html" : nil, requireExisting: browserCheckMode == "relaunch-verify", private: isPrivateWindow, session: running)
+    let adapter = try EngineAdapter(path: path, windowID: windowID, card: card, seedCheck: check && !wheelMotionCheckActive && !singleCheck && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !isWebStoreCheck && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window", seedSingleCheck: check && singleCheck && !(quitMode == "close" && closeCheckStartsEmpty) && !linkCheck && browserCheckMode != "empty" && browserCheckMode != "relaunch-verify" && browserCheckMode != "private-durability-verify", seedLinkCheck: check && linkCheck, seedProfiles: check && profileCheck, seedSplitCheck: check && profileCheck && (arguments.contains("--ararat-split-close-check") || browserCheckMode == "screen-dialogs"), seedSplitCommands: check && (browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands"), seedToastSplit: check && (browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus"), seedOrganize: check && organize, seedDock: check && dockCheckMode, seedSidebar: check && sidebarCheckActive, seedLittleWindow: check && (browserCheckMode == "little-window" || browserCheckMode == "screen-little-window"), seedSettings: check && settingsCheckActive && !twoProfileSettingsCheck, seedWebsites: check && twoProfileSettingsCheck && !webStoreReopen, profileCheckURL: profileURL, singleCheckURL: extensionPopupCheck ? "chrome-extension://kmgaadhbnkendcanjninlfmfgehagggl/probe.html" : nil, requireExisting: browserCheckMode == "relaunch-verify" || webStoreReopen, private: isPrivateWindow, session: running)
     if check && ["screen-dialogs", "downloads", "screen-downloads"].contains(browserCheckMode ?? "") {
       let seeded = adapter.session.queue.sync { adapter.session.store?.snapshot(windowId: windowID) }
       let rows = seeded?.spaces.map { space in
@@ -1913,7 +1949,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if reopening {
       if quitMode == nil || quitMode == "screen-quit" { host.window().makeKeyAndOrderFront(nil) }
     } else if browserCheckMode != nil && !passwordPromptScreen {
-      if browserCheckMode == ArcDataImportCheck.mode || browserCheckMode == ArcFaviconCheck.mode || browserCheckMode == "atc-routing" || browserCheckMode == "sidebar-rows" || browserCheckMode == "folder-empty" || browserCheckMode == "today" || browserCheckMode == "space-name" || browserCheckMode == "screen-links" || browserCheckMode == "screen-profiles" || browserCheckMode == "screen-prompts" || browserCheckMode == "screen-dialogs" || browserCheckMode == "screen-devtools" || browserCheckMode == "screen-extensions" || browserCheckMode == "screen-fullscreen" || browserCheckMode == "screen-keyboard" || browserCheckMode == "screen-organize" || browserCheckMode == "screen-look" || browserCheckMode == "look" || browserCheckMode == "screen-space-wheel-motion" || browserCheckMode == "screen-dock" || browserCheckMode == "screen-commandbar" || browserCheckMode == "screen-tab-switcher" || browserCheckMode == "screen-sidebar-rows" || browserCheckMode == "screen-folder-empty" || browserCheckMode == "screen-today" || browserCheckMode == "screen-space-name" || browserCheckMode == "screen-errorpages" || browserCheckMode == "downloads" || browserCheckMode == "screen-downloads" || browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "private-window" || browserCheckMode == "screen-private-window" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus" || browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands" || browserCheckMode == "header" || browserCheckMode == "screen-header" || browserCheckMode == "urlfield" || browserCheckMode == "screen-urlfield" || browserCheckMode == "site-controls" || browserCheckMode == "screen-site-controls" || browserCheckMode == "ext-actions" || browserCheckMode == "screen-ext-actions" || browserCheckMode == "little-window" || browserCheckMode == "screen-little-window" || browserCheckMode == "window-drag" || browserCheckMode == "screen-window-drag" || browserCheckMode == "create-space" || browserCheckMode == "screen-create-space" || browserCheckMode == "folder-upload" || browserCheckMode == "screen-folder-upload" || liveBatchCheckActive || browserCheckMode == "private-isolation" || browserCheckMode == "private-downloads" || SettingsScreenCheck.Mode.mode(browserCheckMode ?? "") != nil {
+      if isWebStoreCheck || browserCheckMode == ArcDataImportCheck.mode || browserCheckMode == ArcFaviconCheck.mode || browserCheckMode == "atc-routing" || browserCheckMode == "sidebar-rows" || browserCheckMode == "folder-empty" || browserCheckMode == "today" || browserCheckMode == "space-name" || browserCheckMode == "screen-links" || browserCheckMode == "screen-profiles" || browserCheckMode == "screen-prompts" || browserCheckMode == "screen-dialogs" || browserCheckMode == "screen-devtools" || browserCheckMode == "screen-extensions" || browserCheckMode == "screen-fullscreen" || browserCheckMode == "screen-keyboard" || browserCheckMode == "screen-organize" || browserCheckMode == "screen-look" || browserCheckMode == "look" || browserCheckMode == "screen-space-wheel-motion" || browserCheckMode == "screen-dock" || browserCheckMode == "screen-commandbar" || browserCheckMode == "screen-tab-switcher" || browserCheckMode == "screen-sidebar-rows" || browserCheckMode == "screen-folder-empty" || browserCheckMode == "screen-today" || browserCheckMode == "screen-space-name" || browserCheckMode == "screen-errorpages" || browserCheckMode == "downloads" || browserCheckMode == "screen-downloads" || browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "private-window" || browserCheckMode == "screen-private-window" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus" || browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands" || browserCheckMode == "header" || browserCheckMode == "screen-header" || browserCheckMode == "urlfield" || browserCheckMode == "screen-urlfield" || browserCheckMode == "site-controls" || browserCheckMode == "screen-site-controls" || browserCheckMode == "ext-actions" || browserCheckMode == "screen-ext-actions" || browserCheckMode == "little-window" || browserCheckMode == "screen-little-window" || browserCheckMode == "window-drag" || browserCheckMode == "screen-window-drag" || browserCheckMode == "create-space" || browserCheckMode == "screen-create-space" || browserCheckMode == "folder-upload" || browserCheckMode == "screen-folder-upload" || liveBatchCheckActive || browserCheckMode == "private-isolation" || browserCheckMode == "private-downloads" || SettingsScreenCheck.Mode.mode(browserCheckMode ?? "") != nil {
         if browserCheckMode == "screen-fullscreen" {
           let window = host.window()
           for (name, object) in [(NSApplication.didBecomeActiveNotification, NSApp as AnyObject), (NSApplication.didResignActiveNotification, NSApp as AnyObject), (NSWindow.didBecomeKeyNotification, window as AnyObject), (NSWindow.didResignKeyNotification, window as AnyObject), (NSWindow.willEnterFullScreenNotification, window as AnyObject), (NSWindow.willExitFullScreenNotification, window as AnyObject), (NSWindow.didExitFullScreenNotification, window as AnyObject)] {
@@ -2492,7 +2528,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     FileHandle.standardError.write(Data("ararat-trace: commandbar \(text())\n".utf8))
   }
 
-  func performWorkspaceCommand(_ command: String) {
+  func performWorkspaceCommand(_ command: String, quitOrigin: QuitConfirmation.Origin = .menuKeyboard) {
     guard host?.isClosing() != true, host?.isClosingAll() != true else { return }
     // A private workspace is one space with Today only: pins, folders, duplicates, space
     // switching and moves are not its operations (the core would refuse them).
@@ -2514,7 +2550,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
     case "clear_cache_site", "clear_cookies_site": _ = host?.runCommand(command)
     case "settings": openSettings()
     case "import_from_arc": openOnboarding()
-    case "quit": NSApp.terminate(nil)
+    case "quit":
+      let owner = root ?? self
+      let previousOrigin = owner.requestedQuitOrigin
+      owner.requestedQuitOrigin = quitOrigin
+      defer { owner.requestedQuitOrigin = previousOrigin }
+      NSApp.terminate(nil)
     case "new_tab": openCommandBar(.newTab)
     case "new_space", "rename_space":
       if container?.sidebarState == "hidden" { container?.toggleSidebar() }
@@ -3574,7 +3615,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
             return
           }
         }
-        self.performWorkspaceCommand(id)
+        self.performWorkspaceCommand(id, quitOrigin: .commandBar)
       case .moveToSpace(let id):
         guard let item = capturedItem, self.snapshot.selectedId == item, let target, adapter.isCurrentNavigationTarget(target),
               let space = self.snapshot.spaces.first(where: { $0.id == id }) else { return }
@@ -4038,6 +4079,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 
   func browserCheckTick() {
     guard let mode = browserCheckMode else { return }
+    if mode == WebStoreCheck.fixture || mode == WebStoreCheck.live {
+      if webStoreCheck == nil { webStoreCheck = WebStoreCheck(mode: mode) }
+      webStoreCheck?.tick(self)
+      return
+    }
     if mode == "screen-password-prompt", let check = passwordPromptCheck {
       browserCheckAttempts += 1
       if browserCheckAttempts > 600 || promptFixtureError != nil {
@@ -10990,6 +11036,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 var callbacks = AraratCallbacks(
   started: { _ in
     MainActor.assumeIsolated {
+      if safeStorageCheck != nil { return }
       let value = Runtime()
       do {
         try value.start()
@@ -11008,6 +11055,8 @@ var callbacks = AraratCallbacks(
       } catch {
         Launcher.startupWatchdog?.cancel()
         Launcher.startupWatchdog = nil
+        let startupError = error as NSError
+        lifecycleLog.notice("startup_failed domain=\(startupError.domain, privacy: .public) code=\(startupError.code, privacy: .public)")
         FileHandle.standardError.write(Data("engine: startup failed: \(error)\n".utf8))
         if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-measure=") }) {
           let scenario = String(argument.dropFirst(17))
@@ -11020,7 +11069,7 @@ var callbacks = AraratCallbacks(
             }
           }
           if let symbol = dlsym(Launcher.handle, "AraratQuit") {
-            unsafeBitCast(symbol, to: (@convention(c) () -> Void).self)()
+            unsafeBitCast(symbol, to: (@convention(c) (AraratQuitReason) -> Void).self)(AraratQuitStartupFailure)
           }
         } else if value.quitMode != nil {
           value.quitTimedOut = true
@@ -11031,7 +11080,7 @@ var callbacks = AraratCallbacks(
         } else if CommandLine.arguments.contains("--ararat-check=slice") {
           value.finishSlice(ok: false)
         } else if let symbol = dlsym(Launcher.handle, "AraratQuit") {
-          unsafeBitCast(symbol, to: (@convention(c) () -> Void).self)()
+          unsafeBitCast(symbol, to: (@convention(c) (AraratQuitReason) -> Void).self)(AraratQuitStartupFailure)
         }
       }
     }
@@ -11106,7 +11155,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = browserPerformance ? 180 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {
@@ -11137,6 +11186,26 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
 }
 let result = withUnsafePointer(to: &callbacks) {
   araratMain(CommandLine.argc, CommandLine.unsafeArgv, UnsafeRawPointer($0))
+}
+if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
+  Launcher.startupWatchdog?.cancel()
+  if safeStorageCheck != nil && !showSafeStorageAlert { exit(result) }
+  MainActor.assumeIsolated {
+    NSApp.delegate = nil
+    NSApp.mainMenu = nil
+    let alert = NSAlert()
+    alert.messageText = "Ararat couldn’t open Safe Storage"
+    alert.informativeText = "Your browsing data was left intact. Unlock your login keychain if needed, then click Retry and allow Ararat to access Safe Storage."
+    alert.addButton(withTitle: "Retry")
+    alert.addButton(withTitle: "Quit").keyEquivalent = "\u{1b}"
+    NSApp.activate()
+    if alert.runModal() == .alertFirstButtonReturn {
+      guard let executable = Bundle.main.executablePath else { fail("cannot locate Ararat for retry") }
+      execv(executable, CommandLine.unsafeArgv)
+      fail("cannot restart Ararat: \(String(cString: strerror(errno)))")
+    }
+  }
+  exit(0)
 }
 let checksPassed = MainActor.assumeIsolated {
   if Launcher.browserCheckFinished { return true }
@@ -11176,4 +11245,6 @@ let teardownPassed = Launcher.teardownDeadline?.finish() ?? true
 if Launcher.teardownDeadline != nil {
   FileHandle.standardError.write(Data("ararat-teardown: engine returned; deadline_passed=\(teardownPassed)\n".utf8))
 }
-exit(result == 0 && (!checksPassed || !teardownPassed || Launcher.teardownFailure) ? 1 : result)
+let exitStatus = result == 0 && (!checksPassed || !teardownPassed || Launcher.teardownFailure) ? 1 : result
+lifecycleLog.notice("process_exit engine_result=\(result, privacy: .public) status=\(exitStatus, privacy: .public)")
+exit(exitStatus)

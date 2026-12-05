@@ -1,0 +1,28 @@
+# disable-ai removes the PDF viewer's Searchify progress toast.
+# The ViewerSearchify suite still references it, so omit the suite from
+# both the WebUI test inputs and the C++ browser test registrations.
+diff --git a/chrome/browser/pdf/pdf_extension_js_test.cc b/chrome/browser/pdf/pdf_extension_js_test.cc
+--- a/chrome/browser/pdf/pdf_extension_js_test.cc
++++ b/chrome/browser/pdf/pdf_extension_js_test.cc
+@@ -290,10 +290,6 @@ IN_PROC_BROWSER_TEST_F(PDFExtensionJSMochaTest, ViewerPasswordDialog) {
+   RunMochaTest("viewer_password_dialog_test.js", "encrypted.pdf");
+ }
+ 
+-IN_PROC_BROWSER_TEST_P(PDFExtensionJSTest, ViewerSearchify) {
+-  RunTestsInJsModule("viewer_searchify_test.js", "test.pdf");
+-}
+-
+ IN_PROC_BROWSER_TEST_P(PDFExtensionJSTest, ArrayBufferAllocator) {
+   // Run several times to see if there are issues with unloading.
+   RunTestsInJsModule("beep_test.js", "array_buffer.pdf");
+diff --git a/chrome/test/data/pdf/BUILD.gn b/chrome/test/data/pdf/BUILD.gn
+--- a/chrome/test/data/pdf/BUILD.gn
++++ b/chrome/test/data/pdf/BUILD.gn
+@@ -50,7 +50,6 @@ build_webui_tests("build") {
+     "viewer_password_dialog_test.ts",
+     "viewer_pdf_sidenav_test.ts",
+     "viewer_properties_dialog_test.ts",
+-    "viewer_searchify_test.ts",
+     "viewer_thumbnail_bar_test.ts",
+     "viewer_thumbnail_test.ts",
+     "viewer_toolbar_test.ts",
