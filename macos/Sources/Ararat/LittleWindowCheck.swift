@@ -588,16 +588,17 @@ extension Runtime {
             controller.bar.checkClickOpen()
             browserCheckPhase = 23
         case 23:
-            guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn else {
+            guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn,
+                  let todayRow = row(opened.item) else {
                 if phaseTicks() > 300 { check.mark("open_button", false); finish(); return }
-                wait("open button handoff"); return
+                wait("open button destination row"); return
             }
             let tab = (host.tabs() as? [any ARTabAPI])?.first { $0.liveId == check.openButtonLive }
             check.details["open_button"] = ["space": opened.space, "item": opened.item,
-                                            "url": row(opened.item)?.url ?? "",
+                                            "url": todayRow.url ?? "",
                                             "live": tab != nil,
                                             "navigation": tab.map { Int($0.navigationCount) } ?? -1]
-            check.mark("open_button", row(opened.item)?.url == check.pageURL && tab != nil
+            check.mark("open_button", todayRow.url == check.pageURL && tab != nil
                        && tab?.navigationCount == 0)
             check.archiveCountBeforePlaceholder = snapshot.archive.count
             openLittleWindow()
