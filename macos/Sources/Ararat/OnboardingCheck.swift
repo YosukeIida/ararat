@@ -21,7 +21,7 @@ final class FakeDefaultBrowserSetter: DefaultBrowserSetter {
 final class OnboardingCheckState {
     static let conditions = [
         "window_open", "window_size", "entry_settings", "entry_settings_search", "entry_command_bar",
-        "welcome", "welcome_buttons", "source_rows", "source_later", "space_rows", "also_rows",
+        "welcome", "welcome_buttons", "source_rows", "source_later", "space_rows", "import_choices",
         "no_signin_rows", "default_browser", "setter_called", "real_default_unchanged",
         "progress_step", "report_numbers", "report_lines", "no_signin_line",
         "fixture_store_only", "error_screen", "error_message", "copy_details",
