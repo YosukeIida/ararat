@@ -2610,7 +2610,7 @@ public final class SidebarView: NSView {
                         self.sampleWheelMotion(source: "preparation-completed")
                         CATransaction.begin()
                         CATransaction.setDisableActions(true)
-                        self.settleScroll(from: from, switched: switched, freshClock: true)
+                        self.settleScroll(from: from, switched: switched, wheel: true)
                         CATransaction.commit()
                     }
                 }
@@ -2984,9 +2984,9 @@ public final class SidebarView: NSView {
         return state
     }
 
-    private func settleScroll(from offset: Double, switched: Bool, freshClock: Bool = false) {
+    private func settleScroll(from offset: Double, switched: Bool, wheel: Bool = false) {
         traceSpaceWheelMotion("settleScroll", detail: "from=\(offset) to=0 switched=\(switched)")
-        if !freshClock {
+        if !wheel {
             refreshLook(offset: offset)
             updateDockSelection(offset: offset)
         }
@@ -3009,18 +3009,19 @@ public final class SidebarView: NSView {
             }
         }
         let start = CACurrentMediaTime()
-        if freshClock { wheelMotionTrace?.animationStarted(from: offset, pitch: spacePagePitch, at: start) }
+        if wheel { wheelMotionTrace?.animationStarted(from: offset, pitch: spacePagePitch, at: start) }
         for (view, origin) in scrollPages {
             let spring = CASpringAnimation(keyPath: "transform.translation.x")
             spring.mass = 1
             spring.stiffness = omega * omega
             spring.damping = 2 * damping * omega
             spring.duration = spring.settlingDuration
-            spring.fillMode = .forwards
+            spring.fillMode = wheel ? .both : .forwards
             spring.isRemovedOnCompletion = false
             spring.fromValue = origin + offset
             spring.toValue = origin
-            view.layer?.transform = CATransform3DMakeTranslation(origin, 0, 0)
+            // Why keep the wheel's start transform: the model can be read before the spring takes effect.
+            view.layer?.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
             view.layer?.add(spring, forKey: "space.scroll")
         }
         CATransaction.commit()

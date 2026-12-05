@@ -638,6 +638,8 @@ func wheelSpringStartsAfterPreparedTransactionAndLookWork() async throws {
     try await waitUntil { layer.animation(forKey: "space.scroll") != nil }
     let spring = try #require(layer.animation(forKey: "space.scroll") as? CASpringAnimation)
     #expect(spring.fromValue as? Double == -240)
+    #expect(spring.fillMode == .both)
+    #expect(layer.transform.m41 == -240)
     let expected = ["prepareScrollPages-end", "look-work-completed", "wheel-preparation-committed",
                     "wheel-preparation-completed", "animation-start", "spring-committed"]
     #expect(trace.marks.compactMap { $0["name"] as? String }.filter { expected.contains($0) } == expected)
