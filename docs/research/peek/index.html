@@ -89,6 +89,7 @@
     .page, .preview-scroll { overflow: auto; height: 100%; scrollbar-color: #a6b8a9 transparent; }
     .page { border-radius: 8px; background: var(--paper); }
     .web-content { max-width: 850px; padding: clamp(18px, 4vw, 54px); margin: auto; }
+    #source-page .web-content { max-width: none; padding-inline: clamp(12px, 2vw, 26px); }
     .masthead { font-size: 13px; font-weight: 700; padding-bottom: 12px; border-bottom: 1px solid #a8b9a6; }
     .web-content h2 {
       font: 500 clamp(29px, 4.8vw, 63px)/1.02 Georgia, serif;
@@ -330,10 +331,12 @@
     }
 
     function promote() {
+      const scroll = preview.scrollTop
       promoted = true
       parked = false
       get('kept-page').append(preview)
       select('kept')
+      preview.scrollTop = scroll
       preview.focus({ preventScroll: true })
     }
 
@@ -344,12 +347,15 @@
     keep.addEventListener('click', promote)
     link.addEventListener('click', event => {
       event.preventDefault()
+      // shortcut: one preview per run, reset the demo to try promotion again.
       if (promoted) {
         select('kept')
         preview.focus({ preventScroll: true })
         return
       }
       canGoForward = false
+      const departure = preview.querySelector('input')
+      departure.value = departure.defaultValue
       showNote(false)
       parked = true
       select('source')
@@ -365,10 +371,11 @@
     document.addEventListener('keydown', event => {
       if (peek.hidden || event.isComposing || !peek.contains(document.activeElement)) return
       const key = event.key.toLowerCase()
-      if (key === 'escape' || (event.metaKey && key === 'w')) {
+      const command = event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey
+      if (key === 'escape' || (command && key === 'w')) {
         event.preventDefault()
         closePeek()
-      } else if (event.metaKey && key === 'o') {
+      } else if (command && key === 'o') {
         event.preventDefault()
         promote()
       }
