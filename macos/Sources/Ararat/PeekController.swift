@@ -158,7 +158,7 @@ final class PeekController {
               window.attachedSheet == nil, NSApp.modalWindow == nil, runtime.commandPresenter == nil,
               runtime.container?.findBar.isHidden != false,
               (window.firstResponder as? any NSTextInputClient)?.hasMarkedText() != true,
-              presented != nil else { return false }
+              let presented, !presented.page.hasModalDialog else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
         if event.keyCode == 53, modifiers.isEmpty { dismiss(); return true }
         if modifiers == .command {
@@ -170,7 +170,8 @@ final class PeekController {
 
     func dismiss() {
         guard let runtime, let item = runtime.host?.activeItemId(),
-              let preview = presented, !preview.closing, !previews.isPromoting(preview) else { return }
+              let preview = presented, !preview.closing, !preview.page.hasModalDialog,
+              !previews.isPromoting(preview) else { return }
         preview.closing = true
         preview.page.requestClose { [weak self, weak runtime, weak preview] accepted in
             guard let self, let runtime, let preview else { return }
@@ -211,7 +212,7 @@ final class PeekController {
             if inserted {
                 self?.refresh()
             } else {
-                workspace.close(id: row) { result in
+                workspace.discardProvisionalTab(id: row) { result in
                     if case .failure(let error) = result { runtime?.report(error) }
                 }
             }

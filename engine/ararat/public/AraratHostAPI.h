@@ -206,12 +206,13 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 @property(nonatomic, readonly, copy) NSString* liveId;
 @property(nonatomic, readonly, copy) NSString* title;
 @property(nonatomic, readonly, copy) NSString* url;
-@property(nonatomic, readonly) NSView* view;
+@property(nonatomic, readonly, nullable) NSView* view;
 @property(nonatomic, readonly) BOOL sourceValid;
 @property(nonatomic, readonly) BOOL canGoBack;
 @property(nonatomic, readonly) BOOL canGoForward;
 @property(nonatomic, readonly) BOOL failed;
 @property(nonatomic, readonly) BOOL readyForFocus;
+@property(nonatomic, readonly) BOOL hasModalDialog;
 - (void)setPresented:(BOOL)presented;
 - (void)focus;
 - (void)restoreSourceFocus;

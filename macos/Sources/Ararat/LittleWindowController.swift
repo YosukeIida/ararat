@@ -463,7 +463,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         }
         func refuse() {
             tab.itemId = previousItem
-            workspace.close(id: row) { result in
+            workspace.discardProvisionalTab(id: row) { result in
                 @MainActor func finish() {
                     engine.endLittleWindowHandoff(replayKeySelection: false)
                     self.opening = false

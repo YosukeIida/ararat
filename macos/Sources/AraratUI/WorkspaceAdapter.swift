@@ -320,7 +320,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
                     } catch let error as CoreError {
                         // A failed flush leaves the new row selected in memory and its write queued.
                         if case .Store = error, let row = store.selectedItem(windowId: self.windowID), row != previous {
-                            _ = try? store.closeItem(windowId: self.windowID, id: row)
+                            _ = try? self.discardProvisionalTab(row, in: store)
                         }
                         throw error
                     }
@@ -334,6 +334,20 @@ public final class WorkspaceAdapter: @unchecked Sendable {
                 Result { (created.id, try self.queue.sync { try self.opened().snapshot(windowId: self.windowID) }) }
             })
         }
+    }
+
+    public func discardProvisionalTab(id: String, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.discardProvisionalTab(id, in: self.opened()) }, completion: completion)
+    }
+
+    private func discardProvisionalTab(_ id: String, in store: WorkspaceStore) throws -> WorkspaceSnapshot {
+        if isPrivate { return try store.closeItem(windowId: windowID, id: id) }
+        do {
+            _ = try store.closeItem(windowId: windowID, id: id)
+        } catch CoreError.Store {
+            // Closing changes the in-memory lifecycle before the flush.
+        }
+        return try store.deleteArchiveItem(windowId: windowID, id: id)
     }
 
     public func setTabURL(id: String, url: String, completion: @escaping Completion<WorkspaceSnapshot>) {

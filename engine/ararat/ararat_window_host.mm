@@ -57,6 +57,7 @@
 #include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/host_zoom_map.h"
+#include "content/public/browser/page_navigator.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/origin.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -79,6 +80,8 @@
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
@@ -144,6 +147,7 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents_delegate.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/storage_partition.h"
 #include "net/base/load_flags.h"
 #include "net/cookies/canonical_cookie.h"
@@ -952,7 +956,10 @@ static void AraratInstallAppFocusNotifications() {
   });
 }
 
+static void AraratInstallPeekRouting();
+
 void AraratInstallWindowFactory() {
+  AraratInstallPeekRouting();
   g_ararat_create_browser_window = &AraratCreateBrowserWindowForPendingHost;
   g_ararat_devtools_changed = [](content::WebContents* inspected, content::WebContents*) {
     for (auto* host : AraratHosts()) {
@@ -1525,6 +1532,8 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 }
 }
 
+@class ARPeek;
+
 @interface ARWindowHost (TabState)
 - (void)updateActive:(BOOL)active;
 - (void)stripChanged:(const TabStripModelChange&)change selection:(const TabStripSelectionChange&)selection strip:(TabStripModel*)strip;
@@ -1545,6 +1554,18 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 - (void)emitOpenFailure:(NSString*)commandId;
 - (void)transactionWithCause:(id)cause setEmptyReported:(BOOL)setEmptyReported retainHost:(BOOL)retainHost;
 - (void)syncTabs;
+- (void)syncPeeks;
+- (ARPeek*)peekForContents:(content::WebContents*)contents;
+- (ARPeek*)presentedPeek;
+- (void)clearPeekFindTarget:(content::WebContents*)contents;
+- (BOOL)canOpenContextPeekFrom:(content::WebContents*)source url:(const GURL&)url;
+- (web_modal::WebContentsModalDialogHost*)peekModalHostFor:(content::WebContents*)contents;
+- (BOOL)promotePeek:(ARPeek*)peek item:(NSString*)item;
+- (BOOL)openPeekFrom:(content::WebContents*)source
+             params:(const content::OpenURLParams&)request
+         activation:(ARPeekActivation)activation
+            created:(std::unique_ptr<content::WebContents>*)created;
+- (content::WebContents*)presentedActiveContents;
 - (void)queueExtensionActionsChanged;
 - (void)drainPendingOpens;
 - (void)discardPendingOpens;
@@ -1560,6 +1581,227 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 - (BOOL)dispatchWorkspaceCommand:(NSInteger)command;
 - (NSString*)findLiveId;
 - (NSDictionary*)checkDialogPage:(content::WebContents*)contents;
+@end
+
+@interface ARPeek : NSObject <ARPeekAPI>
+- (instancetype)initWithSource:(ARTab*)source
+                           tab:(std::unique_ptr<tabs::TabModel>)tab
+                          host:(ARWindowHost*)host;
+- (content::WebContents*)contents;
+- (content::WebContents*)source;
+- (void)invalidate;
+- (void)queueChange;
+- (void)finishClose:(BOOL)accepted;
+- (void)dispatchClose;
+- (std::unique_ptr<tabs::TabModel>)takeTab;
+@end
+
+namespace {
+class PeekModalDelegate : public web_modal::WebContentsModalDialogManagerDelegate {
+ public:
+  explicit PeekModalDelegate(ARWindowHost* host) : host_(host) {}
+  web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost(
+      content::WebContents* contents) override {
+    return [host_ peekModalHostFor:contents];
+  }
+  bool IsWebContentsVisible(content::WebContents* contents) override {
+    return contents->GetVisibility() == content::Visibility::VISIBLE;
+  }
+
+ private:
+  __weak ARWindowHost* host_;
+};
+
+class PeekObserver : public content::WebContentsObserver {
+ public:
+  PeekObserver(content::WebContents* contents, ARPeek* peek)
+      : content::WebContentsObserver(contents), peek_(peek) {}
+
+  void DidStartLoading() override { [peek_ queueChange]; }
+  void DidStopLoading() override { [peek_ queueChange]; }
+  void DidFirstVisuallyNonEmptyPaint() override { [peek_ queueChange]; }
+  void TitleWasSet(content::NavigationEntry*) override { [peek_ queueChange]; }
+  void DidFinishNavigation(content::NavigationHandle*) override {
+    [peek_ queueChange];
+  }
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    [peek_ queueChange];
+  }
+  void BeforeUnloadFired(bool proceed) override {
+    [peek_ finishClose:proceed];
+  }
+
+ private:
+  __weak ARPeek* peek_;
+};
+}  // namespace
+
+@implementation ARPeek {
+  __weak ARWindowHost* host_;
+  __weak ARTab* source_tab_;
+  content::WeakDocumentPtr document_;
+  std::unique_ptr<tabs::TabModel> tab_;
+  std::unique_ptr<PeekModalDelegate> modal_delegate_;
+  std::unique_ptr<PeekObserver> observer_;
+  NSString* live_id_;
+  void (^close_completion_)(BOOL);
+  BOOL state_queued_;
+  BOOL presented_;
+}
+
+- (instancetype)initWithSource:(ARTab*)source
+                           tab:(std::unique_ptr<tabs::TabModel>)tab
+                          host:(ARWindowHost*)host {
+  self = [super init];
+  if (self) {
+    host_ = host;
+    source_tab_ = source;
+    document_ = source.contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    tab_ = std::move(tab);
+    live_id_ = [@"peek-" stringByAppendingString:NSUUID.UUIDString];
+    observer_ = std::make_unique<PeekObserver>(self.contents, self);
+    modal_delegate_ = std::make_unique<PeekModalDelegate>(host);
+    if (auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(self.contents))
+      manager->SetDelegate(modal_delegate_.get());
+  }
+  return self;
+}
+
+- (content::WebContents*)contents {
+  return tab_ ? tab_->GetContents() : nullptr;
+}
+
+- (content::WebContents*)source { return source_tab_.contents; }
+
+- (BOOL)sourceValid {
+  ARWindowHost* host = host_;
+  ARTab* tab = source_tab_;
+  auto* source = tab.contents;
+  auto* contents = self.contents;
+  return host && tab && contents && source && [host stripForTab:tab] &&
+      source->GetBrowserContext() == contents->GetBrowserContext() &&
+      document_.AsRenderFrameHostIfValid() == source->GetPrimaryMainFrame();
+}
+
+- (NSString*)liveId { return live_id_; }
+- (NSString*)title {
+  return self.contents ? base::SysUTF16ToNSString(self.contents->GetTitle()) : @"";
+}
+- (NSString*)url {
+  return self.contents ? base::SysUTF8ToNSString(self.contents->GetVisibleURL().spec()) : @"";
+}
+- (NSView*)view {
+  return self.contents ? self.contents->GetNativeView().GetNativeNSView() : nil;
+}
+- (BOOL)canGoBack { return self.contents && self.contents->GetController().CanGoBack(); }
+- (BOOL)canGoForward { return self.contents && self.contents->GetController().CanGoForward(); }
+- (BOOL)failed { return self.contents && self.contents->IsCrashed(); }
+- (BOOL)readyForFocus { return self.contents && self.contents->CompletedFirstVisuallyNonEmptyPaint(); }
+- (BOOL)hasModalDialog {
+  auto* contents = self.contents;
+  auto* manager = contents ? web_modal::WebContentsModalDialogManager::FromWebContents(contents) : nullptr;
+  return manager && manager->IsDialogActive();
+}
+- (void)goBack { if (self.canGoBack) self.contents->GetController().GoBack(); }
+- (void)goForward { if (self.canGoForward) self.contents->GetController().GoForward(); }
+- (void)reload { if (self.contents) self.contents->GetController().Reload(content::ReloadType::NORMAL, true); }
+- (void)focus { if (presented_ && self.contents) self.contents->Focus(); }
+- (void)restoreSourceFocus {
+  ARWindowHost* host = host_;
+  auto* source = self.source;
+  if (source && document_.AsRenderFrameHostIfValid() == source->GetPrimaryMainFrame() &&
+      source == [host presentedActiveContents]) source->RestoreFocus();
+}
+
+- (void)setPresented:(BOOL)presented {
+  auto* contents = self.contents;
+  if (!contents || presented == presented_) return;
+  presented_ = presented;
+  if (presented) {
+    if (self.sourceValid) self.source->StoreFocus();
+    contents->WasShown();
+  } else {
+    contents->WasHidden();
+    [host_ clearPeekFindTarget:contents];
+  }
+}
+
+- (void)queueChange {
+  if (state_queued_) return;
+  state_queued_ = YES;
+  __weak ARPeek* weak = self;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+    ARPeek* peek = weak;
+    if (!peek) return;
+    peek->state_queued_ = NO;
+    [peek->host_ syncPeeks];
+  }));
+}
+
+- (void)requestClose:(void (^)(BOOL))completion {
+  if (!self.sourceValid || close_completion_) {
+    completion(NO);
+    return;
+  }
+  close_completion_ = [completion copy];
+  auto capture = MediaCaptureDevicesDispatcher::GetInstance()->GetMediaStreamCaptureIndicator();
+  if (capture && (capture->IsCapturingAudio(self.contents) || capture->IsCapturingVideo(self.contents))) {
+    NSAlert* alert = [NSAlert new];
+    alert.messageText = @"Close Peek and stop sharing?";
+    [alert addButtonWithTitle:@"Keep Peek"];
+    [alert addButtonWithTitle:@"Close Peek"].hasDestructiveAction = YES;
+    NSWindow* window = [host_ window];
+    if (!window) { [self finishClose:NO]; return; }
+    __weak ARPeek* weak = self;
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+      if (response == NSAlertSecondButtonReturn) [weak dispatchClose];
+      else [weak finishClose:NO];
+    }];
+    return;
+  }
+  [self dispatchClose];
+}
+
+- (void)dispatchClose {
+  if (!self.sourceValid) { [self finishClose:NO]; return; }
+  if (self.contents->NeedToFireBeforeUnload())
+    self.contents->DispatchBeforeUnload(/*auto_cancel=*/false);
+  else
+    [self finishClose:YES];
+}
+
+- (void)finishClose:(BOOL)accepted {
+  if (!close_completion_) return;
+  void (^completion)(BOOL) = close_completion_;
+  close_completion_ = nil;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(^{ completion(accepted); }));
+}
+
+- (BOOL)promoteToItem:(NSString*)item {
+  return [host_ promotePeek:self item:item];
+}
+
+- (std::unique_ptr<tabs::TabModel>)takeTab {
+  [self.view removeFromSuperview];
+  if (self.contents) {
+    [host_ clearPeekFindTarget:self.contents];
+    if (auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(self.contents))
+      manager->SetDelegate(nullptr);
+  }
+  observer_.reset();
+  modal_delegate_.reset();
+  presented_ = NO;
+  return std::move(tab_);
+}
+
+- (void)invalidate {
+  auto tab = [self takeTab];
+  if (tab) tab->GetContents()->SetDelegate(nullptr);
+  [self finishClose:NO];
+}
+
+- (void)dealloc { [self invalidate]; }
 @end
 
 namespace {
@@ -1798,6 +2040,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL workspace_page_hidden_;
   BOOL workspace_remote_;
   NSMutableDictionary<NSValue*, ARTab*>* tabs_;
+  NSHashTable<ARPeek*>* peeks_;
   NSSet<NSString*>* dimmed_dialog_tabs_;
   NSDictionary<NSString*, NSValue*>* split_frames_;
   NSMutableDictionary<NSString*, NSView*>* split_clips_;
@@ -1846,6 +2089,24 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (BOOL)dispatchWorkspaceCommand:(NSInteger)command {
   if (core_->popup()) return command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH;
   if (core_->closing() || core_->closed() || closing_all_ || closing_window_) return NO;
+  if (ARPeek* peek = [self presentedPeek]) {
+    switch (command) {
+      case IDC_BACK: [peek goBack]; return YES;
+      case IDC_FORWARD: [peek goForward]; return YES;
+      case IDC_RELOAD: [peek reload]; return YES;
+      case IDC_RELOAD_BYPASSING_CACHE:
+        peek.contents->GetController().Reload(content::ReloadType::BYPASSING_CACHE, true);
+        return YES;
+      case IDC_FIND:
+      case IDC_FIND_NEXT:
+      case IDC_FIND_PREVIOUS:
+        if (auto* find = FindBarController::From(browser_)) {
+          find->ChangeWebContents(peek.contents);
+          find->Show(command != IDC_FIND, command != IDC_FIND_PREVIOUS);
+        }
+        return YES;
+    }
+  }
   NSString* name = nil;
   if (command == IDC_NEW_TAB) name = @"new_tab";
   else if (command == IDC_FOCUS_LOCATION) name = @"edit_url";
@@ -2184,6 +2445,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 
 - (void)dealloc {
+  for (ARPeek* peek in peeks_) [peek invalidate];
   downloads_.reset();
   [ReportingHosts() removeObject:self];
   if (became_key_observer_) [NSNotificationCenter.defaultCenter removeObserver:became_key_observer_];
@@ -3817,6 +4079,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
 - (NSString*)findLiveId {
   if (!core_->popup() && (workspace_page_hidden_ || workspace_remote_)) return nil;
+  if (ARPeek* peek = [self presentedPeek]) return peek.liveId;
   auto* contents = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
   return contents ? tabs_[[NSValue valueWithPointer:contents]].liveId : nil;
 }
@@ -3825,7 +4088,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (core_->closing() || core_->closed() || closing_all_ || !browser_ || browser_->IsDeleteScheduled()) return;
   if (!liveId.length || ![[self findLiveId] isEqualToString:liveId] || ![self.profileDirectory isEqualToString:profile]) return;
   auto* controller = FindBarController::From(browser_);
-  auto* contents = browser_->GetTabStripModel()->GetActiveWebContents();
+  ARPeek* peek = [self presentedPeek];
+  auto* contents = peek ? peek.contents : browser_->GetTabStripModel()->GetActiveWebContents();
   if (!controller || !contents) return;
   auto* helper = find_in_page::FindTabHelper::FromWebContents(contents);
   if (!helper) return;
@@ -4210,6 +4474,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (auto* contents = tab.contents) {
     if (auto* identity = static_cast<TabIdentity*>(contents->GetUserData(kTabIdentityKey))) identity->navigation_pending = true;
   }
+  [self syncPeeks];
 }
 
 - (BOOL)takePendingNavigationForTab:(ARTab*)tab {
@@ -4387,6 +4652,149 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return active;
 }
 
+- (BOOL)openPeekFrom:(content::WebContents*)source
+             params:(const content::OpenURLParams&)request
+         activation:(ARPeekActivation)activation
+            created:(std::unique_ptr<content::WebContents>*)created {
+  if (!source || !source->GetDelegate() ||
+      source != [self presentedActiveContents] ||
+      core_->closing() || core_->closed() || closing_window_ || closing_all_ ||
+      core_->devtools() || request.post_data || !request.url.SchemeIsHTTPOrHTTPS() ||
+      (request.url.has_ref() && request.url.EqualsIgnoringRef(source->GetLastCommittedURL())))
+    return NO;
+
+  content::NavigationController::LoadURLParams load(request);
+  load.frame_tree_node_id = content::FrameTreeNodeId();
+  if (core_->popup()) {
+    if (activation != ARPeekActivationShiftClick ||
+        ![self.delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] ||
+        ![self.delegate isLittleWindowForWindowHost:self])
+      return NO;
+    return source->GetController().LoadURLWithParamsForResult(load).has_value();
+  }
+
+  id<ARWindowHostDelegate> delegate = self.delegate;
+  if (![delegate respondsToSelector:@selector(windowHost:routePeekFromTab:activation:crossSite:destination:)] ||
+      ![delegate respondsToSelector:@selector(windowHost:retainPeek:source:)])
+    return NO;
+  ARTab* source_tab = tabs_[[NSValue valueWithPointer:source]];
+  if (!source_tab.itemId) return NO;
+  const bool cross_site = !net::registry_controlled_domains::SameDomainOrHost(
+      source->GetLastCommittedURL(), request.url,
+      net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  const auto route = [delegate windowHost:self routePeekFromTab:source_tab
+                               activation:activation crossSite:cross_site
+                              destination:base::SysUTF8ToNSString(request.url.spec())];
+  if (route == ARPeekRoutingUnhandled) return NO;
+  if (route == ARPeekRoutingForegroundTab) {
+    if (created) return NO;
+    content::OpenURLParams foreground(request);
+    foreground.disposition = WindowOpenDisposition::kNewForegroundTab;
+    return source->GetDelegate()->OpenURLFromTab(source, foreground, {}) != nullptr;
+  }
+  if (browser_->GetProfile()->IsOffTheRecord() != (route == ARPeekRoutingPrivateBrowsing))
+    return NO;
+  for (ARPeek* peek in peeks_) {
+    if (peek.source == source && peek.sourceValid) return !created;
+  }
+
+  auto* strip = browser_->GetTabStripModel();
+  std::unique_ptr<content::WebContents> contents;
+  if (created) {
+    if (!*created || (*created)->GetBrowserContext() != source->GetBrowserContext()) return NO;
+    contents = std::move(*created);
+  } else {
+    content::WebContents::CreateParams create(source->GetBrowserContext());
+    create.initially_hidden = true;
+    contents = content::WebContents::Create(create);
+  }
+  contents->SetDelegate(source->GetDelegate());
+  auto tab = std::make_unique<tabs::TabModel>(std::move(contents), strip);
+  auto* preview_contents = tab->GetContents();
+  ARPeek* peek = [[ARPeek alloc] initWithSource:source_tab tab:std::move(tab) host:self];
+  if (![delegate windowHost:self retainPeek:peek source:source_tab]) {
+    if (created) {
+      *created = tabs::TabModel::DestroyAndTakeWebContents([peek takeTab]);
+      (*created)->SetDelegate(nullptr);
+    }
+    return NO;
+  }
+  if (!peeks_) peeks_ = [NSHashTable weakObjectsHashTable];
+  [peeks_ addObject:peek];
+  if (!created) preview_contents->GetController().LoadURLWithParams(load);
+  return YES;
+}
+
+- (BOOL)promotePeek:(ARPeek*)peek item:(NSString*)item {
+  if (!g_epoch || !item.length || !peek.sourceValid ||
+      peek.source != [self presentedActiveContents] || !browser_ ||
+      browser_->IsDeleteScheduled() || core_->closing() || core_->closed() ||
+      closing_window_ || closing_all_)
+    return NO;
+  auto* contents = peek.contents;
+  auto* strip = browser_->GetTabStripModel();
+  if (contents->GetBrowserContext() != browser_->GetProfile() ||
+      contents->GetUserData(kTabIdentityKey))
+    return NO;
+  auto data = std::make_unique<TabIdentity>(peek.liveId, item, 0);
+  data->history = ararat::tab_history::TabHistory::Get().Bind(
+      contents, base::SysNSStringToUTF8(item), 0);
+  contents->SetUserData(kTabIdentityKey, std::move(data));
+  strip->InsertDetachedTabAt(strip->count(), [peek takeTab], AddTabTypes::ADD_ACTIVE);
+  return YES;
+}
+
+- (void)syncPeeks {
+  if (!peeks_.count) return;
+  for (ARPeek* peek in peeks_.allObjects) {
+    if (!peek.sourceValid) {
+      [peek invalidate];
+      [peeks_ removeObject:peek];
+    }
+  }
+  id<ARWindowHostDelegate> delegate = self.delegate;
+  if ([delegate respondsToSelector:@selector(peekStateChangedForWindowHost:)])
+    [delegate peekStateChangedForWindowHost:self];
+}
+
+- (ARPeek*)peekForContents:(content::WebContents*)contents {
+  if (!contents) return nil;
+  for (ARPeek* peek in peeks_) {
+    if (peek.contents == contents) return peek;
+  }
+  return nil;
+}
+
+- (ARPeek*)presentedPeek {
+  auto* source = [self presentedActiveContents];
+  if (!source) return nil;
+  for (ARPeek* peek in peeks_) {
+    if (peek.source == source && peek.sourceValid &&
+        peek.contents->GetVisibility() == content::Visibility::VISIBLE)
+      return peek;
+  }
+  return nil;
+}
+
+- (void)clearPeekFindTarget:(content::WebContents*)contents {
+  auto* find = browser_ ? FindBarController::From(browser_) : nullptr;
+  if (find && find->web_contents() == contents)
+    find->ChangeWebContents([self presentedActiveContents]);
+}
+
+- (BOOL)canOpenContextPeekFrom:(content::WebContents*)source url:(const GURL&)url {
+  return source && source == [self presentedActiveContents] && !core_->popup() &&
+      !core_->devtools() && !core_->closing() && !core_->closed() && !closing_window_ &&
+      !closing_all_ && tabs_[[NSValue valueWithPointer:source]].itemId &&
+      [self.delegate respondsToSelector:@selector(windowHost:retainPeek:source:)] &&
+      url.SchemeIsHTTPOrHTTPS() &&
+      !(url.has_ref() && url.EqualsIgnoringRef(source->GetLastCommittedURL()));
+}
+
+- (web_modal::WebContentsModalDialogHost*)peekModalHostFor:(content::WebContents*)contents {
+  return core_->modal_dialog_host_for(contents);
+}
+
 - (BOOL)refreshWorkspaceTitleFrom:(BrowserWindowInterface*)source {
   id<ARWindowHostDelegate> delegate = self.delegate;
   if (core_->popup() || ![delegate respondsToSelector:@selector(windowHost:windowTitleForPresentedPage:)]) return NO;
@@ -4538,6 +4946,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (card && page_position_view_.superview == card && card.subviews.lastObject != page_position_view_)
     [card addSubview:page_position_view_ positioned:NSWindowAbove relativeTo:nil];
   [self positionPage];
+  [self syncPeeks];
   if (!card || split_frozen_) [self refreshPageDialogDims];
 }
 
@@ -4599,6 +5008,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (NSRect)modalPageRectForContents:(content::WebContents*)contents {
   NSView* card = page_position_view_.superview;
   NSView* root = core_->GetNativeWindow().GetNativeNSWindow().contentView;
+  NSView* preview = [self peekForContents:contents].view;
+  if (preview.window && preview.window == root.window) {
+    NSRect rect = [root convertRect:preview.bounds fromView:preview];
+    if (!root.isFlipped) rect.origin.y = NSHeight(root.bounds) - NSMaxY(rect);
+    return rect;
+  }
   auto* identity = contents ? static_cast<TabIdentity*>(contents->GetUserData(kTabIdentityKey)) : nullptr;
   NSValue* frame = identity && identity->item_id ? split_frames_[identity->item_id] : nil;
   content::WebContents* active = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
@@ -5185,3 +5600,41 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (BOOL)isClosingAll { return closing_all_; }
 
 @end
+
+static ARWindowHost* AraratPeekHostFor(content::WebContents* source) {
+  if (!source) return nil;
+  for (auto* core : AraratHosts()) {
+    auto* window = core->window();
+    if (window && window->browser()->GetTabStripModel()->GetActiveWebContents() == source)
+      return (__bridge ARWindowHost*)core->owner();
+  }
+  return nil;
+}
+
+static void AraratInstallPeekRouting() {
+  content::g_ararat_open_link_peek = [](content::WebContents* source,
+                                       const content::OpenURLParams& params) -> bool {
+    const auto activation = params.disposition == WindowOpenDisposition::kNewWindow
+        ? ARPeekActivationShiftClick
+        : params.started_from_context_menu ? ARPeekActivationContextMenu : ARPeekActivationPrimaryClick;
+    return [AraratPeekHostFor(source) openPeekFrom:source params:params
+                                        activation:activation created:nullptr];
+  };
+  g_ararat_adopt_link_peek = [](content::WebContents* source, const GURL& url,
+                                std::unique_ptr<content::WebContents>& created) -> bool {
+    auto params = content::OpenURLParams::CreateBrowserInitiated(
+        url, WindowOpenDisposition::kNewForegroundTab, ui::PAGE_TRANSITION_LINK);
+    return [AraratPeekHostFor(source) openPeekFrom:source params:params
+                                        activation:ARPeekActivationPrimaryClick created:&created];
+  };
+  g_ararat_can_open_link_peek = [](content::WebContents* source, const GURL& url) -> bool {
+    return [AraratPeekHostFor(source) canOpenContextPeekFrom:source url:url];
+  };
+  g_ararat_is_link_peek = [](content::WebContents* contents) {
+    for (auto* core : AraratHosts()) {
+      ARWindowHost* host = (__bridge ARWindowHost*)core->owner();
+      if ([host peekForContents:contents]) return true;
+    }
+    return false;
+  };
+}

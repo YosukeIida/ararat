@@ -99,6 +99,26 @@ func refusedLiveMoveStaysNilAfterNewerSelection() async throws {
     #expect(selected.spaces.first { $0.id == space.id }?.today.contains { $0.id == id } == true)
 }
 
+@Test(arguments: [false, true]) @MainActor
+func discardingProvisionalTabLeavesNoTodayOrArchiveRow(privateWindow: Bool) async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    let window = "provisional"
+    if privateWindow {
+        session.queue.sync { session.store = WorkspaceStore.openPrivate(profile: .default) }
+    } else {
+        _ = try EngineAdapter(path: directory.appendingPathComponent("workspace.sqlite").path,
+                              windowID: window, card: NSView(), seedOrganize: true, session: session)
+    }
+    let adapter = WorkspaceAdapter(windowID: window, session: session, private: privateWindow)
+    let created = try await adapterValue { adapter.createTab(url: "https://uninserted.example/", completion: $0) }
+    let item = try #require(created.id)
+    let snapshot = try await adapterValue { adapter.discardProvisionalTab(id: item, completion: $0) }
+    #expect(!snapshot.spaces.flatMap(\.today).contains { $0.id == item })
+    #expect(!snapshot.archive.contains { $0.id == item })
+}
+
 @Test @MainActor
 func missingAndMalformedWindowsKeepTheSidebarImportAvailable() async throws {
     let directory = try testTemporaryDirectory()
