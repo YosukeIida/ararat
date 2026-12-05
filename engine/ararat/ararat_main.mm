@@ -46,6 +46,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/os_crypt/common/os_crypt_switches.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
@@ -212,6 +213,13 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
   // means the run is a scratch one and the JSON line is the whole contract.
   void RunCheck() {
     auto* command_line = base::CommandLine::ForCurrentProcess();
+    const auto check = command_line->GetSwitchValueASCII("ararat-check");
+    if (check == "safe-storage-seed" || check == "safe-storage-verify" ||
+        check == "safe-storage-denied") {
+      AraratRunSafeStorageCheck(check == "safe-storage-seed",
+                                check == "safe-storage-denied");
+      return;
+    }
     if (command_line->GetSwitchValueASCII("ararat-check") == "window") {
       AraratCheckWindow();
       return;
@@ -422,6 +430,8 @@ void CheckGuards(int argc, const char** argv) {
       browser_check = browser_check || name == "urlfield";
       browser_check = browser_check || name == "auto-archive" || name == "delete-space-live";
       browser_check = browser_check || name == "close-successor" || name == "search-suggestions";
+      browser_check = browser_check || name == "safe-storage-seed" ||
+                      name == "safe-storage-denied" || name == "safe-storage-verify";
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -551,6 +561,16 @@ void* AraratRequestHost(bool popup, bool off_the_record, void* profile,
 __attribute__((visibility("default"))) int AraratMain(int argc, const char** argv, const AraratCallbacks* callbacks) {
   g_ararat_callbacks = callbacks ? *callbacks : AraratCallbacks{};
   CheckGuards(argc, argv);
+  g_ararat_safe_storage_startup = [] {
+    const auto* command = base::CommandLine::ForCurrentProcess();
+    const auto check = command->GetSwitchValueASCII("ararat-check");
+    if (!command->HasSwitch(os_crypt::switches::kUseMockKeychain) ||
+        check == "safe-storage-seed" || check == "safe-storage-verify")
+      return AraratSafeStorageStartup::kRequire;
+    return check == "safe-storage-denied"
+               ? AraratSafeStorageStartup::kSimulateDenial
+               : AraratSafeStorageStartup::kSkip;
+  };
   g_ararat_add_passwords_navigation_throttle = &AddPasswordsNavigationThrottle;
   g_ararat_add_check_navigation_throttle = &AraratCheckAddNavigationThrottle;
   content::g_ararat_reject_javascript_dialog = &AraratCheckRejectJavaScriptDialog;

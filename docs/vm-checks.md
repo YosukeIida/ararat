@@ -108,3 +108,26 @@ The current guest has applied a saved denial for some new UUIDs and displayed
 an alert for another. Design accepted the recorded alert response as verification
 and skipped the fresh-guest test. An immediate rerun with the same build after
 the helper answers remains unverified.
+
+## Safe Storage startup
+
+With the candidate app staged in the disposable `ararat-test` VM, run this in
+the unlocked GUI session. Use the executable inside the candidate bundle.
+
+```sh
+bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/Ararat --alert
+```
+
+The check writes a persistent cookie and a saved password with the mock
+Keychain. It verifies that both SQLite rows contain ciphertext, launches the
+same scratch profile with a simulated cancellation, and expects exit 44 and
+identical ciphertext. If the denied launch reaches profile startup, it reads
+both stores before reporting failure, so the comparison can detect a deleted
+cookie row. A final launch reads back and compares both values.
+The check prints only the results of those comparisons.
+
+With `--alert`, one more simulated cancellation shows the production alert.
+Press **Retry** and confirm the alert returns after a fresh startup attempt.
+Press **Esc** to activate **Quit** and confirm a clean exit without a browser
+window. The mock denies every attempt in this run. Omit `--alert` for the
+unattended check.

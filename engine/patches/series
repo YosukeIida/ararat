@@ -62,3 +62,4 @@ ararat/menu-bar.patch
 ararat/search-suggestions-pref.patch
 ararat/macos-preview-identity.patch
 ararat/quit-lifecycle-logging.patch
+ararat/safe-storage-startup.patch

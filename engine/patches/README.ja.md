@@ -50,7 +50,6 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/autofill-address-bubble.patch` | `mantrakp04/ardia`（GPL-3.0） |
 | `ararat/app-controller-hooks.patch` | 独自 |
 | `ararat/quit-confirmation.patch` | 独自 |
-| `ararat/quit-lifecycle-logging.patch` | 独自 |
 | `ararat/browser-window-factory.patch` | 独自 |
 | `ararat/viewless-read-anything.patch` | 独自 |
 | `ararat/viewless-bubble-anchor.patch` | 独自 |
@@ -65,6 +64,8 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/history-retention.patch` | 独自 |
 | `ararat/history-bounded-text-query.patch` | 独自、件数上限付きの履歴検索で表示対象の訪問の取得を打ち切る |
 | `ararat/history-import-last-visit.patch` | 独自、インポートで新しい訪問を追加したときにURLの最終訪問日時を更新する |
+| `ararat/workspace-imported-favicons.patch` | 自作 |
+| `ararat/arc-favicon-sql-tag.patch` | 自作 |
 | `ararat/history-ordered-text-query.patch` | 独自、件数上限付きのテキスト検索を最終訪問日時の降順で打ち切り、ASCIIの検索語に一致しないと判定できる行では単語抽出を省く |
 | `ararat/arc-history-import.patch` | 独自、Arcの訪問元を定義し、取り込んだ訪問をURL行の件数に反映する |
 | `ararat/command-line-urls-hook.patch` | 独自 |
@@ -77,6 +78,8 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/menu-bar.patch` | 独自。Araratのメニュー名を定義し、ChromiumのHistory、Bookmarks、Profilesの各メニューとコントローラ、タブ一覧のコントローラの生成を省く。BackとForwardはViewに置く |
 | `ararat/search-suggestions-pref.patch` | 自作 |
 | `ararat/macos-preview-identity.patch` | 自作 |
+| `ararat/quit-lifecycle-logging.patch` | 独自 |
+| `ararat/safe-storage-startup.patch` | 独自。キーチェーンの鍵を取得してからプロファイルを開く |
 
 ## 取り込んだパッチを選んだ理由
 

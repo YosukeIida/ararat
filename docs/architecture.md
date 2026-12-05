@@ -274,11 +274,12 @@ The `relaunch-windows` two-run check creates three windows with distinct spaces,
 
 ### 4.8 Security and data integrity from day one
 
-- The Safe Storage keychain item name is fixed in the first build and never changed. The key is never silently recreated: create only for a provably new profile, otherwise retry and fail closed (Ardia ledger 1.8).
+- On macOS, Ararat waits for Chromium's selected Safe Storage provider before it opens any profile. The provider reads the Keychain on a worker and gives Chromium's `OSCryptAsync` that same result. The UI thread waits without dispatching events that could open a profile. If access is cancelled, denied or unavailable, startup stops before profile services start. **Retry** restarts Ararat with the original arguments and repeats the Keychain request. **Quit** closes the alert and exits. The provider still uses Chromium's existing service, account, key derivation and item-not-found behavior (§12).
+- Chromium 158 caches `kTemporarilyUnavailable` in its process-wide encryptor. Its cookie loader deletes the affected domain's rows on decryption failure, and its payment table can bind an empty encrypted value when encryption fails. Propagating a temporary failure through individual stores would require preserving it through the network service and auditing each read and write path, including future stores. The startup gate covers all profiles before those paths run.
 - Chromium's `PasswordString` clears the UTF-16 string passed to its constructor. At the pin, its process-bound feature defaults off and its backing `std::u16string` has no zeroing guarantee. Process-bound backing also provides no process-bound encryption on macOS at this pin. `secure_value()` returns a `SecureU16String` whose allocator clears heap storage on deallocation. Ararat also wipes the used buffer explicitly, including inline short strings, after the reveal callback. The store and presenter keep their own Chromium copies. The bridge's ID map uses Chromium credential entries and drops them when the store changes or the handle is invalidated. These copies have Chromium's backing and deallocation behavior.
 - Child processes run in the macOS sandbox.
 - Nothing writes into the app bundle; release checks re-verify the signature after a launch.
-- The automation channel for tests is unreachable from web pages, and test-only switches work only in non-distribution builds with a scratch data directory (Cra ledger 33, Ardia ledger 1.8).
+- The automation channel for tests is unreachable from web pages. The Safe Storage fixture requires a scratch profile, a scratch workspace path and the mock Keychain. It simulates `errSecUserCanceled` in Chromium's Keychain provider. See [VM checks](vm-checks.md).
 - WebRTC exposes no local IP: mDNS off, `default_public_interface_only` (Cra ledger 27).
 
 ### 4.9 Security maintenance
