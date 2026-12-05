@@ -15,7 +15,7 @@ files = [
 tracked = set(files)
 errors = []
 
-UNTRANSLATED = re.compile(r"docs/HANDOVER\.md|docs/reviews/PENDING\.md|docs/reviews/.*-codex\.md")
+UNTRANSLATED = re.compile(r"docs/HANDOVER\.md|docs/reviews/.*-codex\.md")
 for name in files:
     if name.endswith(".md") and not name.endswith(".ja.md") and not UNTRANSLATED.fullmatch(name):
         if name[:-3] + ".ja.md" not in tracked:
