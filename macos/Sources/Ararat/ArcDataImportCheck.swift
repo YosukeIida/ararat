@@ -65,6 +65,8 @@ enum ArcDataImportCheck {
                 reports.append(repeated.lines.map(\.text))
                 conditions["history_idempotent"] = repeated.lines.contains { $0.text == "Default history: 0 added, 2 existing, 0 skipped by retention." }
                 conditions["passwords_idempotent"] = repeated.lines.contains { $0.text == "Default passwords: 0 added, 4 existing, 0 conflicts." }
+                // The check cannot force HistoryBackend's singleton transaction commit after kCommitIntervalSeconds (10 s).
+                try await Task.sleep(for: .seconds(12))
                 let counts = try copiedHistoryCounts(profile.appendingPathComponent("Default/History"), in: directory)
                 conditions["history_sql_visit_count"] = counts.visits == 2
                 conditions["history_sql_source_count"] = counts.imported == 2

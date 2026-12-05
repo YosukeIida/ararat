@@ -50,8 +50,7 @@ extension Runtime {
                 let name = snapshot.profileDisplayName(profile.directory)
                 if choices.contains(.history) {
                     lines.append(await self.importArcHistory(directory: directory, profile: profile.directory,
-                                                             name: name, createProfile: choices.contains(.workspace),
-                                                             host: host))
+                                                             name: name, host: host))
                 }
                 if choices.contains(.passwords) {
                     let outcome: OnboardingPasswordResult.Outcome
@@ -77,9 +76,9 @@ extension Runtime {
     }
 
     private func importArcHistory(directory: URL, profile: String, name: String,
-                                  createProfile: Bool, host: any ARWindowHostAPI) async -> OnboardingReportLine {
+                                  host: any ARWindowHostAPI) async -> OnboardingReportLine {
         await withCheckedContinuation { continuation in
-            host.importArcHistory(from: directory.path, profileDirectory: profile, createProfile: createProfile) { status, counts in
+            host.importArcHistory(from: directory.path, profileDirectory: profile, createProfile: true) { status, counts in
                 let text: String
                 switch status {
                 case .imported:
