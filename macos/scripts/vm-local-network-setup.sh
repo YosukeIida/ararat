@@ -3,6 +3,31 @@ set -euo pipefail
 
 lan_evidence='probe received a TCP response from the guest gateway without a Local Network alert.'
 
+require_test_console() {
+  if [[ $1 != lume ]]; then
+    echo "Guest preflight failed: expected lume on the console, found ${1:-no console user}." >&2
+    return 2
+  fi
+}
+
+prepare_console() {
+  local lock
+  echo 'Before console setup:'
+  /usr/bin/defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || echo 'Screen saver idle time is unset.'
+  /usr/sbin/sysadminctl -screenLock status
+  /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0
+  /usr/bin/defaults write com.apple.screensaver askForPassword -bool false
+  echo 'After console setup:'
+  /usr/bin/defaults -currentHost read com.apple.screensaver idleTime
+  lock=$(/usr/sbin/sysadminctl -screenLock status 2>&1)
+  printf '%s\n' "$lock"
+  if [[ $(/usr/bin/defaults -currentHost read com.apple.screensaver idleTime) != 0 ||
+        $lock != *'screenLock is off' ]]; then
+    echo 'Guest console setup failed: the screen saver or screen lock is still enabled.' >&2
+    return 1
+  fi
+}
+
 run_helper() {
   local scratch="$1"
   shift
@@ -141,6 +166,13 @@ check_evidence() {
 }
 
 if [[ $# == 1 && $1 == --self-test ]]; then
+  require_test_console lume
+  for other_console in root loginwindow ''; do
+    if require_test_console "$other_console" 2>/dev/null; then
+      echo 'Guest preflight self-test accepted a different console user.' >&2
+      exit 1
+    fi
+  done
   ready='ararat-vm-local-network-ready.test'
   uuid=12345678-1234-1234-1234-123456789ABC
   other=12345678-1234-1234-1234-123456789ABD
@@ -247,12 +279,12 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   exit 0
 fi
 
-console_user=$(/usr/sbin/scutil <<< 'show State:/Users/ConsoleUser' | /usr/bin/awk '$1 == "Name" && $2 == ":" { print $3 }')
-if [[ $# != 1 || $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ||
-      "$console_user" != $(id -un) ]]; then
-  echo 'Run as the test guest console user: bash vm-local-network-setup.sh /path/to/Ararat.app|--check-alerts' >&2
+if [[ $# != 1 || $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 || $(id -un) != lume ]]; then
+  echo 'Run as lume in the test VM: bash vm-local-network-setup.sh /path/to/Ararat.app|--check-alerts|--prepare-console' >&2
   exit 2
 fi
+console_user=$(/usr/sbin/scutil <<< 'show State:/Users/ConsoleUser' | /usr/bin/awk '$1 == "Name" && $2 == ":" { print $3 }')
+require_test_console "$console_user"
 console_runner="$(cd -- "$(dirname -- "$0")" && pwd)/vm-run-in-console.sh"
 helper='/Applications/Ararat VM Local Network Setup.app'
 if [[ ! -d "$helper" ]]; then
@@ -263,10 +295,10 @@ fi
   -R='identifier "net.iodine2.ararat.vm-local-network-setup" and certificate leaf = H"630bc0802b06bae0a78f7394dc3c288aff552706"' \
   "$helper"
 check_guest_alerts
-if [[ $1 == --check-alerts ]]; then
-  echo 'No on-screen system alert'
-  exit 0
-fi
+case "$1" in
+  --check-alerts) echo 'No on-screen system alert'; exit 0 ;;
+  --prepare-console) prepare_console; exit 0 ;;
+esac
 app=$(cd -- "$1" && pwd -P)
 /usr/bin/codesign --verify "$app"
 identity=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
@@ -347,10 +379,8 @@ fi
 capture_ready=false
 if [[ "$interface" =~ ^[a-zA-Z][a-zA-Z0-9]*$ ]]; then
   capture=(/usr/sbin/tcpdump -i "$interface" -nn -t -l -S -p)
-  if [[ "$console_user" == lume ]]; then
-    # The disposable Lume guest uses its default test account for sudo, like the runner.
-    capture=(/usr/bin/sudo -S -p '' -- "${capture[@]}" -Z "$console_user")
-  fi
+  # The disposable Lume guest uses its default test account for sudo, like the runner.
+  capture=(/usr/bin/sudo -S -p '' -- "${capture[@]}" -Z "$console_user")
   LC_ALL=C "${capture[@]}" "ip and tcp and host $gateway and port $port and tcp[tcpflags] & (tcp-syn|tcp-rst) != 0" \
     <<< "$console_user" > "$scratch/packets" 2> "$scratch/capture-error" &
   capture_pid=$!

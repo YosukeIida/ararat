@@ -18,6 +18,11 @@ signing certificate.
    **System Settings → Privacy & Security → Accessibility**, add the helper
    with **+** and turn it on. Preserve the configured guest disk. Keep this
    installation and its signing identity across test runs.
+3. In `ararat-test`, run `bash vm-local-network-setup.sh --prepare-console`
+   as `lume` after staging it beside `vm-run-in-console.sh`. It writes the
+   current host's screen saver idle time and the user's screen lock
+   preference, then prints and verifies the effective settings. If the
+   effective screen lock stays enabled, setup fails.
 
 ## Run the checks
 
@@ -40,13 +45,13 @@ the helper through LaunchServices. Both `osascript` and `open` under SSH
 can prompt for screen access on behalf of `sshd-session`. Rebuild and
 reinstall the helper from step 1 when updating an existing guest.
 
-The gate stops the suite when it finds a window owned by
+The gate requires `lume` on the active console. It stops the suite when it finds a window owned by
 `UserNotificationCenter`, `CoreServicesUIAgent` or the Command Line Tools
 installer. It reports the owner and title, using `unavailable` when macOS
 withholds the title. Dismiss the alert in the guest console before retrying.
 For an additional check before or after a case, run
-`bash vm-local-network-setup.sh --check-alerts` as the console user in the
-guest's GUI session.
+`bash vm-local-network-setup.sh --check-alerts` as `lume`, from the guest
+console or over SSH.
 
 The setup probe and VM check launches pass
 `--disable-features=SystemNotifications` to keep Chromium's native
@@ -91,7 +96,7 @@ its second line. A manual recovery record has a third line, `Source: /absolute/g
 optionally followed by a space and a parenthesized note. Keep the archived
 evidence log at that readable file path for as long as the recovery record is used.
 
-To run the gate directly in the guest GUI session, use
+To run the gate manually as `lume` in the guest, use
 `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app`.
 
 If you change Ararat's Local Network decision in the guest, clear the gate
