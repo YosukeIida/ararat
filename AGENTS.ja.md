@@ -15,7 +15,7 @@ Stableの修正（`docs/architecture.md`の§12を参照）を除き，作業ブ
 作業の1単位ごとに，design，orchestrator，implementation，reviewの席で分担する．
 
 1. 範囲と設計: Claudeを使う．作るもの，触るファイル，不変条件，境界の場合を書く．orchestratorもClaudeの席である．
-2. 実装: 2つの席を別々のworktreeで並べて動かす．難しい作業（engineの変更，入力とイベントの処理，境界の不具合，reviewで2回差し戻されたもの）はeffortの高い席に，仕様が決まった機械的な作業（文書，checkの一覧，小さなUIの修正）はもう1つの席に回す．Araratではlabteamを使わない．
+2. 実装: 2つの席を別々のworktreeで並べて動かす．難しい作業（engineの変更，入力とイベントの処理，境界の不具合，reviewで2回差し戻されたもの）はeffortの高い席に，仕様が決まった機械的な作業（文書，checkの一覧，小さなUIの修正）はもう1つの席に回す．個人のCodexの週枠を使い切ったら，OpenCode Goの席で扱える作業だけを続け，週枠のリセットを待つ．Araratではlabteamを使わない．
 3. レビュー: Claudeを使う．指摘ごとに，直すか直さないかとその理由を決め，直すものを2に戻す．
 
 各席のモデルとeffortは，ここではなくチームの設定`~/.config/herdr-agent-team/ararat.json`で決める．

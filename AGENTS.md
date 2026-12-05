@@ -13,7 +13,7 @@ Branch work units from `develop` and merge them into `develop`, except for Stabl
 Every unit of work is split between design, orchestrator, implementation and review seats:
 
 1. Scope and design: Claude. It writes what to build, the files it touches, the invariants and the edge cases. The orchestrator is a Claude seat.
-2. Implementation: two seats run in parallel on separate worktrees. Hard work (engine changes, input and event handling, edge-case bugs, anything a review sent back twice) goes to the higher-effort seat; the other takes well-specified, mechanical work (docs, check lists, small UI fixes). Ararat never uses labteam.
+2. Implementation: two seats run in parallel on separate worktrees. Hard work (engine changes, input and event handling, edge-case bugs, anything a review sent back twice) goes to the higher-effort seat; the other takes well-specified, mechanical work (docs, check lists, small UI fixes). When the personal Codex weekly quota is exhausted, continue only work the OpenCode Go seat can do and wait for the quota to reset. Ararat never uses labteam.
 3. Review: Claude. For each finding, decide fix or no fix and why, and send the fixes back to step 2.
 
 Each seat's model and effort are set in the team config, `~/.config/herdr-agent-team/ararat.json`, not here.
