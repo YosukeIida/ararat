@@ -892,17 +892,10 @@ void AraratCheckDisableExtensionForReview(NSString* profile, NSString* identifie
 
 namespace {
 
-// The contents class of a Views dialog window, and the dialog itself; empty class means the window
-// is not a Views dialog.
-std::string DialogClassForWindow(NSWindow* window, views::DialogDelegate** dialog) {
-  *dialog = nullptr;
+views::DialogDelegate* DialogForWindow(NSWindow* window) {
   views::Widget* widget = views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(window));
   views::WidgetDelegate* delegate = widget ? widget->widget_delegate() : nullptr;
-  views::DialogDelegate* resolved = delegate ? delegate->AsDialogDelegate() : nullptr;
-  if (!resolved) return std::string();
-  views::View* contents = delegate->GetContentsView();
-  *dialog = resolved;
-  return contents ? std::string(contents->GetClassName()) : std::string();
+  return delegate ? delegate->AsDialogDelegate() : nullptr;
 }
 
 }  // namespace
@@ -917,14 +910,21 @@ NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
       (!model_dialog && ![action isEqual:@"accept"] &&
        !(webstore && ([action isEqual:@"probe"] || [action isEqual:@"cancel"]))))
     return @"";
-  const char* expected = model_dialog ? "BubbleDialogModelHostContentsView"
-                                      : "ExtensionInstallDialogView";
+  const char* expected = "ExtensionInstallDialogView";
+  if (post_install) expected = "ExtensionPostInstallDialog";
+  if (close_policy) expected = "ExtensionInstallBlockedDialog";
   auto resolve = [&](NSWindow* window, const char* pass) -> NSString* {
     if (!window.isVisible) return nil;
-    views::DialogDelegate* dialog = nullptr;
-    const std::string name = DialogClassForWindow(window, &dialog);
-    if (!dialog || name != expected) return nil;
-    std::fprintf(stderr, "ararat-trace: extension-dialog pass=%s action=%s class=%s\n", pass,
+    auto* dialog = DialogForWindow(window);
+    if (!dialog) return nil;
+    std::string name = dialog->internal_name();
+    if (!model_dialog) {
+      auto* contents = dialog->GetContentsView();
+      if (!contents) return nil;
+      name = contents->GetClassName();
+    }
+    if (name != expected) return nil;
+    std::fprintf(stderr, "ararat-trace: extension-dialog pass=%s action=%s name=%s\n", pass,
                  action.UTF8String, name.c_str());
     const bool attached = window.parentWindow == parent || window.sheetParent == parent;
     if (model_dialog) {

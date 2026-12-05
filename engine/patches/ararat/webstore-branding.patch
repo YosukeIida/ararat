@@ -1,0 +1,194 @@
+--- a/chrome/app/chromium_strings.grd
++++ b/chrome/app/chromium_strings.grd
+@@ -1024,7 +1024,7 @@
+       <if expr="enable_extensions_core">
+         <!-- Extension installed bubble -->
+         <message name="IDS_EXTENSION_INSTALLED_HEADING" desc="Title of the extension-installed bubble. Instructs that the extension was installed.">
+-          <ph name="EXTENSION_NAME">$1<ex>Gmail Checker</ex></ph> has been added to Chromium
++          <ph name="EXTENSION_NAME">$1<ex>Gmail Checker</ex></ph> has been added to <ph name="PRODUCT_NAME">$2<ex>Chromium</ex></ph>
+         </message>
+         <if expr="is_android">
+           <message name="IDS_EXTENSION_INSTALLED_MANAGE_INFO_IN_MAIN_MENU" desc="Text displayed in the post install dialog when the extensions menu is unpinned on Android informing them they can manage their extensions in the main menu.">
+@@ -1034,30 +1034,30 @@
+ 
+         <!-- Extension uninstall prompt -->
+         <message name="IDS_EXTENSION_UNINSTALL_PROMPT_REMOVE_DATA_CHECKBOX" desc="Checkbox text to ask the user whether they want to remove associated data at uninstall time. Only used when uninstalling an app associated with a particular website.">
+-          Also delete data from Chromium (<ph name="URL">$1<ex>www.google.com</ex></ph>)
++          Also delete data from Ararat (<ph name="URL">$1<ex>www.google.com</ex></ph>)
+         </message>
+ 
+         <!-- Extension alerts. -->
+         <message name="IDS_EXTENSION_ALERT_ITEM_BLOCKLISTED_MALWARE" desc="A statement that an extension has been newly blocklisted for malware.">
+-          Chromium found that "<ph name="EXTENSION_NAME">$1<ex>Gmail Checker</ex></ph>" contains malware
++          Ararat found that "<ph name="EXTENSION_NAME">$1<ex>Gmail Checker</ex></ph>" contains malware
+         </message>
+         <message name="IDS_EXTENSIONS_ALERT_ITEM_BLOCKLISTED_MALWARE_TITLE" desc="A statement that multiple extension/apps have been newly blocklisted for malware.">
+-          Chromium found that these items contain malware:
++          Ararat found that these items contain malware:
+         </message>
+         <message name="IDS_EXTENSIONS_MV2_DEPRECATION_MESSAGE_DISABLED_SUBTITLE" desc="Subtitle text displayed in the manifest v2 deprecation message for a specific extension during the disabled stage.">
+-          Chromium recommends that you remove it. <ph name="BEGIN_LINK">&lt;a href="$1" aria-description="$2" target="_blank"&gt;</ph>Learn more about supported extensions<ph name="END_LINK">&lt;/a&gt;</ph>
++          Ararat recommends that you remove it. <ph name="BEGIN_LINK">&lt;a href="$1" aria-description="$2" target="_blank"&gt;</ph>Learn more about supported extensions<ph name="END_LINK">&lt;/a&gt;</ph>
+         </message>
+         <message name="IDS_EXTENSIONS_MV2_DEPRECATION_PANEL_DISABLED_SUBTITLE" desc="Subtitle text displayed in the manifest v2 deprecation panel for the disabled stage.">
+           {NUM_EXTENSIONS, plural,
+-            =1 {Chromium recommends that you remove it. <ph name="BEGIN_LINK">&lt;a href="$1" aria-description="$2" target="_blank"&gt;</ph>Learn more about supported extensions<ph name="END_LINK">&lt;/a&gt;</ph>}
+-            other {Chromium recommends that you remove them. <ph name="BEGIN_LINK">&lt;a href="$1" aria-description="$2" target="_blank"&gt;</ph>Learn more about supported extensions<ph name="END_LINK">&lt;/a&gt;</ph>}
++            =1 {Ararat recommends that you remove it. <ph name="BEGIN_LINK">&lt;a href="$1" aria-description="$2" target="_blank"&gt;</ph>Learn more about supported extensions<ph name="END_LINK">&lt;/a&gt;</ph>}
++            other {Ararat recommends that you remove them. <ph name="BEGIN_LINK">&lt;a href="$1" aria-description="$2" target="_blank"&gt;</ph>Learn more about supported extensions<ph name="END_LINK">&lt;/a&gt;</ph>}
+           }
+         </message>
+         <message name="IDS_EXTENSIONS_MV2_DEPRECATION_PANEL_REMOVE_BUTTON_ACC_LABEL" desc="The (accessible) label for the button to remove an extension.">
+-          Remove <ph name="EXTENSION_NAME">$1<ex>Google Translate</ex></ph> from Chromium
++          Remove <ph name="EXTENSION_NAME">$1<ex>Google Translate</ex></ph> from Ararat
+         </message>
+         <message name="IDS_EXTENSIONS_MENU_ZERO_STATE_DESC" desc="Description in the Extensions Menu when there are no extensions installed." formatter_data="android_java">
+-          Extensions are add-ons that let you customize Chromium. From staying organized, to simplifying everyday tasks, extensions help you make Chromium your own.
++          Extensions are add-ons that let you customize Ararat. From staying organized, to simplifying everyday tasks, extensions help you make Ararat your own.
+         </message>
+         <message name="IDS_OPEN_WEB_STORE_BUTTON_TEXT" desc="Text for the open Chrome Web Store button." formatter_data="android_java">
+           Open Chrome Web Store
+@@ -1066,58 +1066,58 @@
+ 
+       <!-- Extension Safety Check Detail Page strings -->
+       <message name="IDS_SAFETY_CHECK_EXTENSIONS_MALWARE" desc="The text explaining the reason for disabling extension. The extension in question contains malware.">
+-        This extension contains malware and is unsafe. Remove it from Chromium so it can no longer see and change your data on sites you visit, including your personal info.
++        This extension contains malware and is unsafe. Remove it from Ararat so it can no longer see and change your data on sites you visit, including your personal info.
+       </message>
+       <message name="IDS_SAFETY_CHECK_EXTENSIONS_POLICY_VIOLATION" desc="The text explaining the reason for disabling extension. The extension in question violates Chrome Web Store policy.">
+-        This extension violates the Chrome Web Store policy, and might be unsafe. Remove it from Chromium so it can no longer see and change your data on sites you visit, including your personal info.
++        This extension violates the Chrome Web Store policy, and might be unsafe. Remove it from Ararat so it can no longer see and change your data on sites you visit, including your personal info.
+       </message>
+       <message name="IDS_SAFETY_CHECK_EXTENSIONS_UNPUBLISHED" desc="The text explaining the reason for disabling extension. The extension in question was unpublished by the developer.">
+-        This extension was unpublished by its developer, and might be unsafe. Remove it from Chromium so it can no longer see and change your data on sites you visit, including your personal info.
++        This extension was unpublished by its developer, and might be unsafe. Remove it from Ararat so it can no longer see and change your data on sites you visit, including your personal info.
+       </message>
+       <message name="IDS_EXTENSIONS_SAFETY_CHECK_PRIMARY_LABEL" desc="Alerts the user that the extension should be reviewed.">
+-        Chromium recommends you review this extension
++        Ararat recommends you review this extension
+       </message>
+       <message name="IDS_EXTENSIONS_SAFETY_CHECK_OFFSTORE" desc="Alerts the user that the extension is not from the Chrome web store.">
+-        Chromium can't verify where this extension comes from, and it might be unsafe. Remove it from Chromium so it can no longer see and change your data on sites you visit, including personal info.
++        Ararat can't verify where this extension comes from, and it might be unsafe. Remove it from Ararat so it can no longer see and change your data on sites you visit, including personal info.
+       </message>
+       <message name="IDS_EXTENSIONS_SAFETY_CHECK_OFFSTORE_ON" desc="Alerts the user that the extension is not from the Chrome web store.">
+-        On • Chromium can't verify where this extension comes from
++        On • Ararat can't verify where this extension comes from
+       </message>
+       <message name="IDS_EXTENSIONS_SAFETY_CHECK_OFFSTORE_OFF" desc="Alerts the user that the extension is not from the Chrome web store.">
+-        Off • Chromium can't verify where this extension comes from
++        Off • Ararat can't verify where this extension comes from
+       </message>
+       <message name="IDS_EXTENSIONS_SAFETY_CHECK_NO_PRIVACY_PRACTICES" desc="Alerts the user that the extension has not disclosed its privacy practices.">
+-        This extension hasn't published privacy practices, such as how it collects and uses data. Chromium recommends that you remove it.
++        This extension hasn't published privacy practices, such as how it collects and uses data. Ararat recommends that you remove it.
+       </message>
+ 
+       <!-- chrome://extensions page -->
+   <message name="IDS_EXTENSIONS_SC_DESCRIPTION" desc="Detailed message displayed in the Safety Check description section.">
+     {NUM_EXTENSIONS, plural,
+-     =1 {Chromium recommends that you remove it}
+-     other {Chromium recommends that you remove them}}
++     =1 {Ararat recommends that you remove it}
++     other {Ararat recommends that you remove them}}
+   </message>
+       <message name="IDS_EXTENSIONS_ITEM_SHOW_ACCESS_REQUESTS_IN_TOOLBAR" desc="The label on the toggle to allow the extension to show site access requests in the toolbar.">
+-        Allow extension to show access requests in the Chromium toolbar
+-      </message>
+-      <message name="IDS_EXTENSIONS_INCOGNITO_WARNING" desc="Warns the user that Chromium cannot prevent extensions from recording history in Incognito mode. Displayed in extensions management UI after an extension is selected to be run in Incognito mode.">
+-        Warning: Chromium cannot prevent extensions from recording your browsing history. To disable this extension in Incognito mode, unselect this option.
++        Allow extension to show access requests in the Ararat toolbar
++      </message>
++      <message name="IDS_EXTENSIONS_INCOGNITO_WARNING" desc="Warns the user that Ararat cannot prevent extensions from recording history in Incognito mode. Displayed in extensions management UI after an extension is selected to be run in Incognito mode.">
++        Warning: Ararat cannot prevent extensions from recording your browsing history. To disable this extension in Incognito mode, unselect this option.
+       </message>
+       <message name="IDS_EXTENSIONS_UNINSTALL" desc="The label for a control that triggers an extension uninstall.">
+-        Remove from Chromium
++        Remove from Ararat
+       </message>
+       <message name="IDS_EXTENSIONS_SHORTCUT_SCOPE_IN_CHROME" desc="The label to indicate that a shortcut will be triggerable only from within the Chrome application.">
+-        In Chromium
++        In Ararat
+       </message>
+       <message name="IDS_PENDING_CHANGE_WARNING" desc="The message shown to users when an extension setting change will ba applied after Chrome restarts.">
+-        Changes to this setting will be applied once Chromium restarts.
++        Changes to this setting will be applied once Ararat restarts.
+       </message>
+ 
+       <if expr="enable_extensions">
+         <message name="IDS_EXTENSIONS_MULTIPLE_UNSUPPORTED_DISABLED_BODY" desc="Body of the dialog shown when multiple unsupported extensions have been disabled.">
+-          To make Chromium safer, we disabled some extensions that aren't listed in the <ph name="IDS_EXTENSION_WEB_STORE_TITLE">$1<ex>Chrome Web Store</ex></ph> and may have been added without your knowledge.
++          To make Ararat safer, we disabled some extensions that aren't listed in the <ph name="IDS_EXTENSION_WEB_STORE_TITLE">$1<ex>Chrome Web Store</ex></ph> and may have been added without your knowledge.
+         </message>
+         <message name="IDS_EXTENSIONS_SINGLE_UNSUPPORTED_DISABLED_BODY" desc="Body of the dialog shown when a single unsupported extension has been disabled.">
+-          To make Chromium safer, we disabled the following extension that isn't listed in the <ph name="IDS_EXTENSION_WEB_STORE_TITLE">$1<ex>Chrome Web Store</ex></ph> and may have been added without your knowledge.
++          To make Ararat safer, we disabled the following extension that isn't listed in the <ph name="IDS_EXTENSION_WEB_STORE_TITLE">$1<ex>Chrome Web Store</ex></ph> and may have been added without your knowledge.
+         </message>
+       </if>
+ 
+@@ -2798,7 +2798,7 @@
+       <!-- Chrome parent extension/app install blocking dialog. -->
+       <if expr="enable_extensions_core">
+         <message name="IDS_EXTENSION_PERMISSIONS_BLOCKED_BY_PARENT_PROMPT_MESSAGE" desc="Text for the dialog indicating that a parent has blocked extensions and apps.">
+-         Your parent has turned off "Permissions for sites, apps and extensions" for Chromium
++         Your parent has turned off "Permissions for sites, apps and extensions" for Ararat
+         </message>
+       </if>
+ 
+@@ -3522,7 +3522,7 @@
+       <!-- UNO Promo strings for extensions -->
+       <if expr="enable_extensions">
+         <message name="IDS_EXTENSION_INSTALLED_PROMO_EXPLICIT_SIGNIN_MESSAGE" desc="Text of the promo displayed at the bottom of the extension installed bubble asking the user to enable UNO.">
+-          To get this extension and more on all your computers, sign in to Chromium
++          To get this extension and more on all your computers, sign in to <ph name="PRODUCT_NAME">$1<ex>Chromium</ex></ph>
+         </message>
+       </if>
+ 
+--- a/chrome/app/google_chrome_strings.grd
++++ b/chrome/app/google_chrome_strings.grd
+@@ -1006,7 +1006,7 @@
+       <if expr="enable_extensions_core">
+         <!-- Extension installed bubble -->
+         <message name="IDS_EXTENSION_INSTALLED_HEADING" desc="Title of the extension-installed bubble. Instructs that the extension was installed.">
+-          <ph name="EXTENSION_NAME">$1<ex>Gmail Checker</ex></ph> has been added to Chrome
++          <ph name="EXTENSION_NAME">$1<ex>Gmail Checker</ex></ph> has been added to <ph name="PRODUCT_NAME">$2<ex>Google Chrome</ex></ph>
+         </message>
+ 
+         <if expr="is_android">
+@@ -3571,7 +3571,7 @@
+       <!-- UNO Promo strings for extensions -->
+       <if expr="enable_extensions">
+         <message name="IDS_EXTENSION_INSTALLED_PROMO_EXPLICIT_SIGNIN_MESSAGE" desc="Text of the promo displayed at the bottom of the extension installed bubble asking the user to enable UNO.">
+-          To get this extension and more on all your computers, sign in to Chrome
++          To get this extension and more on all your computers, sign in to <ph name="PRODUCT_NAME">$1<ex>Google Chrome</ex></ph>
+         </message>
+       </if>
+ 
+--- a/chrome/browser/ui/extensions/extension_post_install_dialog.cc
++++ b/chrome/browser/ui/extensions/extension_post_install_dialog.cc
+@@ -58,7 +58,9 @@
+   dialog_model_builder
+       .SetInternalName("ExtensionPostInstallDialog")
+       .SetTitle(l10n_util::GetStringFUTF16(IDS_EXTENSION_INSTALLED_HEADING,
+-                                           extension_name))
++                                           extension_name,
++                                           l10n_util::GetStringUTF16(
++                                               IDS_PRODUCT_NAME)))
+       .SetIcon(
+           ui::ImageModel::FromImageSkia(model->MakeIconOfSize(kMaxIconSize)));
+ 
+--- a/chrome/browser/ui/signin/promos/bubble_signin_promo_view.cc
++++ b/chrome/browser/ui/signin/promos/bubble_signin_promo_view.cc
+@@ -370,7 +370,11 @@
+       GetPromoAction(is_signin_promo, signed_in_state, account);
+ 
+   // Set subtitle.
+-  std::u16string title_text = l10n_util::GetStringUTF16(title_resource_id);
++  std::u16string title_text =
++      title_resource_id == IDS_EXTENSION_INSTALLED_PROMO_EXPLICIT_SIGNIN_MESSAGE
++          ? l10n_util::GetStringFUTF16(
++                title_resource_id, l10n_util::GetStringUTF16(IDS_PRODUCT_NAME))
++          : l10n_util::GetStringUTF16(title_resource_id);
+   std::unique_ptr<views::Label> title = std::make_unique<views::Label>(
+       title_text, views::style::CONTEXT_DIALOG_BODY_TEXT,
+       views::style::STYLE_PRIMARY);

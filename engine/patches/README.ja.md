@@ -85,6 +85,8 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/webstore-content-verification.patch` | 独自．対象のストア拡張機能とポリシー修復対象にChromiumの厳格なコンテンツ検証を適用 |
 | `ararat/webstore-private-install.patch` | 独自．プライベートウィンドウとゲストでは権限ダイアログの前にインストールを拒否 |
 | `ararat/webstore-install-prompt-lifetime.patch` | 独自．操作元のタブを閉じると拡張機能のインストール確認を終了し，`ABORTED`を返す |
+| `ararat/webstore-dialog-identity.patch` | 独自．Web Storeの検査でポリシーとインストール完了のダイアログを識別できるようにする |
+| `ararat/webstore-branding.patch` | 独自．拡張機能のインストールと管理の画面にAraratの製品名を使う |
 | `ararat/webstore-check-update-request.patch` | 独自．fixtureとサインアウト状態の実ストア検査でOmahaのPOSTを観測 |
 | `ararat/webstore-manual-updates.patch` | 独自．拡張機能の自動更新確認を無効化し，手動確認の結果をSettingsに返す |
 | `ararat/daily-component-updater.patch` | 独自 |

@@ -9,7 +9,7 @@ final class WebStoreCheck {
     static let id = "aapbdbdomjkkjkaonfhkkikfgjllcleb"
 
     private enum Phase: String {
-        case start, proof, privateWindow, page, prompt, result, closed, installed
+        case start, proof, privateWindow, page, prompt, policyPrompt, result, closed, installed
         case corrupt, settings, otherProfile, pinned, idle, commit, update
     }
 
@@ -47,7 +47,8 @@ final class WebStoreCheck {
         let fixtureTab = tabs.first { $0.url == pageURL }
         let registry = host.checkWebStoreRegistry(Self.id)
         let installed = registry["installed"]?.boolValue
-        let settings = runtime.settings
+        let settingsOwner = runtime.root ?? runtime
+        let settings = settingsOwner.settings
 
         switch phase {
         case .start:
@@ -106,7 +107,11 @@ final class WebStoreCheck {
             }
             guard let tab = fixtureTab, !tab.isLoading, tab.title == "ararat/ready" else { return }
             fixtureTabID = tab.liveId
-            phase = scenario == "private" || scenario == "policy" ? .result : .prompt
+            switch scenario {
+            case "policy": phase = .policyPrompt
+            case "private": phase = .result
+            default: phase = .prompt
+            }
             startFixture(tab, runtime: runtime)
         case .prompt:
             if fixtureTab?.title.hasPrefix("ararat/result/") == true {
@@ -141,6 +146,20 @@ final class WebStoreCheck {
             } else {
                 phase = mode == Self.live ? .installed : .result
             }
+        case .policyPrompt:
+            if fixtureTab?.title.hasPrefix("ararat/result/") == true {
+                finish(runtime, error: "Web Store API completed before the policy dialog closed")
+                return
+            }
+            policyDialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
+                parent: host.window(), action: "close-policy")
+            guard !policyDialog.isEmpty else { return }
+            guard policyDialog.hasSuffix("/source") else {
+                finish(runtime, error: "policy dialog belongs to the wrong window")
+                return
+            }
+            conditions["policy_dialog_on_source_window"] = true
+            phase = .result
         case .result:
             if scenario == "private" {
                 let dialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
@@ -150,14 +169,6 @@ final class WebStoreCheck {
                     return
                 }
                 conditions["private_no_prompt"] = true
-            }
-            if scenario == "policy", policyDialog.isEmpty {
-                policyDialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
-                    parent: host.window(), action: "close-policy")
-                if !policyDialog.isEmpty && !policyDialog.hasSuffix("/source") {
-                    finish(runtime, error: "policy dialog belongs to the wrong window")
-                    return
-                }
             }
             guard let tab = fixtureTab, tab.title.hasPrefix("ararat/result/") else { return }
             let expected: String
@@ -178,13 +189,6 @@ final class WebStoreCheck {
                 phase = .installed
             } else {
                 guard installed == false else { finish(runtime, error: "negative case installed the extension"); return }
-                if scenario == "policy" {
-                    guard !policyDialog.isEmpty else {
-                        finish(runtime, error: "blocked install did not show the policy dialog")
-                        return
-                    }
-                    conditions["policy_dialog_on_source_window"] = true
-                }
                 conditions[expected] = true
                 finish(runtime)
             }
@@ -221,11 +225,15 @@ final class WebStoreCheck {
                     conditions["post_install_on_source_window"] = true
                 }
             }
-            guard let menu = runtime.sidebar?.checkExtensionMenu(Self.id),
-                  menu.items.contains(where: { $0.title == "Pin" || $0.title == "Unpin" }),
-                  let settings else { return }
             conditions["store_registry"] = true
+            guard let menu = runtime.sidebar?.checkExtensionMenu(Self.id),
+                  menu.items.contains(where: { $0.title == "Pin" || $0.title == "Unpin" }) else { return }
             conditions["extensions_menu"] = true
+            runtime.openSettings()
+            guard let settings = settingsOwner.settings else {
+                finish(runtime, error: "could not prepare Settings")
+                return
+            }
             settings.checkOpen(paneID: "extensions", shownSpaceID: runtime.snapshot.shownSpaceId)
             phase = .settings
         case .settings:
