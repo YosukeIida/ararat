@@ -229,7 +229,7 @@ workspace のページが非表示なら、通常は active タブを報告し�
 | location bar | viewless の interface が表示中の contents、Browser、profile を返し、ユーザーによるフォーカスを command bar に渡す。viewless bubble-anchor patch は chooser と復元権限バブルの代替位置を host ウィンドウの上端の開始側に置き、RTL では左右を反転する（U16、我々の規則。エンジンと bubble の配置の検証は未了） |
 | download bubble controller | download UI の実装。ウィンドウは controller として null を返す（`ararat_browser_window.cc:476`）。独自の Downloads UI がプロファイルごとに Chromium の管理を観察し、危険・安全でない・スキャン中の項目には Keep と Discard を Chromium のダウンロードのコマンドで出す（Keep は、Chromium の security info がそのボタンを出すときは Bypass deep scanning を実行する。`ararat_downloads.mm`）。ディープスキャンの独自 UI は持たない。null の controller で deep scan のプロンプトがまだクラッシュするかは未検証である |
 | modal dialog host | Chromium の tab-modal ダイアログを独自 host が page card 上に配置する（U12、我々の規則） |
-| accelerator provider と pinned toolbar actions | ウィンドウが Chromium の macOS 既定 accelerator を返す。pinned toolbar actions は toolbar の実装を待つ（U16、我々の規則。エンジンでの検証は未了） |
+| accelerator provider とピン留めした拡張機能のアクション | ウィンドウは Chromium の macOS 既定の accelerator を返す（U16）。サイドバーの既定幅 173 pt では、ピン留めした拡張機能のアクションを URL 欄の下にタイルで表示する。アドレスの表示に 64 pt 以上を確保できる幅では、タイルを URL 欄内に表示する。[モックとの照合結果](mock-parity.ja.md#ページ別の照合結果)の Extensions の行を参照。 |
 | read-anything の viewless ウィンドウでの close | U5 |
 | pinned tab の close における `BrowserView` CHECK（`browser_commands.cc:1521`） | 後続の unit。未修正 |
 | 権限のプロンプトとその拒否 | `g_ararat_create_permission_prompt` を通す独自の tab-modal sheet。phase 4 で Swift UI に置き換える（U12、我々の規則） |
