@@ -35,6 +35,7 @@ typedef struct AraratCallbacks {
 
 // Runs the browser process with the engine's main delegate. Helpers must not
 // call this: they run the stock ChromeMain.
+enum { ARARAT_SAFE_STORAGE_UNAVAILABLE = 44 };
 int AraratMain(int argc, const char** argv, const AraratCallbacks* callbacks);
 
 // Posts the engine's own exit to the UI thread; callable from anywhere.

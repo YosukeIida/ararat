@@ -57,6 +57,7 @@ ararat/password-manager.patch
 ararat/arc-password-import-status.patch
 ararat/password-prompt.patch
 ararat/password-prompt-trace.patch
+ararat/safe-storage-startup.patch
 ararat/passwords-touch-id-check.patch
 ararat/menu-bar.patch
 ararat/search-suggestions-pref.patch

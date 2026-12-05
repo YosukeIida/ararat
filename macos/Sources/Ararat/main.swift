@@ -1,5 +1,5 @@
 // Why not NSApplicationMain or @main: Chrome's BrowserCrApplication must be
-// the first NSApplication; AppKit objects are created only from started.
+// the first NSApplication. Use AppKit after Chromium has registered it.
 
 import Darwin
 import Foundation
@@ -89,6 +89,18 @@ if CommandLine.arguments.contains(where: { ["--ararat-close-empty-new-window-che
 if PasswordsStoreCheck.requiresScratchGuard(CommandLine.arguments),
    !PasswordsStoreCheck.validArguments(CommandLine.arguments) {
   fail("passwords check requires one scratch profile, one scratch database and --use-mock-keychain")
+}
+
+let safeStorageCheck = PasswordsStoreCheck.guardOptions(CommandLine.arguments)
+  .first(where: PasswordsStoreCheck.safeStorageModes.contains)
+let showSafeStorageAlert = CommandLine.arguments.contains("--ararat-safe-storage-show-alert")
+if let safeStorageCheck {
+  let args = CommandLine.arguments.dropFirst()
+  guard PasswordsStoreCheck.validArguments(CommandLine.arguments), args.allSatisfy({
+    $0 == safeStorageCheck || $0 == "--use-mock-keychain"
+      || $0.hasPrefix("--user-data-dir=") || $0.hasPrefix("--ararat-db=")
+      || ($0 == "--ararat-safe-storage-show-alert" && safeStorageCheck == "--ararat-check=safe-storage-denied")
+  }) else { fail("Safe Storage check requires a scratch profile and database, and mock Keychain") }
 }
 
 if PasswordsStoreCheck.guardOptions(CommandLine.arguments).contains("--ararat-screen=passwords-real-auth") {
@@ -10990,6 +11002,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 var callbacks = AraratCallbacks(
   started: { _ in
     MainActor.assumeIsolated {
+      if safeStorageCheck != nil { return }
       let value = Runtime()
       do {
         try value.start()
@@ -11137,6 +11150,26 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
 }
 let result = withUnsafePointer(to: &callbacks) {
   araratMain(CommandLine.argc, CommandLine.unsafeArgv, UnsafeRawPointer($0))
+}
+if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
+  Launcher.startupWatchdog?.cancel()
+  if safeStorageCheck != nil && !showSafeStorageAlert { exit(result) }
+  MainActor.assumeIsolated {
+    NSApp.delegate = nil
+    NSApp.mainMenu = nil
+    let alert = NSAlert()
+    alert.messageText = "Ararat couldn’t open Safe Storage"
+    alert.informativeText = "Your browsing data was left intact. Unlock your login keychain if needed, then click Retry and allow Ararat to access Safe Storage."
+    alert.addButton(withTitle: "Retry")
+    alert.addButton(withTitle: "Quit")
+    NSApp.activate()
+    if alert.runModal() == .alertFirstButtonReturn {
+      guard let executable = Bundle.main.executablePath else { fail("cannot locate Ararat for retry") }
+      execv(executable, CommandLine.unsafeArgv)
+      fail("cannot restart Ararat: \(String(cString: strerror(errno)))")
+    }
+  }
+  exit(0)
 }
 let checksPassed = MainActor.assumeIsolated {
   if Launcher.browserCheckFinished { return true }
