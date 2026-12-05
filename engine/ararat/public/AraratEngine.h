@@ -37,8 +37,14 @@ typedef struct AraratCallbacks {
 // call this: they run the stock ChromeMain.
 int AraratMain(int argc, const char** argv, const AraratCallbacks* callbacks);
 
+typedef enum AraratQuitReason {
+  AraratQuitStartupFailure = 1,
+  AraratQuitCheck = 2,
+  AraratQuitMeasurement = 3,
+} AraratQuitReason;
+
 // Posts the engine's own exit to the UI thread; callable from anywhere.
-void AraratQuit(void);
+void AraratQuit(AraratQuitReason reason);
 
 #ifdef __cplusplus
 }  // extern "C"

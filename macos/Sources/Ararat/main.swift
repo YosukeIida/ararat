@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import AppKit
 import Carbon.HIToolbox
+import OSLog
 import SQLite3
 import AraratEngineAPI
 import AraratKit
@@ -542,6 +543,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
   var quitConfirmationChecks: [Bool] = []
   var screenQuitCancelled = false
+  private var requestedQuitOrigin: QuitConfirmation.Origin?
+  private var pendingQuitOrigin: QuitConfirmation.Origin?
 
   func confirmQuit(poweringOff: Bool, shortcut: Bool, repeatKey: Bool,
                    continueQuit: @escaping () -> Void) -> Bool {
@@ -554,8 +557,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let source = QuitConfirmation.source(poweringOff: poweringOff, quitReason: reason,
                                          sparkleRelaunching: AppUpdates.isRelaunching(owner: NSApp.delegate),
                                          checkBypass: checkBypass)
+    let origin = QuitConfirmation.origin(source: source, requested: requestedQuitOrigin,
+                                         quitAppleEvent: quitEvent != nil, shortcut: shortcut)
     if source != .user {
+      if let pendingQuitOrigin { QuitConfirmation.log(pendingQuitOrigin, .cancelled) }
+      pendingQuitOrigin = nil
       quitConfirmation.cancel()
+      QuitConfirmation.log(origin, .bypassed)
       return false
     }
     if repeatKey, quitEvent == nil { return true }
@@ -578,10 +586,16 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let visible = browserWindows.filter { $0.0.isVisible && !$0.0.isMiniaturized }
     let ordered = [NSApp.keyWindow, NSApp.mainWindow].compactMap { $0 } + NSApp.orderedWindows
     guard let owner = ordered.first(where: { window in visible.contains { $0.0 === window } })
-        ?? visible.first?.0 else { return false }
+        ?? visible.first?.0 else {
+      QuitConfirmation.log(origin, .bypassed)
+      return false
+    }
     let session = adapter?.session
     let warn = session?.queue.sync { session?.store?.settings().warnBeforeQuitting } ?? true
-    guard QuitConfirmation.shouldAsk(source: source, warn: warn, visible: visible.map { $0.1 }) else { return false }
+    guard QuitConfirmation.shouldAsk(source: source, warn: warn, visible: visible.map { $0.1 }) else {
+      QuitConfirmation.log(origin, .bypassed)
+      return false
+    }
 
     let inspect: ((NSPanel) -> Void)?
     if checksQuitConfirmation, let host {
@@ -595,10 +609,14 @@ final class Runtime: NSObject, NSMenuItemValidation {
     } else {
       inspect = nil
     }
+    pendingQuitOrigin = origin
+    QuitConfirmation.log(origin, .deferred)
     quitConfirmation.show(over: owner, message: QuitConfirmation.message(for: browserWindows.map { $0.1 }),
                           quitBinding: { [weak self] in self?.keyBindings?.binding(command: "quit")?.key },
                           onModal: inspect) { [weak self] accepted, checked in
       guard let self else { return }
+      self.pendingQuitOrigin = nil
+      QuitConfirmation.log(origin, accepted ? .accepted : .cancelled)
       if self.checksQuitConfirmation, self.quitPhase == 8, !accepted, self.quitConfirmationChecks == [true],
          let host = self.host {
         self.screenQuitCancelled = !host.checkTryingToQuit() &&
@@ -2492,7 +2510,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     FileHandle.standardError.write(Data("ararat-trace: commandbar \(text())\n".utf8))
   }
 
-  func performWorkspaceCommand(_ command: String) {
+  func performWorkspaceCommand(_ command: String, quitOrigin: QuitConfirmation.Origin = .menuKeyboard) {
     guard host?.isClosing() != true, host?.isClosingAll() != true else { return }
     // A private workspace is one space with Today only: pins, folders, duplicates, space
     // switching and moves are not its operations (the core would refuse them).
@@ -2514,7 +2532,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
     case "clear_cache_site", "clear_cookies_site": _ = host?.runCommand(command)
     case "settings": openSettings()
     case "import_from_arc": openOnboarding()
-    case "quit": NSApp.terminate(nil)
+    case "quit":
+      let owner = root ?? self
+      let previousOrigin = owner.requestedQuitOrigin
+      owner.requestedQuitOrigin = quitOrigin
+      defer { owner.requestedQuitOrigin = previousOrigin }
+      NSApp.terminate(nil)
     case "new_tab": openCommandBar(.newTab)
     case "new_space", "rename_space":
       if container?.sidebarState == "hidden" { container?.toggleSidebar() }
@@ -3574,7 +3597,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
             return
           }
         }
-        self.performWorkspaceCommand(id)
+        self.performWorkspaceCommand(id, quitOrigin: .commandBar)
       case .moveToSpace(let id):
         guard let item = capturedItem, self.snapshot.selectedId == item, let target, adapter.isCurrentNavigationTarget(target),
               let space = self.snapshot.spaces.first(where: { $0.id == id }) else { return }
@@ -11008,6 +11031,8 @@ var callbacks = AraratCallbacks(
       } catch {
         Launcher.startupWatchdog?.cancel()
         Launcher.startupWatchdog = nil
+        let startupError = error as NSError
+        lifecycleLog.notice("startup_failed domain=\(startupError.domain, privacy: .public) code=\(startupError.code, privacy: .public)")
         FileHandle.standardError.write(Data("engine: startup failed: \(error)\n".utf8))
         if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-measure=") }) {
           let scenario = String(argument.dropFirst(17))
@@ -11020,7 +11045,7 @@ var callbacks = AraratCallbacks(
             }
           }
           if let symbol = dlsym(Launcher.handle, "AraratQuit") {
-            unsafeBitCast(symbol, to: (@convention(c) () -> Void).self)()
+            unsafeBitCast(symbol, to: (@convention(c) (AraratQuitReason) -> Void).self)(AraratQuitStartupFailure)
           }
         } else if value.quitMode != nil {
           value.quitTimedOut = true
@@ -11031,7 +11056,7 @@ var callbacks = AraratCallbacks(
         } else if CommandLine.arguments.contains("--ararat-check=slice") {
           value.finishSlice(ok: false)
         } else if let symbol = dlsym(Launcher.handle, "AraratQuit") {
-          unsafeBitCast(symbol, to: (@convention(c) () -> Void).self)()
+          unsafeBitCast(symbol, to: (@convention(c) (AraratQuitReason) -> Void).self)(AraratQuitStartupFailure)
         }
       }
     }
@@ -11176,4 +11201,6 @@ let teardownPassed = Launcher.teardownDeadline?.finish() ?? true
 if Launcher.teardownDeadline != nil {
   FileHandle.standardError.write(Data("ararat-teardown: engine returned; deadline_passed=\(teardownPassed)\n".utf8))
 }
-exit(result == 0 && (!checksPassed || !teardownPassed || Launcher.teardownFailure) ? 1 : result)
+let exitStatus = result == 0 && (!checksPassed || !teardownPassed || Launcher.teardownFailure) ? 1 : result
+lifecycleLog.notice("process_exit engine_result=\(result, privacy: .public) status=\(exitStatus, privacy: .public)")
+exit(exitStatus)
