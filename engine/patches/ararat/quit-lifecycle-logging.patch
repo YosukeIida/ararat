@@ -1,30 +1,31 @@
 diff --git a/chrome/browser/app_controller_mac.h b/chrome/browser/app_controller_mac.h
-index a95e78c..0d2ba00 100644
+index a95e78c..96e88d2 100644
 --- a/chrome/browser/app_controller_mac.h
 +++ b/chrome/browser/app_controller_mac.h
-@@ -5,6 +5,8 @@
- #ifndef CHROME_BROWSER_APP_CONTROLLER_MAC_H_
- #define CHROME_BROWSER_APP_CONTROLLER_MAC_H_
- 
-+#include <os/log.h>
-+
- #include "base/memory/raw_ptr.h"
- #include "base/scoped_observation.h"
- #include "chrome/browser/profiles/profile.h"
-@@ -172,6 +174,8 @@ typedef NS_ENUM(NSInteger, ConfirmQuitResult) {
+@@ -172,6 +172,10 @@ typedef NS_ENUM(NSInteger, ConfirmQuitResult) {
  
  namespace app_controller_mac {
  
-+os_log_t LifecycleLog();
++void LogQuitConfirmationBypass();
++void LogAppKitTermination(const char* origin);
++void LogShutdownSignal(int signal);
 +
  // True if we are currently handling an IDC_NEW_{TAB,WINDOW} command. Used in
  // SessionService::Observe() to get around windows/linux and mac having
  // different models of application lifetime.
 diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
-index ab5ee11..f67fc24 100644
+index ab5ee11..2cdd75e 100644
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
-@@ -53,6 +53,7 @@
+@@ -6,6 +6,7 @@
+ 
+ #include <AppKit/AppKit.h>
+ #include <dispatch/dispatch.h>
++#include <os/log.h>
+ #include <stddef.h>
+ 
+ #include <algorithm>
+@@ -53,6 +54,7 @@
  #include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
  #include "chrome/browser/extensions/extension_service.h"
  #include "chrome/browser/first_run/first_run.h"
@@ -32,7 +33,7 @@ index ab5ee11..f67fc24 100644
  #include "chrome/browser/global_keyboard_shortcuts_mac.h"
  #include "chrome/browser/lifetime/application_lifetime.h"
  #include "chrome/browser/lifetime/application_lifetime_desktop.h"
-@@ -999,6 +1000,7 @@ - (void)tryToTerminateApplication {
+@@ -999,6 +1001,7 @@ - (void)tryToTerminateApplication {
    // Check for in-process downloads, and prompt the user if they really want
    // to quit (and thus cancel downloads).
    if (![self shouldQuitWithInProgressDownloads]) {
@@ -40,7 +41,7 @@ index ab5ee11..f67fc24 100644
      return;
    }
  
-@@ -1006,6 +1008,7 @@ - (void)tryToTerminateApplication {
+@@ -1006,6 +1009,7 @@ - (void)tryToTerminateApplication {
    // sessions.
    if (!isPoweringOff && _quitWithAppsController.get() &&
        !_quitWithAppsController->ShouldQuit()) {
@@ -48,7 +49,7 @@ index ab5ee11..f67fc24 100644
      chrome::OnClosingAllBrowsers(true);
      // This will close all browser sessions.
      chrome::CloseAllBrowsers();
-@@ -1019,6 +1022,7 @@ - (void)tryToTerminateApplication {
+@@ -1019,6 +1023,7 @@ - (void)tryToTerminateApplication {
      return;
    }
  
@@ -56,7 +57,7 @@ index ab5ee11..f67fc24 100644
    // Initiate the shutdown.
    chrome::OnClosingAllBrowsers(true);
    chrome::CloseAllBrowsersAndQuit();
-@@ -1031,6 +1035,7 @@ - (void)cancelConfirmQuitPanel {
+@@ -1031,6 +1036,7 @@ - (void)cancelConfirmQuitPanel {
  
  - (void)stopTryingToTerminateApplication {
    if (browser_shutdown::IsTryingToQuit()) {
@@ -64,7 +65,7 @@ index ab5ee11..f67fc24 100644
      // Reset the "trying to quit" state, so that closing all browser windows
      // will no longer lead to termination.
      browser_shutdown::SetTryingToQuit(false);
-@@ -1041,6 +1046,8 @@ - (void)stopTryingToTerminateApplication {
+@@ -1041,6 +1047,8 @@ - (void)stopTryingToTerminateApplication {
  - (void)allowApplicationToTerminate {
    // Reset the keep-alive to stop the RunLoop and terminate the application when
    // the last Browser is closed.
@@ -73,7 +74,7 @@ index ab5ee11..f67fc24 100644
    _keepAlive.reset();
  }
  
-@@ -1099,6 +1106,8 @@ - (void)applicationWillTerminate:(NSNotification*)aNotification {
+@@ -1099,6 +1107,8 @@ - (void)applicationWillTerminate:(NSNotification*)aNotification {
    // Reset the keep-alive that has been keeping the browser process alive. Once
    // all the browsers get dealloc'd, it will stop the RunLoop and fall back into
    // main().
@@ -82,7 +83,7 @@ index ab5ee11..f67fc24 100644
    _keepAlive.reset();
  
    // Stop observing NSRunningApplication.
-@@ -1331,6 +1340,7 @@ - (void)resetKeepAliveWhileHidden {
+@@ -1331,6 +1341,7 @@ - (void)resetKeepAliveWhileHidden {
                            forKeyPath:@"activationPolicy"
                               options:NSKeyValueObservingOptionNew
                               context:nullptr];
@@ -90,17 +91,26 @@ index ab5ee11..f67fc24 100644
      _keepAlive.reset();
    }
  }
-@@ -2789,8 +2799,31 @@ bool AraratDeferUserQuit(base::OnceClosure continuation) {
+@@ -2789,8 +2800,48 @@ bool AraratDeferUserQuit(base::OnceClosure continuation) {
                               base::CallbackToBlock(std::move(continuation)));
  }
  
++namespace {
++
++os_log_t LifecycleLog() {
++  static os_log_t log = os_log_create("net.iodine2.ararat", "lifecycle");
++  return log;
++}
++
++}  // namespace
++
 +namespace chrome {
 +
 +void LogAraratLifecycleState(const char* event) {
 +  auto* features =
 +      g_browser_process ? g_browser_process->GetFeatures() : nullptr;
 +  auto* browsers = features ? features->global_browser_collection() : nullptr;
-+  os_log(app_controller_mac::LifecycleLog(),
++  os_log(LifecycleLog(),
 +         "%{public}s quit_armed=%{public}d browsers=%{public}ld "
 +         "activation_policy=%{public}ld app_controller_keep_alive=%{public}d",
 +         event, browser_shutdown::IsTryingToQuit(),
@@ -114,9 +124,17 @@ index ab5ee11..f67fc24 100644
 +
  namespace app_controller_mac {
  
-+os_log_t LifecycleLog() {
-+  static os_log_t log = os_log_create("net.iodine2.ararat", "lifecycle");
-+  return log;
++void LogQuitConfirmationBypass() {
++  os_log(LifecycleLog(),
++         "quit_confirmation origin=engineAttemptExit outcome=bypassed");
++}
++
++void LogAppKitTermination(const char* origin) {
++  os_log(LifecycleLog(), "appkit_terminate origin=%{public}s", origin);
++}
++
++void LogShutdownSignal(int signal) {
++  os_log(LifecycleLog(), "shutdown_signal signal=%{public}d", signal);
 +}
 +
  bool IsOpeningNewWindow() {
@@ -138,25 +156,24 @@ index a5b8efe..74a3551 100644
    shutting_down_ = true;
  
 diff --git a/chrome/browser/browser_process_platform_part_mac.mm b/chrome/browser/browser_process_platform_part_mac.mm
-index 5587cf6..30ca607 100644
+index 5587cf6..d480fbb 100644
 --- a/chrome/browser/browser_process_platform_part_mac.mm
 +++ b/chrome/browser/browser_process_platform_part_mac.mm
-@@ -24,6 +24,10 @@ void BrowserProcessPlatformPart::StartTearDown() {
+@@ -24,6 +24,9 @@ void BrowserProcessPlatformPart::StartTearDown() {
  }
  
  void BrowserProcessPlatformPart::AttemptExit(bool try_to_quit_application) {
 +  if (try_to_quit_application) {
-+    os_log(app_controller_mac::LifecycleLog(),
-+           "quit_confirmation origin=engineAttemptExit outcome=bypassed");
++    app_controller_mac::LogQuitConfirmationBypass();
 +  }
    // On the Mac, the application continues to run once all windows are closed.
    // Terminate will result in a CloseAllBrowsers() call, and once (and if)
    // that is done, will cause the application to exit cleanly.
 diff --git a/chrome/browser/chrome_browser_application_mac.mm b/chrome/browser/chrome_browser_application_mac.mm
-index eae2016..7ae6c4e 100644
+index eae2016..9c01f98 100644
 --- a/chrome/browser/chrome_browser_application_mac.mm
 +++ b/chrome/browser/chrome_browser_application_mac.mm
-@@ -316,6 +316,17 @@ - (void)_customizeFileMenuIfNeeded {
+@@ -316,6 +316,16 @@ - (void)_customizeFileMenuIfNeeded {
  // NSApplication event loop, so final post- MessageLoop::Run() work is done
  // before exiting.
  - (void)terminate:(id)sender {
@@ -169,13 +186,12 @@ index eae2016..7ae6c4e 100644
 +  } else if ([sender isKindOfClass:NSMenuItem.class]) {
 +    origin = "menu";
 +  }
-+  os_log(app_controller_mac::LifecycleLog(),
-+         "appkit_terminate origin=%{public}s", origin);
++  app_controller_mac::LogAppKitTermination(origin);
    [AppController.sharedController requestUserTermination];
    // Return, don't exit. The application is responsible for exiting on its own.
  }
 diff --git a/chrome/browser/chrome_browser_main_posix.cc b/chrome/browser/chrome_browser_main_posix.cc
-index 6bab603..e7d48db 100644
+index 6bab603..7e2b669 100644
 --- a/chrome/browser/chrome_browser_main_posix.cc
 +++ b/chrome/browser/chrome_browser_main_posix.cc
 @@ -29,6 +29,10 @@
@@ -189,13 +205,12 @@ index 6bab603..e7d48db 100644
  using content::BrowserThread;
  
  namespace {
-@@ -71,6 +75,11 @@ class ExitHandler {
+@@ -71,6 +75,10 @@ class ExitHandler {
  void ExitHandler::ExitWhenPossibleOnUIThread(int signal) {
    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
  
 +#if BUILDFLAG(IS_MAC)
-+  os_log(app_controller_mac::LifecycleLog(),
-+         "shutdown_signal signal=%{public}d", signal);
++  app_controller_mac::LogShutdownSignal(signal);
 +#endif
 +
  #if BUILDFLAG(IS_CHROMEOS)
