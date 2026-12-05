@@ -474,6 +474,7 @@ func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() async throws 
     CATransaction.flush()
     #expect(page.layer?.transform.m41 == 0)
     let spring = try #require(page.layer?.animation(forKey: "space.scroll") as? CASpringAnimation)
+    #expect(spring.fillMode == .both)
     clockLayer.timeOffset += spring.duration * 1.25
     window.displayIfNeeded()
     CATransaction.flush()
@@ -593,6 +594,22 @@ func wheelViewSlidesAndChainsFromPresentationRatherThanModel() async throws {
 }
 
 @Test @MainActor
+func wheelPullKeepsThePresentedOffsetUntilItsFirstFrame() async throws {
+    let (window, sidebar) = scrollTestWindow(spaces: 2)
+    defer { window.contentView = nil }
+    sidebar.scrollWheel(with: trackpadEvent(dx: -2, phase: nil, time: 100))
+    #expect(sidebar.spaceShown == 1)
+    let current = try currentScrollColumn(sidebar)
+    try await waitUntil { current.layer?.animation(forKey: "space.scroll") != nil }
+    try await installPresentedOffset(64, on: current)
+
+    sidebar.scrollWheel(with: trackpadEvent(dx: -2, phase: nil, time: 100.250))
+
+    #expect(current.layer?.animation(forKey: "space.scroll") == nil)
+    #expect(current.layer?.transform.m41 == 64)
+}
+
+@Test @MainActor
 func trackpadViewTakesOverAWheelSlideAtItsPresentedOffset() async throws {
     let (window, sidebar) = scrollTestWindow()
     defer { window.orderOut(nil); window.contentView = nil }
@@ -638,6 +655,8 @@ func wheelSpringStartsAfterPreparedTransactionAndLookWork() async throws {
     try await waitUntil { layer.animation(forKey: "space.scroll") != nil }
     let spring = try #require(layer.animation(forKey: "space.scroll") as? CASpringAnimation)
     #expect(spring.fromValue as? Double == -240)
+    #expect(spring.fillMode == .both)
+    #expect(layer.transform.m41 == -240)
     let expected = ["prepareScrollPages-end", "look-work-completed", "wheel-preparation-committed",
                     "wheel-preparation-completed", "animation-start", "spring-committed"]
     #expect(trace.marks.compactMap { $0["name"] as? String }.filter { expected.contains($0) } == expected)
