@@ -1,0 +1,61 @@
+--- a/chrome/browser/ui/views/extensions/BUILD.gn
++++ b/chrome/browser/ui/views/extensions/BUILD.gn
+@@ -731,6 +731,7 @@
+   public_deps = [
+     "//base",
+     "//chrome/browser/extensions",
++    "//content/public/browser",
+     "//ui/base/metadata",
+     "//ui/views",
+   ]
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.h
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.h
+@@ -13,6 +13,7 @@
+ #include "base/timer/elapsed_timer.h"
+ #include "base/timer/timer.h"
+ #include "chrome/browser/extensions/extension_install_prompt.h"
++#include "content/public/browser/web_contents_observer.h"
+ #include "extensions/browser/extension_registry.h"
+ #include "extensions/browser/extension_registry_observer.h"
+ #include "extensions/browser/uninstall_reason.h"
+@@ -33,6 +34,7 @@
+ // shown if the extension is already installed but needs additional permissions.
+ // Not a normal "bubble" despite being a subclass of BubbleDialogDelegateView.
+ class ExtensionInstallDialogView : public views::BubbleDialogDelegateView,
++                                   public content::WebContentsObserver,
+                                    public extensions::ExtensionRegistryObserver,
+                                    public views::TextfieldController {
+   METADATA_HEADER(ExtensionInstallDialogView, views::BubbleDialogDelegateView)
+@@ -88,6 +90,9 @@
+ 
+  private:
+   void CloseDialog();
++
++  // content::WebContentsObserver:
++  void WebContentsDestroyed() override;
+ 
+   // extensions::ExtensionRegistryObserver:
+   void OnExtensionUninstalled(content::BrowserContext* browser_context,
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
+@@ -368,6 +368,8 @@
+ }
+ 
+ void ExtensionInstallDialogView::AddedToWidget() {
++  Observe(show_params_->GetParentWebContents());
++
+   auto title_container = CreateTitleContainer();
+   GetBubbleFrameView()->SetTitleView(std::move(title_container));
+ 
+@@ -449,6 +451,11 @@
+ 
+ void ExtensionInstallDialogView::CloseDialog() {
+   GetWidget()->Close();
++}
++
++void ExtensionInstallDialogView::WebContentsDestroyed() {
++  // A browser-modal widget otherwise outlives the tab that opened it.
++  CloseDialog();
+ }
+ 
+ void ExtensionInstallDialogView::OnExtensionUninstalled(

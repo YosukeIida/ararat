@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import socketserver
 import subprocess
 import tempfile
 import threading
@@ -192,6 +193,12 @@ class FixtureServer(http.server.ThreadingHTTPServer):
         self.update_count = 0
         self.download_lock = threading.Lock()
 
+    def server_bind(self):
+        # HTTPServer.server_bind reverse-resolves the address to populate server_name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+        assert self.server_name == "127.0.0.1"
+
 
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -287,7 +294,7 @@ def run_fixture(executable, metadata, crx, scenario, scratch):
     with FixtureServer(metadata, crx, scenario) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        url = f"http://127.0.0.1:{server.server_port}/"
+        url = f"http://{server.server_name}:{server.server_port}/"
         try:
             stderr, conditions = run_browser(
                 executable, scratch, "webstore-fixture", "--disable-background-networking",
