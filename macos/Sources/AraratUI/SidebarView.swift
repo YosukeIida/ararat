@@ -3016,11 +3016,11 @@ public final class SidebarView: NSView {
             spring.stiffness = omega * omega
             spring.damping = 2 * damping * omega
             spring.duration = spring.settlingDuration
-            spring.fillMode = wheel ? .both : .forwards
+            spring.fillMode = .both
             spring.isRemovedOnCompletion = false
             spring.fromValue = origin + offset
             spring.toValue = origin
-            // Why keep the wheel's start transform: the model can be read before the spring takes effect.
+            // Why not use the wheel's landing transform: a model read could jump ahead of the spring.
             view.layer?.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
             view.layer?.add(spring, forKey: "space.scroll")
         }
@@ -3142,6 +3142,9 @@ public final class SidebarView: NSView {
         scrollGeneration += 1
         for (view, _) in scrollPages { removeSpaceScrollAnimation(view) }
         prepareScrollPages(offset: offset)
+        for (view, origin) in scrollPages {
+            view.layer?.transform = CATransform3DMakeTranslation(origin + offset, 0, 0)
+        }
         animatePull(duration: spring.settlingDuration, frame: { [weak self] time in
             guard let self else { return }
             let raw = offset + (-SidebarMetrics.spaceCreateThreshold - offset) * self.springProgress(time, spring: spring)

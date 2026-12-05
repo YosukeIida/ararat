@@ -474,6 +474,7 @@ func outgoingPageStaysOutsideViewportWhileSettleCleanupIsDelayed() async throws 
     CATransaction.flush()
     #expect(page.layer?.transform.m41 == 0)
     let spring = try #require(page.layer?.animation(forKey: "space.scroll") as? CASpringAnimation)
+    #expect(spring.fillMode == .both)
     clockLayer.timeOffset += spring.duration * 1.25
     window.displayIfNeeded()
     CATransaction.flush()
@@ -590,6 +591,22 @@ func wheelViewSlidesAndChainsFromPresentationRatherThanModel() async throws {
     let chained = try #require(try currentScrollColumn(sidebar).layer?.animation(forKey: "space.scroll") as? CASpringAnimation)
     #expect(chained.fromValue as? Double == 304)
     #expect(chained.toValue as? Double == 0)
+}
+
+@Test @MainActor
+func wheelPullKeepsThePresentedOffsetUntilItsFirstFrame() async throws {
+    let (window, sidebar) = scrollTestWindow(spaces: 2)
+    defer { window.contentView = nil }
+    sidebar.scrollWheel(with: trackpadEvent(dx: -2, phase: nil, time: 100))
+    #expect(sidebar.spaceShown == 1)
+    let current = try currentScrollColumn(sidebar)
+    try await waitUntil { current.layer?.animation(forKey: "space.scroll") != nil }
+    try await installPresentedOffset(64, on: current)
+
+    sidebar.scrollWheel(with: trackpadEvent(dx: -2, phase: nil, time: 100.250))
+
+    #expect(current.layer?.animation(forKey: "space.scroll") == nil)
+    #expect(current.layer?.transform.m41 == 64)
 }
 
 @Test @MainActor
