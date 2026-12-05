@@ -1,0 +1,25 @@
+--- a/chrome/browser/extensions/chrome_content_verifier_delegate.cc
++++ b/chrome/browser/extensions/chrome_content_verifier_delegate.cc
+@@ -344,8 +344,12 @@
+   }
+ #endif
+
++  // Chromium branding defaults to NONE even when the store is supported.
++  const auto mode = is_from_webstore
++                        ? GetModeForTesting().value_or(VerifyInfo::Mode::ENFORCE_STRICT)
++                        : default_mode_;
+   if (should_repair)
+-    return VerifyInfo(default_mode_, is_from_webstore, should_repair);
++    return VerifyInfo(mode, is_from_webstore, should_repair);
+
+   if (!extension.is_extension() && !extension.is_legacy_packaged_app())
+     return VerifyInfo(VerifyInfo::Mode::NONE, is_from_webstore, should_repair);
+@@ -354,7 +358,7 @@
+   if (!is_from_webstore)
+     return VerifyInfo(VerifyInfo::Mode::NONE, is_from_webstore, should_repair);
+
+-  return VerifyInfo(default_mode_, is_from_webstore, should_repair);
++  return VerifyInfo(mode, is_from_webstore, should_repair);
+ }
+
+ }  // namespace extensions

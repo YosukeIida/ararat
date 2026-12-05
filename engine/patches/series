@@ -4,6 +4,8 @@ ungoogled/generic/core/inox-patchset/0021-disable-rlz.patch
 ungoogled/generic/core/iridium-browser/safe_browsing-disable-incident-reporting.patch
 ungoogled/generic/core/ungoogled-chromium/disable-crash-reporter.patch
 ungoogled/generic/core/ungoogled-chromium/disable-google-host-detection.patch
+ararat/webstore-frame-protection.patch
+ararat/webstore-content-verification.patch
 ararat/components-unittests-variations-header.patch
 ungoogled/generic/core/ungoogled-chromium/toggle-translation-via-switch.patch
 ungoogled/generic/core/ungoogled-chromium/disable-profile-avatar-downloading.patch
