@@ -76,7 +76,6 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 - `AraratUI` never calls the engine directly. Only `AraratKit` holds engine and core handles.
 - `AraratKit` is a thin adapter: it forwards engine transactions to the core's coordinator and executes the engine commands the coordinator returns. Rules live in the core, so Windows and Linux reimplement only the adapter.
 - On macOS the engine does not link the core; the adapter bridges them inside the same browser process. On Windows and Linux the Views UI links the core through its C ABI (section 10).
-- Chrome's files know only our hook header (4.3), never our classes.
 
 ## 4. Engine
 
@@ -85,7 +84,7 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 | Part | Coupling | Where | Rule |
 |---|---|---|---|
 | Our `BrowserWindow`, `BrowserDelegate`, UI seam implementations, session persistence, ObjC API | Tight, inside the tree | `//ararat/core`, `//chrome/browser/ararat` | New files only. Built with Chrome's GN rules |
-| Edits to Chrome's own files | Minimal, isolated as hooks | `engine/patches/` | Each edit is a function-pointer hook declared in one shared header; one concern per patch |
+| Edits to Chrome's own files | Minimal, isolated as hooks | `engine/patches/` | One concern per patch |
 | Base patch set (ungoogled-chromium) | Imported, guarded | `engine/patches/series` | A skip list plus guards check that skipped patches stay out and that nothing touches what the skips protect |
 | Rust core, sync, import | Isolated | `core/` | No Chromium types |
 | AppKit UI | Isolated | `macos/` | Talks to the engine only through `AraratKit` |
@@ -95,7 +94,7 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 - The clean Chromium revision and the base patch set are pinned separately in `engine/build-inputs.toml`.
 - The base is ungoogled-chromium (the owner's choice, 2026-11-04, over Helium; reasons in section 1). The inventory of every ungoogled-chromium patch, marked kept, skipped or counter-patched with its security consequence, is `docs/research/ungoogled-inventory.md` §8. Phase 2 builds selected upstream patches and our patches (the counter-patch that keeps the component updater is §8.6 there; the other, `ararat/remove-screenai-sandbox-parameter.patch`, deletes the ScreenAI branch — the sandbox parameter that would point at its component binary — from `chrome/browser/chrome_content_browser_client.cc`): Google Safe Browsing stays in the build until the owner picks the reputation source (14), so the extension kill switch of 9 holds; no domain substitution and no binary pruning (ours, provisional). The pinned version is 158.0.8127.107, with the generic ungoogled-chromium tag 158.0.8127.107-1.
 - Helium was the provisional base until then. If the inventory or the rebase shows ungoogled-chromium costing more than expected, Helium is the alternative to compare, skipping what fights our choices as Ardia does (Ardia ledger 1.2).
-- `engine/patches/series` is the only source of patch order. Patch names state their concern; no ordering prefixes.
+- Patch names state their concern.
 - The patch files themselves are vendored under `engine/patches/ungoogled/{generic,macos}/` from the pinned ungoogled commits, both projects' BSD-3 LICENSE files kept alongside: the generic ones byte-identical to the ungoogled-chromium 158.0.8127.107-1 tag, and the macOS ones from 156's macOS commit with the hand-ported `disable-crashpad-handler.patch`. `engine/patches/README.md` lists the commits. `engine/patches/ararat/` is where our own patches live.
 - The series is applied and verified by the bash scripts in `engine/scripts/`: `env.sh` holds the shared environment, `fetch` takes the pinned tag and syncs DEPS, `apply` resets and applies the series with no fuzz and copies the layer in (`engine/ararat/` → `src/ararat/core/`, `engine/chrome/` → `src/chrome/browser/ararat/`), `series-check` verifies the series' bytes and the copied layer, `gen` writes the args and runs gn, `build` takes the lock and runs autoninja, `smoke` runs the app headless.
 - `series-check` compares, read-only, every file the series touches and the copied layer files against the manifest of SHA-256 hashes recorded at the last good apply (`engine/patch-state.sha256`, committed under `engine/`), and refuses a stray file in the copied layer directories; it resets nothing and applies nothing, and also refuses when the manifest was recorded for a different series. `build` runs it before its own work and, on any difference, stops and says to run `apply` — `build` never resets the tree or re-applies patches. It runs before every engine build.

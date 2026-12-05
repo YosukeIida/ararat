@@ -78,7 +78,6 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 - `AraratUI` はエンジンを直接呼び出さない。エンジンとコアのハンドルを保持するのは `AraratKit` だけである。
 - `AraratKit` は薄いアダプターである。`AraratKit` はエンジンのトランザクションをコアの coordinator へ転送し、coordinator が返すエンジンのコマンドを実行する。規則はコアに置くため、Windows と Linux ではアダプターだけを再実装する。
 - macOS では、エンジンはコアをリンクせず、アダプターが同一のブラウザプロセス内で両者を橋渡しする。Windows と Linux では、Views の UI が C ABI を介してコアをリンクする（10 節）。
-- Chrome のファイルが参照するのは独自の hook ヘッダー（4.3）だけであり、独自のクラスは参照しない。
 
 ## 4. エンジン
 
@@ -87,7 +86,7 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 | 部分 | 結合 | 場所 | 規則 |
 |---|---|---|---|
 | 独自の `BrowserWindow`、`BrowserDelegate`、UI の seam の実装、セッションの永続化、ObjC API | 密結合、ツリー内 | `//ararat/core`、`//chrome/browser/ararat` | 新規ファイルのみとする。Chrome の GN ルールでビルドする |
-| Chrome 自体のファイルへの編集 | 最小限、hook として分離 | `engine/patches/` | 各編集は、1 つの共有ヘッダーで宣言する関数ポインタの hook とする。1 パッチにつき 1 つの関心事とする |
+| Chrome 自体のファイルへの編集 | 最小限、hook として分離 | `engine/patches/` | 1 パッチにつき 1 つの関心事とする |
 | ベースのパッチセット（ungoogled-chromium） | 取り込み、ガード付き | `engine/patches/series` | スキップリストとガードにより、スキップしたパッチが含まれないこと、およびスキップによって保護している箇所に何も手が入らないことを検査する |
 | Rust のコア、同期、インポート | 分離 | `core/` | Chromium の型を使用しない |
 | AppKit の UI | 分離 | `macos/` | エンジンとは `AraratKit` を介してのみ通信する |
@@ -97,7 +96,7 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 - クリーンな Chromium の revision とベースのパッチセットは、`engine/build-inputs.toml` で別々に固定する。
 - ベースは ungoogled-chromium とする（オーナーの選択、2026-11-04。Helium と比べた理由は 1 節）。ungoogled-chromium の全パッチを、維持・スキップ・対抗パッチのいずれかに分け、セキュリティ上の帰結を記した一覧は `docs/research/ungoogled-inventory.md` の 8 節にある。phase 2 では、選択した upstream のパッチと、こちらのパッチ（component updater を保つ対抗パッチは同 8.6 節、もう一方は ScreenAI の sandbox パラメータを除く `ararat/remove-screenai-sandbox-parameter.patch`）をビルドする。評判のソース（14）をオーナーが決めるまで、Google Safe Browsing をビルドに残すので、9 の拡張の kill switch は有効のままである。ドメインの置き換えとバイナリの削除は行わない（我々の規則、暫定）。Chromium 158.0.8127.107 と ungoogled-chromium の汎用パッチのタグ 158.0.8127.107-1 を固定する。
 - それまでは Helium を暫定のベースとしていた。一覧やリベースで ungoogled-chromium の手間が見込みより大きいと分かった場合は、Helium を比較の候補とし、Ardia に倣ってこちらの選択と衝突するものをスキップする（Ardia ledger 1.2）。
-- パッチの順序の唯一の正本は `engine/patches/series` である。パッチ名は関心事を表し、順序を示す接頭辞は付けない。
+- パッチ名は関心事を表す。
 - パッチの実体は、固定した ungoogled のコミットから `engine/patches/ungoogled/{generic,macos}/` に取り込み、両プロジェクトの BSD-3 の LICENSE も合わせて置く。generic のパッチは ungoogled-chromium のタグ 158.0.8127.107-1 とバイト単位で一致する。macOS のパッチは156のmacOS向けコミットに由来し、`disable-crashpad-handler.patch` は手作業で移植した。コミットの一覧は `engine/patches/README.md` にある。`engine/patches/ararat/` はこちらのパッチを置く場所である（我々の規則）。
 - `series` 全体を適用・検証するのは `engine/scripts/` の bash スクリプト群である: `env.sh` が共通の環境とユーティリティを担い、`fetch` がタグの取得と DEPS 同期、`apply` がリセットと no fuzz の系列適用に加えてレイヤーのコピー（`engine/ararat/` → `src/ararat/core/`、`engine/chrome/` → `src/chrome/browser/ararat/`）、`series-check` が系列のバイトとコピーされたレイヤーの検証、`gen` が args と GN の生成、`build` がロックと autoninja、`smoke` が headless 確認（我々の規則）。
 - `series-check` は、系列が触る全ファイルとコピーされたレイヤーのファイルの SHA-256 を、前回の正常な apply で記録したマニフェスト（`engine/patch-state.sha256`, `engine/` にコミットする）と、読み取り専用で比較し、コピー先のレイヤーディレクトリの余分なファイルも拒否する。リセットも適用もせず、マニフェストが別の series のために記録されたものであるときも拒否する。エンジンのビルドの前に毎回実行する。`build` は自身の前にこれを実行し、1 バイトでも違えば、ツリーに触れずに「`apply` を実行せよ」と言って止まる。`build` はリセットも再適用もしない（我々の規則）。

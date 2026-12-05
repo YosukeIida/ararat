@@ -39,6 +39,23 @@ for name in files:
         if CJK.search(LITERAL.sub("", line)):
             errors.append(f"{name}:{number}: Japanese outside a string literal; write comments in English")
 
+LAYER_INCLUDE = re.compile(r'^\+\s*#\s*(?:include|import)\s+"(ararat/[^"]+)"')
+for name in files:
+    if not name.startswith("engine/patches/ararat/"):
+        continue
+    if Path(name).name[:1].isdigit():
+        errors.append(f"{name}: engine/patches/series sets the order; drop the number prefix")
+    for number, line in enumerate((root / name).read_text(encoding="utf-8").splitlines(), 1):
+        header = LAYER_INCLUDE.match(line)
+        if header and header.group(1) != "ararat/core/ararat_hooks.h":
+            errors.append(f"{name}:{number}: Chrome files include only ararat/core/ararat_hooks.h")
+
+bundler = root / "macos/scripts/bundle-app.sh"
+bundled = bundler.read_text(encoding="utf-8") if bundler.is_file() else ""
+for name in files:
+    if name.startswith("third_party/") and f"/../{name}" not in bundled:
+        errors.append(f"{name}: macos/scripts/bundle-app.sh does not copy it into the app")
+
 if errors:
     print("\n".join(errors), file=sys.stderr)
 sys.exit(1 if errors else 0)
