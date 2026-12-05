@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdio>
 #include <iostream>
+#include <os/log.h>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -105,8 +106,13 @@ void AddPasswordsNavigationThrottle(content::NavigationThrottleRegistry& registr
 }
 // AraratQuit is callable from anywhere, including before the browser's task
 // executor exists; the request is honoured at the started stage when it is.
-std::atomic<bool> g_quit_requested{false};
-std::atomic<bool> g_ui_ready{false};
+constexpr int kQuitNotRequested = 0;
+constexpr int kQuitUIReady = -1;
+std::atomic<int> g_quit_state{kQuitNotRequested};
+os_log_t LifecycleLog() {
+  static os_log_t log = os_log_create("net.iodine2.ararat", "lifecycle");
+  return log;
+}
 bool g_check_tabs = false;
 bool g_check_split = false;
 bool g_check_transfer = false;
@@ -164,10 +170,12 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
   void PostBrowserStart() override {
     ChromeBrowserMainExtraParts::PostBrowserStart();
     ararat::tab_history::StartHistoryWatcher();
-    g_ui_ready.store(true, std::memory_order_release);
+    int queued_reason = g_quit_state.exchange(kQuitUIReady);
     // A quit requested before the loop exists is honoured here; the posted task
     // runs once the main loop runs.
-    if (g_quit_requested.load(std::memory_order_acquire)) {
+    if (queued_reason != kQuitNotRequested) {
+      os_log(LifecycleLog(), "ararat_quit_dispatch reason=%{public}d queued=1",
+             queued_reason);
       content::GetUIThreadTaskRunner({})->PostTask(
           FROM_HERE, base::BindOnce(&chrome::AttemptExit));
     }
@@ -232,7 +240,7 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
     }
     std::cout << "{\"check\":\"started\",\"ok\":true,\"browsers\":" << browsers
               << "}\n" << std::flush;
-    AraratQuit();
+    AraratQuit(AraratQuitCheck);
   }
 };
 
@@ -647,12 +655,15 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
                          (g_check_slice && !g_slice_passed)) ? 1 : result;
 }
 
-__attribute__((visibility("default"))) void AraratQuit(void) {
-  g_quit_requested.store(true, std::memory_order_release);
+__attribute__((visibility("default"))) void AraratQuit(AraratQuitReason reason) {
   // Before the started stage there is no task executor to post to; the extra
   // parts post the request once the loop is near. After it, any thread can
   // post, and AttemptExit is the engine's own quit path.
-  bool ready = g_ui_ready.load(std::memory_order_acquire);
+  int state = kQuitNotRequested;
+  g_quit_state.compare_exchange_strong(state, reason);
+  bool ready = state == kQuitUIReady;
+  os_log(LifecycleLog(), "ararat_quit_request reason=%{public}d ui_ready=%{public}d",
+         static_cast<int>(reason), ready);
   if (TraceTeardown()) std::fprintf(stderr, "ararat-teardown: quit entered ui_ready=%d\n", ready);
   if (!ready) {
     return;
@@ -727,5 +738,5 @@ __attribute__((visibility("default"))) NSUInteger AraratBrowserCount(void) {
 __attribute__((visibility("default"))) void AraratFinishSliceCheck(BOOL passed) {
   if (TraceTeardown()) std::fprintf(stderr, "ararat-teardown: finish entered passed=%d\n", passed);
   g_slice_passed = passed;
-  AraratQuit();
+  AraratQuit(AraratQuitCheck);
 }

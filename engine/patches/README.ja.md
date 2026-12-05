@@ -50,6 +50,7 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/autofill-address-bubble.patch` | `mantrakp04/ardia`（GPL-3.0） |
 | `ararat/app-controller-hooks.patch` | 独自 |
 | `ararat/quit-confirmation.patch` | 独自 |
+| `ararat/quit-lifecycle-logging.patch` | 独自 |
 | `ararat/browser-window-factory.patch` | 独自 |
 | `ararat/viewless-read-anything.patch` | 独自 |
 | `ararat/viewless-bubble-anchor.patch` | 独自 |
