@@ -83,7 +83,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/menu-bar.patch` | ours, Ararat menu branding and construction without Chromium’s History, Bookmarks, Profiles and tab-list controllers, with Back and Forward in View |
 | `ararat/search-suggestions-pref.patch` | ours |
 | `ararat/macos-preview-identity.patch` | ours |
-| `ararat/link-peek.patch` | ours, marks trusted anchor clicks and asks the host to route them before source navigation. Reuses Chromium's newly created contents for eligible `_blank` links and exposes a native link-menu command. |
+| `ararat/link-peek.patch` | ours, identifies trusted anchor activations and uses renderer preferences to ask the browser before eligible source navigations. Reuses Chromium's newly created contents for eligible `_blank` links, exposes a native link-menu command, and forwards page-initiated closes to the host. |
 
 ## Why these upstream patches
 

@@ -17,6 +17,7 @@ final class PeekController {
     private var previews = PeekModel<Preview>()
     private var presented: Preview?
     private var keyMonitor: Any?
+    private var preferencesObserver: NSObjectProtocol?
     private weak var obscuredPage: NSView?
     private var wasAccessibilityHidden = false
     private var wasAccessibilityElement = false
@@ -28,19 +29,42 @@ final class PeekController {
     }
 
     func connect(_ adapter: EngineAdapter) {
+        adapter.allowsAutomaticPeek = { [weak self] tab in
+            guard let item = tab.itemId else { return false }
+            return self?.pinnedOrFavorite(item) == true
+        }
         adapter.onPeekRoute = { [weak self] tab, activation, crossSite, destination in
             self?.route(tab: tab, activation: activation, crossSite: crossSite, destination: destination) ?? .unhandled
         }
         adapter.onRetainPeek = { [weak self] page, source in self?.retain(page, source: source) ?? false }
         adapter.onPeekStateChanged = { [weak self] in self?.refresh() }
+        if preferencesObserver == nil {
+            preferencesObserver = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshPreferences() }
+            }
+        }
+    }
+
+    func refreshPreferences() {
+        guard let host = runtime?.host,
+              (host as AnyObject).responds(to: #selector(ARWindowHostAPI.refreshPeekPreferences)) else { return }
+        host.refreshPeekPreferences()
+    }
+
+    private func pinnedOrFavorite(_ item: String) -> Bool {
+        guard let snapshot = runtime?.snapshot,
+              let shown = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }) else { return false }
+        let rows = shown.pinned + shown.favorites
+        let owner = splitOwner(item, rows: rows)
+        return rows.contains { $0.id == owner }
     }
 
     private func route(tab: any ARTabAPI, activation: ARPeekActivation, crossSite: Bool, destination: String) -> ARPeekRouting {
         guard let runtime, runtime.hasUsableHost, let item = tab.itemId, runtime.host?.activeItemId() == item else {
             return .unhandled
         }
-        let shown = runtime.snapshot.spaces.first { $0.id == runtime.snapshot.shownSpaceId }
-        let pinnedOrFavorite = shown.map { ($0.pinned + $0.favorites).contains { $0.id == item } } ?? false
         let gesture: PeekActivation
         switch activation {
         case .primaryClick: gesture = .primaryClick
@@ -48,7 +72,7 @@ final class PeekController {
         case .contextMenu: gesture = .contextMenu
         @unknown default: return .unhandled
         }
-        switch PeekRoute.link(activation: gesture, pinnedOrFavorite: pinnedOrFavorite, crossSite: crossSite,
+        switch PeekRoute.link(activation: gesture, pinnedOrFavorite: pinnedOrFavorite(item), crossSite: crossSite,
                               shiftEnabled: PeekLinkPreferences.enabled(PeekLinkPreferences.shiftClick),
                               automaticEnabled: PeekLinkPreferences.enabled(PeekLinkPreferences.automatic),
                               privateWindow: runtime.isPrivateWindow) {
@@ -124,6 +148,9 @@ final class PeekController {
     }
 
     var checkPresented: (any ARPeekAPI)? { presented?.page }
+    var checkClosing: Bool { presented?.closing == true }
+    var checkPromoting: Bool { presented.map { previews.isPromoting($0) } == true }
+    var checkOpeningAnimation: Bool { card.checkOpeningAnimation }
     func checkOpenAsTab() { card.checkOpenAsTab() }
 
     var isPresented: Bool { presented != nil }
@@ -151,6 +178,7 @@ final class PeekController {
 
     deinit {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let preferencesObserver { NotificationCenter.default.removeObserver(preferencesObserver) }
     }
 
     private func handle(_ event: NSEvent) -> Bool {
@@ -191,13 +219,18 @@ final class PeekController {
 
     func promote() {
         guard let runtime, let workspace = runtime.workspace, let item = runtime.host?.activeItemId(),
+              let engine = runtime.adapter,
               let space = runtime.snapshot.shownSpaceId, let current = presented, !current.closing,
               !current.page.url.isEmpty, let preview = previews.beginPromotion(from: item) else { return }
         let generation = runtime.selectionGeneration
+        engine.beginTabHandoff()
+        engine.invalidateSelection()
+        let live = preview.page.liveId
         workspace.createTab(url: preview.page.url, expectedSpace: space) { [weak self, weak runtime, weak preview] result in
             guard case .success(let change) = result, let row = change.id else {
                 if let preview { self?.previews.finishPromotion(preview, from: item, inserted: false) }
                 if case .failure(let error) = result, !(error is CancellationError) { runtime?.report(error) }
+                engine.endTabHandoff()
                 return
             }
             let inserted: Bool
@@ -210,10 +243,12 @@ final class PeekController {
                 inserted = false
             }
             if inserted {
+                engine.awaitTabHandoff(item: row, live: live)
                 self?.refresh()
             } else {
                 workspace.discardProvisionalTab(id: row) { result in
                     if case .failure(let error) = result { runtime?.report(error) }
+                    engine.endTabHandoff()
                 }
             }
         }

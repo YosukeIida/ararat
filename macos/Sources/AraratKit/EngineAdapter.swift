@@ -60,9 +60,9 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private var cardResizeObserver: NSObjectProtocol?
     private var keyWindowObserver: NSObjectProtocol?
     private var handoffGeneration = 0
-    private var littleWindowHandoffs = 0
-    private var littleWindowKeyTakePending = false
-    private var littleWindowAwaiting: [String: String] = [:]
+    private var tabHandoffs = 0
+    private var tabHandoffKeyTakePending = false
+    private var tabHandoffsAwaiting: [String: String] = [:]
     private var splitHandles: [String: SplitDividerView] = [:]
     let splitFocusRing = SplitFocusRingView()
     private var splitPlaceholders: [String: RemotePlaceholderView] = [:]
@@ -152,6 +152,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
     public var onWorkspaceChange: (@MainActor () -> Void)?
     public var onPeekRoute: (@MainActor (any ARTabAPI, ARPeekActivation, Bool, String) -> ARPeekRouting)?
+    public var allowsAutomaticPeek: (@MainActor (any ARTabAPI) -> Bool)?
     public var onRetainPeek: (@MainActor (any ARPeekAPI, any ARTabAPI) -> Bool)?
     public var onPeekStateChanged: (@MainActor () -> Void)?
     public var onQuitProfileSwitch: (@MainActor () -> Void)?
@@ -539,33 +540,33 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
 
-    public func beginLittleWindowHandoff() {
+    public func beginTabHandoff() {
         precondition(Thread.isMainThread)
-        littleWindowHandoffs += 1
-        traceLittleWindow("scope-begin count=\(littleWindowHandoffs)")
+        tabHandoffs += 1
+        traceLittleWindow("scope-begin count=\(tabHandoffs)")
     }
 
-    public func endLittleWindowHandoff(replayKeySelection: Bool = true) {
+    public func endTabHandoff(replayKeySelection: Bool = true) {
         precondition(Thread.isMainThread)
         queue.sync {}
-        precondition(littleWindowHandoffs > 0)
-        littleWindowHandoffs -= 1
-        traceLittleWindow("scope-end count=\(littleWindowHandoffs) deferred=\(littleWindowKeyTakePending) replay=\(littleWindowHandoffs == 0 && littleWindowKeyTakePending && replayKeySelection)")
-        if littleWindowHandoffs == 0 && littleWindowKeyTakePending {
-            littleWindowKeyTakePending = false
+        precondition(tabHandoffs > 0)
+        tabHandoffs -= 1
+        traceLittleWindow("scope-end count=\(tabHandoffs) deferred=\(tabHandoffKeyTakePending) replay=\(tabHandoffs == 0 && tabHandoffKeyTakePending && replayKeySelection)")
+        if tabHandoffs == 0 && tabHandoffKeyTakePending {
+            tabHandoffKeyTakePending = false
             if replayKeySelection { takeRemoteSelection() }
         }
     }
 
-    public func awaitLittleWindowHandoff(item: String, live: String) {
+    public func awaitTabHandoff(item: String, live: String) {
         precondition(Thread.isMainThread)
-        littleWindowAwaiting[live] = item
+        tabHandoffsAwaiting[live] = item
         traceLittleWindow("await item=\(item) live=\(live)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            guard let self, self.littleWindowAwaiting[live] == item else { return }
-            self.littleWindowAwaiting.removeValue(forKey: live)
+            guard let self, self.tabHandoffsAwaiting[live] == item else { return }
+            self.tabHandoffsAwaiting.removeValue(forKey: live)
             self.traceLittleWindow("await-timeout item=\(item) live=\(live)")
-            self.endLittleWindowHandoff()
+            self.endTabHandoff()
         }
     }
 
@@ -576,6 +577,16 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public func windowHost(_ host: any ARWindowHostAPI, routePeekFromTab tab: any ARTabAPI,
                            activation: ARPeekActivation, crossSite: Bool, destination: String) -> ARPeekRouting {
         MainActor.assumeIsolated { onPeekRoute?(tab, activation, crossSite, destination) ?? .unhandled }
+    }
+
+    public func shiftClickPeekEnabled(forWindowHost host: any ARWindowHostAPI) -> Bool {
+        PeekLinkPreferences.enabled(PeekLinkPreferences.shiftClick)
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, allowsAutomaticPeekFromTab tab: any ARTabAPI) -> Bool {
+        MainActor.assumeIsolated {
+            PeekLinkPreferences.enabled(PeekLinkPreferences.automatic) && (allowsAutomaticPeek?(tab) == true)
+        }
     }
 
     public func windowHost(_ host: any ARWindowHostAPI, retainPeek peek: any ARPeekAPI, source: any ARTabAPI) -> Bool {
@@ -1136,7 +1147,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
 
     private func loadCloseSuccessor(_ id: String) {
-        guard !restoringSelection, littleWindowHandoffs == 0,
+        guard !restoringSelection, tabHandoffs == 0,
               // A click already on its way keeps the row it names.
               (selectionRequest?.item ?? id) == id,
               let url = queue.sync(execute: { () -> String? in
@@ -1381,10 +1392,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 }
                 let workspaceChanged = before != snapshot || mappingChanged || !outcome.adopted.isEmpty || !outcome.commands.isEmpty
                 DispatchQueue.main.async {
-                    for (item, live) in settled where self.littleWindowAwaiting[live] == item {
-                        self.littleWindowAwaiting.removeValue(forKey: live)
+                    for (item, live) in settled where self.tabHandoffsAwaiting[live] == item {
+                        self.tabHandoffsAwaiting.removeValue(forKey: live)
                         self.traceLittleWindow("settled item=\(item) live=\(live)")
-                        self.endLittleWindowHandoff()
+                        self.endTabHandoff()
                     }
                     for (command, target, generation) in reactivations {
                         // Replaying a close successor after the click would replace the user's selection.
@@ -1435,7 +1446,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     if case .command(let id) = transaction.cause { self.traceMatrix("selection transaction command=\(id) rev=\(transaction.rev) applied=\(outcome.applied)") }
                     for (adapter, generation, selectionID, _) in affectedSelections {
                         guard adapter.selectionGeneration == generation, adapter.deferredSelection == nil,
-                              adapter.littleWindowHandoffs == 0,
+                              adapter.tabHandoffs == 0,
                               let host = adapter.host, (host as AnyObject).responds(to: #selector(ARWindowHostAPI.window)),
                               host.window().isKeyWindow else { continue }
                         adapter.takeRemoteSelection(matching: selectionID)
@@ -1931,7 +1942,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     private func takeRemoteSelection(matching expectedSelection: String? = nil) {
         precondition(Thread.isMainThread)
-        if littleWindowHandoffs > 0 { littleWindowKeyTakePending = true; traceLittleWindow("key-selection deferred=true count=\(littleWindowHandoffs)"); return }
+        if tabHandoffs > 0 { tabHandoffKeyTakePending = true; traceLittleWindow("key-selection deferred=true count=\(tabHandoffs)"); return }
         guard !selectionClosed, !restoringSelection, let host, !host.isClosing(), !host.isClosingAll() else { tracePrivate("key take skipped closed=\(selectionClosed) restoring=\(restoringSelection)"); return }
         tracePrivate("key take generation=\(selectionGeneration) displayed=\(displayedSelection ?? "nil") active=\(host.activeItemId() ?? "nil") lone=\(loneSplitPane ?? "nil")")
         let loneHere = loneSplitPane

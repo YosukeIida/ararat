@@ -418,7 +418,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         let previousItem = tab.itemId
         func fail(reselectGeneration: Int? = nil) {
             @MainActor func finish() {
-                engine.endLittleWindowHandoff(replayKeySelection: false)
+                engine.endTabHandoff(replayKeySelection: false)
                 self.opening = false
             }
             FileHandle.standardError.write(Data("ararat-trace: little-window open-in failed space=\(space.id)\n".utf8))
@@ -428,7 +428,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             else { finish(); return }
             origin.switchWorkspaceSpace(space.id, selectRow: true) { _ in finish() }
         }
-        engine.beginLittleWindowHandoff()
+        engine.beginTabHandoff()
         engine.invalidateSelection()
         origin.switchWorkspaceSpace(space.id, selectRow: false) { generation in
             guard let generation else { fail(); return }
@@ -465,7 +465,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             tab.itemId = previousItem
             workspace.discardProvisionalTab(id: row) { result in
                 @MainActor func finish() {
-                    engine.endLittleWindowHandoff(replayKeySelection: false)
+                    engine.endTabHandoff(replayKeySelection: false)
                     self.opening = false
                 }
                 guard let origin = currentDestination() else { finish(); return }
@@ -488,7 +488,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         let live = tab.liveId
         if host.handoffTab(tab, activate: true) {
             pageTransferred = true
-            engine.awaitLittleWindowHandoff(item: row, live: live)
+            engine.awaitTabHandoff(item: row, live: live)
             checkOpenedIn = (space, row)
             checkActions["handoff", default: 0] += 1
             // D8: close-after decides the window's fate, not the handoff's. Chrome closes a popup

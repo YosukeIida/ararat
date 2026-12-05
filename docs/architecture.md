@@ -174,10 +174,16 @@ The current `AraratBrowserWindow` delegates window visibility, activation, bound
 
 | Area | First release | Rejected alternative |
 | --- | --- | --- |
-| Trigger | Trusted Shift-primary-click and unmodified cross-site link clicks from pinned tabs and Favorites. | Shift-click alone omits the automatic trigger. |
+| Trigger | Trusted Shift-primary-click and unmodified cross-site link activation from pinned tabs and Favorites, including Enter on a focused link. | Shift-click alone omits the automatic trigger. |
 | Retention | Keep a live preview per source tab or pane and show only the focused source's preview. Release it when the source closes or is archived. | Closing on each switch loses the preview's scroll and form state. |
 | Promotion | **Open as Tab** moves the existing WebContents to the top of Today in the source space and selects it. | **Open in Split** requires placement rules for pins and existing splits and is deferred. |
 | Persistence | Eligible committed visits use regular Chromium History. Private visits leave no history. Workspace, sync and Archive inclusion starts with promotion. | Deferring history until promotion changes regular History and visited-link behavior. |
+
+Gesture routing applies to links activated in the outermost page. Child-frame
+gestures use Chromium's normal routing. **Open Link in Peek** is an explicit
+command and bypasses the two General › Links switches and the meeting exemption.
+A page-initiated close dismisses its Peek. When an initial navigation becomes a
+download, the empty Peek closes and Chromium continues the download.
 
 - With C1, the page card hosts the selected tab or all shown split members. Other views leave the view tree and their `WebContents` are marked hidden. Closing the final tab destroys its Browser while the host stays open; the next open creates a Browser in the same epoch (ours).
 - Which compositor owns a tab's `WebContentsViewCocoa` (per tab view, per profile, or shared per window) is a spike decision, because Ardia found that per-view compositors cost 1–2 refreshes on every tab switch and that changing later means a rendering rewrite (Ardia ledger 1.3, 1.6). The spike measures first-frame latency on switch, background-page activity, occlusion, resize, split panes and display changes for the candidates.

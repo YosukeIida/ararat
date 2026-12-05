@@ -141,6 +141,8 @@ final class PeekCard: NSView {
         card.layer?.add(animation, forKey: "peek.open")
     }
 
+    var checkOpeningAnimation: Bool { card.layer?.animation(forKey: "peek.open") != nil }
+
     func animateDismissal(completion: @escaping @MainActor () -> Void) {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { completion(); return }
         NSAnimationContext.runAnimationGroup { context in

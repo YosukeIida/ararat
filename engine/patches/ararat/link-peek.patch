@@ -1,7 +1,7 @@
 diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third_party/blink/renderer/core/html/html_anchor_element.cc
 --- a/third_party/blink/renderer/core/html/html_anchor_element.cc
 +++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
-@@ -398,6 +398,7 @@
+@@ -398,6 +398,7 @@ void HTMLAnchorElementBase::NavigateToHyperlink(
      ResourceRequest request,
      NavigationPolicy navigation_policy,
      bool is_trusted,
@@ -9,7 +9,7 @@ diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third
      base::TimeTicks platform_time_stamp,
      KURL completed_url) {
    LocalDOMWindow* window = GetDocument().domWindow();
-@@ -429,6 +430,11 @@
+@@ -429,6 +430,11 @@ void HTMLAnchorElementBase::NavigateToHyperlink(
        is_trusted ? mojom::blink::TriggeringEventInfo::kFromTrustedEvent
                   : mojom::blink::TriggeringEventInfo::kFromUntrustedEvent);
    frame_request.SetInputStartTime(platform_time_stamp);
@@ -21,12 +21,12 @@ diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third
  
    Frame* target_frame =
        frame->Tree().FindOrCreateFrameForNavigation(frame_request, target).frame;
-@@ -536,10 +542,16 @@
+@@ -536,10 +542,16 @@ void HTMLAnchorElementBase::HandleClick(MouseEvent& event) {
      return;
    }
  
 +  const bool ararat_primary_link =
-+      event.isTrusted() && event.detail() > 0 &&
++      event.isTrusted() && (!event.shiftKey() || event.detail() > 0) &&
 +      event.button() ==
 +          static_cast<int16_t>(WebPointerProperties::Button::kLeft) &&
 +      !event.altKey() && !event.ctrlKey() && !event.metaKey() &&
@@ -42,7 +42,7 @@ diff --git a/third_party/blink/renderer/core/html/html_anchor_element.cc b/third
 diff --git a/third_party/blink/renderer/core/html/html_anchor_element.h b/third_party/blink/renderer/core/html/html_anchor_element.h
 --- a/third_party/blink/renderer/core/html/html_anchor_element.h
 +++ b/third_party/blink/renderer/core/html/html_anchor_element.h
-@@ -121,6 +121,7 @@
+@@ -121,6 +121,7 @@ class CORE_EXPORT HTMLAnchorElementBase : public HTMLElement,
    void NavigateToHyperlink(ResourceRequest,
                             NavigationPolicy,
                             bool is_trusted,
@@ -53,7 +53,7 @@ diff --git a/third_party/blink/renderer/core/html/html_anchor_element.h b/third_
 diff --git a/third_party/blink/public/web/web_window_features.h b/third_party/blink/public/web/web_window_features.h
 --- a/third_party/blink/public/web/web_window_features.h
 +++ b/third_party/blink/public/web/web_window_features.h
-@@ -51,6 +51,7 @@
+@@ -51,6 +51,7 @@ struct WebWindowFeatures {
  
    bool is_popup = false;
    bool always_on_top = false;
@@ -64,7 +64,7 @@ diff --git a/third_party/blink/public/web/web_window_features.h b/third_party/bl
 diff --git a/third_party/blink/public/mojom/window_features/window_features.mojom b/third_party/blink/public/mojom/window_features/window_features.mojom
 --- a/third_party/blink/public/mojom/window_features/window_features.mojom
 +++ b/third_party/blink/public/mojom/window_features/window_features.mojom
-@@ -32,6 +32,7 @@
+@@ -32,6 +32,7 @@ struct WindowFeatures {
  
      bool is_popup = false;
      bool always_on_top = false;
@@ -75,7 +75,7 @@ diff --git a/third_party/blink/public/mojom/window_features/window_features.mojo
 diff --git a/third_party/blink/public/web/web_navigation_params.h b/third_party/blink/public/web/web_navigation_params.h
 --- a/third_party/blink/public/web/web_navigation_params.h
 +++ b/third_party/blink/public/web/web_navigation_params.h
-@@ -113,6 +113,7 @@
+@@ -113,6 +113,7 @@ struct BLINK_EXPORT WebNavigationInfo {
    // TODO(mustaq): Combine this with had_transient_user_activation, or make it
    // less confusing which of the two we should use in various scenarios.
    bool has_transient_user_activation = false;
@@ -86,7 +86,7 @@ diff --git a/third_party/blink/public/web/web_navigation_params.h b/third_party/
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_request.h b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_request.h
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
-@@ -270,6 +270,8 @@
+@@ -270,6 +270,8 @@ class PLATFORM_EXPORT ResourceRequestHead {
    // True if request was user initiated.
    bool HasUserGesture() const { return has_user_gesture_; }
    void SetHasUserGesture(bool);
@@ -95,7 +95,7 @@ diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_request.h
  
    bool HasTextFragmentToken() const { return has_text_fragment_token_; }
    void SetHasTextFragmentToken(bool);
-@@ -677,6 +679,7 @@
+@@ -677,6 +679,7 @@ class PLATFORM_EXPORT ResourceRequestHead {
    HTTPHeaderMap http_header_fields_;
    bool report_upload_progress_ : 1;
    bool has_user_gesture_ : 1;
@@ -106,7 +106,7 @@ diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_request.h
 diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 --- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-@@ -664,6 +664,7 @@
+@@ -664,6 +664,7 @@ void LocalFrameClientImpl::BeginNavigation(
    navigation_info->script_tool_invocation_id = script_tool_invocation_id;
  
    navigation_info->triggering_event_info = triggering_event_info;
@@ -117,19 +117,20 @@ diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/
 diff --git a/third_party/blink/renderer/core/loader/frame_loader.cc b/third_party/blink/renderer/core/loader/frame_loader.cc
 --- a/third_party/blink/renderer/core/loader/frame_loader.cc
 +++ b/third_party/blink/renderer/core/loader/frame_loader.cc
-@@ -1012,6 +1012,8 @@
+@@ -1012,6 +1012,9 @@ void FrameLoader::StartNavigation(FrameLoadRequest& request,
            ? CSPDisposition::DO_NOT_CHECK
            : CSPDisposition::CHECK;
  
 +  resource_request.SetAraratPrimaryLink(
-+      request.GetWindowFeatures().ararat_primary_link);
++      request.GetWindowFeatures().ararat_primary_link &&
++      origin_window == frame_->DomWindow());
    Client()->BeginNavigation(
        resource_request, request.GetRequestorBaseURL(), request.GetFrameType(),
        origin_window, nullptr /* document_loader */, navigation_type,
 diff --git a/content/common/frame.mojom b/content/common/frame.mojom
 --- a/content/common/frame.mojom
 +++ b/content/common/frame.mojom
-@@ -889,6 +889,10 @@
+@@ -889,6 +889,10 @@ interface FrameHost {
    // Requests that the given URL be opened in the specified manner.
    OpenURL(blink.mojom.OpenURLParams params);
  
@@ -143,7 +144,7 @@ diff --git a/content/common/frame.mojom b/content/common/frame.mojom
 diff --git a/content/public/browser/page_navigator.h b/content/public/browser/page_navigator.h
 --- a/content/public/browser/page_navigator.h
 +++ b/content/public/browser/page_navigator.h
-@@ -39,6 +39,9 @@
+@@ -39,6 +39,9 @@ namespace content {
  class NavigationHandle;
  class SiteInstance;
  class WebContents;
@@ -156,7 +157,7 @@ diff --git a/content/public/browser/page_navigator.h b/content/public/browser/pa
 diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/browser/renderer_host/render_frame_host_impl.h
 --- a/content/browser/renderer_host/render_frame_host_impl.h
 +++ b/content/browser/renderer_host/render_frame_host_impl.h
-@@ -3565,6 +3565,8 @@
+@@ -3565,6 +3565,8 @@ class CONTENT_EXPORT RenderFrameHostImpl
    void UpdateEncoding(const std::string& encoding) override;
    void UpdateState(const blink::PageState& state) override;
    void OpenURL(blink::mojom::OpenURLParamsPtr params) override;
@@ -168,7 +169,7 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.h b/content/br
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -404,6 +404,8 @@
+@@ -404,6 +404,8 @@ BASE_FEATURE(kEnforceUserActivationForBeforeUnload,
  
  namespace content {
  
@@ -177,12 +178,10 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
  class RenderFrameHostOrProxy {
   public:
    RenderFrameHostOrProxy(RenderFrameHostImpl* frame,
-@@ -10545,6 +10547,56 @@
-   }
- 
+@@ -10547,6 +10549,56 @@ void RenderFrameHostImpl::UpdateState(const blink::PageState& state) {
    frame_tree_->controller().UpdateStateForFrame(this, state);
-+}
-+
+ }
+ 
 +void RenderFrameHostImpl::MaybeOpenAraratPeek(
 +    blink::mojom::OpenURLParamsPtr params,
 +    MaybeOpenAraratPeekCallback callback) {
@@ -231,21 +230,28 @@ diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/b
 +
 +  std::move(callback).Run(g_ararat_open_link_peek(
 +      WebContents::FromRenderFrameHost(this), link));
- }
- 
++}
++
  void RenderFrameHostImpl::OpenURL(blink::mojom::OpenURLParamsPtr params) {
+   // Verify and unpack the Mojo payload.
+   GURL validated_url;
 diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
 --- a/content/renderer/render_frame_impl.cc
 +++ b/content/renderer/render_frame_impl.cc
-@@ -5853,6 +5853,45 @@
+@@ -5853,6 +5853,50 @@ void RenderFrameImpl::BeginNavigation(
                          std::move(blob_url_token));
      return;
    }
 +  if (info->ararat_primary_link && is_main_frame_ &&
 +      info->has_transient_user_activation && !info->is_unfenced_top_navigation &&
 +      url.SchemeIsHTTPOrHTTPS() && frame_->IsAllowedToDownload() &&
-+      (info->navigation_policy == blink::kWebNavigationPolicyCurrentTab ||
-+       info->navigation_policy == blink::kWebNavigationPolicyNewWindow)) {
++      ((info->navigation_policy == blink::kWebNavigationPolicyNewWindow &&
++        GetRendererPreferences().ararat_shift_click) ||
++       (info->navigation_policy == blink::kWebNavigationPolicyCurrentTab &&
++        GetRendererPreferences().ararat_automatic_peek &&
++        !net::registry_controlled_domains::SameDomainOrHost(
++            GURL(frame_->GetDocument().Url()), url,
++            net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES)))) {
 +    auto params = blink::mojom::OpenURLParams::New();
 +    params->url = url;
 +    params->initiator_origin = info->url_request.RequestorOrigin();
@@ -283,7 +289,7 @@ diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_fra
    if (info->navigation_policy != blink::kWebNavigationPolicyCurrentTab) {
      OpenURL(std::move(info));
      return;
-@@ -7134,6 +7173,7 @@
+@@ -7134,6 +7178,7 @@ WebView* RenderFrameImpl::CreateNewWindow(
          request.GetReferrerPolicy());
    }
    params->features = ConvertWebWindowFeaturesToMojoWindowFeatures(features);
@@ -294,7 +300,7 @@ diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_fra
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-@@ -697,6 +697,11 @@
+@@ -697,6 +697,12 @@ void BrowserWebContentsDelegate::VisibleSecurityStateChanged(
    }
  }
  
@@ -302,11 +308,12 @@ diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_content
 +                                const GURL&,
 +                                std::unique_ptr<content::WebContents>&) = nullptr;
 +bool (*g_ararat_is_link_peek)(content::WebContents*) = nullptr;
++bool (*g_ararat_close_link_peek)(content::WebContents*) = nullptr;
 +
  content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      content::WebContents* source,
      std::unique_ptr<content::WebContents> new_contents,
-@@ -705,6 +710,13 @@
+@@ -705,6 +711,13 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      const blink::mojom::WindowFeatures& window_features,
      bool user_gesture,
      bool* was_blocked) {
@@ -320,7 +327,7 @@ diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_content
    // Handle a window.open() split tab request. The renderer chooses a tab or
    // popup disposition as the fallback, and the browser decides whether to
    // create the split. The renderer doesn't send the request if the user's
-@@ -804,6 +816,8 @@
+@@ -804,6 +817,8 @@ void BrowserWebContentsDelegate::ActivateContents(
  
  bool BrowserWebContentsDelegate::IsContentsActive(
      content::WebContents* contents) {
@@ -329,16 +336,16 @@ diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_content
    return browser_->GetTabStripModel()->GetActiveWebContents() == contents;
  }
  
-@@ -817,6 +831,8 @@
+@@ -817,6 +832,8 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
  }
  
  void BrowserWebContentsDelegate::CloseContents(content::WebContents* source) {
-+  if (g_ararat_is_link_peek && g_ararat_is_link_peek(source))
++  if (g_ararat_close_link_peek && g_ararat_close_link_peek(source))
 +    return;
    unload_controller_->CloseContents(source);
  }
  
-@@ -917,6 +933,10 @@
+@@ -917,6 +934,10 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
      content::WebContents* web_contents,
      bool proceed,
      bool* proceed_to_fire_unload) {
@@ -349,7 +356,7 @@ diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_content
    unload_controller_->BeforeUnloadFired(web_contents, proceed,
                                          proceed_to_fire_unload);
  }
-@@ -1232,6 +1252,9 @@
+@@ -1232,6 +1253,9 @@ ui::mojom::WindowShowState BrowserWebContentsDelegate::GetWindowShowState()
  
  bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
      content::RenderFrameHost* requesting_frame) {
@@ -373,7 +380,7 @@ diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -1689,6 +1689,8 @@
+@@ -1690,6 +1690,8 @@ std::u16string RenderViewContextMenu::GetImageSearchProviderName(
  }
  
  void RenderViewContextMenu::RecordUsedItem(int id) {
@@ -382,7 +389,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    // Log general ID.
  
    int enum_id =
-@@ -1805,6 +1807,8 @@
+@@ -1806,6 +1808,8 @@ void RenderViewContextMenu::RecordUsedItem(int id) {
  }
  
  void RenderViewContextMenu::RecordShownItem(int id, bool is_submenu) {
@@ -391,29 +398,29 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
    // The "RenderViewContextMenu.Shown" histogram is not recorded for submenus.
    if (is_submenu) {
      return;
-@@ -1938,6 +1942,8 @@
-   menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_INSPECTBACKGROUNDPAGE,
+@@ -1940,6 +1944,8 @@ void RenderViewContextMenu::AppendDevtoolsForUnpackedExtensions() {
                                    IDS_CONTENT_CONTEXT_INSPECTBACKGROUNDPAGE);
  }
-+
-+bool (*g_ararat_can_open_link_peek)(content::WebContents*, const GURL&) = nullptr;
  
++bool (*g_ararat_can_open_link_peek)(content::WebContents*, const GURL&) = nullptr;
++
  void RenderViewContextMenu::AppendLinkItems() {
    if (!params_.link_url.is_empty()) {
-@@ -2025,6 +2031,12 @@
-           IDC_CONTENT_CONTEXT_OPENLINKNEWTAB,
-           in_app ? IDS_CONTENT_CONTEXT_OPENLINKNEWTAB_INAPP
+     const bool in_app = IsInProgressiveWebApp();
+@@ -2028,6 +2034,12 @@ void RenderViewContextMenu::AppendLinkItems() {
                   : IDS_CONTENT_CONTEXT_OPENLINKNEWTAB);
-+    }
-+
+     }
+ 
 +    if (show_open_in_new_tab && g_ararat_can_open_link_peek &&
 +        g_ararat_can_open_link_peek(source_web_contents_, params_.link_url)) {
 +      menu_model_.AddItem(IDC_CONTENT_CONTEXT_ARARAT_OPEN_LINK_IN_PEEK,
 +                          u"Open Link in Peek");
-     }
- 
++    }
++
      if (show_open_in_new_window) {
-@@ -3599,6 +3611,11 @@
+       AddItemWithOptionalIcon(IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW,
+                               IDS_CONTENT_CONTEXT_OPENLINKNEWWINDOW,
+@@ -3601,6 +3613,11 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
      case IDC_CONTENT_CONTEXT_PARTIAL_TRANSLATE:
        return navigation_allowed;
  
@@ -425,7 +432,7 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      case IDC_CONTENT_CONTEXT_OPENLINKBOOKMARKAPP:
      case IDC_CONTENT_CONTEXT_OPENLINKINPROFILE:
      case IDC_CONTENT_CONTEXT_OPENLINKNEWTAB:
-@@ -3937,6 +3954,18 @@
+@@ -3939,6 +3956,18 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
    }
  
    switch (id) {
@@ -444,3 +451,57 @@ diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/
      case IDC_CONTENT_CONTEXT_OPENLINKNEWTAB: {
        WindowOpenDisposition new_tab_disposition =
            WindowOpenDisposition::kNewBackgroundTab;
+diff --git a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
+--- a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
++++ b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
+@@ -55,6 +55,8 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
+   out->enable_referrers = data.enable_referrers();
+   out->allow_cross_origin_auth_prompt = data.allow_cross_origin_auth_prompt();
+   out->enable_do_not_track = data.enable_do_not_track();
++  out->ararat_shift_click = data.ararat_shift_click();
++  out->ararat_automatic_peek = data.ararat_automatic_peek();
+   out->enable_encrypted_media = data.enable_encrypted_media();
+ 
+   if (!data.ReadWebrtcIpHandlingPolicy(&out->webrtc_ip_handling_policy))
+diff --git a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
+--- a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
++++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
+@@ -53,6 +53,8 @@ struct BLINK_COMMON_EXPORT RendererPreferences {
+   bool enable_referrers{true};
+   bool allow_cross_origin_auth_prompt{false};
+   bool enable_do_not_track{false};
++  bool ararat_shift_click{false};
++  bool ararat_automatic_peek{false};
+   bool enable_encrypted_media{true};
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN)
+diff --git a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
+--- a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
++++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
+@@ -120,6 +120,14 @@ struct BLINK_COMMON_EXPORT
+     return data.allow_cross_origin_auth_prompt;
+   }
+ 
++  static bool ararat_shift_click(const ::blink::RendererPreferences& data) {
++    return data.ararat_shift_click;
++  }
++
++  static bool ararat_automatic_peek(const ::blink::RendererPreferences& data) {
++    return data.ararat_automatic_peek;
++  }
++
+   static const bool& enable_do_not_track(
+       const ::blink::RendererPreferences& data) {
+     return data.enable_do_not_track;
+diff --git a/third_party/blink/public/mojom/renderer_preferences.mojom b/third_party/blink/public/mojom/renderer_preferences.mojom
+--- a/third_party/blink/public/mojom/renderer_preferences.mojom
++++ b/third_party/blink/public/mojom/renderer_preferences.mojom
+@@ -88,6 +88,8 @@ struct RendererPreferences {
+ 
+   // Set to true to indicate that the preference to set DNT to 1 is enabled.
+   bool enable_do_not_track = false;
++  bool ararat_shift_click = false;
++  bool ararat_automatic_peek = false;
+ 
+   // Whether to allow the use of Encrypted Media Extensions (EME), except for
+   // the use of Clear Key key system which is always allowed as required by the

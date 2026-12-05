@@ -76,7 +76,7 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/menu-bar.patch` | 独自。Araratのメニュー名を定義し、ChromiumのHistory、Bookmarks、Profilesの各メニューとコントローラ、タブ一覧のコントローラの生成を省く。BackとForwardはViewに置く |
 | `ararat/search-suggestions-pref.patch` | 自作 |
 | `ararat/macos-preview-identity.patch` | 自作 |
-| `ararat/link-peek.patch` | 自作。実入力のリンククリックを識別し，元ページを遷移させる前にhostへPeekの可否を問い合わせる．対象となる `_blank` リンクはChromiumが生成したWebContentsを引き継ぐ．ネイティブのリンクメニューからも開ける． |
+| `ararat/link-peek.patch` | 自作。実入力のリンク操作を識別し、renderer preferencesで対象を絞って元ページの遷移前にブラウザへ問い合わせる。対象となる `_blank` リンクはChromiumが生成したWebContentsを引き継ぐ。ネイティブのリンクメニューから開けるほか、ページからの終了要求をhostへ転送する。 |
 
 ## 取り込んだパッチを選んだ理由
 

@@ -763,6 +763,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
         Launcher.pendingLittleWindow = nil
         let controller = LittleWindowController(popup: value, origin: pending.origin, profile: pending.profile,
                                                 frame: pending.frame, url: pending.url)
+        host.refreshPeekPreferences()
         pending.origin.littleWindows.append(controller)
         if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") }) {
           pending.origin.lastLittleWindow = controller
@@ -2146,6 +2147,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let rows = space.map { $0.today + $0.pinned + $0.favorites } ?? []
     let visible = snapshot.selectedId.map { id in rows.contains { $0.id == splitOwner(id, rows: rows) } } ?? false
     host?.setWorkspacePageHidden(!visible)
+    peek.refreshPreferences()
     host?.refreshWorkspaceWindowTitle()
   }
 
@@ -3717,8 +3719,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
   }
 
-  func watchLinkMenu() {
-    guard let title = host?.checkOpenLinkNewWindowTitle(), !title.isEmpty else { return }
+  func watchLinkMenu(title requestedTitle: String? = nil) {
+    guard let title = requestedTitle ?? host?.checkOpenLinkNewWindowTitle(), !title.isEmpty else { return }
     linkMenuTitle = title
     linkMenuObserver = NotificationCenter.default.addObserver(
       forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main

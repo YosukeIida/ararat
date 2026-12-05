@@ -9,6 +9,7 @@ final class PromptFixtureServer {
   private var searches: [String] = []
   private var resumeAllowed = false
   private var pendingConnections: [NWConnection] = []
+  private var pendingPeekDownload: (() -> Void)?
 
   init(tracePasswordPrompt: Bool = false) throws {
     self.tracePasswordPrompt = tracePasswordPrompt
@@ -73,11 +74,62 @@ final class PromptFixtureServer {
     </script>
     """
 
+  private static let peekRoutePage = """
+    <!doctype html><title>peek-route</title>
+    <style>button, #link{position:absolute;left:12px;top:52px;padding:8px;width:140px;text-align:left}</style>
+    <a id="link" href="/peek/shift">Test link</a>
+    <button id="trigger" hidden>Test script</button>
+    <script>
+      const mode = new URLSearchParams(location.search).get('case')
+      const otherSite = 'http://localhost:' + location.port + '/peek/'
+      const link = document.getElementById('link')
+      const trigger = document.getElementById('trigger')
+      if (mode === 'blank' || mode === 'shift-blank' || mode === 'off-shift') {
+        link.href = mode === 'shift-blank' ? '/peek/shift-blank' : otherSite + mode
+        link.target = '_blank'
+      } else if (mode === 'meeting') {
+        link.href = 'https://meet.google.com/abc-defg-hij'
+      } else if (mode === 'synthetic' || mode === 'popup') {
+        link.href = otherSite + 'synthetic'
+        link.hidden = true
+        trigger.hidden = false
+        trigger.onclick = () => {
+          if (mode === 'synthetic') link.click()
+          else window.open(otherSite + 'popup', '_blank', 'popup,width=340,height=260')
+        }
+      } else if (mode === 'same' || mode === 'today' || mode === 'command' || mode === 'off-auto' || mode === 'keyboard') {
+        link.href = (mode === 'same' ? '/peek/' : otherSite) + mode
+        if (mode === 'keyboard') {
+          link.onfocus = () => { document.title = 'peek-link-focused' }
+          if (document.hasFocus()) link.focus()
+          addEventListener('focus', () => link.focus())
+        }
+      } else if (mode === 'download') {
+        link.href = '/complete-download?peek=1'
+      } else if (mode === 'redirect') {
+        link.href = otherSite + 'redirect'
+      } else if (mode === 'loading' || mode === 'stale') {
+        link.href = '/switcher/slow?peek=' + mode
+      } else if (mode === 'beforeunload' || mode === 'close') {
+        link.href = '/peek/' + mode
+      }
+    </script>
+    """
+
   func suggestRequests() -> (suggestions: [String], searches: [String]) {
     queue.sync { (suggestions, searches) }
   }
   func allowDownloadResume(_ completion: @escaping () -> Void) {
     queue.async { self.resumeAllowed = true; completion() }
+  }
+
+  func releasePeekDownload() -> Bool {
+    queue.sync {
+      guard let send = pendingPeekDownload else { return false }
+      pendingPeekDownload = nil
+      send()
+      return true
+    }
   }
 
   private func receive(_ connection: NWConnection, data: Data) {
@@ -140,7 +192,11 @@ final class PromptFixtureServer {
           let count = partial ? min(32768, max(0, total - offset - 1)) : total - offset
           let rangeHeader = start == nil ? "" : "Content-Range: bytes \(offset)-\(total - 1)/\(total)\r\n"
           let header = "HTTP/1.1 \(start == nil ? "200 OK" : "206 Partial Content")\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\(name)\r\nContent-Length: \(start == nil ? total : total - offset)\r\nAccept-Ranges: bytes\r\nETag: \"ararat-download-fixture\"\r\nCache-Control: no-store\r\nConnection: close\r\n\(rangeHeader)\r\n"
-          connection.send(content: Data(header.utf8) + Data(repeating: 65, count: count), completion: .contentProcessed { _ in connection.cancel() })
+          let send = {
+            connection.send(content: Data(header.utf8) + Data(repeating: 65, count: count),
+                            completion: .contentProcessed { _ in connection.cancel() })
+          }
+          if target == "/complete-download?peek=1" { self.pendingPeekDownload = send } else { send() }
           return
         }
         if path == "/suggest" || path == "/search" {
@@ -164,8 +220,31 @@ final class PromptFixtureServer {
         switch path {
         case "/peek/source":
           status = "200 OK"; headers = ""; body = Self.peekSourcePage
-        case "/peek/shift", "/peek/automatic", "/peek/private":
+        case "/peek/route":
+          status = "200 OK"; headers = ""; body = Self.peekRoutePage
+        case "/peek/shift", "/peek/automatic", "/peek/private", "/peek/blank", "/peek/shift-blank",
+             "/peek/off-shift", "/peek/same", "/peek/today", "/peek/command", "/peek/off-auto",
+             "/peek/keyboard", "/peek/synthetic", "/peek/redirected":
           status = "200 OK"; headers = ""; body = Self.peekPreviewPage
+        case "/peek/redirect":
+          status = "302 Found"; headers = "Location: http://127.0.0.1:\(self.listener.port?.rawValue ?? 0)/peek/redirected\r\n"; body = ""
+        case "/peek/popup":
+          status = "200 OK"; headers = ""
+          body = "<!doctype html><title>peek-popup</title><script>if (window.opener) document.title += ':opener'</script>"
+        case "/peek/beforeunload":
+          status = "200 OK"; headers = ""
+          body = """
+            <!doctype html><title>peek-beforeunload</title>
+            <style>button{position:absolute;top:52px;left:12px;width:140px;padding:8px}</style>
+            <button onclick="onbeforeunload = event => event.preventDefault(); document.title += ':armed'">Edit page</button>
+            """
+        case "/peek/close":
+          status = "200 OK"; headers = ""
+          body = """
+            <!doctype html><title>peek-close</title>
+            <style>button{position:absolute;top:52px;left:12px;width:140px;padding:8px}</style>
+            <button onclick="window.close()">Close page</button>
+            """
         case "/password-login":
           status = "200 OK"; headers = ""; body = Self.passwordLoginPage
         case "/password-complete",

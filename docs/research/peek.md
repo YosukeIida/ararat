@@ -35,6 +35,19 @@ The `screen-links` check exercises ⌘-click adoption into Today and covers cont
 
 ### Opening and closing
 
+Shift-click and automatic Peek apply to activations in the outermost main frame.
+Child-frame gestures use Chromium's normal routing. Enter on a focused link
+follows the automatic rule for unmodified clicks. The explicit **Open Link in
+Peek** command works with both switches off and can preview a meeting link.
+
+The renderer asks the browser before navigation only for eligible same-tab
+activations and Shift-clicks. The active WebContents receives the trigger flags
+through Chromium's renderer preferences. The renderer filters same-site links
+before deferring automatic activation. The remaining round trip lets the browser
+use its current workspace state and original destination before starting
+navigation or asking the source page to unload. Eligible `_blank` anchors are
+considered on Chromium's existing new-contents path.
+
 Design approved the meeting-link exceptions on 2026-12-06. Google Meet uses `meet.google.com`. Zoom uses `zoom.us` and its subdomains on `/j/`, `/my/` and `/wc/` paths. Teams uses `teams.microsoft.com` and `teams.live.com` on meetup-join and meet paths. Webex uses subdomains of `webex.com`.
 
 - A trusted Shift-primary-click on an HTTP(S) link opens Peek in a workspace window, including a private window. For keyboard users, add **Open Link in Peek** to the native link menu, including when the menu is opened from a focused link. Preserve explicit open, split, download, middle-click and ⌘/⌘⇧-click dispositions. Treat Ctrl-click as the native context menu. Form submission, scripted windows, same-document fragments, downloads and non-HTTP(S) schemes use their existing paths. A normal pane link in Little Window keeps that window's existing new-window/target handling, with eligible plain Shift-click navigating within Little Window as in the measured Arc case.
@@ -47,6 +60,7 @@ Design approved the meeting-link exceptions on 2026-12-06. Google Meet uses `mee
 
 ### Promotion, history and policy
 
+- When Chromium accepts `window.close()` from a Peek, the card closes. When the initial main-frame navigation becomes a download, the blank preview closes and Chromium continues the download. Downloads started from an already committed preview leave the card open.
 - **Open as Tab** or ⌘O inserts at the top of Today in the source space and selects the new row. This matches the measured pin promotion and Ararat's explicit tab creation. Reparent the same WebContents, including its pending load and its back stack, scroll, forms, media and opener relationships. Promotion validates source, BrowserContext and selection generation and commits the row and live identity as one acknowledged operation. A stale or failed promotion removes any provisional row and keeps the preview when its source still exists. Serialize dismiss and promote for each card so a second input cannot dispose of the promoted contents or insert another row. Moving to the new tab leaves the source tab, pin and existing split in place.
 - A source in a split can open Peek over the shared page card. **Open as Tab** leaves that split in place and selects the new Today row. **Open in Split** is deferred.
 - Ordinary in-Peek links stay in Peek. Trusted new-tab opens use the normal tab paths and the original BrowserContext. Foreground tabs hide Peek with its source, while background opens leave it visible. No nested Peek. Keep Chromium's popup blocker, user activation, opener and extension permission checks. Allowed sized/authentication popups use the existing popup path with their opener preserved. Extension actions explicitly targeted at the source keep that target. General extension toolbar actions on the active page should require promotion while Peek has focus, so they never appear to run on one origin while acting on another. Content scripts follow the profile's existing grants. Publish the workspace tab to the extensions tab API only after promotion commits. Check Chromium’s tab events and active-tab grants with the preview out of the strip.

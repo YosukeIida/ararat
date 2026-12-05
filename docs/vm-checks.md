@@ -138,10 +138,21 @@ has yet to post an event.
 
 Run `--ararat-screen=peek` from the guest console with a fresh scratch
 `--user-data-dir` and `--ararat-db`, `--use-mock-keychain`, and the setup above.
-The fixture uses HTTP on `127.0.0.1` and `localhost` to exercise the cross-site
-rule without external traffic. The result reports Shift-click, a pinned
-source, form and scroll retention, Open as Tab, Escape and source focus,
-release on source archive, and regular and private history.
+Use `--host-resolver-rules="MAP meet.google.com ~NOTFOUND"` to keep the meeting
+case offline. It checks the foreground tab's requested URL. The two HTTP
+fixture sites are `127.0.0.1` and `localhost`. The check uses a scratch
+download directory in the Chromium profile.
+
+Run once on C1 and once with `--ararat-compositor=c2` for the shared compositor's
+single-pane path. Enable Reduce Motion in the guest to include the opening
+animation assertion. Results include the `_blank`, Shift+`_blank`, Enter,
+meeting, context-menu, ordinary-tab, modifier, and disabled-switch routes.
+The check also exercises redirects, scripted clicks and popups, a download,
+`window.close()`, beforeunload cancellation and confirmation, Peek in fullscreen,
+and Little Window Shift-click. It verifies the live page and strip identity
+on promotion, including a pending load, rollback after a source close, form
+and scroll retention, source focus, source archive, and normal and private
+history.
 
 ## Live-alert verification
 
