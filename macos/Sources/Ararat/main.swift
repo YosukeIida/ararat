@@ -11032,7 +11032,7 @@ var callbacks = AraratCallbacks(
         Launcher.startupWatchdog?.cancel()
         Launcher.startupWatchdog = nil
         let startupError = error as NSError
-        lifecycleLog.notice("startup_failed domain=\(startupError.domain, privacy: .private) code=\(startupError.code, privacy: .public)")
+        lifecycleLog.notice("startup_failed domain=\(startupError.domain, privacy: .public) code=\(startupError.code, privacy: .public)")
         FileHandle.standardError.write(Data("engine: startup failed: \(error)\n".utf8))
         if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-measure=") }) {
           let scenario = String(argument.dropFirst(17))
