@@ -164,6 +164,7 @@ extension Runtime {
             } else if !["done", "unchanged"].contains(adapter?.setExtensionPinned(check.fixtureID, pinned: true) ?? "") {
                 wait("pin command"); return
             }
+            if screen { setWidth(singleActionBoundary) }
             browserCheckPhase = 2
         case 2:
             guard let item = item(), item.pinned else { wait("pinned action"); return }
@@ -186,7 +187,15 @@ extension Runtime {
             check.mark("menu_autoenable_off", staysDisabled)
             check.mark("ext_actions_labels", sidebar.checkActionLabelsComplete)
             check.iconBefore = iconHash(item)
-            if screen { check.mark("capture_action", capture("action")) }
+            if screen {
+                let inField = sidebar.checkInFieldActionIDs
+                let row = sidebar.checkRowActionIDs
+                let captured = inField == [check.fixtureID] && row.isEmpty && capture("action")
+                check.mark("capture_action", captured)
+                if !captured {
+                    check.details["capture_action"] = ["in_field": inField, "row": row]
+                }
+            }
             guard let ports = siteFixturePorts else { wait("badge fixture"); return }
             host.checkNavigate("http://127.0.0.1:\(ports.plain)/clean?badge=7", disposition: "current")
             browserCheckPhase = 3
@@ -229,13 +238,13 @@ extension Runtime {
             if let row = check.seedRow, snapshot.selectedId == row.id, host.activeItemId() == row.id,
                let item = item(), item.badgeText == "7" {
                 check.mark("badge_live")
-                setWidth(164)
+                setWidth(sidebar.checkDefaultWidth)
                 browserCheckPhase = 6
                 return
             }
             if phaseTicks() > 50 {
                 check.mark("badge_live", false)
-                setWidth(164)
+                setWidth(sidebar.checkDefaultWidth)
                 browserCheckPhase = 6
                 return
             }
