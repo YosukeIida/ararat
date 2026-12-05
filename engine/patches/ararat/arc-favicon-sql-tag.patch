@@ -5,7 +5,7 @@
    <variant name="Activity" summary="Activity"/>
    <variant name="Affiliation" summary="Affiliation"/>
    <variant name="AnnotationStorage" summary="AnnotationStorage"/>
-+  <variant name="AraratArcFavicons"
-+      summary="Ararat's read-only Arc favicon importer"/>
++  <variant name="AraratArcImport"
++      summary="Ararat's read-only Arc SQLite importer"/>
    <variant name="ArcContentUrlDatabase" summary="ArcContentUrlDatabase"/>
    <variant name="BackgroundRequestQueue" summary="BackgroundRequestQueue"/>
