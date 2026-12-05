@@ -1033,8 +1033,8 @@ public final class SettingsModel: ObservableObject {
         refreshExtensions()
         switch result {
         case "done", "unchanged": return true
-        case "review": error = "Chromium disabled this extension for new permissions. Use Review…"
-        case "policy": error = "Chromium does not allow changing this extension."
+        case "review": error = "This extension needs new permissions. Use Review…"
+        case "policy": error = "This extension cannot be changed."
         default: error = "The extension could not be found."
         }
         return false
@@ -1065,7 +1065,7 @@ public final class SettingsModel: ObservableObject {
         let result = host.setPinned(profile: extensionProfile, identifier: id, pinned: !row.pinned)
         refreshExtensions()
         guard result == "done" || result == "unchanged" else {
-            error = result == "forced" ? "Chromium pins this extension." : "The extension could not be found."
+            error = result == "forced" ? "This extension must stay pinned." : "The extension could not be found."
             return false
         }
         return true
@@ -1104,7 +1104,7 @@ public final class SettingsModel: ObservableObject {
         pendingRemoval = nil
         let result = host.uninstall(profile: extensionProfile, identifier: id)
         if !result.isEmpty {
-            error = result == "forced" ? "Chromium does not allow removing this extension." : result
+            error = result == "forced" ? "This extension cannot be removed." : result
         }
         refreshExtensions()
     }

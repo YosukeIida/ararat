@@ -92,6 +92,9 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/webstore-content-verification.patch` | ours, starts Chromium's strict content verifier for eligible Store and policy-repaired extensions |
 | `ararat/webstore-private-install.patch` | ours, refuses private and guest installs before the permission prompt |
 | `ararat/webstore-install-prompt-lifetime.patch` | ours, aborts the extension install prompt when its initiating tab closes |
+| `ararat/webstore-dialog-identity.patch` | ours, names the policy and install completion dialogs for the Web Store check |
+| `ararat/webstore-branding.patch` | ours, passes the product name to the Web Store install heading and sign-in subtitle |
+| `ararat/webstore-branding-strings.patch` | ours, adds the product-name placeholder and updates the GRIT translations. Regenerate with `uv run --script engine/scripts/webstore-branding-strings.py <chromium-src>` before applying the patch |
 | `ararat/webstore-check-update-request.patch` | ours, observes Omaha POSTs in fixture and signed-out Store checks |
 | `ararat/webstore-manual-updates.patch` | ours, disables automatic extension checks and carries results to the manual check in Settings |
 | `ararat/daily-component-updater.patch` | ours |

@@ -1,0 +1,1640 @@
+--- a/chrome/app/chromium_strings.grd
++++ b/chrome/app/chromium_strings.grd
+@@ -1024,7 +1024,7 @@
+       <if expr="enable_extensions_core">
+         <!-- Extension installed bubble -->
+         <message name="IDS_EXTENSION_INSTALLED_HEADING" desc="Title of the extension-installed bubble. Instructs that the extension was installed.">
+-          <ph name="EXTENSION_NAME">$1<ex>Gmail Checker</ex></ph> has been added to Chromium
++          <ph name="EXTENSION_NAME">$1<ex>Gmail Checker</ex></ph> has been added to <ph name="PRODUCT_NAME">$2<ex>Chromium</ex></ph>
+         </message>
+         <if expr="is_android">
+           <message name="IDS_EXTENSION_INSTALLED_MANAGE_INFO_IN_MAIN_MENU" desc="Text displayed in the post install dialog when the extensions menu is unpinned on Android informing them they can manage their extensions in the main menu.">
+@@ -3522,7 +3522,7 @@
+       <!-- UNO Promo strings for extensions -->
+       <if expr="enable_extensions">
+         <message name="IDS_EXTENSION_INSTALLED_PROMO_EXPLICIT_SIGNIN_MESSAGE" desc="Text of the promo displayed at the bottom of the extension installed bubble asking the user to enable UNO.">
+-          To get this extension and more on all your computers, sign in to Chromium
++          To get this extension and more on all your computers, sign in to <ph name="PRODUCT_NAME">$1<ex>Chromium</ex></ph>
+         </message>
+       </if>
+ 
+--- a/chrome/app/resources/chromium_strings_af.xtb
++++ b/chrome/app/resources/chromium_strings_af.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Netwerkaanmelding – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> is reeds aangemeld. Meld in jou eie profiel as <ph name="USER_EMAIL_ADDRESS" /> by Chromium aan om jou blaai-aktiwiteit apart te hou. Jy sal ook jou leeslys en meer op al jou toestelle kry.</translation>
+ <translation id="421369550622382712">Ontdek wonderlike programme, speletjies, uitbreidings en temas vir Chromium.</translation>
+-<translation id="4217080900579554343">Meld by Chromium aan om hierdie uitbreiding en meer op al jou rekenaars te kry</translation>
++<translation id="4208355775352916209">Meld by <ph name="PRODUCT_NAME" /> aan om hierdie uitbreiding en meer op al jou rekenaars te kry</translation>
+ <translation id="4217972271355023382">Skakel oor na jou Chromium-profiel waar jy reeds aangemeld is as <ph name="USER_EMAIL_ADDRESS" /> om met jou ouers se keuses veiliger aanlyn te bly</translation>
+ <translation id="4222932583846282852">Kanselleer tans …</translation>
+ <translation id="4224210481850767180">Die installering is gekanselleer.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Laat Chromium toestemmings van werwe verwyder wat jy nie onlangs besoek het nie om jou data te beskerm. Stop nie kennisgewings nie.</translation>
+ <translation id="6063093106622310249">&amp;Maak in Chromium oop</translation>
+ <translation id="6069027071882229820">Kopieer as prent</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> is by Chromium gevoeg</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> is by <ph name="PRODUCT_NAME" /> gevoeg</translation>
+ <translation id="6096348254544841612">Pasmaak en beheer Chromium. Opdatering is beskikbaar.</translation>
+ <translation id="6107893135096467929">Aan • Chromium kan nie verifieer waarvandaan hierdie uitbreiding kom nie</translation>
+ <translation id="611228897408671387">Jou rekening in Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_am.xtb
++++ b/chrome/app/resources/chromium_strings_am.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - በአውታረ መረብ ወደ መለያ መግባት - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> አስቀድመው ገብተዋል። አሰሳዎን ለያይተው ለማቆየት በራስዎ መገለጫ ውስጥ እንደ <ph name="USER_EMAIL_ADDRESS" /> ሆነው ወደ Chromium ይግቡ። እንዲሁም በሁሉም መሣሪያዎችዎ ላይ የንባብ ዝርዝርዎን እና ሌሎችንም ያገኛሉ።</translation>
+ <translation id="421369550622382712">ለChromium ምርጥ መተግበሪያዎችን፣ ጨዋታዎችን፣ ቅጥያዎችን እና ገጽታዎችን ያግኙ።</translation>
+-<translation id="4217080900579554343">በሁሉም ኮምፒውተርዎችዎ ላይ ይህን ቅጥያ እና ተጨማሪ ለማግኘት ወደ Chromium ይግቡ</translation>
++<translation id="4208355775352916209">በሁሉም ኮምፒውተርዎችዎ ላይ ይህን ቅጥያ እና ተጨማሪ ለማግኘት ወደ <ph name="PRODUCT_NAME" /> ይግቡ</translation>
+ <translation id="4217972271355023382">በወላጅዎ ምርጫ መስመር ላይ የበለጠ ደህንነቱ የተጠበቀ ሆኖ ለመቆየት፣ አስቀድመው እንደ <ph name="USER_EMAIL_ADDRESS" /> ወደ ገቡበት የChromium መገለጫ ይቀይሩ</translation>
+ <translation id="4222932583846282852">በመሰረዝ ላይ...</translation>
+ <translation id="4224210481850767180">ጭነቱ ተሰርዟል።</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">ውሂብዎን ለመጠበቅ እርስዎ በቅርቡ ካልጎበኟቸው ጣቢያዎች Chromium ፈቃዶችን እንዲያስወግድ ይፍቀዱ። ማሳወቂያዎችን አያቆምም።</translation>
+ <translation id="6063093106622310249">በChromium ውስጥ &amp;ክፈት</translation>
+ <translation id="6069027071882229820">እንደ ምስል ቅዳ</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> ወደ Chromium ታክሏል።</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> ወደ <ph name="PRODUCT_NAME" /> ታክሏል።</translation>
+ <translation id="6096348254544841612">Chromiumን ያብጁትና ይቆጣጠሩት። ዝማኔ ይገኛል።</translation>
+ <translation id="6107893135096467929">በርቷል • Chromium ይህ ቅጥያ ከየት እንደመጣ ማረጋገጥ አይችልም</translation>
+ <translation id="611228897408671387">Chromium ውስጥ ያለ መለያዎ</translation>
+--- a/chrome/app/resources/chromium_strings_ar.xtb
++++ b/chrome/app/resources/chromium_strings_ar.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635">‏<ph name="PAGE_TITLE" /> - تسجيل الدخول إلى الشبكة - Chromium</translation>
+ <translation id="4208652172235621272">‏حساب "<ph name="EXISTING_USER" />" مسجّل الدخول حاليًا. للحصول على تجربة تصفّح منفصلة، يُرجى تسجيل الدخول إلى ملفك الشخصي في Chromium بحساب <ph name="USER_EMAIL_ADDRESS" />. سيتيح لك ذلك أيضًا الوصول إلى قائمة القراءة وغيرها على جميع أجهزتك.</translation>
+ <translation id="421369550622382712">‏اكتشف تطبيقات، وألعاب، وإضافات، ومظاهر رائعة لمتصفح Chromium.</translation>
+-<translation id="4217080900579554343">‏يمكنك تسجيل الدخول إلى Chromium للحصول على هذه الإضافة وغيرها على جميع أجهزة الكمبيوتر الخاصة بك</translation>
++<translation id="4208355775352916209">‏يمكنك تسجيل الدخول إلى <ph name="PRODUCT_NAME" /> للحصول على هذه الإضافة وغيرها على جميع أجهزة الكمبيوتر الخاصة بك</translation>
+ <translation id="4217972271355023382">‏للحفاظ على أمانك على الإنترنت من خلال خيارات أحد والدَيك، انتقِل إلى ملفك الشخصي على Chromium الذي سجّلت الدخول إليه من قبل باستخدام الحساب <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">جارٍ الإلغاء...</translation>
+ <translation id="4224210481850767180">تم إلغاء عملية التثبيت.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">‏لحماية بياناتك، يمكنك السماح لمتصفِّح Chromium بإزالة الأذونات من المواقع الإلكترونية التي لم تزُرها مؤخرًا. لا يؤدي تفعيل هذا الإعداد إلى إيقاف الإشعارات.</translation>
+ <translation id="6063093106622310249">‏&amp;فتح في Chromium</translation>
+ <translation id="6069027071882229820">نسخ كصورة</translation>
+-<translation id="6072279588547424923">‏تمت إضافة <ph name="EXTENSION_NAME" /> إلى Chromium</translation>
++<translation id="4965577950144903868">‏تمت إضافة <ph name="EXTENSION_NAME" /> إلى <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">‏تخصيص Chromium والتحكُّم فيه. هناك تحديث متوفر.</translation>
+ <translation id="6107893135096467929">‏مفعَّلة • لا يمكن لمتصفّح Chromium التحقُّق من مصدر هذه الإضافة</translation>
+ <translation id="611228897408671387">‏حسابك في Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_as.xtb
++++ b/chrome/app/resources/chromium_strings_as.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - নেটৱর্কত ছাইন ইন - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ইতিমধ্যে ছাইন ইন হৈ আছে। আপোনাৰ ব্ৰাউজিং পৃথক কৰি ৰাখিবলৈ, আপোনাৰ নিজৰ প্ৰ’ফাইলত <ph name="USER_EMAIL_ADDRESS" /> হিচাপে Chromiumত ছাইন ইন কৰক। আপুনি লগতে আপোনাৰ আটাইবোৰ ডিভাইচত আপোনাৰ পঢ়াৰ সূচী আৰু অধিক বস্তু পাব।</translation>
+ <translation id="421369550622382712">Chromiumৰ বাবে উৎকৃষ্ট এপ্, গে’ম, এক্সটেনশ্বন আৰু থীমসমূহ বিচাৰক।</translation>
+-<translation id="4217080900579554343">আপোনাৰ আটাইবোৰ কম্পিউটাৰত এই এক্সটেনশ্বন আৰু অধিক পাবলৈ Chromiumত ছাইন ইন কৰক</translation>
++<translation id="4208355775352916209">আপোনাৰ আটাইবোৰ কম্পিউটাৰত এই এক্সটেনশ্বন আৰু অধিক পাবলৈ <ph name="PRODUCT_NAME" />ত ছাইন ইন কৰক</translation>
+ <translation id="4217972271355023382">আপোনাৰ অভিভাৱকৰ পচন্দসমূহৰ জৰিয়তে অনলাইনত সুৰক্ষিত হৈ থাকিবলৈ, আপোনাৰ Chromium প্ৰ’ফাইললৈ সলনি কৰক, য’ত আপুনি ইতিমধ্যে <ph name="USER_EMAIL_ADDRESS" /> হিচাপে ছাইন ইন কৰিছে</translation>
+ <translation id="4222932583846282852">বাতিল কৰি থকা হৈছে...</translation>
+ <translation id="4224210481850767180">ইনষ্টল কৰাটো বাতিল কৰা হৈছে।</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">আপোনাৰ ডেটা সুৰক্ষিত কৰিবলৈ, আপুনি শেহতীয়াকৈ নোচোৱা ছাইটসমূহৰ পৰা Chromiumক অনুমতিসমূহ আঁতৰাবলৈ দিয়ক। জাননীসমূহ বন্ধ নকৰে।</translation>
+ <translation id="6063093106622310249">&amp;Chromiumত খোলক</translation>
+ <translation id="6069027071882229820">প্ৰতিচ্ছবি হিচাপে প্ৰতিলিপি কৰক</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> Chromiumত যোগ কৰা হ’ল</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> <ph name="PRODUCT_NAME" />ত যোগ কৰা হ’ল</translation>
+ <translation id="6096348254544841612">Chromium কাষ্টমাইজ আৰু নিয়ন্ত্ৰণ কৰক। আপডে'ট আছে।</translation>
+ <translation id="6107893135096467929">অন আছে • এই এক্সটেনশ্বনটো ক’ৰ পৰা আহিছে সেয়া Chromiumএ সত্যাপন কৰিব নোৱাৰে</translation>
+ <translation id="611228897408671387">Chromiumত আপোনাৰ একাউণ্ট</translation>
+--- a/chrome/app/resources/chromium_strings_az.xtb
++++ b/chrome/app/resources/chromium_strings_az.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Şəbəkəyə Giriş - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> artıq daxil olub. Axtarışı ayrı saxlamaq üçün öz profilinizdə Chromium-a <ph name="USER_EMAIL_ADDRESS" /> kimi daxil olun. Bütün cihazlarınızda oxu siyahınızı və daha çoxunu da əldə edəcəksiniz.</translation>
+ <translation id="421369550622382712">Chromium üçün möhtəşəm tətbiqlər, oyunlar, artırmalar və temalar kəşf edin.</translation>
+-<translation id="4217080900579554343">Bu artırmanı və digərlərini bütün kompüterlərinizdə əldə etmək üçün Chromium-a daxil olun</translation>
++<translation id="4208355775352916209">Bu artırmanı və digərlərini bütün kompüterlərinizdə əldə etmək üçün <ph name="PRODUCT_NAME" />-a daxil olun</translation>
+ <translation id="4217972271355023382">Onlayn təhlükəsizliyinizi valideyninizin seçimləri ilə qorumaq üçün artıq <ph name="USER_EMAIL_ADDRESS" /> kimi daxil olduğunuz Chromium profilinə keçin</translation>
+ <translation id="4222932583846282852">Ləğv edilir...</translation>
+ <translation id="4224210481850767180">Quraşdırma ləğv edildi.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Datanı qorumaq üçün Chromium-un son vaxtlar daxil olmadığınız saytlardan icazələri silməsinə icazə verin. Bildirişlər dayanmır.</translation>
+ <translation id="6063093106622310249">Chromium'də açın</translation>
+ <translation id="6069027071882229820">Şəkil kimi kopiyalayın</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> Chromium'a əlavə edildi</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> <ph name="PRODUCT_NAME" />'a əlavə edildi</translation>
+ <translation id="6096348254544841612">Chromium'u fərdiləşdirin və idarə edin. Güncəlləmə əlçatandır.</translation>
+ <translation id="6107893135096467929">Yanılı • Chromium bu artırmanın mənbəyini doğrulaya bilmir</translation>
+ <translation id="611228897408671387">Chromium-dakı hesabınız</translation>
+--- a/chrome/app/resources/chromium_strings_be.xtb
++++ b/chrome/app/resources/chromium_strings_be.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Уваход у сетку – Chromium</translation>
+ <translation id="4208652172235621272">Карыстальнік (<ph name="EXISTING_USER" />) ужо ўвайшоў. Каб аддзяліць сваю працу ў інтэрнэце ад працы іншых карыстальнікаў, увайдзіце ў Chromium ва ўласны профіль як <ph name="USER_EMAIL_ADDRESS" />. Таксама вы атрымаеце доступ да спіса на прагляд і іншых даных на ўсіх сваіх прыладах.</translation>
+ <translation id="421369550622382712">Адкрывайце для сябе выдатныя праграмы, гульні, пашырэнні і тэмы для Chromium.</translation>
+-<translation id="4217080900579554343">Каб атрымаць доступ да гэтага пашырэння і іншых функцый на ўсіх камп’ютарах, увайдзіце ў Chromium</translation>
++<translation id="4208355775352916209">Каб атрымаць доступ да гэтага пашырэння і іншых функцый на ўсіх камп’ютарах, увайдзіце ў <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Каб заставацца ў бяспецы ў інтэрнэце дзякуючы параметрам, якія выбралі твае бацькі, пераключыся на свой профіль Chromium, дзе ў цябе ўжо выкананы ўваход як <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Адмяняецца...</translation>
+ <translation id="4224210481850767180">Усталяванне скасавана.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Каб абараніць свае даныя, дазвольце Chromium адклікаць дазволы ў сайтаў, якія вы не наведвалі ў апошні час. Апавяшчэнні пры гэтым не адключаюцца.</translation>
+ <translation id="6063093106622310249">&amp;Адкрыць у Chromium</translation>
+ <translation id="6069027071882229820">Скапіраваць як відарыс</translation>
+-<translation id="6072279588547424923">Пашырэнне <ph name="EXTENSION_NAME" /> дададзена да Chromium</translation>
++<translation id="4965577950144903868">Пашырэнне <ph name="EXTENSION_NAME" /> дададзена да <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Наладжвайце Chromium і кіруйце ім. Ёсць абнаўленне.</translation>
+ <translation id="6107893135096467929">Укл. • Chromium не можа праверыць паходжанне гэтага пашырэння</translation>
+ <translation id="611228897408671387">Ваш уліковы запіс у Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_bg.xtb
++++ b/chrome/app/resources/chromium_strings_bg.xtb
+@@ -321,7 +321,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Вход в мрежата – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> вече е в профила си. За да бъде сърфирането ви отделно, влезте в Chromium със свой собствен потребителски профил като <ph name="USER_EMAIL_ADDRESS" />. Също така ще получите списъка си за четене и др. на всичките си устройства.</translation>
+ <translation id="421369550622382712">Открийте отлични приложения, игри, разширения и теми за Chromium.</translation>
+-<translation id="4217080900579554343">За да получите това разширение и др. на всичките си компютри, влезте в профила си в Chromium</translation>
++<translation id="4208355775352916209">За да получите това разширение и др. на всичките си компютри, влезте в профила си в <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">За да сърфирате по-безопасно онлайн с избраните от родителя ви настройки, превключете към потребителския си профил в Chromium, в който вече сте влезли като <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Анулира се...</translation>
+ <translation id="4224210481850767180">Инсталирането е анулирано.</translation>
+@@ -495,7 +495,7 @@
+ <translation id="6058380562449900225">За да защитите данните си, разрешете на Chromium да премахва разрешенията от сайтовете, които не сте посещавали наскоро. Известията не се спират.</translation>
+ <translation id="6063093106622310249">&amp;Отваряне в Chromium</translation>
+ <translation id="6069027071882229820">Копиране като изображение</translation>
+-<translation id="6072279588547424923">Разширението <ph name="EXTENSION_NAME" /> бе добавено към Chromium</translation>
++<translation id="4965577950144903868">Разширението <ph name="EXTENSION_NAME" /> бе добавено към <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Персонализиране и управление на Chromium. Налице е актуализация.</translation>
+ <translation id="6107893135096467929">Включено • Chromium не може да потвърди източника на това разширение</translation>
+ <translation id="611228897408671387">Профилът ви в Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_bn.xtb
++++ b/chrome/app/resources/chromium_strings_bn.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - নেটওয়ার্ক সাইন-ইন - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> আগেই সাইন-ইন করেছেন। আপনার ব্রাউজিংয়ের ডেটা আলাদা রাখতে, নিজের Chromium প্রোফাইলে <ph name="USER_EMAIL_ADDRESS" /> হিসেবে সাইন-ইন করুন। এছাড়াও, আপনার সব ডিভাইসে পড়ার তালিকা ও আরও অনেক কিছু পাবেন।</translation>
+ <translation id="421369550622382712">Chromium-এর জন্য খুব ভালো অ্যাপ্লিকেশান, গেম, এক্সটেনশন এবং থিমসমূহ আবিষ্কার করুন৷</translation>
+-<translation id="4217080900579554343">আপনার সব কম্পিউটারে এই এক্সটেনশন এবং আরও অনেক কিছু পেতে, Chromium-এ সাইন-ইন করুন</translation>
++<translation id="4208355775352916209">আপনার সব কম্পিউটারে এই এক্সটেনশন এবং আরও অনেক কিছু পেতে, <ph name="PRODUCT_NAME" />-এ সাইন-ইন করুন</translation>
+ <translation id="4217972271355023382">তোমার অভিভাবকের পছন্দ মেনে অনলাইনে আরও নিরাপদ থাকতে, <ph name="USER_EMAIL_ADDRESS" /> হিসেবে আগে থেকেই সাইন-ইন করে আছো এমন Chromium প্রোফাইলে পরিবর্তন করো</translation>
+ <translation id="4222932583846282852">বাতিল করা হচ্ছে…</translation>
+ <translation id="4224210481850767180">ইনস্টল করার প্রক্রিয়া বাতিল হয়ে গেছে।</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">আপনার ডেটা সুরক্ষিত রাখতে, আপনি সম্প্রতি ভিজিট করেননি এমন সাইট থেকে Chromium-কে অনুমতি সরাতে দিন। এর ফলে বিজ্ঞপ্তি বন্ধ হয় না।</translation>
+ <translation id="6063093106622310249">Chromium এ খুলুন</translation>
+ <translation id="6069027071882229820">ছবি হিসেবে কপি করুন</translation>
+-<translation id="6072279588547424923">Chromium-এ <ph name="EXTENSION_NAME" /> যোগ করা হয়েছে</translation>
++<translation id="4965577950144903868"><ph name="PRODUCT_NAME" />-এ <ph name="EXTENSION_NAME" /> যোগ করা হয়েছে</translation>
+ <translation id="6096348254544841612">Chromium কে কাস্টমাইজ এবং নিয়ন্ত্রণ করুন৷ আপডেট পাওয়া যাবে৷</translation>
+ <translation id="6107893135096467929">চালু আছে • Chromium এই এক্সটেনশনের সোর্স যাচাই করতে পারে না</translation>
+ <translation id="611228897408671387">Chromium-এ আপনার অ্যাকাউন্ট</translation>
+--- a/chrome/app/resources/chromium_strings_bs.xtb
++++ b/chrome/app/resources/chromium_strings_bs.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – prijava na mrežu – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> je već prijavljen(a). Da vaše pregledanje ostane odvojeno, prijavite se u Chromium na vlastitom profilu kao <ph name="USER_EMAIL_ADDRESS" />. Također ćete dobiti listu za čitanje i druge stavke na svim svojim uređajima.</translation>
+ <translation id="421369550622382712">Otkrijte odlične aplikacije, igre, ekstenzije i teme za Chromium.</translation>
+-<translation id="4217080900579554343">Da dobijete ovu ekstenziju i drugo na svim svojim računarima, prijavite se u Chromium</translation>
++<translation id="4208355775352916209">Da dobijete ovu ekstenziju i drugo na svim svojim računarima, prijavite se u <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Radi veće sigurnosti online uz roditeljeve odabire prebaci se na Chromium profil na kojem ti je već izvršena prijava putem <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Otkazuje se…</translation>
+ <translation id="4224210481850767180">Instalacija je otkazana.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Da zaštitite podatke, omogućite Chromiumu da ukloni odobrenja s web lokacija koje u posljednje vrijeme niste posjetili. Ovo ne zaustavlja slanje obavještenja.</translation>
+ <translation id="6063093106622310249">&amp;Otvori u Chromiumu</translation>
+ <translation id="6069027071882229820">Kopiraj kao sliku</translation>
+-<translation id="6072279588547424923">Ekstenzija <ph name="EXTENSION_NAME" /> je dodana u Chromium</translation>
++<translation id="4965577950144903868">Ekstenzija <ph name="EXTENSION_NAME" /> je dodana u <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Prilagodite i kontrolirajte Chromium. Dostupno je ažuriranje.</translation>
+ <translation id="6107893135096467929">Uključeno • Chromium ne može potvrditi odakle dolazi ova ekstenzija</translation>
+ <translation id="611228897408671387">Vaš račun u Chromiumu</translation>
+--- a/chrome/app/resources/chromium_strings_ca.xtb
++++ b/chrome/app/resources/chromium_strings_ca.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Inici de sessió a la xarxa - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ja ha iniciat la sessió. Per mantenir la navegació per separat, inicia la sessió a Chromium amb el teu perfil com a <ph name="USER_EMAIL_ADDRESS" />. També obtindràs la llista de lectura i altres dades en tots els teus dispositius.</translation>
+ <translation id="421369550622382712">Descobriu aplicacions, jocs, extensions i temes genials per a Chromium.</translation>
+-<translation id="4217080900579554343">Per accedir a aquesta extensió i a altres elements des de tots els teus ordinadors, inicia la sessió a Chromium</translation>
++<translation id="4208355775352916209">Per accedir a aquesta extensió i a altres elements des de tots els teus ordinadors, inicia la sessió a <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Per protegir-te més en línia amb les opcions del teu pare o mare, canvia al perfil de Chromium en què ja tens la sessió iniciada amb <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">S'està cancel·lant...</translation>
+ <translation id="4224210481850767180">S'ha cancel·lat la instal·lació.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Per protegir les teves dades, permet que Chromium suprimeixi els permisos dels llocs web que no has visitat recentment. En continuaràs rebent notificacions.</translation>
+ <translation id="6063093106622310249">&amp;Obre a Chromium</translation>
+ <translation id="6069027071882229820">Copia com a imatge</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> s'ha afegit a Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> s'ha afegit a <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personalitza i controla Chromium. Hi ha una actualització disponible.</translation>
+ <translation id="6107893135096467929">Activat • Chromium no pot verificar d'on prové aquesta extensió</translation>
+ <translation id="611228897408671387">El teu compte a Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_cs.xtb
++++ b/chrome/app/resources/chromium_strings_cs.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – přihlášení k síti – Chromium</translation>
+ <translation id="4208652172235621272">Už je přihlášen uživatel <ph name="EXISTING_USER" />. Pokud své procházení chcete oddělit, přihlaste se do prohlížeče Chromium ve svém vlastním profilu jako <ph name="USER_EMAIL_ADDRESS" />. Navíc budete mít svůj seznam četby a další položky k dispozici na všech svých zařízeních.</translation>
+ <translation id="421369550622382712">Objevte skvělé aplikace, hry, rozšíření a motivy prohlížeče Chromium.</translation>
+-<translation id="4217080900579554343">Pokud toto rozšíření a další funkce chcete mít na všech svých počítačích, přihlaste se do prohlížeče Chromium</translation>
++<translation id="4208355775352916209">Pokud toto rozšíření a další funkce chcete mít na všech svých počítačích, přihlaste se do prohlížeče <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Pokud na internetu chcete být víc v bezpečí s nastavením od rodičů, přepněte na profil Chromium, ve kterém jste už přihlášeni jako <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Rušení...</translation>
+ <translation id="4224210481850767180">Instalace byla zrušena.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Chraňte svá data tím, že prohlížeči Chromium povolíte odebírat oprávnění webům, které jste v poslední době nenavštívili. Nevypne oznámení.</translation>
+ <translation id="6063093106622310249">&amp;Otevřít v prohlížeči Chromium</translation>
+ <translation id="6069027071882229820">Kopírovat jako obrázek</translation>
+-<translation id="6072279588547424923">Do prohlížeče Chromium bylo přidáno rozšíření <ph name="EXTENSION_NAME" /></translation>
++<translation id="4965577950144903868">Do prohlížeče <ph name="PRODUCT_NAME" /> bylo přidáno rozšíření <ph name="EXTENSION_NAME" /></translation>
+ <translation id="6096348254544841612">Přizpůsobte si prohlížeč Chromium a ovládejte jej. Je k dispozici aktualizace.</translation>
+ <translation id="6107893135096467929">Zapnuto • Chromium nedokáže ověřit, odkud toto rozšíření pochází</translation>
+ <translation id="611228897408671387">Váš účet v prohlížeči Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_cy.xtb
++++ b/chrome/app/resources/chromium_strings_cy.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Mewngofnodi Rhwydwaith - Chromium</translation>
+ <translation id="4208652172235621272">Mae <ph name="EXISTING_USER" /> eisoes wedi mewngofnodi. I gadw'ch pori ar wahân, mewngofnodwch i Chromium yn eich proffil eich hun fel <ph name="USER_EMAIL_ADDRESS" />. Byddwch hefyd yn cael eich rhestr ddarllen a rhagor ar eich holl ddyfeisiau.</translation>
+ <translation id="421369550622382712">Darganfyddwch apiau, gemau, estyniadau a themâu gwych ar gyfer Chromium.</translation>
+-<translation id="4217080900579554343">I gael yr estyniad hwn a rhagor ar eich holl gyfrifiaduron, mewngofnodwch i Chromium</translation>
++<translation id="4208355775352916209">I gael yr estyniad hwn a rhagor ar eich holl gyfrifiaduron, mewngofnodwch i <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">I aros yn fwy diogel ar-lein gyda dewisiadau eich rhiant, newidiwch i'ch proffil Chromium lle rydych eisoes wedi mewngofnodi fel <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Wrthi'n canslo...</translation>
+ <translation id="4224210481850767180">Mae'r gosodiad wedi'i ganslo.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">I ddiogelu eich data, gadewch i Chromium dynnu caniatdau o wefannau nad ydych wedi ymweld â nhw yn ddiweddar. Nid yw'n stopio hysbysiadau.</translation>
+ <translation id="6063093106622310249">&amp;Agor yn Chromium</translation>
+ <translation id="6069027071882229820">Copïo fel llun</translation>
+-<translation id="6072279588547424923">Mae <ph name="EXTENSION_NAME" /> wedi'i ychwanegu at Chromium</translation>
++<translation id="4965577950144903868">Mae <ph name="EXTENSION_NAME" /> wedi'i ychwanegu at <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personoleiddio a rheoli Chromium. Mae diweddariad ar gael.</translation>
+ <translation id="6107893135096467929">Ymlaen • Nid yw Chromium yn gallu dilysu o ble mae'r estyniad hwn yn dod</translation>
+ <translation id="611228897408671387">Eich cyfrif yn Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_da.xtb
++++ b/chrome/app/resources/chromium_strings_da.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Login på netværk – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> er allerede logget ind. Hvis du vil holde din browsing adskilt, skal du logge ind i Chromium på din egen profil som <ph name="USER_EMAIL_ADDRESS" />. Du kan også se din læseliste og meget mere på alle dine enheder.</translation>
+ <translation id="421369550622382712">Find fantastiske apps, spil, udvidelser og temaer til Chromium.</translation>
+-<translation id="4217080900579554343">Log ind i Chromium for at få denne udvidelse m.m. på alle dine computere</translation>
++<translation id="4208355775352916209">Log ind i <ph name="PRODUCT_NAME" /> for at få denne udvidelse m.m. på alle dine computere</translation>
+ <translation id="4217972271355023382">Du kan skifte til din Chromium-profil, hvor du allerede er logget ind som <ph name="USER_EMAIL_ADDRESS" />, for at beskytte dig selv bedre på nettet med dine forældres valg</translation>
+ <translation id="4222932583846282852">Annullerer…</translation>
+ <translation id="4224210481850767180">Installationen er blevet annulleret.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Du kan beskytte dine data ved at lade Chromium fjerne tilladelser fra websites, du ikke har besøgt for nylig. Dette forhindrer ikke notifikationer.</translation>
+ <translation id="6063093106622310249">Åbn i Chr&amp;omium</translation>
+ <translation id="6069027071882229820">Kopiér som billede</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> er føjet til Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> er føjet til <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Tilpas og administrer Chromium. Der er en tilgængelig opdatering.</translation>
+ <translation id="6107893135096467929">Til • Chromium kan ikke verificere, hvor denne udvidelse kommer fra</translation>
+ <translation id="611228897408671387">Din konto i Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_de.xtb
++++ b/chrome/app/resources/chromium_strings_de.xtb
+@@ -322,7 +322,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Netzwerkanmeldung – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ist bereits angemeldet. Wenn du deine Browsingaktivitäten getrennt halten möchtest, melde dich mit <ph name="USER_EMAIL_ADDRESS" /> in deinem eigenen Profil in Chromium an. Du kannst dann auch auf allen deinen Geräten auf deine Leseliste und weitere Daten zugreifen.</translation>
+ <translation id="421369550622382712">Entdecke tolle Apps, Spiele, Erweiterungen und Designs für Chromium.</translation>
+-<translation id="4217080900579554343">Wenn du auf allen deinen Computern auf diese Erweiterung und mehr zugreifen möchtest, melde dich in Chromium an</translation>
++<translation id="4208355775352916209">Wenn du auf allen deinen Computern auf diese Erweiterung und mehr zugreifen möchtest, melde dich in <ph name="PRODUCT_NAME" /> an</translation>
+ <translation id="4217972271355023382">Wenn du die von deinen Eltern festgelegten Einstellungen nutzen möchtest, um im Internet besser geschützt zu sein, wechsle zu deinem Chromium-Profil, in dem du bereits als <ph name="USER_EMAIL_ADDRESS" /> angemeldet bist</translation>
+ <translation id="4222932583846282852">Wird abgebrochen…</translation>
+ <translation id="4224210481850767180">Die Installation wurde abgebrochen.</translation>
+@@ -496,7 +496,7 @@
+ <translation id="6058380562449900225">Erlaube Chromium zum Schutz deiner Daten, Berechtigungen von Websites zu entfernen, die du in letzter Zeit nicht besucht hast. Benachrichtigungen werden dadurch nicht deaktiviert.</translation>
+ <translation id="6063093106622310249">In Chr&amp;omium öffnen</translation>
+ <translation id="6069027071882229820">Als Bild kopieren</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> wurde zu Chromium hinzugefügt</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> wurde zu <ph name="PRODUCT_NAME" /> hinzugefügt</translation>
+ <translation id="6096348254544841612">Chromium anpassen und Einstellungen festlegen. Ein Update ist verfügbar.</translation>
+ <translation id="6107893135096467929">Aktiviert • Chromium kann nicht bestätigen, woher diese Erweiterung stammt</translation>
+ <translation id="611228897408671387">Mein Konto in Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_el.xtb
++++ b/chrome/app/resources/chromium_strings_el.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Σύνδεση δικτύου - Chromium</translation>
+ <translation id="4208652172235621272">Ο χρήστης <ph name="EXISTING_USER" /> είναι ήδη συνδεδεμένος. Για να διατηρείτε ξεχωριστά τις δραστηριότητες περιήγησής σας, συνδεθείτε στο Chromium με το δικό σας προφίλ ως <ph name="USER_EMAIL_ADDRESS" />. Θα έχετε επίσης πρόσβαση στη λίστα ανάγνωσης και σε άλλα στοιχεία σε όλες τις συσκευές σας.</translation>
+ <translation id="421369550622382712">Ανακαλύψτε καταπληκτικές εφαρμογές, παιχνίδια, επεκτάσεις και θέματα για το Chromium.</translation>
+-<translation id="4217080900579554343">Για να λάβετε αυτή την επέκταση και άλλα στοιχεία σε όλους τους υπολογιστές σας, συνδεθείτε στο Chromium</translation>
++<translation id="4208355775352916209">Για να λάβετε αυτή την επέκταση και άλλα στοιχεία σε όλους τους υπολογιστές σας, συνδεθείτε στο <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Για να είσαι πιο ασφαλής στο διαδίκτυο με τις επιλογές του γονέα σου, επίλεξε το προφίλ Chromium στο οποίο έχεις ήδη συνδεθεί ως <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Ακύρωση…</translation>
+ <translation id="4224210481850767180">Η εγκατάσταση ακυρώθηκε.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Για την προστασία των δεδομένων σας, επιτρέψτε στο Chromium να καταργεί τις άδειες από τους ιστοτόπους που δεν έχετε επισκεφτεί πρόσφατα. Δεν διακόπτει τις ειδοποιήσεις.</translation>
+ <translation id="6063093106622310249">&amp;Άνοιγμα στο Chromium</translation>
+ <translation id="6069027071882229820">Αντιγραφή ως εικόνα</translation>
+-<translation id="6072279588547424923">Η επέκταση <ph name="EXTENSION_NAME" /> έχει προστεθεί στο Chromium</translation>
++<translation id="4965577950144903868">Η επέκταση <ph name="EXTENSION_NAME" /> έχει προστεθεί στο <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Προσαρμόστε και ελέγξτε το Chromium. Υπάρχει διαθέσιμη ενημέρωση.</translation>
+ <translation id="6107893135096467929">Ενεργή • Το Chromium δεν μπορεί να επαληθεύσει την προέλευση αυτής της επέκτασης</translation>
+ <translation id="611228897408671387">Ο λογαριασμός σας στο Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_en-GB.xtb
++++ b/chrome/app/resources/chromium_strings_en-GB.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Network sign-in – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> is already signed in. To keep your browsing separate, sign in to Chromium in your own profile as <ph name="USER_EMAIL_ADDRESS" />. You'll also get your reading list and more on all your devices.</translation>
+ <translation id="421369550622382712">Discover great apps, games, extensions and themes for Chromium.</translation>
+-<translation id="4217080900579554343">To get this extension and more on all your computers, sign in to Chromium</translation>
++<translation id="4208355775352916209">To get this extension and more on all your computers, sign in to <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">To stay safer online with your parent's choices, switch to your Chromium profile where you're already signed in as <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Cancelling...</translation>
+ <translation id="4224210481850767180">The installation has been cancelled.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">To protect your data, let Chromium remove permissions from sites you haven't visited recently. Doesn't stop notifications.</translation>
+ <translation id="6063093106622310249">&amp;Open in Chromium</translation>
+ <translation id="6069027071882229820">Copy as image</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> has been added to Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> has been added to <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Customise and control Chromium. Update is available.</translation>
+ <translation id="6107893135096467929">On • Chromium can't verify where this extension comes from</translation>
+ <translation id="611228897408671387">Your account in Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_es.xtb
++++ b/chrome/app/resources/chromium_strings_es.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" />, inicio de sesión en la red, Chromium</translation>
+ <translation id="4208652172235621272">Ya has iniciado sesión con <ph name="EXISTING_USER" />. Para mantener tu información de navegación aparte, inicia sesión en Chromium con tu perfil de <ph name="USER_EMAIL_ADDRESS" />. También tendrás tu lista de lectura y otra información en todos tus dispositivos.</translation>
+ <translation id="421369550622382712">Descubre aplicaciones, juegos, extensiones y temas increíbles para Chromium.</translation>
+-<translation id="4217080900579554343">Para obtener esta extensión y más en todos tus ordenadores, inicia sesión en Chromium</translation>
++<translation id="4208355775352916209">Para obtener esta extensión y más en todos tus ordenadores, inicia sesión en <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Para tener más protección online con las opciones de tus padres, cambia a tu perfil de Chromium, donde ya has iniciado sesión como <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Cancelando...</translation>
+ <translation id="4224210481850767180">Se ha cancelado la instalación.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Para proteger tus datos, permite que Chromium quite los permisos de los sitios que no hayas visitado recientemente. No dejarás de recibir notificaciones.</translation>
+ <translation id="6063093106622310249">&amp;Abrir en Chromium</translation>
+ <translation id="6069027071882229820">Copiar como imagen</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> se ha añadido a Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> se ha añadido a <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personaliza y controla Chromium. Hay una actualización disponible.</translation>
+ <translation id="6107893135096467929">Activado • Chromium no puede verificar el origen de esta extensión</translation>
+ <translation id="611228897408671387">Tu cuenta en Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_es-419.xtb
++++ b/chrome/app/resources/chromium_strings_es-419.xtb
+@@ -321,7 +321,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" />: Acceso a la red - Chromium</translation>
+ <translation id="4208652172235621272">Ya accedió <ph name="EXISTING_USER" />. Para mantener separada la navegación, accede a Chromium en tu propio perfil como <ph name="USER_EMAIL_ADDRESS" />. También obtendrás tu lista de lectura y más en todos tus dispositivos.</translation>
+ <translation id="421369550622382712">Descubre aplicaciones, juegos, extensiones y temas increíbles para Chromium.</translation>
+-<translation id="4217080900579554343">Para acceder a esta extensión y mucho más en todas las computadoras, accede a Chromium</translation>
++<translation id="4208355775352916209">Para acceder a esta extensión y mucho más en todas las computadoras, accede a <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Para protegerte más en línea con las elecciones de tu madre o padre, cambia a tu perfil de Chromium, en el que ya accediste como <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Cancelando…</translation>
+ <translation id="4224210481850767180">Se canceló la instalación.</translation>
+@@ -495,7 +495,7 @@
+ <translation id="6058380562449900225">Para proteger tus datos, permite que Chromium quite permisos de los sitios que no visitaste recientemente. Esto no detiene las notificaciones.</translation>
+ <translation id="6063093106622310249">&amp;Abrir en Chromium</translation>
+ <translation id="6069027071882229820">Copiar como imagen</translation>
+-<translation id="6072279588547424923">Se agregó <ph name="EXTENSION_NAME" /> a Chromium</translation>
++<translation id="4965577950144903868">Se agregó <ph name="EXTENSION_NAME" /> a <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personaliza y controla Chromium. Hay una actualización disponible.</translation>
+ <translation id="6107893135096467929">Activada • Chromium no puede verificar de dónde proviene esta extensión</translation>
+ <translation id="611228897408671387">Tu cuenta en Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_et.xtb
++++ b/chrome/app/resources/chromium_strings_et.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – võrku sisselogimine – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> on juba sisse logitud. Sirvimise eraldi hoidmiseks logige Chromiumi sisse omaenda profiilil kasutajana <ph name="USER_EMAIL_ADDRESS" />. Lisaks pääsete kõigis seadmetes juurde oma lugemisloendile ja muule.</translation>
+ <translation id="421369550622382712">Avastage Chromiumi jaoks suurepäraseid rakendusi, mänge, laiendusi ja teemasid.</translation>
+-<translation id="4217080900579554343">Selleks et saada see laiendus ja muu kõikidesse oma arvutisse, logige Chromiumisse sisse</translation>
++<translation id="4208355775352916209">Selleks et saada see laiendus ja muu kõikidesse oma arvutisse, logige <ph name="PRODUCT_NAME" />isse sisse</translation>
+ <translation id="4217972271355023382">Et kaitsta ennast veebis paremini vanema valikute abil, lülitu Chromiumi profiilile, millele oled kasutajana <ph name="USER_EMAIL_ADDRESS" /> juba sisse logitud</translation>
+ <translation id="4222932583846282852">Tühistamine …</translation>
+ <translation id="4224210481850767180">Installimine on tühistatud.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Andmete kaitsmiseks laske Chromiumil eemaldada load saitidelt, mida te pole hiljuti külastanud. See ei peata märguandeid.</translation>
+ <translation id="6063093106622310249">&amp;Ava Chromiumis</translation>
+ <translation id="6069027071882229820">Kopeeri pildina</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> on Chromiumi lisatud</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> on <ph name="PRODUCT_NAME" />i lisatud</translation>
+ <translation id="6096348254544841612">Kohandage ja juhtige Chromiumi. Saadaval on värskendus.</translation>
+ <translation id="6107893135096467929">Sees • Chromium ei suuda tuvastada, kust see laiendus pärineb</translation>
+ <translation id="611228897408671387">Teie konto Chromiumis</translation>
+--- a/chrome/app/resources/chromium_strings_eu.xtb
++++ b/chrome/app/resources/chromium_strings_eu.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Hasi saioa sarean - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> erabiltzaileak hasita dauka saioa jada. Arakatze-jarduerak bereizita edukitzeko, hasi saioa Chromium-en zeure profilarekin (<ph name="USER_EMAIL_ADDRESS" />). Irakurketa-zerrenda eta bestelako datuak ere eskuratuko dituzu gailu guztietan.</translation>
+ <translation id="421369550622382712">Ezagutu Chromium-erako aplikazio, joko, luzapen eta gai bikainak.</translation>
+-<translation id="4217080900579554343">Luzapen hori eta gauza gehiago ordenagailu guztietan lortzeko, hasi saioa Chromium-en</translation>
++<translation id="4208355775352916209">Luzapen hori eta gauza gehiago ordenagailu guztietan lortzeko, hasi saioa <ph name="PRODUCT_NAME" />-en</translation>
+ <translation id="4217972271355023382">Gurasoen aukerekin sarean seguruago egoteko, aldatu zure Chromium-eko profilera, bertan <ph name="USER_EMAIL_ADDRESS" /> gisa saioa hasita baitaukazu jada</translation>
+ <translation id="4222932583846282852">Bertan behera uzten…</translation>
+ <translation id="4224210481850767180">Bertan behera utzi da instalazioa.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Datuak babesteko, eman azkenaldian bisitatu ez dituzun webguneei baimenak kentzeko baimena Chromium-i. Ez ditu geldiarazten jakinarazpenak.</translation>
+ <translation id="6063093106622310249">&amp;Ireki Chromium-en</translation>
+ <translation id="6069027071882229820">Kopiatu irudi gisa</translation>
+-<translation id="6072279588547424923">Gehitu da <ph name="EXTENSION_NAME" /> luzapena Chromium-en</translation>
++<translation id="4965577950144903868">Gehitu da <ph name="EXTENSION_NAME" /> luzapena <ph name="PRODUCT_NAME" />-en</translation>
+ <translation id="6096348254544841612">Pertsonalizatu eta kontrolatu Chromium. Eguneratze bat erabilgarri dago.</translation>
+ <translation id="6107893135096467929">Aktibatuta • Chromium-ek ezin du egiaztatu luzapena nondik datorren</translation>
+ <translation id="611228897408671387">Zure kontua Chromium-en</translation>
+--- a/chrome/app/resources/chromium_strings_fa.xtb
++++ b/chrome/app/resources/chromium_strings_fa.xtb
+@@ -322,7 +322,7 @@
+ <translation id="419998258129752635">‏<ph name="PAGE_TITLE" /> - ورود به سیستم شبکه - Chromium</translation>
+ <translation id="4208652172235621272">‏‫<ph name="EXISTING_USER" /> از قبل به سیستم وارد شده است. برای جدا نگه داشتن مرورتان، در نمایه خود با حساب <ph name="USER_EMAIL_ADDRESS" /> به سیستم Chromium وارد شوید. همچنین فهرست خواندن و سایر اطلاعات در همه دستگاه‌های شما قابل دسترسی خواهد بود.</translation>
+ <translation id="421369550622382712">‏برنامه‌ها، بازی‌ها، افزونه‌ها و طرح‌های زمینه Chromium را کشف کنید.</translation>
+-<translation id="4217080900579554343">‏برای دریافت این افزونه و موارد دیگر در همه رایانه‌هایتان، به سیستم Chromium وارد شوید</translation>
++<translation id="4208355775352916209">‏برای دریافت این افزونه و موارد دیگر در همه رایانه‌هایتان، به سیستم <ph name="PRODUCT_NAME" /> وارد شوید</translation>
+ <translation id="4217972271355023382">‏برای ایمن‌تر ماندن در فضای آنلاین با کمک انتخاب‌های ولی‌تان، به همان نمایه Chromium بروید که قبلاً با <ph name="USER_EMAIL_ADDRESS" /> به سیستم وارد شده‌اید</translation>
+ <translation id="4222932583846282852">درحال لغو کردن…</translation>
+ <translation id="4224210481850767180">نصب لغو شده است.</translation>
+@@ -496,7 +496,7 @@
+ <translation id="6058380562449900225">‏برای محافظت از داده‌هایتان، به Chromium اجازه داده می‌شود اجازه‌های سایت‌هایی را که اخیراً از آن‌ها بازدید نکرده‌اید حذف کند. اعلان‌ها متوقف نمی‌شود.</translation>
+ <translation id="6063093106622310249">‏&amp;باز کردن در Chromium</translation>
+ <translation id="6069027071882229820">کپی کردن به‌عنوان تصویر</translation>
+-<translation id="6072279588547424923">‏<ph name="EXTENSION_NAME" /> به Chromium اضافه شد</translation>
++<translation id="4965577950144903868">‏<ph name="EXTENSION_NAME" /> به <ph name="PRODUCT_NAME" /> اضافه شد</translation>
+ <translation id="6096348254544841612">‏سفارشی کردن و کنترل Chromium. به‌روزرسانی‌ دردسترس است.</translation>
+ <translation id="6107893135096467929">‏روشن • Chromium نمی‌تواند منبع این افزونه را تأیید کند</translation>
+ <translation id="611228897408671387">‏حساب شما در Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_fi.xtb
++++ b/chrome/app/resources/chromium_strings_fi.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Kirjautuminen verkkoon – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> on jo kirjautunut sisään. Jos haluat pitää selaamisen erillään, kirjaudu Chromiumiin omalla profiilillasi käyttämällä tiliä <ph name="USER_EMAIL_ADDRESS" />. Voit myös käyttää esimerkiksi lukulistaa kaikilla laitteillasi.</translation>
+ <translation id="421369550622382712">Löydät hienoja sovelluksia, pelejä, laajennuksia ja teemoja Chromiumille.</translation>
+-<translation id="4217080900579554343">Kirjaudu sisään Chromiumiin, niin voit käyttää tätä laajennusta ja muita ominaisuuksia kaikilla tietokoneilla</translation>
++<translation id="4208355775352916209">Kirjaudu sisään <ph name="PRODUCT_NAME" />iin, niin voit käyttää tätä laajennusta ja muita ominaisuuksia kaikilla tietokoneilla</translation>
+ <translation id="4217972271355023382">Jos haluat käyttää vanhempasi valitsemia asetuksia, vaihda Chromium-profiiliin, jolla olet jo kirjautuneena (<ph name="USER_EMAIL_ADDRESS" />)</translation>
+ <translation id="4222932583846282852">Peruutetaan…</translation>
+ <translation id="4224210481850767180">Asennus on peruutettu.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Datasi suojaamiseksi salli Chromiumin poistaa luvat sivustoilta, joilla et ole käynyt viime aikoina. Tämä ei estä ilmoituksia.</translation>
+ <translation id="6063093106622310249">&amp;Avaa Chromiumissa</translation>
+ <translation id="6069027071882229820">Kopioi kuvana</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> on lisätty Chromiumiin</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> on lisätty <ph name="PRODUCT_NAME" />iin</translation>
+ <translation id="6096348254544841612">Muokkaa ja hallinnoi Chromiumia. Päivitys on saatavilla.</translation>
+ <translation id="6107893135096467929">Päällä • Chromium ei voi vahvistaa, mistä tämä laajennus on peräisin</translation>
+ <translation id="611228897408671387">Tilisi Chromiumissa</translation>
+--- a/chrome/app/resources/chromium_strings_fil.xtb
++++ b/chrome/app/resources/chromium_strings_fil.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Pag-sign in sa Network - Chromium</translation>
+ <translation id="4208652172235621272">Naka-sign in na si <ph name="EXISTING_USER" />. Para panatilihing hiwalay ang iyong pag-browse, mag-sign in sa Chromium sa sarili mong profile bilang <ph name="USER_EMAIL_ADDRESS" />. Makukuha mo rin ang iyong listahan ng babasahin at higit pa sa lahat ng device mo.</translation>
+ <translation id="421369550622382712">Tumuklas ng mahuhusay na app, laro, extension at tema para sa Chromium.</translation>
+-<translation id="4217080900579554343">Para makuha ang extension na ito at higit pa sa lahat ng iyong computer, mag-sign in sa Chromium</translation>
++<translation id="4208355775352916209">Para makuha ang extension na ito at higit pa sa lahat ng iyong computer, mag-sign in sa <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Para manatiling mas ligtas online sa pamamagitan ng mga pinili ng iyong magulang, lumipat sa profile mo sa Chromium kung saan naka-sign in ka na bilang <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Kinakansela...</translation>
+ <translation id="4224210481850767180">Nakansela ang pag-install.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Para protektahan ang iyong data, hayaan ang Chromium na mag-alis ng mga pahintulot sa mga site na hindi mo binisita kamakailan. Hindi nito mapapahinto ang mga notification.</translation>
+ <translation id="6063093106622310249">&amp;Buksan sa Chromium</translation>
+ <translation id="6069027071882229820">Kopyahin bilang larawan</translation>
+-<translation id="6072279588547424923">Naidagdag na ang <ph name="EXTENSION_NAME" /> sa Chromium</translation>
++<translation id="4965577950144903868">Naidagdag na ang <ph name="EXTENSION_NAME" /> sa <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">I-customize at kontrolin ang Chromium. May available na update.</translation>
+ <translation id="6107893135096467929">Naka-on • Hindi ma-verify ng Chromium kung saan galing ang extension na ito</translation>
+ <translation id="611228897408671387">Iyong account sa Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_fr.xtb
++++ b/chrome/app/resources/chromium_strings_fr.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Connexion au réseau - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> est déjà connecté(e). Pour séparer votre navigation, connectez-vous à Chromium dans votre propre profil en tant que <ph name="USER_EMAIL_ADDRESS" />. Vous pourrez aussi accéder à votre liste de lecture et à d'autres données sur tous vos appareils.</translation>
+ <translation id="421369550622382712">Découvrez des applications, des jeux, des extensions et des thèmes exceptionnels pour Chromium.</translation>
+-<translation id="4217080900579554343">Pour accéder à cette extension et plus encore sur tous vos ordinateurs, connectez-vous à Chromium</translation>
++<translation id="4208355775352916209">Pour accéder à cette extension et plus encore sur tous vos ordinateurs, connectez-vous à <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Pour te protéger en ligne avec les choix de ton parent, passe au profil Chromium sur lequel tu es déjà connecté en tant que <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Annulation…</translation>
+ <translation id="4224210481850767180">L'installation a été annulée.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Pour protéger vos données, autorisez Chromium à supprimer les autorisations des sites que vous n'avez pas consultés récemment. Ne bloque pas les notifications.</translation>
+ <translation id="6063093106622310249">&amp;Ouvrir dans Chromium</translation>
+ <translation id="6069027071882229820">Copier en tant qu'image</translation>
+-<translation id="6072279588547424923">L'extension <ph name="EXTENSION_NAME" /> a été ajoutée à Chromium</translation>
++<translation id="4965577950144903868">L'extension <ph name="EXTENSION_NAME" /> a été ajoutée à <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personnalisez et contrôlez Chromium. Une mise à jour est disponible.</translation>
+ <translation id="6107893135096467929">Activée • Chromium ne peut pas vérifier d'où vient cette extension</translation>
+ <translation id="611228897408671387">Votre compte dans Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_fr-CA.xtb
++++ b/chrome/app/resources/chromium_strings_fr-CA.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Connexion au réseau – Chromium</translation>
+ <translation id="4208652172235621272">L'utilisateur (<ph name="EXISTING_USER" />) est déjà connecté. Pour maintenir votre navigation séparée, connectez-vous à votre propre profil dans Chromium en tant que <ph name="USER_EMAIL_ADDRESS" />. Vous récupérerez également votre liste de lecture et plus encore sur tous vos appareils.</translation>
+ <translation id="421369550622382712">Découvrez des applications, des jeux, des extensions et des thèmes exceptionnels conçus pour Chromium.</translation>
+-<translation id="4217080900579554343">Pour obtenir cette extension et plus sur tous vos ordinateurs, connectez-vous à Chromium</translation>
++<translation id="4208355775352916209">Pour obtenir cette extension et plus sur tous vos ordinateurs, connectez-vous à <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Pour rester en sécurité en ligne avec les choix de tes parents, passe à ton profil Chromium où tu as utilisé l'adresse <ph name="USER_EMAIL_ADDRESS" /> pour te connecter</translation>
+ <translation id="4222932583846282852">Annulation en cours…</translation>
+ <translation id="4224210481850767180">L'installation a été annulée.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Pour protéger vos données, laissez Chromium retirer les autorisations des sites que vous n'avez pas visités récemment. Cela n'arrêtera pas les notifications.</translation>
+ <translation id="6063093106622310249">&amp;Ouvrir dans Chromium</translation>
+ <translation id="6069027071882229820">Copier en tant qu'image</translation>
+-<translation id="6072279588547424923">L'extension « <ph name="EXTENSION_NAME" /> » a été ajoutée à Chromium</translation>
++<translation id="4965577950144903868">L'extension « <ph name="EXTENSION_NAME" /> » a été ajoutée à <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personnalisez et contrôlez Chromium. Une mise à jour est disponible.</translation>
+ <translation id="6107893135096467929">Activée • Chromium ne peut pas vérifier l'origine de cette extension</translation>
+ <translation id="611228897408671387">Votre compte dans Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_gl.xtb
++++ b/chrome/app/resources/chromium_strings_gl.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> (Inicio de sesión, Chromium)</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> xa ten a sesión iniciada. Se queres navegar de forma independente, inicia sesión en Chromium co teu propio perfil como <ph name="USER_EMAIL_ADDRESS" />. Tamén poderás desfrutar da lista de lectura e máis cousas dos teus dispositivos.</translation>
+ <translation id="421369550622382712">Descubre aplicacións, xogos, extensións e temas fantásticos para Chromium.</translation>
+-<translation id="4217080900579554343">Para obter esta extensión e moito máis en todos os teus ordenadores, inicia sesión en Chromium</translation>
++<translation id="4208355775352916209">Para obter esta extensión e moito máis en todos os teus ordenadores, inicia sesión en <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Para protexerte en liña coas eleccións dos teus pais, cambia ao teu perfil de Chromium, onde xa tes a sesión iniciada como <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Cancelando…</translation>
+ <translation id="4224210481850767180">Cancelouse a instalación.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Para protexer os teus datos, Chromium quita permisos dos sitios que non visitaches recentemente. Aínda así, non deixarás de recibir as notificacións.</translation>
+ <translation id="6063093106622310249">&amp;Abrir en Chromium</translation>
+ <translation id="6069027071882229820">Copiar como imaxe</translation>
+-<translation id="6072279588547424923">Engadiuse a extensión <ph name="EXTENSION_NAME" /> a Chromium</translation>
++<translation id="4965577950144903868">Engadiuse a extensión <ph name="EXTENSION_NAME" /> a <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personalizar e controlar Chromium. Hai una actualización dispoñible.</translation>
+ <translation id="6107893135096467929">Activado • Chromium non pode verificar de onde procede esta extensión</translation>
+ <translation id="611228897408671387">A túa conta en Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_gu.xtb
++++ b/chrome/app/resources/chromium_strings_gu.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - નેટવર્ક સાઇન ઇન - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> દ્વારા પહેલેથી જ સાઇન ઇન કરવામાં આવ્યું છે. તમારું બ્રાઉઝિંગ અલગ રાખવા માટે, તમારી પોતાની પ્રોફાઇલમાં Chromiumમાં <ph name="USER_EMAIL_ADDRESS" /> તરીકે સાઇન ઇન કરો. તમને તમારા બધા ડિવાઇસ પર તમારી વાંચન સૂચિ અને બીજું પણ ઘણું મળશે.</translation>
+ <translation id="421369550622382712">Chromium માટે શ્રેષ્ઠ એપ્લીકેશન્સ, રમતો, એક્સટેન્શન્સ અને થીમ્સ શોધો.</translation>
+-<translation id="4217080900579554343">તમારા બધા કમ્પ્યૂટર પર આ એક્સ્ટેન્શન અને અન્ય ઘણું બધું મેળવવા માટે Chromiumમાં સાઇન ઇન કરો</translation>
++<translation id="4208355775352916209">તમારા બધા કમ્પ્યૂટર પર આ એક્સ્ટેન્શન અને અન્ય ઘણું બધું મેળવવા માટે <ph name="PRODUCT_NAME" />માં સાઇન ઇન કરો</translation>
+ <translation id="4217972271355023382">તમારા માતાપિતાની પસંદગીઓ સાથે ઑનલાઇન વધુ સલામત રહેવા માટે, તમારી Chromium પ્રોફાઇલ પર સ્વિચ કરો, જેમાં તમે પહેલેથી <ph name="USER_EMAIL_ADDRESS" /> તરીકે સાઇન ઇન થયા છો</translation>
+ <translation id="4222932583846282852">રદ કરી રહ્યાં છીએ…</translation>
+ <translation id="4224210481850767180">ઇન્સ્ટૉલેશન રદ કરવામાં આવ્યું છે.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">તમારા ડેટાને સુરક્ષિત કરવા માટે, Chromiumને તમે તાજેતરમાં મુલાકાત લીધી ન હોય તેવી સાઇટમાંથી પરવાનગીઓ દૂર કરવા દો. નોટિફિકેશન બંધ કરવામાં આવશે નહીં.</translation>
+ <translation id="6063093106622310249">અને Chromiumમાં ખોલો</translation>
+ <translation id="6069027071882229820">છબી તરીકે કૉપિ કરો</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" />ને Chromiumમાં ઉમેરવામાં આવ્યું છે</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" />ને <ph name="PRODUCT_NAME" />માં ઉમેરવામાં આવ્યું છે</translation>
+ <translation id="6096348254544841612">Chromiumને કસ્ટમાઇઝ અને નિયંત્રિત કરો. અપડેટ ઉપલબ્ધ છે.</translation>
+ <translation id="6107893135096467929">ચાલુ • આ એક્સ્ટેન્શન ક્યાંથી આવે છે તેની ચકાસણી Chromium કરી શકતું નથી</translation>
+ <translation id="611228897408671387">Chromiumમાં તમારું એકાઉન્ટ</translation>
+--- a/chrome/app/resources/chromium_strings_hi.xtb
++++ b/chrome/app/resources/chromium_strings_hi.xtb
+@@ -322,7 +322,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - नेटवर्क में साइन इन करें - क्रोमियम</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ने पहले से साइन इन किया हुआ है. अपने ब्राउज़िंग डेटा को अलग से मैनेज करने के लिए, Chromium में अपनी प्रोफ़ाइल में <ph name="USER_EMAIL_ADDRESS" /> से साइन इन करें. इससे आपको अपने सभी डिवाइसों पर रीडिंग लिस्ट वगैरह का ऐक्सेस भी मिलेगा.</translation>
+ <translation id="421369550622382712">क्रोमियम के लिए शानदार ऐप्‍स, गेम, एक्‍सटेंशन और थीम खोजें.</translation>
+-<translation id="4217080900579554343">अपने सभी कंप्यूटर पर यह एक्सटेंशन और इसी तरह का अन्य टूल पाने के लिए, Chromium में साइन इन करें</translation>
++<translation id="4208355775352916209">अपने सभी कंप्यूटर पर यह एक्सटेंशन और इसी तरह का अन्य टूल पाने के लिए, <ph name="PRODUCT_NAME" /> में साइन इन करें</translation>
+ <translation id="4217972271355023382">अपने माता-पिता के चुने गए विकल्पों के साथ ऑनलाइन सुरक्षित रहने के लिए, अपनी Chromium प्रोफ़ाइल पर स्विच करें, जहां आपने पहले से <ph name="USER_EMAIL_ADDRESS" /> के तौर पर साइन इन किया है</translation>
+ <translation id="4222932583846282852">रद्द किया जा रहा है...</translation>
+ <translation id="4224210481850767180">इंस्टॉल करने की प्रोसेस रद्द कर दी गई है.</translation>
+@@ -496,7 +496,7 @@
+ <translation id="6058380562449900225">आपके डेटा की सुरक्षा के लिए, Chromium को उन साइटों को मिली हुई अनुमतियां हटाने दें जिन पर आपने हाल ही में विज़िट नहीं किया है. इससे सूचनाएं पाने की सुविधा बंद नहीं होती.</translation>
+ <translation id="6063093106622310249">&amp;क्रोमियम में खोलें</translation>
+ <translation id="6069027071882229820">इमेज के तौर पर कॉपी करें</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> को क्रोमियम में जोड़ा गया</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> को <ph name="PRODUCT_NAME" /> में जोड़ा गया</translation>
+ <translation id="6096348254544841612">क्रोमियम को पसंद के मुताबिक बनाएं और नियंत्रित करें. अपडेट उपलब्ध है.</translation>
+ <translation id="6107893135096467929">चालू है • Chromium इस एक्सटेंशन के सोर्स की पुष्टि नहीं कर सकता</translation>
+ <translation id="611228897408671387">Chromium में आपका खाता</translation>
+--- a/chrome/app/resources/chromium_strings_hr.xtb
++++ b/chrome/app/resources/chromium_strings_hr.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Prijava na mrežu – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> već je prijavljen/a. Da bi vaše pregledavanje ostalo odvojeno, prijavite se na Chromium na svojem profilu kao <ph name="USER_EMAIL_ADDRESS" />. Moći ćete pristupati svojem popisu za čitanje i drugim podacima na svim svojim uređajima.</translation>
+ <translation id="421369550622382712">Otkrijte sjajne aplikacije, igre, proširenja i teme za Chromium.</translation>
+-<translation id="4217080900579554343">Da biste imali ovo proširenje i druge mogućnosti na svim svojim računalima, prijavite se u Chromium</translation>
++<translation id="4208355775352916209">Da biste imali ovo proširenje i druge mogućnosti na svim svojim računalima, prijavite se u <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Za više sigurnosti online uz postavke koje su odabrali tvoji roditelji, prebaci se na profil u Chromiumu na koji si već prijavljen/prijavljena kao <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Otkazivanje...</translation>
+ <translation id="4224210481850767180">Instalacija je otkazana.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Da biste zaštitili svoje podatke, dopustite Chromiumu da ukloni dopuštenja s web-lokacija koje niste posjetili u posljednje vrijeme. Obavijesti se ne zaustavljaju.</translation>
+ <translation id="6063093106622310249">&amp;Otvori u Chromiumu</translation>
+ <translation id="6069027071882229820">Kopiraj kao sliku</translation>
+-<translation id="6072279588547424923">Proširenje <ph name="EXTENSION_NAME" /> dodano je u Chromium</translation>
++<translation id="4965577950144903868">Proširenje <ph name="EXTENSION_NAME" /> dodano je u <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Prilagodite i kontrolirajte Chromium. Dostupno je ažuriranje.</translation>
+ <translation id="6107893135096467929">Uključeno • Chromium ne može provjeriti odakle dolazi ovo proširenje</translation>
+ <translation id="611228897408671387">Vaš račun u Chromiumu</translation>
+--- a/chrome/app/resources/chromium_strings_hu.xtb
++++ b/chrome/app/resources/chromium_strings_hu.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Hálózati bejelentkezés – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> már bejelentkezett. Ha szeretné elkülöníteni böngészési tevékenységeit, jelentkezzen be a Chromiumban a saját profiljába a következő e-mail-címmel: <ph name="USER_EMAIL_ADDRESS" />. Egyebek mellett az olvasólistájához is hozzáférhet bármely eszközén.</translation>
+ <translation id="421369550622382712">Fedezzen fel nagyszerű alkalmazásokat, játékokat, bővítményeket és témákat a Chromiumhoz.</translation>
+-<translation id="4217080900579554343">Ha az összes számítógépén hozzá szeretne férni ehhez a bővítményhez és egyebekhez, jelentkezzen be a Chromiumba</translation>
++<translation id="4208355775352916209">Ha az összes számítógépén hozzá szeretne férni ehhez a bővítményhez és egyebekhez, jelentkezzen be a <ph name="PRODUCT_NAME" />ba</translation>
+ <translation id="4217972271355023382">Ha szeretnéd, hogy a szülőd által kiválasztott beállításokkal nagyobb biztonságban legyél az interneten, válts a Chromium-profilodra, amelybe már be vagy jelentkezve a következő e-mail-címmel: <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Visszavonás…</translation>
+ <translation id="4224210481850767180">A telepítés meg lett szakítva.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Adatainak védelme érdekében engedélyezze, hogy a Chromium eltávolítsa azoknak a webhelyeknek az engedélyeit, amelyeket Ön nem keresett fel mostanában. Ez nem állítja le az értesítéseket.</translation>
+ <translation id="6063093106622310249">Megnyitás Chromiumban</translation>
+ <translation id="6069027071882229820">Másolás képként</translation>
+-<translation id="6072279588547424923">A(z) <ph name="EXTENSION_NAME" /> hozzá lett adva a Chromiumhoz</translation>
++<translation id="4965577950144903868">A(z) <ph name="EXTENSION_NAME" /> hozzá lett adva a <ph name="PRODUCT_NAME" />hoz</translation>
+ <translation id="6096348254544841612">A Chromium személyre szabása és vezérlése. Van rendelkezésre álló frissítés.</translation>
+ <translation id="6107893135096467929">Be • A Chromium nem tudja ellenőrizni a bővítmény forrását</translation>
+ <translation id="611228897408671387">Az Ön fiókja a Chromiumban</translation>
+--- a/chrome/app/resources/chromium_strings_hy.xtb
++++ b/chrome/app/resources/chromium_strings_hy.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Ցանցի մուտքի էջ – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" />-ն արդեն մտել է հաշիվ։ Ձեր այցելությունների պատմությունն առանձին պահելու համար ձեր սեփական պրոֆիլում մուտք գործեք Chromium <ph name="USER_EMAIL_ADDRESS" /> հաշվով։ Ձեր ընթերցանության ցանկը և այլ տվյալները նույնպես հասանելի կլինեն ձեր բոլոր սարքերում։</translation>
+ <translation id="421369550622382712">Հավելվածների, խաղերի, ընդլայնումների և թեմաների լայն ընտրանի Chromium-ի համար:</translation>
+-<translation id="4217080900579554343">Ձեր բոլոր համակարգիչներում այս ընդլայնումը և ավելին ստանալու համար մուտք գործեք Chromium</translation>
++<translation id="4208355775352916209">Ձեր բոլոր համակարգիչներում այս ընդլայնումը և ավելին ստանալու համար մուտք գործեք <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Ձեր ծնողների ընտրած ավելի անվտանգ կարգավորումներն օգտագործելու համար անցեք Chromium պրոֆիլ, որտեղ արդեն մուտք եք գործել որպես <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Չեղարկվում է…</translation>
+ <translation id="4224210481850767180">Տեղադրումը չեղարկվել է։</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Ձեր տվյալները պաշտպանելու համար թույլ տվեք Chromium-ին հեռացնել թույլտվություններն այն կայքերից, որոնք վերջերս չեք այցելել։ Ընդ որում՝ ծանուցումները չեն անջատվի։</translation>
+ <translation id="6063093106622310249">&amp;Բացել Chromium-ում</translation>
+ <translation id="6069027071882229820">Պատճենել որպես պատկեր</translation>
+-<translation id="6072279588547424923">«<ph name="EXTENSION_NAME" />» ընդլայնումն ավելացվել է Chromium-ին</translation>
++<translation id="4965577950144903868">«<ph name="EXTENSION_NAME" />» ընդլայնումն ավելացվել է <ph name="PRODUCT_NAME" />-ին</translation>
+ <translation id="6096348254544841612">Հասանելի է Chromium-ի նոր տարբերակը։</translation>
+ <translation id="6107893135096467929">Միացված է • Chromium-ը չի կարող հաստատել այս ընդլայնման ծագումը</translation>
+ <translation id="611228897408671387">Ձեր հաշիվը Chromium-ում</translation>
+--- a/chrome/app/resources/chromium_strings_id.xtb
++++ b/chrome/app/resources/chromium_strings_id.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Login Jaringan - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> sudah login. Agar penjelajahan Anda tetap terpisah, login ke Chromium di profil Anda sendiri sebagai <ph name="USER_EMAIL_ADDRESS" />. Anda juga akan mendapatkan daftar bacaan dan data lainnya di semua perangkat Anda.</translation>
+ <translation id="421369550622382712">Temukan aplikasi, game, ekstensi, dan tema yang hebat untuk Chromium.</translation>
+-<translation id="4217080900579554343">Untuk mendapatkan ekstensi ini dan yang lainnya di semua komputer Anda, login ke Chromium</translation>
++<translation id="4208355775352916209">Untuk mendapatkan ekstensi ini dan yang lainnya di semua komputer Anda, login ke <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Agar tetap aman saat online dengan pilihan orang tuamu, beralihlah ke profil Chromium-mu, tempat kamu sudah login sebagai <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Membatalkan...</translation>
+ <translation id="4224210481850767180">Penginstalan telah dibatalkan.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Untuk melindungi data Anda, izinkan Chromium menghapus izin dari situs yang tidak Anda kunjungi baru-baru ini. Tindakan ini tidak menghentikan notifikasi.</translation>
+ <translation id="6063093106622310249">&amp;Buka di Chromium</translation>
+ <translation id="6069027071882229820">Salin sebagai gambar</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> telah ditambahkan ke Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> telah ditambahkan ke <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Sesuaikan dan kontrol Chromium. Update tersedia.</translation>
+ <translation id="6107893135096467929">Aktif • Chromium tidak dapat memverifikasi asal ekstensi ini</translation>
+ <translation id="611228897408671387">Akun Anda di Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_is.xtb
++++ b/chrome/app/resources/chromium_strings_is.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – innskráning á net – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> er þegar innskráð(ur). Til að halda vefskoðun aðskilinni skaltu skrá þig inn á Chromium með þínum eigin prófíl sem <ph name="USER_EMAIL_ADDRESS" />. Þú færð einnig leslistann þinn og fleira í öllum tækjunum þínum.</translation>
+ <translation id="421369550622382712">Uppgötvaðu frábær forrit, leiki, viðbætur og þemu fyrir Chromium.</translation>
+-<translation id="4217080900579554343">Skráðu þig inn í Chromium til að fá þessa viðbót og fleira í öllum tölvunum þínum</translation>
++<translation id="4208355775352916209">Skráðu þig inn í <ph name="PRODUCT_NAME" /> til að fá þessa viðbót og fleira í öllum tölvunum þínum</translation>
+ <translation id="4217972271355023382">Til að vera öruggari á netinu með vali foreldra þinna skaltu skipta yfir í Chromium-prófílinn þinn þar sem þú ert þegar innskráð(ur) sem <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Hættir við...</translation>
+ <translation id="4224210481850767180">Hætt hefur verið við uppsetninguna.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Til að vernda gögnin þín skaltu leyfa Chromium að fjarlægja heimildir vefsvæða sem þú hefur ekki opnað nýlega. Stöðvar ekki tilkynningar.</translation>
+ <translation id="6063093106622310249">&amp;Opna í Chromium</translation>
+ <translation id="6069027071882229820">Afrita sem mynd</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> hefur verið bætt við Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> hefur verið bætt við <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Sérstilltu og stjórnaðu Chromium. Uppfærsla er í boði.</translation>
+ <translation id="6107893135096467929">Kveikt • Chromium getur ekki staðfest hvaðan þessi viðbót kemur</translation>
+ <translation id="611228897408671387">Reikningurinn þinn í Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_it.xtb
++++ b/chrome/app/resources/chromium_strings_it.xtb
+@@ -322,7 +322,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Accesso rete - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ha già fatto l’accesso. Per mantenere separata la tua attività di navigazione, accedi a Chromium con il tuo profilo personale come <ph name="USER_EMAIL_ADDRESS" />. Potrai anche accedere all'elenco di lettura e molto altro su tutti i tuoi dispositivi.</translation>
+ <translation id="421369550622382712">Scopri app, giochi, estensioni e temi straordinari per Chromium.</translation>
+-<translation id="4217080900579554343">Accedi a Chromium per trovare questa estensione e altro su tutti i tuoi computer</translation>
++<translation id="4208355775352916209">Accedi a <ph name="PRODUCT_NAME" /> per trovare questa estensione e altro su tutti i tuoi computer</translation>
+ <translation id="4217972271355023382">Per navigare online in modo più sicuro con le scelte del tuo genitore, passa al tuo profilo Chromium dove hai già eseguito l'accesso come <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Annullamento…</translation>
+ <translation id="4224210481850767180">L'installazione è stata annullata.</translation>
+@@ -496,7 +496,7 @@
+ <translation id="6058380562449900225">Per proteggere i tuoi dati, consenti a Chromium di rimuovere le autorizzazioni dai siti che non hai visitato di recente. Le notifiche non vengono interrotte.</translation>
+ <translation id="6063093106622310249">&amp;Apri in Chromium</translation>
+ <translation id="6069027071882229820">Copia come immagine</translation>
+-<translation id="6072279588547424923">L'estensione <ph name="EXTENSION_NAME" /> è stata aggiunta a Chromium</translation>
++<translation id="4965577950144903868">L'estensione <ph name="EXTENSION_NAME" /> è stata aggiunta a <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">È disponibile un nuovo aggiornamento.</translation>
+ <translation id="6107893135096467929">On • Chromium non può verificare la provenienza dell'estensione</translation>
+ <translation id="611228897408671387">Il tuo account in Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_iw.xtb
++++ b/chrome/app/resources/chromium_strings_iw.xtb
+@@ -321,7 +321,7 @@
+ <translation id="419998258129752635">‏<ph name="PAGE_TITLE" /> – כניסה לרשת – Chromium</translation>
+ <translation id="4208652172235621272">‏החשבון של <ph name="EXISTING_USER" /> כבר מחובר. כדי לשמור על סביבת גלישה נפרדת, אפשר להיכנס ל-Chromium בפרופיל נפרד בתור <ph name="USER_EMAIL_ADDRESS" />. אפשר לקבל גם את רשימת הקריאה ופריטים נוספים בכל המכשירים.</translation>
+ <translation id="421369550622382712">‏אפליקציות, משחקים, תוספים ועיצובים מעולים בשביל Chromium.</translation>
+-<translation id="4217080900579554343">‏כדי לקבל גישה לתוסף הזה ולנתונים נוספים בכל המחשבים, צריך להיכנס ל-Chromium</translation>
++<translation id="4208355775352916209">‏כדי לקבל גישה לתוסף הזה ולנתונים נוספים בכל המחשבים, צריך להיכנס ל-<ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">‏כדי לשמור על הבטיחות אונליין בהתאם לאפשרויות שנבחרו על ידי ההורה שלך, עליך לעבור לפרופיל Chromium שבו כבר נכנסת לחשבון עם האימייל <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">מבטל…</translation>
+ <translation id="4224210481850767180">ההתקנה בוטלה.</translation>
+@@ -495,7 +495,7 @@
+ <translation id="6058380562449900225">‏כדי להגן על הנתונים שלך, כדאי לאפשר ל-Chromium להסיר הרשאות מאתרים שלא נכנסת אליהם לאחרונה. המערכת תמשיך לשלוח התראות.</translation>
+ <translation id="6063093106622310249">‏&amp;פתיחה ב-Chromium</translation>
+ <translation id="6069027071882229820">העתקה כתמונה</translation>
+-<translation id="6072279588547424923">‏<ph name="EXTENSION_NAME" /> נוסף ל-‏Chromium‏</translation>
++<translation id="4965577950144903868">‏<ph name="EXTENSION_NAME" /> נוסף ל-‏<ph name="PRODUCT_NAME" />‏</translation>
+ <translation id="6096348254544841612">‏כדי להתאים אישית את Google Chrome ולשלוט בו טוב יותר, כדאי להוריד את העדכון החדש.</translation>
+ <translation id="6107893135096467929">‏מופעל • Chromium לא יכול לאמת את מקור התוסף הזה</translation>
+ <translation id="611228897408671387">‏החשבון שלך ב-Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_ja.xtb
++++ b/chrome/app/resources/chromium_strings_ja.xtb
+@@ -322,7 +322,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - ネットワークにログイン - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> がすでにログインしています。ブラウジング環境を分ける場合は、<ph name="USER_EMAIL_ADDRESS" /> として自分用のプロフィールで Chromium にログインしてください。すべてのデバイスで同じリーディング リストなどを使用できます。</translation>
+ <translation id="421369550622382712">Chromium の優れたアプリ、ゲーム、拡張機能、テーマをぜひご利用ください。</translation>
+-<translation id="4217080900579554343">すべてのパソコンでこの拡張機能などを使用するには、Chromium にログインしてください</translation>
++<translation id="4208355775352916209">すべてのパソコンでこの拡張機能などを使用するには、<ph name="PRODUCT_NAME" /> にログインしてください</translation>
+ <translation id="4217972271355023382">保護者の方が指定した設定でインターネットをより安全に利用するには、すでに <ph name="USER_EMAIL_ADDRESS" /> としてログインしている Chromium プロフィールに切り替えてください</translation>
+ <translation id="4222932583846282852">キャンセルしています...</translation>
+ <translation id="4224210481850767180">インストールをキャンセルしました。</translation>
+@@ -494,7 +494,7 @@
+ <translation id="6058380562449900225">データを保護するため、最近アクセスしていないサイトから権限を自動で削除します。通知は停止されません。</translation>
+ <translation id="6063093106622310249">Chromium で開く(&amp;O)</translation>
+ <translation id="6069027071882229820">画像としてコピー</translation>
+-<translation id="6072279588547424923">「<ph name="EXTENSION_NAME" />」が Chromium に追加されました</translation>
++<translation id="4965577950144903868">「<ph name="EXTENSION_NAME" />」が <ph name="PRODUCT_NAME" /> に追加されました</translation>
+ <translation id="6096348254544841612">Chromium をカスタマイズしてご活用ください。アップデートが利用可能です。</translation>
+ <translation id="6107893135096467929">オン • Chromium では、この拡張機能の提供元を確認できません</translation>
+ <translation id="611228897408671387">Chromium のアカウント設定</translation>
+--- a/chrome/app/resources/chromium_strings_ka.xtb
++++ b/chrome/app/resources/chromium_strings_ka.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> — ქსელში შესვლა — Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> შესულია სისტემაში. ცალკე დათვალიერების გასაგრძელებლად შედით Chromium-ში თქვენს პირად პროფილში ანგარიშით <ph name="USER_EMAIL_ADDRESS" />. თქვენს საკითხავ სიასა და სხვა მონაცემებს თქვენს ყველა მოწყობილობაზე მიიღებთ.</translation>
+ <translation id="421369550622382712">აღმოაჩინეთ შესანიშნავი აპები, თამაშები, გაფართოებები და თემები Chromium-ისთვის.</translation>
+-<translation id="4217080900579554343">ამ გაფართოების და სხვა ერთეულების თქვენს კომპიუტერზე მისაღებად შედით Chromium-ში</translation>
++<translation id="4208355775352916209">ამ გაფართოების და სხვა ერთეულების თქვენს კომპიუტერზე მისაღებად შედით <ph name="PRODUCT_NAME" />-ში</translation>
+ <translation id="4217972271355023382">ონლაინ უსაფრთხოების დასაცავად, თქვენი მშობლის არჩევანით, გადართეთ Chromium პროფილზე, რომელშიც უკვე შესული ხართ, როგორც <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">მიმდინარეობს გაუქმება…</translation>
+ <translation id="4224210481850767180">ინსტალაცია გაუქმდა.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">თქვენი მონაცემების დაცვის მიზნით, მიეცით საშუალება Chromium-ს გააუქმოს ნებართვები საიტებს, რომლებზეც ბოლო დროს არ გადასულხართ. აღნიშნული არ გათიშავს შეტყობინებების მიღების ფუნქციას.</translation>
+ <translation id="6063093106622310249">Chromium-ში &amp;გახსნა</translation>
+ <translation id="6069027071882229820">სურათად კოპირება</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> დაემატა Chromium-ს</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> დაემატა <ph name="PRODUCT_NAME" />-ს</translation>
+ <translation id="6096348254544841612">მოირგეთ და გააკონტროლეთ Chromium. ხელმისაწვდომია განახლება.</translation>
+ <translation id="6107893135096467929">ჩართული • Chromium ვერ ადასტურებს ამ გაფართოების წარმომავლობას</translation>
+ <translation id="611228897408671387">თქვენი ანგარიში Chromium-ში</translation>
+--- a/chrome/app/resources/chromium_strings_kk.xtb
++++ b/chrome/app/resources/chromium_strings_kk.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> –Желіге кіру – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> әлдеқашан кірді. Браузерді пайдалану тарихын бөлек сақтау үшін Chromium-ге <ph name="USER_EMAIL_ADDRESS" /> ретінде жеке профиліңізбен кіріңіз. Оқу тізімі мен басқа деректер барлық құрылғыда қолжетімді болады.</translation>
+ <translation id="421369550622382712">Chromium үшін тамаша қолданбалар, ойындар мен тақырыптарды таба аласыз.</translation>
+-<translation id="4217080900579554343">Осы кеңейтімді және тағы басқасын компьютерлеріңізге орнату үшін Chromium аккаунтына кіріңіз.</translation>
++<translation id="4208355775352916209">Осы кеңейтімді және тағы басқасын компьютерлеріңізге орнату үшін <ph name="PRODUCT_NAME" /> аккаунтына кіріңіз.</translation>
+ <translation id="4217972271355023382">Ата-анаңыздың таңдауымен интернетті қауіпсіз пайдалану үшін <ph name="USER_EMAIL_ADDRESS" /> ретінде кірген Chromium профиліңізге ауысыңыз.</translation>
+ <translation id="4222932583846282852">Бас тартылуда…</translation>
+ <translation id="4224210481850767180">Орнату тоқтатылды.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Деректеріңізді қорғау үшін Chromium-ге сіз соңғы уақытта кірмеген сайттар рұқсаттарын өшіруге рұқсат беріңіз. Хабарландырулар көрсетіле береді.</translation>
+ <translation id="6063093106622310249">&amp;Chromium жүйесінде ашу</translation>
+ <translation id="6069027071882229820">Сурет түрінде көшіру</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> кеңейтімі Chromium браузеріне енгізілді</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> кеңейтімі <ph name="PRODUCT_NAME" /> браузеріне енгізілді</translation>
+ <translation id="6096348254544841612">Chromium браузерін реттеңіз және басқарыңыз. Жаңартылған нұсқа қолжетімді.</translation>
+ <translation id="6107893135096467929">Қосулы • Chromium бұл кеңейтімнің қайдан келгенін анықтай алмайды.</translation>
+ <translation id="611228897408671387">Chromium-дегі аккаунтыңыз</translation>
+--- a/chrome/app/resources/chromium_strings_km.xtb
++++ b/chrome/app/resources/chromium_strings_km.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - ការចូលបណ្ដាញ - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> បានចូល​គណនី​ស្រាប់ហើយ។ ដើម្បី​រក្សាការរុករក​របស់អ្នក​ដាច់ដោយឡែក សូម​ចូលគណនី Chromium នៅក្នុង​កម្រងព័ត៌មាន​របស់អ្នកផ្ទាល់​ជា <ph name="USER_EMAIL_ADDRESS" />។ អ្នក​ក៏នឹង​ទទួលបាន​បញ្ជីអាន​របស់អ្នក និង​អ្វីៗជា​ច្រើនទៀត​នៅលើ​ឧបករណ៍​ទាំងអស់​របស់អ្នក​ផងដែរ។</translation>
+ <translation id="421369550622382712">ស្វែងរកកម្មវិធី ហ្គេម កម្មវិធីបន្ថែម និងផ្ទៃខាងក្រោយដ៏អស្ចារ្យសម្រាប់ Chromium។</translation>
+-<translation id="4217080900579554343">ដើម្បីយក​កម្មវិធីបន្ថែម​នេះ និង​អ្វីៗជាច្រើនទៀត​នៅលើ​កុំព្យូទ័រ​ទាំងអស់​របស់អ្នក សូម​ចូលគណនី Chromium</translation>
++<translation id="4208355775352916209">ដើម្បីយក​កម្មវិធីបន្ថែម​នេះ និង​អ្វីៗជាច្រើនទៀត​នៅលើ​កុំព្យូទ័រ​ទាំងអស់​របស់អ្នក សូម​ចូលគណនី <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">ដើម្បីឱ្យកាន់តែមានសុវត្ថិភាពនៅលើអ៊ីនធឺណិតតាមរយៈជម្រើសរបស់មាតាបិតាអ្នក សូមប្ដូរទៅកម្រងព័ត៌មាន Chromium របស់អ្នក ដែលអ្នកបានចូលគណនីជា <ph name="USER_EMAIL_ADDRESS" /> រួចហើយ</translation>
+ <translation id="4222932583846282852">កំពុងបោះបង់...</translation>
+ <translation id="4224210481850767180">ការដំឡើងត្រូវបានបោះបង់។</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">ដើម្បីការពារទិន្នន័យរបស់អ្នក សូមឱ្យ Chromium ដកការអនុញ្ញាតចេញពីគេហទំព័រដែលអ្នកមិនបានចូលមើលថ្មីៗនេះ។ មិនបញ្ឈប់​ការជូនដំណឹងទេ។</translation>
+ <translation id="6063093106622310249">&amp;បើក​នៅក្នុង Chromium</translation>
+ <translation id="6069027071882229820">ចម្លង​ជារូបភាព</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> ត្រូវ​បាន​បញ្ចូល​ទៅ Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> ត្រូវ​បាន​បញ្ចូល​ទៅ <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">គ្រប់គ្រង និង​ប្ដូរ Chromium តាម​បំណង។ មាន​កំណែថ្មី​ហើយ។</translation>
+ <translation id="6107893135096467929">បើក • Chromium មិនអាចផ្ទៀងផ្ទាត់ប្រភពរបស់កម្មវិធីបន្ថែម​នេះបានទេ</translation>
+ <translation id="611228897408671387">គណនី​របស់អ្នក​នៅក្នុង Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_kn.xtb
++++ b/chrome/app/resources/chromium_strings_kn.xtb
+@@ -321,7 +321,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - ನೆಟ್‌ವರ್ಕ್ ಸೈನ್ ಇನ್ - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ಅನ್ನು ಈಗಾಗಲೇ ಸೈನ್ ಇನ್ ಮಾಡಲಾಗಿದೆ. ನಿಮ್ಮ ಬ್ರೌಸಿಂಗ್ ವಿವರಗಳನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿರಿಸಲು, Chromium ಗೆ ನಿಮ್ಮದೇ ಪ್ರೊಫೈಲ್‌ನಲ್ಲಿ <ph name="USER_EMAIL_ADDRESS" /> ಆಗಿ ಸೈನ್ ಇನ್ ಮಾಡಿ. ನಿಮ್ಮ ಎಲ್ಲಾ ಸಾಧನಗಳಲ್ಲಿ ನಿಮ್ಮ ಓದುವ ಪಟ್ಟಿ ಮತ್ತು ಇತ್ಯಾದಿಗಳನ್ನು ಸಹ ನೀವು ಪಡೆಯುತ್ತೀರಿ.</translation>
+ <translation id="421369550622382712">Chromium ಗಾಗಿ ಅದ್ಭುತ ಅಪ್ಲಿಕೇಶನ್‌‌ಗಳು, ಗೇಮ್‌ಗಳು, ಎಕ್ಸ್‌ಟೆನ್ಷನ್‌‌ಗಳು ಹಾಗೂ ಥೀಮ್‌ಗಳನ್ನು ಅನ್ವೇಷಿಸಿ.</translation>
+-<translation id="4217080900579554343">ನಿಮ್ಮ ಎಲ್ಲಾ ಕಂಪ್ಯೂಟರ್‌ಗಳಲ್ಲಿ ಈ ಎಕ್ಸ್‌ಟೆನ್ಶನ್ ಮತ್ತು ಹೆಚ್ಚಿನದನ್ನು ಪಡೆಯಲು, Chromium ಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿ</translation>
++<translation id="4208355775352916209">ನಿಮ್ಮ ಎಲ್ಲಾ ಕಂಪ್ಯೂಟರ್‌ಗಳಲ್ಲಿ ಈ ಎಕ್ಸ್‌ಟೆನ್ಶನ್ ಮತ್ತು ಹೆಚ್ಚಿನದನ್ನು ಪಡೆಯಲು, <ph name="PRODUCT_NAME" /> ಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿ</translation>
+ <translation id="4217972271355023382">ನಿಮ್ಮ ಪೋಷಕರ ಆಯ್ಕೆಗಳೊಂದಿಗೆ ಆನ್‌ಲೈನ್‌ನಲ್ಲಿ ಸುರಕ್ಷಿತವಾಗಿರಲು, ನೀವು ಈಗಾಗಲೇ ಸೈನ್ ಇನ್ ಮಾಡಿರುವ ನಿಮ್ಮ Chromium ಪ್ರೊಫೈಲ್‌ <ph name="USER_EMAIL_ADDRESS" /> ಗೆ ಬದಲಿಸಿ</translation>
+ <translation id="4222932583846282852">ರದ್ದುಗೊಳಿಸಲಾಗುತ್ತಿದೆ...</translation>
+ <translation id="4224210481850767180">ಇನ್‌ಸ್ಟಾಲೇಶನ್ ಅನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ.</translation>
+@@ -495,7 +495,7 @@
+ <translation id="6058380562449900225">ನಿಮ್ಮ ಡೇಟಾವನ್ನು ರಕ್ಷಿಸಲು, ನೀವು ಇತ್ತೀಚೆಗೆ ಭೇಟಿ ನೀಡದ ಸೈಟ್‌ಗಳಿಂದ ಅನುಮತಿಗಳನ್ನು ತೆಗೆದುಹಾಕಲು Chromium ಗೆ ಅನುಮತಿಸಿ. ನೋಟಿಫಿಕೇಶನ್‌ಗಳನ್ನು ನಿಲ್ಲಿಸುವುದಿಲ್ಲ.</translation>
+ <translation id="6063093106622310249">&amp;Chromium ನಲ್ಲಿ ತೆರೆಯಿರಿ</translation>
+ <translation id="6069027071882229820">ಚಿತ್ರದ ರೂಪದಲ್ಲಿ ಕಾಪಿ ಮಾಡಿ</translation>
+-<translation id="6072279588547424923">Chromium ಗೆ <ph name="EXTENSION_NAME" /> ಅನ್ನು ಸೇರಿಸಲಾಗಿದೆ</translation>
++<translation id="4965577950144903868"><ph name="PRODUCT_NAME" /> ಗೆ <ph name="EXTENSION_NAME" /> ಅನ್ನು ಸೇರಿಸಲಾಗಿದೆ</translation>
+ <translation id="6096348254544841612">Chromium ಅನ್ನು ಕಸ್ಟಮೈಸ್ ಮಾಡಿ ಮತ್ತು ನಿಯಂತ್ರಿಸಿ. ಅಪ್‌ಡೇಟ್ ಲಭ್ಯವಿದೆ.</translation>
+ <translation id="6107893135096467929">ಆನ್ • ಈ ಎಕ್ಸ್‌ಟೆನ್ಶನ್ ಎಲ್ಲಿಂದ ಬರುತ್ತದೆ ಎಂಬುದನ್ನು ಪರಿಶೀಲಿಸಲು Chromium ಗೆ ಸಾಧ್ಯವಿಲ್ಲ</translation>
+ <translation id="611228897408671387">Chromium ನಲ್ಲಿನ ನಿಮ್ಮ ಖಾತೆ</translation>
+--- a/chrome/app/resources/chromium_strings_ko.xtb
++++ b/chrome/app/resources/chromium_strings_ko.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - 네트워크 로그인 - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> 계정은 이미 로그인되어 있습니다. 방문 기록을 별도로 보관하려면 내 프로필에서 <ph name="USER_EMAIL_ADDRESS" /> 주소로 Chromium에 로그인하세요. 이렇게 하면 모든 기기에서 내 읽기 목록 등을 사용할 수 있습니다.</translation>
+ <translation id="421369550622382712">Chromium에 유용한 앱, 게임, 확장 프로그램, 테마를 찾아보세요.</translation>
+-<translation id="4217080900579554343">모든 컴퓨터에서 이 확장 프로그램 등을 사용하려면 Chromium에 로그인하세요.</translation>
++<translation id="4208355775352916209">모든 컴퓨터에서 이 확장 프로그램 등을 사용하려면 <ph name="PRODUCT_NAME" />에 로그인하세요.</translation>
+ <translation id="4217972271355023382">부모님의 선택을 통해 온라인에서 더 안전하게 보호하려면 이미 <ph name="USER_EMAIL_ADDRESS" />님으로 로그인되어 있는 Chromium 프로필로 전환하세요.</translation>
+ <translation id="4222932583846282852">취소 중...</translation>
+ <translation id="4224210481850767180">설치가 취소되었습니다.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">데이터를 보호하려면 최근에 방문하지 않은 사이트의 권한을 Chromium에서 삭제하도록 허용하세요. 알림은 중지되지 않습니다.</translation>
+ <translation id="6063093106622310249">&amp;Chromium에서 열기</translation>
+ <translation id="6069027071882229820">이미지로 복사</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" />이(가) Chromium에 추가됨</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" />이(가) <ph name="PRODUCT_NAME" />에 추가됨</translation>
+ <translation id="6096348254544841612">Chromium을 맞춤설정하고 제어하세요. 업데이트가 출시되었습니다.</translation>
+ <translation id="6107893135096467929">사용 중 • Chromium에서 이 확장 프로그램의 출처를 확인할 수 없습니다.</translation>
+ <translation id="611228897408671387">Chromium의 내 계정</translation>
+--- a/chrome/app/resources/chromium_strings_ky.xtb
++++ b/chrome/app/resources/chromium_strings_ky.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Тармакка кирүү – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> мурунтан эле кирип турат. Сиз серептеген нерселерди ажыратуу үчүн <ph name="USER_EMAIL_ADDRESS" /> катары өз профилиңизден Chromium'га кириңиз. Мындан тышкары, окуу тизмеңизди жана башкаларды бардык түзмөктөрүңүздө колдоно аласыз.</translation>
+ <translation id="421369550622382712">Chromium үчүн укмуш колдонмолор, оюндар, кеңейтүүлөр жана темаларды таап алыңыз.</translation>
+-<translation id="4217080900579554343">Бул кеңейтүүнү жана башкаларды бардык компьютерлериңизде колдонуу үчүн Chromium'га кириңиз</translation>
++<translation id="4208355775352916209">Бул кеңейтүүнү жана башкаларды бардык компьютерлериңизде колдонуу үчүн <ph name="PRODUCT_NAME" />'га кириңиз</translation>
+ <translation id="4217972271355023382">Интернетти ата-энең тандаган параметрлер менен коопсуз колдонуу үчүн <ph name="USER_EMAIL_ADDRESS" /> аккаунтуна кирип турган Chromium профилине которул.</translation>
+ <translation id="4222932583846282852">Жокко чыгарылууда…</translation>
+ <translation id="4224210481850767180">Орнотуу жокко чыгарылды.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Маалыматыңызды коргоо үчүн Chromium'га сиз жакында кирбеген сайттардан уруксаттарды алып салууга макулдугуңузду бериңиз. Билдирмелер өчүрүлбөйт.</translation>
+ <translation id="6063093106622310249">&amp;Chromiumда ачуу</translation>
+ <translation id="6069027071882229820">Сүрөт катары көчүрүү</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> Chromium'га кошулду</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> <ph name="PRODUCT_NAME" />'га кошулду</translation>
+ <translation id="6096348254544841612">Chromium'ду ыңгайлаштырып алып, көзөмөлдөңүз. Жаңыртуу бар.</translation>
+ <translation id="6107893135096467929">Күйүк • Chromium бул кеңейтүү кайдан алынганын текшере албайт</translation>
+ <translation id="611228897408671387">Chromium'дагы аккаунтуңуз</translation>
+--- a/chrome/app/resources/chromium_strings_lo.xtb
++++ b/chrome/app/resources/chromium_strings_lo.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - ການເຂົ້າສູ່ລະບົບເຄືອຂ່າຍ - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ເຂົ້າສູ່ລະບົບຢູ່ແລ້ວ. ເພື່ອແຍກການທ່ອງເວັບຂອງທ່ານໄວ້ຕ່າງຫາກ, ໃຫ້ເຂົ້າສູ່ລະບົບ Chromium ໃນໂປຣໄຟລ໌ຂອງທ່ານເອງດ້ວຍ <ph name="USER_EMAIL_ADDRESS" />. ນອກຈາກນີ້, ທ່ານຍັງຈະໄດ້ຮັບລາຍຊື່ການອ່ານ ແລະ ຂໍ້ມູນອື່ນໆຂອງທ່ານໃນອຸປະກອນທຸກເຄື່ອງຂອງທ່ານນຳ.</translation>
+ <translation id="421369550622382712">ຄົ້ນພົບແອັບ, ເກມ, ສ່ວນຂະຫຍາຍ ແລະ ຮູບແບບສີສັນສຳລັບ Chromium.</translation>
+-<translation id="4217080900579554343">ເພື່ອຮັບສ່ວນຂະຫຍາຍນີ້ ແລະ ອື່ນໆຢູ່ຄອມພິວເຕີທັງໝົດຂອງທ່ານ, ໃຫ້ເຂົ້າສູ່ລະບົບ Chromium</translation>
++<translation id="4208355775352916209">ເພື່ອຮັບສ່ວນຂະຫຍາຍນີ້ ແລະ ອື່ນໆຢູ່ຄອມພິວເຕີທັງໝົດຂອງທ່ານ, ໃຫ້ເຂົ້າສູ່ລະບົບ <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">ເພື່ອທ່ອງໂລກອອນລາຍຢ່າງປອດໄພຍິ່ງຂຶ້ນດ້ວຍຕົວເລືອກຂອງຜູ້ປົກຄອງຂອງທ່ານ, ໃຫ້ປ່ຽນໄປໃຊ້ໂປຣໄຟລ໌ Chromium ຂອງທ່ານທີ່ເຂົ້າສູ່ລະບົບໃນຖານະ <ph name="USER_EMAIL_ADDRESS" /> ຢູ່ກ່ອນແລ້ວ</translation>
+ <translation id="4222932583846282852">ກຳລັງຍົກເລີກ...</translation>
+ <translation id="4224210481850767180">ການຕິດຕັ້ງຖືກຍົກເລີກ.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">ເພື່ອປົກປ້ອງຂໍ້ມູນຂອງທ່ານ, ອະນຸຍາດໃຫ້ Chromium ລຶບການອະນຸຍາດອອກຈາກເວັບໄຊທີ່ທ່ານບໍ່ໄດ້ເຂົ້າເບິ່ງເມື່ອບໍ່ດົນມານີ້. ແຕ່ບໍ່ຢຸດການແຈ້ງເຕືອນ.</translation>
+ <translation id="6063093106622310249">&amp;ເປີດໃນ Chromium</translation>
+ <translation id="6069027071882229820">ສຳເນົາເປັນຮູບ</translation>
+-<translation id="6072279588547424923">ເພີ່ມ <ph name="EXTENSION_NAME" /> ໃສ່ Chromium ແລ້ວ</translation>
++<translation id="4965577950144903868">ເພີ່ມ <ph name="EXTENSION_NAME" /> ໃສ່ <ph name="PRODUCT_NAME" /> ແລ້ວ</translation>
+ <translation id="6096348254544841612">ປັບແຕ່ງ ແລະ ຄວບຄຸມ Chromium. ມີການອັບເດດແລ້ວ</translation>
+ <translation id="6107893135096467929">ເປີດ • Chromium ບໍ່ສາມາດຢັ້ງຢືນໄດ້ວ່າສ່ວນຂະຫຍາຍນີ້ມາຈາກໃສ</translation>
+ <translation id="611228897408671387">ບັນຊີຂອງທ່ານໃນ Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_lt.xtb
++++ b/chrome/app/resources/chromium_strings_lt.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635">„<ph name="PAGE_TITLE" />“ – prisijungimas prie tinklo – „Chromium“</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> jau prisijungė. Jei norite atskirti naršymą, prisijunkite prie „Chromium“ savo profilyje kaip <ph name="USER_EMAIL_ADDRESS" />. Be to, skaitymo sąrašą ir kitus duomenis pasieksite visuose įrenginiuose.</translation>
+ <translation id="421369550622382712">Atraskite puikių „Chromium“ programų, žaidimų, plėtinių ir temų.</translation>
+-<translation id="4217080900579554343">Jei norite gauti šį plėtinį ir kt. visuose kompiuteriuose, prisijunkite prie „Chromium“</translation>
++<translation id="4208355775352916209">Jei norite gauti šį plėtinį ir kt. visuose kompiuteriuose, prisijunkite prie „<ph name="PRODUCT_NAME" />“</translation>
+ <translation id="4217972271355023382">Jei norite būti saugesni internete naudodami vieno iš tėvų pasirinkimus, perjunkite į savo „Chromium“ profilį, kuriame jau esate prisijungę kaip <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Atšaukiama...</translation>
+ <translation id="4224210481850767180">Diegimas atšauktas.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Kad apsaugotumėte duomenis, leiskite „Chromium“ pašalinti svetainių, kuriose pastaruoju metu nesilankėte, leidimus. Pranešimai nesustabdomi.</translation>
+ <translation id="6063093106622310249">&amp;Atidaryti naudojant „Chromium“</translation>
+ <translation id="6069027071882229820">Kopijuoti kaip vaizdą</translation>
+-<translation id="6072279588547424923">„<ph name="EXTENSION_NAME" />“ pridėtas prie „Chromium“</translation>
++<translation id="4965577950144903868">„<ph name="EXTENSION_NAME" />“ pridėtas prie „<ph name="PRODUCT_NAME" />“</translation>
+ <translation id="6096348254544841612">Tinkinkite ir valdykite „Chromium“. Pasiekiamas naujinys.</translation>
+ <translation id="6107893135096467929">Įjungta • „Chromium“ nepavyko patvirtinti, iš kur gaunamas šis plėtinys</translation>
+ <translation id="611228897408671387">Jūsų paskyra naršyklėje „Chromium“</translation>
+--- a/chrome/app/resources/chromium_strings_lv.xtb
++++ b/chrome/app/resources/chromium_strings_lv.xtb
+@@ -322,7 +322,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> — pierakstīšanās tīklā — Chromium</translation>
+ <translation id="4208652172235621272">Jau ir pierakstījies lietotājs <ph name="EXISTING_USER" />. Lai atdalītu pārlūkošanu, pierakstieties pārlūkā Chromium savā profilā, izmantojot e-pasta adresi <ph name="USER_EMAIL_ADDRESS" />. Varēsiet arī piekļūt lasīšanas sarakstam un citiem datiem visās savās ierīcēs.</translation>
+ <translation id="421369550622382712">Atklājiet lieliskas lietotnes, spēles, paplašinājumus un motīvus, ko varat izmantot pārlūkā Chromium.</translation>
+-<translation id="4217080900579554343">Lai piekļūtu šim paplašinājumam un citiem datiem visos savos datoros, pierakstieties pārlūkā Chromium.</translation>
++<translation id="4208355775352916209">Lai piekļūtu šim paplašinājumam un citiem datiem visos savos datoros, pierakstieties pārlūkā <ph name="PRODUCT_NAME" />.</translation>
+ <translation id="4217972271355023382">Lai tiktu lietoti jūsu vecāka izvēlētie iestatījumi un jūs tiešsaistē saņemtu labāku aizsardzību, pārslēdzieties uz Chromium profilu, kurā jau pierakstījāties ar kontu <ph name="USER_EMAIL_ADDRESS" />.</translation>
+ <translation id="4222932583846282852">Notiek atcelšana...</translation>
+ <translation id="4224210481850767180">Instalēšana ir atcelta.</translation>
+@@ -496,7 +496,7 @@
+ <translation id="6058380562449900225">Lai aizsargātu savus datus, ļaujiet pārlūkā Chromium atsaukt atļaujas vietnēm, ko pēdējā laikā neesat apmeklējis (paziņojumi netiks bloķēti)</translation>
+ <translation id="6063093106622310249">&amp;Atvērt pārlūkā Chromium</translation>
+ <translation id="6069027071882229820">Kopēt kā attēlu</translation>
+-<translation id="6072279588547424923">Paplašinājums <ph name="EXTENSION_NAME" /> ir pievienots pārlūkam Chromium</translation>
++<translation id="4965577950144903868">Paplašinājums <ph name="EXTENSION_NAME" /> ir pievienots pārlūkam <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Pielāgojiet un pārvaldiet pārlūku Chromium. Ir pieejams atjauninājums.</translation>
+ <translation id="6107893135096467929">Ieslēgts • Chromium nevar pārbaudīt šī paplašinājuma izcelsmi</translation>
+ <translation id="611228897408671387">Jūsu konts pārlūkā Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_mk.xtb
++++ b/chrome/app/resources/chromium_strings_mk.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Мрежно најавување - Chromium</translation>
+ <translation id="4208652172235621272">Корисникот <ph name="EXISTING_USER" /> веќе е најавен. За да прелистувате одделно, најавете се на Chromium во вашиот профил како <ph name="USER_EMAIL_ADDRESS" />. Ќе ја добиете и вашата „Список за читање“, а и друго на сите ваши уреди.</translation>
+ <translation id="421369550622382712">Откријте одлични апликации, игри, наставки и теми за Chromium.</translation>
+-<translation id="4217080900579554343">За да ја добиете екстензијава, а и друго на сите ваши компјутери, најавете се на Chromium</translation>
++<translation id="4208355775352916209">За да ја добиете екстензијава, а и друго на сите ваши компјутери, најавете се на <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">За поголема безбедност онлајн со изборите на твојот родител, префрли се на твојот профил на Chromium каде што веќе се имаш најавено како <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Се откажува...</translation>
+ <translation id="4224210481850767180">Инсталирањето е откажано.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">За да ги заштитите вашите податоци, дозволете Chromium да ги отстрани дозволите од сајтовите што не сте ги отвориле одамна. Ова нема да ги сопре известувањата.</translation>
+ <translation id="6063093106622310249">&amp;Отвори во Chromium</translation>
+ <translation id="6069027071882229820">Копирај како слика</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> беше додадена на Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> беше додадена на <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Приспособете го и контролирајте го Chromium. Достапно е ажурирање.</translation>
+ <translation id="6107893135096467929">Вклучено • Chromium не може да потврди од каде е екстензијава</translation>
+ <translation id="611228897408671387">Вашата сметка во Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_ml.xtb
++++ b/chrome/app/resources/chromium_strings_ml.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - നെറ്റ്‌വർക്ക് സൈൻ ഇൻ - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ഇതിനകം സൈൻ ഇൻ ചെയ്‌തിട്ടുണ്ട്. നിങ്ങളുടെ ബ്രൗസിംഗ് പ്രത്യേകമായി നിലനിർത്താൻ, <ph name="USER_EMAIL_ADDRESS" /> എന്ന വിലാസത്തിൽ നിങ്ങളുടെ സ്വന്തം പ്രൊഫൈലിൽ Chromium-ലേക്ക് സൈൻ ഇൻ ചെയ്യുക. നിങ്ങളുടെ എല്ലാ ഉപകരണങ്ങളിലും വായിക്കാനുള്ളവയുടെ ലിസ്റ്റും മറ്റും ലഭിക്കുകയും ചെയ്യും.</translation>
+ <translation id="421369550622382712">Chromium-നായി മികച്ച അപ്ലിക്കേഷനുകളും വിപുലീകരണങ്ങളും തീമുകളും കണ്ടെത്തുക.</translation>
+-<translation id="4217080900579554343">ഈ വിപുലീകരണവും മറ്റും നിങ്ങളുടെ എല്ലാ കമ്പ്യൂട്ടറുകളിലും ലഭിക്കാൻ, Chromium-ലേക്ക് സൈൻ ഇൻ ചെയ്യുക</translation>
++<translation id="4208355775352916209">ഈ വിപുലീകരണവും മറ്റും നിങ്ങളുടെ എല്ലാ കമ്പ്യൂട്ടറുകളിലും ലഭിക്കാൻ, <ph name="PRODUCT_NAME" />-ലേക്ക് സൈൻ ഇൻ ചെയ്യുക</translation>
+ <translation id="4217972271355023382">നിങ്ങളുടെ രക്ഷിതാക്കളുടെ ചോയ്‌സുകൾ ഉപയോഗിച്ച് ഓൺലൈനിൽ സുരക്ഷിതരായിരിക്കാൻ, <ph name="USER_EMAIL_ADDRESS" /> ആയി ഇതിനകം സൈൻ ഇൻ ചെയ്ത നിങ്ങളുടെ Chromium പ്രൊഫൈലിലേക്ക് മാറുക</translation>
+ <translation id="4222932583846282852">റദ്ദാക്കുന്നു...</translation>
+ <translation id="4224210481850767180">ഇൻസ്റ്റാൾ ചെയ്യുന്നത് റദ്ദാക്കി.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">നിങ്ങളുടെ ഡാറ്റ പരിരക്ഷിക്കുന്നതിന്, അടുത്തിടെ സന്ദർശിച്ചിട്ടില്ലാത്ത സൈറ്റുകളിൽ നിന്നുള്ള അനുമതികൾ നീക്കം ചെയ്യാൻ Chromium-നെ അനുവദിക്കുക. അറിയിപ്പുകൾ നിർത്തുന്നില്ല.</translation>
+ <translation id="6063093106622310249">&amp;Chromium-ത്തിൽ തുറക്കുക</translation>
+ <translation id="6069027071882229820">ചിത്രം ആയി പകർത്തുക</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> Chromium-ത്തിലേക്ക് ചേർത്തു</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> <ph name="PRODUCT_NAME" />-ത്തിലേക്ക് ചേർത്തു</translation>
+ <translation id="6096348254544841612">Chromium ഇഷ്ടാനുസൃതമാക്കി നിയന്ത്രിക്കുക. അപ്‌ഡേറ്റ് ലഭ്യമാണ്.</translation>
+ <translation id="6107893135096467929">ഓണാണ് • ഈ വിപുലീകരണം എവിടെ നിന്നാണ് വരുന്നതെന്ന് Chromium-ന് പരിശോധിച്ചുറപ്പിക്കാനാകില്ല</translation>
+ <translation id="611228897408671387">Chromium-ലെ നിങ്ങളുടെ അക്കൗണ്ട്</translation>
+--- a/chrome/app/resources/chromium_strings_mn.xtb
++++ b/chrome/app/resources/chromium_strings_mn.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Сүлжээнд нэвтрэх - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> аль хэдийн нэвтэрсэн байна. Хөтчийн түүхээ тусад нь байлгахын тулд Chromium-д <ph name="USER_EMAIL_ADDRESS" />-р өөрийн профайлаар нэвтэрнэ үү. Та мөн бүх төхөөрөмж дээрээ унших жагсаалт болон бусад зүйлээ авна.</translation>
+ <translation id="421369550622382712">Chromium-д зориулсан гайхалтай апп, тоглоом, өргөтгөл болон дэлгэцийн зургуудыг олж сонирхоорой.</translation>
+-<translation id="4217080900579554343">Энэ өргөтгөл болон илүү ихийг бүх компьютер дээрээ авахын тулд Chromium-д нэвтэрнэ үү</translation>
++<translation id="4208355775352916209">Энэ өргөтгөл болон илүү ихийг бүх компьютер дээрээ авахын тулд <ph name="PRODUCT_NAME" />-д нэвтэрнэ үү</translation>
+ <translation id="4217972271355023382">Эцэг эхийнхээ сонголтуудаар онлайн орчинд илүү аюулгүй байхын тулд та <ph name="USER_EMAIL_ADDRESS" />-р хэдийн нэвтэрсэн Chromium профайл руугаа сэлгэнэ үү</translation>
+ <translation id="4222932583846282852">Цуцалж байна...</translation>
+ <translation id="4224210481850767180">Суулгах үйлдлийг цуцалсан.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Өгөгдлөө хамгаалахын тулд Chromium-д таны ойрын хугацаанд зочлоогүй сайтуудаас зөвшөөрлүүдийг хасахыг зөвшөөрнө үү. Мэдэгдлүүдийг зогсоохгүй.</translation>
+ <translation id="6063093106622310249">&amp;Chromium-д нээх</translation>
+ <translation id="6069027071882229820">Зургаар хуулах</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" />-г Chromium-д нэмсэн</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" />-г <ph name="PRODUCT_NAME" />-д нэмсэн</translation>
+ <translation id="6096348254544841612">Chromium-г тохируулж, хянана уу. Шинэчлэх боломжтой.</translation>
+ <translation id="6107893135096467929">Асаалттай • Chromium энэ өргөтгөлийг хаанаас гаралтай болохыг баталгаажуулах боломжгүй</translation>
+ <translation id="611228897408671387">Таны Chromium дахь бүртгэл</translation>
+--- a/chrome/app/resources/chromium_strings_mr.xtb
++++ b/chrome/app/resources/chromium_strings_mr.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - नेटवर्क साइन इन - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> यांनी आधीच साइन इन केले आहे. तुमचे ब्राउझिंग स्वतंत्र ठेवण्यासाठी, तुमच्या स्वतःच्या प्रोफाइलमधील Chromium मध्ये <ph name="USER_EMAIL_ADDRESS" /> म्हणून साइन इन करा. तुम्हाला तुमच्या सर्व डिव्हाइसवर तुमची वाचन सूची आणि आणखी बऱ्याच गोष्टीदेखील मिळतील.</translation>
+ <translation id="421369550622382712">Chromium साठी उत्कृष्ट ॲप्स, गेम, विस्तार आणि थीम शोधा</translation>
+-<translation id="4217080900579554343">तुमच्या सर्व काँप्युटरवर हे एक्स्टेंशन आणि आणखी बऱ्याच गोष्टी मिळवण्यासाठी, Chromium मध्ये साइन इन करा</translation>
++<translation id="4208355775352916209">तुमच्या सर्व काँप्युटरवर हे एक्स्टेंशन आणि आणखी बऱ्याच गोष्टी मिळवण्यासाठी, <ph name="PRODUCT_NAME" /> मध्ये साइन इन करा</translation>
+ <translation id="4217972271355023382">तुमच्या पालकांच्या निवडींसह ऑनलाइन अधिक सुरक्षित राहण्यासाठी, तुमच्या Chromium प्रोफाइलवर स्विच करा, जिथे तुम्ही आधीच <ph name="USER_EMAIL_ADDRESS" /> म्हणून साइन इन केले आहे</translation>
+ <translation id="4222932583846282852">रद्द करत आहे...</translation>
+ <translation id="4224210481850767180">इंस्टॉलेशन रद्द केले गेले आहे.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">तुमचा डेटा संरक्षित करण्यासाठी, तुम्ही अलीकडे भेट न दिलेल्या साइटवरील परवानग्या Chromium ला काढून टाकू द्या. सूचना थांबवल्या जात नाहीत.</translation>
+ <translation id="6063093106622310249">आणि Chromium मध्ये उघडा</translation>
+ <translation id="6069027071882229820">इमेज म्हणून कॉपी करा</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> Chromium मध्‍ये जोडण्यात आले आहे</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> <ph name="PRODUCT_NAME" /> मध्‍ये जोडण्यात आले आहे</translation>
+ <translation id="6096348254544841612">Chromium कस्टमाइझ करा आणि नियंत्रित करा. अपडेट उपलब्ध आहे.</translation>
+ <translation id="6107893135096467929">सुरू आहे • हे एक्स्टेंशन कुठून आले त्याची Chromium ला पडताळणी करता आली नाही</translation>
+ <translation id="611228897408671387">Chromium मधील तुमचे खाते</translation>
+--- a/chrome/app/resources/chromium_strings_ms.xtb
++++ b/chrome/app/resources/chromium_strings_ms.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Log Masuk Rangkaian - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> sudah log masuk. Untuk memastikan penyemakan imbas anda terpisah, log masuk ke Chromium dalam profil anda sendiri sebagai <ph name="USER_EMAIL_ADDRESS" />. Anda juga akan mendapat senarai bacaan anda dan pelbagai lagi pada semua peranti anda.</translation>
+ <translation id="421369550622382712">Temui apl, permainan, sambungan dan tema yang hebat untuk Chromium.</translation>
+-<translation id="4217080900579554343">Untuk mendapatkan sambungan ini dan pelbagai lagi pada semua komputer anda, log masuk ke Chromium</translation>
++<translation id="4208355775352916209">Untuk mendapatkan sambungan ini dan pelbagai lagi pada semua komputer anda, log masuk ke <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Untuk kekal lebih selamat dalam talian dengan pilihan ibu/bapa anda, beralih kepada profil Chromium anda yang sudah digunakan untuk log masuk sebagai <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Membatalkan…</translation>
+ <translation id="4224210481850767180">Pemasangan telah dibatalkan.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Untuk melindungi data anda, benarkan Chromium mengalih keluar kebenaran daripada laman yang belum anda lawati baru-baru ini. Tidak menghentikan pemberitahuan.</translation>
+ <translation id="6063093106622310249">&amp;Buka dalam Chromium</translation>
+ <translation id="6069027071882229820">Salin sebagai imej</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> telah ditambahkan pada Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> telah ditambahkan pada <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Sesuaikan dan kawal Chromium. Kemas kini tersedia.</translation>
+ <translation id="6107893135096467929">Hidupkan • Chromium tidak dapat mengesahkan tempat asal sambungan ini</translation>
+ <translation id="611228897408671387">Akaun anda dalam Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_my.xtb
++++ b/chrome/app/resources/chromium_strings_my.xtb
+@@ -326,7 +326,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - ကွန်ရက် လက်မှတ်ထိုးဝင်ခြင်း - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> သည် လက်မှတ်ထိုးဝင်ပြီးဖြစ်သည်။ သင်၏ ဘရောက်စ်လုပ်ခြင်းကို ခွဲခြားထားရန်အတွက် သင့်ကိုယ်ပိုင်ပရိုဖိုင်တွင် <ph name="USER_EMAIL_ADDRESS" /> အဖြစ် Chromium သို့ လက်မှတ်ထိုးဝင်ပါ။ သင့်စက်အားလုံးတွင် ဖတ်ရန်စာရင်းနှင့် အခြားအရာများကိုလည်း ရရှိပါမည်။</translation>
+ <translation id="421369550622382712">Chromium အတွက် ကောင်းသော အက်ပ် များ၊ ဂိမ်းများ၊ တိုးချဲ့လိုင်းများနှင့် အပြင်အဆင်များအား ရှာဖွေလေ့လာပါ။</translation>
+-<translation id="4217080900579554343">ကွန်ပျူတာအားလုံးတွင် ဤနောက်ဆက်တွဲနှင့် အခြားအရာများ ရယူရန် Chromium သို့ လက်မှတ်ထိုးဝင်ပါ</translation>
++<translation id="4208355775352916209">ကွန်ပျူတာအားလုံးတွင် ဤနောက်ဆက်တွဲနှင့် အခြားအရာများ ရယူရန် <ph name="PRODUCT_NAME" /> သို့ လက်မှတ်ထိုးဝင်ပါ</translation>
+ <translation id="4217972271355023382">သင့်မိဘ၏ ရွေးချယ်မှုများဖြင့် အွန်လိုင်းတွင် ပိုမိုဘေးကင်းစေရန် <ph name="USER_EMAIL_ADDRESS" /> အဖြစ် သင်လက်မှတ်ထိုးဝင်ပြီးဖြစ်သည့် Chromium ပရိုဖိုင်သို့ ပြောင်းပါ</translation>
+ <translation id="4222932583846282852">ပယ်ဖျက်နေသည်…</translation>
+ <translation id="4224210481850767180">ထည့်သွင်းမှုကို ပယ်ဖျက်ထားသည်။</translation>
+@@ -501,7 +501,7 @@
+ <translation id="6058380562449900225">သင့်ဒေတာကို ကာကွယ်ရန် လတ်တလော သင်ဝင်ကြည့်ထားခြင်း မရှိသော ဝဘ်ဆိုက်များမှ ခွင့်ပြုချက်များကို Chromium အား ဖယ်ရှားခွင့်ပြုပါ။ အကြောင်းကြားချက်များ ရပ်မသွားပါ။</translation>
+ <translation id="6063093106622310249">&amp;Chromium တွင် ဖွင့်ရန်</translation>
+ <translation id="6069027071882229820">ပုံအဖြစ် မိတ္တူကူးရန်</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> ကို Chromium သို့ ထည့်ပြီးပါပြီ</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> ကို <ph name="PRODUCT_NAME" /> သို့ ထည့်ပြီးပါပြီ</translation>
+ <translation id="6096348254544841612">Chromium ကို စိတ်ကြိုက်လုပ်ပြီး ထိန်းချုပ်ပါ။ အပ်ဒိတ် ရရှိပါပြီ။</translation>
+ <translation id="6107893135096467929">ဖွင့် • Chromium သည် ဤနောက်ဆက်တွဲ လာသည့်နေရာကို စိစစ်၍မရပါ</translation>
+ <translation id="611228897408671387">Chromium ရှိ သင့်အကောင့်</translation>
+--- a/chrome/app/resources/chromium_strings_ne.xtb
++++ b/chrome/app/resources/chromium_strings_ne.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - नेटवर्क साइन इन - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ले पहिलेदेखि नै साइन इन गर्नुभएको छ। छुट्टै ब्राउजर प्रयोग गर्न <ph name="USER_EMAIL_ADDRESS" /> मार्फत आफ्नै प्रोफाइल प्रयोग गरी Chromium मा साइन इन गर्नुहोस्। तपाईं आफ्ना सबै डिभाइसमा आफ्नो रिडिङ लिस्ट र अन्य कुराहरू पनि प्राप्त गर्नु हुने छ।</translation>
+ <translation id="421369550622382712">Chromium का लागि महान एपहरू, खेलहरू, विस्तारहरू र विषयवस्तुहरू पत्ता लगाउनुहोस्।</translation>
+-<translation id="4217080900579554343">आफ्ना सबै कम्प्युटरमा यो एक्स्टेन्सनलगायतका कुराहरू प्राप्त गर्न Chromium मा साइन इन गर्नुहोस्</translation>
++<translation id="4208355775352916209">आफ्ना सबै कम्प्युटरमा यो एक्स्टेन्सनलगायतका कुराहरू प्राप्त गर्न <ph name="PRODUCT_NAME" /> मा साइन इन गर्नुहोस्</translation>
+ <translation id="4217972271355023382">आफ्ना अभिभावकले रोजेका विकल्पहरूका सहायताले अनलाइनमा अझ सुरक्षित रहन तपाईंले <ph name="USER_EMAIL_ADDRESS" /> का रूपमा साइन इन गरिसक्नुभएको Chromium प्रोफाइल प्रयोग गर्नुहोस्</translation>
+ <translation id="4222932583846282852">रद्द गरिँदै...</translation>
+ <translation id="4224210481850767180">इन्स्टल गर्ने प्रक्रिया रद्द गरिएको छ।</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">तपाईंको जानकारीको सुरक्षार्थ Chromium लाई तपाईंले हालै नखोलेका साइटहरूलाई दिइएका अनुमति रद्द गर्न दिनुहोस्। सूचनाहरू भने प्राप्त भइराख्ने छन्।</translation>
+ <translation id="6063093106622310249">Chromium मा खोल्नुहोस्</translation>
+ <translation id="6069027071882229820">फोटोका रूपमा कपी गर्नुहोस्</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> लाई Chromium मा थपिएको छ</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> लाई <ph name="PRODUCT_NAME" /> मा थपिएको छ</translation>
+ <translation id="6096348254544841612">Chromium लाई  कस्टम बनाउने र नियन्त्रण गर्ने कार्य गर्नुहोस्। अपडेट उपलब्ध छ।</translation>
+ <translation id="6107893135096467929">अन छ • Chromium ले यो एक्स्टेन्सनको स्रोतका बारेमा पुष्टि गर्न सक्दैन</translation>
+ <translation id="611228897408671387">Chromium मा भएको तपाईंको खाता</translation>
+--- a/chrome/app/resources/chromium_strings_nl.xtb
++++ b/chrome/app/resources/chromium_strings_nl.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Inloggen bij netwerk - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> is al ingelogd. Als je je browsegegevens gescheiden wilt houden, log je in Chromium in op je eigen profiel bij als <ph name="USER_EMAIL_ADDRESS" />. Je kunt ook onder andere je leeslijst op al je apparaten gebruiken.</translation>
+ <translation id="421369550622382712">Ontdek fantastische apps, games, extensies en thema's voor Chromium.</translation>
+-<translation id="4217080900579554343">Log in bij Chromium om onder andere deze extensie te gebruiken op al je computers</translation>
++<translation id="4208355775352916209">Log in bij <ph name="PRODUCT_NAME" /> om onder andere deze extensie te gebruiken op al je computers</translation>
+ <translation id="4217972271355023382">Als je online veiliger wilt blijven met de keuzes van je ouder, wissel je naar het Chromium-profiel waarop je al bent ingelogd als <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Annuleren…</translation>
+ <translation id="4224210481850767180">De installatie is geannuleerd.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Ter bescherming van je gegevens kun je Chromium de rechten laten verwijderen voor sites die je niet recent hebt bezocht. Hiermee worden meldingen niet gestopt.</translation>
+ <translation id="6063093106622310249">&amp;Openen in Chromium</translation>
+ <translation id="6069027071882229820">Kopiëren als afbeelding</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> is toegevoegd aan Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> is toegevoegd aan <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Chromium aanpassen en beheren. Update is beschikbaar</translation>
+ <translation id="6107893135096467929">Aan • Chromium kan niet verifiëren waar deze extensie vandaan komt</translation>
+ <translation id="611228897408671387">Je account in Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_no.xtb
++++ b/chrome/app/resources/chromium_strings_no.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – nettverkspålogging – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> er allerede logget på. For å holde surfingen din atskilt, logg på Chromium i din egen profil som <ph name="USER_EMAIL_ADDRESS" />. Du får også leselisten med mer på alle enhetene dine.</translation>
+ <translation id="421369550622382712">Oppdag flotte apper, spill, utvidelser og temaer for Chromium.</translation>
+-<translation id="4217080900579554343">For å få denne utvidelsen med flere på alle datamaskinene dine, logg på Chromium</translation>
++<translation id="4208355775352916209">For å få denne utvidelsen med flere på alle datamaskinene dine, logg på <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">For å holde deg tryggere på nettet med innstillingene som forelderen din har valgt, bytt til Chromium-profilen din der du allerede er logget på som <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Avbryter …</translation>
+ <translation id="4224210481850767180">Installasjonen er avbrutt.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Du kan beskytte dataene dine ved å la Chromium fjerne tillatelser fra nettsteder du ikke har besøkt nylig. Dette stopper ikke varsler.</translation>
+ <translation id="6063093106622310249">&amp;Åpne i Chromium</translation>
+ <translation id="6069027071882229820">Kopier som bilde</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> er lagt til i Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> er lagt til i <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Tilpass og kontroller Chromium. Oppdatering er tilgjengelig.</translation>
+ <translation id="6107893135096467929">På • Chromium kan ikke bekrefte hvor denne utvidelsen kommer fra</translation>
+ <translation id="611228897408671387">Kontoen din i Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_or.xtb
++++ b/chrome/app/resources/chromium_strings_or.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - ନେଟୱାର୍କ ସାଇନ୍-ଇନ୍ - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ପୂର୍ବରୁ ସାଇନ ଇନ କରିଛନ୍ତି। ଆପଣଙ୍କ ବ୍ରାଉଜିଂକୁ ଅଲଗା ରଖିବା ପାଇଁ <ph name="USER_EMAIL_ADDRESS" /> ଭାବେ ଆପଣଙ୍କ ନିଜ ପ୍ରୋଫାଇଲରେ Chromiumରେ ସାଇନ ଇନ କରନ୍ତୁ। ଆପଣ ଆପଣଙ୍କର ସମସ୍ତ ଡିଭାଇସରେ ଆପଣଙ୍କ ପଢ଼ିବା ତାଲିକା ଏବଂ ଆହୁରି ଅନେକ କିଛି ମଧ୍ୟ ପାଇବେ।</translation>
+ <translation id="421369550622382712">Chromium ପାଇଁ ଶ୍ରେଷ୍ଠ ଆପ୍ସ, ଗେମ୍, ଏକ୍ସଟେନ୍‍ସନ୍ ଓ ଥିମ୍ ଖୋଜନ୍ତୁ।</translation>
+-<translation id="4217080900579554343">ଆପଣଙ୍କର ସମସ୍ତ କମ୍ପ୍ୟୁଟରରେ ଏହି ଏକ୍ସଟେନସନ ଏବଂ ଆହୁରି ଅନେକ କିଛି ପାଇବା ପାଇଁ, Chromiumରେ ସାଇନ ଇନ କରନ୍ତୁ</translation>
++<translation id="4208355775352916209">ଆପଣଙ୍କର ସମସ୍ତ କମ୍ପ୍ୟୁଟରରେ ଏହି ଏକ୍ସଟେନସନ ଏବଂ ଆହୁରି ଅନେକ କିଛି ପାଇବା ପାଇଁ, <ph name="PRODUCT_NAME" />ରେ ସାଇନ ଇନ କରନ୍ତୁ</translation>
+ <translation id="4217972271355023382">ତୁମ ବାପାମାଙ୍କ ପସନ୍ଦଗୁଡ଼ିକ ସହିତ ଅନଲାଇନରେ ସୁରକ୍ଷିତ ରହିବା ପାଇଁ ତୁମେ ପୂର୍ବରୁ <ph name="USER_EMAIL_ADDRESS" /> ଭାବରେ ସାଇନ ଇନ କରିଥିବା ତୁମ Chromium ପ୍ରୋଫାଇଲକୁ ସୁଇଚ କର</translation>
+ <translation id="4222932583846282852">ବାତିଲ୍ ହେଉଛି...</translation>
+ <translation id="4224210481850767180">ଇନଷ୍ଟଲେସନକୁ ବାତିଲ କରାଯାଇଛି।</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">ଆପଣଙ୍କ ଡାଟାକୁ ସୁରକ୍ଷିତ ରଖିବା ପାଇଁ Chromiumକୁ ଆପଣ ବର୍ତ୍ତମାନ ଭିଜିଟ କରିନଥିବା ସାଇଟଗୁଡ଼ିକରୁ ଅନୁମତି କାଢ଼ି ଦେବାକୁ ଦିଅନ୍ତୁ। ବିଜ୍ଞପ୍ତିଗୁଡ଼ିକୁ ବନ୍ଦ କରେ ନାହିଁ।</translation>
+ <translation id="6063093106622310249">&amp;Chromiumରେ ଖୋଲନ୍ତୁ</translation>
+ <translation id="6069027071882229820">ଇମେଜ ଭାବେ କପି କରନ୍ତୁ</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> Chromiumରେ ଯୋଗ କରାଯାଇଛି</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> <ph name="PRODUCT_NAME" />ରେ ଯୋଗ କରାଯାଇଛି</translation>
+ <translation id="6096348254544841612">Chromium କଷ୍ଟମାଇଜ୍ ଓ ନିୟନ୍ତ୍ରଣ କରନ୍ତୁ। ଅପ୍‍‍ଡେଟ୍ ଉପଲବ୍ଧ ଅଟେ।</translation>
+ <translation id="6107893135096467929">ଚାଲୁ ଅଛି • ଏହି ଏକ୍ସଟେନସନ କେଉଁଠାରୁ ଆସିଛି ତାହା Chromium ଯାଞ୍ଚ କରିପାରିବ ନାହିଁ</translation>
+ <translation id="611228897408671387">Chromiumରେ ଆପଣଙ୍କ ଆକାଉଣ୍ଟ</translation>
+--- a/chrome/app/resources/chromium_strings_pa.xtb
++++ b/chrome/app/resources/chromium_strings_pa.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - ਨੈੱਟਵਰਕ ਸਾਈਨ-ਇਨ - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ਨੇ ਪਹਿਲਾਂ ਤੋਂ ਹੀ ਸਾਈਨ-ਇਨ ਕੀਤਾ ਹੋਇਆ ਹੈ। ਆਪਣੀ ਬ੍ਰਾਊਜ਼ਿੰਗ ਨੂੰ ਵੱਖਰਾ ਰੱਖਣ ਲਈ, Chromium ਦੇ ਅੰਦਰ ਆਪਣੇ ਖੁਦ ਦੇ ਪ੍ਰੋਫਾਈਲ ਵਿੱਚ <ph name="USER_EMAIL_ADDRESS" /> ਵਜੋਂ ਸਾਈਨ-ਇਨ ਕਰੋ। ਤੁਸੀਂ ਆਪਣੇ ਸਾਰੇ ਡੀਵਾਈਸਾਂ 'ਤੇ ਆਪਣੀ ਪੜ੍ਹਨ-ਸੂਚੀ ਅਤੇ ਹੋਰ ਚੀਜ਼ਾਂ ਵੀ ਪ੍ਰਾਪਤ ਕਰ ਸਕੋਗੇ।</translation>
+ <translation id="421369550622382712">Chromium ਲਈ ਸ਼ਾਨਦਾਰ ਐਪਸ, ਗੇਮਸ, ਐਕਸਟੈਂਸ਼ਨਾਂ ਅਤੇ ਵਿਸ਼ੇ ਖੋਜੋ।</translation>
+-<translation id="4217080900579554343">ਆਪਣੇ ਸਾਰੇ ਕੰਪਿਊਟਰਾਂ 'ਤੇ ਇਹ ਐਕਸਟੈਂਸ਼ਨ ਅਤੇ ਹੋਰ ਬਹੁਤ ਕੁਝ ਪ੍ਰਾਪਤ ਕਰਨ ਲਈ, Chromium ਵਿੱਚ ਸਾਈਨ-ਇਨ ਕਰੋ</translation>
++<translation id="4208355775352916209">ਆਪਣੇ ਸਾਰੇ ਕੰਪਿਊਟਰਾਂ 'ਤੇ ਇਹ ਐਕਸਟੈਂਸ਼ਨ ਅਤੇ ਹੋਰ ਬਹੁਤ ਕੁਝ ਪ੍ਰਾਪਤ ਕਰਨ ਲਈ, <ph name="PRODUCT_NAME" /> ਵਿੱਚ ਸਾਈਨ-ਇਨ ਕਰੋ</translation>
+ <translation id="4217972271355023382">ਆਪਣੇ ਮਾਂ-ਪਿਓ ਦੀ ਚੋਣ ਵਾਲੇ ਵਿਕਲਪਾਂ ਨਾਲ ਆਨਲਾਈਨ ਸੁਰੱਖਿਅਤ ਰਹਿਣ ਲਈ, ਆਪਣੇ Chromium ਪ੍ਰੋਫਾਈਲ 'ਤੇ ਸਵਿੱਚ ਕਰੋ ਜਿੱਥੇ ਤੁਸੀਂ ਪਹਿਲਾਂ ਹੀ <ph name="USER_EMAIL_ADDRESS" /> ਵਜੋਂ ਸਾਈਨ-ਇਨ ਕੀਤਾ ਹੋਇਆ ਹੈ</translation>
+ <translation id="4222932583846282852">ਰੱਦ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ...</translation>
+ <translation id="4224210481850767180">ਸਥਾਪਨਾ ਨੂੰ ਰੱਦ ਕੀਤਾ ਗਿਆ ਹੈ।</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">ਆਪਣੇ ਡਾਟੇ ਨੂੰ ਸੁਰੱਖਿਅਤ ਕਰਨ ਲਈ, Chromium ਨੂੰ ਉਨ੍ਹਾਂ ਸਾਈਟਾਂ ਤੋਂ ਇਜਾਜ਼ਤਾਂ ਹਟਾਉਣ ਦਿਓ ਜਿਨ੍ਹਾਂ 'ਤੇ ਤੁਸੀਂ ਹਾਲ ਹੀ ਵਿੱਚ ਨਹੀਂ ਗਏ ਹੋ। ਸੂਚਨਾਵਾਂ ਨੂੰ ਨਹੀਂ ਰੋਕਦਾ ਹੈ।</translation>
+ <translation id="6063093106622310249">ਅਤੇ Chromium ਵਿੱਚ ਖੋਲ੍ਹੋ</translation>
+ <translation id="6069027071882229820">ਚਿੱਤਰ ਵਜੋਂ ਕਾਪੀ ਕਰੋ</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> ਨੂੰ Chromium ਵਿੱਚ ਸ਼ਾਮਲ ਕਰ ਦਿੱਤਾ ਗਿਆ ਹੈ</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> ਨੂੰ <ph name="PRODUCT_NAME" /> ਵਿੱਚ ਸ਼ਾਮਲ ਕਰ ਦਿੱਤਾ ਗਿਆ ਹੈ</translation>
+ <translation id="6096348254544841612">Chromium ਨੂੰ ਵਿਉਂਤਬੱਧ ਕਰਕੇ ਕੰਟਰੋਲ ਕਰੋ। ਅੱਪਡੇਟ ਉਪਲਬਧ ਹੈ।</translation>
+ <translation id="6107893135096467929">ਚਾਲੂ ਹੈ • Chromium ਇਸ ਗੱਲ ਦੀ ਪੁਸ਼ਟੀ ਨਹੀਂ ਕਰ ਸਕਦਾ ਕਿ ਇਹ ਐਕਸਟੈਂਸ਼ਨ ਕਿੱਥੋਂ ਆਉਂਦੀ ਹੈ</translation>
+ <translation id="611228897408671387">Chromium ਵਿੱਚ ਤੁਹਾਡਾ ਖਾਤਾ</translation>
+--- a/chrome/app/resources/chromium_strings_pl.xtb
++++ b/chrome/app/resources/chromium_strings_pl.xtb
+@@ -320,7 +320,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – logowanie do sieci – Chromium</translation>
+ <translation id="4208652172235621272">Konto <ph name="EXISTING_USER" /> jest już zalogowane. Aby przeglądanie dalej odbywało się osobno, zaloguj się do swojego profilu w Chromium jako <ph name="USER_EMAIL_ADDRESS" />. Będziesz też mieć dostęp do listy Do przeczytania oraz innych danych na wszystkich swoich urządzeniach.</translation>
+ <translation id="421369550622382712">Odkryj znakomite aplikacje, gry, rozszerzenia i motywy do Chromium.</translation>
+-<translation id="4217080900579554343">Aby móc korzystać z tego rozszerzenia i innych funkcji na wszystkich swoich komputerach, zaloguj się w Chromium</translation>
++<translation id="4208355775352916209">Aby móc korzystać z tego rozszerzenia i innych funkcji na wszystkich swoich komputerach, zaloguj się w <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Aby zapewnić sobie większe bezpieczeństwo online dzięki ustawieniom wybranym przez Twojego rodzica, przełącz się na swój profil Chromium, na który jesteś już zalogowany(-a) jako <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Anuluję...</translation>
+ <translation id="4224210481850767180">Instalacja została anulowana.</translation>
+@@ -494,7 +494,7 @@
+ <translation id="6058380562449900225">Aby chronić swoje dane, zezwól Chromium na usunięcie uprawnień witryn, których ostatnio nie odwiedzasz. Powiadomienia nie zostaną wyłączone.</translation>
+ <translation id="6063093106622310249">&amp;Otwórz w Chromium</translation>
+ <translation id="6069027071882229820">Skopiuj jako obraz</translation>
+-<translation id="6072279588547424923">Rozszerzenie <ph name="EXTENSION_NAME" /> zostało dodane do Chromium</translation>
++<translation id="4965577950144903868">Rozszerzenie <ph name="EXTENSION_NAME" /> zostało dodane do <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Dostosowywanie i kontrolowanie Chromium. Dostępna jest aktualizacja.</translation>
+ <translation id="6107893135096467929">Włączone • Chromium nie może sprawdzić, skąd pochodzi to rozszerzenie</translation>
+ <translation id="611228897408671387">Twoje konto w Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_pt-BR.xtb
++++ b/chrome/app/resources/chromium_strings_pt-BR.xtb
+@@ -321,7 +321,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Login na rede - Chromium</translation>
+ <translation id="4208652172235621272">A conta <ph name="EXISTING_USER" /> já está conectada. Para manter a navegação separada, faça login no Chromium no seu perfil como <ph name="USER_EMAIL_ADDRESS" />. Você também terá acesso à sua Lista de leitura e muito mais em todos os seus dispositivos.</translation>
+ <translation id="421369550622382712">Descubra ótimos aplicativos, jogos, extensões e temas para o Chromium.</translation>
+-<translation id="4217080900579554343">Para acessar essa extensão e muito mais em todos os seus computadores, faça login no Chromium</translation>
++<translation id="4208355775352916209">Para acessar essa extensão e muito mais em todos os seus computadores, faça login no <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Para usar as opções de segurança da família, mude para o perfil do Chromium em que você já fez login com a conta <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Cancelando…</translation>
+ <translation id="4224210481850767180">A instalação foi cancelada.</translation>
+@@ -495,7 +495,7 @@
+ <translation id="6058380562449900225">Para proteger seus dados, permita que o Chromium remova permissões de sites que você não visitou recentemente. Não interrompe notificações.</translation>
+ <translation id="6063093106622310249">&amp;Abrir no Chromium</translation>
+ <translation id="6069027071882229820">Copiar como imagem</translation>
+-<translation id="6072279588547424923">A extensão <ph name="EXTENSION_NAME" /> foi adicionada ao Chromium</translation>
++<translation id="4965577950144903868">A extensão <ph name="EXTENSION_NAME" /> foi adicionada ao <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personalize e controle o Chromium. Uma atualização está disponível.</translation>
+ <translation id="6107893135096467929">Ativada: o Chromium não pode conferir a origem dessa extensão</translation>
+ <translation id="611228897408671387">Sua conta no Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_pt-PT.xtb
++++ b/chrome/app/resources/chromium_strings_pt-PT.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Início de sessão na rede – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> já tem sessão iniciada. Para manter a sua navegação separada, inicie sessão no Chromium no seu perfil como <ph name="USER_EMAIL_ADDRESS" />. Também tem acesso à sua Lista de leitura e muito mais em todos os seus dispositivos.</translation>
+ <translation id="421369550622382712">Descubra aplicações, jogos, extensões e temas fantásticos para o Chromium.</translation>
+-<translation id="4217080900579554343">Para usar esta extensão e muito mais em todos os seus computadores, inicie sessão no Chromium</translation>
++<translation id="4208355775352916209">Para usar esta extensão e muito mais em todos os seus computadores, inicie sessão no <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Para teres mais segurança online com as escolhas dos teus pais, muda para o teu perfil do Chromium onde já tens sessão iniciada como <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">A cancelar…</translation>
+ <translation id="4224210481850767180">A instalação foi cancelada.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Para proteger os seus dados, permita que o Chromium remova as autorizações de sites que não visitou recentemente. Esta opção não para as notificações.</translation>
+ <translation id="6063093106622310249">&amp;Abrir no Chromium</translation>
+ <translation id="6069027071882229820">Copiar como imagem</translation>
+-<translation id="6072279588547424923">A extensão <ph name="EXTENSION_NAME" /> foi adicionada ao Chromium.</translation>
++<translation id="4965577950144903868">A extensão <ph name="EXTENSION_NAME" /> foi adicionada ao <ph name="PRODUCT_NAME" />.</translation>
+ <translation id="6096348254544841612">Personalize e controle o Chromium. Está disponível uma atualização.</translation>
+ <translation id="6107893135096467929">Ativada • O Chromium não consegue validar a origem desta extensão</translation>
+ <translation id="611228897408671387">A sua conta no Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_ro.xtb
++++ b/chrome/app/resources/chromium_strings_ro.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – conectare la rețea – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> s-a conectat deja. Pentru a separa navigarea, conectează-te la Chromium în propriul profil ca <ph name="USER_EMAIL_ADDRESS" />. În plus, vei putea accesa lista de lecturi și alte date de pe toate dispozitivele.</translation>
+ <translation id="421369550622382712">Descoperă aplicații, jocuri, extensii și teme extraordinare pentru Chromium.</translation>
+-<translation id="4217080900579554343">Pentru a accesa această extensie și altele pe toate computerele, conectează-te la Chromium</translation>
++<translation id="4208355775352916209">Pentru a accesa această extensie și altele pe toate computerele, conectează-te la <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Pentru a fi mai în siguranță online cu alegerile părintelui tău, treci la profilul Chromium în care te-ai conectat deja ca <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Se anulează…</translation>
+ <translation id="4224210481850767180">Instalarea a fost anulată.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Pentru a-ți proteja datele, permite browserului Chromium să elimine permisiunile de pe site-urile pe care nu le-ai accesat recent. Nu oprește notificările.</translation>
+ <translation id="6063093106622310249">&amp;Deschide în Chromium</translation>
+ <translation id="6069027071882229820">Copiază ca imagine</translation>
+-<translation id="6072279588547424923">Extensia <ph name="EXTENSION_NAME" /> a fost adăugată la Chromium</translation>
++<translation id="4965577950144903868">Extensia <ph name="EXTENSION_NAME" /> a fost adăugată la <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personalizează și controlează Chromium. Este disponibilă o actualizare.</translation>
+ <translation id="6107893135096467929">Activată • Chromium nu poate verifica de unde provine această extensie</translation>
+ <translation id="611228897408671387">Contul tău în Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_ru.xtb
++++ b/chrome/app/resources/chromium_strings_ru.xtb
+@@ -320,7 +320,7 @@
+ <translation id="419998258129752635">"<ph name="PAGE_TITLE" />" – вход в сеть – Chromium</translation>
+ <translation id="4208652172235621272">Активный профиль пользователя: <ph name="EXISTING_USER" />. Чтобы данные о вашей работе в браузере хранились отдельно, войдите в собственный профиль Chromium (<ph name="USER_EMAIL_ADDRESS" />). Список для чтения и другие сведения также появятся на всех ваших устройствах.</translation>
+ <translation id="421369550622382712">Широкий выбор приложений, игр, расширений и тем для Chromium.</translation>
+-<translation id="4217080900579554343">Чтобы пользоваться этим и другими расширениями на всех компьютерах, войдите в Chromium.</translation>
++<translation id="4208355775352916209">Чтобы пользоваться этим и другими расширениями на всех компьютерах, войдите в <ph name="PRODUCT_NAME" />.</translation>
+ <translation id="4217972271355023382">Чтобы тебе было безопаснее пользоваться интернетом благодаря родительским настройкам, переключись на свой профиль Chromium, где уже выполнен вход в аккаунт <ph name="USER_EMAIL_ADDRESS" />.</translation>
+ <translation id="4222932583846282852">Отмена…</translation>
+ <translation id="4224210481850767180">Установка отменена.</translation>
+@@ -494,7 +494,7 @@
+ <translation id="6058380562449900225">Чтобы защитить свои данные, разрешите Chromium отзывать разрешения у сайтов, которые вы давно не посещали. Уведомления при этом не отключаются.</translation>
+ <translation id="6063093106622310249">&amp;Открыть в Chromium</translation>
+ <translation id="6069027071882229820">Скопировать как изображение</translation>
+-<translation id="6072279588547424923">Расширение "<ph name="EXTENSION_NAME" />" добавлено в Chromium</translation>
++<translation id="4965577950144903868">Расширение "<ph name="EXTENSION_NAME" />" добавлено в <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Новая версия Chromium уже вышла!</translation>
+ <translation id="6107893135096467929">Включено • Chromium не может проверить происхождение расширения</translation>
+ <translation id="611228897408671387">Ваш аккаунт в Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_si.xtb
++++ b/chrome/app/resources/chromium_strings_si.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - ජාල පුරනය - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> දැනටමත් පුරනය වී නැත. ඔබේ බ්‍රවුස් කිරීම වෙනම තබා ගැනීමට, <ph name="USER_EMAIL_ADDRESS" /> ලෙස ඔබේම පැතිකඩෙන් Chromium හට පුරන්න. ඔබේ සියලු උපාංගවල ඔබේ කියවීම් ලැයිස්තුව සහ තවත් දේ ඔබට ලැබෙනු ඇත.</translation>
+ <translation id="421369550622382712">Chromium සඳහා විශිෂ්ට යෙදුම්, ක්‍රීඩා, දිගු සහ තේමා අනාවරණය කර ගන්න.</translation>
+-<translation id="4217080900579554343">මෙම දිගුව සහ තවත් දේ ඔබේ සියලු පරිගණකවල ලබා ගැනීමට, Chromium වෙත පුරන්න</translation>
++<translation id="4208355775352916209">මෙම දිගුව සහ තවත් දේ ඔබේ සියලු පරිගණකවල ලබා ගැනීමට, <ph name="PRODUCT_NAME" /> වෙත පුරන්න</translation>
+ <translation id="4217972271355023382">ඔබේ මාපියන්ගේ තේරීම් සමග සබැඳිව ආරක්ෂිතව සිටීමට, ඔබ <ph name="USER_EMAIL_ADDRESS" /> ලෙස දැනටමත් පුරනය වී ඇති ඔබේ Chromium පැතිකඩ වෙත මාරු වන්න</translation>
+ <translation id="4222932583846282852">අවලංගු කරමින්...</translation>
+ <translation id="4224210481850767180">ස්ථාපනය අවලංගු කර ඇත.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">ඔබේ දත්ත ආරක්ෂා කිරීම සඳහා, ඔබ මෑතක දී නොපැමිණි අඩවිවලින් අවසර ඉවත් කිරීමට Chromium හට ඉඩ දෙන්න. දැනුම්දීම් නවත්වන්නේ නැත.</translation>
+ <translation id="6063093106622310249">&amp;Chromium තුළ විවෘත කරන්න</translation>
+ <translation id="6069027071882229820">රූපය ලෙස පිටපත් කරන්න</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> Chromium වෙත එක් කර ඇත</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> <ph name="PRODUCT_NAME" /> වෙත එක් කර ඇත</translation>
+ <translation id="6096348254544841612">Chromium අභිරුචිකරණය සහ පාලනය කරන්න. යාවත්කාලීන ලද හැකිය.</translation>
+ <translation id="6107893135096467929">සක්‍රීය • Chromium හට මෙම දිගුව එන තැන සත්‍යාපන කළ නොහැක</translation>
+ <translation id="611228897408671387">Chromium හි ඔබේ ගිණුම</translation>
+--- a/chrome/app/resources/chromium_strings_sk.xtb
++++ b/chrome/app/resources/chromium_strings_sk.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – prihlásenie do siete – Chromium</translation>
+ <translation id="4208652172235621272">Používateľ <ph name="EXISTING_USER" /> je už prihlásený. Ak chcete, aby bolo vaše prehliadanie naďalej samostatné, prihláste sa vo svojom profile do prehliadača Chromium účtom <ph name="USER_EMAIL_ADDRESS" />. Vo všetkých svojich zariadeniach získate aj čitateľský zoznam a ďalšie položky.</translation>
+ <translation id="421369550622382712">Objavte skvelé aplikácie, hry, rozšírenia a motívy pre prehliadač Chromium.</translation>
+-<translation id="4217080900579554343">Ak chcete mať toto rozšírenie a ďalší obsah k dispozícii vo všetkých svojich počítačoch, prihláste sa do prehliadača Chromium</translation>
++<translation id="4208355775352916209">Ak chcete mať toto rozšírenie a ďalší obsah k dispozícii vo všetkých svojich počítačoch, prihláste sa do prehliadača <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Ak chceš zvýšiť svoju bezpečnosť na internete pomocou vybraných možností tvojho rodiča, prepni na profil Chromium, v ktorom máš už prihlásený účet <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Ruší sa...</translation>
+ <translation id="4224210481850767180">Inštalácia bola zrušená.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Povoľte prehliadaču Chromium odstraňovať povolenia z webov, ktoré ste v poslednom čase nenavštívili, a ochráňte tak svoje údaje. Upozornenia sa tým nedeaktivujú.</translation>
+ <translation id="6063093106622310249">&amp;Otvoriť v prehliadači Chromium</translation>
+ <translation id="6069027071882229820">Kopírovať ako obrázok</translation>
+-<translation id="6072279588547424923">Rozšírenie <ph name="EXTENSION_NAME" /> bolo pridané do prehliadača Chromium</translation>
++<translation id="4965577950144903868">Rozšírenie <ph name="EXTENSION_NAME" /> bolo pridané do prehliadača <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Prispôsobte si prehliadač Chromium a ovládajte ho. K dispozícii je aktualizácia.</translation>
+ <translation id="6107893135096467929">Zapnuté • Chromium nedokáže overiť, odkiaľ toto rozšírenie pochádza</translation>
+ <translation id="611228897408671387">Váš účet v prehliadači Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_sl.xtb
++++ b/chrome/app/resources/chromium_strings_sl.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Prijava v omrežje – Chromium</translation>
+ <translation id="4208652172235621272">Uporabnik <ph name="EXISTING_USER" /> je že prijavljen. Če želite ločiti brskanje, se v Chromiumu prijavite v svoj profil kot <ph name="USER_EMAIL_ADDRESS" />. V vseh svojih napravah boste imeli na voljo tudi bralni seznam in drugo.</translation>
+ <translation id="421369550622382712">Odkrijte zanimive aplikacije, igre, razširitve in teme za Chromium.</translation>
+-<translation id="4217080900579554343">Če želite dostopati do te razširitve in drugega v vseh računalnikih, se prijavite v Chromium</translation>
++<translation id="4208355775352916209">Če želite dostopati do te razširitve in drugega v vseh računalnikih, se prijavite v <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Zaradi večje varnosti v spletu s starševimi izbirami preklopi na svoj profil v Chromiumu, kjer si že prijavljen(-a) kot <ph name="USER_EMAIL_ADDRESS" />.</translation>
+ <translation id="4222932583846282852">Preklic …</translation>
+ <translation id="4224210481850767180">Namestitev je preklicana.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Zaradi zaščite podatkov dovolite Chromiumu, da odstrani dovoljenja za spletna mesta, ki jih nedavno niste obiskali. Prikazovanje obvestil se ne ustavi.</translation>
+ <translation id="6063093106622310249">&amp;Odpri v Chromiumu</translation>
+ <translation id="6069027071882229820">Kopiraj kot sliko</translation>
+-<translation id="6072279588547424923">Razširitev <ph name="EXTENSION_NAME" /> je dodana v Chromium</translation>
++<translation id="4965577950144903868">Razširitev <ph name="EXTENSION_NAME" /> je dodana v <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Prilagodite in nadzirajte Chromium. Posodobitev je na voljo.</translation>
+ <translation id="6107893135096467929">Vklopljeno • Chromium ne more preveriti, od kod izvira ta razširitev</translation>
+ <translation id="611228897408671387">Vaš račun v Chromiumu</translation>
+--- a/chrome/app/resources/chromium_strings_sq.xtb
++++ b/chrome/app/resources/chromium_strings_sq.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - identifikimi në rrjet - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> është identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chromium në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />. Do të marrësh gjithashtu listën tënde të leximit etj. në të gjitha pajisjet e tua.</translation>
+ <translation id="421369550622382712">Zbulo aplikacione, lojëra, shtesa dhe tema të mrekullueshme për Chromium.</translation>
+-<translation id="4217080900579554343">Për të marrë këtë shtesë dhe më shumë në të gjithë kompjuterët e tu, identifikohu në Chromium</translation>
++<translation id="4208355775352916209">Për të marrë këtë shtesë dhe më shumë në të gjithë kompjuterët e tu, identifikohu në <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Për të qëndruar më i sigurt online me zgjedhjet e prindit tënd, kalo te profili yt i Chromium ku je i identifikuar tashmë si <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Po e anulon...</translation>
+ <translation id="4224210481850767180">Instalimi është anuluar.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Për të mbrojtur të dhënat e tua, lejo që Chromium të heqë lejet nga sajtet që nuk i ke vizituar së fundi. Kjo nuk i ndalon njoftimet.</translation>
+ <translation id="6063093106622310249">&amp;Hape në Chromium</translation>
+ <translation id="6069027071882229820">Kopjo si imazh</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> është shtuar te Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> është shtuar te <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Personalizo dhe kontrollo Chromium. Ofrohet përditësim.</translation>
+ <translation id="6107893135096467929">Aktive • Chromium nuk mund të verifikojë se nga vjen kjo shtesë</translation>
+ <translation id="611228897408671387">Llogaria jote në Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_sr.xtb
++++ b/chrome/app/resources/chromium_strings_sr.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – пријављивање на мрежу – Chromium</translation>
+ <translation id="4208652172235621272">Корисник <ph name="EXISTING_USER" /> је већ пријављен. Да би вам прегледање било раздвојено, пријавите се у Chromium преко свог профила као <ph name="USER_EMAIL_ADDRESS" />. Моћи ћете да преузмете и листу за читање и друго на свим уређајима.</translation>
+ <translation id="421369550622382712">Откријте одличне апликације, игре, додатке и теме за Chromium.</translation>
+-<translation id="4217080900579554343">Да би вам овај додатак и други садржај били доступни на свим рачунарима, пријавите се у Chromium</translation>
++<translation id="4208355775352916209">Да би вам овај додатак и други садржај били доступни на свим рачунарима, пријавите се у <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Ако желиш већу безбедност онлајн уз изборе родитеља, пређи на свој Chromium профил на ком си већ пријављен/а као <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Отказује се...</translation>
+ <translation id="4224210481850767180">Инсталација је отказана.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Да бисте заштитили податке, дозволите да Chromium уклања дозволе са сајтова које дуже нисте посећивали. То не зауставља обавештења.</translation>
+ <translation id="6063093106622310249">&amp;Отвори у Chromium-у</translation>
+ <translation id="6069027071882229820">Копирај као слику</translation>
+-<translation id="6072279588547424923">Додатак <ph name="EXTENSION_NAME" /> је додат у Chromium</translation>
++<translation id="4965577950144903868">Додатак <ph name="EXTENSION_NAME" /> је додат у <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Прилагодите и контролишите Chromium. Доступно је ажурирање.</translation>
+ <translation id="6107893135096467929">Укључено • Chromium не може да провери одакле потиче овај додатак</translation>
+ <translation id="611228897408671387">Ваш налог у Chromium-у</translation>
+--- a/chrome/app/resources/chromium_strings_sr-Latn.xtb
++++ b/chrome/app/resources/chromium_strings_sr-Latn.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – prijavljivanje na mrežu – Chromium</translation>
+ <translation id="4208652172235621272">Korisnik <ph name="EXISTING_USER" /> je već prijavljen. Da bi vam pregledanje bilo razdvojeno, prijavite se u Chromium preko svog profila kao <ph name="USER_EMAIL_ADDRESS" />. Moći ćete da preuzmete i listu za čitanje i drugo na svim uređajima.</translation>
+ <translation id="421369550622382712">Otkrijte odlične aplikacije, igre, dodatke i teme za Chromium.</translation>
+-<translation id="4217080900579554343">Da bi vam ovaj dodatak i drugi sadržaj bili dostupni na svim računarima, prijavite se u Chromium</translation>
++<translation id="4208355775352916209">Da bi vam ovaj dodatak i drugi sadržaj bili dostupni na svim računarima, prijavite se u <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Ako želiš veću bezbednost onlajn uz izbore roditelja, pređi na svoj Chromium profil na kom si već prijavljen/a kao <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Otkazuje se...</translation>
+ <translation id="4224210481850767180">Instalacija je otkazana.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Da biste zaštitili podatke, dozvolite da Chromium uklanja dozvole sa sajtova koje duže niste posećivali. To ne zaustavlja obaveštenja.</translation>
+ <translation id="6063093106622310249">&amp;Otvori u Chromium-u</translation>
+ <translation id="6069027071882229820">Kopiraj kao sliku</translation>
+-<translation id="6072279588547424923">Dodatak <ph name="EXTENSION_NAME" /> je dodat u Chromium</translation>
++<translation id="4965577950144903868">Dodatak <ph name="EXTENSION_NAME" /> je dodat u <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Prilagodite i kontrolišite Chromium. Dostupno je ažuriranje.</translation>
+ <translation id="6107893135096467929">Uključeno • Chromium ne može da proveri odakle potiče ovaj dodatak</translation>
+ <translation id="611228897408671387">Vaš nalog u Chromium-u</translation>
+--- a/chrome/app/resources/chromium_strings_sv.xtb
++++ b/chrome/app/resources/chromium_strings_sv.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – nätverksinloggning – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> är redan inloggad. Du kan hålla isär webbinformationen genom att logga in i Chromium i din egen profil med <ph name="USER_EMAIL_ADDRESS" />. Du får även din läslista med mera på alla dina enheter.</translation>
+ <translation id="421369550622382712">Upptäck fantastiska appar, spel, tillägg och teman för Chromium.</translation>
+-<translation id="4217080900579554343">Logga in i Chromium om du vill ha det här tillägget med mera på alla dina datorer</translation>
++<translation id="4208355775352916209">Logga in i <ph name="PRODUCT_NAME" /> om du vill ha det här tillägget med mera på alla dina datorer</translation>
+ <translation id="4217972271355023382">Du kan skydda dig online med dina föräldrars val genom att byta till din Chromium-profil där du redan är inloggad som <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Avbryter …</translation>
+ <translation id="4224210481850767180">Installationen har avbrutits.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Låt Chromium ta bort behörigheter från webbplatser som du inte har besökt nyligen för att skydda din data. Detta stoppar inte aviseringar.</translation>
+ <translation id="6063093106622310249">&amp;Öppna i Chromium</translation>
+ <translation id="6069027071882229820">Kopiera som bild</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> har lagts till i Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> har lagts till i <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Anpassa och styr Chromium. En uppdatering är tillgänglig.</translation>
+ <translation id="6107893135096467929">På • Chromium kan inte verifiera var tillägget kommer från</translation>
+ <translation id="611228897408671387">Ditt konto i Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_sw.xtb
++++ b/chrome/app/resources/chromium_strings_sw.xtb
+@@ -325,7 +325,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Kuingia katika Akaunt ya Mtandao - Chromium</translation>
+ <translation id="4208652172235621272">Tayari umeingia katika akaunti ya <ph name="EXISTING_USER" />. Ili utenganishe shughuli zako za kuvinjari, ingia katika akaunti kwenye Chromium katika wasifu wako binafsi ukitumia <ph name="USER_EMAIL_ADDRESS" />. Pia utapata orodha yako ya kusoma na zaidi kwenye vifaa vyako vyote.</translation>
+ <translation id="421369550622382712">Gundua programu, michezo, viendelezi na mandhari bora ya Chromium.</translation>
+-<translation id="4217080900579554343">Ili upate kiendelezi hiki na zaidi kwenye kompyuta zako zote, ingia katika Chromium</translation>
++<translation id="4208355775352916209">Ili upate kiendelezi hiki na zaidi kwenye kompyuta zako zote, ingia katika <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Ili uendelee kulinda usalama wako mtandaoni kwa kutumia chaguo za mzazi wako, nenda kwenye wasifu wako wa Chromium ambapo tayari umeingia katika akaunti ukitumia <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Inaghairi...</translation>
+ <translation id="4224210481850767180">Mchakato wa kuweka kwenye kifaa umekatishwa.</translation>
+@@ -499,7 +499,7 @@
+ <translation id="6058380562449900225">Ili kulinda data yako, ruhusu Chromium iondoe ruhusa kwenye tovuti ambazo hujazitembelea hivi karibuni. Hali hii haikomeshi arifa.</translation>
+ <translation id="6063093106622310249">Fungua katika Chromium</translation>
+ <translation id="6069027071882229820">Nakili ikiwa picha</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> imeongezwa kwenye Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> imeongezwa kwenye <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Weka mapendeleo na udhibiti Chromium. Sasisho linapatikana.</translation>
+ <translation id="6107893135096467929">Kimewashwa • Chromium haiwezi kuthibitisha sehemu kinapotoka kiendelezi hiki</translation>
+ <translation id="611228897408671387">Akaunti yako katika Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_ta.xtb
++++ b/chrome/app/resources/chromium_strings_ta.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - நெட்வொர்க் உள்நுழைவு - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ஆக ஏற்கெனவே உள்நுழைந்துள்ளீர்கள். உங்கள் பிரவுசிங்கைத் தனிப்பட்டதாக வைத்திருக்க, Chromiumமில் <ph name="USER_EMAIL_ADDRESS" /> கணக்கின் மூலம் உங்கள் சுயவிவரத்தில் உள்நுழையுங்கள். வாசிப்புப் பட்டியலையும், மேலும் பலவற்றையும் உங்களின் எல்லாச் சாதனங்களிலும் பெறுவீர்கள்.</translation>
+ <translation id="421369550622382712">Chromiumக்கான சிறந்த ஆப்ஸ், கேம்கள், நீட்டிப்புகள் மற்றும் தீம்களைக் கண்டறியவும்.</translation>
+-<translation id="4217080900579554343">உங்களின் எல்லாக் கம்ப்யூட்டர்களிலும் இந்த நீட்டிப்பையும், மேலும் பலவற்றையும் பெற Chromiumமில் உள்நுழையுங்கள்</translation>
++<translation id="4208355775352916209">உங்களின் எல்லாக் கம்ப்யூட்டர்களிலும் இந்த நீட்டிப்பையும், மேலும் பலவற்றையும் பெற <ph name="PRODUCT_NAME" />மில் உள்நுழையுங்கள்</translation>
+ <translation id="4217972271355023382">உங்கள் பெற்றோர் தேர்வுசெய்துள்ள அமைப்புகளுடன் ஆன்லைனில் பாதுகாப்பாக இருக்க, <ph name="USER_EMAIL_ADDRESS" /> என்ற கணக்கில் ஏற்கெனவே உள்நுழைந்துள்ள Chromium சுயவிவரத்திற்கு மாறுங்கள்</translation>
+ <translation id="4222932583846282852">ரத்துசெய்கிறது...</translation>
+ <translation id="4224210481850767180">நிறுவுதல் ரத்துசெய்யப்பட்டது.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">உங்கள் தரவைப் பாதுகாக்க, நீங்கள் சமீபத்தில் பார்வையிடாத தளங்களில் உள்ள அனுமதிகளை அகற்ற Chromiumமை அனுமதியுங்கள். இது அறிவிப்புகளை நிறுத்தாது.</translation>
+ <translation id="6063093106622310249">Chromium இல் &amp;திற</translation>
+ <translation id="6069027071882229820">படமாக நகலெடு</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> என்ற நீட்டிப்பு Chromium இல் சேர்க்கப்பட்டது</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> என்ற நீட்டிப்பு <ph name="PRODUCT_NAME" /> இல் சேர்க்கப்பட்டது</translation>
+ <translation id="6096348254544841612">Chromiumஐத் தனிப்பயனாக்கி, கட்டுப்படுத்தலாம். புதுப்பிப்பு உள்ளது.</translation>
+ <translation id="6107893135096467929">இயக்கு • இந்த நீட்டிப்பு எங்கிருந்து பெறப்பட்டது என்பதை Chromiumமால் சரிபார்க்க முடியவில்லை</translation>
+ <translation id="611228897408671387">Chromiumமில் உங்கள் கணக்கு</translation>
+--- a/chrome/app/resources/chromium_strings_te.xtb
++++ b/chrome/app/resources/chromium_strings_te.xtb
+@@ -321,7 +321,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - నెట్‌వర్క్ సైన్ ఇన్ - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ఇప్పటికే సైన్ ఇన్ అయి ఉన్నారు. మీ బ్రౌజింగ్ వివరాలను విడిగా ఉంచడానికి, <ph name="USER_EMAIL_ADDRESS" />గా మీ స్వంత ప్రొఫైల్‌తో Chromiumకి సైన్ ఇన్ చేయండి. మీరు మీ డివైజ్‌లన్నింటిలో మీ చదవాల్సిన లిస్ట్‌ను, అలాగే మరిన్ని వివరాలను కూడా పొందుతారు.</translation>
+ <translation id="421369550622382712">Chromium కోసం గొప్ప యాప్‌లు, ఆటలు, ఎక్స్‌టెన్షన్‌లు మరియు థీమ్‌లను కనుగొనండి.</translation>
+-<translation id="4217080900579554343">మీ కంప్యూటర్‌లన్నింటిలో ఈ ఎక్స్‌టెన్షన్‌తో పాటు మరిన్నింటిని పొందడానికి Chromiumకు సైన్ ఇన్ చేయండి</translation>
++<translation id="4208355775352916209">మీ కంప్యూటర్‌లన్నింటిలో ఈ ఎక్స్‌టెన్షన్‌తో పాటు మరిన్నింటిని పొందడానికి <ph name="PRODUCT_NAME" />కు సైన్ ఇన్ చేయండి</translation>
+ <translation id="4217972271355023382">మీ తల్లి/తండ్రి ఛాయిస్‌లతో ఆన్‌లైన్‌లో సురక్షితంగా ఉండటానికి, మీరు ఇప్పటికే <ph name="USER_EMAIL_ADDRESS" />‌గా సైన్ ఇన్ చేసిన మీ Chromium ప్రొఫైల్‌కు మారండి</translation>
+ <translation id="4222932583846282852">రద్దు చేస్తోంది...</translation>
+ <translation id="4224210481850767180">ఇన్‌స్టాలేషన్ రద్దు చేయబడింది.</translation>
+@@ -495,7 +495,7 @@
+ <translation id="6058380562449900225">మీ డేటాను సురక్షితంగా ఉంచడానికి, మీరు ఇటీవల ఉపయోగించని సైట్‌లకు అనుమతులను తీసివేయడానికి Chromiumకు అనుమతినివ్వండి. నోటిఫికేషన్‌లు అందుతూనే ఉంటాయి.</translation>
+ <translation id="6063093106622310249">&amp;Chromiumలో తెరవండి</translation>
+ <translation id="6069027071882229820">ఇమేజ్‌గా కాపీ చేయండి</translation>
+-<translation id="6072279588547424923">Chromiumకు <ph name="EXTENSION_NAME" /> జోడించబడింది</translation>
++<translation id="4965577950144903868"><ph name="PRODUCT_NAME" />కు <ph name="EXTENSION_NAME" /> జోడించబడింది</translation>
+ <translation id="6096348254544841612">Chromiumను అనుకూలంగా మార్చండి మరియు నియంత్రించండి. అప్‌డేట్ అందుబాటులో ఉంది.</translation>
+ <translation id="6107893135096467929">ఆన్‌లో ఉంది • ఈ ఎక్స్‌టెన్షన్ ఎక్కడ నుండి వచ్చిందో Chromium వెరిఫై చేయలేదు</translation>
+ <translation id="611228897408671387">Chromiumలో మీ ఖాతా</translation>
+--- a/chrome/app/resources/chromium_strings_th.xtb
++++ b/chrome/app/resources/chromium_strings_th.xtb
+@@ -322,7 +322,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - หน้าลงชื่อเข้าใช้ของเครือข่าย - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> ลงชื่อเข้าใช้อยู่แล้ว หากต้องการแยกการท่องเว็บของคุณไว้ต่างหาก ให้ลงชื่อเข้าใช้ Chromium ในโปรไฟล์ของคุณเองด้วย <ph name="USER_EMAIL_ADDRESS" /> นอกจากนี้ คุณยังรับเรื่องรออ่านและข้อมูลอื่นๆ ในอุปกรณ์ทุกเครื่องได้ด้วย</translation>
+ <translation id="421369550622382712">พบกับแอป เกม ส่วนขยาย และธีมเด็ดๆ สำหรับ Chromium</translation>
+-<translation id="4217080900579554343">ลงชื่อเข้าใช้ Chromium เพื่อรับส่วนขยายนี้และข้อมูลอื่นๆ ในคอมพิวเตอร์ทุกเครื่อง</translation>
++<translation id="4208355775352916209">ลงชื่อเข้าใช้ <ph name="PRODUCT_NAME" /> เพื่อรับส่วนขยายนี้และข้อมูลอื่นๆ ในคอมพิวเตอร์ทุกเครื่อง</translation>
+ <translation id="4217972271355023382">หากต้องการท่องโลกออนไลน์อย่างปลอดภัยยิ่งขึ้นด้วยตัวเลือกของผู้ปกครอง ให้เปลี่ยนไปใช้โปรไฟล์ Chromium ที่คุณลงชื่อเข้าใช้ด้วย <ph name="USER_EMAIL_ADDRESS" /> อยู่แล้ว</translation>
+ <translation id="4222932583846282852">กำลังยกเลิก...</translation>
+ <translation id="4224210481850767180">ยกเลิกการติดตั้งแล้ว</translation>
+@@ -496,7 +496,7 @@
+ <translation id="6058380562449900225">ให้ Chromium นำสิทธิ์ออกจากเว็บไซต์ที่คุณไม่ได้เข้าชมเมื่อเร็วๆ นี้เพื่อปกป้องข้อมูลของคุณ การนำสิทธิ์ออกจะไม่หยุดการแจ้งเตือน</translation>
+ <translation id="6063093106622310249">&amp;เปิดใน Chromium</translation>
+ <translation id="6069027071882229820">คัดลอกเป็นภาพ</translation>
+-<translation id="6072279588547424923">เพิ่ม <ph name="EXTENSION_NAME" /> ลงใน Chromium แล้ว</translation>
++<translation id="4965577950144903868">เพิ่ม <ph name="EXTENSION_NAME" /> ลงใน <ph name="PRODUCT_NAME" /> แล้ว</translation>
+ <translation id="6096348254544841612">ปรับแต่งและควบคุม Chromium มีการอัปเดต</translation>
+ <translation id="6107893135096467929">เปิด • Chromium ยืนยันไม่ได้ว่าส่วนขยายนี้มาจากไหน</translation>
+ <translation id="611228897408671387">บัญชีของคุณใน Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_tr.xtb
++++ b/chrome/app/resources/chromium_strings_tr.xtb
+@@ -320,7 +320,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Ağda Oturum Açın - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> zaten oturum açmış durumda. Göz atma işlemlerinizi ayrı tutmak için Chromium'da kendi profilinizde <ph name="USER_EMAIL_ADDRESS" /> olarak oturum açın. Ayrıca, tüm cihazlarınızdaki okuma listenize ve diğer öğelere de erişebilirsiniz.</translation>
+ <translation id="421369550622382712">Chromium'a özgü harika uygulamaları, oyunları, uzantıları ve temaları keşfedin.</translation>
+-<translation id="4217080900579554343">Bu uzantıya ve diğer öğelerinize tüm bilgisayarlarınızda erişmek için Chromium'da oturum açın</translation>
++<translation id="4208355775352916209">Bu uzantıya ve diğer öğelerinize tüm bilgisayarlarınızda erişmek için <ph name="PRODUCT_NAME" />'da oturum açın</translation>
+ <translation id="4217972271355023382">Anne veya babanızın seçimleriyle internette daha güvende olmak için <ph name="USER_EMAIL_ADDRESS" /> olarak oturum açtığınız Chromium profilinize geçin.</translation>
+ <translation id="4222932583846282852">İptal ediliyor...</translation>
+ <translation id="4224210481850767180">Yükleme işlemi iptal edildi.</translation>
+@@ -494,7 +494,7 @@
+ <translation id="6058380562449900225">Verilerinizin korunması için Chromium'un, yakın zamanda ziyaret etmediğiniz sitelerin izinlerini kaldırmasına izin verin. Bu işlem, bildirimleri durdurmaz.</translation>
+ <translation id="6063093106622310249">&amp;Chromium'da aç</translation>
+ <translation id="6069027071882229820">Resim olarak kopyala</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> Chromium'a eklendi</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> <ph name="PRODUCT_NAME" />'a eklendi</translation>
+ <translation id="6096348254544841612">Chromium'u özelleştirin ve kontrol edin. Güncelleme mevcut.</translation>
+ <translation id="6107893135096467929">Açık • Chromium, bu uzantının kaynağını doğrulayamıyor</translation>
+ <translation id="611228897408671387">Chromium'daki hesabınız</translation>
+--- a/chrome/app/resources/chromium_strings_uk.xtb
++++ b/chrome/app/resources/chromium_strings_uk.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Вхід у мережу – Chromium</translation>
+ <translation id="4208652172235621272">Ви вже ввійшли в обліковий запис <ph name="EXISTING_USER" />. Щоб переглядати вебсторінки окремо, увійдіть у свій профіль у Chromium як <ph name="USER_EMAIL_ADDRESS" />. Ви також отримаєте доступ до списку читання й інших даних на всіх своїх пристроях.</translation>
+ <translation id="421369550622382712">Знаходьте чудові додатки, ігри, розширення й теми для Chromium.</translation>
+-<translation id="4217080900579554343">Щоб отримати доступ до цього розширення й інших даних на всіх комп’ютерах, увійдіть у Chromium</translation>
++<translation id="4208355775352916209">Щоб отримати доступ до цього розширення й інших даних на всіх комп’ютерах, увійдіть у <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Щоб користуватися безпечнішими налаштуваннями, які вибрали твої батьки, перейди в профіль Chromium, у який уже виконано вхід за допомогою електронної адреси <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Скасування…</translation>
+ <translation id="4224210481850767180">Встановлення скасовано.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Щоб захистити ваші дані, дозвольте Chromium скасовувати дозволи для сайтів, які ви останнім часом не відвідували. Сповіщення все одно надходитимуть.</translation>
+ <translation id="6063093106622310249">&amp;Відкрити в Chromium</translation>
+ <translation id="6069027071882229820">Копіювати як зображення</translation>
+-<translation id="6072279588547424923">Розширення <ph name="EXTENSION_NAME" /> додано в Chromium</translation>
++<translation id="4965577950144903868">Розширення <ph name="EXTENSION_NAME" /> додано в <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Налаштуйте й контролюйте Chromium. Доступне оновлення.</translation>
+ <translation id="6107893135096467929">Увімкнено • Chromium не може перевірити, звідки походить це розширення</translation>
+ <translation id="611228897408671387">Ваш обліковий запис у Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_ur.xtb
++++ b/chrome/app/resources/chromium_strings_ur.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635">‏<ph name="PAGE_TITLE" /> - نیٹ ورک سائن ان - Chromium</translation>
+ <translation id="4208652172235621272">‏‫<ph name="EXISTING_USER" /> پہلے سے ہی سائن ان ہے۔ اپنی براؤزنگ کو الگ رکھنے کے لیے، اپنی پروفائل میں Chromium میں بطور <ph name="USER_EMAIL_ADDRESS" /> سائن ان کریں۔ آپ کو اپنے تمام آلات پر اپنی پڑھنے کی فہرست اور مزید چیزیں بھی مل جائیں گی۔</translation>
+ <translation id="421369550622382712">‏Chromium کیلئے زبردست ایپس، گیمز، ایکسٹینشنز اور تھیمز دریافت کریں۔</translation>
+-<translation id="4217080900579554343">‏اپنے تمام کمپیوٹرز پر یہ ایکسٹینشن اور مزید حاصل کرنے کے لیے، Chromium میں سائن ان کریں</translation>
++<translation id="4208355775352916209">‏اپنے تمام کمپیوٹرز پر یہ ایکسٹینشن اور مزید حاصل کرنے کے لیے، <ph name="PRODUCT_NAME" /> میں سائن ان کریں</translation>
+ <translation id="4217972271355023382">‏اپنے والدین کے اختیارات کے ساتھ آن لائن محفوظ رہنے کے لیے اپنی Chromium پروفائل پر سوئچ کریں جہاں آپ پہلے سے ہی بطور <ph name="USER_EMAIL_ADDRESS" /> سائن ان ہیں</translation>
+ <translation id="4222932583846282852">منسوخ ہو رہا ہے...</translation>
+ <translation id="4224210481850767180">انسٹالیشن کو منسوخ کر دیا گیا۔</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">‏اپنے ڈیٹا کی تحفظ کے لیے، Chromium کو ان سائٹس سے اجازتیں ہٹانے کی اجازت دیں جن پر آپ حال ہی میں نہیں گئے ہیں۔ اس سے اطلاعات بند نہیں ہوتی ہیں۔</translation>
+ <translation id="6063093106622310249">‏Chromium میں &amp;کھولیں</translation>
+ <translation id="6069027071882229820">بطور تصویر کاپی کریں</translation>
+-<translation id="6072279588547424923">‏<ph name="EXTENSION_NAME" /> کو Chromium میں شامل کر دیا گیا ہے</translation>
++<translation id="4965577950144903868">‏<ph name="EXTENSION_NAME" /> کو <ph name="PRODUCT_NAME" /> میں شامل کر دیا گیا ہے</translation>
+ <translation id="6096348254544841612">‏Chromium کو حسب ضروت بنائیں اور اسے کنٹرول کریں۔ اپ ڈیٹ دستیاب ہے۔</translation>
+ <translation id="6107893135096467929">‏آن • Chromium اس بات کی تصدیق نہیں کر سکتا کہ یہ ایکسٹینشن کہاں سے آتی ہے</translation>
+ <translation id="611228897408671387">‏‫Chromium میں آپ کا اکاؤنٹ</translation>
+--- a/chrome/app/resources/chromium_strings_uz.xtb
++++ b/chrome/app/resources/chromium_strings_uz.xtb
+@@ -320,7 +320,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Tarmoqqa kirish - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> hisobiga allaqachon kirilgan. Internetni alohida kezish uchun Chromiumga shaxsiy profilingiz (<ph name="USER_EMAIL_ADDRESS" />) orqali kiring. Shuningdek, saqlangan sahifalar va boshqa maʼlumotlardan barcha qurilmalarda foydalana olasiz.</translation>
+ <translation id="421369550622382712">Chromium uchun zo‘r ilovalar, o‘yinlar va kengaytmalar bilan tanishing.</translation>
+-<translation id="4217080900579554343">Bu va boshqa kengaytmalardan barcha kompyuterlarda foydalanish uchun Chromiumga kiring</translation>
++<translation id="4208355775352916209">Bu va boshqa kengaytmalardan barcha kompyuterlarda foydalanish uchun <ph name="PRODUCT_NAME" />ga kiring</translation>
+ <translation id="4217972271355023382">Ota-onangiz belgilagan sozlamalar asosida internetni xavfsiz kezishingiz uchun <ph name="USER_EMAIL_ADDRESS" /> hisobiga kirilgan Chromium profilingizga almashing</translation>
+ <translation id="4222932583846282852">Bekor qilinmoqda...</translation>
+ <translation id="4224210481850767180">Oʻrnatish bekor qilindi.</translation>
+@@ -494,7 +494,7 @@
+ <translation id="6058380562449900225">Maʼlumotlaringizni himoyalash maqsadida Chromium brauzeriga uzoq vaqt kirmagan saytlardan ruxsatlarni olib tashlashi uchun ruxsat bering. Bildirishnomalar kelishi davom etadi.</translation>
+ <translation id="6063093106622310249">&amp;Chromiumda ochish</translation>
+ <translation id="6069027071882229820">Rasm sifatida nusxalash</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> kengaytmasi Chromiumga o‘rnatildi</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> kengaytmasi <ph name="PRODUCT_NAME" />ga o‘rnatildi</translation>
+ <translation id="6096348254544841612">Chromium uchun yangilanish chiqdi.</translation>
+ <translation id="6107893135096467929">Yoniq • Chromium bu kengaytma manbasini tekshira olmadi</translation>
+ <translation id="611228897408671387">Chromiumdagi hisobingiz</translation>
+--- a/chrome/app/resources/chromium_strings_vi.xtb
++++ b/chrome/app/resources/chromium_strings_vi.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> – Đăng nhập vào mạng – Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" /> đã đăng nhập. Để tách biệt hoạt động duyệt web của bạn, hãy đăng nhập vào Chromium bằng hồ sơ của riêng bạn qua địa chỉ <ph name="USER_EMAIL_ADDRESS" />. Bạn cũng có thể sử dụng danh sách đọc và nhiều nội dung khác trên mọi thiết bị của mình.</translation>
+ <translation id="421369550622382712">Khám phá các ứng dụng, trò chơi, tiện ích và chủ đề tuyệt vời cho Chromium.</translation>
+-<translation id="4217080900579554343">Để sử dụng tiện ích này và các tiện ích khác trên tất cả máy tính của bạn, hãy đăng nhập vào Chromium</translation>
++<translation id="4208355775352916209">Để sử dụng tiện ích này và các tiện ích khác trên tất cả máy tính của bạn, hãy đăng nhập vào <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Để giúp bạn an toàn hơn trên mạng với các lựa chọn của cha mẹ, hãy chuyển sang hồ sơ Chromium mà bạn đã đăng nhập bằng <ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Đang hủy...</translation>
+ <translation id="4224210481850767180">Quá trình cài đặt đã bị huỷ.</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">Để bảo vệ dữ liệu của bạn, hãy cho phép Chromium loại bỏ quyền khỏi các trang web mà gần đây bạn không truy cập. Bạn sẽ vẫn nhận được thông báo.</translation>
+ <translation id="6063093106622310249">&amp;Mở trong Chromium</translation>
+ <translation id="6069027071882229820">Sao chép dưới dạng hình ảnh</translation>
+-<translation id="6072279588547424923"><ph name="EXTENSION_NAME" /> đã được thêm vào Chromium</translation>
++<translation id="4965577950144903868"><ph name="EXTENSION_NAME" /> đã được thêm vào <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Tùy chỉnh và kiểm soát Chromium. Đã có bản cập nhật.</translation>
+ <translation id="6107893135096467929">Bật • Chromium không thể xác minh nguồn gốc của tiện ích này</translation>
+ <translation id="611228897408671387">Tài khoản của bạn trong Chromium</translation>
+--- a/chrome/app/resources/chromium_strings_zh-CN.xtb
++++ b/chrome/app/resources/chromium_strings_zh-CN.xtb
+@@ -323,7 +323,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - 网络登录 - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" />已登录。若要分开保存您的浏览数据，请使用您自己的个人资料 (<ph name="USER_EMAIL_ADDRESS" />) 登录 Chromium。登录后，您还可在所有设备上获取阅读清单等内容。</translation>
+ <translation id="421369550622382712">在这里，您可以找到适用于 Chromium 的精彩应用、游戏、扩展程序和主题背景。</translation>
+-<translation id="4217080900579554343">若要在您的所有计算机上使用此扩展程序等，请登录 Chromium</translation>
++<translation id="4208355775352916209">若要在您的所有计算机上使用此扩展程序等，请登录 <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">若要使用家长选择的设置更安全地上网，请切换到你已用 <ph name="USER_EMAIL_ADDRESS" /> 身份登录的 Chromium 资料</translation>
+ <translation id="4222932583846282852">正在取消…</translation>
+ <translation id="4224210481850767180">已取消安装。</translation>
+@@ -497,7 +497,7 @@
+ <translation id="6058380562449900225">为保护您的数据，对于您近期未访问的网站，请允许 Chromium 移除网站权限。此操作不会停用通知功能。</translation>
+ <translation id="6063093106622310249">在 Chromium 中打开(&amp;O)</translation>
+ <translation id="6069027071882229820">复制为图片</translation>
+-<translation id="6072279588547424923">“<ph name="EXTENSION_NAME" />”已添加到 Chromium</translation>
++<translation id="4965577950144903868">“<ph name="EXTENSION_NAME" />”已添加到 <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">有可用的更新。欢迎自定义和控制 Chromium。</translation>
+ <translation id="6107893135096467929">已开启 • Chromium 无法验证此扩展程序的来源</translation>
+ <translation id="611228897408671387">设置 Chromium 账号</translation>
+--- a/chrome/app/resources/chromium_strings_zh-HK.xtb
++++ b/chrome/app/resources/chromium_strings_zh-HK.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - 網絡登入 - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" />已登入。如要分開保存你的瀏覽資料，請在 Chromium 登入你的個人檔案 (<ph name="USER_EMAIL_ADDRESS" />)。你也可在你的所有裝置上取用閱讀清單及其他內容。</translation>
+ <translation id="421369550622382712">為您的 Chromium 探索各種實用有趣的應用程式、遊戲、擴充功能和主題。</translation>
+-<translation id="4217080900579554343">如要在所有電腦上使用此擴充程式和其他擴充程式，請登入 Chromium</translation>
++<translation id="4208355775352916209">如要在所有電腦上使用此擴充程式和其他擴充程式，請登入 <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">如要按家長所選設定加強網上安全，請切換至你以 <ph name="USER_EMAIL_ADDRESS" /> 登入的 Chromium 設定檔</translation>
+ <translation id="4222932583846282852">正在取消…</translation>
+ <translation id="4224210481850767180">安裝已取消。</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">為保護你的資料，請允許 Chromium 從你最近未瀏覽的網站移除權限。這不會停止通知。</translation>
+ <translation id="6063093106622310249">在 Chromium 中開啟</translation>
+ <translation id="6069027071882229820">複製為圖像</translation>
+-<translation id="6072279588547424923">已將 <ph name="EXTENSION_NAME" /> 加到 Chromium</translation>
++<translation id="4965577950144903868">已將 <ph name="EXTENSION_NAME" /> 加到 <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">自訂和管理 Chromium。有可用的更新。</translation>
+ <translation id="6107893135096467929">已開啟 • Chromium 無法驗證此擴充程式的來源</translation>
+ <translation id="611228897408671387">你在 Chromium 的帳戶</translation>
+--- a/chrome/app/resources/chromium_strings_zh-TW.xtb
++++ b/chrome/app/resources/chromium_strings_zh-TW.xtb
+@@ -322,7 +322,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - 網路登入 - Chromium</translation>
+ <translation id="4208652172235621272"><ph name="EXISTING_USER" />目前已登入。如果想分開儲存你的瀏覽資料，請在 Chromium 中登入自己的設定檔 (<ph name="USER_EMAIL_ADDRESS" />)。你還能在所有裝置上存取閱讀清單和其他資料。</translation>
+ <translation id="421369550622382712">探索 Chromium 專用的優質應用程式、遊戲、擴充功能和主題。</translation>
+-<translation id="4217080900579554343">如要在所有電腦上使用這個擴充功能及其他擴充功能，請登入 Chromium</translation>
++<translation id="4208355775352916209">如要在所有電腦上使用這個擴充功能及其他擴充功能，請登入 <ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">為確保家長監護設定可以進一步守護你的上網安全，請切換至以 <ph name="USER_EMAIL_ADDRESS" /> 登入的 Chromium 設定檔</translation>
+ <translation id="4222932583846282852">取消中…</translation>
+ <translation id="4224210481850767180">已取消安裝。</translation>
+@@ -494,7 +494,7 @@
+ <translation id="6058380562449900225">為保護你的資料，請允許 Chromium 從你近期未造訪的網站移除權限。這不會停止通知。</translation>
+ <translation id="6063093106622310249">在 Chromium 中開啟(&amp;O)</translation>
+ <translation id="6069027071882229820">複製為圖片</translation>
+-<translation id="6072279588547424923">已將「<ph name="EXTENSION_NAME" />」加到 Chromium</translation>
++<translation id="4965577950144903868">已將「<ph name="EXTENSION_NAME" />」加到 <ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">有可用的更新，歡迎自訂及控制 Chromium。</translation>
+ <translation id="6107893135096467929">已開啟 • Chromium 無法驗證這個擴充功能的來源</translation>
+ <translation id="611228897408671387">你在 Chromium 中的帳戶</translation>
+--- a/chrome/app/resources/chromium_strings_zu.xtb
++++ b/chrome/app/resources/chromium_strings_zu.xtb
+@@ -324,7 +324,7 @@
+ <translation id="419998258129752635"><ph name="PAGE_TITLE" /> - Inethiwekhi Yokungena ngemvume - i-Chromium</translation>
+ <translation id="4208652172235621272">U-<ph name="EXISTING_USER" /> usengenile ngemvume. Ukuze ugcine ukubhrawuza kwakho kuhlukile, ngena ngemvume kuChromium kuphrofayela yakho njengo-<ph name="USER_EMAIL_ADDRESS" /> Uzophinde uthole uhlu lwakho lokufunda nokuningi kuwo wonke amadivayisi akho.</translation>
+ <translation id="421369550622382712">Thola izinhlelo zokusebenza ezinhle, amageyimu, izandiso, namatimu we-Chromium.</translation>
+-<translation id="4217080900579554343">Ukuze uthole lesi sandiso nokuningi kuwo wonke amakhompyutha wakho, ngena ngemvume kuChromium</translation>
++<translation id="4208355775352916209">Ukuze uthole lesi sandiso nokuningi kuwo wonke amakhompyutha wakho, ngena ngemvume ku<ph name="PRODUCT_NAME" /></translation>
+ <translation id="4217972271355023382">Ukuze uhlale uphephile ku-inthanethi ngokukhetha komzali wakho, shintshela kuphrofayela yakho yeChromium lapho usungene ngemvume kakade njengo-<ph name="USER_EMAIL_ADDRESS" /></translation>
+ <translation id="4222932583846282852">Iyakhansela...</translation>
+ <translation id="4224210481850767180">Ukufaka kukhanseliwe.</translation>
+@@ -498,7 +498,7 @@
+ <translation id="6058380562449900225">Ukuvikela idatha lakho vumela i-Chromium isuse izimvume kumasayithi ongakawavakasheli muva nje. Ayizimisi izaziso.</translation>
+ <translation id="6063093106622310249">&amp;Vula ku-Chromium</translation>
+ <translation id="6069027071882229820">Kopisha njengesithombe</translation>
+-<translation id="6072279588547424923">I-<ph name="EXTENSION_NAME" /> ingezwe ku-Chromium</translation>
++<translation id="4965577950144903868">I-<ph name="EXTENSION_NAME" /> ingezwe ku-<ph name="PRODUCT_NAME" /></translation>
+ <translation id="6096348254544841612">Enza ngendlela oyifisayo uphinde ulawule i-Chromium. Isibuyekezo siyatholakala.</translation>
+ <translation id="6107893135096467929">Kuvuliwe • I-Chromium ayikwazi ukuqinisekisa ukuthi lesi sandiso sivela kuphi</translation>
+ <translation id="611228897408671387">I-akhawunti yakho kuChromium</translation>

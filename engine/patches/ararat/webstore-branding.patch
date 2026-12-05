@@ -1,0 +1,28 @@
+--- a/chrome/browser/ui/extensions/extension_post_install_dialog.cc
++++ b/chrome/browser/ui/extensions/extension_post_install_dialog.cc
+@@ -58,7 +58,9 @@
+   dialog_model_builder
+       .SetInternalName("ExtensionPostInstallDialog")
+       .SetTitle(l10n_util::GetStringFUTF16(IDS_EXTENSION_INSTALLED_HEADING,
+-                                           extension_name))
++                                           extension_name,
++                                           l10n_util::GetStringUTF16(
++                                               IDS_PRODUCT_NAME)))
+       .SetIcon(
+           ui::ImageModel::FromImageSkia(model->MakeIconOfSize(kMaxIconSize)));
+ 
+--- a/chrome/browser/ui/signin/promos/bubble_signin_promo_view.cc
++++ b/chrome/browser/ui/signin/promos/bubble_signin_promo_view.cc
+@@ -370,7 +370,11 @@
+       GetPromoAction(is_signin_promo, signed_in_state, account);
+ 
+   // Set subtitle.
+-  std::u16string title_text = l10n_util::GetStringUTF16(title_resource_id);
++  std::u16string title_text =
++      title_resource_id == IDS_EXTENSION_INSTALLED_PROMO_EXPLICIT_SIGNIN_MESSAGE
++          ? l10n_util::GetStringFUTF16(
++                title_resource_id, l10n_util::GetStringUTF16(IDS_PRODUCT_NAME))
++          : l10n_util::GetStringUTF16(title_resource_id);
+   std::unique_ptr<views::Label> title = std::make_unique<views::Label>(
+       title_text, views::style::CONTEXT_DIALOG_BODY_TEXT,
+       views::style::STYLE_PRIMARY);
