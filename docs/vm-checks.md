@@ -38,12 +38,12 @@ uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS..
 ```
 
 The preflight logs the `ararat-test` boot time and checks that `lume` is
-logged in on the active console. It prepares the console, uses the signed
-helper to check for alerts, and draws a temporary red then blue marker.
-The host must see both colors in order over VNC. A frozen display stops
-the suite even if SSH works. This check uses the existing VNC connection
-and does not request Screen Recording. Run it with `--self-test` to verify
-the frame check without a guest.
+logged in on the active console. The signed helper checks for alerts before
+console setup and again after the temporary marker changes from red to blue.
+The host opens a VNC connection for each frame capture and must see both
+colors in order. A frozen display stops the suite even if SSH works.
+Host-side capture requires no Screen Recording permission. Run with
+`--self-test` to verify frame detection and failure reporting without a guest.
 
 `guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
 with `ararat-test-sign`. Stage `vm-run-in-console.sh` beside

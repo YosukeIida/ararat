@@ -1,10 +1,11 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["vncdotool==1.4.2"]
+# dependencies = ["pillow", "twisted", "vncdotool==1.4.2"]
 # ///
 
 import argparse
 import base64
+from contextlib import closing
 import io
 import json
 import os
@@ -15,7 +16,9 @@ import time
 from urllib.parse import urlsplit
 
 from PIL import Image
+from twisted.internet.error import ConnectError, ConnectionClosed
 from vncdotool import api
+from vncdotool.client import VNCDoException
 
 
 LUME = "/Applications/lume.app/Contents/MacOS/lume"
@@ -109,33 +112,80 @@ def check_display(env):
         [LUME, "ssh", VM, "--timeout", "10", "/usr/sbin/sysctl -n kern.boottime"], env=env, timeout=15
     )
     print(f"{VM} boot: {boot.decode().strip()}", flush=True)
-    with subprocess.Popen([LUME, "ssh", VM, "--timeout", "25", guest_command()], env=env) as guest:
-        colors = vnc_colors(url, guest)
+    failures = []
+    # A shorter SSH timeout could cut off the two 35s alert checks and the 15s marker runner.
+    with subprocess.Popen([LUME, "ssh", VM, "--timeout", "90", guest_command()], env=env) as guest:
         try:
-            advanced = frames_advance(colors)
-        except TimeoutError as error:
-            raise RuntimeError("VNC stopped returning frames during the display check") from error
-        finally:
-            colors.close()
+            with closing(vnc_colors(url, guest)) as colors:
+                if not frames_advance(colors):
+                    failures.append("VNC display frames did not advance through the test colors")
+        except TimeoutError:
+            failures.append("VNC stopped returning frames during the display check")
+        except (ConnectError, ConnectionClosed, VNCDoException) as error:
+            failures.append(f"VNC frame capture failed ({type(error).__name__})")
         if guest.wait() != 0:
-            raise RuntimeError("ararat-test console or alert verification failed")
-    if not advanced:
-        raise RuntimeError("VNC display frames did not advance through the test colors")
+            failures.append("ararat-test console or alert verification failed")
+    if failures:
+        raise RuntimeError(". ".join(failures))
 
 
-def main():
+def self_test():
+    from contextlib import redirect_stderr, redirect_stdout
+    from unittest import TestCase
+    from unittest.mock import patch
+
+    red = marker_color(Image.new("RGB", (64, 64), "red"))
+    blue = marker_color(Image.new("RGB", (64, 64), "blue"))
+    black = marker_color(Image.new("RGB", (64, 64), "black"))
+    assert (red, blue, black) == ("red", "blue", None)
+    assert frames_advance([black, red, red, blue])
+    assert not frames_advance([red, red, red])
+    assert not frames_advance([blue, blue, red])
+
+    def capture_red(frame, format):
+        Image.new("RGB", (64, 64), "red").save(frame, format)
+
+    vm_data = b'[{"name":"ararat-test","vncUrl":"vnc://127.0.0.1:5900"}]'
+    for capture, guest_status, diagnostic in [
+        (
+            capture_red,
+            1,
+            "VNC display frames did not advance through the test colors. "
+            "ararat-test console or alert verification failed",
+        ),
+        (ConnectError(), 0, "VNC frame capture failed (ConnectError)"),
+        (ConnectionClosed(), 0, "VNC frame capture failed (ConnectionClosed)"),
+        (VNCDoException(), 0, "VNC frame capture failed (VNCDoException)"),
+        (TimeoutError(), 0, "VNC stopped returning frames during the display check"),
+    ]:
+        with (
+            patch.object(subprocess, "check_output", side_effect=[vm_data, b"test boot"]),
+            patch.object(subprocess, "Popen") as popen,
+            patch.object(subprocess, "run") as run,
+            patch.object(api, "connect") as connect,
+            patch.object(time, "sleep"),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            guest = popen.return_value.__enter__.return_value
+            guest.poll.side_effect = [None, None, guest_status]
+            guest.wait.return_value = guest_status
+            client = connect.return_value.__enter__.return_value
+            client.captureScreen.side_effect = capture
+            with TestCase().assertRaises(SystemExit) as exit_status:
+                main(["--", "suite"])
+            assert exit_status.exception.code == 1
+            assert stderr.getvalue() == f"Display preflight failed: {diagnostic}\n"
+            run.assert_not_called()
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Verify that ararat-test draws fresh VNC frames before running cases.")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="Optional suite command following --")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.self_test:
-        red = marker_color(Image.new("RGB", (64, 64), "red"))
-        blue = marker_color(Image.new("RGB", (64, 64), "blue"))
-        black = marker_color(Image.new("RGB", (64, 64), "black"))
-        assert (red, blue, black) == ("red", "blue", None)
-        assert frames_advance([black, red, red, blue])
-        assert not frames_advance([red, red, red])
-        assert not frames_advance([blue, blue, red])
+        self_test()
         print("Display preflight self-test passed.")
         return 0
     env = dict(os.environ, LUME_TELEMETRY_ENABLED="false")
