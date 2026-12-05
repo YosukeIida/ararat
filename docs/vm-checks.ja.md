@@ -12,10 +12,11 @@
    新しいベースイメージで `ararat-test-sign` 証明書を作り直した場合は、`macos/scripts/vm-local-network-setup.sh` に固定したリーフ証明書のハッシュを更新する。
 2. ゲストのVNCコンソールで通常のテストユーザーとしてログインする。
    「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で、**＋** からヘルパーを追加し、スイッチをオンにする。
-   設定済みのゲストディスクを保存し、以後のテストでも同じヘルパーと署名IDを使う。
-3. `ararat-test` で `vm-local-network-setup.sh` を `vm-run-in-console.sh` と同じディレクトリに置き、`lume` として `bash vm-local-network-setup.sh --prepare-console` を実行する。
-   このゲストのスクリーンセーバーの待ち時間とユーザーの画面ロック設定を書き込み、変更前後の値を表示する。
-   macOSが画面ロックを有効と報告した場合、セットアップは失敗する。
+3. 「システム設定」→「プライバシーとセキュリティ」→「画面収録とシステムオーディオ録音」で、`ararat-test-sign` で署名した開発用バンドル（`net.iodine2.ararat`）を追加し、スイッチをオンにする。
+   `vm-run-in-console.sh` から起動したランナーの画面収録には、この許可が必要である。
+   設定済みのゲストディスクを保存し、以後のテストでも両方の署名IDを維持する。
+4. テストユーザーの画面ロックを無効にする。`ararat-test` で `vm-local-network-setup.sh` を `vm-run-in-console.sh` と同じディレクトリに置き、`lume` として `bash vm-local-network-setup.sh --prepare-console` を実行する。
+   コマンドはスクリーンセーバーを無効にし、スクリーンセーバーと画面ロックがともに無効であることを確認する。
 
 ## チェックの実行
 

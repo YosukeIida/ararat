@@ -16,13 +16,16 @@ signing certificate.
    pinned leaf certificate hash in `macos/scripts/vm-local-network-setup.sh`.
 2. Sign in as the usual test user in the guest's VNC console. In
    **System Settings → Privacy & Security → Accessibility**, add the helper
-   with **+** and turn it on. Preserve the configured guest disk. Keep this
-   installation and its signing identity across test runs.
-3. In `ararat-test`, run `bash vm-local-network-setup.sh --prepare-console`
-   as `lume` after staging it beside `vm-run-in-console.sh`. It writes the
-   current host's screen saver idle time and the user's screen lock
-   preference, then prints and verifies the effective settings. If the
-   effective screen lock stays enabled, setup fails.
+   with **+** and turn it on.
+3. In **System Settings → Privacy & Security → Screen & System Audio Recording**,
+   add the dev bundle (`net.iodine2.ararat`) signed with `ararat-test-sign` and
+   turn it on. Screen capture by runners started with `vm-run-in-console.sh`
+   relies on this grant. Preserve the configured guest disk and both signing
+   identities across test runs.
+4. Turn off screen lock for the test user. In `ararat-test`, run
+   `bash vm-local-network-setup.sh --prepare-console` as `lume` after staging it
+   beside `vm-run-in-console.sh`. The command disables the screen saver and
+   verifies that the screen saver and screen lock are both off.
 
 ## Run the checks
 

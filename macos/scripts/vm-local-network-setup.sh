@@ -16,7 +16,6 @@ prepare_console() {
   /usr/bin/defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || echo 'Screen saver idle time is unset.'
   /usr/sbin/sysadminctl -screenLock status
   /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0
-  /usr/bin/defaults write com.apple.screensaver askForPassword -bool false
   echo 'After console setup:'
   /usr/bin/defaults -currentHost read com.apple.screensaver idleTime
   lock=$(/usr/sbin/sysadminctl -screenLock status 2>&1)
@@ -41,12 +40,14 @@ check_guest_alerts() (
   trap 'rm -rf -- "$scratch"' EXIT
   : > "$scratch/result"
   : > "$scratch/error"
-  run_helper "$scratch" --check-alerts
-  if [[ $(<"$scratch/result") != 'No on-screen system alert' ]]; then
-    /bin/cat "$scratch/error" >&2
+  if ! run_helper "$scratch" --check-alerts 2>"$scratch/launch-error" ||
+     [[ $(<"$scratch/result") != 'No on-screen system alert' ]]; then
+    /bin/cat "$scratch/launch-error" "$scratch/error" >&2
     echo 'Guest alert check did not confirm a clear screen.' >&2
     exit 1
   fi
+  # A fast helper can exit before open -W obtains its PID.
+  /usr/bin/sed '/^Unable to block on application (GetProcessPID() returned [0-9][0-9]*)$/d' "$scratch/launch-error" >&2
 )
 
 executable_uuid() {
@@ -231,6 +232,23 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   fi
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
+  (
+    export TMPDIR="$scratch"
+    warning='Unable to block on application (GetProcessPID() returned 18446744073709551016)'
+    launch_status=0
+    run_helper() {
+      printf '%s\n' "$warning" 'Other launch diagnostic.' >&2
+      printf '%s\n' 'No on-screen system alert' > "$1/result"
+      return "$launch_status"
+    }
+    [[ $(check_guest_alerts 2>&1) == 'Other launch diagnostic.' ]]
+    launch_status=1
+    if check_guest_alerts 2>"$scratch/alert-error"; then
+      echo 'Guest alert self-test accepted a failed launch.' >&2
+      exit 1
+    fi
+    /usr/bin/grep -Fxq "$warning" "$scratch/alert-error"
+  )
   /usr/bin/ruby -e 'print [0xfeedfacf, 0x0100000c, 0, 2, 1, 24, 0, 0, 0x1b, 24].pack("V*"),
     [ARGV.fetch(0).delete("-")].pack("H*")' "$uuid" > "$scratch/Ararat"
   [[ $(executable_uuid "$scratch/Ararat") == "$uuid" ]]
