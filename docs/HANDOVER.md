@@ -43,8 +43,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - On `f1b5f850` with `engine-historyscale`, `--ararat-screen=links` passed 4/4 and `--ararat-screen=quit`
   passed 11/11 in `ararat-test`, both with exit 0. Each ran once for pass/fail while a separate engine
   build ran on the host.
-- VM runner reboots `ararat-test` before each run: after ~10 h its paravirtual GPU wedges the GPU process at
-  exit (teardown watchdog, exit 2) and checks slow down; a fresh guest runs the full suite in minutes.
+- The Preview.12 and targeted rc11 VM runners reuse the running `ararat-test` guest. The design
+  `vm-u16matrix.sh` driver still requests a reboot. In an earlier run after about 10 hours of guest uptime,
+  GPU teardown hit the watchdog (exit 2) and checks slowed down. A fresh boot ran the suite in minutes.
   `exit.sh` passes `TOOLCHAINS` because xcrun stopped resolving the installed Metal toolchain (2026-11-10).
   The guest's standalone screenshot pre-check returned `could not create image from display`. This had
   no effect on the two passing runs. `links` captures a screenshot only on timeout, and `quit` has no

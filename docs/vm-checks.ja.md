@@ -17,13 +17,23 @@
 ## チェックの実行
 
 `guest-u16matrix.sh` が開発用バンドル（`net.iodine2.ararat`）を配置し、`ararat-test-sign` で署名する。
+`vm-run-in-console.sh` は `vm-local-network-setup.sh` と同じディレクトリに配置する。
+SSH から各ランナーを起動するときは `bash vm-run-in-console.sh TIMEOUT_SECONDS /bin/zsh RUNNER [ARGS...]` を使う。
+一時 LaunchAgent がコンソールセッションでランナーを起動し、出力と終了コードを返す。この経路では、ランナーの画面収録は SSH のプロセスツリーの外で実行される。
+
 `guest-u16matrix.sh` と `guest-exitchecks.sh` は、チェックの開始前に、ステージにある `vm-local-network-setup.sh` をゲストのGUIセッションで毎回実行する。
 ヘルパーは一時プロファイルと一時ワークスペース、モックキーチェーンを使ってAraratを起動し、ゲストのゲートウェイを指すURLを開く。
 確認を終えると、セットアップ用プロセスを終了する。
 
-ゲートの開始時またはヘルパーの終了時に `UserNotificationCenter` のウィンドウが画面上にあれば、スイートを中止する。
-ゲートは所有プロセスとウィンドウタイトルを報告する。macOSからタイトルを取得できないときは `unavailable` と表示する。
-再実行するには、ゲストのコンソールでアラートを閉じる。
+署名済みのヘルパーが、ゲートの開始時とプローブの終了後に画面上のウィンドウを調べる。
+ゲートも同じスクリプトを使い、コンソールセッションの LaunchServices 経由でヘルパーを起動する。`osascript` や `open` を SSH 配下で動かすと、`sshd-session` の画面アクセスを確認するダイアログが出ることがある。
+既存のゲストを更新する場合は、手順 1 に従ってヘルパーを作り直し、再配置する。
+
+`UserNotificationCenter`、`CoreServicesUIAgent`、Command Line Tools インストーラのウィンドウが画面上にあれば、ゲートはスイートを中止する。
+ゲートは所有プロセスとウィンドウタイトルを報告する。macOS からタイトルを取得できないときは `unavailable` と表示する。
+再実行するには、ゲストのコンソールでアラートを閉じる。各ケースの前後で画面だけを確認するには、ゲストの GUI セッションでコンソールユーザーとして `bash vm-local-network-setup.sh --check-alerts` を実行する。
+
+セットアップ用のプローブと VM のチェックには `--disable-features=SystemNotifications` を渡し、Chromium のネイティブ通知のセットアップを止める。
 
 画面を確認した後、ゲートは配置したバンドルの主実行ファイルからMach-O UUIDを取得する。有効な記録があるUUIDには新たなプローブを実行しない。
 未記録のUUIDは、今回の実行で次のいずれかを確認できれば通過する。

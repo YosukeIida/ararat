@@ -3,25 +3,26 @@ set -euo pipefail
 
 lan_evidence='probe received a TCP response from the guest gateway without a Local Network alert.'
 
-check_guest_alerts() {
-  /usr/bin/osascript -l JavaScript - "$@" <<'JXA'
-function run(args) {
-    ObjC.import('CoreGraphics');
-    const windows = args.length ? JSON.parse(args[0]) : ObjC.deepUnwrap(ObjC.castRefToObject(
-        $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements,
-                                     $.kCGNullWindowID)));
-    if (!Array.isArray(windows)) {
-        throw new Error('Local Network gate failed: could not inspect the guest’s on-screen windows.');
-    }
-    const alert = windows.find(window => window.kCGWindowOwnerName === 'UserNotificationCenter');
-    if (alert) {
-        const title = alert.kCGWindowName || 'unavailable';
-        throw new Error(`Local Network gate failed: on-screen alert owned by ${alert.kCGWindowOwnerName} ` +
-                        `(title: ${title}). Dismiss it in the guest console.`);
-    }
+run_helper() {
+  local scratch="$1"
+  shift
+  /bin/bash "$console_runner" 35 /usr/bin/open -n -W -a "$helper" \
+    --stdout "$scratch/result" --stderr "$scratch/error" --args "$@"
 }
-JXA
-}
+
+check_guest_alerts() (
+  local scratch
+  scratch=$(mktemp -d "${TMPDIR%/}/ararat-alert-check.XXXXXX")
+  trap 'rm -rf -- "$scratch"' EXIT
+  : > "$scratch/result"
+  : > "$scratch/error"
+  run_helper "$scratch" --check-alerts
+  if [[ $(<"$scratch/result") != 'No on-screen system alert' ]]; then
+    /bin/cat "$scratch/error" >&2
+    echo 'Guest alert check did not confirm a clear screen.' >&2
+    exit 1
+  fi
+)
 
 executable_uuid() {
   # The arm64 test guest runs without Xcode or the command-line tools.
@@ -140,18 +141,6 @@ check_evidence() {
 }
 
 if [[ $# == 1 && $1 == --self-test ]]; then
-  check_guest_alerts '[{"kCGWindowOwnerName":"Finder"}]'
-  for expected_title in 'Local Network' 'unavailable'; do
-    alert_json='{"kCGWindowOwnerName":"UserNotificationCenter"}'
-    if [[ "$expected_title" != unavailable ]]; then
-      alert_json='{"kCGWindowOwnerName":"UserNotificationCenter","kCGWindowName":"Local Network"}'
-    fi
-    if diagnostic=$(check_guest_alerts "[{\"kCGWindowOwnerName\":\"Finder\"},$alert_json]" 2>&1) ||
-       [[ "$diagnostic" != *"UserNotificationCenter (title: $expected_title)"* ]]; then
-      echo "Expected the alert gate to fail with title $expected_title, got: $diagnostic" >&2
-      exit 1
-    fi
-  done
   ready='ararat-vm-local-network-ready.test'
   uuid=12345678-1234-1234-1234-123456789ABC
   other=12345678-1234-1234-1234-123456789ABD
@@ -261,10 +250,23 @@ fi
 console_user=$(/usr/sbin/scutil <<< 'show State:/Users/ConsoleUser' | /usr/bin/awk '$1 == "Name" && $2 == ":" { print $3 }')
 if [[ $# != 1 || $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ||
       "$console_user" != $(id -un) ]]; then
-  echo 'Run in the test guest console: bash vm-local-network-setup.sh /path/to/Ararat.app' >&2
+  echo 'Run as the test guest console user: bash vm-local-network-setup.sh /path/to/Ararat.app|--check-alerts' >&2
   exit 2
 fi
+console_runner="$(cd -- "$(dirname -- "$0")" && pwd)/vm-run-in-console.sh"
+helper='/Applications/Ararat VM Local Network Setup.app'
+if [[ ! -d "$helper" ]]; then
+  echo "Install the signed VM Local Network helper at $helper." >&2
+  exit 1
+fi
+/usr/bin/codesign --verify --strict \
+  -R='identifier "net.iodine2.ararat.vm-local-network-setup" and certificate leaf = H"630bc0802b06bae0a78f7394dc3c288aff552706"' \
+  "$helper"
 check_guest_alerts
+if [[ $1 == --check-alerts ]]; then
+  echo 'No on-screen system alert'
+  exit 0
+fi
 app=$(cd -- "$1" && pwd -P)
 /usr/bin/codesign --verify "$app"
 identity=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
@@ -282,14 +284,6 @@ elif [[ $? != 1 ]]; then
   echo "Local Network gate failed: invalid record or record directory for $uuid at $records." >&2
   exit 1
 fi
-helper='/Applications/Ararat VM Local Network Setup.app'
-if [[ ! -d "$helper" ]]; then
-  echo "Install the signed VM Local Network helper at $helper." >&2
-  exit 1
-fi
-/usr/bin/codesign --verify --strict \
-  -R='identifier "net.iodine2.ararat.vm-local-network-setup" and certificate leaf = H"630bc0802b06bae0a78f7394dc3c288aff552706"' \
-  "$helper"
 route=$(/sbin/route -n get -inet default)
 gateway=$(/usr/bin/awk '$1 == "gateway:" { print $2 }' <<< "$route")
 interface=$(/usr/bin/awk '$1 == "interface:" { print $2 }' <<< "$route")
@@ -372,8 +366,7 @@ else
   echo 'Could not capture packets: no guest default-route interface found.' > "$scratch/capture-error"
 fi
 
-/usr/bin/open -n -W -a "$helper" --stdout "$scratch/result" --stderr "$scratch/error" \
-  --args "$app" "$scratch" "http://$gateway:$port/"
+run_helper "$scratch" "$app" "$scratch" "http://$gateway:$port/"
 check_guest_alerts
 stop_capture
 probe_response=false

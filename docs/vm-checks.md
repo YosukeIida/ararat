@@ -22,16 +22,35 @@ signing certificate.
 ## Run the checks
 
 `guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
-with `ararat-test-sign`. Each invocation of `guest-u16matrix.sh` or
-`guest-exitchecks.sh` runs the staged `vm-local-network-setup.sh` in the
-guest's GUI session before starting checks. The helper launches the staged
-app with a scratch profile, workspace and mock keychain, opens a URL on the
-guest's gateway and quits the setup instance when done.
+with `ararat-test-sign`. Stage `vm-run-in-console.sh` beside
+`vm-local-network-setup.sh`. From SSH, start each guest runner with
+`bash vm-run-in-console.sh TIMEOUT_SECONDS /bin/zsh RUNNER [ARGS...]`. The
+temporary LaunchAgent starts the runner in the console session and
+returns its output and exit status. This keeps screen capture initiated by
+the runner out of the SSH process tree.
 
-The gate stops the suite if `UserNotificationCenter` owns an on-screen window
-when the gate starts or when the helper returns. It reports the owner and the
-window title, or `unavailable` if macOS withholds the title. Dismiss the alert
-in the guest console before retrying the suite.
+Each runner invokes the staged `vm-local-network-setup.sh` before starting
+checks. The helper launches the staged app with a scratch profile,
+workspace and mock keychain, opens a URL on the guest's gateway and quits
+the setup instance when done.
+
+The signed helper inspects the on-screen windows at the start of the gate
+and again after a probe. The gate uses the same console wrapper to launch
+the helper through LaunchServices. Both `osascript` and `open` under SSH
+can prompt for screen access on behalf of `sshd-session`. Rebuild and
+reinstall the helper from step 1 when updating an existing guest.
+
+The gate stops the suite when it finds a window owned by
+`UserNotificationCenter`, `CoreServicesUIAgent` or the Command Line Tools
+installer. It reports the owner and title, using `unavailable` when macOS
+withholds the title. Dismiss the alert in the guest console before retrying.
+For an additional check before or after a case, run
+`bash vm-local-network-setup.sh --check-alerts` as the console user in the
+guest's GUI session.
+
+The setup probe and VM check launches pass
+`--disable-features=SystemNotifications` to keep Chromium's native
+notification setup out of the guest checks.
 
 After checking the screen, the gate reads the Mach-O UUID of the staged
 bundle's main executable. A UUID with a valid record needs no new probe. For

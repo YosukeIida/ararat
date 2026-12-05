@@ -4,6 +4,17 @@ import ApplicationServices
 private let notificationCenterID = "com.apple.UserNotificationCenter"
 private let araratID = "net.iodine2.ararat"
 
+private func guestAlert(in windows: [[String: Any]]) -> String? {
+    let alertOwners = ["UserNotificationCenter", "Install Command Line Developer", "CoreServicesUIAgent"]
+    for window in windows {
+        guard let owner = window[kCGWindowOwnerName as String] as? String,
+              alertOwners.contains(where: owner.hasPrefix) else { continue }
+        let title = window[kCGWindowName as String] as? String
+        return "\(owner) (title: \(title.flatMap { $0.isEmpty ? nil : $0 } ?? "unavailable"))"
+    }
+    return nil
+}
+
 private func normalized(_ text: String) -> String {
     text
         .replacingOccurrences(of: "“", with: "\"")
@@ -74,6 +85,14 @@ struct LocalNetworkSetup {
             precondition(!isAraratPrompt("Allow “sshd-session” to find devices on local networks?"))
             precondition(!isAraratPrompt("Allow “Ararat Preview” to find devices on local networks?"))
             precondition(normalized("Don’t Allow") == "Don't Allow")
+            let owner = kCGWindowOwnerName as String
+            let title = kCGWindowName as String
+            precondition(guestAlert(in: [[owner: "Finder"]]) == nil)
+            precondition(guestAlert(in: [[owner: "UserNotificationCenter"]]) ==
+                "UserNotificationCenter (title: unavailable)")
+            precondition(guestAlert(in: [[owner: "UserNotificationCenter", title: "Local Network"]]) ==
+                "UserNotificationCenter (title: Local Network)")
+            precondition(guestAlert(in: [[owner: "CoreServicesUIAgent"]]) != nil)
             return
         }
 
@@ -81,6 +100,18 @@ struct LocalNetworkSetup {
         var size = MemoryLayout.size(ofValue: inVM)
         guard sysctlbyname("kern.hv_vmm_present", &inVM, &size, nil, 0) == 0, inVM == 1 else {
             fail("Run Local Network setup in the test VM.")
+        }
+        if arguments.elementsEqual(["--check-alerts"]) {
+            guard let windows = CGWindowListCopyWindowInfo(
+                [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+            ) as? [[String: Any]] else {
+                fail("Could not inspect the guest’s on-screen windows.")
+            }
+            if let alert = guestAlert(in: windows) {
+                fail("Local Network gate failed: on-screen alert owned by \(alert). Dismiss it in the guest console.")
+            }
+            print("No on-screen system alert")
+            return
         }
         guard AXIsProcessTrusted() else {
             fail("Enable Ararat VM Local Network Setup in System Settings → Privacy & Security → Accessibility.")
@@ -105,7 +136,7 @@ struct LocalNetworkSetup {
             "CFFIXED_USER_HOME": scratch.appendingPathComponent("home").path,
         ]
         configuration.arguments = [
-            "--use-mock-keychain", "--disable-background-networking",
+            "--use-mock-keychain", "--disable-background-networking", "--disable-features=SystemNotifications",
             "--user-data-dir=\(scratch.appendingPathComponent("profile").path)",
             "--ararat-db=\(scratch.appendingPathComponent("db.sqlite").path)", arguments[3],
         ]
