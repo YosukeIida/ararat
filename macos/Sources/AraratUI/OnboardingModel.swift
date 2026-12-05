@@ -224,6 +224,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     ) async -> [OnboardingReportLine]
 
     public private(set) var importChoices = Set(OnboardingImportChoice.allCases)
+    var hasEarlierArcImport = false
     var canChooseImport: Bool { !checkingExistingSpaces }
     public var canImport: Bool { canChooseImport && !importChoices.isEmpty }
     private var checkingExistingSpaces = false
@@ -324,6 +325,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         case .welcome: stage = .source
         case .source:
             importChoices = Set(OnboardingImportChoice.allCases)
+            hasEarlierArcImport = false
             checkingExistingSpaces = arcInstalled && prepareDirectory != nil
             stage = .whatToImport
             previewArcSpaces()
@@ -417,7 +419,8 @@ public final class OnboardingModel: NSObject, ObservableObject {
             guard let self, self.stage == .whatToImport, self.importCheckGeneration == generation else { return }
             self.checkingExistingSpaces = false
             if case .success(let prepared) = result {
-                if !prepared.existingProfiles.isEmpty { self.importChoices.remove(.workspace) }
+                self.hasEarlierArcImport = !prepared.existingProfiles.isEmpty
+                if self.hasEarlierArcImport { self.importChoices.remove(.workspace) }
                 let snapshot = prepared.preview.snapshot
                 self.previewSpaces = snapshot.spaces.map { space in
                     OnboardingSpaceSource(id: space.id, title: space.title,
@@ -448,13 +451,16 @@ public final class OnboardingModel: NSObject, ObservableObject {
         case .checkingImport: return "Checking Arc files"
         case .progress:
             guard importingBrowserData else { return "Importing workspace" }
-            let kinds = OnboardingImportChoice.allCases
-                .filter { $0 != .workspace && importChoices.contains($0) }
-                .map { $0.rawValue.lowercased() }
-                .joined(separator: " and ")
-            return "Importing \(kinds)"
+            return "Importing \(selectedBrowserDataNames)"
         default: return nil
         }
+    }
+
+    private var selectedBrowserDataNames: String {
+        OnboardingImportChoice.allCases
+            .filter { $0 != .workspace && importChoices.contains($0) }
+            .map { $0.rawValue.lowercased() }
+            .joined(separator: " and ")
     }
 
     private func performImport() {
@@ -500,12 +506,28 @@ public final class OnboardingModel: NSObject, ObservableObject {
         }
         importingBrowserData = true
         onChange?()
-        let usePreview = prepared.existingProfiles.isEmpty
-        let profiles = imported?.faviconProfiles ?? (usePreview ? prepared.preview.faviconProfiles : prepared.existingProfiles)
-        let snapshot = imported?.snapshot ?? (usePreview ? prepared.preview.snapshot : prepared.snapshot)
+        let profiles: [ArcFaviconProfile]
+        let skipped: [OnboardingReportLine]
+        if let imported {
+            profiles = imported.faviconProfiles
+            skipped = []
+        } else {
+            let known = Set(prepared.snapshot.profiles.map(\.directory))
+                .union(prepared.existingProfiles.map(\.directory))
+                .union(["Default"])
+            let candidates = prepared.preview.faviconProfiles
+            profiles = candidates.filter { known.contains($0.directory) }
+            let kinds = selectedBrowserDataNames
+            skipped = candidates.filter { !known.contains($0.directory) }.map { profile in
+                let name = prepared.preview.snapshot.profileDisplayName(profile.directory)
+                return .init(id: "profile-skipped-" + profile.directory,
+                             text: "\(name): import the workspace first to bring this profile’s \(kinds).")
+            }
+        }
+        let snapshot = imported?.snapshot ?? prepared.snapshot
         Task { @MainActor in
-            let dataLines = await importBrowserData(choices, profiles, snapshot)
-            finishImport(imported, warning: warning, dataLines: dataLines)
+            let dataLines = profiles.isEmpty ? [] : await importBrowserData(choices, profiles, snapshot)
+            finishImport(imported, warning: warning, dataLines: dataLines + skipped)
         }
     }
 

@@ -233,7 +233,7 @@ final class OnboardingContentView: NSView {
             y += 20
             let spaceCard = card(rows: spaceRows(), x: OnboardingMetrics.margin, y: y, width: column)
             addSubview(fitCard(spaceCard, height: footerY - y - 12))
-            let choices = OnboardingImportChoice.allCases.map { choice in
+            var choices: [NSView] = OnboardingImportChoice.allCases.map { choice in
                 let button = NSButton(checkboxWithTitle: choice.rawValue, target: self,
                                       action: #selector(toggleImportChoice(_:)))
                 button.identifier = NSUserInterfaceItemIdentifier("onboarding-choice-\(choice.rawValue)")
@@ -241,6 +241,11 @@ final class OnboardingContentView: NSView {
                 button.appearance = NSAppearance(named: .aqua)
                 button.isEnabled = model.canChooseImport
                 return button
+            }
+            if model.hasEarlierArcImport {
+                let hint = label("Checking this imports your spaces again.", size: 11,
+                                 weight: .regular, color: OnboardingColor.secondary)
+                choices.insert(hint, at: 1)
             }
             let choicesX = OnboardingMetrics.margin + column + OnboardingMetrics.columnGap
             let choicesCard = card(rows: choices, x: choicesX, y: y, width: column)
@@ -485,7 +490,10 @@ final class OnboardingContentView: NSView {
     /// line and 48 pt for two, as F-Import's "Imported differently" card draws them, and the fixed
     /// rows keep the board's 40 pt.
     private func card(rows: [NSView], x: CGFloat, y: CGFloat, width: CGFloat) -> NSView {
-        let heights = rows.map { ($0 as? OnboardingRowView)?.height(forWidth: width) ?? OnboardingMetrics.rowHeight }
+        let heights = rows.map { row in
+            if row is NSTextField { return CGFloat(18) }
+            return (row as? OnboardingRowView)?.height(forWidth: width) ?? OnboardingMetrics.rowHeight
+        }
         let height = heights.reduce(0, +) + 2
         let card = OnboardingFlippedView(frame: NSRect(x: x, y: y, width: width, height: height))
         card.wantsLayer = true
@@ -498,6 +506,9 @@ final class OnboardingContentView: NSView {
             if let checkbox = row as? NSButton {
                 let inset: CGFloat = 12
                 checkbox.frame = checkbox.frame.insetBy(dx: inset, dy: 6)
+            } else if row is NSTextField {
+                row.frame.origin.x = 32
+                row.frame.size.width -= 44
             }
             card.addSubview(row)
             if index > 0 {

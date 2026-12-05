@@ -65,6 +65,9 @@ enum ArcDataImportCheck {
                 reports.append(repeated.lines.map(\.text))
                 conditions["history_idempotent"] = repeated.lines.contains { $0.text == "Default history: 0 added, 2 existing, 0 skipped by retention." }
                 conditions["passwords_idempotent"] = repeated.lines.contains { $0.text == "Default passwords: 0 added, 4 existing, 0 conflicts." }
+                let counts = try copiedHistoryCounts(profile.appendingPathComponent("Default/History"), in: directory)
+                conditions["history_sql_visit_count"] = counts.visits == 2
+                conditions["history_sql_source_count"] = counts.imported == 2
             }
             try await wait("Workspace spaces") { Set(runtime.snapshot.spaces.map(\.id)) == expectedSpaces }
             conditions["no_duplicate_spaces"] = runtime.snapshot.spaces.count == expectedSpaces.count
@@ -133,6 +136,39 @@ enum ArcDataImportCheck {
                 continuation.resume(returning: nil)
             }
         }
+    }
+
+    private static func copiedHistoryCounts(_ history: URL, in directory: URL) throws -> (visits: Int, imported: Int) {
+        let files = FileManager.default
+        let folder = directory.appendingPathComponent("history-check")
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let copy = folder.appendingPathComponent("History")
+        try files.copyItem(at: history, to: copy)
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let sidecar = URL(fileURLWithPath: history.path + suffix)
+            if files.fileExists(atPath: sidecar.path) {
+                try files.copyItem(at: sidecar, to: URL(fileURLWithPath: copy.path + suffix))
+            }
+        }
+
+        var db: OpaquePointer?
+        defer { if let db { sqlite3_close(db) } }
+        guard sqlite3_open_v2(copy.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            throw CheckError(description: "Could not open copied Ararat History")
+        }
+        let sql = """
+            SELECT count(*), count(CASE WHEN visit_source.source = 1000 THEN 1 END)
+            FROM visits JOIN urls ON urls.id = visits.url
+            LEFT JOIN visit_source ON visit_source.id = visits.id
+            WHERE urls.url = '\(url)'
+            """
+        var statement: OpaquePointer?
+        defer { if let statement { sqlite3_finalize(statement) } }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else {
+            throw CheckError(description: "Could not read visits from copied Ararat History")
+        }
+        return (Int(sqlite3_column_int(statement, 0)), Int(sqlite3_column_int(statement, 1)))
     }
 
     private static func makeFixture(_ directory: URL, passwords: any ARPasswordsAPI) throws {

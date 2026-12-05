@@ -452,6 +452,53 @@ func earlierArcSpacesDefaultToImportingHistoryAndPasswords() async throws {
     #expect(model.importChoices == [.history, .passwords])
 }
 
+@Test @MainActor
+func dataOnlyImportSkipsArcProfilesAbsentFromTheWorkspace() async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let sidebar = OnboardingFixtures.showcaseSidebar.replacingOccurrences(of: "University", with: "Profile 1")
+    try sidebar.write(to: directory.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
+    let session = WorkspaceSession()
+    let store = try WorkspaceStore.open(path: path)
+    session.store = store
+    #expect(store.snapshot(windowId: "onboarding").profiles.map(\.directory) == ["Default"])
+
+    var targets: [String] = []
+    let workspace = WorkspaceAdapter(windowID: "onboarding", session: session)
+    let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
+                                detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
+                                importBrowserData: { choices, profiles, _ in
+        #expect(choices == [.history, .passwords])
+        targets = profiles.map(\.directory)
+        return []
+    }, workspaceChanged: { _ in Issue.record("Data-only import wrote the workspace") })
+
+    func drainChecks() async {
+        await withCheckedContinuation { completion in
+            workspace.enqueue({}) { _ in completion.resume() }
+        }
+    }
+    model.advance()
+    model.advance()
+    await drainChecks()
+    try #require(model.canImport)
+    model.setImportChoice(.workspace, enabled: false)
+    model.advance()
+    await drainChecks()
+    try #require(model.stage == .defaultBrowser)
+    model.notNow()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while model.stage != .done, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(model.stage == .done)
+    #expect(targets == ["Default"])
+    #expect(model.lines == [.init(id: "profile-skipped-Profile 1",
+                                  text: "Profile 1: import the workspace first to bring this profile’s history and passwords.")])
+}
+
 /// Screen 8: the sidebar imports and the sibling file's error is a report field; the screen names
 /// the field, and Continue reaches the done screen with the counts.
 @Test @MainActor
