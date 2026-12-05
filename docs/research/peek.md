@@ -2,7 +2,7 @@
 
 [Japanese translation](peek.ja.md) · [Interactive mock](peek/index.html)
 
-Design proposal for [feature gap 4](yab-feature-gap.md#gaps-worth-building-ranked), 2026-12-05 JST. A link opens in a live card over its source page. Closing the card returns focus to the source. **Open as Tab** selects the same live page at the top of Today. Implementation follows owner review.
+Design for [feature gap 4](yab-feature-gap.md#gaps-worth-building-ranked). The owner chose the first-release behavior on 2026-12-06 JST. A link opens in a live card over its source page. Closing the card returns focus to the source. **Open as Tab** selects the same live page at the top of Today.
 
 ## Arc and Yab
 
@@ -29,9 +29,9 @@ Source inspection at Ararat `039ac2d9` and the local Chromium 158.0.8127.107 sou
 | Little Window is a popup Browser, and its handoff explicitly creates a Today row, assigns the live page identity, then moves the existing contents. It verifies the destination and rolls back a provisional row on refusal. Its controller and engine entry disallow private use. Generic native tab adoption appends to Today, while explicit tab creation inserts at index zero. [Little Window controller](../../macos/Sources/Ararat/LittleWindowController.swift#L402) · [Engine handoff and popup](../../engine/ararat/ararat_window_host.mm#L3639) · [Core adoption](../../core/ararat-core/src/live.rs#L950) · [Core tab creation](../../core/ararat-core/src/edit.rs#L662) | Reuse the identity and same-WebContents handoff pattern and explicit Today placement. A Peek's unpromoted contents stay outside the workspace strip, since a bare unmapped strip tab would be adopted. The overlay needs a same-host insertion path. |
 | External URLs go through workspace routing, and split operations already name the focused member and preserve pane ordering. Off-the-record transactions go to a separate in-memory workspace. [External routing](../../macos/Sources/Ararat/main.swift#L650) · [Split edits](../../core/ararat-core/src/edit.rs#L73) · [Private browsing](../architecture.md#53-private-browsing) | Keep OS links on the existing route. Record the source pane's identity and the exact BrowserContext. Private promotion is an insertion into the same private strip and workspace. |
 
-Architecture §4.6 still marks native link-open verification as pending. The `screen-links` check already exercises ⌘-click adoption into Today and checks context-menu and popup paths, and the handover records a passing run. That existing check provides a fixture path for Peek. [Architecture §4.6](../architecture.md#46-windows-tabs-and-the-duties-we-take-over-from-chromes-ui) · [Fixture](../../macos/Sources/Ararat/main.swift#L4666) · [Handover](../HANDOVER.md#L79)
+The `screen-links` check exercises ⌘-click adoption into Today and covers context-menu and popup paths. The handover records a passing run. That check provides a fixture path for Peek. [Architecture §4.6](../architecture.md#46-windows-tabs-and-the-duties-we-take-over-from-chromes-ui) · [Fixture](../../macos/Sources/Ararat/main.swift#L4666) · [Handover](../HANDOVER.md#L79)
 
-## Proposed behavior
+## Behavior
 
 ### Opening and closing
 
@@ -46,19 +46,19 @@ Architecture §4.6 still marks native link-open verification as pending. The `sc
 ### Promotion, history and policy
 
 - **Open as Tab** or ⌘O inserts at the top of Today in the source space and selects the new row. This matches the measured pin promotion and Ararat's explicit tab creation. Reparent the same WebContents, including its pending load and its back stack, scroll, forms, media and opener relationships. Promotion validates source, BrowserContext and selection generation and commits the row and live identity as one acknowledged operation. A stale or failed promotion removes any provisional row and keeps the preview when its source still exists. Serialize dismiss and promote for each card so a second input cannot dispose of the promoted contents or insert another row. Moving to the new tab leaves the source tab, pin and existing split in place.
-- Defer **Open in Split** for the first implementation. If selected for the initial scope, use the existing axis and insert after the source in an existing Today split when it has capacity. A standalone Today source becomes a horizontal pair at its row. For a pin or Favorite, create a Today pair with a copy of the source URL and the live Peek, as in the measured Arc pin case. Leave full splits intact and offer **Open as Tab**. Focus the promoted pane. A temporary preview from a split works even with the Split action deferred.
+- A source in a split can open Peek over the shared page card. **Open as Tab** leaves that split in place and selects the new Today row. **Open in Split** is deferred.
 - Ordinary in-Peek links stay in Peek. Trusted new-tab opens use the normal tab paths and the original BrowserContext. Foreground tabs hide Peek with its source, while background opens leave it visible. No nested Peek. Keep Chromium's popup blocker, user activation, opener and extension permission checks. Allowed sized/authentication popups use the existing popup path with their opener preserved. Extension actions explicitly targeted at the source keep that target. General extension toolbar actions on the active page should require promotion while Peek has focus, so they never appear to run on one origin while acting on another. Content scripts follow the profile's existing grants. Publish the workspace tab to the extensions tab API only after promotion commits. Check Chromium’s tab events and active-tab grants with the preview out of the strip.
 - A regular-profile Peek records eligible committed visits through Chromium History as a normal visit. It never creates an Archive or session entry until promotion, and only promoted tabs join workspace sync or reopen on relaunch. A private Peek and its promoted tab use the same off-the-record BrowserContext. They create no durable visit, archive entry, workspace record, thumbnail or suggestion learning. Real downloads follow Chromium's normal profile routing, safety prompts and private download list, even if the Peek closes. The downloaded file has the ordinary lifetime of a download.
 - Attach dialogs, password offers, file pickers, permissions and other anchored UI to the live Peek and its origin, reusing the existing per-WebContents host and queue. A sheet above the card consumes outside clicks and Esc before the card does. Resolve callbacks exactly once if the owner goes away, and keep hidden pages from raising a prompt in a different tab or private profile. A failed or crashed Peek shows Retry/Reload in place and can be dismissed with the source intact.
 
-## Alternatives and owner decisions
+## First-release decisions
 
-| Decide | Proposed | Alternative and trade-off |
+| Area | Chosen behavior | Rejected alternative |
 | --- | --- | --- |
-| Trigger scope | Ship both Shift-click and automatic cross-site pin/Favorite behavior. | Shift-click only minimizes intercepted navigation. Matching Arc's tested same-site `_blank` and script-open cases from the start broadens an automatic rule and needs opener and login validation. |
-| Switching away | Keep one live Peek per source until explicit dismissal or source teardown. | Close on every switch to bound memory to one Peek per window, at the cost of losing scroll and forms when checking another tab. |
-| Split promotion | Ship normal tab promotion first. | Add the explicit Split action at launch, with extra branches for pinned sources, capacity and existing splits. |
-| Regular history | Record normal eligible visits, while leaving closed Peeks out of session restore and Archive. | Delay or suppress profile history until promotion. That changes history and visited-link semantics while the page still uses the live regular profile. |
+| Trigger scope | Shift-click and automatic Peek for cross-site links from a pinned tab or Favorite. | Shift-click alone omits automatic Peek. Including same-site `_blank` or scripted opens expands opener and sign-in cases. |
+| Switching away | Hide one live preview per source and restore its scroll and forms on return. Release it on source teardown. | Closing on tab switch loses scroll and form state. |
+| Promotion | Ship **Open as Tab**. Insert the same live page at the top of Today in the source space. | Defer **Open in Split** and its placement rules for pinned tabs and existing splits. |
+| History | Eligible committed visits enter regular History. Private visits leave no history. Workspace, sync and Archive inclusion starts with promotion. | Deferring history until promotion changes regular History and visited-link behavior. |
 
 A temporary Today row would make promotion cheap but would publish an ordinary tab before the user elects to keep one. A separate popup Browser would reuse more of Little Window but would add window activation and popup/extension-window semantics to an in-window gesture. An iframe or a URL replay would change browser navigation semantics or lose live state. The proposed overlay keeps one live top-level WebContents outside the workspace strip until promotion. The first implementation spike should attach the Chromium tab helpers to an off-strip WebContents, verify its navigation and dialog callbacks, then insert that same instance into its source host. It should also prove that an eligible ordinary anchor click can be rerouted before its source starts navigating.
 

@@ -170,6 +170,15 @@ The current `AraratBrowserWindow` delegates window visibility, activation, bound
 
 **Tabs.**
 
+**Link Peek** follows the owner's 2026-12-06 decisions. [Design and verification plan](research/peek.md)
+
+| Area | First release | Rejected alternative |
+| --- | --- | --- |
+| Trigger | Trusted Shift-primary-click and unmodified cross-site link clicks from pinned tabs and Favorites. | Shift-click alone omits the automatic trigger. |
+| Retention | Keep a live preview per source tab or pane and show only the focused source's preview. Release it when the source closes or is archived. | Closing on each switch loses the preview's scroll and form state. |
+| Promotion | **Open as Tab** moves the existing WebContents to the top of Today in the source space and selects it. | **Open in Split** requires placement rules for pins and existing splits and is deferred. |
+| Persistence | Eligible committed visits use regular Chromium History. Private visits leave no history. Workspace, sync and Archive inclusion starts with promotion. | Deferring history until promotion changes regular History and visited-link behavior. |
+
 - With C1, the page card hosts the selected tab or all shown split members. Other views leave the view tree and their `WebContents` are marked hidden. Closing the final tab destroys its Browser while the host stays open; the next open creates a Browser in the same epoch (ours).
 - Which compositor owns a tab's `WebContentsViewCocoa` (per tab view, per profile, or shared per window) is a spike decision, because Ardia found that per-view compositors cost 1–2 refreshes on every tab switch and that changing later means a rendering rewrite (Ardia ledger 1.3, 1.6). The spike measures first-frame latency on switch, background-page activity, occlusion, resize, split panes and display changes for the candidates.
   `--ararat-compositor=c1` (the default) puts visible tab views in the page card; `--ararat-compositor=c2` hosts it in the window's Views compositor, positioned by the page card.
@@ -204,7 +213,7 @@ The current `AraratBrowserWindow` delegates window visibility, activation, bound
 | Dock reopen and Dock menu | App callback and AppController hooks (`app_controller_mac.mm:1853–1930, 2144–2197`); Dock menu is empty (ours) |
 | openURLs, Handoff and command-line URLs | Chrome validates the profile; normal URLs go through Air Traffic Control's `route()`, where a space destination opens a Today row in that space and a Little Window destination opens a Little Window, and with no rule the default destination applies (a Little Window, Arc's value); native opens ignore the last private window; explicit incognito launch arguments and forced-incognito policy open in a private window; a private host refuses any URL once its off-the-record Browser is gone (ours; §4.5) |
 | Window command handler | The host dispatches Chrome commands against the shown Browser and intercepts workspace New Tab, Edit URL, Search, Close Tab and Settings; its empty-host path remains available (U16, ours; engine verification pending) |
-| New tab, target blank, unfeatured window.open and modified link clicks | Workspace New Tab opens the command bar and creates a Today row on commit. Chrome-created tabs are adopted by the core (U16, ours; engine verification pending) |
+| New tab, target blank, unfeatured window.open and modified link clicks | Workspace New Tab opens the command bar and creates a Today row on commit. The core adopts Chrome-created tabs. The `screen-links` check covers ⌘-click adoption, the context menu and popups. POST targets, blocked popups and other paths require separate checks. |
 | New window, shift-click, restore, bookmarks and extension normal window | Browser constructor hook creates an app host in the shown space's profile (U10, ours) |
 | Popup window.open (TYPE_POPUP) | Browser constructor hook creates a page-only popup host in the shown space's profile (U10, ours) |
 | Docked DevTools | Our engine layer hosts and lays out the DevTools and page views in the card, hiding the DevTools view with its tab (U13, ours) |

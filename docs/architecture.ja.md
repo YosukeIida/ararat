@@ -174,6 +174,15 @@ workspace のページが非表示なら、通常は active タブを報告し�
 
 **タブ。**
 
+**リンクPeek**には，オーナーが2026年12月6日に決めた挙動を適用する．[設計と検証項目](research/peek.ja.md)
+
+| 項目 | 初回リリース | 見送った案 |
+| --- | --- | --- |
+| 起動条件 | 実入力のShift＋主ボタンクリックと，ピン留めタブまたはFavoriteから別サイトを開く修飾キーなしのリンククリック． | Shiftクリックだけでは自動で開けない． |
+| 保持 | 元タブまたはペインごとに1つ保持し，フォーカス中の元タブのPeekを表示する．元タブを閉じるかアーカイブすると解放する． | 切り替え時に閉じるとフォームとスクロール位置を失う． |
+| 昇格 | **Open as Tab**は同じWebContentsを元のSpaceのTodayの先頭に移し，選択する． | ピン留めタブと既存の分割に応じた配置が必要な **Open in Split** は後で扱う． |
+| 永続化 | 条件を満たすコミット済みの遷移をChromiumの通常の閲覧履歴に記録する．プライベートの訪問は履歴に残さない．ワークスペース，同期，Archiveの対象となるのは昇格後である． | 昇格まで履歴を遅らせると通常の閲覧履歴と訪問済みリンクの挙動が変わる． |
+
 - C1 では、選択中のタブ、または split の表示対象の全タブの `WebContentsViewCocoa` を page card に配置する。それ以外のビューはツリーから外し、対応する `WebContents` を hidden にする。最後のタブを閉じると Browser は破棄されるが host は残り、次の open で同じ epoch の Browser を作る（我々の規則）。
 
 - タブの `WebContentsViewCocoa` をどの compositor（描画の合成を担う機構）が所有するか（タブのビューごと、プロファイルごと、ウィンドウごとの共有）は spike で決定する。Ardia は、ビューごとの compositor がタブの切り替えのたびに 1〜2 回のリフレッシュ分の遅延を生むこと、および後から変更すると描画の書き直しを要することを見出したためである（Ardia ledger 1.3、1.6）。spike では、各候補について、切り替え時の最初のフレームまでの遅延、バックグラウンドのページの活動、オクルージョン、リサイズ、分割ペイン、ディスプレイの変更を計測する。
@@ -209,7 +218,7 @@ workspace のページが非表示なら、通常は active タブを報告し�
 | Dock からの再オープンと Dock メニュー | アプリの callback と AppController の hook（`app_controller_mac.mm:1853–1930, 2144–2197`）。Dock メニューは空とする（我々の規則） |
 | openURLs、Handoff、コマンドラインの URL | Chrome がプロファイルを検証し、通常 URL は Air Traffic Control の `route()` を通る。space 宛てはその space の Today にタブを作り、Little Window 宛ては Little Window を開く。rule が無いときは既定の宛先（Little Window、Arc の値）に従う。native の open は最後のプライベートウィンドウを宛先にしない。明示的な incognito の起動引数と、ポリシーによる incognito の強制はプライベートウィンドウに開く。off-the-record の Browser が無くなった後のプライベートの host は、どの URL も拒否する（我々の規則、§4.5） |
 | ウィンドウの command handler | host が表示中の Browser に Chrome のコマンドを送り、workspace の New Tab、Edit URL、Search、Close Tab、Settings を横取りする。Browser が空の host も扱う（U16、我々の規則。エンジンでの検証は未了） |
-| 新規タブ、target blank、features の無い window.open、修飾キー付きクリック | workspace の New Tab は command bar を開き、確定時に Today の行を作る。Chrome が作ったタブはコアが採用する（U16、我々の規則。エンジンでの検証は未了） |
+| 新規タブ、target blank、features のない window.open、修飾キー付きクリック | ワークスペースのNew Tabはコマンドバーを開き，確定時にTodayの行を作る．Chromeが作ったタブはコアが採用する．`screen-links`は⌘クリックで開いたタブの採用，コンテキストメニュー，ポップアップを検査する．POSTのtarget，ブロックされたポップアップ，その他の経路には個別の検査が要る． |
 | 新規ウィンドウ、shift クリック、復元、ブックマーク、拡張の通常ウィンドウ | Browser のコンストラクタの hook が表示中の space の profile の app host を作る（U10、我々の規則） |
 | popup の window.open（TYPE_POPUP） | Browser のコンストラクタの hook が表示中の space の profile のページだけの popup host を作る（U10、我々の規則） |
 | ドッキングした DevTools | エンジンのレイヤーが card 内に DevTools とページの view を配置し、タブとともに DevTools の view を非表示にする（U13、我々の規則） |
