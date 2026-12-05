@@ -151,6 +151,9 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         publish()
     }
     public var onWorkspaceChange: (@MainActor () -> Void)?
+    public var onPeekRoute: (@MainActor (any ARTabAPI, ARPeekActivation, Bool, String) -> ARPeekRouting)?
+    public var onRetainPeek: (@MainActor (any ARPeekAPI, any ARTabAPI) -> Bool)?
+    public var onPeekStateChanged: (@MainActor () -> Void)?
     public var onQuitProfileSwitch: (@MainActor () -> Void)?
     public var onCloseStarted: (@MainActor () -> Void)?
     public var onRowClose: (@MainActor (String) -> Void)?
@@ -568,6 +571,19 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     public func windowHost(_ host: any ARWindowHostAPI, performWorkspaceCommand command: String) {
         MainActor.assumeIsolated { onWorkspaceCommand?(command) }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, routePeekFromTab tab: any ARTabAPI,
+                           activation: ARPeekActivation, crossSite: Bool, destination: String) -> ARPeekRouting {
+        MainActor.assumeIsolated { onPeekRoute?(tab, activation, crossSite, destination) ?? .unhandled }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, retainPeek peek: any ARPeekAPI, source: any ARTabAPI) -> Bool {
+        MainActor.assumeIsolated { onRetainPeek?(peek, source) ?? false }
+    }
+
+    public func peekStateChanged(forWindowHost host: any ARWindowHostAPI) {
+        MainActor.assumeIsolated { onPeekStateChanged?() }
     }
 
     public func windowHost(_ host: any ARWindowHostAPI, updateFindBar state: [String: Any]) {

@@ -27,6 +27,17 @@ public final class SidebarContainerView: NSView {
     private var toastGeneration = 0
     public var checkToastAnnouncement: ((String) -> Void)?
     public var pageCard: NSView { page }
+    public var pageOverlayBackdrop: NSColor { panel.rowBackdrop(behind: page) }
+    private weak var pageOverlay: NSView?
+
+    public func setPageOverlay(_ overlay: NSView?) {
+        pageOverlay?.removeFromSuperview()
+        pageOverlay = overlay
+        if let overlay {
+            overlay.frame = page.frame
+            addSubview(overlay, positioned: .above, relativeTo: page)
+        }
+    }
     public var checkToastState: (visible: Bool, frame: NSRect, page: NSRect, generation: Int, message: String) {
         ( !toast.isHidden, toast.frame, page.frame, toastGeneration, toastLabel.stringValue )
     }
@@ -576,6 +587,7 @@ public final class SidebarContainerView: NSView {
         if pageFullscreen {
             panel.isHidden = true
             page.frame = bounds
+            pageOverlay?.frame = page.frame
             privateEmpty.frame = page.frame
             page.layer?.mask = nil
             layoutToast()
@@ -596,6 +608,7 @@ public final class SidebarContainerView: NSView {
         page.frame = NSRect(x: pageX, y: SidebarMetrics.cardInset,
                             width: max(0, bounds.width - pageX - SidebarMetrics.cardInset),
                             height: max(0, bounds.height - SidebarMetrics.cardInset * 2))
+        pageOverlay?.frame = page.frame
         emptyPageHints.frame = page.frame
         privateEmpty.frame = page.frame
         layoutToast()

@@ -139,7 +139,11 @@ enum SettingsRegistry {
         if model.importFromArc != nil {
             rows.append(arcImportRow)
         }
-        rows += [SettingsModel.Row(id: SettingsModel.downloadsFolderRowID, pane: .general,
+        rows += [SettingsModel.Row(id: PeekLinkPreferences.shiftClick, pane: .general,
+                           title: "Open links in Peek with Shift-click", subtitle: ""),
+         SettingsModel.Row(id: PeekLinkPreferences.automatic, pane: .general,
+                           title: "Open cross-site links in Peek", subtitle: "Links from pinned tabs and Favorites."),
+         SettingsModel.Row(id: SettingsModel.downloadsFolderRowID, pane: .general,
                            title: "Save downloads to",
                            subtitle: model.downloadFolderName),
          SettingsModel.Row(id: SettingsModel.downloadsAskRowID, pane: .general,

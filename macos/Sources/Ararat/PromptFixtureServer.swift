@@ -36,6 +36,43 @@ final class PromptFixtureServer {
 
   func stop() { listener.cancel() }
 
+  private static let peekSourcePage = """
+    <!doctype html><title>peek-source</title>
+    <style>body{margin:12px} a{position:absolute;left:12px;padding:8px} #shift{top:52px} #auto{top:92px}</style>
+    <input id="source" value="source" autofocus>
+    <a id="shift" href="/peek/shift">Shift link</a><a id="auto">Cross-site link</a>
+    <script>
+      const source = document.getElementById('source')
+      const shift = document.getElementById('shift')
+      const auto = document.getElementById('auto')
+      auto.href = 'http://localhost:' + location.port + '/peek/automatic'
+      if (location.search) shift.href = '/peek/private'
+      for (const link of [shift, auto]) link.onmousedown = event => event.preventDefault()
+      function update() {
+        document.title = document.hasFocus() && document.activeElement === source ? 'peek-source-focused' : 'peek-source'
+      }
+      addEventListener('focus', update)
+      addEventListener('blur', update)
+      source.onfocus = update
+    </script>
+    """
+
+  private static let peekPreviewPage = """
+    <!doctype html><title>peek-preview</title>
+    <style>body{min-height:2400px} input{position:fixed;top:16px;left:12px}</style>
+    <input id="value" autofocus>
+    <script>
+      const input = document.getElementById('value')
+      function update() {
+        document.title = ['peek-preview', input.value, Math.round(scrollY), document.visibilityState].join(':')
+      }
+      input.oninput = () => { scrollTo(0, 420); update() }
+      addEventListener('scroll', update)
+      document.addEventListener('visibilitychange', update)
+      update()
+    </script>
+    """
+
   func suggestRequests() -> (suggestions: [String], searches: [String]) {
     queue.sync { (suggestions, searches) }
   }
@@ -125,6 +162,10 @@ final class PromptFixtureServer {
         }
         let (status, headers, body): (String, String, String)
         switch path {
+        case "/peek/source":
+          status = "200 OK"; headers = ""; body = Self.peekSourcePage
+        case "/peek/shift", "/peek/automatic", "/peek/private":
+          status = "200 OK"; headers = ""; body = Self.peekPreviewPage
         case "/password-login":
           status = "200 OK"; headers = ""; body = Self.passwordLoginPage
         case "/password-complete",

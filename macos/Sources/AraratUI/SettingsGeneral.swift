@@ -3,6 +3,8 @@ import SwiftUI
 
 struct SettingsGeneralSection: View {
     @ObservedObject var model: SettingsModel
+    @AppStorage(PeekLinkPreferences.shiftClick) private var shiftClickPeek = true
+    @AppStorage(PeekLinkPreferences.automatic) private var automaticPeek = true
 
     var body: some View {
         VStack(spacing: SettingsMetrics.cardGap) {
@@ -73,6 +75,21 @@ struct SettingsGeneralSection: View {
                             .background(SettingsMarker(id: OnboardingCommandStore.commandID))
                     }.id(SettingsModel.arcImportRowID)
                 }
+            }
+            SettingsGroupCard(heading: "Links") {
+                SettingsCardRow(first: true, hit: model.highlighted == PeekLinkPreferences.shiftClick,
+                                marker: SettingsModel.rowMarker(PeekLinkPreferences.shiftClick)) {
+                    Text("Open links in Peek with Shift-click").frame(maxWidth: .infinity, alignment: .leading)
+                    Toggle("Open links in Peek with Shift-click", isOn: $shiftClickPeek)
+                        .toggleStyle(.switch).labelsHidden().fixedSize()
+                }.id(PeekLinkPreferences.shiftClick)
+                SettingsCardRow(hit: model.highlighted == PeekLinkPreferences.automatic,
+                                marker: SettingsModel.rowMarker(PeekLinkPreferences.automatic)) {
+                    SettingsRowLabel(title: "Open cross-site links in Peek",
+                                     subtitle: "Links from pinned tabs and Favorites.")
+                    Toggle("Open cross-site links in Peek", isOn: $automaticPeek)
+                        .toggleStyle(.switch).labelsHidden().fixedSize()
+                }.id(PeekLinkPreferences.automatic)
             }
             SettingsGroupCard(heading: "Downloads", marker: SettingsModel.rowMarker("downloads-card")) {
                 SettingsCardRow(first: true, hit: model.highlighted == SettingsModel.downloadsFolderRowID,

@@ -134,6 +134,15 @@ records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
 
+## Link Peek
+
+Run `--ararat-screen=peek` from the guest console with a fresh scratch
+`--user-data-dir` and `--ararat-db`, `--use-mock-keychain`, and the setup above.
+The fixture uses HTTP on `127.0.0.1` and `localhost` to exercise the cross-site
+rule without external traffic. The result reports Shift-click, a pinned
+source, form and scroll retention, Open as Tab, Escape and source focus,
+release on source archive, and regular and private history.
+
 ## Live-alert verification
 
 On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),

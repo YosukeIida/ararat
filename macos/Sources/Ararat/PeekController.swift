@@ -1,0 +1,220 @@
+import AppKit
+import AraratEngineAPI
+import AraratKit
+
+@MainActor
+final class PeekController {
+    private final class Preview {
+        let page: any ARPeekAPI
+        var closing = false
+        var focusOnFirstPaint = false
+
+        init(_ page: any ARPeekAPI) { self.page = page }
+    }
+
+    private weak var runtime: Runtime?
+    private let card = PeekCard(frame: .zero)
+    private var previews = PeekModel<Preview>()
+    private var presented: Preview?
+    private var keyMonitor: Any?
+    private weak var obscuredPage: NSView?
+    private var wasAccessibilityHidden = false
+    private var wasAccessibilityElement = false
+
+    init(runtime: Runtime) {
+        self.runtime = runtime
+        card.onDismiss = { [weak self] in self?.dismiss() }
+        card.onPromote = { [weak self] in self?.promote() }
+    }
+
+    func connect(_ adapter: EngineAdapter) {
+        adapter.onPeekRoute = { [weak self] tab, activation, crossSite, destination in
+            self?.route(tab: tab, activation: activation, crossSite: crossSite, destination: destination) ?? .unhandled
+        }
+        adapter.onRetainPeek = { [weak self] page, source in self?.retain(page, source: source) ?? false }
+        adapter.onPeekStateChanged = { [weak self] in self?.refresh() }
+    }
+
+    private func route(tab: any ARTabAPI, activation: ARPeekActivation, crossSite: Bool, destination: String) -> ARPeekRouting {
+        guard let runtime, runtime.hasUsableHost, let item = tab.itemId, runtime.host?.activeItemId() == item else {
+            return .unhandled
+        }
+        let shown = runtime.snapshot.spaces.first { $0.id == runtime.snapshot.shownSpaceId }
+        let pinnedOrFavorite = shown.map { ($0.pinned + $0.favorites).contains { $0.id == item } } ?? false
+        let gesture: PeekActivation
+        switch activation {
+        case .primaryClick: gesture = .primaryClick
+        case .shiftClick: gesture = .shiftClick
+        case .contextMenu: gesture = .contextMenu
+        @unknown default: return .unhandled
+        }
+        switch PeekRoute.link(activation: gesture, pinnedOrFavorite: pinnedOrFavorite, crossSite: crossSite,
+                              shiftEnabled: PeekLinkPreferences.enabled(PeekLinkPreferences.shiftClick),
+                              automaticEnabled: PeekLinkPreferences.enabled(PeekLinkPreferences.automatic),
+                              privateWindow: runtime.isPrivateWindow) {
+        case .chromium: return .unhandled
+        case .preview(let recordHistory):
+            if gesture != .contextMenu, PeekMeeting.matches(destination) { return .foregroundTab }
+            return recordHistory ? .regular : .privateBrowsing
+        }
+    }
+
+    private func retain(_ page: any ARPeekAPI, source: any ARTabAPI) -> Bool {
+        guard let item = source.itemId, runtime?.hasUsableHost == true,
+              runtime?.host?.activeItemId() == item else { return false }
+        previews.discard { !$0.page.sourceValid }
+        guard previews.retain(Preview(page), for: item) else { return false }
+        refresh()
+        if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.window === card.window,
+           ProcessInfo.processInfo.systemUptime - event.timestamp < 0.2 {
+            card.animateOpen(at: card.convert(event.locationInWindow, from: nil))
+        } else {
+            card.animateOpen(at: nil)
+        }
+        return true
+    }
+
+    func refresh() {
+        guard let runtime else { return }
+        previews.discard { !$0.page.sourceValid }
+        let next = previews.preview(for: runtime.hasUsableHost ? runtime.host?.activeItemId() : nil)
+        if next != nil { card.veilColor = runtime.isPrivateWindow ? .black : runtime.container?.pageOverlayBackdrop }
+        if next === presented {
+            card.display(next?.page)
+            if let next, next.focusOnFirstPaint, next.page.readyForFocus {
+                next.focusOnFirstPaint = false
+                if card.closeHasFocus { next.page.focus() }
+            }
+            return
+        }
+        presented?.page.setPresented(false)
+        obscuredPage?.setAccessibilityHidden(wasAccessibilityHidden)
+        obscuredPage?.setAccessibilityElement(wasAccessibilityElement)
+        obscuredPage = nil
+        presented = next
+        card.display(next?.page)
+        runtime.container?.setPageOverlay(next == nil ? nil : card)
+        if let next {
+            if let source = runtime.container?.pageCard {
+                obscuredPage = source
+                wasAccessibilityHidden = source.isAccessibilityHidden()
+                wasAccessibilityElement = source.isAccessibilityElement()
+                source.setAccessibilityElement(true)
+                source.setAccessibilityHidden(true)
+            }
+            card.layoutSubtreeIfNeeded()
+            next.page.setPresented(true)
+            if runtime.host?.window().isKeyWindow == true {
+                if next.page.readyForFocus { next.page.focus() }
+                else { next.focusOnFirstPaint = card.focusCloseForLoading() }
+            }
+            if keyMonitor == nil {
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    self?.handle(event) == true ? nil : event
+                }
+            }
+        } else {
+            removeKeyMonitor()
+        }
+    }
+
+    func clear() {
+        previews.discard { _ in true }
+        refresh()
+    }
+
+    var checkPresented: (any ARPeekAPI)? { presented?.page }
+    func checkOpenAsTab() { card.checkOpenAsTab() }
+
+    var isPresented: Bool { presented != nil }
+
+    func performWorkspaceCommand(_ command: String) -> Bool {
+        guard let page = presented?.page else { return false }
+        switch command {
+        case "close_tab": dismiss()
+        case "force_reload": page.reload()
+        case "copy_link":
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(page.url, forType: .string)
+            runtime?.container?.showLinkCopied()
+        default: return false
+        }
+        return true
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
+
+    private func handle(_ event: NSEvent) -> Bool {
+        guard let runtime, let window = runtime.host?.window(), window === event.window, window.isKeyWindow,
+              window.attachedSheet == nil, NSApp.modalWindow == nil, runtime.commandPresenter == nil,
+              runtime.container?.findBar.isHidden != false,
+              (window.firstResponder as? any NSTextInputClient)?.hasMarkedText() != true,
+              presented != nil else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if event.keyCode == 53, modifiers.isEmpty { dismiss(); return true }
+        if modifiers == .command {
+            if event.charactersIgnoringModifiers == "o" { promote(); return true }
+            if event.charactersIgnoringModifiers == "w" { dismiss(); return true }
+        }
+        return false
+    }
+
+    func dismiss() {
+        guard let runtime, let item = runtime.host?.activeItemId(),
+              let preview = presented, !preview.closing, !previews.isPromoting(preview) else { return }
+        preview.closing = true
+        preview.page.requestClose { [weak self, weak runtime, weak preview] accepted in
+            guard let self, let runtime, let preview else { return }
+            guard accepted else { preview.closing = false; return }
+            @MainActor func finish() {
+                preview.closing = false
+                let window = runtime.host?.window()
+                let restore = self.presented === preview && window?.isKeyWindow == true &&
+                    (window.map { self.card.containsFocus(in: $0) || $0.firstResponder === $0 } ?? false)
+                guard self.previews.dismiss(from: item, preview: preview) else { return }
+                self.refresh()
+                if restore, runtime.host?.activeItemId() == item { preview.page.restoreSourceFocus() }
+            }
+            if self.presented === preview { self.card.animateDismissal(completion: finish) } else { finish() }
+        }
+    }
+
+    func promote() {
+        guard let runtime, let workspace = runtime.workspace, let item = runtime.host?.activeItemId(),
+              let space = runtime.snapshot.shownSpaceId, let current = presented, !current.closing,
+              !current.page.url.isEmpty, let preview = previews.beginPromotion(from: item) else { return }
+        let generation = runtime.selectionGeneration
+        workspace.createTab(url: preview.page.url, expectedSpace: space) { [weak self, weak runtime, weak preview] result in
+            guard case .success(let change) = result, let row = change.id else {
+                if let preview { self?.previews.finishPromotion(preview, from: item, inserted: false) }
+                if case .failure(let error) = result, !(error is CancellationError) { runtime?.report(error) }
+                return
+            }
+            let inserted: Bool
+            if let self, let preview {
+                inserted = runtime?.hasUsableHost == true && runtime?.selectionGeneration == generation &&
+                    self.previews.canPromote(preview, from: item, activeSource: runtime?.host?.activeItemId()) &&
+                    preview.page.promote(toItem: row)
+                self.previews.finishPromotion(preview, from: item, inserted: inserted)
+            } else {
+                inserted = false
+            }
+            if inserted {
+                self?.refresh()
+            } else {
+                workspace.close(id: row) { result in
+                    if case .failure(let error) = result { runtime?.report(error) }
+                }
+            }
+        }
+    }
+}
