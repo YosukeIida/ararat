@@ -269,7 +269,9 @@ final class WebStoreCheck {
             probe.selectExtensionProfile(host.profileDirectory())
             phase = .pinned
         case .pinned:
-            guard runtime.sidebar?.checkInFieldActionIDs.contains(Self.id) == true else { return }
+            guard let sidebar = runtime.sidebar, sidebar.bounds.width == sidebar.checkDefaultWidth,
+                  settings?.checkProbe()?.extensionRow(id: Self.id)?.pinned == true,
+                  sidebar.checkRowActionIDs.contains(Self.id), sidebar.checkInFieldActionIDs.isEmpty else { return }
             conditions[scenario == "reopen" ? "relaunch_kept_pin" : "pinned_url_tile"] = true
             settleUntil = ProcessInfo.processInfo.systemUptime + 3
             phase = .idle
