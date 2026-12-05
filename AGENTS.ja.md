@@ -6,7 +6,7 @@ Arc の操作感を Chromium の上に作る macOS ブラウザ。UI は Swift�
 
 ## 言語
 
-repo の中のファイル（README、AGENTS.md、`docs/` の下すべて、コードのコメント、commit message）は、ファイルに別の指定がない限り英語で書く。正本は英語のファイルである。Markdown の文書には、日本語訳を `<名前>.ja.md` として隣に置き（`README.ja.md`、`docs/architecture.ja.md`）、英語版と同じ変更で更新する。毎セッション上書きする作業用のメモ（`docs/HANDOVER.md`、`docs/reviews/PENDING.md`）と、レビュアーの出力そのもの（`docs/reviews/*-codex.md`）には日本語訳を置かない。
+repoのファイルとcommit messageは，ファイルに別の指定がない限り英語で書く．正本は英語のファイルで，`<名前>.ja.md`の訳は同じ変更で更新する．
 
 ## 作業の進め方（サンドイッチ）
 

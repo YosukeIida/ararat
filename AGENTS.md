@@ -4,7 +4,7 @@ A macOS browser with Arc's workflow, built on Chromium. The UI is Swift (AppKit)
 
 ## Language
 
-Write repository files (README, AGENTS.md, everything under `docs/`, code comments, commit messages) in English unless a file says otherwise. The English file is the source of truth. Markdown documents also get a Japanese translation next to them as `<name>.ja.md` (`README.ja.md`, `docs/architecture.ja.md`), updated in the same change as the English file. Working notes overwritten every session (`docs/HANDOVER.md`, `docs/reviews/PENDING.md`) and raw reviewer output (`docs/reviews/*-codex.md`) get no translation.
+Write repository files and commit messages in English unless a file says otherwise. The English file is the source of truth; update its `<name>.ja.md` translation in the same change.
 
 ## How work is done (the sandwich)
 

@@ -19,6 +19,10 @@ jobs:
         run: |
           .github/scripts/test-check-pins.sh
           uv run --no-project python .github/scripts/check-pins.py
+      - name: Check conventions
+        run: |
+          .github/scripts/test-check-conventions.sh
+          uv run --no-project python .github/scripts/check-conventions.py
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       - name: Test Rust
         run: nix develop ./nix --no-update-lock-file -c cargo test --locked --manifest-path core/Cargo.toml -p ararat-core -p ararat-ffi
