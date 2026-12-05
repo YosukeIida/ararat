@@ -97,10 +97,11 @@ bool IsCheckRun() {
 void ObserveWebStoreUpdatePost(const network::ResourceRequest& request,
                                const std::string& post_data) {
   const GURL& url = request.url;
-  const bool fixture = url.SchemeIs("http") && url.host_piece() == "127.0.0.1" &&
-                       url.path_piece() == "/extension.crx";
-  const bool live = url.SchemeIs("https") && url.host_piece() == "update.googleapis.com" &&
-                    url.path_piece() == "/service/update2/json";
+  const bool fixture = url.SchemeIs("http") && url.host() == "127.0.0.1" &&
+                       url.path() == "/extension.crx";
+  const bool live = url.SchemeIs("https") &&
+                    url.host() == "update.googleapis.com" &&
+                    url.path() == "/service/update2/json";
   if (!fixture && !live) return;
 
   const auto body = base::JSONReader::ReadDict(post_data, base::JSON_PARSE_RFC);

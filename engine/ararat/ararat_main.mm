@@ -313,7 +313,7 @@ void CheckWebStoreArguments(int argc, const char** argv,
       refuse();
     const GURL gallery(args["apps-gallery-url"]);
     const GURL download(args["apps-gallery-download-url"]);
-    if (!gallery.SchemeIs("http") || gallery.host_piece() != "127.0.0.1" ||
+    if (!gallery.SchemeIs("http") || gallery.host() != "127.0.0.1" ||
         !gallery.has_port() || gallery != url::Origin::Create(gallery).GetURL() ||
         download != gallery.Resolve("extension.crx") ||
         download != GURL(args["apps-gallery-update-url"]) ||
