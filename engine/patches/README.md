@@ -90,6 +90,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/webstore-frame-protection.patch` | ours, restores Chromium's Store response frame protection |
 | `ararat/webstore-content-verification.patch` | ours, starts Chromium's strict content verifier for eligible Store and policy-repaired extensions |
 | `ararat/webstore-private-install.patch` | ours, refuses private and guest installs before the permission prompt |
+| `ararat/webstore-install-prompt-lifetime.patch` | ours, aborts the extension install prompt when its initiating tab closes |
 | `ararat/webstore-check-update-request.patch` | ours, observes Omaha POSTs in fixture and signed-out Store checks |
 | `ararat/webstore-manual-updates.patch` | ours, disables automatic extension checks and carries results to the manual check in Settings |
 | `ararat/daily-component-updater.patch` | ours |
