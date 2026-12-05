@@ -33,6 +33,7 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | 独自 |
+| `ararat/daily-component-updater.patch` | 独自 |
 | `ungoogled/generic/core/ungoogled-chromium/remove-navigation-source-param.patch` | generic, core |
 | `ungoogled/generic/core/bromite/disable-fetching-field-trials.patch` | generic, core/bromite |
 | `ungoogled/generic/extra/ungoogled-chromium/disable-intranet-redirect-detector.patch` | generic, extra |
@@ -117,6 +118,8 @@ mode 1 の検査は `DeleteURLs` を要求し、ファイル用シーケンス�
 `ararat/remove-screenai-sandbox-parameter.patch` は `chrome/browser/chrome_content_browser_client.cc` の sandbox パラメータから ScreenAI の分岐を削除する。`disable-ai` が ScreenAI を削除するため、この分岐を残すと `ScreenAIInstallState::GetInstance()` が未定義シンボルになり、リンクに失敗する。
 
 `ararat/restore-component-updater.patch` は `components/update_client/update_checker.cc` にある `block-requests` の hunk だけを元に戻す。これにより component updater はネットワーク経由の更新確認を再び実行する。他の hunk はすべて有効のままとする。Google Safe Browsing もビルドに残す。`fix-building-without-safebrowsing` を取り込まず、`engine/args.gn` に `safe_browsing_mode=0` を設定しないためである（いずれの場合も API キーは設定していない）。
+
+`ararat/daily-component-updater.patch` はコンポーネントの自動更新を24時間ごとに確認する。前回の自動確認が成功した時刻を Local State に保存し、次回起動時の最初の確認時刻を決める。起動から確認まで最低2分空ける。オンデマンド確認には Chromium の既存の経路を使う。テストでは偽時計と一時ディレクトリの Local State を使い、サービスの再起動を挟んで自動確認による `UpdateClient::Update` の呼び出しを数える。
 
 `ararat/link-ararat-layer.patch` は `//ararat/core` を framework の依存に追加し、`ararat.exports` をリンカに渡し、独自のシンボルを `chrome/app/framework.order` に追加する。`ararat/extra-parts-hook.patch` は `ChromeContentBrowserClient::CreateBrowserMainParts` の末尾で `g_ararat_add_browser_main_extra_parts` が設定されていれば呼び出す。未設定の場合、Chrome は標準どおりに動作する。`ararat/browser-window-factory.patch` は `Browser` のコンストラクタで独自の window factory が設定されていれば呼び出す。未設定の場合と null が返った場合は、Chrome が標準ウィンドウを生成する。location bar がないウィンドウでは、その状態の保存も省く。hook の一覧は architecture §4.3 にある。
 

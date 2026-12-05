@@ -40,6 +40,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | ours |
+| `ararat/daily-component-updater.patch` | ours |
 | `ungoogled/generic/core/ungoogled-chromium/remove-navigation-source-param.patch` | generic, core |
 | `ungoogled/generic/core/bromite/disable-fetching-field-trials.patch` | generic, core/bromite |
 | `ungoogled/generic/extra/ungoogled-chromium/disable-intranet-redirect-detector.patch` | generic, extra |
@@ -136,6 +137,13 @@ performs its network update checks again; every other hunk of that patch stays
 in force. Google Safe Browsing likewise stays in the build:
 `fix-building-without-safebrowsing` is not vendored and `engine/args.gn` does
 not set `safe_browsing_mode=0` (no API key is set either way).
+
+`ararat/daily-component-updater.patch` schedules automatic component checks
+24 hours apart. It stores the last successful automatic check in Local State
+and uses it to schedule the next launch's first check, with a two-minute
+minimum startup delay. On-demand checks still use Chromium's existing path.
+The mock-clock test uses temporary Local State and counts automatic
+`UpdateClient::Update` calls across service restarts.
 
 `ararat/link-ararat-layer.patch` adds `//ararat/core` to the framework's deps,
 passes `ararat.exports` to the linker and adds our symbols to

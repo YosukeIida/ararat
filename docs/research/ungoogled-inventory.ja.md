@@ -222,7 +222,7 @@ macOS のビルドの series 全体は 1,660 hunk である（第 2 節）。cor
 | `core/ungoogled-chromium/disable-network-time-tracker.patch` | 1 | 維持 | Google への時刻の問い合わせを止める。 | システムの時計のずれが原因の証明書エラーを、その原因によるものとして特定しなくなる。 |
 | `core/ungoogled-chromium/disable-mei-preload.patch` | 3 | スキップ（暫定: pruning） | preload のデータファイルを pruning で削除したときにだけ要る。このファイルはローカルのデータであり、通信は無い。 | なし |
 | `core/ungoogled-chromium/fix-building-without-safebrowsing.patch` | 216 | 打ち消しパッチ（暫定: Safe Browsing） | Safe Browsing をビルドから取り除く。別の評判の情報源を用いる場合は、このパッチを維持し、§9 と Ararat のダウンロードの UI が要るものを戻す。 | URL・ダウンロードの評判チェック、拡張機能の kill switch（Safe Browsing と Omaha の属性）、ファイル種別の危険度がなくなる。第 8.3 節が後の 2 つを戻す。 |
-| `core/ungoogled-chromium/remove-unused-preferences-fields.patch` | 459 | スキップ | Safe Browsing とサインインの設定を Preferences ファイルから削除する。それらの設定が制御する通信は、disable-gaia と空の API キーによってすでに止まっている。最大のパッチである（459 hunk）。 | スキップすれば設定は残る。漏洩したパスワードの確認には引き続き Google の API キーが要り、無効のままである。 |
+| `core/ungoogled-chromium/remove-unused-preferences-fields.patch` | 459 | スキップ | Safe Browsing とサインインの設定を Preferences ファイルから削除する。V4 のローカルリストは、API キーが空でも更新を試みる（第 8.6 節）。最大のパッチである（459 hunk）。 | スキップすれば設定は残る。漏洩したパスワードの確認には引き続き Google の API キーが要り、無効のままである。 |
 | `core/ungoogled-chromium/block-requests.patch` | 12 | 打ち消しパッチ | NTP、プロファイルのリセット、affiliation、DevTools の取得を止めるが、`update_checker.cc` の hunk が component updater を無効にする。 | 打ち消しパッチが無ければ、CRLSet、PKI のメタデータ（ルートストア、CT のログリスト）、ファイル種別のポリシー、Widevine が更新されない。 |
 | `core/ungoogled-chromium/disable-privacy-sandbox.patch` | 1 | スキップ（暫定: pruning） | attestations のファイルを pruning で削除したときにだけ要る。 | なし |
 | `core/ungoogled-chromium/doh-changes.patch` | 4 | スキップ | 設定の既定値の変更である。Secure DNS を無効にし、DoH への自動の切り替えを無効にする。 | スキップすれば、DNS-over-HTTPS への自動の切り替えが残る。 |
@@ -409,7 +409,7 @@ architecture §14 にすでにある項目:
 
 Phase 2 は第 8.1 節の最小の場合をビルドする。条件なしで維持または打ち消しパッチとした 25 のパッチ（generic 23、macOS 2。243 hunk）を、156.0.8078.79 の git + gclient の checkout に適用する。
 
-- Safe Browsing: Google Safe Browsing をビルドに残し（`safe_browsing_mode=1`、既定値）、Safe Browsing の 4 つのパッチは適用しない。API キーはまだ設定していないため、照会は行われない。情報源は引き続き owner の §14 の項目であり、日常の使用の前に決める必要がある（§4.9）。これにより、打ち消しパッチ 2 と 3 なしで、§9 の拡張機能の kill switch とダウンロードのファイル種別の危険度が残る。
+- Google Safe Browsing はビルドに残す（`safe_browsing_mode=1`、既定値）。Safe Browsing の4つのパッチは適用しない。V4 のローカルリストは、API キーが空でも `https://safebrowsing.googleapis.com/v4/threatListUpdates:fetch` に GET を試みる。初回は60〜300秒後で、以後はサーバーが指定した待機時間または失敗時のバックオフに従う。キーなしの要求に対するサーバーの応答は未計測である。評判の情報源は、日常利用の前にオーナーが決める（§14、§4.9）。この構成では、打ち消しパッチ 2 と 3 なしで、§9 の拡張機能の kill switch とダウンロードのファイル種別の危険度が残る。Chromium 158 の `components/safe_browsing/core/browser/db/` 以下を参照。該当箇所は `sb_update_protocol_manager.h:35`、`v4_update_protocol_manager.cc:103,128,183,245,352`、`sb_protocol_manager_util.cc:591`。
 - ドメインの置換も pruning も行わない（gclient の prebuilt のツールチェーンを残す）。したがって、`block-trk-and-subdomains`、`fix-learn-doubleclick-hsts`、pruning のためのビルドの修正、macOS のツールチェーンの shim 24 件は適用しない。どのパッチも触れない Google のホストには、エンドポイントの監査を行うまで到達できるままである。
 - `block-requests` は変更せずに保持し、その後に `update_checker.cc` の hunk を戻す Ararat の打ち消しパッチを適用する。これにより、component updater（CRLSet、PKI のメタデータ、ファイル種別のポリシー）は動作し続ける。
 - GN の引数: ungoogled の `flags.gn` と `flags.macos.gn` から `safe_browsing_mode=0` を除いたもの。`enable_reporting=false` は当面残す。
