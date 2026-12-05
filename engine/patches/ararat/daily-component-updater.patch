@@ -1,5 +1,5 @@
 diff --git a/components/component_updater/component_updater_service.cc b/components/component_updater/component_updater_service.cc
-index 3ff88f7..3ced6ea 100644
+index 3ff88f7..7a671b0 100644
 --- a/components/component_updater/component_updater_service.cc
 +++ b/components/component_updater/component_updater_service.cc
 @@ -48,6 +48,10 @@ namespace {
@@ -13,7 +13,7 @@ index 3ff88f7..3ced6ea 100644
  enum UpdateType {
    UPDATE_TYPE_MANUAL = 0,
    UPDATE_TYPE_AUTOMATIC,
-@@ -462,31 +466,58 @@ bool CrxUpdateService::CheckForUpdates(
+@@ -462,12 +466,18 @@ bool CrxUpdateService::CheckForUpdates(
    UMA_HISTOGRAM_ENUMERATION("ComponentUpdater.Calls", UPDATE_TYPE_AUTOMATIC,
                              UPDATE_TYPE_COUNT);
  
@@ -21,8 +21,7 @@ index 3ff88f7..3ced6ea 100644
 +  const base::Time now = base::Time::Now();
 +  const base::Time last_check =
 +      config_->GetPrefService()->GetTime(kLastSuccessfulAutomaticCheck);
-+  if (components_order_.empty() ||
-+      automatic_update_state_ != AutomaticUpdateState::kIdle ||
++  if (components_order_.empty() || automatic_update_in_progress_ ||
 +      (!last_check.is_null() && last_check <= now &&
 +       now - last_check < kAutomaticCheckInterval)) {
      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -30,14 +29,14 @@ index 3ff88f7..3ced6ea 100644
      return true;
    }
  
-+  automatic_update_state_ = AutomaticUpdateState::kRunning;
++  automatic_update_in_progress_ = true;
    config_->GetCrxCache()->RemoveIfNot(
        components_order_,
        base::BindOnce(
-           &UpdateClient::Update, update_client_, components_order_,
+@@ -475,18 +485,28 @@ bool CrxUpdateService::CheckForUpdates(
            base::BindOnce(&CrxUpdateService::GetCrxComponents,
                           weak_ptr_factory_.GetWeakPtr()),
--          base::DoNothing(), false,
+           base::DoNothing(), false,
 -          base::BindOnce(&CrxUpdateService::OnUpdateComplete,
 -                         weak_ptr_factory_.GetWeakPtr(),
 -                         base::BindOnce(
@@ -45,9 +44,6 @@ index 3ff88f7..3ced6ea 100644
 -                                update_client::Error /*error*/) {
 -                               std::move(on_finished).Run();
 -                             },
-+          base::BindRepeating(&CrxUpdateService::OnAutomaticUpdateStateChange,
-+                              weak_ptr_factory_.GetWeakPtr()),
-+          false,
 +          base::BindOnce(
 +              &CrxUpdateService::OnUpdateComplete,
 +              weak_ptr_factory_.GetWeakPtr(),
@@ -59,30 +55,22 @@ index 3ff88f7..3ced6ea 100644
    return true;
  }
  
-+void CrxUpdateService::OnAutomaticUpdateStateChange(const CrxUpdateItem& item) {
-+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  if (item.state == update_client::ComponentState::kUpdateError) {
-+    automatic_update_state_ = AutomaticUpdateState::kFailed;
-+  }
-+}
-+
 +void CrxUpdateService::OnAutomaticUpdateComplete(
 +    UpdateScheduler::OnFinishedCallback on_finished,
 +    update_client::Error error) {
 +  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-+  if (error == update_client::Error::NONE &&
-+      automatic_update_state_ == AutomaticUpdateState::kRunning) {
++  if (error == update_client::Error::NONE) {
 +    config_->GetPrefService()->SetTime(kLastSuccessfulAutomaticCheck,
 +                                       base::Time::Now());
 +  }
-+  automatic_update_state_ = AutomaticUpdateState::kIdle;
++  automatic_update_in_progress_ = false;
 +  std::move(on_finished).Run();
 +}
 +
  bool CrxUpdateService::GetComponentDetails(const std::string& id,
                                             CrxUpdateItem* item) const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-@@ -612,6 +643,7 @@ void RegisterComponentUpdateServicePrefs(PrefRegistrySimple* registry) {
+@@ -612,6 +632,7 @@ void RegisterComponentUpdateServicePrefs(PrefRegistrySimple* registry) {
  
    registry->RegisterBooleanPref(prefs::kComponentUpdatesEnabled,
                                  kComponentUpdatesEnabledByDefault);
@@ -91,32 +79,30 @@ index 3ff88f7..3ced6ea 100644
  
  }  // namespace component_updater
 diff --git a/components/component_updater/component_updater_service_internal.h b/components/component_updater/component_updater_service_internal.h
-index 9efae7e..c8e7254 100644
+index 9efae7e..fcc9a39 100644
 --- a/components/component_updater/component_updater_service_internal.h
 +++ b/components/component_updater/component_updater_service_internal.h
-@@ -81,6 +81,10 @@ class CrxUpdateService : public ComponentUpdateService,
+@@ -81,6 +81,9 @@ class CrxUpdateService : public ComponentUpdateService,
    void Start();
  
    bool CheckForUpdates(UpdateScheduler::OnFinishedCallback on_finished);
-+  void OnAutomaticUpdateStateChange(const CrxUpdateItem& item);
 +  void OnAutomaticUpdateComplete(
 +      UpdateScheduler::OnFinishedCallback on_finished,
 +      update_client::Error error);
  
    void OnDemandUpdateInternal(const std::string& id,
                                Priority priority,
-@@ -115,6 +119,9 @@ class CrxUpdateService : public ComponentUpdateService,
+@@ -115,6 +118,8 @@ class CrxUpdateService : public ComponentUpdateService,
    // If true, components are registered but never checked for updates.
    const bool update_checks_disabled_;
  
-+  enum class AutomaticUpdateState { kIdle, kRunning, kFailed };
-+  AutomaticUpdateState automatic_update_state_ = AutomaticUpdateState::kIdle;
++  bool automatic_update_in_progress_ = false;
 +
    // A collection of every registered component.
    using Components = base::flat_map<std::string, ComponentRegistration>;
    Components components_;
 diff --git a/components/component_updater/component_updater_service_unittest.cc b/components/component_updater/component_updater_service_unittest.cc
-index 6b4d65b..a85c1ac 100644
+index 6b4d65b..4ba0729 100644
 --- a/components/component_updater/component_updater_service_unittest.cc
 +++ b/components/component_updater/component_updater_service_unittest.cc
 @@ -13,6 +13,7 @@
@@ -135,17 +121,21 @@ index 6b4d65b..a85c1ac 100644
  #include "base/test/metrics/histogram_tester.h"
  #include "base/test/task_environment.h"
  #include "base/test/test_future.h"
-@@ -28,6 +30,9 @@
+@@ -27,8 +29,13 @@
+ #include "base/values.h"
  #include "build/branding_buildflags.h"
  #include "components/component_updater/component_updater_service_internal.h"
++#include "components/component_updater/configurator_impl.h"
  #include "components/component_updater/pref_names.h"
 +#include "components/component_updater/timer_update_scheduler.h"
 +#include "components/prefs/pref_registry_simple.h"
 +#include "components/prefs/pref_service_factory.h"
  #include "components/prefs/testing_pref_service.h"
++#include "components/update_client/command_line_config_policy.h"
  #include "components/update_client/crx_update_item.h"
  #include "components/update_client/test_configurator.h"
-@@ -322,6 +327,107 @@ TEST_F(ComponentUpdaterTest, AddObserver) {
+ #include "components/update_client/test_installer.h"
+@@ -322,6 +329,110 @@ TEST_F(ComponentUpdaterTest, AddObserver) {
    component_updater().AddObserver(&observer);
  }
  
@@ -209,7 +199,9 @@ index 6b4d65b..a85c1ac 100644
 +
 +  {
 +    auto prefs = launch();
-+    auto service = start(prefs.get(), base::Minutes(2));
++    ConfiguratorImpl default_config(update_client::CommandLineConfigPolicy(),
++                                    /*require_encryption=*/false);
++    auto service = start(prefs.get(), default_config.InitialDelay());
 +    ASSERT_TRUE(service->RegisterComponent(component));
 +    task_environment.FastForwardBy(base::Minutes(2) - base::Seconds(1));
 +    EXPECT_EQ(checks, 0);
@@ -218,11 +210,12 @@ index 6b4d65b..a85c1ac 100644
 +    ASSERT_TRUE(pending_completion);
 +    task_environment.FastForwardBy(base::Seconds(1));
 +    EXPECT_EQ(checks, 1);
++    const base::Time completed_at = base::Time::Now();
 +    std::move(pending_completion).Run(update_client::Error::NONE);
-+    EXPECT_TRUE(prefs->GetTime(kLastSuccess).is_null());
++    task_environment.RunUntilIdle();
++    EXPECT_EQ(completed_at, prefs->GetTime(kLastSuccess));
 +    task_environment.FastForwardBy(base::Seconds(1));
-+    ASSERT_EQ(checks, 2);
-+    EXPECT_EQ(base::Time::Now(), prefs->GetTime(kLastSuccess));
++    EXPECT_EQ(checks, 1);
 +    base::test::TestFuture<void> written;
 +    prefs->CommitPendingWrite(written.GetCallback());
 +    ASSERT_TRUE(written.Wait());
@@ -233,19 +226,19 @@ index 6b4d65b..a85c1ac 100644
 +    auto service = start(prefs.get(), base::Seconds(10));
 +    ASSERT_TRUE(service->RegisterComponent(component));
 +    task_environment.FastForwardBy(base::Seconds(10));
-+    EXPECT_EQ(checks, 2);
++    EXPECT_EQ(checks, 1);
 +
 +    // Age the stored wall time without advancing the scheduler's TimeTicks.
 +    prefs->SetTime(kLastSuccess,
 +                   base::Time::Now() - base::Days(1) + base::Seconds(2));
 +    task_environment.FastForwardBy(base::Seconds(1));
-+    EXPECT_EQ(checks, 2);
++    EXPECT_EQ(checks, 1);
 +    task_environment.FastForwardBy(base::Seconds(1));
-+    EXPECT_EQ(checks, 3);
++    EXPECT_EQ(checks, 2);
 +
 +    prefs->SetTime(kLastSuccess, base::Time::Now() + base::Days(2));
 +    task_environment.FastForwardBy(base::Seconds(1));
-+    EXPECT_EQ(checks, 4);
++    EXPECT_EQ(checks, 3);
 +    EXPECT_EQ(base::Time::Now(), prefs->GetTime(kLastSuccess));
 +  }
 +}

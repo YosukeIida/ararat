@@ -120,7 +120,7 @@ mode 1 の検査は `DeleteURLs` を要求し、ファイル用シーケンス�
 
 `ararat/restore-component-updater.patch` は `components/update_client/update_checker.cc` にある `block-requests` の hunk だけを元に戻す。これにより component updater はネットワーク経由の更新確認を再び実行する。他の hunk はすべて有効のままとする。Google Safe Browsing もビルドに残す。`fix-building-without-safebrowsing` を取り込まず、`engine/args.gn` に `safe_browsing_mode=0` を設定しないためである（いずれの場合も API キーは設定していない）。
 
-`ararat/daily-component-updater.patch` は、コンポーネントの自動確認が成功した時刻を Local State に保存し、その時刻から24時間は新たな自動確認を始めない。起動時は既定で2分待つ。Chromium のスイッチで初期待機を変更でき、以後のタイマーはスリープを除く稼働時間の5時間ごとに発火する。成功時刻が未記録か未来にある場合は、次回の発火時に確認する。バッチ全体またはいずれかのコンポーネントが失敗した場合は前回の成功時刻を保持し、次回に再試行できる。オンデマンド確認には Chromium の既存の経路を使う。テストでは偽時計と一時ディレクトリの Local State を使い、再起動、24時間の経過、時計の巻き戻し、コンポーネント失敗後の再試行を確かめる。
+`ararat/daily-component-updater.patch` は、コンポーネントの自動確認が成功した時刻を Local State に保存し、その時刻から24時間は新たな自動確認を始めない。起動時は既定で2分待つ。Chromium のスイッチで初期待機を変更でき、以後のタイマーはスリープを除く稼働時間の5時間ごとに発火する。成功時刻が未記録か未来にある場合は、次回の発火時に確認する。バッチ全体が失敗した場合は前回の成功時刻を保持する。バッチ全体が成功した場合は、個別のコンポーネントが失敗しても完了時刻を記録し、24時間の経過後に最初のタイマー発火時に再確認する。新規プロファイルで Widevine の初回ダウンロードが失敗すると、保護されたメディアを再生できるまで1日とタイマーの待ち時間がかかることがある。`chrome://components` の「Check for update」からすぐに再試行を要求できる。テストでは偽時計で、個別のコンポーネントが失敗した場合の1日1回の制限、実行中のバッチとの重複防止、再起動、24時間の経過、時計の巻き戻しを確かめる。
 
 `ararat/stop-keyless-safe-browsing-updates.patch` は、キーが未設定を表す `dummytoken` か空文字列の場合に Safe Browsing V4 のローカルリスト更新タイマーを開始しない。Ararat の出荷構成はキーを設定していないため、`dummytoken` が使われる。テストでは偽時計で両方の値を検査し、起動直後、アイドル中、再起動後の URL ローダーへの要求を数える。
 

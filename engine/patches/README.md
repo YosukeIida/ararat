@@ -143,10 +143,14 @@ not set `safe_browsing_mode=0` (no API key is set either way).
 per 24 hours after a successful batch, using the wall time saved in Local
 State. The startup delay defaults to two minutes and honors Chromium's delay
 switches. Subsequent timer ticks occur every five awake hours. Missing or
-future timestamps make the check due, and batch or component errors keep the
-previous timestamp for retry. On-demand checks use Chromium's existing path.
-The mock-clock test uses temporary Local State to cover relaunch, wall-time
-expiry, clock rollback and retry after a component failure.
+future timestamps make the check due. A batch-level error keeps the previous
+timestamp. A successful batch advances it even if one component fails. That
+component can be checked automatically after 24 hours at the next timer
+tick. A failed first Widevine download can therefore leave protected media
+unavailable on a fresh profile for a day plus that wait. “Check for update”
+in `chrome://components` can request an immediate retry. The mock-clock test
+covers the daily limit after a component failure, overlap prevention,
+relaunch, wall-time expiry and clock rollback.
 
 `ararat/stop-keyless-safe-browsing-updates.patch` skips the V4 Safe Browsing
 local-list timer for an empty API key or the unset token `dummytoken` used
