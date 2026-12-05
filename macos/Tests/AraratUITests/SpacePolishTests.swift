@@ -266,6 +266,7 @@ func sampledSpaceFramesKeepEachPagesHeadingPinsAndRowsTogether() async throws {
             animation.fromValue = 64
             animation.toValue = 64
             animation.duration = 60
+            current.layer?.transform = CATransform3DIdentity
             current.layer?.add(animation, forKey: "space.scroll")
             CATransaction.flush()
             try await waitUntil { current.layer?.presentation()?.transform.m41 == 64 }

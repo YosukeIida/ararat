@@ -16,22 +16,65 @@ signing certificate.
    pinned leaf certificate hash in `macos/scripts/vm-local-network-setup.sh`.
 2. Sign in as the usual test user in the guest's VNC console. In
    **System Settings → Privacy & Security → Accessibility**, add the helper
-   with **+** and turn it on. Preserve the configured guest disk. Keep this
-   installation and its signing identity across test runs.
+   with **+** and turn it on.
+3. In **System Settings → Privacy & Security → Screen & System Audio Recording**,
+   add the dev bundle (`net.iodine2.ararat`) signed with `ararat-test-sign` and
+   turn it on. Screen capture by runners started with `vm-run-in-console.sh`
+   relies on this grant. Preserve the configured guest disk and both signing
+   identities across test runs.
+4. Turn off screen lock for the test user. In `ararat-test`, run
+   `bash vm-local-network-setup.sh --prepare-console` as `lume` after staging it
+   beside `vm-run-in-console.sh`. The command disables the screen saver and
+   verifies that the screen saver and screen lock are both off.
 
 ## Run the checks
 
-`guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
-with `ararat-test-sign`. Each invocation of `guest-u16matrix.sh` or
-`guest-exitchecks.sh` runs the staged `vm-local-network-setup.sh` in the
-guest's GUI session before starting checks. The helper launches the staged
-app with a scratch profile, workspace and mock keychain, opens a URL on the
-guest's gateway and quits the setup instance when done.
+Run the display preflight on the host before starting the VM suite.
+Pass the host runner and its arguments after `--` so it starts only when
+the preflight passes.
 
-The gate stops the suite if `UserNotificationCenter` owns an on-screen window
-when the gate starts or when the helper returns. It reports the owner and the
-window title, or `unavailable` if macOS withholds the title. Dismiss the alert
-in the guest console before retrying the suite.
+```sh
+uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS...]
+```
+
+The preflight logs the `ararat-test` boot time and checks that `lume` is
+logged in on the active console. The signed helper checks for alerts before
+console setup and again after the temporary marker changes from red to blue.
+The host opens a VNC connection for each frame capture and must see both
+colors in order. A frozen display stops the suite even if SSH works.
+Host-side capture requires no Screen Recording permission. Run with
+`--self-test` to verify frame detection and failure reporting without a guest.
+
+`guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
+with `ararat-test-sign`. Stage `vm-run-in-console.sh` beside
+`vm-local-network-setup.sh`. From SSH, start each guest runner with
+`bash vm-run-in-console.sh TIMEOUT_SECONDS /bin/zsh RUNNER [ARGS...]`. The
+temporary LaunchAgent starts the runner in the console session and
+returns its output and exit status. This keeps screen capture initiated by
+the runner out of the SSH process tree.
+
+Each runner invokes the staged `vm-local-network-setup.sh` before starting
+checks. The helper launches the staged app with a scratch profile,
+workspace and mock keychain, opens a URL on the guest's gateway and quits
+the setup instance when done.
+
+The signed helper inspects the on-screen windows at the start of the gate
+and again after a probe. The gate uses the same console wrapper to launch
+the helper through LaunchServices. Both `osascript` and `open` under SSH
+can prompt for screen access on behalf of `sshd-session`. Rebuild and
+reinstall the helper from step 1 when updating an existing guest.
+
+The gate requires `lume` on the active console. It stops the suite when it finds a window owned by
+`UserNotificationCenter`, `CoreServicesUIAgent` or the Command Line Tools
+installer. It reports the owner and title, using `unavailable` when macOS
+withholds the title. Dismiss the alert in the guest console before retrying.
+For an additional check before or after a case, run
+`bash vm-local-network-setup.sh --check-alerts` as `lume`, from the guest
+console or over SSH.
+
+The setup probe and VM check launches pass
+`--disable-features=SystemNotifications` to keep Chromium's native
+notification setup out of the guest checks.
 
 After checking the screen, the gate reads the Mach-O UUID of the staged
 bundle's main executable. A UUID with a valid record needs no new probe. For
@@ -72,7 +115,7 @@ its second line. A manual recovery record has a third line, `Source: /absolute/g
 optionally followed by a space and a parenthesized note. Keep the archived
 evidence log at that readable file path for as long as the recovery record is used.
 
-To run the gate directly in the guest GUI session, use
+To run the gate manually as `lume` in the guest, use
 `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app`.
 
 If you change Ararat's Local Network decision in the guest, clear the gate

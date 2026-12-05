@@ -2610,7 +2610,7 @@ public final class SidebarView: NSView {
                         self.sampleWheelMotion(source: "preparation-completed")
                         CATransaction.begin()
                         CATransaction.setDisableActions(true)
-                        self.settleScroll(from: from, switched: switched, freshClock: true)
+                        self.settleScroll(from: from, switched: switched, wheel: true)
                         CATransaction.commit()
                     }
                 }
@@ -2984,9 +2984,9 @@ public final class SidebarView: NSView {
         return state
     }
 
-    private func settleScroll(from offset: Double, switched: Bool, freshClock: Bool = false) {
+    private func settleScroll(from offset: Double, switched: Bool, wheel: Bool = false) {
         traceSpaceWheelMotion("settleScroll", detail: "from=\(offset) to=0 switched=\(switched)")
-        if !freshClock {
+        if !wheel {
             refreshLook(offset: offset)
             updateDockSelection(offset: offset)
         }
@@ -3009,18 +3009,19 @@ public final class SidebarView: NSView {
             }
         }
         let start = CACurrentMediaTime()
-        if freshClock { wheelMotionTrace?.animationStarted(from: offset, pitch: spacePagePitch, at: start) }
+        if wheel { wheelMotionTrace?.animationStarted(from: offset, pitch: spacePagePitch, at: start) }
         for (view, origin) in scrollPages {
             let spring = CASpringAnimation(keyPath: "transform.translation.x")
             spring.mass = 1
             spring.stiffness = omega * omega
             spring.damping = 2 * damping * omega
             spring.duration = spring.settlingDuration
-            spring.fillMode = .forwards
+            spring.fillMode = .both
             spring.isRemovedOnCompletion = false
             spring.fromValue = origin + offset
             spring.toValue = origin
-            view.layer?.transform = CATransform3DMakeTranslation(origin, 0, 0)
+            // Why not use the wheel's landing transform: a model read could jump ahead of the spring.
+            view.layer?.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
             view.layer?.add(spring, forKey: "space.scroll")
         }
         CATransaction.commit()
@@ -3141,6 +3142,9 @@ public final class SidebarView: NSView {
         scrollGeneration += 1
         for (view, _) in scrollPages { removeSpaceScrollAnimation(view) }
         prepareScrollPages(offset: offset)
+        for (view, origin) in scrollPages {
+            view.layer?.transform = CATransform3DMakeTranslation(origin + offset, 0, 0)
+        }
         animatePull(duration: spring.settlingDuration, frame: { [weak self] time in
             guard let self else { return }
             let raw = offset + (-SidebarMetrics.spaceCreateThreshold - offset) * self.springProgress(time, spring: spring)
