@@ -8,7 +8,7 @@
 
 76 ページから抽出した CSS 宣言の候補は 27,870 件で、124 件を確認し、27,746 件の分類が残った。集計では、ファイル名と行番号、セレクタ、プロパティ名、CSS の値の組み合わせを 1 件と数え、照合元の記述と一致することを検査する。候補には、ページ間で共有する規則、注釈、インラインで指定した状態差、未実装画面の値も含む。この件数は残りの候補数の上限であり、Swift に対応付ける必要がある件数は未確定である。
 
-下の台帳には 113 行ある。各行を状態別に 1 件と数えると、一致 42 件、未解決の相違 23 件、修正済みで VM 再確認待ち 29 件、承認済みの相違 6 件、判定不能 3 件、未実装 9 件、ボードなしの設計判断 1 件である。
+下の台帳には 113 行ある。各行を状態別に 1 件と数えると、一致 39 件、未解決の相違 23 件、修正済みで VM 再確認待ち 29 件、その他の VM 再確認待ち 2 件、承認済みの相違 7 件、判定不能 3 件、未実装 9 件、ボードなしの設計判断 1 件である。
 
 
 ```sh
@@ -150,7 +150,7 @@ VM チェック欄にはチェック名と段階、またはファイル名の�
 | `E-Sync` | 同期設定とデバイス | — | 未実装 | 同期はフェーズ 8 で実装予定である（決定 100）。 |
 | `E-Tabs` | タブ設定とスペースへの移動 | `settings-tabs-settings-tabs`, `settings-spaces-space-page` | 修正済み、VM 再確認待ち | `settings-tabs-settings-tabs` に 2 行ともある。Archive Today’s tabs after のポップアップは内容に合わせた幅（モックでは 110 pt）で、行の右端に他の右寄せコントロールと同じく揃う。幅と位置はオフスクリーンのテストで確認する。 |
 | `E-Websites` | 既定とサイト別の権限 | `settings-websites-websites`, `settings-websites-site-row`, `settings-websites-site-page` | 相違 | `settings-websites-websites` の既定値の一覧は一致する。`settings-websites-site-page` は上書きした Camera のみを表示する（モックは全権限を並べる。決定 94）。Clear… は Delete Space と同じボードの赤になり、オフスクリーンのテストが描画後の画素を読む。 |
-| `Extensions` | ピン留めした拡張機能の概要 | `ext-actions-action`, `ext-actions-overflow` | 一致 | `ext-actions-action` では固定アクションが URL 欄にあり、ヘッダーにはない（決定 42）。概要図のアクションメニューと権限プロンプトは撮影待ちである。 |
+| `Extensions` | ピン留めした拡張機能の概要 | `ext-actions-overflow`, `ext-actions-action` | 相違（承認済み） | サイドバーの既定幅 173 pt では、ピン留めしたアクションを URL 欄の下にタイルとして表示する（`ext-actions-overflow`、2026-12-05 にオーナーが承認）。幅が広い場合の `ext-actions-action` では、ピン留めしたアクションが URL 欄にあり、ヘッダーにはない（決定 42）。概要図のアクションメニューと権限プロンプトは撮影待ちである。 |
 | `F-Import` | インポート対象の選択、進捗、完了 | `onboarding (what-to-import, progress, done)` | 相違 | フィクスチャを使うフローでは、ログイン状態、パスワード、履歴、アーカイブの行を省いている（§7）。Arc のパスワード取り込みは単位 (c) で扱う。 |
 | `F-Import` | ログイン状態の引き継ぎとキーチェーン権限 | — | 未実装 | キーチェーンを使うフローにはインポートの調査が必要である（決定 105–106）。 |
 | `F-LookControls` | 透明度、Glass のデテント、粒状感、メニュー | `look-55-popover`, `look-detent-popover`, `look-glass-popover` | 一致 | VM capture design-rowcontrast-1, `look-55-popover`、`look-detent-popover`、`look-glass-popover` で、外観選択、波形、デテント、点灯した Glass ソケット、Grain ノブを確認した（決定 107、108、113）。Transparency 欄にはネイティブの青いフォーカス枠が残り、モックの描画には未展開のラベルがあり、… メニューは撮影待ちである。 |

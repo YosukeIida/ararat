@@ -186,7 +186,11 @@ extension Runtime {
             check.mark("menu_autoenable_off", staysDisabled)
             check.mark("ext_actions_labels", sidebar.checkActionLabelsComplete)
             check.iconBefore = iconHash(item)
-            if screen { check.mark("capture_action", capture("action")) }
+            if screen {
+                setWidth(singleActionBoundary)
+                check.mark("capture_action", sidebar.checkInFieldActionIDs == [check.fixtureID]
+                           && sidebar.checkRowActionIDs.isEmpty && capture("action"))
+            }
             guard let ports = siteFixturePorts else { wait("badge fixture"); return }
             host.checkNavigate("http://127.0.0.1:\(ports.plain)/clean?badge=7", disposition: "current")
             browserCheckPhase = 3
@@ -229,13 +233,13 @@ extension Runtime {
             if let row = check.seedRow, snapshot.selectedId == row.id, host.activeItemId() == row.id,
                let item = item(), item.badgeText == "7" {
                 check.mark("badge_live")
-                setWidth(164)
+                setWidth(sidebar.checkDefaultWidth)
                 browserCheckPhase = 6
                 return
             }
             if phaseTicks() > 50 {
                 check.mark("badge_live", false)
-                setWidth(164)
+                setWidth(sidebar.checkDefaultWidth)
                 browserCheckPhase = 6
                 return
             }
