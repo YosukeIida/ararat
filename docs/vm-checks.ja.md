@@ -20,6 +20,14 @@
 
 ## チェックの実行
 
+VMスイートの前に，ホストで画面更新を確認する．`--` の後にホスト側ランナーとその引数を渡すと，事前確認に通った場合だけランナーを起動する．
+
+```sh
+uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS...]
+```
+
+事前確認は `ararat-test` の起動時刻を記録し，`lume` がアクティブなコンソールにログインしていることを確認する．コンソールを準備し，署名済みヘルパーでアラートを確認した後，一時ウィンドウを赤，青の順に表示する．ホストはVNCで両方の色を順に検出する．SSHが応答していても，画面が更新されなければスイートを中止する．既存のVNC接続を使うため，画面収録の許可は求めない．`--self-test` でゲストを使わずに画像の判定を検証できる．
+
 `guest-u16matrix.sh` が開発用バンドル（`net.iodine2.ararat`）を配置し、`ararat-test-sign` で署名する。
 `vm-run-in-console.sh` は `vm-local-network-setup.sh` と同じディレクトリに配置する。
 SSH から各ランナーを起動するときは `bash vm-run-in-console.sh TIMEOUT_SECONDS /bin/zsh RUNNER [ARGS...]` を使う。
