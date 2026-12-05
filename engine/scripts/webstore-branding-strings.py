@@ -17,11 +17,6 @@ MESSAGES = {
     "IDS_EXTENSION_INSTALLED_PROMO_EXPLICIT_SIGNIN_MESSAGE": "$1",
 }
 PRODUCT = '<ph name="PRODUCT_NAME" />'
-LOCALIZED_BRANDS = {
-    ("chromium", "hi"): ("Chromium|क्रोमियम", PRODUCT),
-    ("google_chrome", "cs"): ("Chromu", f"prohlížeče {PRODUCT}"),
-    ("google_chrome", "sk"): ("Chromu", f"prehliadača {PRODUCT}"),
-}
 
 
 def replace_once(text, pattern, replacement, label):
@@ -47,50 +42,42 @@ def main():
     sys.path.insert(0, str(source / "tools/grit"))
     from grit import grd_reader
 
-    for brand, label, default_pattern in (
-        ("chromium", "Chromium", "Chromium"),
-        ("google_chrome", "Chrome", r"(?:Google )?Chrome"),
-    ):
-        grd = source / "chrome/app" / f"{brand}_strings.grd"
-        before = grd.read_text(encoding="utf-8")
-        after = before
-        for name, argument in MESSAGES.items():
-            pattern = rf'(<message name="{name}"[^>]*>(?:(?!</message>).)*?){label}(\s*</message>)'
-            placeholder = f'<ph name="PRODUCT_NAME">{argument}<ex>{label}</ex></ph>'
-            after = replace_once(after, re.compile(pattern, re.DOTALL),
-                                 rf"\g<1>{placeholder}\g<2>", grd)
+    grd = source / "chrome/app/chromium_strings.grd"
+    before = grd.read_text(encoding="utf-8")
+    after = before
+    for name, argument in MESSAGES.items():
+        pattern = rf'(<message name="{name}"[^>]*>(?:(?!</message>).)*?)Chromium(\s*</message>)'
+        placeholder = f'<ph name="PRODUCT_NAME">{argument}<ex>Chromium</ex></ph>'
+        after = replace_once(after, re.compile(pattern, re.DOTALL),
+                             rf"\g<1>{placeholder}\g<2>", grd)
 
-        old_tree = grd_reader.Parse(StringIO(before), dir=str(grd.parent),
-                                    skip_validation_checks=True)
-        new_tree = grd_reader.Parse(StringIO(after), dir=str(grd.parent),
-                                    skip_validation_checks=True)
-        fingerprints = {
-            name: (old_tree.GetNodeById(name).clique.GetId(),
-                   new_tree.GetNodeById(name).clique.GetId())
-            for name in MESSAGES
-        }
-        emit_diff(source, grd, before, after)
+    old_tree = grd_reader.Parse(StringIO(before), dir=str(grd.parent),
+                                skip_validation_checks=True)
+    new_tree = grd_reader.Parse(StringIO(after), dir=str(grd.parent),
+                                skip_validation_checks=True)
+    fingerprints = {
+        name: (old_tree.GetNodeById(name).clique.GetId(),
+               new_tree.GetNodeById(name).clique.GetId())
+        for name in MESSAGES
+    }
+    emit_diff(source, grd, before, after)
 
-        for entry in ElementTree.fromstring(before).findall("translations/file"):
-            language = entry.attrib["lang"]
-            path = grd.parent / entry.attrib["path"]
-            before_xtb = path.read_text(encoding="utf-8")
-            after_xtb = before_xtb
-            for name, (old_id, new_id) in fingerprints.items():
-                if f'id="{new_id}"' in before_xtb:
-                    raise ValueError(f"{path}: {name} already has fingerprint {new_id}")
-                brand_pattern, replacement = LOCALIZED_BRANDS.get(
-                    (brand, language), (default_pattern, PRODUCT))
-                if (brand, language, name) == ("google_chrome", "ru", "IDS_EXTENSION_INSTALLED_HEADING"):
-                    brand_pattern, replacement = "установлено", f"установлено в браузере {PRODUCT}"
+    for entry in ElementTree.fromstring(before).findall("translations/file"):
+        brand_pattern = "Chromium|क्रोमियम" if entry.attrib["lang"] == "hi" else "Chromium"
+        path = grd.parent / entry.attrib["path"]
+        before_xtb = path.read_text(encoding="utf-8")
+        after_xtb = before_xtb
+        for name, (old_id, new_id) in fingerprints.items():
+            if f'id="{new_id}"' in before_xtb:
+                raise ValueError(f"{path}: {name} already has fingerprint {new_id}")
 
-                def translate(match):
-                    text = replace_once(match[1], brand_pattern, replacement, f"{path}: {name}")
-                    return f'<translation id="{new_id}">{text}</translation>'
+            def translate(match):
+                text = replace_once(match[1], brand_pattern, PRODUCT, f"{path}: {name}")
+                return f'<translation id="{new_id}">{text}</translation>'
 
-                after_xtb = replace_once(after_xtb, rf'<translation id="{old_id}">(.*?)</translation>',
-                                         translate, path)
-            emit_diff(source, path, before_xtb, after_xtb)
+            after_xtb = replace_once(after_xtb, rf'<translation id="{old_id}">(.*?)</translation>',
+                                     translate, path)
+        emit_diff(source, path, before_xtb, after_xtb)
 
 
 if __name__ == "__main__":
