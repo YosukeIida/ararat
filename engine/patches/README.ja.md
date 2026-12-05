@@ -30,6 +30,7 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ungoogled/generic/core/ungoogled-chromium/disable-fonts-googleapis-references.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-webrtc-log-uploader.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-ai.patch` | generic, core |
+| `ararat/browser-tests-pdf-searchify.patch` | 独自．`disable-ai`が削除したPDFビューアのSearchify通知を検査するテストを除外 |
 | `ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | 独自 |

@@ -37,6 +37,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ungoogled/generic/core/ungoogled-chromium/disable-fonts-googleapis-references.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-webrtc-log-uploader.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-ai.patch` | generic, core |
+| `ararat/browser-tests-pdf-searchify.patch` | ours, excludes the PDF viewer test for the Searchify toast removed by `disable-ai` |
 | `ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | ours |

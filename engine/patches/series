@@ -13,6 +13,7 @@ ungoogled/generic/core/ungoogled-chromium/disable-gaia.patch
 ungoogled/generic/core/ungoogled-chromium/disable-fonts-googleapis-references.patch
 ungoogled/generic/core/ungoogled-chromium/disable-webrtc-log-uploader.patch
 ungoogled/generic/core/ungoogled-chromium/disable-ai.patch
+ararat/browser-tests-pdf-searchify.patch
 ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch
 ungoogled/generic/core/ungoogled-chromium/block-requests.patch
 ararat/restore-component-updater.patch
