@@ -29,6 +29,22 @@ signing certificate.
 
 ## Run the checks
 
+Run the display preflight on the host before starting the VM suite.
+Pass the host runner and its arguments after `--` so it starts only when
+the preflight passes.
+
+```sh
+uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS...]
+```
+
+The preflight logs the `ararat-test` boot time and checks that `lume` is
+logged in on the active console. It prepares the console, uses the signed
+helper to check for alerts, and draws a temporary red then blue marker.
+The host must see both colors in order over VNC. A frozen display stops
+the suite even if SSH works. This check uses the existing VNC connection
+and does not request Screen Recording. Run it with `--self-test` to verify
+the frame check without a guest.
+
 `guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
 with `ararat-test-sign`. Stage `vm-run-in-console.sh` beside
 `vm-local-network-setup.sh`. From SSH, start each guest runner with
