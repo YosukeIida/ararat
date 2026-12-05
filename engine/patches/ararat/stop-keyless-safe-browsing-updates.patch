@@ -1,18 +1,39 @@
+diff --git a/components/safe_browsing/core/browser/db/BUILD.gn b/components/safe_browsing/core/browser/db/BUILD.gn
+index c3bda09..da64d47 100644
+--- a/components/safe_browsing/core/browser/db/BUILD.gn
++++ b/components/safe_browsing/core/browser/db/BUILD.gn
+@@ -470,6 +470,7 @@ source_set("unit_tests_local_db") {
+     "//components/safe_browsing/core/common",
+     "//components/safe_browsing/core/common:safe_browsing_prefs",
+     "//crypto",
++    "//google_apis",
+     "//net",
+     "//net:test_support",
+     "//services/network:test_support",
 diff --git a/components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc b/components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc
-index b1072e8..3a8329e 100644
+index b1072e8..49aa40e 100644
 --- a/components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc
 +++ b/components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc
-@@ -103,7 +103,7 @@ void V4UpdateProtocolManager::ScheduleNextUpdate(
+@@ -11,6 +11,7 @@
+ #include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
+ #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+ #include "components/safe_browsing/core/common/utils.h"
++#include "google_apis/default_api_keys.h"
+ #include "net/base/load_flags.h"
+ #include "net/http/http_response_headers.h"
+ #include "net/http/http_status_code.h"
+@@ -103,7 +104,8 @@ void V4UpdateProtocolManager::ScheduleNextUpdate(
  void V4UpdateProtocolManager::ScheduleNextUpdateWithBackoff(bool back_off) {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
  
 -  if (config_.disable_auto_update) {
-+  if (config_.disable_auto_update || config_.key_param.empty()) {
++  if (config_.disable_auto_update || config_.key_param.empty() ||
++      config_.key_param == google_apis::DefaultApiKeys::kUnsetApiToken) {
      DCHECK(!IsUpdateScheduled());
      return;
    }
 diff --git a/components/safe_browsing/core/browser/db/v4_update_protocol_manager_unittest.cc b/components/safe_browsing/core/browser/db/v4_update_protocol_manager_unittest.cc
-index 1058ebd..e8dedb1 100644
+index 1058ebd..e5a5e1b 100644
 --- a/components/safe_browsing/core/browser/db/v4_update_protocol_manager_unittest.cc
 +++ b/components/safe_browsing/core/browser/db/v4_update_protocol_manager_unittest.cc
 @@ -10,9 +10,11 @@
@@ -27,17 +48,24 @@ index 1058ebd..e8dedb1 100644
  #include "base/test/test_simple_task_runner.h"
  #include "base/time/time.h"
  #include "build/build_config.h"
-@@ -332,6 +334,25 @@ TEST_F(V4UpdateProtocolManagerTest, TestDisableAutoUpdates) {
+@@ -21,6 +23,7 @@
+ #include "components/safe_browsing/core/browser/db/sb_test_util.h"
+ #include "components/safe_browsing/core/browser/db/util.h"
+ #include "components/safe_browsing/core/common/features.h"
++#include "google_apis/default_api_keys.h"
+ #include "net/base/load_flags.h"
+ #include "net/base/net_errors.h"
+ #include "net/http/http_status_code.h"
+@@ -332,6 +335,25 @@ TEST_F(V4UpdateProtocolManagerTest, TestDisableAutoUpdates) {
    DCHECK(!pm->request_);
  }
  
 +TEST_F(V4UpdateProtocolManagerTest, NoRequestsWithoutKeyAcrossRestarts) {
 +  base::test::SingleThreadTaskEnvironment task_environment(
 +      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
-+  SBProtocolConfig config = GetTestSBProtocolConfig(false);
-+  config.key_param.clear();
-+
-+  auto launch_and_idle = [&] {
++  auto launch_and_idle = [&](const char* key) {
++    SBProtocolConfig config = GetTestSBProtocolConfig(false);
++    config.key_param = key;
 +    SetupStoreStates();
 +    V4UpdateProtocolManager manager(test_shared_loader_factory_, config,
 +                                    base::DoNothing(), {});
@@ -46,8 +74,9 @@ index 1058ebd..e8dedb1 100644
 +    task_environment.FastForwardBy(base::Minutes(10));
 +    EXPECT_EQ(0u, test_url_loader_factory_.total_requests());
 +  };
-+  launch_and_idle();
-+  launch_and_idle();
++  launch_and_idle(google_apis::DefaultApiKeys::kUnsetApiToken);
++  launch_and_idle(google_apis::DefaultApiKeys::kUnsetApiToken);
++  launch_and_idle("");
 +}
 +
  TEST_F(V4UpdateProtocolManagerTest, TestGetUpdatesHasTimeout) {

@@ -120,9 +120,9 @@ mode 1 の検査は `DeleteURLs` を要求し、ファイル用シーケンス�
 
 `ararat/restore-component-updater.patch` は `components/update_client/update_checker.cc` にある `block-requests` の hunk だけを元に戻す。これにより component updater はネットワーク経由の更新確認を再び実行する。他の hunk はすべて有効のままとする。Google Safe Browsing もビルドに残す。`fix-building-without-safebrowsing` を取り込まず、`engine/args.gn` に `safe_browsing_mode=0` を設定しないためである（いずれの場合も API キーは設定していない）。
 
-`ararat/daily-component-updater.patch` はコンポーネントの自動更新を24時間ごとに確認する。前回の自動確認が成功した時刻を Local State に保存し、次回起動時の最初の確認時刻を決める。起動から確認まで最低2分空ける。オンデマンド確認には Chromium の既存の経路を使う。テストでは偽時計と一時ディレクトリの Local State を使い、サービスの再起動を挟んで自動確認による `UpdateClient::Update` の呼び出しを数える。
+`ararat/daily-component-updater.patch` は、コンポーネントの自動確認が成功した時刻を Local State に保存し、その時刻から24時間は新たな自動確認を始めない。起動時は既定で2分待つ。Chromium のスイッチで初期待機を変更でき、以後のタイマーはスリープを除く稼働時間の5時間ごとに発火する。成功時刻が未記録か未来にある場合は、次回の発火時に確認する。バッチ全体またはいずれかのコンポーネントが失敗した場合は前回の成功時刻を保持し、次回に再試行できる。オンデマンド確認には Chromium の既存の経路を使う。テストでは偽時計と一時ディレクトリの Local State を使い、再起動、24時間の経過、時計の巻き戻し、コンポーネント失敗後の再試行を確かめる。
 
-`ararat/stop-keyless-safe-browsing-updates.patch` は API キーが空の場合に Safe Browsing V4 のローカルリスト更新タイマーを開始しない。テストでは偽時計を使い、プロトコルマネージャーの起動直後、アイドル中、再起動後の URL ローダーへの要求を数える。
+`ararat/stop-keyless-safe-browsing-updates.patch` は、キーが未設定を表す `dummytoken` か空文字列の場合に Safe Browsing V4 のローカルリスト更新タイマーを開始しない。Ararat の出荷構成はキーを設定していないため、`dummytoken` が使われる。テストでは偽時計で両方の値を検査し、起動直後、アイドル中、再起動後の URL ローダーへの要求を数える。
 
 `ararat/link-ararat-layer.patch` は `//ararat/core` を framework の依存に追加し、`ararat.exports` をリンカに渡し、独自のシンボルを `chrome/app/framework.order` に追加する。`ararat/extra-parts-hook.patch` は `ChromeContentBrowserClient::CreateBrowserMainParts` の末尾で `g_ararat_add_browser_main_extra_parts` が設定されていれば呼び出す。未設定の場合、Chrome は標準どおりに動作する。`ararat/browser-window-factory.patch` は `Browser` のコンストラクタで独自の window factory が設定されていれば呼び出す。未設定の場合と null が返った場合は、Chrome が標準ウィンドウを生成する。location bar がないウィンドウでは、その状態の保存も省く。hook の一覧は architecture §4.3 にある。
 

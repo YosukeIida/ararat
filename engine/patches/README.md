@@ -139,16 +139,19 @@ in force. Google Safe Browsing likewise stays in the build:
 `fix-building-without-safebrowsing` is not vendored and `engine/args.gn` does
 not set `safe_browsing_mode=0` (no API key is set either way).
 
-`ararat/daily-component-updater.patch` schedules automatic component checks
-24 hours apart. It stores the last successful automatic check in Local State
-and uses it to schedule the next launch's first check, with a two-minute
-minimum startup delay. On-demand checks still use Chromium's existing path.
-The mock-clock test uses temporary Local State and counts automatic
-`UpdateClient::Update` calls across service restarts.
+`ararat/daily-component-updater.patch` limits automatic checks to one batch
+per 24 hours after a successful batch, using the wall time saved in Local
+State. The startup delay defaults to two minutes and honors Chromium's delay
+switches. Subsequent timer ticks occur every five awake hours. Missing or
+future timestamps make the check due, and batch or component errors keep the
+previous timestamp for retry. On-demand checks use Chromium's existing path.
+The mock-clock test uses temporary Local State to cover relaunch, wall-time
+expiry, clock rollback and retry after a component failure.
 
 `ararat/stop-keyless-safe-browsing-updates.patch` skips the V4 Safe Browsing
-local-list timer when the API key is empty. A fake-clock test counts requests
-at the URL loader across startup, idle time and protocol-manager restart.
+local-list timer for an empty API key or the unset token `dummytoken` used
+when Ararat ships without a configured key. A fake-clock test covers both
+values and counts URL loader requests across startup, idle time and restart.
 
 `ararat/link-ararat-layer.patch` adds `//ararat/core` to the framework's deps,
 passes `ararat.exports` to the linker and adds our symbols to
