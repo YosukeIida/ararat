@@ -1658,7 +1658,7 @@ class PeekObserver : public content::WebContentsObserver {
     source_tab_ = source;
     document_ = source.contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     tab_ = std::move(tab);
-    live_id_ = [@"peek-" stringByAppendingString:NSUUID.UUIDString];
+    live_id_ = [@"peek-" stringByAppendingString:NSUUID.UUID.UUIDString];
     observer_ = std::make_unique<PeekObserver>(self.contents, self);
     modal_delegate_ = std::make_unique<PeekModalDelegate>(host);
     if (auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(self.contents))

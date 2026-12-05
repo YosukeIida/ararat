@@ -13,7 +13,8 @@ Branch `feat/peek` merged `origin/develop` without conflicts in `3adc1df3`. The 
 ## Verification and remaining work
 
 - Local `swift test --no-parallel` passed 1,035 tests across the application and UI test bundles, including the regular and private rollback cases. Local `cargo test` passed 530 tests.
-- The Peek patch applied to 16 files from the pinned public Chromium commit, with the existing translation hunk applied and its baseline checksum verified. The manifest was regenerated from those patched bytes and the repository layer. The hold on the moving Chromium tree leaves `clang -fsyntax-only` against the actual build database and `series-check --release` pending.
-- The VM check source is in place. Running it requires the orchestrator's approval after the rc15 work.
+- After the Chromium tree moved, the sandbox read `out/Ararat` through the symlink. Clang syntax checks passed on eight changed C++ and Objective-C++ files and five generated Mojo files using the release compile database. The first run caught a Peek ID creation error, fixed by obtaining an `NSUUID` instance before reading `UUIDString`.
+- `series-check --release` passed for all 310 recorded files. The scratch tree restores the nine files that differ from the branch's Chromium baseline by replaying the branch's patches on the pinned upstream files. Source and Mojo overlays were kept in scratch.
+- The engine was not linked and the VM check was not run. The VM remains assigned to rc16.
 - The architecture table had marked native link-open checks as pending. The existing `screen-links` scenario and recorded passing run cover Command-click adoption, the link context menu, and popups. The architecture now records that coverage.
 - The design note described Little Window as rolling back its refused handoff. The old close path put the provisional Today row in Archive. Both handoffs now share the discard path.
