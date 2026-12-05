@@ -26,16 +26,24 @@
                                     public extensions::ExtensionRegistryObserver,
                                     public views::TextfieldController {
    METADATA_HEADER(ExtensionInstallDialogView, views::BubbleDialogDelegateView)
-@@ -88,6 +90,9 @@
- 
+@@ -89,6 +91,9 @@
   private:
    void CloseDialog();
-+
+ 
 +  // content::WebContentsObserver:
 +  void WebContentsDestroyed() override;
- 
++
    // extensions::ExtensionRegistryObserver:
    void OnExtensionUninstalled(content::BrowserContext* browser_context,
+                               const extensions::Extension* extension,
+@@ -129,6 +134,7 @@
+   raw_ptr<Profile> profile_;
+   std::unique_ptr<ExtensionInstallPromptShowParams> show_params_;
+   ExtensionInstallPrompt::DoneCallback done_callback_;
++  bool parent_web_contents_destroyed_ = false;
+   std::unique_ptr<extensions::InstallPromptData> prompt_;
+   base::ScopedObservation<extensions::ExtensionRegistry,
+                           extensions::ExtensionRegistryObserver>
 --- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 +++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
 @@ -368,6 +368,8 @@
@@ -47,7 +55,30 @@
    auto title_container = CreateTitleContainer();
    GetBubbleFrameView()->SetTitleView(std::move(title_container));
  
-@@ -449,6 +451,11 @@
+@@ -384,13 +386,20 @@
+   // being uninstalled).
+   extension_registry_observation_.Reset();
+ 
++  const auto result = parent_web_contents_destroyed_
++                          ? ExtensionInstallPrompt::Result::ABORTED
++                          : ExtensionInstallPrompt::Result::USER_CANCELED;
+   prompt_->OnDialogCanceled();
+   std::move(done_callback_)
+-      .Run(ExtensionInstallPrompt::DoneCallbackPayload(
+-          ExtensionInstallPrompt::Result::USER_CANCELED));
++      .Run(ExtensionInstallPrompt::DoneCallbackPayload(result));
+ }
+ 
+ void ExtensionInstallDialogView::OnDialogAccepted() {
++  // An accept callback can still run while the widget is closing.
++  if (parent_web_contents_destroyed_) {
++    OnDialogCanceled();
++    return;
++  }
+   CHECK(done_callback_, base::NotFatalUntil::M162);
+ 
+   // The dialog will be closed, so stop observing for any extension changes
+@@ -449,6 +458,12 @@
  
  void ExtensionInstallDialogView::CloseDialog() {
    GetWidget()->Close();
@@ -55,7 +86,146 @@
 +
 +void ExtensionInstallDialogView::WebContentsDestroyed() {
 +  // A browser-modal widget otherwise outlives the tab that opened it.
++  parent_web_contents_destroyed_ = true;
 +  CloseDialog();
  }
  
  void ExtensionInstallDialogView::OnExtensionUninstalled(
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view_browsertest.cc
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view_browsertest.cc
+@@ -36,7 +36,6 @@
+ #include "chrome/browser/ui/browser_tabstrip.h"
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+-#include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/test/test_browser_dialog.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -60,7 +59,6 @@
+ #include "extensions/common/extension.h"
+ #include "extensions/common/extension_builder.h"
+ #include "extensions/common/extension_features.h"
+-#include "extensions/common/extension_urls.h"
+ #include "extensions/common/permissions/permission_message_provider.h"
+ #include "extensions/common/permissions/permissions_data.h"
+ #include "ui/accessibility/ax_enums.mojom.h"
+@@ -411,90 +409,20 @@
+   CloseAndWait(delegate_view->GetWidget());
+ }
+ 
+-// Regression test for https://crbug.com/40055612: Ensures that while an
+-// ExtensionInstallDialogView is visible, it does not (and cannot) refer to its
+-// originator tab/WebContents after the tab's closure.
+-//
+-// Note that the tab's closure is not typically possible by user interaction.
+-// However, it can occur by other means:
+-//   a) chrome.tabs.remove() or
+-//   b) window.close() from devtools (See repro in crbug).
+-// This test uses CloseWebContentsAt to mimic that behavior.
++// Regression test for https://crbug.com/40055612.
+ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogViewTest,
+-                       TabClosureClearsWebContentsFromDialogView) {
++                       TabClosureAbortsInstallPrompt) {
+   ExtensionInstallPromptTestHelper helper;
+-  ExtensionInstallDialogView* delegate_view = CreateAndShowPrompt(&helper);
+-  TabStripModel* tab_strip_model = browser()->GetTabStripModel();
+-  content::WebContents* originator_contents =
+-      tab_strip_model->GetActiveWebContents();
+-  ASSERT_TRUE(delegate_view->GetShowParamsForTesting());
+-  EXPECT_EQ(originator_contents,
+-            delegate_view->GetShowParamsForTesting()->GetParentWebContents());
+-
+-  // Add a second tab.
++  auto* dialog = CreateAndShowPrompt(&helper);
++  auto* source_tab = dialog->GetShowParamsForTesting()->GetParentWebContents();
++  ASSERT_TRUE(source_tab);
++  views::test::WidgetDestroyedWaiter waiter(dialog->GetWidget());
++
+   chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1, true);
+-  {
+-    // Close the first tab that results in install dialog moving to the second
+-    // tab.
+-    content::WebContentsDestroyedWatcher tab_destroyed_watcher(
+-        originator_contents);
+-    int previous_tab_count = tab_strip_model->count();
+-    tab_strip_model->CloseWebContents(originator_contents,
+-                                      TabCloseTypes::CLOSE_NONE);
+-    EXPECT_EQ(previous_tab_count - 1, tab_strip_model->count());
+-    tab_destroyed_watcher.Wait();
+-  }
+-
+-  class TabAddedObserver : public TabStripModelObserver {
+-   public:
+-    explicit TabAddedObserver(TabStripModel* tab_strip_model) {
+-      tab_strip_model->AddObserver(this);
+-    }
+-
+-    void WaitForWebstoreTabAdded() { run_loop_.Run(); }
+-
+-    // TabStripModelObserver:
+-    void OnTabStripModelChanged(
+-        TabStripModel* tab_strip_model,
+-        const TabStripModelChange& change,
+-        const TabStripSelectionChange& selection) override {
+-      if (change.type() != TabStripModelChange::kInserted) {
+-        return;
+-      }
+-
+-      for (const auto& contents : change.GetInsert()->contents) {
+-        // Note: GetVisibleURL() is used instead of GetLastCommittedURL() for
+-        // simplicity's sake as this test doesn't serve webstore url and
+-        // the url doesn't commit.
+-        const GURL& url = contents.contents->GetVisibleURL();
+-        if (url.GetHost() ==
+-            extension_urls::GetNewWebstoreLaunchURL().GetHost()) {
+-          run_loop_.Quit();
+-          return;
+-        }
+-      }
+-    }
+-
+-   private:
+-    base::RunLoop run_loop_;
+-  };
+-
+-  // The dialog remains visible even though |originator_contents| is gone. Note
+-  // that this doesn't seem quite intuitive, but this is how things are at the
+-  // moment. See crbug.com/40055612 for details.
+-  EXPECT_TRUE(delegate_view->GetVisible());
+-
+-  EXPECT_EQ(nullptr,
+-            delegate_view->GetShowParamsForTesting()->GetParentWebContents());
+-
+-  // Click webstore link.
+-  {
+-    TabAddedObserver observer(tab_strip_model);
+-    delegate_view->ClickLinkForTesting();
+-    observer.WaitForWebstoreTabAdded();
+-  }
+-
+-  CloseAndWait(delegate_view->GetWidget());
++  CloseTabForWebContents(source_tab);
++
++  waiter.Wait();
++  EXPECT_EQ(ExtensionInstallPrompt::Result::ABORTED, helper.result());
+ }
+ 
+ class ExtensionInstallDialogViewInteractiveBrowserTest
+@@ -1383,15 +1311,8 @@
+   reinstaller = nullptr;
+   run_loop.Run();
+ 
+-  // Destroy the first WebContents (the one associated with the reinstaller)
++  ASSERT_TRUE(dialog_widget);
++  views::test::WidgetDestroyedWaiter dialog_observer(dialog_widget);
+   CloseTabForWebContents(active_web_contents);
+-
+-  // Dialog does not close automatically as WebContents is destroyed.
+-  ASSERT_TRUE(dialog_widget);
+-  ASSERT_FALSE(dialog_widget->IsClosed());
+-
+-  // Now close/cancel the dialog
+-  views::test::WidgetDestroyedWaiter dialog_observer(dialog_widget);
+-  dialog_widget->Close();
+   dialog_observer.Wait();
+ }

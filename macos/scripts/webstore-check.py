@@ -197,7 +197,8 @@ class FixtureServer(http.server.ThreadingHTTPServer):
         # HTTPServer.server_bind reverse-resolves the address to populate server_name.
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address
-        assert self.server_name == "127.0.0.1"
+        if self.server_name != "127.0.0.1":
+            raise ValueError("Web Store fixture must bind to 127.0.0.1")
 
 
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
