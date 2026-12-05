@@ -72,10 +72,10 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/arc-password-import-status.patch` | 独自、既存パスワードとの一致と競合を判定する処理をArcインポートから使えるようにする |
 | `ararat/password-prompt.patch` | 独自 |
 | `ararat/password-prompt-trace.patch` | 独自 |
+| `ararat/safe-storage-startup.patch` | 独自。キーチェーンの鍵を取得してからプロファイルを開く |
 | `ararat/passwords-touch-id-check.patch` | 独自 |
 | `ararat/menu-bar.patch` | 独自。Araratのメニュー名を定義し、ChromiumのHistory、Bookmarks、Profilesの各メニューとコントローラ、タブ一覧のコントローラの生成を省く。BackとForwardはViewに置く |
 | `ararat/search-suggestions-pref.patch` | 自作 |
-| `ararat/safe-storage-startup.patch` | 独自。キーチェーンの鍵を取得してからプロファイルを開く |
 | `ararat/macos-preview-identity.patch` | 自作 |
 
 ## 取り込んだパッチを選んだ理由

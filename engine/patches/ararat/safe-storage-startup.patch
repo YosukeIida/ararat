@@ -101,20 +101,22 @@
    // ChromeBrowserMain based on notifications from the content
 --- a/chrome/browser/chrome_browser_main.cc
 +++ b/chrome/browser/chrome_browser_main.cc
-@@ -11,6 +11,7 @@
+@@ -9,6 +9,7 @@
+ #include <tuple>
+ #include <utility>
 
++#include "ararat/core/public/AraratEngine.h"
  #include "base/base_switches.h"
  #include "base/check.h"
-+#include "ararat/core/public/AraratEngine.h"
  #include "base/command_line.h"
- #include "base/feature_list.h"
- #include "base/files/file_path.h"
-@@ -1796,7 +1797,9 @@
+@@ -1796,7 +1797,11 @@
 
    // Do any initializing in the browser process that requires all threads
    // running.
 -  browser_process_->PreMainMessageLoopRun();
 +  if (!browser_process_->PreMainMessageLoopRun()) {
++    static_assert(ARARAT_SAFE_STORAGE_UNAVAILABLE >
++                  static_cast<int>(CHROME_RESULT_CODE_CHROME_LAST_CODE));
 +    return ARARAT_SAFE_STORAGE_UNAVAILABLE;
 +  }
 

@@ -12,6 +12,6 @@ void AraratCheckSplit();
 bool AraratSplitCheckPassed();
 void AraratCheckTransfer(bool extension_path);
 bool AraratTransferCheckPassed();
-void AraratRunSafeStorageCheck(bool seed);
+void AraratRunSafeStorageCheck(bool seed, bool denied);
 
 #endif  // ARARAT_ARARAT_WINDOW_CHECK_H_

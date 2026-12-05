@@ -121,10 +121,13 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 The check writes a persistent cookie and a saved password with the mock
 Keychain. It verifies that both SQLite rows contain ciphertext, launches the
 same scratch profile with a simulated cancellation, and expects exit 44 and
-identical ciphertext. A final launch reads back and compares both values.
+identical ciphertext. If the denied launch reaches profile startup, it reads
+both stores before reporting failure, so the comparison can detect a deleted
+cookie row. A final launch reads back and compares both values.
 The check prints only the results of those comparisons.
 
 With `--alert`, one more simulated cancellation shows the production alert.
 Press **Retry** and confirm the alert returns after a fresh startup attempt.
-Press **Quit** and confirm a clean exit without a browser window. The mock
-denies every attempt in this run. Omit `--alert` for the unattended check.
+Press **Esc** to activate **Quit** and confirm a clean exit without a browser
+window. The mock denies every attempt in this run. Omit `--alert` for the
+unattended check.

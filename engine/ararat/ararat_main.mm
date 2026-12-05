@@ -206,12 +206,10 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
   void RunCheck() {
     auto* command_line = base::CommandLine::ForCurrentProcess();
     const auto check = command_line->GetSwitchValueASCII("ararat-check");
-    if (check == "safe-storage-seed" || check == "safe-storage-verify") {
-      AraratRunSafeStorageCheck(check == "safe-storage-seed");
-      return;
-    }
-    if (check == "safe-storage-denied") {
-      AraratFinishSliceCheck(false);
+    if (check == "safe-storage-seed" || check == "safe-storage-verify" ||
+        check == "safe-storage-denied") {
+      AraratRunSafeStorageCheck(check == "safe-storage-seed",
+                                check == "safe-storage-denied");
       return;
     }
     if (command_line->GetSwitchValueASCII("ararat-check") == "window") {

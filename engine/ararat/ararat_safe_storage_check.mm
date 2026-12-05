@@ -101,7 +101,7 @@ bool CheckCookie(network::mojom::CookieManager& cookies, bool seed) {
   return found;
 }
 
-void CheckProfile(bool seed, Profile* profile) {
+void CheckProfile(bool seed, bool denied, Profile* profile) {
   bool cookie = false;
   bool password = false;
   if (profile && !profile->IsOffTheRecord()) {
@@ -111,20 +111,22 @@ void CheckProfile(bool seed, Profile* profile) {
         profile, ServiceAccessType::EXPLICIT_ACCESS);
     password = store && PasswordCheck().Run(*store, seed);
   }
+  const bool passed = !denied && cookie && password;
   std::printf("{\"check\":\"safe-storage-%s\",\"cookie\":%s,\"password\":%s,\"ok\":%s}\n",
-              seed ? "seed" : "verify", cookie ? "true" : "false",
-              password ? "true" : "false", cookie && password ? "true" : "false");
+              seed ? "seed" : denied ? "denied" : "verify",
+              cookie ? "true" : "false", password ? "true" : "false",
+              passed ? "true" : "false");
   std::fflush(stdout);
-  AraratFinishSliceCheck(cookie && password);
+  AraratFinishSliceCheck(passed);
 }
 
 }  // namespace
 
-void AraratRunSafeStorageCheck(bool seed) {
+void AraratRunSafeStorageCheck(bool seed, bool denied) {
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce([](bool seed) {
+      FROM_HERE, base::BindOnce([](bool seed, bool denied) {
         auto* manager = g_browser_process->profile_manager();
         manager->CreateProfileAsync(manager->user_data_dir().AppendASCII("Default"),
-                                    base::BindOnce(&CheckProfile, seed));
-      }, seed));
+                                    base::BindOnce(&CheckProfile, seed, denied));
+      }, seed, denied));
 }

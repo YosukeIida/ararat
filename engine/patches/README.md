@@ -79,10 +79,10 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/arc-password-import-status.patch` | ours, exposes the password presenter’s exact-match and conflict check to the Arc importer |
 | `ararat/password-prompt.patch` | ours |
 | `ararat/password-prompt-trace.patch` | ours |
+| `ararat/safe-storage-startup.patch` | ours, requires the startup Keychain result before opening profiles |
 | `ararat/passwords-touch-id-check.patch` | ours |
 | `ararat/menu-bar.patch` | ours, Ararat menu branding and construction without Chromium’s History, Bookmarks, Profiles and tab-list controllers, with Back and Forward in View |
 | `ararat/search-suggestions-pref.patch` | ours |
-| `ararat/safe-storage-startup.patch` | ours, requires the startup Keychain result before opening profiles |
 | `ararat/macos-preview-identity.patch` | ours |
 
 ## Why these upstream patches

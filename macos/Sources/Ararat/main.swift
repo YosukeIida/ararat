@@ -11161,7 +11161,7 @@ if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
     alert.messageText = "Ararat couldn’t open Safe Storage"
     alert.informativeText = "Your browsing data was left intact. Unlock your login keychain if needed, then click Retry and allow Ararat to access Safe Storage."
     alert.addButton(withTitle: "Retry")
-    alert.addButton(withTitle: "Quit")
+    alert.addButton(withTitle: "Quit").keyEquivalent = "\u{1b}"
     NSApp.activate()
     if alert.runModal() == .alertFirstButtonReturn {
       guard let executable = Bundle.main.executablePath else { fail("cannot locate Ararat for retry") }

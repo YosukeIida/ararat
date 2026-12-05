@@ -30,11 +30,11 @@ password_before=$(password_ciphertext)
 
 status=0
 "$app" "${args[@]}" --ararat-check=safe-storage-denied || status=$?
-[[ $status -eq 44 ]] || { echo "Expected Safe Storage startup to stop, got exit $status" >&2; exit 1; }
 [[ $(cookie_ciphertext) == "$cookie_before" && $(password_ciphertext) == "$password_before" ]] || {
   echo "The denied launch changed a fixture row" >&2
   exit 1
 }
+[[ $status -eq 44 ]] || { echo "Expected Safe Storage startup to stop, got exit $status" >&2; exit 1; }
 
 "$app" "${args[@]}" --ararat-check=safe-storage-verify
 if [[ ${2:-} == --alert ]]; then
