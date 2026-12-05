@@ -375,6 +375,7 @@ source_set("entry") {
     "//components/input",
     "//components/find_in_page",
     "//components/permissions",
+    "//components/crx_file",
     "//components/javascript_dialogs",
     "//components/prefs",
     "//components/universal_optout",

@@ -136,6 +136,7 @@ typedef struct {
 - (void)checkReloadExtensionWindow;
 - (void)checkExtensionPopupWindow:(BOOL)remove;
 - (void)checkOpenActionPopup;
+- (void)checkStartWebStoreFixture:(void (^)(BOOL started))completion;
 - (BOOL)checkIsDialogActive;
 - (BOOL)checkDialogHostIsOurs;
 - (BOOL)checkAcceptJavaScriptDialog:(NSString*)text;
@@ -339,6 +340,10 @@ typedef struct {
 - (NSUInteger)checkStockBrowsers;
 - (NSUInteger)checkBrowserViews;
 - (void)checkNavigate:(NSString*)url disposition:(NSString*)disposition;
+- (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier;
+- (void)checkCloseWebStoreTab;
+- (void)checkWebStoreUpdate:(NSString*)identifier completion:(void (^)(BOOL started))completion;
+- (void)checkWebStoreFixtureProof:(NSString*)identifier completion:(void (^)(BOOL valid))completion;
 - (NSDictionary<NSString*, NSNumber*>*)checkPasswordGates;
 - (void)checkCreateDeferredBrowsers;
 - (void)checkMenuCommand:(BOOL)newWindow;

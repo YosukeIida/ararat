@@ -865,7 +865,12 @@ std::string DialogClassForWindow(NSWindow* window, views::DialogDelegate** dialo
 }  // namespace
 
 NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
-  if (!IsCheckRun() || !parent || ![action isEqual:@"accept"]) return @"";
+  const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
+  const bool webstore = check == "webstore-live" || check == "webstore-fixture";
+  if (!IsCheckRun() || !parent ||
+      (![action isEqual:@"accept"] &&
+       !(webstore && ([action isEqual:@"probe"] || [action isEqual:@"cancel"]))))
+    return @"";
   constexpr char kInstallDialogClass[] = "ExtensionInstallDialogView";
   auto resolve = [&](NSWindow* window, const char* pass) -> NSString* {
     if (!window.isVisible) return nil;
@@ -874,7 +879,10 @@ NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
     if (!dialog || name != kInstallDialogClass) return nil;
     std::fprintf(stderr, "ararat-trace: extension-dialog pass=%s action=%s class=%s\n", pass,
                  action.UTF8String, name.c_str());
-    dialog->AcceptDialog();
+    if (webstore && window.parentWindow != parent && window.sheetParent != parent)
+      return @"detached";
+    if ([action isEqual:@"accept"]) dialog->AcceptDialog();
+    if ([action isEqual:@"cancel"]) dialog->CancelDialog();
     return base::SysUTF8ToNSString(name);
   };
   // The prompt is a free window when Chromium cannot host it under the Settings window, so the

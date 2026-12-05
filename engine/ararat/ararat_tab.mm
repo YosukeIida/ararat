@@ -343,6 +343,21 @@ class TabContentsObserver : public content::WebContentsObserver,
 - (content::WebContents*)contents { return contents_; }
 - (ARWindowHost*)ownerHost { return host_; }
 
+- (void)checkStartWebStoreFixture:(void (^)(BOOL))completion {
+  auto* command = base::CommandLine::ForCurrentProcess();
+  if (command->GetSwitchValueASCII("ararat-check") != "webstore-fixture" ||
+      !contents_ || contents_->GetLastCommittedURL() !=
+          GURL(command->GetSwitchValueASCII("apps-gallery-url"))) {
+    completion(NO);
+    return;
+  }
+  contents_->GetPrimaryMainFrame()->ExecuteJavaScriptWithUserGestureForTests(
+      u"typeof window.araratStart === 'function' && window.araratStart()",
+      base::BindOnce(^(base::Value value) {
+        completion(value.is_bool() && value.GetBool());
+      }), content::ISOLATED_WORLD_ID_GLOBAL);
+}
+
 - (NSDictionary<NSString*, id>*)checkNavigationState {
   auto* args = base::CommandLine::ForCurrentProcess();
   if (!contents_ || (args->GetSwitchValueASCII("ararat-check") != "keyboard" &&

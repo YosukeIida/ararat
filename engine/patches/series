@@ -18,6 +18,7 @@ ungoogled/generic/core/ungoogled-chromium/disable-ai.patch
 ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch
 ungoogled/generic/core/ungoogled-chromium/block-requests.patch
 ararat/restore-component-updater.patch
+ararat/webstore-check-update-request.patch
 ungoogled/generic/core/ungoogled-chromium/remove-navigation-source-param.patch
 ungoogled/generic/core/bromite/disable-fetching-field-trials.patch
 ungoogled/generic/extra/ungoogled-chromium/disable-intranet-redirect-detector.patch
