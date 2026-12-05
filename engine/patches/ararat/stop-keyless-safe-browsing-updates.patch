@@ -1,0 +1,55 @@
+diff --git a/components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc b/components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc
+index b1072e8..3a8329e 100644
+--- a/components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc
++++ b/components/safe_browsing/core/browser/db/v4_update_protocol_manager.cc
+@@ -103,7 +103,7 @@ void V4UpdateProtocolManager::ScheduleNextUpdate(
+ void V4UpdateProtocolManager::ScheduleNextUpdateWithBackoff(bool back_off) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
+-  if (config_.disable_auto_update) {
++  if (config_.disable_auto_update || config_.key_param.empty()) {
+     DCHECK(!IsUpdateScheduled());
+     return;
+   }
+diff --git a/components/safe_browsing/core/browser/db/v4_update_protocol_manager_unittest.cc b/components/safe_browsing/core/browser/db/v4_update_protocol_manager_unittest.cc
+index 1058ebd..e8dedb1 100644
+--- a/components/safe_browsing/core/browser/db/v4_update_protocol_manager_unittest.cc
++++ b/components/safe_browsing/core/browser/db/v4_update_protocol_manager_unittest.cc
+@@ -10,9 +10,11 @@
+ 
+ #include "base/base64.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/strings/escape.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/test/scoped_feature_list.h"
++#include "base/test/task_environment.h"
+ #include "base/test/test_simple_task_runner.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
+@@ -332,6 +334,25 @@ TEST_F(V4UpdateProtocolManagerTest, TestDisableAutoUpdates) {
+   DCHECK(!pm->request_);
+ }
+ 
++TEST_F(V4UpdateProtocolManagerTest, NoRequestsWithoutKeyAcrossRestarts) {
++  base::test::SingleThreadTaskEnvironment task_environment(
++      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
++  SBProtocolConfig config = GetTestSBProtocolConfig(false);
++  config.key_param.clear();
++
++  auto launch_and_idle = [&] {
++    SetupStoreStates();
++    V4UpdateProtocolManager manager(test_shared_loader_factory_, config,
++                                    base::DoNothing(), {});
++    manager.ScheduleNextUpdate(std::move(store_state_map_));
++    EXPECT_EQ(0u, test_url_loader_factory_.total_requests());
++    task_environment.FastForwardBy(base::Minutes(10));
++    EXPECT_EQ(0u, test_url_loader_factory_.total_requests());
++  };
++  launch_and_idle();
++  launch_and_idle();
++}
++
+ TEST_F(V4UpdateProtocolManagerTest, TestGetUpdatesHasTimeout) {
+   scoped_refptr<base::TestSimpleTaskRunner> runner(
+       new base::TestSimpleTaskRunner());

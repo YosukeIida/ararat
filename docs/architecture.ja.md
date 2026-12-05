@@ -95,7 +95,7 @@ macOS App ──► AraratUI ──► AraratKit ──► ararat-ffi ──► 
 ### 4.2 ベースとパッチの管理
 
 - クリーンな Chromium の revision とベースのパッチセットは、`engine/build-inputs.toml` で別々に固定する。
-- ベースは ungoogled-chromium とする（オーナーの選択、2026-11-04。Helium と比べた理由は 1 節）。ungoogled-chromium の全パッチを、維持・スキップ・対抗パッチのいずれかに分け、セキュリティ上の帰結を記した一覧は `docs/research/ungoogled-inventory.md` の 8 節にある。phase 2 では、選択した upstream のパッチと、こちらのパッチ（component updater を保つ対抗パッチは同 8.6 節、もう一方は ScreenAI の sandbox パラメータを除く `ararat/remove-screenai-sandbox-parameter.patch`）をビルドする。評判のソース（14）をオーナーが決めるまで、Google Safe Browsing をビルドに残すので、9 の拡張の kill switch は有効のままである。ドメインの置き換えとバイナリの削除は行わない（我々の規則、暫定）。Chromium 158.0.8127.107 と ungoogled-chromium の汎用パッチのタグ 158.0.8127.107-1 を固定する。
+- ベースは ungoogled-chromium とする（オーナーの選択、2026-11-04。Helium と比べた理由は 1 節）。ungoogled-chromium の全パッチを、維持・スキップ・対抗パッチのいずれかに分け、セキュリティ上の帰結を記した一覧は `docs/research/ungoogled-inventory.md` の 8 節にある。phase 2 では、選択した upstream のパッチと、こちらのパッチ（component updater を保つ対抗パッチは同 8.6 節、もう一方は ScreenAI の sandbox パラメータを除く `ararat/remove-screenai-sandbox-parameter.patch`）をビルドする。評判のソース（14）をオーナーが決めるまで、Google Safe Browsing をビルドに残す。キーなしの V4 更新の方針は §9 に記す。ドメインの置き換えとバイナリの削除は行わない（我々の規則、暫定）。Chromium 158.0.8127.107 と ungoogled-chromium の汎用パッチのタグ 158.0.8127.107-1 を固定する。
 - それまでは Helium を暫定のベースとしていた。一覧やリベースで ungoogled-chromium の手間が見込みより大きいと分かった場合は、Helium を比較の候補とし、Ardia に倣ってこちらの選択と衝突するものをスキップする（Ardia ledger 1.2）。
 - パッチの順序の唯一の正本は `engine/patches/series` である。パッチ名は関心事を表し、順序を示す接頭辞は付けない。
 - パッチの実体は、固定した ungoogled のコミットから `engine/patches/ungoogled/{generic,macos}/` に取り込み、両プロジェクトの BSD-3 の LICENSE も合わせて置く。generic のパッチは ungoogled-chromium のタグ 158.0.8127.107-1 とバイト単位で一致する。macOS のパッチは156のmacOS向けコミットに由来し、`disable-crashpad-handler.patch` は手作業で移植した。コミットの一覧は `engine/patches/README.md` にある。`engine/patches/ararat/` はこちらのパッチを置く場所である（我々の規則）。
@@ -472,7 +472,8 @@ workspace、Air Traffic Control の規則、キーバインド、設定、パス
 - インポート: Web Store の拡張は Web Store から再インストールし（検証済みのパッケージ）、ツールバーの順序は移行元のブラウザのピン留めリストから取得する（Cra ledger 8b）。パッケージ化されていない拡張は、拡張ごとに明示的な承認を得た後にだけインポートする。Chromium の権限、ブロックリスト、シークレットの検査は変更せずに適用する。
 - ネイティブメッセージング: 他のブラウザ向けに登録されたホストのマニフェストは、マニフェストと実行ファイルのコード署名を検証した後にだけ独自のプロファイルにリンクする。Chrome 自体を操作するホストはリンクしない（Cra ledger 29）。
 - Web Store からのインストールと更新は Google に直接接続し、Google の拡張の kill switch は有効のままとする（Ardia ledger 1.7）。
-- コンテンツブロッカーは組み込まない（owner の判断、2026-11-15）。使いたい利用者は拡張を入れるので、設定 › Privacy と site controls に Block Ads & Trackers の行は置かない。DRM と Safe Browsing はオーナーの判断である（14）。第 2 のページエンジンを採用するとページの API が変わるため、DRM は phase 6 の API 凍結の前に決定する。設定 › Privacy のペイン（U27p）は危険なサイトの警告を持たない。Protection のカードは無効な行もなく置かず、その行は Safe Browsing の判断とともに来る。
+- コンテンツブロッカーは組み込まない（オーナーの判断、2026-11-15）。使いたい利用者は拡張を入れるので、設定 › Privacy と site controls に Block Ads & Trackers の行は置かない。第2のページエンジンを採用するとページの API が変わるため、DRM は phase 6 の API 凍結の前に決定する（14）。
+- Ararat には Google Safe Browsing の API キーを設定しない（オーナーの判断、2026-12-05）。キーが空の場合は、起動時もアイドル中も V4 のローカルリストを更新しない。設定 › Privacy に危険なサイトの警告を設定する項目はない。URL、ダウンロード、拡張機能の検査では保存済みのリストを参照できるが、V4 経由で新しい項目は追加されない。新しいユーザーデータディレクトリには V4 のリストが届かない。Omaha の拡張機能ブロックリストの属性は更新応答を通じて受け取る。
 
 ## 10. 他のプラットフォーム
 
@@ -544,7 +545,7 @@ Preview のタグは `develop` に付ける。Stable をリリースするとき
 | space を切り替える横スクロールの向き | 全機器で 1 つの Natural / Reversed の設定 / トラックパッドとマウスで別の向き。macOS のナチュラルスクロールに従って反転する / 無視する | U27c で実装した。同期する 1 つの設定を、サイドバーと設定の space のページがともに入る処理の入口で 1 回だけ適用し、Spaces のペインに 2 つの区画のカードを置く。Natural は今の振る舞い（ホイールは `isDirectionInvertedFromDevice` を打ち消し、トラックパッドのイベントは符号を保つ）で、Reversed はそれを全機器で反転する。2026-11-16 に owner のトラックボールの記録で決めた: Natural が Arc の向き（ボールを右に回すと左の space）であるため、既定は Natural のままとし、Reversed をもう一方の選択とする。分類器の回数は 2 つの記録のどちらでも Arc と一致し、実際の操作で確かめるのは `--ararat-trace-space-scroll` のトレースである（§7） |
 | Liquid Glass の見た目 | 作ったとおりの `NSGlassEffectView` / mock の近似に合わせる | macOS 26 では `NSGlassEffectView` で作ってある。画面で mock と比べる |
 | ライブフォルダ（GitHub の PR などの仕事のサービス） | 後で、作るときにサービスごとに設計する | 後で望む。YouTube のようなサイト向けではない（2026-11-11） |
-| Safe Browsing | API キーを用いた Google Safe Browsing / 別の評判のソース | 日常的な使用の前に必須（4.9）。ソースは未決（owner が 2026-11-15 に判断を先送りした）。U27p は 設定 › Privacy を危険なサイトの行なしで出した（Protection のカードも無効の行も置かない） |
+| Safe Browsing | URL とダウンロードの評判の情報源は未決 | オーナーは2026-12-05に、API キーを設定せず V4 リスト更新を止めると決めた（§9）。日常利用の前には引き続き評判の検査が必要である（§4.9）。 |
 | 同期サーバーのホスティング | 自前の VPS / Cloudflare（Workers + R2）/ その他 | phase 8 で決定する |
 
 ## 15. ロードマップ

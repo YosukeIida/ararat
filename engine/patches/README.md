@@ -41,6 +41,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | ours |
 | `ararat/daily-component-updater.patch` | ours |
+| `ararat/stop-keyless-safe-browsing-updates.patch` | ours |
 | `ungoogled/generic/core/ungoogled-chromium/remove-navigation-source-param.patch` | generic, core |
 | `ungoogled/generic/core/bromite/disable-fetching-field-trials.patch` | generic, core/bromite |
 | `ungoogled/generic/extra/ungoogled-chromium/disable-intranet-redirect-detector.patch` | generic, extra |
@@ -144,6 +145,10 @@ and uses it to schedule the next launch's first check, with a two-minute
 minimum startup delay. On-demand checks still use Chromium's existing path.
 The mock-clock test uses temporary Local State and counts automatic
 `UpdateClient::Update` calls across service restarts.
+
+`ararat/stop-keyless-safe-browsing-updates.patch` skips the V4 Safe Browsing
+local-list timer when the API key is empty. A fake-clock test counts requests
+at the URL loader across startup, idle time and protocol-manager restart.
 
 `ararat/link-ararat-layer.patch` adds `//ararat/core` to the framework's deps,
 passes `ararat.exports` to the linker and adds our symbols to
