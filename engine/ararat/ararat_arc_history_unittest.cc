@@ -11,6 +11,7 @@
 #include "base/time/time.h"
 #include "components/history/core/browser/expire_history_backend.h"
 #include "components/history/core/browser/history_backend.h"
+#include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/history_database_params.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/url_database.h"
@@ -40,18 +41,20 @@ TEST(ArcHistoryTest, MapsVisibleVisitsFromTheCopiedDatabase) {
       "(1, 1, 100, 0x20000000), (2, 1, 200, 0x20000001), "
       "(3, 2, 300, 0x20000000), (4, 1, 0, 0x20000000), "
       "(5, 1, 150, 0x10000000), (6, 1, 151, 0x20000003), "
-      "(7, 1, 152, 0x20000009), (8, 3, 400, 0x20000000), "
-      "(9, 4, 500, 0x20000000)"));
+      "(7, 1, 152, 0x2000000A), (8, 3, 400, 0x20000000), "
+      "(9, 4, 500, 0x20000000), (10, 1, 175, 0x20000009)"));
   const auto visits = ReadArcHistory(path);
   ASSERT_TRUE(visits);
-  ASSERT_EQ(2u, visits->size());
+  ASSERT_EQ(3u, visits->size());
   EXPECT_EQ("https://example.test/", (*visits)[0].url().spec());
   EXPECT_EQ(u"Example", (*visits)[0].title());
   EXPECT_EQ(7, (*visits)[0].typed_count());
   EXPECT_EQ(base::Microseconds(100),
             (*visits)[0].last_visit().ToDeltaSinceWindowsEpoch());
-  EXPECT_EQ(base::Microseconds(200),
+  EXPECT_EQ(base::Microseconds(175),
             (*visits)[1].last_visit().ToDeltaSinceWindowsEpoch());
+  EXPECT_EQ(base::Microseconds(200),
+            (*visits)[2].last_visit().ToDeltaSinceWindowsEpoch());
 }
 
 TEST(ArcHistoryTest, DeduplicatesStoredVisitTimesAndHonorsRetention) {
@@ -71,6 +74,7 @@ TEST(ArcHistoryTest, DeduplicatesStoredVisitTimesAndHonorsRetention) {
          history::URLDatabase* db) {
         base::ScopedClosureRunner reply(std::move(finished));
         ASSERT_TRUE(db);
+        auto& history_db = static_cast<history::HistoryDatabase&>(*db);
         const base::Time now = base::Time::Now();
         const GURL url("https://example.test/arc");
         history::URLRow older(url);
@@ -83,12 +87,12 @@ TEST(ArcHistoryTest, DeduplicatesStoredVisitTimesAndHonorsRetention) {
         history::URLRow expired(GURL("https://example.test/expired"));
         expired.set_last_visit(now - base::Days(8));
 
-        auto first = AddArcHistoryVisits(*backend, {older, expired});
+        auto first = AddArcHistoryVisits(*backend, history_db, {older, expired});
         ASSERT_TRUE(first.succeeded);
         EXPECT_EQ(1u, first.added);
         EXPECT_EQ(1u, first.expired);
 
-        auto second = AddArcHistoryVisits(*backend, {older, newer, newer, expired});
+        auto second = AddArcHistoryVisits(*backend, history_db, {older, newer, newer, expired});
         ASSERT_TRUE(second.succeeded);
         EXPECT_EQ(1u, second.added);
         EXPECT_EQ(2u, second.existing);
@@ -102,13 +106,18 @@ TEST(ArcHistoryTest, DeduplicatesStoredVisitTimesAndHonorsRetention) {
         stored.set_last_visit(older.last_visit());
         ASSERT_TRUE(db->UpdateURLRow(stored.id(), stored));
 
-        auto third = AddArcHistoryVisits(*backend, {older, newer});
+        auto third = AddArcHistoryVisits(*backend, history_db, {older, newer});
         ASSERT_TRUE(third.succeeded);
         EXPECT_EQ(0u, third.added);
         EXPECT_EQ(2u, third.existing);
         auto visits = backend->QueryURLAndVisits(
             url, history::VisitQuery404sPolicy::kInclude404s);
         ASSERT_EQ(2u, visits.visits.size());
+        for (const auto& visit : visits.visits) {
+          history::VisitSource source;
+          ASSERT_TRUE(backend->GetVisitSource(visit.visit_id, &source));
+          EXPECT_EQ(history::SOURCE_ARC_IMPORTED, source);
+        }
       },
       base::BindPostTaskToCurrentDefault(finished.GetCallback())));
   ASSERT_TRUE(finished.Wait());

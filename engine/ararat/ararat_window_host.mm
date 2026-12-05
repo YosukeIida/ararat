@@ -68,6 +68,7 @@
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_backend.h"
+#include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/history_service_observer.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/browser/url_database.h"
@@ -486,7 +487,9 @@ void SaveArcHistory(ArcHistoryFiles files,
           return;
         }
         on_drop.ReplaceClosure({});
-        auto result = ararat::AddArcHistoryVisits(*backend, *files.visits);
+        // RunDBTask supplies its HistoryDatabase here. HistoryBackend::db() is test-only.
+        auto& history_db = static_cast<history::HistoryDatabase&>(*db);
+        auto result = ararat::AddArcHistoryVisits(*backend, history_db, *files.visits);
         if (files.icons && !result.page_urls.empty()) {
           for (auto& icon : *files.icons) {
             std::erase_if(icon.urls, [&](const GURL& url) {

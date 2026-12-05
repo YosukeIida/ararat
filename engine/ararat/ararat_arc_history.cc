@@ -6,6 +6,7 @@
 #include "ararat/core/ararat_arc_database.h"
 #include "base/time/time.h"
 #include "components/history/core/browser/history_backend.h"
+#include "components/history/core/browser/history_database.h"
 #include "sql/database.h"
 #include "sql/statement.h"
 #include "ui/base/page_transition_types.h"
@@ -61,6 +62,7 @@ std::optional<history::URLRows> ReadArcHistory(const base::FilePath& path) {
 }
 
 ArcHistoryImportResult AddArcHistoryVisits(history::HistoryBackend& backend,
+                                          history::HistoryDatabase& db,
                                           const history::URLRows& visits) {
   constexpr auto include_404s = history::VisitQuery404sPolicy::kInclude404s;
   struct VisitTimes {
@@ -82,7 +84,13 @@ ArcHistoryImportResult AddArcHistoryVisits(history::HistoryBackend& backend,
     auto& times = position->second;
     if (first) {
       // The URL row's last_visit can lag the latest stored visit.
-      for (const auto& visit : backend.QueryURLAndVisits(row.url(), include_404s).visits) {
+      history::URLRow stored_url;
+      history::VisitVector stored_visits;
+      if (db.GetRowForURL(row.url(), &stored_url) &&
+          !db.GetVisitsForURL(stored_url.id(), &stored_visits)) {
+        return result;
+      }
+      for (const auto& visit : stored_visits) {
         times.stored.insert(visit.visit_time);
       }
     }

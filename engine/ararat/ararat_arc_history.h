@@ -12,6 +12,7 @@ class FilePath;
 
 namespace history {
 class HistoryBackend;
+class HistoryDatabase;
 }
 
 namespace ararat {
@@ -27,6 +28,7 @@ struct ArcHistoryImportResult {
 };
 
 ArcHistoryImportResult AddArcHistoryVisits(history::HistoryBackend& backend,
+                                          history::HistoryDatabase& db,
                                           const history::URLRows& visits);
 
 }  // namespace ararat
