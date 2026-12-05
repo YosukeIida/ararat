@@ -44,7 +44,7 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Verify that the AppKit traffic lights stay hidden after resizing and entering full screen.
 - Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured);
   a focused tile loses focus when the column count changes.
-- Restoring an archived tab does not stamp the membership HLC (§6.1); do it with the sync merge (phase 8).
+- Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window: after a profile switch, Manage on its extensions opens the origin window's profile's
   page; two overlapping profile switches could leave two windows; a refused reopen is silent; Manage
   has no VM condition (Swift regression only). page-only-popup phase 42 fails now and then (3 of 31
