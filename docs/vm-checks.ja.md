@@ -12,18 +12,33 @@
    新しいベースイメージで `ararat-test-sign` 証明書を作り直した場合は、`macos/scripts/vm-local-network-setup.sh` に固定したリーフ証明書のハッシュを更新する。
 2. ゲストのVNCコンソールで通常のテストユーザーとしてログインする。
    「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で、**＋** からヘルパーを追加し、スイッチをオンにする。
-   設定済みのゲストディスクを保存し、以後のテストでも同じヘルパーと署名IDを使う。
+3. 「システム設定」→「プライバシーとセキュリティ」→「画面収録とシステムオーディオ録音」で、`ararat-test-sign` で署名した開発用バンドル（`net.iodine2.ararat`）を追加し、スイッチをオンにする。
+   `vm-run-in-console.sh` から起動したランナーの画面収録には、この許可が必要である。
+   設定済みのゲストディスクを保存し、以後のテストでも両方の署名IDを維持する。
+4. テストユーザーの画面ロックを無効にする。`ararat-test` で `vm-local-network-setup.sh` を `vm-run-in-console.sh` と同じディレクトリに置き、`lume` として `bash vm-local-network-setup.sh --prepare-console` を実行する。
+   コマンドはスクリーンセーバーを無効にし、スクリーンセーバーと画面ロックがともに無効であることを確認する。
 
 ## チェックの実行
 
 `guest-u16matrix.sh` が開発用バンドル（`net.iodine2.ararat`）を配置し、`ararat-test-sign` で署名する。
-`guest-u16matrix.sh` と `guest-exitchecks.sh` は、チェックの開始前に、ステージにある `vm-local-network-setup.sh` をゲストのGUIセッションで毎回実行する。
+`vm-run-in-console.sh` は `vm-local-network-setup.sh` と同じディレクトリに配置する。
+SSH から各ランナーを起動するときは `bash vm-run-in-console.sh TIMEOUT_SECONDS /bin/zsh RUNNER [ARGS...]` を使う。
+一時 LaunchAgent がコンソールセッションでランナーを起動し、出力と終了コードを返す。この経路では、ランナーの画面収録は SSH のプロセスツリーの外で実行される。
+
+`guest-u16matrix.sh` と `guest-exitchecks.sh` は、チェックの開始前に、ステージにある `vm-local-network-setup.sh` を毎回実行する。
 ヘルパーは一時プロファイルと一時ワークスペース、モックキーチェーンを使ってAraratを起動し、ゲストのゲートウェイを指すURLを開く。
 確認を終えると、セットアップ用プロセスを終了する。
 
-ゲートの開始時またはヘルパーの終了時に `UserNotificationCenter` のウィンドウが画面上にあれば、スイートを中止する。
-ゲートは所有プロセスとウィンドウタイトルを報告する。macOSからタイトルを取得できないときは `unavailable` と表示する。
-再実行するには、ゲストのコンソールでアラートを閉じる。
+署名済みのヘルパーが、ゲートの開始時とプローブの終了後に画面上のウィンドウを調べる。
+ゲートも同じスクリプトを使い、コンソールセッションの LaunchServices 経由でヘルパーを起動する。`osascript` や `open` を SSH 配下で動かすと、`sshd-session` の画面アクセスを確認するダイアログが出ることがある。
+既存のゲストを更新する場合は、手順 1 に従ってヘルパーを作り直し、再配置する。
+
+ゲートは `lume` がコンソールにログインしていることを確認する。
+`UserNotificationCenter`、`CoreServicesUIAgent`、Command Line Tools インストーラのウィンドウが画面上にあれば、スイートを中止する。
+ゲートは所有プロセスとウィンドウタイトルを報告する。macOS からタイトルを取得できないときは `unavailable` と表示する。
+再実行するには、ゲストのコンソールでアラートを閉じる。各ケースの前後で画面だけを確認するには、ゲストのコンソールかSSHから `lume` として `bash vm-local-network-setup.sh --check-alerts` を実行する。
+
+セットアップ用のプローブと VM のチェックには `--disable-features=SystemNotifications` を渡し、Chromium のネイティブ通知のセットアップを止める。
 
 画面を確認した後、ゲートは配置したバンドルの主実行ファイルからMach-O UUIDを取得する。有効な記録があるUUIDには新たなプローブを実行しない。
 未記録のUUIDは、今回の実行で次のいずれかを確認できれば通過する。
@@ -52,7 +67,7 @@ UUIDキャッシュにヒットして拒否のログが出なかった。ゲス�
 記録の1行目にはUUID、2行目には通過の証拠が入る。ログから手動で復旧した記録では、3行目に `Source: /absolute/guest/path` の形式で保存済みログのゲスト内の絶対パスを書く。
 パスの後ろには、空白を1つ挟んで括弧書きの注記を加えられる。復旧した記録を使う間は、指定したパスに読み取り可能なログファイルを置く。
 
-ゲストのGUIセッションで個別に確認するには、`bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app` を実行する。
+ゲストで個別に確認するには、`lume` として `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app` を実行する。
 
 ゲストでAraratのローカルネットワーク設定を変更した場合は、`rm -rf ~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate` でゲートの記録を消去する。次回のチェックでは新しい証拠が必要になる。
 LANへのアクセスを許可する場合は、Araratのスイッチを入れる。macOS 26.4で未回答の状態に戻すには、

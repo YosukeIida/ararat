@@ -3,25 +3,52 @@ set -euo pipefail
 
 lan_evidence='probe received a TCP response from the guest gateway without a Local Network alert.'
 
-check_guest_alerts() {
-  /usr/bin/osascript -l JavaScript - "$@" <<'JXA'
-function run(args) {
-    ObjC.import('CoreGraphics');
-    const windows = args.length ? JSON.parse(args[0]) : ObjC.deepUnwrap(ObjC.castRefToObject(
-        $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements,
-                                     $.kCGNullWindowID)));
-    if (!Array.isArray(windows)) {
-        throw new Error('Local Network gate failed: could not inspect the guest’s on-screen windows.');
-    }
-    const alert = windows.find(window => window.kCGWindowOwnerName === 'UserNotificationCenter');
-    if (alert) {
-        const title = alert.kCGWindowName || 'unavailable';
-        throw new Error(`Local Network gate failed: on-screen alert owned by ${alert.kCGWindowOwnerName} ` +
-                        `(title: ${title}). Dismiss it in the guest console.`);
-    }
+require_test_console() {
+  if [[ $1 != lume ]]; then
+    echo "Guest preflight failed: expected lume on the console, found ${1:-no console user}." >&2
+    return 2
+  fi
 }
-JXA
+
+prepare_console() {
+  local lock
+  echo 'Before console setup:'
+  /usr/bin/defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || echo 'Screen saver idle time is unset.'
+  /usr/sbin/sysadminctl -screenLock status
+  /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0
+  echo 'After console setup:'
+  /usr/bin/defaults -currentHost read com.apple.screensaver idleTime
+  lock=$(/usr/sbin/sysadminctl -screenLock status 2>&1)
+  printf '%s\n' "$lock"
+  if [[ $(/usr/bin/defaults -currentHost read com.apple.screensaver idleTime) != 0 ||
+        $lock != *'screenLock is off' ]]; then
+    echo 'Guest console setup failed: the screen saver or screen lock is still enabled.' >&2
+    return 1
+  fi
 }
+
+run_helper() {
+  local scratch="$1"
+  shift
+  /bin/bash "$console_runner" 35 /usr/bin/open -n -W -a "$helper" \
+    --stdout "$scratch/result" --stderr "$scratch/error" --args "$@"
+}
+
+check_guest_alerts() (
+  local scratch
+  scratch=$(mktemp -d "${TMPDIR%/}/ararat-alert-check.XXXXXX")
+  trap 'rm -rf -- "$scratch"' EXIT
+  : > "$scratch/result"
+  : > "$scratch/error"
+  if ! run_helper "$scratch" --check-alerts 2>"$scratch/launch-error" ||
+     [[ $(<"$scratch/result") != 'No on-screen system alert' ]]; then
+    /bin/cat "$scratch/launch-error" "$scratch/error" >&2
+    echo 'Guest alert check did not confirm a clear screen.' >&2
+    exit 1
+  fi
+  # A fast helper can exit before open -W obtains its PID.
+  /usr/bin/sed '/^Unable to block on application (GetProcessPID() returned [0-9][0-9]*)$/d' "$scratch/launch-error" >&2
+)
 
 executable_uuid() {
   # The arm64 test guest runs without Xcode or the command-line tools.
@@ -140,15 +167,10 @@ check_evidence() {
 }
 
 if [[ $# == 1 && $1 == --self-test ]]; then
-  check_guest_alerts '[{"kCGWindowOwnerName":"Finder"}]'
-  for expected_title in 'Local Network' 'unavailable'; do
-    alert_json='{"kCGWindowOwnerName":"UserNotificationCenter"}'
-    if [[ "$expected_title" != unavailable ]]; then
-      alert_json='{"kCGWindowOwnerName":"UserNotificationCenter","kCGWindowName":"Local Network"}'
-    fi
-    if diagnostic=$(check_guest_alerts "[{\"kCGWindowOwnerName\":\"Finder\"},$alert_json]" 2>&1) ||
-       [[ "$diagnostic" != *"UserNotificationCenter (title: $expected_title)"* ]]; then
-      echo "Expected the alert gate to fail with title $expected_title, got: $diagnostic" >&2
+  require_test_console lume
+  for other_console in root loginwindow ''; do
+    if require_test_console "$other_console" 2>/dev/null; then
+      echo 'Guest preflight self-test accepted a different console user.' >&2
       exit 1
     fi
   done
@@ -210,6 +232,23 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   fi
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
+  (
+    export TMPDIR="$scratch"
+    warning='Unable to block on application (GetProcessPID() returned 18446744073709551016)'
+    launch_status=0
+    run_helper() {
+      printf '%s\n' "$warning" 'Other launch diagnostic.' >&2
+      printf '%s\n' 'No on-screen system alert' > "$1/result"
+      return "$launch_status"
+    }
+    [[ $(check_guest_alerts 2>&1) == 'Other launch diagnostic.' ]]
+    launch_status=1
+    if check_guest_alerts 2>"$scratch/alert-error"; then
+      echo 'Guest alert self-test accepted a failed launch.' >&2
+      exit 1
+    fi
+    /usr/bin/grep -Fxq "$warning" "$scratch/alert-error"
+  )
   /usr/bin/ruby -e 'print [0xfeedfacf, 0x0100000c, 0, 2, 1, 24, 0, 0, 0x1b, 24].pack("V*"),
     [ARGV.fetch(0).delete("-")].pack("H*")' "$uuid" > "$scratch/Ararat"
   [[ $(executable_uuid "$scratch/Ararat") == "$uuid" ]]
@@ -258,13 +297,26 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   exit 0
 fi
 
-console_user=$(/usr/sbin/scutil <<< 'show State:/Users/ConsoleUser' | /usr/bin/awk '$1 == "Name" && $2 == ":" { print $3 }')
-if [[ $# != 1 || $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ||
-      "$console_user" != $(id -un) ]]; then
-  echo 'Run in the test guest console: bash vm-local-network-setup.sh /path/to/Ararat.app' >&2
+if [[ $# != 1 || $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 || $(id -un) != lume ]]; then
+  echo 'Run as lume in the test VM: bash vm-local-network-setup.sh /path/to/Ararat.app|--check-alerts|--prepare-console' >&2
   exit 2
 fi
+console_user=$(/usr/sbin/scutil <<< 'show State:/Users/ConsoleUser' | /usr/bin/awk '$1 == "Name" && $2 == ":" { print $3 }')
+require_test_console "$console_user"
+console_runner="$(cd -- "$(dirname -- "$0")" && pwd)/vm-run-in-console.sh"
+helper='/Applications/Ararat VM Local Network Setup.app'
+if [[ ! -d "$helper" ]]; then
+  echo "Install the signed VM Local Network helper at $helper." >&2
+  exit 1
+fi
+/usr/bin/codesign --verify --strict \
+  -R='identifier "net.iodine2.ararat.vm-local-network-setup" and certificate leaf = H"630bc0802b06bae0a78f7394dc3c288aff552706"' \
+  "$helper"
 check_guest_alerts
+case "$1" in
+  --check-alerts) echo 'No on-screen system alert'; exit 0 ;;
+  --prepare-console) prepare_console; exit 0 ;;
+esac
 app=$(cd -- "$1" && pwd -P)
 /usr/bin/codesign --verify "$app"
 identity=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
@@ -282,14 +334,6 @@ elif [[ $? != 1 ]]; then
   echo "Local Network gate failed: invalid record or record directory for $uuid at $records." >&2
   exit 1
 fi
-helper='/Applications/Ararat VM Local Network Setup.app'
-if [[ ! -d "$helper" ]]; then
-  echo "Install the signed VM Local Network helper at $helper." >&2
-  exit 1
-fi
-/usr/bin/codesign --verify --strict \
-  -R='identifier "net.iodine2.ararat.vm-local-network-setup" and certificate leaf = H"630bc0802b06bae0a78f7394dc3c288aff552706"' \
-  "$helper"
 route=$(/sbin/route -n get -inet default)
 gateway=$(/usr/bin/awk '$1 == "gateway:" { print $2 }' <<< "$route")
 interface=$(/usr/bin/awk '$1 == "interface:" { print $2 }' <<< "$route")
@@ -353,10 +397,8 @@ fi
 capture_ready=false
 if [[ "$interface" =~ ^[a-zA-Z][a-zA-Z0-9]*$ ]]; then
   capture=(/usr/sbin/tcpdump -i "$interface" -nn -t -l -S -p)
-  if [[ "$console_user" == lume ]]; then
-    # The disposable Lume guest uses its default test account for sudo, like the runner.
-    capture=(/usr/bin/sudo -S -p '' -- "${capture[@]}" -Z "$console_user")
-  fi
+  # The disposable Lume guest uses its default test account for sudo, like the runner.
+  capture=(/usr/bin/sudo -S -p '' -- "${capture[@]}" -Z "$console_user")
   LC_ALL=C "${capture[@]}" "ip and tcp and host $gateway and port $port and tcp[tcpflags] & (tcp-syn|tcp-rst) != 0" \
     <<< "$console_user" > "$scratch/packets" 2> "$scratch/capture-error" &
   capture_pid=$!
@@ -372,8 +414,7 @@ else
   echo 'Could not capture packets: no guest default-route interface found.' > "$scratch/capture-error"
 fi
 
-/usr/bin/open -n -W -a "$helper" --stdout "$scratch/result" --stderr "$scratch/error" \
-  --args "$app" "$scratch" "http://$gateway:$port/"
+run_helper "$scratch" "$app" "$scratch" "http://$gateway:$port/"
 check_guest_alerts
 stop_capture
 probe_response=false
