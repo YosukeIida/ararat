@@ -180,6 +180,23 @@ fi
 cp -- "$package_dir/Resources/$icon.icns" "$app/Contents/Resources/app.icns"
 plutil -remove CFBundleIconName "$plist"
 
+helpers="$app/Contents/Frameworks/Chromium Framework.framework/Versions/Current/Helpers"
+for helper in "$helpers"/Chromium\ Helper*.app; do
+  helper_plist="$helper/Contents/Info.plist"
+  helper_name="${helper##*/}"
+  helper_name="$app_name${helper_name#Chromium}"
+  plutil -replace CFBundleName -string "${helper_name%.app}" "$helper_plist"
+  plutil -replace CFBundleDisplayName -string "${helper_name%.app}" "$helper_plist"
+  case "$helper_name" in
+    *"Helper (Alerts).app"|*"Helper (Aperitif Alerts).app")
+      resources="$helper/Contents/Resources"
+      plutil -replace CFBundleDisplayName -string "$app_name" "$resources/base.lproj/InfoPlist.strings"
+      plutil -remove CFBundleIconName "$helper_plist"
+      cp -- "$package_dir/Resources/$icon.icns" "$resources/app.icns"
+      ;;
+  esac
+done
+
 # Why keep the original value: the launcher must load the exact Chromium build it ships.
 framework_version="$(plutil -extract CFBundleShortVersionString raw -expect string -o - "$plist")"
 [[ -f "$app/Contents/Frameworks/Chromium Framework.framework/Versions/$framework_version/Chromium Framework" ]] ||

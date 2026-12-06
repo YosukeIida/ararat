@@ -88,6 +88,9 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/webstore-dialog-identity.patch` | 独自．Web Storeの検査でポリシーとインストール完了のダイアログを識別できるようにする |
 | `ararat/webstore-branding.patch` | 独自．Web Storeのインストール完了見出しとサインイン案内に製品名を渡す |
 | `ararat/webstore-branding-strings.patch` | 独自．同じ2件の文言に製品名のプレースホルダを追加し，GRITの各翻訳を更新する．適用前のChromiumソースを指定し，`uv run --script engine/scripts/webstore-branding-strings.py <chromium-src>`で再生成する |
+| `ararat/product-branding.patch` | 独自．macOSの権限説明とファイルの種類，PDFビューア名，バージョンページの画像にAraratの製品名とロゴを反映する |
+| `ararat/product-branding-strings.patch` | 独自．製品名を含む文言と既存のGRIT翻訳を更新する．適用前のChromiumソースを指定し，`uv run --script engine/scripts/product-branding-strings.py <chromium-src>`で再生成する |
+| `ararat/macos-single-notification-identity.patch` | 独自．ブラウザの通知をmacOSの1つの通知プロバイダで扱う．Webアプリの通知は引き続きアプリ自身の名前で表示する |
 | `ararat/webstore-check-update-request.patch` | 独自．fixtureとサインアウト状態の実ストア検査でOmahaのPOSTを観測 |
 | `ararat/webstore-manual-updates.patch` | 独自．拡張機能の自動更新確認を無効化し，手動確認の結果をSettingsに返す |
 | `ararat/daily-component-updater.patch` | 独自 |

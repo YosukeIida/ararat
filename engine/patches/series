@@ -76,3 +76,6 @@ ararat/webstore-manual-updates.patch
 ararat/daily-component-updater.patch
 ararat/stop-keyless-safe-browsing-updates.patch
 ararat/link-peek.patch
+ararat/product-branding.patch
+ararat/product-branding-strings.patch
+ararat/macos-single-notification-identity.patch

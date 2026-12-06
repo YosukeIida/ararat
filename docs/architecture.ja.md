@@ -628,6 +628,8 @@ viewless anchor の回帰検査は host の実際の矩形、負の画面座標�
 
 `--ararat-check=empty` は `engine/ararat/test_extensions/empty` を読み込み、`windows.getAll`、メニュー項目の検証、空の host における Edit URL の fallback と、command bar からの新規タブ作成を調べる。U16 で改めた経路は fixture を読み込んだ検査で通過している（我々の規則）。
 
+macOSでは，Araratは初回起動時に通知の許可を求める．通常の通知と`requireInteraction`を指定した通知は，どちらもブラウザ本体の通知として扱う．既定ではバナーで表示し，画面から消えた後も通知センターに残る．閉じるまで画面に残すには，**システム設定 → 通知**でAraratの通知スタイルを**持続的**に変更する．インストール済みのWebアプリは，アプリ自身の名前で通知を表示できる．[Appleの「通知」設定の説明](https://support.apple.com/ja-jp/guide/mac-help/mh40583/mac)
+
 U12 の非表示の検査は loopback の fixture を使い、JSON を 1 行出力する。`permissions` は通知を許可し、位置情報を拒否し、MIDI SysEx を Dismiss して、ページの結果、3 回のプロンプト、待機中の要求がないことを確認する。fixture は通知を表示しない。`--disable-features=SystemNotifications` は Chrome の macOS 通知 bridge が OS の権限を要求する経路を止める。位置情報の拒否では location の opt-in に進まず、MIDI の Dismiss では MIDI セッションを開始しない。`dialogs` は JavaScript ダイアログの許可・キャンセルと HTTP 認証のキャンセルについて、modal host とページの結果を確認する。`protocol` は Chrome の確認をキャンセルし、host、前面アプリ、handler のプロセス、origin ごとの設定を確認する。Cancel の BLOCK は metrics にのみ記録される。`autofill` は住所とカードの保存 bubble を拒否し、personal data store を再読込してどちらも保存されていないことを確認する（我々の規則）。
 
 `dialogs` は非表示の host もリサイズし、page card の変化を待ってから、もう一つの alert が新しい card の中央に収まることを確認する。JSON には card の変更前後とダイアログの frame を記録する（我々の規則）。
