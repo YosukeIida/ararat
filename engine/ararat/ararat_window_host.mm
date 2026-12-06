@@ -4854,7 +4854,9 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   data->history = ararat::tab_history::TabHistory::Get().Bind(
       contents, base::SysNSStringToUTF8(item), 0);
   contents->SetUserData(kTabIdentityKey, std::move(data));
+  auto promoted = contents->GetWeakPtr();
   strip->InsertDetachedTabAt(strip->count(), [peek takeTab], AddTabTypes::ADD_ACTIVE);
+  if (promoted) promoted->NotifyNavigationStateChanged(content::INVALIDATE_TYPE_ALL);
   return YES;
 }
 

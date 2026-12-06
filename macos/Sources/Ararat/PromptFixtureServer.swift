@@ -39,13 +39,24 @@ final class PromptFixtureServer {
 
   private static let peekFocusProbe = """
     function observeFocus(label, source) {
+      let rendered = false
+      let mouseDownTarget = ''
       function update() {
-        document.title = [label, Number(document.hasFocus()), Number(document.activeElement === source)].join(':')
+        if (!rendered) return
+        document.title = [label, Number(document.hasFocus()), Number(document.activeElement === source), mouseDownTarget].join(':')
       }
       addEventListener('focus', () => setTimeout(update), true)
       addEventListener('blur', () => setTimeout(update), true)
       document.addEventListener('visibilitychange', update)
-      update()
+      document.addEventListener('mousedown', event => {
+        const target = event.target
+        mouseDownTarget = target.localName + (target.id ? '#' + target.id : '')
+        setTimeout(update)
+      }, true)
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        rendered = true
+        update()
+      }))
     }
     """
 
@@ -73,12 +84,13 @@ final class PromptFixtureServer {
     <script>
       const input = document.getElementById('value')
       function update() {
+        if (document.readyState !== 'complete') return
         document.title = ['peek-preview', input.value, Math.round(scrollY), document.visibilityState].join(':')
       }
       input.oninput = () => { scrollTo(0, 420); update() }
       addEventListener('scroll', update)
       document.addEventListener('visibilitychange', update)
-      update()
+      addEventListener('load', update)
     </script>
     """
 

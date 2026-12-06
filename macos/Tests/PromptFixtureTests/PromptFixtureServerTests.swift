@@ -4,17 +4,20 @@ import Testing
 
 @MainActor
 @Test func peekFixtureTitleReportsDocumentAndElementFocusIndependently() {
-    let inactiveDocument = PeekCheck.fixtureFocus("peek-source:0:1")
+    let inactiveDocument = PeekCheck.fixtureFocus("peek-source:0:1:input#source")
     #expect(inactiveDocument.documentHasFocus == false)
     #expect(inactiveDocument.activeElementIsSource == true)
+    #expect(inactiveDocument.mouseDownTarget == "input#source")
 
-    let unfocusedLink = PeekCheck.fixtureFocus("peek-link:1:0")
+    let unfocusedLink = PeekCheck.fixtureFocus("peek-link:1:0:")
     #expect(unfocusedLink.documentHasFocus == true)
     #expect(unfocusedLink.activeElementIsSource == false)
+    #expect(unfocusedLink.mouseDownTarget == nil)
 
-    let unknown = PeekCheck.fixtureFocus("peek-route")
+    let unknown = PeekCheck.fixtureFocus("peek-source")
     #expect(unknown.documentHasFocus == nil)
     #expect(unknown.activeElementIsSource == nil)
+    #expect(unknown.mouseDownTarget == nil)
 }
 
 @Test(.timeLimit(.minutes(1)))

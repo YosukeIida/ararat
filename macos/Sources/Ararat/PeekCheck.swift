@@ -58,9 +58,10 @@ final class PeekCheck {
             let sourceTab = try await select(source, url: sourceURL, in: runtime)
             try await focusSourceInput(sourceTab, milestone: "source input")
             try click(sourceTab.view, y: 70, flags: .shift)
-            try await wait("Shift-click preview") {
+            try await wait("Shift-click preview loaded") {
                 runtime.peek.checkPresented?.url == base + "shift" &&
-                    runtime.peek.checkPresented?.title.hasPrefix("peek-preview") == true
+                    runtime.peek.checkPresented?.title == "peek-preview::0:visible" &&
+                    runtime.peek.checkPresented?.readyForFocus == true
             }
             let live = runtime.peek.checkPresented?.liveId
             conditions["shift_click"] = sourceTab.url == sourceURL &&
@@ -90,7 +91,8 @@ final class PeekCheck {
                       space.today.filter({ $0.url == first.url }).count == 1 else { return false }
                 let matches = tabs(host).filter { $0.itemId == first.id || $0.liveId == live }
                 guard matches.count == 1, let promoted = matches.first, promoted.itemId == first.id else { return false }
-                return promoted.liveId == live && promoted.title == formAndScroll &&
+                return promoted.liveId == live && promoted.url == base + "shift" && !promoted.isLoading &&
+                    promoted.title == formAndScroll &&
                     runtime.peek.checkPresented == nil && space.today.contains { $0.id == source }
             }
             conditions["open_as_tab_same_page"] = true
@@ -107,7 +109,7 @@ final class PeekCheck {
             try key("\u{1b}", code: 53, in: host.window())
             try await waitForFocus("Esc restores source focus", tab: { pinnedTab }) {
                 runtime.peek.checkPresented == nil && host.activeItemId() == source &&
-                    pinnedTab.url == sourceURL && pinnedTab.title == "peek-source:1:1"
+                    pinnedTab.url == sourceURL && Self.fixtureControlHasFocus(pinnedTab)
             }
             conditions["escape_and_focus"] = true
 
@@ -205,8 +207,11 @@ final class PeekCheck {
         }
 
         let keyboard = try await fixture("keyboard")
+        try await waitForFocus("keyboard fixture rendered", tab: { keyboard }) {
+            Self.fixtureFocus(keyboard.title).documentHasFocus != nil
+        }
         try click(keyboard.view, y: 25)
-        try await waitForFocus("link has keyboard focus", tab: { keyboard }) { keyboard.title == "peek-link:1:1" }
+        try await waitForFocus("link has keyboard focus", tab: { keyboard }) { Self.fixtureControlHasFocus(keyboard) }
         try key("\r", code: 36, in: window)
         try await wait("keyboard Peek") { runtime.peek.checkPresented?.url == remote + "keyboard" }
         conditions["enter_on_focused_link"] = keyboard.url == base + "route?case=keyboard" && host.activeItemId() == keyboard.itemId
@@ -483,14 +488,21 @@ final class PeekCheck {
     }
 
     private func focusSourceInput(_ tab: any ARTabAPI, milestone: String) async throws {
-        try await waitForFocus("\(milestone) key window", tab: { tab })
+        try await waitForFocus("\(milestone) rendered in key window", tab: { tab }) {
+            Self.fixtureFocus(tab.title).documentHasFocus != nil
+        }
         try click(tab.view, y: 22)
-        try await waitForFocus("\(milestone) focused", tab: { tab }) { tab.title == "peek-source:1:1" }
+        try await waitForFocus("\(milestone) focused", tab: { tab }) { Self.fixtureControlHasFocus(tab) }
     }
 
-    static func fixtureFocus(_ title: String) -> (documentHasFocus: Bool?, activeElementIsSource: Bool?) {
-        let fields = title.split(separator: ":", omittingEmptySubsequences: false)
-        guard fields.count == 3, fields[0] == "peek-source" || fields[0] == "peek-link" else { return (nil, nil) }
+    private static func fixtureControlHasFocus(_ tab: any ARTabAPI) -> Bool {
+        let dom = fixtureFocus(tab.title)
+        return dom.documentHasFocus == true && dom.activeElementIsSource == true
+    }
+
+    static func fixtureFocus(_ title: String) -> (documentHasFocus: Bool?, activeElementIsSource: Bool?, mouseDownTarget: String?) {
+        let fields = title.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+        guard fields.count == 4, fields[0] == "peek-source" || fields[0] == "peek-link" else { return (nil, nil, nil) }
         func flag(_ field: Substring) -> Bool? {
             switch field {
             case "1": true
@@ -498,7 +510,7 @@ final class PeekCheck {
             default: nil
             }
         }
-        return (flag(fields[1]), flag(fields[2]))
+        return (flag(fields[1]), flag(fields[2]), fields[3].isEmpty ? nil : String(fields[3]))
     }
 
     private func focusSnapshot(window: NSWindow?, tab: (any ARTabAPI)?) -> [String: Any] {
@@ -514,6 +526,7 @@ final class PeekCheck {
             "renderer_view_focused": rendererViewFocused as Any? ?? NSNull(),
             "document_has_focus": dom.documentHasFocus as Any? ?? NSNull(),
             "active_element_is_source": dom.activeElementIsSource as Any? ?? NSNull(),
+            "mouse_down_target": dom.mouseDownTarget as Any? ?? NSNull(),
         ]
     }
 

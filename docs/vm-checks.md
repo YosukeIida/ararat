@@ -149,8 +149,10 @@ animation assertion. Results include the `_blank`, Shift+`_blank`, Enter,
 meeting, context-menu, ordinary-tab, modifier, and disabled-switch routes.
 The check also exercises redirects, scripted clicks and popups, a download,
 `window.close()`, beforeunload cancellation and confirmation, Peek in fullscreen,
-and Little Window Shift-click. It verifies the live page and strip identity
-on promotion, including a pending load, rollback after a source close, form
+and Little Window Shift-click. The first Shift-click waits for the preview's
+load to complete, verifies a title change after typing, and checks the same
+live page and strip identity after promotion. The check also covers promotion
+during a pending load, rollback after a source close, form
 and scroll retention, source focus, source archive, and normal and private
 history.
 
@@ -160,7 +162,9 @@ history.
 `renderer_view_focused` (whether the target tab's native page view or a
 descendant is first responder). The input and Enter fixtures also report
 `document_has_focus` and `active_element_is_source` as separate values from
-the fixture title. Missing observations are JSON null. A key-window timeout
+the fixture title. The check waits for the rendered fixture title before
+clicking. `mouse_down_target` records the element that last received a
+DOM `mousedown`. Missing observations are JSON null. A key-window timeout
 also includes the shared `window_focus_at_failure` and `post_event_access`
 diagnostics.
 

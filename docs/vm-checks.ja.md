@@ -101,7 +101,8 @@ C1と `--ararat-compositor=c2` でそれぞれ実行し，C1では分割ペイ�
 結果には `_blank`，Shift＋`_blank`，Enter，会議リンク，コンテキストメニュー，通常タブのリンク，
 修飾キー付きのリンク，設定をオフにした状態での遷移を含む．リダイレクト，スクリプトによるクリックとポップアップ，
 ダウンロード，`window.close()`，beforeunloadの取消と確定，フルスクリーン内のPeek，
-Little Window内のShiftクリックも試す．読み込み中の昇格も含めて，昇格前後のライブページとタブの個数，
+Little Window内のShiftクリックも試す．最初のShiftクリックでは，Peek内の読み込み完了と入力後のタイトル変更を待ち，
+昇格後も同じライブページがタブストリップに1つあることを確認する．読み込み中の昇格も含めて，
 元タブを閉じた後の昇格取り消し，フォームとスクロールの保持，元ページのフォーカス，
 元タブのアーカイブ，通常とプライベートの履歴を確認する．
 
@@ -110,7 +111,8 @@ Little Window内のShiftクリックも試す．読み込み中の昇格も含�
 `key_window`，AppKitのファーストレスポンダーのクラスを `first_responder`，対象タブの
 ネイティブページビューかその子孫がファーストレスポンダーかを `renderer_view_focused` に記録する．
 入力欄とEnterの試験ページは，タイトルを介して `document_has_focus` と
-`active_element_is_source` を個別に返す．観測値を取得できない項目はJSONのnullとする．
+`active_element_is_source` を個別に返す．描画後の試験ページのタイトルを確認してからクリックする．
+`mouse_down_target` はDOMの `mousedown` を最後に受け取った要素を記録する．観測値を取得できない項目はJSONのnullとする．
 キーウィンドウ待ちのタイムアウトには，共通の `window_focus_at_failure` と `post_event_access` も含まれる．
 
 C1の `inactive_pinned_split_click` には，ピン留めした分割の非アクティブなペインで
