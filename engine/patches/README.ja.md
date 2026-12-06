@@ -30,6 +30,7 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ungoogled/generic/core/ungoogled-chromium/disable-fonts-googleapis-references.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-webrtc-log-uploader.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-ai.patch` | generic, core |
+| `ararat/browser-tests-pdf-searchify.patch` | 独自．`disable-ai`が削除したPDFビューアのSearchify通知を検査するテストを除外 |
 | `ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | 独自 |
@@ -64,6 +65,8 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/history-retention.patch` | 独自 |
 | `ararat/history-bounded-text-query.patch` | 独自、件数上限付きの履歴検索で表示対象の訪問の取得を打ち切る |
 | `ararat/history-import-last-visit.patch` | 独自、インポートで新しい訪問を追加したときにURLの最終訪問日時を更新する |
+| `ararat/workspace-imported-favicons.patch` | 独自 |
+| `ararat/arc-favicon-sql-tag.patch` | 独自 |
 | `ararat/history-ordered-text-query.patch` | 独自、件数上限付きのテキスト検索を最終訪問日時の降順で打ち切り、ASCIIの検索語に一致しないと判定できる行では単語抽出を省く |
 | `ararat/arc-history-import.patch` | 独自、Arcの訪問元を定義し、取り込んだ訪問をURL行の件数に反映する |
 | `ararat/command-line-urls-hook.patch` | 独自 |
@@ -76,6 +79,19 @@ generic のパッチはタグ 158.0.8127.107-1 からバイト単位で同一の
 | `ararat/menu-bar.patch` | 独自。Araratのメニュー名を定義し、ChromiumのHistory、Bookmarks、Profilesの各メニューとコントローラ、タブ一覧のコントローラの生成を省く。BackとForwardはViewに置く |
 | `ararat/search-suggestions-pref.patch` | 自作 |
 | `ararat/macos-preview-identity.patch` | 自作 |
+| `ararat/quit-lifecycle-logging.patch` | 独自 |
+| `ararat/safe-storage-startup.patch` | 独自。キーチェーンの鍵を取得してからプロファイルを開く |
+| `ararat/webstore-frame-protection.patch` | 独自。Chromiumのストア応答のフレーム保護を復元 |
+| `ararat/webstore-content-verification.patch` | 独自．対象のストア拡張機能とポリシー修復対象にChromiumの厳格なコンテンツ検証を適用 |
+| `ararat/webstore-private-install.patch` | 独自．プライベートウィンドウとゲストでは権限ダイアログの前にインストールを拒否 |
+| `ararat/webstore-install-prompt-lifetime.patch` | 独自．操作元のタブを閉じると拡張機能のインストール確認を終了し，`ABORTED`を返す |
+| `ararat/webstore-dialog-identity.patch` | 独自．Web Storeの検査でポリシーとインストール完了のダイアログを識別できるようにする |
+| `ararat/webstore-branding.patch` | 独自．Web Storeのインストール完了見出しとサインイン案内に製品名を渡す |
+| `ararat/webstore-branding-strings.patch` | 独自．同じ2件の文言に製品名のプレースホルダを追加し，GRITの各翻訳を更新する．適用前のChromiumソースを指定し，`uv run --script engine/scripts/webstore-branding-strings.py <chromium-src>`で再生成する |
+| `ararat/webstore-check-update-request.patch` | 独自．fixtureとサインアウト状態の実ストア検査でOmahaのPOSTを観測 |
+| `ararat/webstore-manual-updates.patch` | 独自．拡張機能の自動更新確認を無効化し，手動確認の結果をSettingsに返す |
+| `ararat/daily-component-updater.patch` | 独自 |
+| `ararat/stop-keyless-safe-browsing-updates.patch` | 独自 |
 | `ararat/link-peek.patch` | 自作。実入力のリンク操作を識別し、renderer preferencesで対象を絞って元ページの遷移前にブラウザへ問い合わせる。対象となる `_blank` リンクはChromiumが生成したWebContentsを引き継ぐ。ネイティブのリンクメニューから開けるほか、ページからの終了要求をhostへ転送する。 |
 
 ## 取り込んだパッチを選んだ理由
@@ -118,6 +134,10 @@ mode 1 の検査は `DeleteURLs` を要求し、ファイル用シーケンス�
 `ararat/remove-screenai-sandbox-parameter.patch` は `chrome/browser/chrome_content_browser_client.cc` の sandbox パラメータから ScreenAI の分岐を削除する。`disable-ai` が ScreenAI を削除するため、この分岐を残すと `ScreenAIInstallState::GetInstance()` が未定義シンボルになり、リンクに失敗する。
 
 `ararat/restore-component-updater.patch` は `components/update_client/update_checker.cc` にある `block-requests` の hunk だけを元に戻す。これにより component updater はネットワーク経由の更新確認を再び実行する。他の hunk はすべて有効のままとする。Google Safe Browsing もビルドに残す。`fix-building-without-safebrowsing` を取り込まず、`engine/args.gn` に `safe_browsing_mode=0` を設定しないためである（いずれの場合も API キーは設定していない）。
+
+`ararat/daily-component-updater.patch` は、コンポーネントの自動確認が成功した時刻を Local State に保存し、その時刻から24時間は新たな自動確認を始めない。起動時は既定で2分待つ。Chromium のスイッチで初期待機を変更でき、以後のタイマーはスリープを除く稼働時間の5時間ごとに発火する。成功時刻が未記録か未来にある場合は、次回の発火時に確認する。バッチ全体が失敗した場合は前回の成功時刻を保持する。バッチ全体が成功した場合は、個別のコンポーネントが失敗しても完了時刻を記録し、24時間の経過後に最初のタイマー発火時に再確認する。新規プロファイルで Widevine の初回ダウンロードが失敗すると、保護されたメディアを再生できるまで1日とタイマーの待ち時間がかかることがある。`chrome://components` の「Check for update」からすぐに再試行を要求できる。テストでは偽時計で、個別のコンポーネントが失敗した場合の1日1回の制限、実行中のバッチとの重複防止、再起動、24時間の経過、時計の巻き戻しを確かめる。
+
+`ararat/stop-keyless-safe-browsing-updates.patch` は、キーが未設定を表す `dummytoken` か空文字列の場合に Safe Browsing V4 のローカルリスト更新タイマーを開始しない。Ararat の出荷構成はキーを設定していないため、`dummytoken` が使われる。テストでは偽時計で両方の値を検査し、起動直後、アイドル中、再起動後の URL ローダーへの要求を数える。
 
 `ararat/link-ararat-layer.patch` は `//ararat/core` を framework の依存に追加し、`ararat.exports` をリンカに渡し、独自のシンボルを `chrome/app/framework.order` に追加する。`ararat/extra-parts-hook.patch` は `ChromeContentBrowserClient::CreateBrowserMainParts` の末尾で `g_ararat_add_browser_main_extra_parts` が設定されていれば呼び出す。未設定の場合、Chrome は標準どおりに動作する。`ararat/browser-window-factory.patch` は `Browser` のコンストラクタで独自の window factory が設定されていれば呼び出す。未設定の場合と null が返った場合は、Chrome が標準ウィンドウを生成する。location bar がないウィンドウでは、その状態の保存も省く。hook の一覧は architecture §4.3 にある。
 

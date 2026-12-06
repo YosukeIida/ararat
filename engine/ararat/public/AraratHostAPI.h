@@ -136,6 +136,7 @@ typedef struct {
 - (void)checkReloadExtensionWindow;
 - (void)checkExtensionPopupWindow:(BOOL)remove;
 - (void)checkOpenActionPopup;
+- (void)checkStartWebStoreFixture:(void (^)(BOOL started))completion;
 - (BOOL)checkIsDialogActive;
 - (BOOL)checkDialogHostIsOurs;
 - (BOOL)checkAcceptJavaScriptDialog:(NSString*)text;
@@ -381,6 +382,10 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (NSUInteger)checkStockBrowsers;
 - (NSUInteger)checkBrowserViews;
 - (void)checkNavigate:(NSString*)url disposition:(NSString*)disposition;
+- (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier;
+- (void)checkCloseWebStoreTab;
+- (void)checkReadWebStoreWorker:(NSString*)identifier;
+- (void)checkWebStoreFixtureProof:(NSString*)identifier completion:(void (^)(BOOL valid))completion;
 - (NSDictionary<NSString*, NSNumber*>*)checkPasswordGates;
 - (void)checkCreateDeferredBrowsers;
 - (void)checkMenuCommand:(BOOL)newWindow;
@@ -514,6 +519,9 @@ NSString* AraratSetExtensionPinned(NSString* profile, NSString* identifier, BOOL
 __attribute__((visibility("default")))
 void AraratReviewExtension(NSString* profile, NSString* identifier, NSWindow* _Nullable window,
                            void (^completion)(BOOL allowed));
+// Called once with the number updated, or -1 if the check failed.
+__attribute__((visibility("default")))
+void AraratCheckForExtensionUpdates(NSString* profile, void (^completion)(NSInteger updated));
 // U27x: the pane's Remove… asks in its own AppKit sheet (the app layer) and this entry performs the
 // uninstall through the registrar, which re-applies the management policy. "" on success;
 // "unknown" when the profile or extension is gone, "forced" when the policy forbids it, otherwise
@@ -534,11 +542,10 @@ void AraratCheckLoadUnpackedExtension(NSString* profile, NSString* path,
 // Check-only: marks an installed extension as disabled for a permissions increase.
 __attribute__((visibility("default")))
 void AraratCheckDisableExtensionForReview(NSString* profile, NSString* identifier);
-// Check-only: accepts ("accept") the re-enable prompt the Review… action opened, and returns the
-// dialog's contents class ("ExtensionInstallDialogView") or an empty string when it is not up. The
-// seam is accept-download-close's (views::Widget::GetWidgetForNativeWindow, then the dialog
-// delegate), because the VM's in-process accessibility tree is empty. The pane's Remove… is an
-// AppKit sheet and needs no seam.
+// Check-only. The VM's accessibility tree cannot drive Chromium's Views dialogs.
+// The post-install and policy probes match the generic BubbleDialogModelHostContentsView
+// class and cannot distinguish it from other DialogModel bubbles.
+// A missing dialog returns an empty string.
 __attribute__((visibility("default")))
 NSString* AraratCheckExtensionDialog(NSWindow* _Nullable parent, NSString* action);
 // U27p: Settings › Privacy. The app's synced core record is the source of the third-party cookie

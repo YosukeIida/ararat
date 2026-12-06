@@ -63,6 +63,9 @@ class ChromeBrowserMainParts;
 extern "C" void (*g_ararat_add_browser_main_extra_parts)(
     ChromeBrowserMainParts* parts);
 
+enum class AraratSafeStorageStartup { kSkip, kRequire, kSimulateDenial };
+extern AraratSafeStorageStartup (*g_ararat_safe_storage_startup)();
+
 #endif
 
 #endif  // ARARAT_ARARAT_HOOKS_H_

@@ -37,6 +37,7 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ungoogled/generic/core/ungoogled-chromium/disable-fonts-googleapis-references.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-webrtc-log-uploader.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/disable-ai.patch` | generic, core |
+| `ararat/browser-tests-pdf-searchify.patch` | ours, excludes the PDF viewer test for the Searchify toast removed by `disable-ai` |
 | `ungoogled/generic/core/ungoogled-chromium/disable-network-time-tracker.patch` | generic, core |
 | `ungoogled/generic/core/ungoogled-chromium/block-requests.patch` | generic, core |
 | `ararat/restore-component-updater.patch` | ours |
@@ -71,6 +72,8 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/history-retention.patch` | ours |
 | `ararat/history-bounded-text-query.patch` | ours, limits visible visit lookups for bounded history searches |
 | `ararat/history-import-last-visit.patch` | ours, advances the URL's last visit time when an import adds a newer visit |
+| `ararat/workspace-imported-favicons.patch` | ours |
+| `ararat/arc-favicon-sql-tag.patch` | ours |
 | `ararat/history-ordered-text-query.patch` | ours, stops bounded text searches in recency order and skips word extraction for proven ASCII misses |
 | `ararat/arc-history-import.patch` | ours, reserves the Arc visit source and keeps imported URL counts current |
 | `ararat/command-line-urls-hook.patch` | ours |
@@ -83,6 +86,19 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/menu-bar.patch` | ours, Ararat menu branding and construction without Chromium’s History, Bookmarks, Profiles and tab-list controllers, with Back and Forward in View |
 | `ararat/search-suggestions-pref.patch` | ours |
 | `ararat/macos-preview-identity.patch` | ours |
+| `ararat/quit-lifecycle-logging.patch` | ours |
+| `ararat/safe-storage-startup.patch` | ours, requires the startup Keychain result before opening profiles |
+| `ararat/webstore-frame-protection.patch` | ours, restores Chromium's Store response frame protection |
+| `ararat/webstore-content-verification.patch` | ours, starts Chromium's strict content verifier for eligible Store and policy-repaired extensions |
+| `ararat/webstore-private-install.patch` | ours, refuses private and guest installs before the permission prompt |
+| `ararat/webstore-install-prompt-lifetime.patch` | ours, aborts the extension install prompt when its initiating tab closes |
+| `ararat/webstore-dialog-identity.patch` | ours, names the policy and install completion dialogs for the Web Store check |
+| `ararat/webstore-branding.patch` | ours, passes the product name to the Web Store install heading and sign-in subtitle |
+| `ararat/webstore-branding-strings.patch` | ours, adds the product-name placeholder and updates the GRIT translations. Regenerate with `uv run --script engine/scripts/webstore-branding-strings.py <chromium-src>` before applying the patch |
+| `ararat/webstore-check-update-request.patch` | ours, observes Omaha POSTs in fixture and signed-out Store checks |
+| `ararat/webstore-manual-updates.patch` | ours, disables automatic extension checks and carries results to the manual check in Settings |
+| `ararat/daily-component-updater.patch` | ours |
+| `ararat/stop-keyless-safe-browsing-updates.patch` | ours |
 | `ararat/link-peek.patch` | ours, identifies trusted anchor activations and uses renderer preferences to ask the browser before eligible source navigations. Reuses Chromium's newly created contents for eligible `_blank` links, exposes a native link-menu command, and forwards page-initiated closes to the host. |
 
 ## Why these upstream patches
@@ -137,6 +153,24 @@ performs its network update checks again; every other hunk of that patch stays
 in force. Google Safe Browsing likewise stays in the build:
 `fix-building-without-safebrowsing` is not vendored and `engine/args.gn` does
 not set `safe_browsing_mode=0` (no API key is set either way).
+
+`ararat/daily-component-updater.patch` limits automatic checks to one batch
+per 24 hours after a successful batch, using the wall time saved in Local
+State. The startup delay defaults to two minutes and honors Chromium's delay
+switches. Subsequent timer ticks occur every five awake hours. Missing or
+future timestamps make the check due. A batch-level error keeps the previous
+timestamp. A successful batch advances it even if one component fails. That
+component can be checked automatically after 24 hours at the next timer
+tick. A failed first Widevine download can therefore leave protected media
+unavailable on a fresh profile for a day plus that wait. “Check for update”
+in `chrome://components` can request an immediate retry. The mock-clock test
+covers the daily limit after a component failure, overlap prevention,
+relaunch, wall-time expiry and clock rollback.
+
+`ararat/stop-keyless-safe-browsing-updates.patch` skips the V4 Safe Browsing
+local-list timer for an empty API key or the unset token `dummytoken` used
+when Ararat ships without a configured key. A fake-clock test covers both
+values and counts URL loader requests across startup, idle time and restart.
 
 `ararat/link-ararat-layer.patch` adds `//ararat/core` to the framework's deps,
 passes `ararat.exports` to the linker and adds our symbols to

@@ -103,6 +103,7 @@ public protocol ExtensionSettingsHost: AnyObject {
     /// Chromium's re-enable prompt; `allowed` is whether it was accepted.
     func review(profile: String, identifier: String, window: NSWindow?,
                 completion: @escaping (Bool) -> Void)
+    func checkForUpdates(profile: String, completion: @escaping (Int?) -> Void)
     /// The engine uninstalls through the registrar; "" on success, or "unknown", "forced" or an
     /// error text. The pane asks in its own AppKit sheet before calling it.
     func uninstall(profile: String, identifier: String) -> String
