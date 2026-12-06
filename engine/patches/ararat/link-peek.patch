@@ -297,6 +297,16 @@ diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_fra
  
    params->is_form_submission = request.IsFormSubmission();
    params->consumes_user_activation =
+@@ -7267,6 +7312,9 @@ WebView* RenderFrameImpl::CreateNewWindow(
+   view_params->opener_frame_token = GetWebFrame()->GetFrameToken();
+   view_params->window_was_opened_by_another_window = true;
+   view_params->renderer_preferences = GetWebView()->GetRendererPreferences();
++  // The new WebContents gets its own trigger preferences from the host.
++  view_params->renderer_preferences.ararat_shift_click = false;
++  view_params->renderer_preferences.ararat_automatic_peek = false;
+   view_params->web_preferences = GetWebView()->GetWebPreferences();
+ 
+   view_params->replication_state = blink::mojom::FrameReplicationState::New();
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
