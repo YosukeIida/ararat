@@ -105,6 +105,14 @@ Little Window内のShiftクリックも試す．読み込み中の昇格も含�
 元タブを閉じた後の昇格取り消し，フォームとスクロールの保持，元ページのフォーカス，
 元タブのアーカイブ，通常とプライベートの履歴を確認する．
 
+`focus_waits` は各フォーカス待ちの開始時と終了時の状態を記録する．
+`focus_at_timeout` は待機がタイムアウトした時点の状態を記録する．いずれもキーウィンドウの有無を
+`key_window`，AppKitのファーストレスポンダーのクラスを `first_responder`，対象タブの
+ネイティブページビューかその子孫がファーストレスポンダーかを `renderer_view_focused` に記録する．
+入力欄とEnterの試験ページは，タイトルを介して `document_has_focus` と
+`active_element_is_source` を個別に返す．観測値を取得できない項目はJSONのnullとする．
+キーウィンドウ待ちのタイムアウトには，共通の `window_focus_at_failure` と `post_event_access` も含まれる．
+
 C1の `inactive_pinned_split_click` には，ピン留めした分割の非アクティブなペインで
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．
 この結果はチェックの合否に含めない．

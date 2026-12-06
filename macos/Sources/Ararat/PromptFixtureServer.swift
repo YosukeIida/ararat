@@ -37,10 +37,22 @@ final class PromptFixtureServer {
 
   func stop() { listener.cancel() }
 
+  private static let peekFocusProbe = """
+    function observeFocus(label, source) {
+      function update() {
+        document.title = [label, Number(document.hasFocus()), Number(document.activeElement === source)].join(':')
+      }
+      addEventListener('focus', () => setTimeout(update), true)
+      addEventListener('blur', () => setTimeout(update), true)
+      document.addEventListener('visibilitychange', update)
+      update()
+    }
+    """
+
   private static let peekSourcePage = """
     <!doctype html><title>peek-source</title>
-    <style>body{margin:12px} a{position:absolute;left:12px;padding:8px} #shift{top:52px} #auto{top:92px}</style>
-    <input id="source" value="source" autofocus>
+    <style>input,a{position:absolute;left:12px} input{top:12px} a{padding:8px} #shift{top:52px} #auto{top:92px}</style>
+    <input id="source" value="source">
     <a id="shift" href="/peek/shift">Shift link</a><a id="auto">Cross-site link</a>
     <script>
       const source = document.getElementById('source')
@@ -49,12 +61,8 @@ final class PromptFixtureServer {
       auto.href = 'http://localhost:' + location.port + '/peek/automatic'
       if (location.search) shift.href = '/peek/private'
       for (const link of [shift, auto]) link.onmousedown = event => event.preventDefault()
-      function update() {
-        document.title = document.hasFocus() && document.activeElement === source ? 'peek-source-focused' : 'peek-source'
-      }
-      addEventListener('focus', update)
-      addEventListener('blur', update)
-      source.onfocus = update
+      \(peekFocusProbe)
+      observeFocus('peek-source', source)
     </script>
     """
 
@@ -80,6 +88,7 @@ final class PromptFixtureServer {
     <a id="link" href="/peek/shift">Test link</a>
     <button id="trigger" hidden>Test script</button>
     <script>
+      \(peekFocusProbe)
       const mode = new URLSearchParams(location.search).get('case')
       const otherSite = 'http://localhost:' + location.port + '/peek/'
       const link = document.getElementById('link')
@@ -100,9 +109,11 @@ final class PromptFixtureServer {
       } else if (mode === 'same' || mode === 'today' || mode === 'command' || mode === 'off-auto' || mode === 'keyboard') {
         link.href = (mode === 'same' ? '/peek/' : otherSite) + mode
         if (mode === 'keyboard') {
-          link.onfocus = () => { document.title = 'peek-link-focused' }
-          if (document.hasFocus()) link.focus()
-          addEventListener('focus', () => link.focus())
+          trigger.hidden = false
+          trigger.style.top = '12px'
+          trigger.textContent = 'Focus link'
+          trigger.onclick = () => link.focus()
+          observeFocus('peek-link', link)
         }
       } else if (mode === 'download') {
         link.href = '/complete-download?peek=1'

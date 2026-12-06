@@ -3,21 +3,36 @@ import AraratEngineAPI
 import AraratKit
 
 @MainActor
-enum PeekCheck {
+final class PeekCheck {
     nonisolated static let mode = "peek"
 
     private struct CheckError: Error {
         let description: String
     }
 
+    private let host: any ARWindowHostAPI
+    private var focusWaits: [[String: Any]] = []
+    private var focusAtTimeout: [String: Any]?
+    private var keyWindowTimedOut = false
+
+    private init(host: any ARWindowHostAPI) {
+        self.host = host
+    }
+
     static func run(_ runtime: Runtime, host: any ARWindowHostAPI) async {
+        await PeekCheck(host: host).run(runtime)
+    }
+
+    private func run(_ runtime: Runtime) async {
         var conditions: [String: Bool] = [:]
         var errorMessage: String?
         var inactivePinnedSplitClick: String?
         defer {
             runtime.finishBrowserCheck(ok: errorMessage == nil && !conditions.values.contains(false),
                                        values: ["conditions": conditions, "error": errorMessage as Any? ?? NSNull(),
-                                                "inactive_pinned_split_click": inactivePinnedSplitClick as Any? ?? NSNull()])
+                                                "inactive_pinned_split_click": inactivePinnedSplitClick as Any? ?? NSNull(),
+                                                "focus_waits": focusWaits, "focus_at_timeout": focusAtTimeout as Any? ?? NSNull()],
+                                       keyWindowTimedOut: keyWindowTimedOut)
         }
         do {
             let defaults = UserDefaults.standard
@@ -41,7 +56,7 @@ enum PeekCheck {
             let initialRows = Set((host.tabs() as? [any ARTabAPI] ?? []).map(\.liveId))
 
             let sourceTab = try await select(source, url: sourceURL, in: runtime)
-            try await wait("source focus") { host.window().isKeyWindow && sourceTab.title == "peek-source-focused" }
+            try await focusSourceInput(sourceTab, milestone: "source input")
             try click(sourceTab.view, y: 70, flags: .shift)
             try await wait("Shift-click preview") {
                 runtime.peek.checkPresented?.url == base + "shift" &&
@@ -81,20 +96,22 @@ enum PeekCheck {
             conditions["open_as_tab_same_page"] = true
 
             try await pinSource(source, in: runtime)
-            _ = try await select(source, url: sourceURL, in: runtime)
-            try click(sourceTab.view, y: 110)
-            try await wait("automatic Peek from pinned tab") {
-                runtime.peek.checkPresented?.url == remote + "automatic"
+            let pinnedTab = try await select(source, url: sourceURL, in: runtime)
+            try await focusSourceInput(pinnedTab, milestone: "pinned source input")
+            try click(pinnedTab.view, y: 110)
+            try await waitForFocus("automatic Peek takes source focus", tab: { pinnedTab }) {
+                runtime.peek.checkPresented?.url == remote + "automatic" &&
+                    Self.fixtureFocus(pinnedTab.title).documentHasFocus == false
             }
             conditions["cross_site_from_pin"] = true
             try key("\u{1b}", code: 53, in: host.window())
-            try await wait("Esc and source focus") {
+            try await waitForFocus("Esc restores source focus", tab: { pinnedTab }) {
                 runtime.peek.checkPresented == nil && host.activeItemId() == source &&
-                    sourceTab.url == sourceURL && sourceTab.title == "peek-source-focused"
+                    pinnedTab.url == sourceURL && pinnedTab.title == "peek-source:1:1"
             }
             conditions["escape_and_focus"] = true
 
-            try click(sourceTab.view, y: 110)
+            try click(pinnedTab.view, y: 110)
             try await wait("reopen from pinned source") { runtime.peek.checkPresented?.title.hasPrefix("peek-preview") == true }
             weak let retained = runtime.peek.checkPresented as AnyObject?
             _ = try await select(other, url: otherURL, in: runtime)
@@ -105,8 +122,8 @@ enum PeekCheck {
             }
             conditions["source_archive_releases_preview"] = true
 
-            try await checkRoutes(runtime, host: host, fixtureServer: fixture, base: base, remote: remote, conditions: &conditions)
-            let split = try await checkHandoffAndPresentation(runtime, host: host, base: base, conditions: &conditions)
+            try await checkRoutes(runtime, fixtureServer: fixture, base: base, remote: remote, conditions: &conditions)
+            let split = try await checkHandoffAndPresentation(runtime, base: base, conditions: &conditions)
 
             host.checkNewIncognitoWindow()
             try await wait("private workspace window") { runtime.children.contains { $0.isPrivateWindow && $0.hasUsableHost } }
@@ -115,9 +132,11 @@ enum PeekCheck {
             let privateURL = sourceURL + "?private=1"
             let privateItem = try await create(privateURL, in: child)
             let privateTab = try await select(privateItem, url: privateURL, in: child)
-            try await wait("private key window") { privateHost.window().isKeyWindow }
+            let privateWindow = privateHost.window()
+            let privateFocus = { self.focusSnapshot(window: privateWindow, tab: privateTab) }
+            try await waitForFocus("private key window", window: { privateWindow }, tab: { privateTab })
             try click(privateTab.view, y: 70, flags: .shift)
-            try await wait("private Peek load") {
+            try await wait("private Peek load", onTimeout: privateFocus) {
                 child.peek.checkPresented?.url == base + "private" &&
                     child.peek.checkPresented?.title.hasPrefix("peek-preview") == true
             }
@@ -125,12 +144,12 @@ enum PeekCheck {
             let regularHistory = await host.queryHistory("peek")
             conditions["private_peek_has_no_history"] = privateHistory.isEmpty &&
                 !regularHistory.contains { $0["url"] as? String == base + "private" }
-            try key("\u{1b}", code: 53, in: privateHost.window())
-            try await wait("private Peek dismissed") { child.peek.checkPresented == nil }
+            try key("\u{1b}", code: 53, in: privateWindow)
+            try await wait("private Peek dismissed", onTimeout: privateFocus) { child.peek.checkPresented == nil }
 
             if let split {
                 inactivePinnedSplitClick = await observeInactivePinnedSplitClick(
-                    runtime, host: host, tab: split.source, sibling: split.sibling, destination: remote + "automatic"
+                    runtime, tab: split.source, sibling: split.sibling, destination: remote + "automatic"
                 )
             }
         } catch {
@@ -138,16 +157,15 @@ enum PeekCheck {
         }
     }
 
-    private static func checkRoutes(_ runtime: Runtime, host: any ARWindowHostAPI, fixtureServer: PromptFixtureServer,
-                                    base: String, remote: String,
-                                    conditions: inout [String: Bool]) async throws {
+    private func checkRoutes(_ runtime: Runtime, fixtureServer: PromptFixtureServer, base: String, remote: String,
+                             conditions: inout [String: Bool]) async throws {
         let window = host.window()
         func fixture(_ name: String, pin: Bool = true) async throws -> any ARTabAPI {
             let url = base + "route?case=" + name
             let id = try await create(url, in: runtime)
             if pin { try await pinSource(id, in: runtime) }
             let tab = try await select(id, url: url, in: runtime)
-            try await wait("fixture \(name)") { tab.url == url && window.isKeyWindow }
+            try await waitForFocus("fixture \(name)", tab: { tab }) { tab.url == url }
             return tab
         }
         func open(_ url: String, from tab: any ARTabAPI, flags: NSEvent.ModifierFlags = []) async throws {
@@ -187,7 +205,8 @@ enum PeekCheck {
         }
 
         let keyboard = try await fixture("keyboard")
-        try await wait("link has keyboard focus") { keyboard.title == "peek-link-focused" }
+        try click(keyboard.view, y: 25)
+        try await waitForFocus("link has keyboard focus", tab: { keyboard }) { keyboard.title == "peek-link:1:1" }
         try key("\r", code: 36, in: window)
         try await wait("keyboard Peek") { runtime.peek.checkPresented?.url == remote + "keyboard" }
         conditions["enter_on_focused_link"] = keyboard.url == base + "route?case=keyboard" && host.activeItemId() == keyboard.itemId
@@ -228,7 +247,9 @@ enum PeekCheck {
         }
         conditions["scripted_popup_with_opener"] = runtime.peek.checkPresented == nil && popupSource.url == base + "route?case=popup"
         runtime.popups.last?.host?.close()
-        try await wait("popup closed and source window key") { runtime.popups.count == popupCount && window.isKeyWindow }
+        try await waitForFocus("popup closed and source window key", tab: { popupSource }) {
+            runtime.popups.count == popupCount
+        }
 
         try await open(base + "redirected", from: fixture("redirect"))
         conditions["redirect_stays_in_peek"] = true
@@ -238,14 +259,14 @@ enum PeekCheck {
         try await open(base + "beforeunload", from: beforeUnload, flags: .shift)
         guard let guarded = runtime.peek.checkPresented else { throw CheckError(description: "Missing beforeunload page") }
         try click(guarded.view, y: 70)
-        try await wait("beforeunload armed") { guarded.title == "peek-beforeunload:armed" && window.isKeyWindow }
+        try await waitForFocus("beforeunload armed", tab: { beforeUnload }) { guarded.title == "peek-beforeunload:armed" }
         for accept in [false, true] {
             try key("\u{1b}", code: 53, in: window)
             try await wait("beforeunload dialog") { guarded.hasModalDialog }
             guard guarded.checkRespond(toBeforeUnload: accept) else { throw CheckError(description: "Could not answer beforeunload") }
             if !accept {
-                try await wait("beforeunload cancelled") {
-                    !guarded.hasModalDialog && !runtime.peek.checkClosing && window.isKeyWindow &&
+                try await waitForFocus("beforeunload cancelled", tab: { beforeUnload }) {
+                    !guarded.hasModalDialog && !runtime.peek.checkClosing &&
                         runtime.peek.checkPresented?.liveId == guarded.liveId
                 }
             }
@@ -291,7 +312,7 @@ enum PeekCheck {
         }
         conditions["shift_off"] = runtime.peek.checkPresented == nil && shiftOff.url == base + "route?case=off-shift"
         for child in Array(runtime.children.dropFirst(childCount)) { child.host?.close() }
-        try await wait("workspace key after child window closes") { window.isKeyWindow }
+        try await waitForFocus("workspace key after child window closes", tab: { shiftOff })
 
         let menu = try await fixture("menu")
         runtime.watchLinkMenu(title: "Open Link in Peek")
@@ -305,8 +326,8 @@ enum PeekCheck {
         defaults.set(true, forKey: PeekLinkPreferences.shiftClick)
     }
 
-    private static func checkHandoffAndPresentation(_ runtime: Runtime, host: any ARWindowHostAPI, base: String,
-                                                    conditions: inout [String: Bool]) async throws -> (source: any ARTabAPI, sibling: String)? {
+    private func checkHandoffAndPresentation(_ runtime: Runtime, base: String,
+                                             conditions: inout [String: Bool]) async throws -> (source: any ARTabAPI, sibling: String)? {
         let window = host.window()
         for name in ["loading", "stale"] {
             let url = base + "route?case=" + name
@@ -368,7 +389,7 @@ enum PeekCheck {
         }
 
         window.toggleFullScreen(nil)
-        try await wait("browser fullscreen") { window.styleMask.contains(.fullScreen) && window.isKeyWindow }
+        try await waitForFocus("browser fullscreen", tab: { tab }) { window.styleMask.contains(.fullScreen) }
         try click(tab.view, y: 70, flags: .shift)
         try await wait("Peek presented in fullscreen") { runtime.peek.checkPresented != nil }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -384,30 +405,36 @@ enum PeekCheck {
         try await wait("Esc dismissed Peek in fullscreen") { runtime.peek.checkPresented == nil }
         conditions["escape_leaves_browser_fullscreen"] = window.styleMask.contains(.fullScreen)
         if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
-        try await wait("exit from fullscreen") { !window.styleMask.contains(.fullScreen) && window.isKeyWindow }
+        try await waitForFocus("exit from fullscreen", tab: { tab }) { !window.styleMask.contains(.fullScreen) }
 
         let littleCount = runtime.littleWindows.count
         let littleURL = base + "route?case=menu"
         runtime.openLittleWindow(url: littleURL)
-        try await wait("Little Window fixture") {
-            guard runtime.littleWindows.count == littleCount + 1, let little = runtime.littleWindows.last,
-                  let page = little.checkPasswordTab else { return false }
-            return little.window?.isKeyWindow == true && page.url == littleURL && !page.isLoading
+        func newLittleWindow() -> LittleWindowController? {
+            guard runtime.littleWindows.count == littleCount + 1 else { return nil }
+            return runtime.littleWindows.last
+        }
+        try await waitForFocus("Little Window fixture", window: { newLittleWindow()?.window },
+                               tab: { newLittleWindow()?.checkPasswordTab }) {
+            guard let page = newLittleWindow()?.checkPasswordTab else { return false }
+            return page.url == littleURL && !page.isLoading
         }
         guard let little = runtime.littleWindows.last, let page = little.checkPasswordTab else {
             throw CheckError(description: "Missing Little Window page")
         }
         try click(page.view, y: 70, flags: .shift)
-        try await wait("Shift-click in Little Window") { !page.isLoading && page.url == base + "shift" }
+        try await wait("Shift-click in Little Window", onTimeout: { focusSnapshot(window: little.window, tab: page) }) {
+            !page.isLoading && page.url == base + "shift"
+        }
         conditions["little_window_shift_click_in_place"] = runtime.littleWindows.count == littleCount + 1 &&
             runtime.peek.checkPresented == nil && little.checkPasswordTab?.liveId == page.liveId
         little.close(archive: false)
-        try await wait("Little Window closed") { runtime.littleWindows.count == littleCount && window.isKeyWindow }
+        try await waitForFocus("Little Window closed", tab: { tab }) { runtime.littleWindows.count == littleCount }
         return sibling.map { (tab, $0) }
     }
 
-    private static func observeInactivePinnedSplitClick(_ runtime: Runtime, host: any ARWindowHostAPI,
-                                                        tab: any ARTabAPI, sibling: String, destination: String) async -> String {
+    private func observeInactivePinnedSplitClick(_ runtime: Runtime, tab: any ARTabAPI,
+                                                 sibling: String, destination: String) async -> String {
         guard let item = tab.itemId, let siblingTab = tabs(host).first(where: { $0.itemId == sibling }),
               let space = runtime.snapshot.spaces.first(where: { $0.id == runtime.snapshot.shownSpaceId }) else {
             return "missing split fixture"
@@ -421,9 +448,9 @@ enum PeekCheck {
             try await pinSource(split, in: runtime)
             window.makeKeyAndOrderFront(nil)
             _ = try await select(sibling, url: siblingTab.url, in: runtime)
-            try await wait("visible inactive pane in pinned split") {
+            try await waitForFocus("visible inactive pane in pinned split", tab: { tab }) {
                 let pinned = runtime.snapshot.spaces.first { $0.id == runtime.snapshot.shownSpaceId }?.pinned ?? []
-                return splitOwner(item, rows: pinned) == split && window.isKeyWindow &&
+                return splitOwner(item, rows: pinned) == split &&
                     host.activeItemId() == sibling && tab.view?.window === window &&
                     tab.view?.isHiddenOrHasHiddenAncestor == false
             }
@@ -438,11 +465,11 @@ enum PeekCheck {
         }
     }
 
-    private static func tabs(_ host: any ARWindowHostAPI) -> [any ARTabAPI] {
+    private func tabs(_ host: any ARWindowHostAPI) -> [any ARTabAPI] {
         host.tabs() as? [any ARTabAPI] ?? []
     }
 
-    private static func pinSource(_ id: String, in runtime: Runtime) async throws {
+    private func pinSource(_ id: String, in runtime: Runtime) async throws {
         guard let workspace = runtime.workspace,
               let space = runtime.snapshot.spaces.first(where: { $0.id == runtime.snapshot.shownSpaceId }) else {
             throw CheckError(description: "Missing workspace or space")
@@ -455,15 +482,75 @@ enum PeekCheck {
         runtime.show(pinned)
     }
 
-    private static func wait(_ milestone: String, until ready: () async -> Bool) async throws {
+    private func focusSourceInput(_ tab: any ARTabAPI, milestone: String) async throws {
+        try await waitForFocus("\(milestone) key window", tab: { tab })
+        try click(tab.view, y: 22)
+        try await waitForFocus("\(milestone) focused", tab: { tab }) { tab.title == "peek-source:1:1" }
+    }
+
+    static func fixtureFocus(_ title: String) -> (documentHasFocus: Bool?, activeElementIsSource: Bool?) {
+        let fields = title.split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.count == 3, fields[0] == "peek-source" || fields[0] == "peek-link" else { return (nil, nil) }
+        func flag(_ field: Substring) -> Bool? {
+            switch field {
+            case "1": true
+            case "0": false
+            default: nil
+            }
+        }
+        return (flag(fields[1]), flag(fields[2]))
+    }
+
+    private func focusSnapshot(window: NSWindow?, tab: (any ARTabAPI)?) -> [String: Any] {
+        let responder = window?.firstResponder
+        let rendererViewFocused = tab?.view.map { view in
+            guard let responder = responder as? NSView else { return false }
+            return responder === view || responder.isDescendant(of: view)
+        }
+        let dom = Self.fixtureFocus(tab?.title ?? "")
+        return [
+            "key_window": window?.isKeyWindow as Any? ?? NSNull(),
+            "first_responder": responder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
+            "renderer_view_focused": rendererViewFocused as Any? ?? NSNull(),
+            "document_has_focus": dom.documentHasFocus as Any? ?? NSNull(),
+            "active_element_is_source": dom.activeElementIsSource as Any? ?? NSNull(),
+        ]
+    }
+
+    private func waitForFocus(_ milestone: String, window: (() -> NSWindow?)? = nil,
+                              tab: () -> (any ARTabAPI)?, until ready: () -> Bool = { true }) async throws {
+        func targetWindow() -> NSWindow? { window == nil ? host.window() : window?() }
+        let start = focusSnapshot(window: targetWindow(), tab: tab())
+        var completed = false
+        defer {
+            focusWaits.append(["milestone": milestone, "start": start, "ready": completed,
+                               "end": focusSnapshot(window: targetWindow(), tab: tab())])
+        }
+        try await wait(milestone, onTimeout: {
+            let window = targetWindow()
+            keyWindowTimedOut = window?.isKeyWindow != true
+            return focusSnapshot(window: window, tab: tab())
+        }) {
+            targetWindow()?.isKeyWindow == true && ready()
+        }
+        completed = true
+    }
+
+    private func wait(_ milestone: String, onTimeout: () -> [String: Any]? = { nil },
+                      until ready: () async -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
         while !(await ready()) {
-            guard ContinuousClock.now < deadline else { throw CheckError(description: "Timed out: \(milestone)") }
+            guard ContinuousClock.now < deadline else {
+                let active = host.activeItemId().flatMap { item in tabs(host).first { $0.itemId == item } }
+                focusAtTimeout = onTimeout() ?? focusSnapshot(window: host.window(), tab: active)
+                focusAtTimeout?["milestone"] = milestone
+                throw CheckError(description: "Timed out: \(milestone)")
+            }
             try await Task.sleep(for: .milliseconds(25))
         }
     }
 
-    private static func create(_ url: String, in runtime: Runtime) async throws -> String {
+    private func create(_ url: String, in runtime: Runtime) async throws -> String {
         guard let workspace = runtime.workspace else { throw CheckError(description: "Missing workspace") }
         let change = try await withCheckedThrowingContinuation { continuation in
             workspace.createTab(url: url, completion: { continuation.resume(with: $0) })
@@ -473,7 +560,7 @@ enum PeekCheck {
         return item
     }
 
-    private static func select(_ item: String, url: String, in runtime: Runtime) async throws -> any ARTabAPI {
+    private func select(_ item: String, url: String, in runtime: Runtime) async throws -> any ARTabAPI {
         guard let host = runtime.host else { throw CheckError(description: "Missing host") }
         runtime.adapter?.select(id: item, url: url)
         var selected: (any ARTabAPI)?
@@ -485,7 +572,7 @@ enum PeekCheck {
         return selected
     }
 
-    private static func click(_ view: NSView?, y: CGFloat, flags: NSEvent.ModifierFlags = [], right: Bool = false) throws {
+    private func click(_ view: NSView?, y: CGFloat, flags: NSEvent.ModifierFlags = [], right: Bool = false) throws {
         guard let view, let window = view.window, window.isKeyWindow else { throw CheckError(description: "Missing key page view") }
         let point = view.convert(NSPoint(x: 70, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
         for type in right ? [NSEvent.EventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
@@ -495,7 +582,7 @@ enum PeekCheck {
         }
     }
 
-    private static func key(_ text: String, code: UInt16, in window: NSWindow) throws {
+    private func key(_ text: String, code: UInt16, in window: NSWindow) throws {
         guard window.isKeyWindow, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                                context: nil, characters: text, charactersIgnoringModifiers: text,

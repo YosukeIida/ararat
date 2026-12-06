@@ -2,6 +2,21 @@ import Foundation
 import Testing
 @testable import Ararat
 
+@MainActor
+@Test func peekFixtureTitleReportsDocumentAndElementFocusIndependently() {
+    let inactiveDocument = PeekCheck.fixtureFocus("peek-source:0:1")
+    #expect(inactiveDocument.documentHasFocus == false)
+    #expect(inactiveDocument.activeElementIsSource == true)
+
+    let unfocusedLink = PeekCheck.fixtureFocus("peek-link:1:0")
+    #expect(unfocusedLink.documentHasFocus == true)
+    #expect(unfocusedLink.activeElementIsSource == false)
+
+    let unknown = PeekCheck.fixtureFocus("peek-route")
+    #expect(unknown.documentHasFocus == nil)
+    #expect(unknown.activeElementIsSource == nil)
+}
+
 @Test(.timeLimit(.minutes(1)))
 func promptFixtureServesOnlyLoopbackPages() async throws {
     let server = try PromptFixtureServer()
@@ -31,6 +46,8 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/search?q=example.com", "Search fixture"),
         ("/autofill", "address-submit"),
         ("/webauthn", "runCreate"),
+        ("/peek/source", "observeFocus('peek-source', source)"),
+        ("/peek/route?case=keyboard", "observeFocus('peek-link', link)"),
     ] {
         let (http, body) = try await response(path)
         #expect(http.statusCode == 200)

@@ -154,6 +154,16 @@ on promotion, including a pending load, rollback after a source close, form
 and scroll retention, source focus, source archive, and normal and private
 history.
 
+`focus_waits` records the start and end of each focus wait.
+`focus_at_timeout` records the state when a wait times out. Both report
+`key_window`, the AppKit `first_responder` class, and
+`renderer_view_focused` (whether the target tab's native page view or a
+descendant is first responder). The input and Enter fixtures also report
+`document_has_focus` and `active_element_is_source` as separate values from
+the fixture title. Missing observations are JSON null. A key-window timeout
+also includes the shared `window_focus_at_failure` and `post_event_access`
+diagnostics.
+
 On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
