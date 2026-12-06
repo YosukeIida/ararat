@@ -13,9 +13,11 @@ enum PeekCheck {
     static func run(_ runtime: Runtime, host: any ARWindowHostAPI) async {
         var conditions: [String: Bool] = [:]
         var errorMessage: String?
+        var inactivePinnedSplitClick: String?
         defer {
             runtime.finishBrowserCheck(ok: errorMessage == nil && !conditions.values.contains(false),
-                                       values: ["conditions": conditions, "error": errorMessage as Any? ?? NSNull()])
+                                       values: ["conditions": conditions, "error": errorMessage as Any? ?? NSNull(),
+                                                "inactive_pinned_split_click": inactivePinnedSplitClick as Any? ?? NSNull()])
         }
         do {
             let defaults = UserDefaults.standard
@@ -31,6 +33,7 @@ enum PeekCheck {
                 fixture.start { continuation.resume(with: $0) }
             }
             let base = "http://127.0.0.1:\(port)/peek/"
+            let remote = "http://localhost:\(port)/peek/"
             let sourceURL = base + "source"
             let otherURL = "about:blank?peek-switch"
             let source = try await create(sourceURL, in: runtime)
@@ -81,7 +84,7 @@ enum PeekCheck {
             _ = try await select(source, url: sourceURL, in: runtime)
             try click(sourceTab.view, y: 110)
             try await wait("automatic Peek from pinned tab") {
-                runtime.peek.checkPresented?.url == "http://localhost:\(port)/peek/automatic"
+                runtime.peek.checkPresented?.url == remote + "automatic"
             }
             conditions["cross_site_from_pin"] = true
             try key("\u{1b}", code: 53, in: host.window())
@@ -102,8 +105,8 @@ enum PeekCheck {
             }
             conditions["source_archive_releases_preview"] = true
 
-            try await checkRoutes(runtime, host: host, fixtureServer: fixture, base: base, remote: "http://localhost:\(port)/peek/",
-                                  conditions: &conditions)
+            try await checkRoutes(runtime, host: host, fixtureServer: fixture, base: base, remote: remote, conditions: &conditions)
+            let split = try await checkHandoffAndPresentation(runtime, host: host, base: base, conditions: &conditions)
 
             host.checkNewIncognitoWindow()
             try await wait("private workspace window") { runtime.children.contains { $0.isPrivateWindow && $0.hasUsableHost } }
@@ -124,6 +127,12 @@ enum PeekCheck {
                 !regularHistory.contains { $0["url"] as? String == base + "private" }
             try key("\u{1b}", code: 53, in: privateHost.window())
             try await wait("private Peek dismissed") { child.peek.checkPresented == nil }
+
+            if let split {
+                inactivePinnedSplitClick = await observeInactivePinnedSplitClick(
+                    runtime, host: host, tab: split.source, sibling: split.sibling, destination: remote + "automatic"
+                )
+            }
         } catch {
             errorMessage = String(describing: error)
         }
@@ -294,12 +303,10 @@ enum PeekCheck {
         try await dismiss()
         defaults.set(true, forKey: PeekLinkPreferences.automatic)
         defaults.set(true, forKey: PeekLinkPreferences.shiftClick)
-
-        try await checkHandoffAndPresentation(runtime, host: host, base: base, conditions: &conditions)
     }
 
     private static func checkHandoffAndPresentation(_ runtime: Runtime, host: any ARWindowHostAPI, base: String,
-                                                    conditions: inout [String: Bool]) async throws {
+                                                    conditions: inout [String: Bool]) async throws -> (source: any ARTabAPI, sibling: String)? {
         let window = host.window()
         for name in ["loading", "stale"] {
             let url = base + "route?case=" + name
@@ -343,6 +350,7 @@ enum PeekCheck {
         let source = try await create(sourceURL, in: runtime)
         let tab = try await select(source, url: sourceURL, in: runtime)
         let c2 = CommandLine.arguments.contains("--ararat-compositor=c2")
+        var sibling: String?
         if !c2 {
             let otherURL = "about:blank?peek-sibling"
             let other = try await create(otherURL, in: runtime)
@@ -356,6 +364,7 @@ enum PeekCheck {
             try await wait("source and sibling both presented") {
                 adapter.checkSplitLayout().panes == 2 && tabs(host).first { $0.itemId == other }?.view?.window === window
             }
+            sibling = other
         }
 
         window.toggleFullScreen(nil)
@@ -394,6 +403,39 @@ enum PeekCheck {
             runtime.peek.checkPresented == nil && little.checkPasswordTab?.liveId == page.liveId
         little.close(archive: false)
         try await wait("Little Window closed") { runtime.littleWindows.count == littleCount && window.isKeyWindow }
+        return sibling.map { (tab, $0) }
+    }
+
+    private static func observeInactivePinnedSplitClick(_ runtime: Runtime, host: any ARWindowHostAPI,
+                                                        tab: any ARTabAPI, sibling: String, destination: String) async -> String {
+        guard let item = tab.itemId, let siblingTab = tabs(host).first(where: { $0.itemId == sibling }),
+              let space = runtime.snapshot.spaces.first(where: { $0.id == runtime.snapshot.shownSpaceId }) else {
+            return "missing split fixture"
+        }
+        let split = splitOwner(item, rows: space.today)
+        guard split != item else { return "missing split owner" }
+        let window = host.window()
+        let sourceURL = tab.url
+        defer { runtime.peek.dismiss() }
+        do {
+            try await pinSource(split, in: runtime)
+            window.makeKeyAndOrderFront(nil)
+            _ = try await select(sibling, url: siblingTab.url, in: runtime)
+            try await wait("visible inactive pane in pinned split") {
+                let pinned = runtime.snapshot.spaces.first { $0.id == runtime.snapshot.shownSpaceId }?.pinned ?? []
+                return splitOwner(item, rows: pinned) == split && window.isKeyWindow &&
+                    host.activeItemId() == sibling && tab.view?.window === window &&
+                    tab.view?.isHiddenOrHasHiddenAncestor == false
+            }
+            try click(tab.view, y: 110)
+            try await wait("first click in inactive pinned split pane") {
+                (runtime.peek.checkPresented?.url == destination && tab.url == sourceURL) ||
+                    (tab.url == destination && !tab.isLoading)
+            }
+            return tab.url == destination ? "same_tab" : "peek"
+        } catch {
+            return String(describing: error)
+        }
     }
 
     private static func tabs(_ host: any ARWindowHostAPI) -> [any ARTabAPI] {

@@ -154,6 +154,10 @@ on promotion, including a pending load, rollback after a source close, form
 and scroll retention, source focus, source archive, and normal and private
 history.
 
+On C1, `inactive_pinned_split_click` reports whether the first cross-site
+link click in an inactive pane of a pinned split opens Peek or navigates that
+pane. This observation is informational.
+
 ## Live-alert verification
 
 On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),
