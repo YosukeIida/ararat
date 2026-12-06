@@ -95,6 +95,9 @@ Both projects are BSD-3-Clause; their LICENSE files are kept unchanged at
 | `ararat/webstore-dialog-identity.patch` | ours, names the policy and install completion dialogs for the Web Store check |
 | `ararat/webstore-branding.patch` | ours, passes the product name to the Web Store install heading and sign-in subtitle |
 | `ararat/webstore-branding-strings.patch` | ours, adds the product-name placeholder and updates the GRIT translations. Regenerate with `uv run --script engine/scripts/webstore-branding-strings.py <chromium-src>` before applying the patch |
+| `ararat/product-branding.patch` | ours, brands macOS usage descriptions and file kinds, the PDF viewer name, and the version page artwork |
+| `ararat/product-branding-strings.patch` | ours, brands product strings and updates their existing GRIT translations. Regenerate with `uv run --script engine/scripts/product-branding-strings.py <chromium-src>` before applying the patch |
+| `ararat/macos-single-notification-identity.patch` | ours, routes all browser notifications through one macOS notification provider and retains web-app attribution |
 | `ararat/webstore-check-update-request.patch` | ours, observes Omaha POSTs in fixture and signed-out Store checks |
 | `ararat/webstore-manual-updates.patch` | ours, disables automatic extension checks and carries results to the manual check in Settings |
 | `ararat/daily-component-updater.patch` | ours |

@@ -174,3 +174,9 @@ Press **Retry** and confirm the alert returns after a fresh startup attempt.
 Press **Esc** to activate **Quit** and confirm a clean exit without a browser
 window. The mock denies every attempt in this run. Omit `--alert` for the
 unattended check.
+
+## Preview notification branding
+
+Run `uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>` on the built bundle. This checks display names, icon bytes, localized usage descriptions, and the branded resource IDs in the English and Japanese locale packs.
+
+For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in `ararat-test`. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.
