@@ -44,7 +44,7 @@ Constraints, set by the owner:
 ```
 ararat/
   core/            Rust workspace: ararat-core (model, rules, coordinator, import, sync client), ararat-ffi (UniFFI + C ABI)
-  server/          Rust: the sync relay (phase 8)
+  server/          Cloudflare Worker and SQLite-backed Durable Object sync relay (phase 8)
   engine/
     build-inputs.toml  the pinned build identity (4.7)
     ararat/        our in-tree layer, copied to //ararat/core
@@ -428,16 +428,16 @@ Each normal space uses a favorites root ID derived from its space ID. Sync uses 
 
 ### 8.2 Protocol requirements
 
-A versioned protocol specification (`docs/sync-protocol.md`) is written and reviewed before any sync code. It must provide:
+The [versioned sync protocol](sync-protocol.md) must be reviewed before any sync code. It specifies:
 
 - Key schedule: HKDF from the current epoch secret (the group secret for the first epoch, a fresh random secret for each later one) into a content key, a name key and a relay key, with distinct labels (domain separation).
 - Encryption: XChaCha20-Poly1305 with random 192-bit nonces, so independent devices never need to coordinate nonces. AAD binds group, epoch, device id, sequence number and object name.
 - Device identity: each device has its own signing key pair; every blob is signed; devices are listed in a signed membership record.
-- Pairing: a new device joins by entering the recovery phrase, or with a short code from an existing device run through a PAKE (for example CPace) so a guessed or intercepted code does not reveal the secret.
+- Pairing: a new device joins by entering the recovery phrase, or with a short code from an existing device run through OPAQUE. A captured transcript cannot be used to check code guesses offline. Invitation expiry and a one-attempt limit bound online guesses.
 - Relay authorisation: the relay accepts writes only from registered device keys of a group and reads only with a relay credential derived from the relay key; it never holds the content key.
 - Replay: each device keeps per-device sequence checkpoints and rejects blobs at or below them.
 - Removal: removing a device starts a new epoch from a fresh random epoch secret, which the removing device sends sealed to each remaining device's key, never derived from the group secret alone, so the removed device cannot derive the new keys. The relay credential for the old epoch is revoked, the membership record drops the device, and remaining devices re-seal the snapshot under the new epoch. Removal also replaces the group secret: the owner is shown a new recovery phrase, and the old phrase no longer joins the group, because joining by phrase needs the current group secret. Each epoch secret is also stored on the relay sealed under a recovery key derived from the current group secret, so the current phrase alone recovers the current keys with no surviving device; the removed device cannot open it, because the group secret was replaced first. Recovery does not depend on the epoch secret it recovers: the group secret also derives, under their own labels, a recovery read credential, which the relay accepts for that sealed blob only, and a recovery signing key pair, whose public key the relay holds for the group. A device recovering by phrase reads the blob with the credential and registers its new device key with a signature from the recovery key. Replacing the group secret replaces both at the relay, so the old phrase can neither read the blob nor register a device.
-- Restore safety from the first release: a device restored from backup gets a new incarnation and never reuses an incarnation or sequence number.
+- Restore safety from the first release: a device restored from backup gets a new incarnation. Each log coordinate is unique within its group, epoch and incarnation.
 
 ### 8.3 Data path
 
@@ -450,11 +450,11 @@ A versioned protocol specification (`docs/sync-protocol.md`) is written and revi
 
 ### 8.4 What syncs
 
-Workspace, Air Traffic Control rules, key bindings, settings, passwords and Web Store extensions. Air Traffic Control rules are per workspace: one synced `routing_rule` record per rule with a fractional order key, merged put-only like items, and a `routing_default` record only once the default destination is changed (removing it restores the default). Key-binding overrides are global per command, one synced `key_binding` record each; defaults are derived and never stored, a null disables the command, and deleting the record resets it. Assigning a key clears every other holder in the same batch. When merged records give one key to several commands, the first command in the core's command table holds it and the others show no key, are marked Conflicting and still report the key they asked for; when the holder later clears, moves or resets its key, a Conflicting command takes its own key back. Reads never write. Password sync is planned. The current password store and Settings pane have the lifetimes described in §§4.8 and 6. Extensions are enabled on another device only when version and permissions match what was approved (Ardia ledger 1.5). History sync is later.
+v1 syncs spaces, pinned rows, favorites, folders, Air Traffic Control rules, key bindings and portable settings. Today tab content, archive, and window and browsing state stay local. The [v1 record projection](sync-protocol.md#7-v1-record-kinds) defines the record boundaries. Air Traffic Control rules are per workspace. Each `routing_rule` carries its fractional order key. The `routing_default` record represents an override, and deleting it restores the default. There is one global `key_binding` override per command. Defaults are derived, null disables the command, and deleting the record resets it. Assigning a key clears every other holder in the same batch. When merged records give one key to several commands, the first command in the core's command table holds it. The others are marked Conflicting and retain the key they requested, so if the holder clears, moves or resets its key, a Conflicting command can take back its key. Reads never write. Passwords and Web Store extensions are deferred beyond v1. The current password store and Settings pane have the lifetimes described in §§4.8 and 6. A later extension sync version enables an extension on another device only when its version and permissions match the approval (Ardia ledger 1.5). History sync is later.
 
 ### 8.5 Server
 
-A small Rust service: blob put/get/list per group, device-key verification, rate limits, size quotas. Storage on SQLite or an S3-compatible store. Hosting is an owner decision (14).
+The owner chose Cloudflare at `sync.iodine2.net` on 2026-12-06. A Worker fronts group-scoped blob put/get/list, device-key verification, rate limits and byte quotas. One SQLite-backed Durable Object holds the pilot's ciphertext and authorization state so log appends, membership changes and recovery credential rotation commit atomically. The [relay specification](sync-protocol.md#8-cloudflare-relay) covers deployment and Free-plan sizing. The owner performs the deployment.
 
 ### 8.6 Rejected
 
@@ -547,7 +547,7 @@ Each unit of work: Opus 5.5 sets the scope → two implementation seats run in p
 | Liquid Glass look | `NSGlassEffectView` as built / match the mock's approximation | Built with `NSGlassEffectView` on macOS 26; compare it with the mock on screen |
 | Live folders (GitHub PRs and similar work services) | Later, designed per service when built | Wanted later, not for sites like YouTube (2026-11-11) |
 | Safe Browsing | URL and download reputation source to decide | The owner chose to ship without an API key and stop V4 list refreshes on 2026-12-05 (§9). A reputation check is still required before daily use (§4.9). |
-| Sync server hosting | Own VPS / Cloudflare (Workers + R2) / other | Decide in phase 8 |
+| Sync v1 | Decided 2026-12-06 | Cloudflare at `sync.iodine2.net`. v1 covers workspace and settings. Passwords and Web Store extensions are deferred (§§8.4–8.5). |
 
 ## 15. Roadmap
 
