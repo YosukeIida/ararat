@@ -30,10 +30,22 @@ public final class SidebarContainerView: NSView {
     public var pageOverlayBackdrop: NSColor { panel.rowBackdrop(behind: page) }
     private weak var pageOverlay: NSView?
 
-    public func setPageOverlay(_ overlay: NSView?) {
+    public func setPageOverlay(_ overlay: NSView?, in root: NSView? = nil) {
         pageOverlay?.removeFromSuperview()
         pageOverlay = overlay
-        if let overlay {
+        if let overlay, let root {
+            root.addSubview(overlay, positioned: findBar.superview === root ? .below : .above,
+                            relativeTo: findBar.superview === root ? findBar : nil)
+            // The floating sidebar overlaps the page and must stay above its veil.
+            root.addSubview(panel, positioned: .above, relativeTo: overlay)
+            panel.nextResponder = self
+            layout()
+        } else {
+            if panel.superview !== self {
+                addSubview(panel, positioned: .above, relativeTo: nil)
+                layout()
+            }
+            guard let overlay else { return }
             overlay.frame = page.frame
             addSubview(overlay, positioned: .above, relativeTo: page)
         }
@@ -587,7 +599,7 @@ public final class SidebarContainerView: NSView {
         if pageFullscreen {
             panel.isHidden = true
             page.frame = bounds
-            pageOverlay?.frame = page.frame
+            layoutPageOverlay()
             privateEmpty.frame = page.frame
             page.layer?.mask = nil
             layoutToast()
@@ -601,14 +613,15 @@ public final class SidebarContainerView: NSView {
         let floating = state.mode == .floating
         let x: CGFloat = docked ? 0 : floating ? SidebarMetrics.floatingInset : -width
         let inset: CGFloat = docked ? 0 : SidebarMetrics.floatingInset
-        panel.frame = NSRect(x: x, y: inset, width: width, height: max(0, bounds.height - inset * 2))
+        let panelFrame = NSRect(x: x, y: inset, width: width, height: max(0, bounds.height - inset * 2))
+        panel.frame = panel.superview?.convert(panelFrame, from: self) ?? panelFrame
         windowButtons?.frame.origin = NSPoint(x: 12.5, y: panel.bounds.height - 30.5)
         header.frame = NSRect(x: 0, y: panel.bounds.height - 36, width: width, height: 24)
         let pageX: CGFloat = docked ? width : SidebarMetrics.cardInset
         page.frame = NSRect(x: pageX, y: SidebarMetrics.cardInset,
                             width: max(0, bounds.width - pageX - SidebarMetrics.cardInset),
                             height: max(0, bounds.height - SidebarMetrics.cardInset * 2))
-        pageOverlay?.frame = page.frame
+        layoutPageOverlay()
         emptyPageHints.frame = page.frame
         privateEmpty.frame = page.frame
         layoutToast()
@@ -619,7 +632,7 @@ public final class SidebarContainerView: NSView {
         page.layer?.mask = floating || maskingTransition ? pageMask : nil
         let path = CGMutablePath()
         path.addRect(page.bounds)
-        path.addRect(convert(panel.frame, to: page))
+        path.addRect(convert(panelFrame, to: page))
         pageMask.path = path
         panel.setAccessibilityHidden(state.mode == .hidden)
         windowButtons?.sidebarHidden = state.mode == .hidden && !moving
@@ -652,6 +665,11 @@ public final class SidebarContainerView: NSView {
         window.setContentSize(NSSize(width: minimum, height: content.bounds.height))
         growingWindow = false
         needsLayout = true
+    }
+
+    private func layoutPageOverlay() {
+        guard let overlay = pageOverlay, let parent = overlay.superview else { return }
+        overlay.frame = parent.convert(page.frame, from: self)
     }
 
     private func layoutFindBar() {

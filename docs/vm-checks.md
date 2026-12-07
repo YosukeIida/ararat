@@ -154,19 +154,27 @@ load to complete, verifies a title change after typing, and checks the same
 live page and strip identity after promotion. The check also covers promotion
 during a pending load, rollback after a source close, form
 and scroll retention, source focus, source archive, and normal and private
-history.
+history. It resizes the window with Peek open, verifies that the veil consumes
+a click outside the preview, and checks the floating sidebar, command bar,
+Find, a JavaScript alert and a permission bubble above Peek. The permission
+bubble is dismissed with Escape. C1 also checks that the veil covers both panes
+of a split.
 
 `focus_waits` records the start and end of each focus wait.
 `focus_at_timeout` records the state when a wait times out. Both report
 `key_window`, the AppKit `first_responder` class, and
 `renderer_view_focused` (whether the target tab's native page view or a
-descendant is first responder). The input and Enter fixtures also report
+descendant is first responder). The input, Enter and `_blank` fixtures also report
 `document_has_focus` and `active_element_is_source` as separate values from
 the fixture title. The check waits for the rendered fixture title before
 clicking. `mouse_down_target` records the element that last received a
 DOM `mousedown`. Missing observations are JSON null. A key-window timeout
 also includes the shared `window_focus_at_failure` and `post_event_access`
 diagnostics.
+
+`blank_routes` records the rendered source and its native click target, the
+fixture's click and destination requests, the original and active strip tabs,
+any new tabs or windows, and the Peek URL and first paint.
 
 On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that

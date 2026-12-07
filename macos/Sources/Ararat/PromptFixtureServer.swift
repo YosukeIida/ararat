@@ -10,6 +10,7 @@ final class PromptFixtureServer {
   private var resumeAllowed = false
   private var pendingConnections: [NWConnection] = []
   private var pendingPeekDownload: (() -> Void)?
+  private var peekBlankTraffic: [String] = []
 
   init(tracePasswordPrompt: Bool = false) throws {
     self.tracePasswordPrompt = tracePasswordPrompt
@@ -108,6 +109,14 @@ final class PromptFixtureServer {
       if (mode === 'blank' || mode === 'shift-blank' || mode === 'off-shift') {
         link.href = mode === 'shift-blank' ? '/peek/shift-blank' : otherSite + mode
         link.target = '_blank'
+        if (mode !== 'off-shift') {
+          observeFocus('peek-blank', link)
+          document.addEventListener('click', event => {
+            const fields = new URLSearchParams({mode, target: event.target.id || event.target.localName,
+              trusted: event.isTrusted, href: link.href, disposition: link.target})
+            navigator.sendBeacon('/peek/route-click?' + fields)
+          }, true)
+        }
       } else if (mode === 'meeting') {
         link.href = 'https://meet.google.com/abc-defg-hij'
       } else if (mode === 'synthetic' || mode === 'popup') {
@@ -133,8 +142,9 @@ final class PromptFixtureServer {
         link.href = otherSite + 'redirect'
       } else if (mode === 'loading' || mode === 'stale') {
         link.href = '/switcher/slow?peek=' + mode
-      } else if (mode === 'beforeunload' || mode === 'close') {
+      } else if (mode === 'beforeunload' || mode === 'close' || mode === 'layers') {
         link.href = '/peek/' + mode
+        if (mode === 'layers') observeFocus('peek-link', link)
       }
     </script>
     """
@@ -142,6 +152,8 @@ final class PromptFixtureServer {
   func suggestRequests() -> (suggestions: [String], searches: [String]) {
     queue.sync { (suggestions, searches) }
   }
+
+  func peekBlankRequests() -> [String] { queue.sync { peekBlankTraffic } }
   func allowDownloadResume(_ completion: @escaping () -> Void) {
     queue.async { self.resumeAllowed = true; completion() }
   }
@@ -165,6 +177,10 @@ final class PromptFixtureServer {
         let line = headerLines.first ?? ""
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
+        if ["/peek/blank", "/peek/shift-blank", "/peek/route-click"].contains(path) {
+          let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
+          self.peekBlankTraffic.append("\(line) \(host)")
+        }
         if path == "/password-success", line.hasPrefix("POST ") {
           let length = headerLines.dropFirst().first {
             $0.lowercased().hasPrefix("content-length:")
@@ -245,6 +261,27 @@ final class PromptFixtureServer {
           status = "200 OK"; headers = ""; body = Self.peekSourcePage
         case "/peek/route":
           status = "200 OK"; headers = ""; body = Self.peekRoutePage
+        case "/peek/route-click":
+          status = "204 No Content"; headers = ""; body = ""
+        case "/peek/layers":
+          status = "200 OK"; headers = ""; body = """
+            <!doctype html><title>peek-layers</title>
+            <style>button{position:absolute;left:12px;width:140px} #alert{top:12px} #permission{top:56px}</style>
+            <button id="alert">JavaScript alert</button><button id="permission">MIDI permission</button>
+            <script>
+              document.querySelector('#alert').onclick = () => {
+                window.alert('Peek fixture'); document.title = 'peek-alert-dismissed'
+              }
+              document.querySelector('#permission').onclick = async () => {
+                try {
+                  await navigator.requestMIDIAccess({sysex: true})
+                  document.title = 'peek-permission-granted'
+                } catch (error) {
+                  document.title = 'peek-permission-' + error.name
+                }
+              }
+            </script>
+            """
         case "/peek/shift", "/peek/automatic", "/peek/private", "/peek/blank", "/peek/shift-blank",
              "/peek/off-shift", "/peek/same", "/peek/today", "/peek/command", "/peek/off-auto",
              "/peek/keyboard", "/peek/synthetic", "/peek/redirected":

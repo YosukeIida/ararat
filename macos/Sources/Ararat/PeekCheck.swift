@@ -13,6 +13,7 @@ final class PeekCheck {
     private let host: any ARWindowHostAPI
     private var focusWaits: [[String: Any]] = []
     private var focusAtTimeout: [String: Any]?
+    private var blankRoutes: [[String: Any]] = []
     private var keyWindowTimedOut = false
 
     private init(host: any ARWindowHostAPI) {
@@ -26,12 +27,18 @@ final class PeekCheck {
     private func run(_ runtime: Runtime) async {
         var conditions: [String: Bool] = [:]
         var errorMessage: String?
+        var overlayError: String?
+        var overlayFocusAtTimeout: [String: Any]?
+        var presentationError: String?
         var inactivePinnedSplitClick: String?
         defer {
             runtime.finishBrowserCheck(ok: errorMessage == nil && !conditions.values.contains(false),
                                        values: ["conditions": conditions, "error": errorMessage as Any? ?? NSNull(),
                                                 "inactive_pinned_split_click": inactivePinnedSplitClick as Any? ?? NSNull(),
-                                                "focus_waits": focusWaits, "focus_at_timeout": focusAtTimeout as Any? ?? NSNull()],
+                                                "focus_waits": focusWaits, "focus_at_timeout": focusAtTimeout as Any? ?? NSNull(),
+                                                "blank_routes": blankRoutes, "overlay_error": overlayError as Any? ?? NSNull(),
+                                                "overlay_focus_at_timeout": overlayFocusAtTimeout as Any? ?? NSNull(),
+                                                "presentation_error": presentationError as Any? ?? NSNull()],
                                        keyWindowTimedOut: keyWindowTimedOut)
         }
         do {
@@ -124,8 +131,26 @@ final class PeekCheck {
             }
             conditions["source_archive_releases_preview"] = true
 
+            do {
+                try await checkOverlay(runtime, base: base, conditions: &conditions)
+            } catch {
+                overlayError = String(describing: error)
+                overlayFocusAtTimeout = focusAtTimeout
+                focusAtTimeout = nil
+                conditions["overlay_checks_completed"] = false
+                runtime.commandPresenter?.close()
+                runtime.peek.clear()
+            }
+            var split: (source: any ARTabAPI, sibling: String)?
+            do {
+                split = try await checkHandoffAndPresentation(runtime, base: base, conditions: &conditions)
+            } catch {
+                presentationError = String(describing: error)
+                conditions["presentation_checks_completed"] = false
+                runtime.peek.clear()
+                if host.window().styleMask.contains(.fullScreen) { host.window().toggleFullScreen(nil) }
+            }
             try await checkRoutes(runtime, fixtureServer: fixture, base: base, remote: remote, conditions: &conditions)
-            let split = try await checkHandoffAndPresentation(runtime, base: base, conditions: &conditions)
 
             host.checkNewIncognitoWindow()
             try await wait("private workspace window") { runtime.children.contains { $0.isPrivateWindow && $0.hasUsableHost } }
@@ -157,6 +182,123 @@ final class PeekCheck {
         } catch {
             errorMessage = String(describing: error)
         }
+    }
+
+    private func checkOverlay(_ runtime: Runtime, base: String, conditions: inout [String: Bool]) async throws {
+        let window = host.window()
+        guard let container = runtime.container, let root = window.contentView, let sidebar = runtime.sidebar else {
+            throw CheckError(description: "Missing workspace views")
+        }
+        let sourceURL = base + "route?case=layers"
+        let source = try await create(sourceURL, in: runtime)
+        let tab = try await select(source, url: sourceURL, in: runtime)
+        try await waitForFocus("overlay source fixture rendered", tab: { tab }) { tab.title.hasPrefix("peek-link:") }
+        try click(tab.view, y: 70, flags: .shift)
+        try await wait("overlay preview drawn") {
+            runtime.peek.checkPresented?.title == "peek-layers" && runtime.peek.checkPresented?.readyForFocus == true
+        }
+        guard let preview = runtime.peek.checkPresented, let view = preview.view else {
+            throw CheckError(description: "Missing overlay preview")
+        }
+        let overlay = runtime.peek.checkOverlay
+        func hits(_ target: NSView, at point: NSPoint) -> Bool {
+            guard let hit = root.hitTest(point) else { return false }
+            return hit === target || hit.isDescendant(of: target)
+        }
+        func pageBounds() -> NSRect { container.pageCard.convert(container.pageCard.bounds, to: nil) }
+        let savedFrame = window.frame
+        window.setFrame(savedFrame.insetBy(dx: 24, dy: 20), display: true)
+        defer { window.setFrame(savedFrame, display: true) }
+        try await wait("resized Peek aligned to page and still receives input") {
+            window.frame.size != savedFrame.size && overlay.convert(overlay.bounds, to: nil) == pageBounds() &&
+                hits(view, at: pagePoint(view, y: 25))
+        }
+        conditions["peek_resize"] = true
+
+        func samplePointer(at point: NSPoint) -> Bool {
+            guard let screenTop = NSScreen.screens.first?.frame.maxY,
+                  CGWarpMouseCursorPosition(CGPoint(x: point.x, y: screenTop - point.y)) == .success else { return false }
+            container.samplePointerForCheck()
+            return true
+        }
+        let previousPointer = NSEvent.mouseLocation
+        let wasDocked = container.sidebarState == "docked"
+        defer {
+            _ = samplePointer(at: previousPointer)
+            if (container.sidebarState == "docked") != wasDocked { container.toggleSidebar() }
+        }
+        if wasDocked { container.toggleSidebar() }
+        let edge = NSPoint(x: window.frame.minX + 2, y: window.frame.midY)
+        guard samplePointer(at: edge) else { throw CheckError(description: "Could not sample sidebar edge") }
+        try await wait("floating sidebar above Peek") {
+            guard container.sidebarState == "floating", !container.sidebarAnimating else { return false }
+            let overlap = sidebar.convert(sidebar.bounds, to: nil).intersection(pageBounds())
+            return !overlap.isEmpty && hits(sidebar, at: NSPoint(x: overlap.midX, y: overlap.midY))
+        }
+        conditions["floating_sidebar_above_peek"] = true
+        container.toggleSidebar()
+        try await wait("sidebar docked again") { container.sidebarState == "docked" && !container.sidebarAnimating }
+
+        runtime.openCommandBar(.editURL)
+        func abovePeek(_ child: NSWindow) -> Bool {
+            guard child.isVisible, child.isKeyWindow, child.parent === window || child.sheetParent === window,
+                  child.frame.intersects(window.convertToScreen(overlay.convert(overlay.bounds, to: nil))) else { return false }
+            let ordered = NSApp.orderedWindows
+            guard let childIndex = ordered.firstIndex(of: child), let parentIndex = ordered.firstIndex(of: window) else { return false }
+            return childIndex < parentIndex
+        }
+        try await wait("command bar above Peek") {
+            runtime.commandPresenter.map { abovePeek($0.panel) && $0.view.field.currentEditor() != nil } ?? false
+        }
+        conditions["command_bar_above_peek"] = true
+        runtime.commandPresenter?.close()
+        try await waitForFocus("workspace key after command bar", tab: { tab })
+
+        _ = host.runCommand("find")
+        let find = container.findBar
+        try await wait("Find field above Peek") {
+            guard !find.isHidden, find.hasFocus else { return false }
+            let frame = find.field.convert(find.field.bounds, to: nil)
+            let point = NSPoint(x: frame.midX, y: frame.midY)
+            return pageBounds().contains(point) && hits(find, at: point)
+        }
+        conditions["find_above_peek"] = true
+        host.findAction("close", text: "", selection: NSRange(location: 0, length: 0), liveId: preview.liveId, profile: host.profileDirectory())
+        try await wait("Find closed with Peek still open") { find.isHidden && runtime.peek.checkPresented?.liveId == preview.liveId }
+
+        for (name, y, code, character) in [("javascript_alert", 24.0, UInt16(36), "\r"),
+                                           ("permission_bubble", 67.0, UInt16(53), "\u{1b}")] {
+            let existingWindows = window.childWindows ?? []
+            try click(view, y: y)
+            var dialog: NSWindow?
+            try await wait("\(name) above Peek") {
+                dialog = ((window.childWindows ?? []) + [window.attachedSheet].compactMap { $0 })
+                    .first { !existingWindows.contains($0) && abovePeek($0) }
+                return preview.hasModalDialog && dialog != nil
+            }
+            guard let dialog else { throw CheckError(description: "Missing \(name) window") }
+            if name == "javascript_alert" {
+                try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval) + .milliseconds(25))
+            }
+            try key(character, code: code, in: dialog)
+            try await wait("\(name) dismissed without closing Peek") {
+                let expected = name == "javascript_alert" ? "peek-alert-dismissed" : "peek-permission-NotAllowedError"
+                return !dialog.isVisible && preview.title == expected && runtime.peek.checkPresented?.liveId == preview.liveId
+            }
+            conditions[name + "_above_peek"] = true
+        }
+
+        try await waitForFocus("workspace key for veil click", tab: { tab }) {
+            Self.fixtureFocus(tab.title).mouseDownTarget == "a#link"
+        }
+        let veil = NSPoint(x: pageBounds().maxX - 4, y: pageBounds().midY)
+        guard root.hitTest(veil) === overlay else { throw CheckError(description: "Veil click was not owned by Peek") }
+        try click(veil, in: window)
+        try await waitForFocus("veil click dismissed Peek without reaching source", tab: { tab }) {
+            runtime.peek.checkPresented == nil && host.activeItemId() == source && tab.url == sourceURL &&
+                Self.fixtureFocus(tab.title).documentHasFocus == true && Self.fixtureFocus(tab.title).mouseDownTarget == "a#link"
+        }
+        conditions["veil_consumes_click"] = true
     }
 
     private func checkRoutes(_ runtime: Runtime, fixtureServer: PromptFixtureServer, base: String, remote: String,
@@ -201,7 +343,64 @@ final class PeekCheck {
         let blankCases: [(String, NSEvent.ModifierFlags)] = [("blank", []), ("shift-blank", .shift)]
         for (name, flags) in blankCases {
             let tab = try await fixture(name)
-            try await open((flags.contains(.shift) ? base : remote) + name, from: tab, flags: flags)
+            let destination = (flags.contains(.shift) ? base : remote) + name
+            let existing = Set(tabs(host).map(\.liveId))
+            let childCount = runtime.children.count
+            let requestCount = fixtureServer.peekBlankRequests().count
+            var beforeClick = focusSnapshot(window: window, tab: tab)
+            var clickPoint: NSPoint?
+            var clickHit: [String] = []
+            func snapshot() -> [String: Any] {
+                let strip = tabs(host)
+                let active = strip.first { $0.itemId != nil && $0.itemId == host.activeItemId() }
+                func row(_ tab: (any ARTabAPI)?) -> [String: Any]? {
+                    tab.map { ["item": $0.itemId as Any? ?? NSNull(), "live": $0.liveId, "url": $0.url,
+                               "title": $0.title, "loading": $0.isLoading] }
+                }
+                let preview = runtime.peek.checkPresented.map {
+                    ["live": $0.liveId, "url": $0.url, "title": $0.title, "painted": $0.readyForFocus] as [String: Any]
+                }
+                var result = focusSnapshot(window: window, tab: tab)
+                result["case"] = name
+                result["destination"] = destination
+                result["before_click"] = beforeClick
+                result["original"] = row(tab) as Any? ?? NSNull()
+                result["active_item"] = host.activeItemId() as Any? ?? NSNull()
+                result["active"] = row(active) as Any? ?? NSNull()
+                result["new_tabs"] = strip.filter { !existing.contains($0.liveId) }.compactMap { row($0) }
+                result["new_windows"] = runtime.children.dropFirst(childCount).flatMap { child in
+                    child.host.map { tabs($0).compactMap { row($0) } } ?? []
+                }
+                result["peek"] = preview as Any? ?? NSNull()
+                result["click_point"] = clickPoint.map { ["x": $0.x, "y": $0.y] } as Any? ?? NSNull()
+                result["click_hit"] = clickHit
+                result["fixture_requests"] = Array(fixtureServer.peekBlankRequests().dropFirst(requestCount))
+                return result
+            }
+            do {
+                defer { blankRoutes.append(snapshot()) }
+                try await waitForFocus("\(name) fixture rendered", tab: { tab }) {
+                    Self.fixtureFocus(tab.title).documentHasFocus != nil
+                }
+                beforeClick = focusSnapshot(window: window, tab: tab)
+                beforeClick["title"] = tab.title
+                if let point = tab.view.map({ pagePoint($0, y: 70) }) {
+                    clickPoint = point
+                    var hit = window.contentView?.hitTest(point)
+                    while let view = hit {
+                        clickHit.append(NSStringFromClass(type(of: view)))
+                        hit = view.superview
+                    }
+                }
+                try click(tab.view, y: 70, flags: flags)
+                try await wait("Peek \(destination)", onTimeout: snapshot) {
+                    runtime.peek.checkPresented?.url == destination && runtime.peek.checkPresented?.readyForFocus == true
+                }
+            }
+            guard host.activeItemId() == tab.itemId, tab.url == base + "route?case=" + name,
+                  Set(tabs(host).map(\.liveId)) == existing else {
+                throw CheckError(description: "Peek changed the source or strip for \(destination)")
+            }
             conditions[name] = true
             try await dismiss()
         }
@@ -403,7 +602,15 @@ final class PeekCheck {
         try await wait("preview visible over \(c2 ? "C2 page" : "C1 split")") {
             guard let preview = runtime.peek.checkPresented, preview.title.hasPrefix("peek-preview"),
                   let view = preview.view, let page = runtime.container?.pageCard else { return false }
-            return view.window === window && view.bounds.width >= min(360, page.bounds.width - 24)
+            let overlay = runtime.peek.checkOverlay
+            guard view.window === window, view.bounds.width >= min(360, page.bounds.width - 24),
+                  overlay.convert(overlay.bounds, to: nil) == page.convert(page.bounds, to: nil) else { return false }
+            guard let sibling else { return true }
+            guard let sourceView = tab.view, let siblingView = tabs(host).first(where: { $0.itemId == sibling })?.view else { return false }
+            return [sourceView, siblingView].allSatisfy { pane in
+                let point = pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
+                return window.contentView?.hitTest(point)?.isDescendant(of: overlay) == true
+            }
         }
         conditions[c2 ? "c2_single_pane" : "c1_split_source"] = true
         try key("\u{1b}", code: 53, in: window)
@@ -502,7 +709,7 @@ final class PeekCheck {
 
     static func fixtureFocus(_ title: String) -> (documentHasFocus: Bool?, activeElementIsSource: Bool?, mouseDownTarget: String?) {
         let fields = title.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
-        guard fields.count == 4, fields[0] == "peek-source" || fields[0] == "peek-link" else { return (nil, nil, nil) }
+        guard fields.count == 4, ["peek-source", "peek-link", "peek-blank"].contains(fields[0]) else { return (nil, nil, nil) }
         func flag(_ field: Substring) -> Bool? {
             switch field {
             case "1": true
@@ -585,9 +792,16 @@ final class PeekCheck {
         return selected
     }
 
+    private func pagePoint(_ view: NSView, y: CGFloat) -> NSPoint {
+        view.convert(NSPoint(x: 70, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
+    }
+
     private func click(_ view: NSView?, y: CGFloat, flags: NSEvent.ModifierFlags = [], right: Bool = false) throws {
         guard let view, let window = view.window, window.isKeyWindow else { throw CheckError(description: "Missing key page view") }
-        let point = view.convert(NSPoint(x: 70, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
+        try click(pagePoint(view, y: y), in: window, flags: flags, right: right)
+    }
+
+    private func click(_ point: NSPoint, in window: NSWindow, flags: NSEvent.ModifierFlags = [], right: Bool = false) throws {
         for type in right ? [NSEvent.EventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
             if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

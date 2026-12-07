@@ -142,6 +142,41 @@ func sidebarHitTestingLeavesThePageAccessibleOutsideThePanel() {
 }
 
 @Test @MainActor
+func rootPageOverlayReceivesPageHitsBelowFindAndFloatingSidebar() {
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+    let page = NSView()
+    let container = SidebarContainerView(sidebar: sidebar, page: page)
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: 950, height: 700))
+    container.frame = NSRect(x: 20, y: 30, width: 870, height: 610)
+    root.addSubview(container)
+    let source = NSView(frame: root.bounds)
+    root.addSubview(source) // C2 attaches the source above the Swift container.
+    container.layoutSubtreeIfNeeded()
+    container.toggleSidebar()
+    #expect(container.sidebarState == "floating")
+    container.placeFindBarAbovePage(in: root)
+    container.findBar.isHidden = false
+
+    let overlay = NSView()
+    container.setPageOverlay(overlay, in: root)
+    #expect(overlay.frame == root.convert(page.bounds, from: page))
+    let middle = NSPoint(x: overlay.frame.midX, y: overlay.frame.midY)
+    #expect(root.hitTest(middle) === overlay)
+    let findFrame = container.findBar.frame
+    #expect(root.hitTest(NSPoint(x: findFrame.midX, y: findFrame.midY))?.isDescendant(of: container.findBar) == true)
+    #expect(root.hitTest(NSPoint(x: 110, y: middle.y))?.isDescendant(of: sidebar) == true)
+    #expect(sidebar.superview?.nextResponder === container)
+
+    container.frame.size.width -= 100
+    container.layoutSubtreeIfNeeded()
+    #expect(overlay.frame == root.convert(page.bounds, from: page))
+    container.setPageOverlay(nil, in: root)
+    #expect(overlay.superview == nil)
+    #expect(root.hitTest(middle) === source)
+    #expect(sidebar.isDescendant(of: container))
+}
+
+@Test @MainActor
 func widthChangesRelayoutACleanContainerWithoutToggling() {
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
     let page = NSView()

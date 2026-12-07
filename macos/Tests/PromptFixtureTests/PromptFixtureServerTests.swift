@@ -14,6 +14,11 @@ import Testing
     #expect(unfocusedLink.activeElementIsSource == false)
     #expect(unfocusedLink.mouseDownTarget == nil)
 
+    let blankLink = PeekCheck.fixtureFocus("peek-blank:1:1:a#link")
+    #expect(blankLink.documentHasFocus == true)
+    #expect(blankLink.activeElementIsSource == true)
+    #expect(blankLink.mouseDownTarget == "a#link")
+
     let unknown = PeekCheck.fixtureFocus("peek-source")
     #expect(unknown.documentHasFocus == nil)
     #expect(unknown.activeElementIsSource == nil)
@@ -51,11 +56,24 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/webauthn", "runCreate"),
         ("/peek/source", "observeFocus('peek-source', source)"),
         ("/peek/route?case=keyboard", "observeFocus('peek-link', link)"),
+        ("/peek/route?case=blank", "observeFocus('peek-blank', link)"),
+        ("/peek/layers", "requestMIDIAccess({sysex: true})"),
     ] {
         let (http, body) = try await response(path)
         #expect(http.statusCode == 200)
         #expect(body.contains(marker))
     }
+
+    var click = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)/peek/route-click?target=link")))
+    click.httpMethod = "POST"
+    let (_, receipt) = try await session.data(for: click)
+    #expect((receipt as? HTTPURLResponse)?.statusCode == 204)
+    let (destination, _) = try await response("/peek/blank", host: "localhost")
+    #expect(destination.statusCode == 200)
+    #expect(server.peekBlankRequests().map { $0.lowercased() } == [
+        "post /peek/route-click?target=link http/1.1 host: 127.0.0.1:\(port)",
+        "get /peek/blank http/1.1 host: localhost:\(port)",
+    ])
 
     let (query, queryBody) = try await response("/autofill?submitted=address")
     #expect(query.statusCode == 200)

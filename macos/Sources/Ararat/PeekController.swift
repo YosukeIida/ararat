@@ -117,7 +117,8 @@ final class PeekController {
         obscuredPage = nil
         presented = next
         card.display(next?.page)
-        runtime.container?.setPageOverlay(next == nil ? nil : card)
+        let root = CommandLine.arguments.contains("--ararat-compositor=c2") ? runtime.host?.window().contentView : nil
+        runtime.container?.setPageOverlay(next == nil ? nil : card, in: root)
         if let next {
             if let source = runtime.container?.pageCard {
                 obscuredPage = source
@@ -148,6 +149,7 @@ final class PeekController {
     }
 
     var checkPresented: (any ARPeekAPI)? { presented?.page }
+    var checkOverlay: NSView { card }
     var checkClosing: Bool { presented?.closing == true }
     var checkPromoting: Bool { presented.map { previews.isPromoting($0) } == true }
     var checkOpeningAnimation: Bool { card.checkOpeningAnimation }
