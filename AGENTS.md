@@ -1,34 +1,9 @@
 # Ararat
 
-A macOS browser with Arc's workflow, built on Chromium. Windows, Linux and iPhone come later, but the structure assumes them from the start. The design is in `docs/architecture.md`.
-
-## Language
-
-Write repository files and commit messages in English unless a file says otherwise. The English file is the source of truth; update its `<name>.ja.md` translation in the same change.
-
-## How work is done (the sandwich)
-
 Branch work units from `develop` and merge them into `develop`, except for Stable fixes (see §12 of `docs/architecture.md`).
-
-Every unit of work is split between design, orchestrator, implementation and review seats:
-
-1. Scope and design: Claude. It writes what to build, the files it touches, the invariants and the edge cases. The orchestrator is a Claude seat.
-2. Implementation: two seats run in parallel on separate worktrees. Hard work (engine changes, input and event handling, edge-case bugs, anything a review sent back twice) goes to the higher-effort seat; the other takes well-specified, mechanical work (docs, check lists, small UI fixes). When the personal Codex weekly quota is exhausted, continue only work the OpenCode Go seat can do and wait for the quota to reset. Ararat never uses labteam.
-3. Review: Claude. For each finding, decide fix or no fix and why, and send the fixes back to step 2.
-
-Each seat's model and effort are set in the team config, `~/.config/herdr-agent-team/ararat.json`, not here.
-
-For a hard edge-case bug the order is reversed: implementation investigates, design gives a second opinion, implementation fixes it, and review checks it.
-
-Measurement and design-stage work (research notes, `docs/architecture.md`) needs no review unless the owner asks for one.
-
-The seats run on orca-agent-team (one Orca tab per role) from a Codex session inside Orca, or on herdr-agent-team from one inside herdr. If `command -v cargo` does not point into `/nix/store`, restart the agent from the repo instead of building with another toolchain: a second toolchain writes into the same `target/`.
 
 ## Other projects
 
 - Reuse another open-source project's code only where its license allows it in this GPL-3.0 repository. Every file that reuses it keeps that project's copyright and license and states the changes; that project's LICENSE and NOTICE go under `third_party/<project>/`.
 - A project's names, logos, app icons and separately licensed assets are never copied.
 - Arc and Dia are closed source. Use only published analyses and static analysis within their terms, and never their code or assets.
-- Behaviour values follow Arc's measurements. Where Arc has not been measured, the value Ararat uses and the reason for it are recorded in the design notes.
-- Research notes, including which projects were compared and under which licenses, live in `docs/research/`.
-- Analyse with REA (`morluto/rea`) from a clone of its repository, not the npm package (`npx rea-agents`).
