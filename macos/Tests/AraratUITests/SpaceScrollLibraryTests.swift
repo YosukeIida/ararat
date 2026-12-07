@@ -161,3 +161,50 @@ func dockCheckSampleLookStaysOffOutsideTheScreenCheck() throws {
     #expect(fixture.sidebar.dockCheckSampleLook() == 0)
     #expect(dock.cellStates.map(\.openFraction) == before)
 }
+
+@Test @MainActor
+func springDockRefreshesOnlyCellsWithChangedFill() throws {
+    let fixture = try LibraryScrollFixture(space: 0, floating: false)
+    defer { fixture.window.contentView = nil }
+    let dock = try #require(libraryScrollDescendants(fixture.sidebar).compactMap { $0 as? SpaceDockView }.first)
+    let cells = dock.subviews.compactMap { $0 as? SpaceDockButton }
+    try #require(cells.count >= 2)
+    func markGlyphs() {
+        for cell in cells {
+            cell.attributedTitle = NSAttributedString(string: cell.title,
+                attributes: [.foregroundColor: NSColor.magenta])
+        }
+    }
+
+    dock.updateSelection(at: -0.5, sampling: false)
+    markGlyphs()
+    dock.updateSelection(at: -0.5, sampling: true)
+    #expect(cells.allSatisfy { $0.checkGlyphColor == .magenta })
+
+    dock.updateSelection(at: -0.25, sampling: true)
+    #expect(cells[0].openFraction == 0.75)
+    #expect(cells[0].checkGlyphColor != .magenta)
+    #expect(cells.dropFirst().allSatisfy { $0.checkGlyphColor == .magenta })
+
+    markGlyphs()
+    dock.updateSelection(at: -0.25, sampling: true)
+    #expect(cells.allSatisfy { $0.checkGlyphColor == .magenta })
+}
+
+@Test @MainActor
+func springDockUpdatesLibraryFillWhenTheLibraryEntersOrLeaves() throws {
+    let fixture = try LibraryScrollFixture(space: 0, floating: false)
+    defer { fixture.window.contentView = nil }
+    let library = try #require(libraryScrollDescendants(fixture.sidebar).compactMap { $0 as? DownloadsButton }.first)
+    let marker = NSColor.magenta.cgColor
+    library.libraryFill.backgroundColor = marker
+
+    fixture.sidebar.updateDockSelection(sampling: true)
+    #expect(library.libraryFill.backgroundColor == marker)
+
+    fixture.sidebar.updateDockSelection(offset: Double(fixture.sidebar.bounds.width) / 2, sampling: true)
+    #expect(fixture.sidebar.libraryOpenFraction == 0.5)
+    #expect(library.libraryFill.backgroundColor != marker)
+    fixture.sidebar.updateDockSelection(sampling: true)
+    #expect(library.libraryFill.backgroundColor?.alpha == 0)
+}

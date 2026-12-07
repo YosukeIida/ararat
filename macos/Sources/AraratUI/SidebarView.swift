@@ -119,7 +119,7 @@ public final class SidebarView: NSView {
     var libraryPage: String { library.page.rawValue }
     public var onShowSpace: ((String) -> Void)?
 
-    var onLookChanged: ((Look?, Look?, Double) -> Void)?
+    var onLookChanged: ((Look?, Look?, Double, Bool) -> Void)?
     var onSpaceAccentChanged: ((NSColor) -> Void)?
     private(set) var spaceAccent = SpaceAccent.teal
     func refreshRowColors() {
@@ -2884,7 +2884,7 @@ public final class SidebarView: NSView {
         traceSpaceWheelMotion("preview-ready", detail: "index=\(preview.spaceIndex)")
     }
 
-    func refreshLook(offset: Double = 0) {
+    func refreshLook(offset: Double = 0, sampling: Bool = false) {
         traceSpaceWheelMotion("refreshLook")
         defer { traceSpaceWheelMotion("refreshLook-end") }
         let accent = SpaceAccent.resolve(snapshotSpace?.look, privateWindow: privateWindow)
@@ -2903,7 +2903,7 @@ public final class SidebarView: NSView {
         guard let onLookChanged else { return }
         // U26f: a private window is always dark, whatever its space's look (it has none).
         if privateWindow {
-            onLookChanged(Self.privateLook, Self.privateLook, 0)
+            onLookChanged(Self.privateLook, Self.privateLook, 0, sampling)
             return
         }
         let position = Double(scrollPageIndex) - (spacePagePitch > 0 ? offset / spacePagePitch : 0)
@@ -2914,13 +2914,14 @@ public final class SidebarView: NSView {
             return (snapshot.spaces.first { $0.id == id } ?? snapshotSpace)?.look
         }
         let fraction = position - Double(lower)
-        onLookChanged(look(at: lower), look(at: fraction == 0 ? lower : lower + 1), fraction)
+        onLookChanged(look(at: lower), look(at: fraction == 0 ? lower : lower + 1), fraction, sampling)
     }
 
-    func updateDockSelection(offset: Double = 0) {
+    func updateDockSelection(offset: Double = 0, sampling: Bool = false) {
         let position = CGFloat(scrollPageIndex) - (spacePagePitch > 0 ? CGFloat(offset / spacePagePitch) : 0)
-        dock.selectionPosition = position
+        dock.updateSelection(at: position, sampling: sampling)
         let fraction = max(0, 1 - abs(position + 1))
+        if sampling, fraction == 0, libraryOpenFraction == 0 { return }
         libraryOpenFraction = fraction
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2957,8 +2958,8 @@ public final class SidebarView: NSView {
 
     @objc private func sampleLook() {
         let offset = pagePresentationOffset
-        refreshLook(offset: offset)
-        updateDockSelection(offset: offset)
+        refreshLook(offset: offset, sampling: true)
+        updateDockSelection(offset: offset, sampling: true)
     }
 
     // Check hook: the sampler above runs from a display link, which delivers no callbacks on a VM

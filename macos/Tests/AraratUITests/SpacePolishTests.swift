@@ -387,7 +387,7 @@ func dockGlyphsAndFractionalSelectionFollowWidth() {
             let dock = SpaceDockView(frame: NSRect(x: 0, y: 0, width: width - 83, height: 32))
             for _ in 0..<count { dock.addSubview(SpaceDockButton(title: "S", target: nil, action: nil)) }
             dock.selectedIndex = 0
-            dock.selectionPosition = 0.3
+            dock.updateSelection(at: 0.3, sampling: false)
             dock.layout()
             let dense = floor((width - 83) / Double(count) * 2) / 2 < 22
             #expect(dock.cellStates[0].state == .letter("S"))
