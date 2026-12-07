@@ -134,6 +134,22 @@ records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
 
+### Full VM gate criteria
+
+A full VM gate requires `0 missing` and a pass for every applicable check,
+subject to the quarantine below.
+
+As of December 7, 2026, run `screen-space-wheel-motion-slow` (the slow
+two-finger wheel case) under quarantine in every full VM gate. Only
+`no_late_jump` and the report-only displayed-frame capture may fail. Any
+other failing condition in this case blocks the gate. Remove this paragraph
+once `swipeprep` has merged and its replacement display-link case passes in
+a full VM gate.
+
+Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
+engine. For a release engine, report this case as `engine-inapplicable`
+and exclude it from the failure count.
+
 ## Live-alert verification
 
 On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),
