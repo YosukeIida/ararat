@@ -1,6 +1,7 @@
 import AppKit
 import AraratEngineAPI
 import AraratKit
+import ObjectiveC.runtime
 
 @MainActor
 final class PeekCheck {
@@ -15,6 +16,8 @@ final class PeekCheck {
     private var focusAtTimeout: [String: Any]?
     private var routeTraces: [[String: Any]] = []
     private var resizeTrace: [String: Any]?
+    private var mouseDownTraces: [[String: Any]] = []
+    private var fullscreenTransitionTarget: Bool?
     private var keyWindowTimedOut = false
 
     private init(host: any ARWindowHostAPI) {
@@ -26,6 +29,16 @@ final class PeekCheck {
     }
 
     private func run(_ runtime: Runtime) async {
+        let window = host.window()
+        let fullscreenObservers = [(NSWindow.didEnterFullScreenNotification, true), (NSWindow.didExitFullScreenNotification, false)]
+            .map { notification, fullscreen in
+                NotificationCenter.default.addObserver(forName: notification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        if self?.fullscreenTransitionTarget == fullscreen { self?.fullscreenTransitionTarget = nil }
+                    }
+                }
+            }
+        defer { fullscreenObservers.forEach(NotificationCenter.default.removeObserver) }
         var conditions: [String: Bool] = [:]
         var errorMessage: String?
         var overlayError: String?
@@ -40,6 +53,7 @@ final class PeekCheck {
                                                 "blank_routes": routeTraces.filter { $0["case"] as? String != "same" },
                                                 "same_site_route": routeTraces.first { $0["case"] as? String == "same" } as Any? ?? NSNull(),
                                                 "resize_trace": resizeTrace as Any? ?? NSNull(),
+                                                "mouse_down_traces": mouseDownTraces,
                                                 "overlay_error": overlayError as Any? ?? NSNull(),
                                                 "overlay_focus_at_timeout": overlayFocusAtTimeout as Any? ?? NSNull(),
                                                 "presentation_error": presentationError as Any? ?? NSNull()],
@@ -77,7 +91,7 @@ final class PeekCheck {
             let live = runtime.peek.checkPresented?.liveId
             conditions["shift_click"] = sourceTab.url == sourceURL &&
                 Set((host.tabs() as? [any ARTabAPI] ?? []).map(\.liveId)).isSubset(of: initialRows.union([sourceTab.liveId]))
-            try click(runtime.peek.checkPresented?.view, y: 25)
+            try click(runtime.peek.checkPresented?.view, y: 25, trace: "initial Peek input")
             try key("k", code: 40, in: host.window())
             let formAndScroll = "peek-preview:k:420:visible"
             try await wait("preview form and scroll") { runtime.peek.checkPresented?.title == formAndScroll }
@@ -152,7 +166,8 @@ final class PeekCheck {
                 presentationError = String(describing: error)
                 conditions["presentation_checks_completed"] = false
                 runtime.peek.clear()
-                if host.window().styleMask.contains(.fullScreen) { host.window().toggleFullScreen(nil) }
+                try await wait("fullscreen transition settled after failed presentation") { fullscreenTransitionTarget == nil }
+                try await setFullscreen(false, in: window)
             }
             try await checkRoutes(runtime, fixtureServer: fixture, base: base, remote: remote, conditions: &conditions)
 
@@ -190,7 +205,7 @@ final class PeekCheck {
 
     private func checkOverlay(_ runtime: Runtime, base: String, conditions: inout [String: Bool]) async throws {
         let window = host.window()
-        guard let container = runtime.container, let root = window.contentView, let sidebar = runtime.sidebar else {
+        guard let container = runtime.container, let sidebar = runtime.sidebar else {
             throw CheckError(description: "Missing workspace views")
         }
         let sourceURL = base + "route?case=layers"
@@ -206,7 +221,7 @@ final class PeekCheck {
         }
         let overlay = runtime.peek.checkOverlay
         func hits(_ target: NSView, at point: NSPoint) -> Bool {
-            guard let hit = root.hitTest(point) else { return false }
+            guard let hit = nativeHit(at: point, in: window) else { return false }
             return hit === target || hit.isDescendant(of: target)
         }
         func pageBounds() -> NSRect { container.pageCard.convert(container.pageCard.bounds, to: nil) }
@@ -220,43 +235,56 @@ final class PeekCheck {
             let point = pagePoint(view, y: 25)
             return [
                 "window_size_changed": state.windowChanged, "peek_matches_page": state.aligned, "hit_preview": state.hitPreview,
-                "window_frame": runtime.rectFields(window.frame), "root_bounds": runtime.rectFields(root.bounds),
+                "window_frame": runtime.rectFields(window.frame), "root_bounds": runtime.rectFields(window.contentView?.bounds ?? .zero),
                 "page_frame": runtime.rectFields(pageBounds()),
                 "veil_frame": runtime.rectFields(overlay.convert(overlay.bounds, to: nil)),
                 "preview_frame": runtime.rectFields(view.convert(view.bounds, to: nil)),
-                "click_point": ["x": point.x, "y": point.y], "hit_chain": hitChain(from: root.hitTest(point)),
+                "click_point": ["x": point.x, "y": point.y], "hit_chain": hitChain(from: nativeHit(at: point, in: window)),
             ]
         }
         let beforeResize = resizeSnapshot()
+        let titlePrefix = "peek-layers:"
+        func clickResizeProbe(_ stage: String) async throws -> String {
+            let previousTitle = preview.title
+            try click(view, y: 25, trace: stage)
+            try await wait("\(stage) received a new DOM mouse-down") {
+                runtime.peek.checkPresented?.liveId == preview.liveId &&
+                    preview.title != previousTitle && preview.title.hasPrefix(titlePrefix)
+            }
+            return preview.title.dropFirst(titlePrefix.count).split(separator: ":").first.map(String.init) ?? ""
+        }
+        var beforeTarget: String?
+        var beforeFocusAtTimeout: [String: Any]?
+        do {
+            beforeTarget = try await clickResizeProbe("Peek before resize")
+        } catch is CheckError {
+            beforeFocusAtTimeout = focusAtTimeout
+            focusAtTimeout = nil
+        }
         let minimum = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
         var target = savedFrame.insetBy(dx: 24, dy: 20)
         target.size = NSSize(width: max(target.width, minimum.width), height: max(target.height, minimum.height))
         window.setFrame(target, display: true)
         defer { window.setFrame(savedFrame, display: true) }
         do {
-            let titlePrefix = "peek-layers:"
             var nativeHitBeforeClick: Bool?
+            var afterTarget: String?
             defer {
                 resizeTrace = ["before": beforeResize, "requested_window_frame": runtime.rectFields(target),
                                "after": resizeSnapshot(), "hit_preview_before_click": nativeHitBeforeClick as Any? ?? NSNull(),
-                               "mouse_down_target": preview.title.hasPrefix(titlePrefix) ?
-                                   String(preview.title.dropFirst(titlePrefix.count)) : NSNull() as Any]
+                               "mouse_down_target_before_resize": beforeTarget as Any? ?? NSNull(),
+                               "focus_at_timeout_before_resize": beforeFocusAtTimeout as Any? ?? NSNull(),
+                               "mouse_down_target": afterTarget as Any? ?? NSNull()]
             }
             try await wait("resized Peek aligned to page") {
                 let state = resizeState()
                 return state.windowChanged && state.aligned
             }
-            do {
-                try await wait("resized Peek native hit") { resizeState().hitPreview }
-            } catch is CheckError {
-                // The DOM probe can distinguish a native hit-test mismatch from lost input.
-            }
             nativeHitBeforeClick = resizeState().hitPreview
-            try click(view, y: 25)
-            try await wait("resized Peek received the probe mouse-down") {
-                runtime.peek.checkPresented?.liveId == preview.liveId && preview.title == "peek-layers:button#resize"
+            afterTarget = try await clickResizeProbe("Peek after resize")
+            guard beforeTarget == "button#resize", afterTarget == "button#resize" else {
+                throw CheckError(description: "The resize probe did not receive both clicks")
             }
-            guard nativeHitBeforeClick == true else { throw CheckError(description: "Resized Peek failed native hit test") }
         }
         conditions["peek_resize"] = true
 
@@ -337,7 +365,7 @@ final class PeekCheck {
             Self.fixtureFocus(tab.title).mouseDownTarget == "a#link"
         }
         let veil = NSPoint(x: pageBounds().maxX - 4, y: pageBounds().midY)
-        guard root.hitTest(veil) === overlay else { throw CheckError(description: "Veil click was not owned by Peek") }
+        guard nativeHit(at: veil, in: window) === overlay else { throw CheckError(description: "Veil click was not owned by Peek") }
         try click(veil, in: window)
         try await waitForFocus("veil click dismissed Peek without reaching source", tab: { tab }) {
             runtime.peek.checkPresented == nil && host.activeItemId() == source && tab.url == sourceURL &&
@@ -428,9 +456,9 @@ final class PeekCheck {
             beforeClick["title"] = tab.title
             if let point = tab.view.map({ pagePoint($0, y: 70) }) {
                 clickPoint = point
-                clickHit = hitChain(from: window.contentView?.hitTest(point))
+                clickHit = hitChain(from: nativeHit(at: point, in: window))
             }
-            try click(tab.view, y: 70, flags: flags)
+            try click(tab.view, y: 70, flags: flags, trace: name)
             try await wait(milestone, onTimeout: snapshot) { ready() }
             if name == "same" {
                 try await wait("same-site trusted link click recorded", onTimeout: snapshot) {
@@ -656,9 +684,11 @@ final class PeekCheck {
             sibling = other
         }
 
-        window.toggleFullScreen(nil)
-        try await waitForFocus("browser fullscreen", tab: { tab }) { window.styleMask.contains(.fullScreen) }
-        try click(tab.view, y: 70, flags: .shift)
+        try await setFullscreen(true, in: window)
+        try await waitForFocus("fullscreen source fixture rendered", tab: { tab }) {
+            Self.fixtureFocus(tab.title).documentHasFocus != nil
+        }
+        try click(tab.view, y: 70, flags: .shift, trace: "fullscreen Shift-click")
         try await wait("Peek presented in fullscreen") { runtime.peek.checkPresented != nil }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             conditions["reduce_motion_skips_open_animation"] = !runtime.peek.checkOpeningAnimation
@@ -673,15 +703,14 @@ final class PeekCheck {
             guard let sourceView = tab.view, let siblingView = tabs(host).first(where: { $0.itemId == sibling })?.view else { return false }
             return [sourceView, siblingView].allSatisfy { pane in
                 let point = pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
-                return window.contentView?.hitTest(point)?.isDescendant(of: overlay) == true
+                return nativeHit(at: point, in: window)?.isDescendant(of: overlay) == true
             }
         }
         conditions[c2 ? "c2_single_pane" : "c1_split_source"] = true
         try key("\u{1b}", code: 53, in: window)
         try await wait("Esc dismissed Peek in fullscreen") { runtime.peek.checkPresented == nil }
         conditions["escape_leaves_browser_fullscreen"] = window.styleMask.contains(.fullScreen)
-        if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
-        try await waitForFocus("exit from fullscreen", tab: { tab }) { !window.styleMask.contains(.fullScreen) }
+        try await setFullscreen(false, in: window)
 
         let littleCount = runtime.littleWindows.count
         let littleURL = base + "route?case=menu"
@@ -762,7 +791,7 @@ final class PeekCheck {
         try await waitForFocus("\(milestone) rendered in key window", tab: { tab }) {
             Self.fixtureFocus(tab.title).documentHasFocus != nil
         }
-        try click(tab.view, y: 22)
+        try click(tab.view, y: 22, trace: milestone)
         try await waitForFocus("\(milestone) focused", tab: { tab }) { Self.fixtureControlHasFocus(tab) }
     }
 
@@ -860,6 +889,11 @@ final class PeekCheck {
         view.convert(NSPoint(x: 70, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
     }
 
+    private func nativeHit(at point: NSPoint, in window: NSWindow) -> NSView? {
+        guard let root = window.contentView, let parent = root.superview else { return nil }
+        return root.hitTest(parent.convert(point, from: nil))
+    }
+
     private func hitChain(from hit: NSView?) -> [String] {
         var chain: [String] = []
         var current = hit
@@ -870,17 +904,84 @@ final class PeekCheck {
         return chain
     }
 
-    private func click(_ view: NSView?, y: CGFloat, flags: NSEvent.ModifierFlags = [], right: Bool = false) throws {
-        guard let view, let window = view.window, window.isKeyWindow else { throw CheckError(description: "Missing key page view") }
-        try click(pagePoint(view, y: y), in: window, flags: flags, right: right)
+    private func setFullscreen(_ enabled: Bool, in window: NSWindow) async throws {
+        if window.styleMask.contains(.fullScreen) != enabled {
+            fullscreenTransitionTarget = enabled
+            window.toggleFullScreen(nil)
+        }
+        let transition = enabled ? "enter fullscreen" : "exit fullscreen"
+        try await wait("window completed \(transition)") {
+            fullscreenTransitionTarget == nil && window.styleMask.contains(.fullScreen) == enabled && window.isKeyWindow
+        }
     }
 
-    private func click(_ point: NSPoint, in window: NSWindow, flags: NSEvent.ModifierFlags = [], right: Bool = false) throws {
+    private func click(_ view: NSView?, y: CGFloat, flags: NSEvent.ModifierFlags = [], right: Bool = false,
+                       trace: String? = nil) throws {
+        guard let view, let window = view.window, window.isKeyWindow else { throw CheckError(description: "Missing key page view") }
+        try click(pagePoint(view, y: y), in: window, flags: flags, right: right, trace: trace, expectedView: view)
+    }
+
+    private func click(_ point: NSPoint, in window: NSWindow, flags: NSEvent.ModifierFlags = [], right: Bool = false,
+                       trace: String? = nil, expectedView: NSView? = nil) throws {
         for type in right ? [NSEvent.EventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
-            if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
-                                              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.sendEvent(event) }
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+                throw CheckError(description: "Missing mouse event")
+            }
+            if let trace, type == .leftMouseDown {
+                recordMouseDown(event, in: window, expectedView: expectedView, trace: trace)
+            } else {
+                NSApp.sendEvent(event)
+            }
         }
+    }
+
+    private func recordMouseDown(_ event: NSEvent, in window: NSWindow, expectedView: NSView?, trace: String) {
+        let point = event.locationInWindow
+        var result: [String: Any] = [
+            "step": trace, "window": window.windowNumber, "event_window": event.windowNumber,
+            "key_window": NSApp.keyWindow.map(\.windowNumber) as Any? ?? NSNull(), "window_is_key": window.isKeyWindow,
+            "app_is_active": NSApp.isActive, "fullscreen": window.styleMask.contains(.fullScreen),
+            "fullscreen_transition_target": fullscreenTransitionTarget as Any? ?? NSNull(),
+            "first_responder_before": window.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
+            "click_point": ["x": point.x, "y": point.y], "hit_chain": hitChain(from: nativeHit(at: point, in: window)),
+        ]
+        let selector = #selector(NSResponder.mouseDown(with:))
+        var methods = Set<Method>()
+        var candidates: [NSResponder] = [window]
+        if let root = window.contentView { candidates.append(root.superview ?? root) }
+        while let candidate = candidates.popLast() {
+            if let method = class_getInstanceMethod(type(of: candidate), selector) { methods.insert(method) }
+            if let view = candidate as? NSView { candidates.append(contentsOf: view.subviews) }
+        }
+        var receivers: [[String: Any]] = []
+        typealias MouseDown = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+        let hooks = methods.map { method in
+            let original = method_getImplementation(method)
+            let callOriginal = unsafeBitCast(original, to: MouseDown.self)
+            let block: @convention(block) (AnyObject, NSEvent) -> Void = { receiver, delivered in
+                if delivered.timestamp == event.timestamp {
+                    let view = receiver as? NSView
+                    receivers.append(["class": NSStringFromClass(type(of: receiver)), "view_chain": self.hitChain(from: view),
+                                      "in_expected_view": expectedView.map { view === $0 || view?.isDescendant(of: $0) == true } as Any? ?? NSNull()])
+                }
+                callOriginal(receiver, selector, delivered)
+            }
+            let hook = imp_implementationWithBlock(block)
+            method_setImplementation(method, hook)
+            return (method, original, hook)
+        }
+        defer {
+            for (method, original, hook) in hooks {
+                method_setImplementation(method, original)
+                imp_removeBlock(hook)
+            }
+        }
+        NSApp.sendEvent(event)
+        result["mouse_down_receivers"] = receivers
+        result["first_responder_after"] = window.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull()
+        mouseDownTraces.append(result)
     }
 
     private func key(_ text: String, code: UInt16, in window: NSWindow) throws {

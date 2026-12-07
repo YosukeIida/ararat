@@ -270,9 +270,10 @@ final class PromptFixtureServer {
             <button id="resize">Resize probe</button><button id="alert">JavaScript alert</button>
             <button id="permission">MIDI permission</button>
             <script>
+              let mouseDownCount = 0
               document.addEventListener('mousedown', event => {
                 const target = event.target
-                document.title = 'peek-layers:' + target.localName + (target.id ? '#' + target.id : '')
+                document.title = 'peek-layers:' + target.localName + (target.id ? '#' + target.id : '') + ':' + ++mouseDownCount
               }, true)
               document.querySelector('#alert').onclick = () => {
                 window.alert('Peek fixture'); document.title = 'peek-alert-dismissed'

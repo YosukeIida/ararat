@@ -176,7 +176,11 @@ diagnostics.
 click target, the fixture's click and destination requests, the original and
 active strip tabs, any new tabs or windows, and the Peek URL and first paint.
 `resize_trace` records the requested window frame, the geometry and native hit
-before and after resizing, and the DOM element that received the probe click.
+before and after resizing, and the DOM elements that received both probe clicks.
+`mouse_down_traces` records the expected and actual AppKit recipients for the
+source input, route, fullscreen and resize clicks, alongside the key window
+and fullscreen transition state. The fullscreen checks wait for the window's
+completion notifications before sending clicks in the new state.
 The pending-load promotion check invokes Open as Tab twice and verifies that
 there is one live tab and one persisted Today row for the destination.
 

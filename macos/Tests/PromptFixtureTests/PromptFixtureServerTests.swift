@@ -59,6 +59,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/peek/route?case=blank", "'peek-blank', link)"),
         ("/peek/route?case=same", "navigator.sendBeacon('/peek/route-click?'"),
         ("/peek/layers", "id=\"resize\""),
+        ("/peek/layers", "++mouseDownCount"),
         ("/peek/layers", "requestMIDIAccess({sysex: true})"),
     ] {
         let (http, body) = try await response(path)
