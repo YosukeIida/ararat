@@ -4,6 +4,15 @@ import Carbon.HIToolbox
 import Testing
 @testable import Ararat
 
+@Test func quitLogOriginUsesSystemSignalsBeforeTheUserAction() {
+    let origin = QuitConfirmation.origin
+    #expect(origin(.sessionEnd, .commandBar, true, true) == .sessionEnd)
+    #expect(origin(.sparkle, .menuKeyboard, true, false) == .sparkle)
+    #expect(origin(.user, .menuKeyboard, true, true) == .quitAppleEvent)
+    #expect(origin(.user, .commandBar, false, true) == .commandBar)
+    #expect(origin(.user, nil, false, true) == .menuKeyboard)
+    #expect(origin(.check, nil, false, false) == .other)
+}
 @Test func warnsForEveryKindOfVisibleBrowserWindow() {
     for kind in [QuitConfirmation.BrowserWindow.regular, .privateWindow, .littleWindow] {
         #expect(QuitConfirmation.shouldAsk(source: .user, warn: true, visible: [kind]))

@@ -35,6 +35,43 @@ in force. Google Safe Browsing likewise stays in the build:
 `fix-building-without-safebrowsing` is not vendored and `engine/args.gn` does
 not set `safe_browsing_mode=0` (no API key is set either way).
 
+`ararat/daily-component-updater.patch` limits automatic checks to one batch
+per 24 hours after a successful batch, using the wall time saved in Local
+State. The startup delay defaults to two minutes and honors Chromium's delay
+switches. Subsequent timer ticks occur every five awake hours. Missing or
+future timestamps make the check due. A batch-level error keeps the previous
+timestamp. A successful batch advances it even if one component fails. That
+component can be checked automatically after 24 hours at the next timer
+tick. A failed first Widevine download can therefore leave protected media
+unavailable on a fresh profile for a day plus that wait. “Check for update”
+in `chrome://components` can request an immediate retry. The mock-clock test
+covers the daily limit after a component failure, overlap prevention,
+relaunch, wall-time expiry and clock rollback.
+
+`ararat/stop-keyless-safe-browsing-updates.patch` skips the V4 Safe Browsing
+local-list timer for an empty API key or the unset token `dummytoken` used
+when Ararat ships without a configured key. A fake-clock test covers both
+values and counts URL loader requests across startup, idle time and restart.
+
+The PDF viewer's Searchify toast is removed by `disable-ai`, so its browser test is excluded.
+
+The Web Store patches restore frame protection and enable strict content verification
+for eligible Store and policy-repaired extensions. Private and guest profiles refuse
+installs before the permission prompt. Closing the initiating tab aborts the prompt.
+The fixture and signed-out checks identify the policy and completion dialogs and
+observe Omaha POSTs. Settings reports the results of manual extension checks (§9 of
+`docs/architecture.md`).
+
+The branding patches set the product name in the Store install heading and sign-in
+subtitle, macOS usage descriptions and file kinds, and the PDF viewer name. They
+also replace the version page artwork. With `CHROMIUM_SRC` set to the unpatched
+Chromium source tree, each command prints the corresponding GRIT patch:
+
+```sh
+uv run --script engine/scripts/webstore-branding-strings.py "$CHROMIUM_SRC"
+uv run --script engine/scripts/product-branding-strings.py "$CHROMIUM_SRC"
+```
+
 The runtime placement of the chooser and file-system restore bubbles under
 `ararat/viewless-bubble-anchor.patch` remains to be verified. The
 external-install error dialog still assumes a `BrowserView`; supporting

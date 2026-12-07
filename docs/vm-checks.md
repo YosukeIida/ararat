@@ -29,6 +29,22 @@ signing certificate.
 
 ## Run the checks
 
+Run the display preflight on the host before starting the VM suite.
+Pass the host runner and its arguments after `--` so it starts only when
+the preflight passes.
+
+```sh
+uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS...]
+```
+
+The preflight logs the `ararat-test` boot time and checks that `lume` is
+logged in on the active console. The signed helper checks for alerts before
+console setup and again after the temporary marker changes from red to blue.
+The host opens a VNC connection for each frame capture and must see both
+colors in order. A frozen display stops the suite even if SSH works.
+Host-side capture requires no Screen Recording permission. Run with
+`--self-test` to verify frame detection and failure reporting without a guest.
+
 The runners `guest-u16matrix.sh` and `guest-exitchecks.sh` are not in this
 repository; they live in `~/.config/herdr-agent-team/ararat/design/vm/`. Start
 each from SSH through `vm-run-in-console.sh`, staged beside
@@ -66,3 +82,67 @@ front, it reports whether Ararat has a key window. `post_event_access`
 records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
+
+### Full VM gate criteria
+
+A full VM gate requires `0 missing` and a pass for every applicable check,
+subject to the quarantine below.
+
+As of December 7, 2026, run `screen-space-wheel-motion-slow` and
+`screen-space-wheel-motion-quick` (the slow and quick two-finger wheel cases)
+under quarantine in every full VM gate. Only `no_late_jump` and the
+report-only displayed-frame capture may fail. Any other failing condition in
+either case blocks the gate. Remove this paragraph
+once `swipeprep` has merged and its replacement display-link case passes in
+a full VM gate.
+
+Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
+engine. For a release engine, report this case as `engine-inapplicable`
+and exclude it from the failure count.
+
+## Tab focus
+
+`screen-keyboard` checks that the successor tab's renderer gains focus after
+closing the active tab. The check waits for focus before requesting fullscreen.
+`screen-split-focus` checks that typing reaches the newly selected pane after a
+sidebar selection and after closing a command panel that stayed key during the switch.
+
+For the interactive check, open two pages with autofocus inputs. Switch tabs
+and type without clicking the page. Return to the first tab and verify that
+typing resumes in its input. Repeat in a private window. In Little Window,
+open a page with an autofocus input and verify that it accepts typing on arrival.
+
+Switch the selected tab while the Find bar owns the keyboard and verify that
+typing still edits the Find query. Repeat with the command bar and with the
+sidebar URL button's Edit URL mode. While each editor is open, keep it open
+across the switch and verify that the next keystroke reaches that editor.
+Dismiss the panel and verify that subsequent typing reaches the selected page.
+
+## Safe Storage startup
+
+With the candidate app staged in the disposable `ararat-test` VM, run this in
+the unlocked GUI session. Use the executable inside the candidate bundle.
+
+```sh
+bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/Ararat --alert
+```
+
+The check writes a persistent cookie and a saved password with the mock
+Keychain. It verifies that both SQLite rows contain ciphertext, launches the
+same scratch profile with a simulated cancellation, and expects exit 44 and
+identical ciphertext. If the denied launch reaches profile startup, it reads
+both stores before reporting failure, so the comparison can detect a deleted
+cookie row. A final launch reads back and compares both values.
+The check prints only the results of those comparisons.
+
+With `--alert`, one more simulated cancellation shows the production alert.
+Press **Retry** and confirm the alert returns after a fresh startup attempt.
+Press **Esc** to activate **Quit** and confirm a clean exit without a browser
+window. The mock denies every attempt in this run. Omit `--alert` for the
+unattended check.
+
+## Preview notification branding
+
+Run `uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>` on the built bundle. This checks display names, icon bytes, localized usage descriptions, and the branded resource IDs in the English and Japanese locale packs.
+
+For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in `ararat-test`. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.

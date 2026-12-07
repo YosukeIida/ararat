@@ -12,7 +12,12 @@ printf '# メモ\n' > "$repo/docs/notes.ja.md"
 printf '# Handover\n' > "$repo/docs/HANDOVER.md"
 printf '# Review\n' > "$repo/docs/reviews/2026-10-31-x-codex.md"
 printf '// Labels the profile.\nlet name = "日本語"\n' > "$repo/a.swift"
-printf '+#include "ararat/core/ararat_hooks.h"\n' > "$repo/engine/patches/ararat/hook.patch"
+printf '%s\n' '+#include "ararat/core/ararat_hooks.h"' \
+  '+#include "ararat/core/ararat_update_hooks.h"' \
+  '+#include "ararat/core/public/AraratEngine.h"' > "$repo/engine/patches/ararat/hook.patch"
+branding="$repo/engine/patches/ararat/branding.patch"
+printf '%s\n' '--- a/messages_ja.xtb' '+++ b/messages_ja.xtb' '@@ -1 +1 @@' \
+  '-<translation id="1">以前</translation>' '+<translation id="2">現在</translation>' > "$branding"
 printf 'cp -- "$package_dir/../third_party/x/LICENSE" "$app"\n' > "$repo/macos/scripts/bundle-app.sh"
 printf 'License\n' > "$repo/third_party/x/LICENSE"
 git -C "$repo" add -A
@@ -20,6 +25,7 @@ uv run --no-project python "$check" "$repo"
 
 printf '# More\n' > "$repo/docs/more.md"
 printf '// 名前を付ける\n' >> "$repo/a.swift"
+printf '%s\n' '--- a/browser.cc' '+++ b/browser.cc' '@@ -0,0 +1 @@' '+// コメント' >> "$branding"
 printf '+#import "ararat/core/ararat_window_host.h"\n' > "$repo/engine/patches/ararat/0001-host.patch"
 printf 'Notice\n' > "$repo/third_party/x/NOTICE"
 git -C "$repo" add -A
@@ -31,7 +37,8 @@ for line in \
   'docs/more.md: no Japanese translation docs/more.ja.md' \
   'a.swift:3: Japanese outside a string literal; write comments in English' \
   'engine/patches/ararat/0001-host.patch: engine/patches/series sets the order; drop the number prefix' \
-  'engine/patches/ararat/0001-host.patch:1: Chrome files include only ararat/core/ararat_hooks.h' \
+  'engine/patches/ararat/0001-host.patch:1: ararat/core/ararat_window_host.h is not a public Ararat hook or API header' \
+  'engine/patches/ararat/branding.patch:9: Japanese outside a string literal; write comments in English' \
   'third_party/x/NOTICE: macos/scripts/bundle-app.sh does not copy it into the app'; do
   printf '%s\n' "$output" | grep -qxF "$line"
 done

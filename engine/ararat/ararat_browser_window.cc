@@ -359,6 +359,8 @@ void AraratBrowserWindow::OnActiveTabChanged(content::WebContents* old_contents,
                                              content::WebContents* new_contents,
                                              int index,
                                              int reason) {
+  if (IsVisible() && old_contents && !old_contents->IsBeingDestroyed())
+    old_contents->StoreFocus();
   if (extensions_) extensions_->SetWebContents(new_contents);
 }
 

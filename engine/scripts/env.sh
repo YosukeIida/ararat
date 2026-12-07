@@ -95,6 +95,8 @@ touched_paths() {
   while IFS= read -r rel; do
     [[ -n "$rel" ]] || continue
     awk '
+      /^diff --git a\// && $4 ~ /^b\// { from = substr($3, 3); to = substr($4, 3) }
+      /^GIT binary patch$/ { print from; print to }
       /^(\+\+\+|---) / {
         p = $2
         if (p == "/dev/null") next

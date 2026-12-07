@@ -35,11 +35,21 @@ for name in files:
     text = path.read_text(encoding="utf-8", errors="replace")
     if Path(name).suffix not in CODE and not text.startswith("#!"):
         continue
+    translation_patch = False
     for number, line in enumerate(text.splitlines(), 1):
+        if path.suffix == ".patch" and line.startswith(("--- a/", "+++ b/")):
+            translation_patch = line.endswith(".xtb")
+        if translation_patch and line.startswith((" ", "+", "-")):
+            continue
         if CJK.search(LITERAL.sub("", line)):
             errors.append(f"{name}:{number}: Japanese outside a string literal; write comments in English")
 
 LAYER_INCLUDE = re.compile(r'^\+\s*#\s*(?:include|import)\s+"(ararat/[^"]+)"')
+PUBLIC_HEADERS = {
+    "ararat/core/ararat_hooks.h",
+    "ararat/core/ararat_update_hooks.h",
+    "ararat/core/public/AraratEngine.h",
+}
 for name in files:
     if not name.startswith("engine/patches/ararat/"):
         continue
@@ -47,8 +57,8 @@ for name in files:
         errors.append(f"{name}: engine/patches/series sets the order; drop the number prefix")
     for number, line in enumerate((root / name).read_text(encoding="utf-8").splitlines(), 1):
         header = LAYER_INCLUDE.match(line)
-        if header and header.group(1) != "ararat/core/ararat_hooks.h":
-            errors.append(f"{name}:{number}: Chrome files include only ararat/core/ararat_hooks.h")
+        if header and header.group(1) not in PUBLIC_HEADERS:
+            errors.append(f"{name}:{number}: {header.group(1)} is not a public Ararat hook or API header")
 
 bundler = root / "macos/scripts/bundle-app.sh"
 bundled = bundler.read_text(encoding="utf-8") if bundler.is_file() else ""

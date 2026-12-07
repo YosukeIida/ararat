@@ -217,7 +217,7 @@ void ScheduleTick() {
             << "},\"host_alive_empty\":" << (self.hostAliveEmpty ? "true" : "false")
             << ",\"reopen_same_epoch\":" << (self.reopenSameEpoch ? "true" : "false") << "}\n" << std::flush;
   [self.host close];
-  AraratQuit();
+  AraratQuit(AraratQuitCheck);
 }
 @end
 
@@ -282,7 +282,7 @@ void ScheduleSplitTick() {
               << ",\"resize_counts_valid\":" << (self.resizeCountsValid ? "true" : "false")
               << ",\"remaining_after_close\":" << (remainingShown ? "true" : "false")
               << ",\"stock_browsers\":" << AraratStockBrowserCount() << "}\n" << std::flush;
-    [self.host close]; AraratQuit(); return;
+    [self.host close]; AraratQuit(AraratQuitCheck); return;
   }
   if (tabs.count != 3) { ScheduleSplitTick(); return; }
   for (ARTab* tab in tabs) if (tab.isLoading || !tab.contents) { ScheduleSplitTick(); return; }
@@ -291,7 +291,7 @@ void ScheduleSplitTick() {
     @"split-b": [NSValue valueWithRect:NSMakeRect(402, 0, 398, 600)] };
   if (![self.host setSplitFrames:two frozen:NO]) {
     std::cout << "{\"check\":\"split\",\"ok\":false,\"unsupported\":true}\n" << std::flush;
-    [self.host close]; AraratQuit(); return;
+    [self.host close]; AraratQuit(AraratQuitCheck); return;
   }
   auto visible = ^BOOL(NSString* item) {
     for (ARTab* tab in tabs) if ([tab.itemId isEqualToString:item])
@@ -381,7 +381,7 @@ void ScheduleSplitTick() {
 - (void)finish:(BOOL)timedOut {
   g_split_check_passed = false;
   std::cout << "{\"check\":\"split\",\"ok\":false,\"timeout\":" << (timedOut ? "true" : "false") << "}\n" << std::flush;
-  [self.host close]; AraratQuit();
+  [self.host close]; AraratQuit(AraratQuitCheck);
 }
 @end
 
@@ -607,7 +607,7 @@ int RendererPid(ARTab* tab) {
             << ",\"snapshot_attempts\":" << self.captureAttempts
             << ",\"timeout\":" << (timedOut ? "true" : "false")
             << ",\"stock_browsers\":" << AraratStockBrowserCount() << "}\n" << std::flush;
-  [self.host close]; [self.destination close]; AraratQuit();
+  [self.host close]; [self.destination close]; AraratQuit(AraratQuitCheck);
 }
 @end
 

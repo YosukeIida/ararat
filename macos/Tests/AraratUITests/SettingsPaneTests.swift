@@ -43,6 +43,20 @@ func theProbeSeesTheFrameTheRailAndTheHitTheScreenCheckReads() async throws {
     window.contentView?.layoutSubtreeIfNeeded()
     let probe = try #require(controller.checkProbe())
 
+    // The test window is never ordered on screen, so there is no WindowServer capture to sample.
+    func greys(at points: [NSPoint]) throws -> [Int?] {
+        let content = try #require(window.contentView)
+        let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / content.bounds.width
+        return points.map { point in
+            let x = Int(point.x * scale)
+            let y = Int(point.y * scale)
+            guard x >= 0, y >= 0, x < bitmap.pixelsWide, y < bitmap.pixelsHigh else { return nil }
+            return bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray).map { Int(($0.whiteComponent * 255).rounded()) }
+        }
+    }
+
     try await waitUntil { probe.layout(); return probe.railRows.count == probe.railPanes.count }
     #expect(probe.railRows.map(\.id) == builtSettingsPaneIDs.map { "rail-\($0)" })
     #expect(abs((probe.railWidth ?? 0) - 180) <= 1)
@@ -80,7 +94,7 @@ func theProbeSeesTheFrameTheRailAndTheHitTheScreenCheckReads() async throws {
     let other = try #require(probe.markers(prefix: "result-").first {
         $0.id != SettingsModel.selectedResultMarker && $0.id != selectedID
     }?.frame)
-    let fill = probe.greys(at: [NSPoint(x: first.minX + 6, y: first.midY), NSPoint(x: other.minX + 6, y: other.midY)])
+    let fill = try greys(at: [NSPoint(x: first.minX + 6, y: first.midY), NSPoint(x: other.minX + 6, y: other.midY)])
     try #require(fill.allSatisfy { $0 != nil })
     #expect(abs((fill[0] ?? 0) - (fill[1] ?? 0)) > 10, "the selected result is drawn, not only marked")
     _ = probe.searchKey(.down)
@@ -108,9 +122,33 @@ func theProbeSeesTheFrameTheRailAndTheHitTheScreenCheckReads() async throws {
     #expect(probe.pageID == "shortcuts")
     let row = try #require(probe.marker(SettingsModel.rowMarker("key-29")))
     #expect(row.height >= SettingsMetrics.hitRowHeight)
-    let greys = probe.greys(at: [NSPoint(x: row.minX + 1.5, y: row.midY), NSPoint(x: row.minX + 6, y: row.midY)])
-    #expect(greys.allSatisfy { $0 != nil })
-    #expect(abs((greys[0] ?? 0) - (greys[1] ?? 0)) > 10, "the hit fill is inset from the card's edge")
+    let hit = try greys(at: [NSPoint(x: row.minX + 1.5, y: row.midY), NSPoint(x: row.minX + 6, y: row.midY)])
+    #expect(hit.allSatisfy { $0 != nil })
+    #expect(abs((hit[0] ?? 0) - (hit[1] ?? 0)) > 10, "the hit fill is inset from the card's edge")
+}
+
+@Test @MainActor
+func settingsCaptureSamplesTopDownContentCoordinatesBelowTheTitleBar() throws {
+    _ = NSApplication.shared
+    let controller = SettingsWindowController(model: settingsTestModel())
+    let window = NSWindow(contentRect: NSRect(x: 100, y: 140, width: 200, height: 100),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    let content = try #require(window.contentView)
+    let titleBarHeight = window.frame.height - content.bounds.height
+    try #require(titleBarHeight > 0)
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil,
+        pixelsWide: Int(window.frame.width * 2), pixelsHigh: Int(window.frame.height * 3),
+        bitsPerSample: 8, samplesPerPixel: 1, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceWhite,
+        bytesPerRow: 0, bitsPerPixel: 0))
+    let pixelY = Int((titleBarHeight + 11) * 3)
+    let pixels = try #require(bitmap.bitmapData)
+    pixels.initialize(repeating: 0, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+    pixels[pixelY * bitmap.bytesPerRow + 14] = 174
+    let pixel = try #require(bitmap.colorAt(x: 14, y: pixelY)?.usingColorSpace(.deviceGray))
+    let expected = Int((pixel.whiteComponent * 255).rounded())
+    try #require(expected > 0)
+    let probe = SettingsCheckProbe(controller: controller, window: window)
+    #expect(probe.greys(at: [NSPoint(x: 7, y: 11), NSPoint(x: -1, y: 11)], in: bitmap) == [expected, nil])
 }
 
 @Test @MainActor

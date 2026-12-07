@@ -30,6 +30,19 @@ struct SettingsExtensionsSection: View {
                     .accessibilityLabel("Profile")
                 }.id(SettingsModel.extensionsProfileRowID)
             }
+            SettingsGroupCard {
+                SettingsCardRow(height: 52, first: true) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Extension Updates")
+                        if let status = model.extensionUpdateStatus {
+                            Text(status.title).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Check for Updates") { model.checkForExtensionUpdates() }
+                        .disabled(!model.canCheckExtensionUpdates)
+                        .background(SettingsMarker(id: "extensions-check-for-updates"))
+                }
+            }
             SettingsGroupCard(heading: "Installed", marker: SettingsModel.rowMarker(SettingsModel.extensionsListCardID)) {
                 if model.extensionsLoading && model.extensions.isEmpty {
                     Text("Loading extensions…")

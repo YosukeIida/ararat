@@ -19,6 +19,8 @@ private final class FakeExtensionSettingsHost: ExtensionSettingsHost {
     var rowsByProfile: [String: [SettingsExtension]]
     var writes: [Write] = []
     var reviews: [String] = []
+    var updateChecks: [String] = []
+    var updateCompletion: ((Int?) -> Void)?
     var removals: [String] = []
     var handler: (() -> Void)?
     var refuses = false
@@ -41,6 +43,11 @@ private final class FakeExtensionSettingsHost: ExtensionSettingsHost {
     func extensions(profile: String) -> ExtensionProfileList {
         if loadingProfiles.contains(profile) { return .loading }
         return ExtensionProfileList(loading: false, rows: rowsByProfile[profile] ?? [])
+    }
+
+    func checkForUpdates(profile: String, completion: @escaping (Int?) -> Void) {
+        updateChecks.append(profile)
+        updateCompletion = completion
     }
 
     private func update(_ profile: String, _ identifier: String, _ change: (inout SettingsExtension) -> Void) -> String {
@@ -191,6 +198,35 @@ func theChooserStartsOnTheWindowProfileAndSwitchesLists() {
     host.rowsByProfile["Default"] = []
     model.refreshExtensions()
     #expect(model.extensions.isEmpty)
+}
+
+@Test @MainActor
+func updateResultsFollowTheRequestedProfileAndRejectRepeatedPresses() {
+    let model = extensionModel(extensionSnapshot())
+    let host = FakeExtensionSettingsHost(rowsByProfile: [
+        "Default": [aRow("default")],
+        "Profile 1": [aRow("one")],
+    ])
+    model.extensionHost = host
+    model.readExtensions(shownSpaceID: "named")
+
+    model.checkForExtensionUpdates()
+    model.checkForExtensionUpdates()
+    #expect(host.updateChecks == ["Profile 1"])
+    #expect(model.extensionUpdateStatus == .checking)
+
+    model.selectExtensionProfile("Default")
+    host.updateCompletion?(2)
+    #expect(model.extensionUpdateStatus == nil)
+    model.checkForExtensionUpdates()
+    host.updateCompletion?(nil)
+    #expect(model.extensionUpdateStatus == .failed)
+
+    model.selectExtensionProfile("Profile 1")
+    #expect(model.extensionUpdateStatus == .finished(2))
+    model.checkForExtensionUpdates()
+    host.updateCompletion?(0)
+    #expect(model.extensionUpdateStatus == .finished(0))
 }
 
 // X1: a profile that exists but is not loaded yet answers "loading"; the pane keeps the rows it

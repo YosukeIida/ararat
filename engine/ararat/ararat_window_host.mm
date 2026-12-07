@@ -91,10 +91,13 @@
 #include "chrome/browser/extensions/commands/command_service.h"
 #include "chrome/browser/extensions/extension_commands_global_registry.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
+#include "chrome/browser/extensions/updater/extension_updater.h"
+#include "components/crx_file/crx_verifier.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
 #include "chrome/browser/chrome_browser_application_mac.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
+#include "chrome/browser/ui/views/tab_contents/chrome_web_contents_view_focus_helper.h"
 #include "components/sessions/core/serialized_user_agent_override.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
@@ -175,12 +178,15 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/management_policy.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "extensions/common/manifest.h"
+#include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_host_registry.h"
 #include "components/remote_cocoa/common/native_widget_ns_window.mojom.h"
@@ -278,6 +284,10 @@ static void PostExtensionRemoval(void (^completion)(NSString*, NSString*), NSStr
 }
 
 namespace {
+bool IsActiveForTabFocus(NSWindow* window) {
+  return NSApp.isActive && (window.isMainWindow || window.isKeyWindow);
+}
+
 bool CanRemoveExtension(Profile* profile, const extensions::Extension* extension) {
   if (!profile || !extension || extensions::Manifest::IsComponentLocation(extension->location())) return false;
   auto* system = extensions::ExtensionSystem::Get(profile);
@@ -1527,6 +1537,7 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 
 @interface ARWindowHost (TabState)
 - (void)updateActive:(BOOL)active;
+- (void)restorePresentedTabFocus;
 - (void)stripChanged:(const TabStripModelChange&)change selection:(const TabStripSelectionChange&)selection strip:(TabStripModel*)strip;
 - (void)normalizeChromeSplit:(split_tabs::SplitTabId)splitId;
 - (NSDictionary*)stripSnapshot:(BOOL)consumeNavigation;
@@ -1797,6 +1808,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   SavedFaviconObservations saved_favicon_observations_;
   BOOL workspace_page_hidden_;
   BOOL workspace_remote_;
+  base::WeakPtr<content::WebContents> focus_contents_;
+  BOOL restore_tab_focus_;
   NSMutableDictionary<NSValue*, ARTab*>* tabs_;
   NSSet<NSString*>* dimmed_dialog_tabs_;
   NSDictionary<NSString*, NSValue*>* split_frames_;
@@ -1836,6 +1849,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSUInteger devtools_hook_count_;
   id became_key_observer_;
   id resigned_key_observer_;
+  id app_became_active_observer_;
   std::unique_ptr<ExtensionPopupCheck> extension_popup_check_;
   NSString* extension_popup_storage_;
   base::OnceClosure check_chooser_close_;
@@ -2154,10 +2168,16 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     }];
     became_key_observer_ = [NSNotificationCenter.defaultCenter
         addObserverForName:NSWindowDidBecomeKeyNotification object:self.window queue:nil
-        usingBlock:^(NSNotification*) { [host updateActive:YES]; }];
+        usingBlock:^(NSNotification*) {
+          [host updateActive:YES];
+          [host restorePresentedTabFocus];
+        }];
     resigned_key_observer_ = [NSNotificationCenter.defaultCenter
         addObserverForName:NSWindowDidResignKeyNotification object:self.window queue:nil
         usingBlock:^(NSNotification*) { [host updateActive:NO]; }];
+    app_became_active_observer_ = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSApplicationDidBecomeActiveNotification object:NSApp queue:nil
+        usingBlock:^(NSNotification*) { [host restorePresentedTabFocus]; }];
     closing_all_subscription_ = chrome::AddClosingAllBrowsersCallback(
         base::BindRepeating(^(bool closing) {
           ARWindowHost* strong_host = host;
@@ -2188,6 +2208,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   [ReportingHosts() removeObject:self];
   if (became_key_observer_) [NSNotificationCenter.defaultCenter removeObserver:became_key_observer_];
   if (resigned_key_observer_) [NSNotificationCenter.defaultCenter removeObserver:resigned_key_observer_];
+  if (app_became_active_observer_)
+    [NSNotificationCenter.defaultCenter removeObserver:app_became_active_observer_];
 }
 
 - (void)updateActive:(BOOL)active {
@@ -2655,6 +2677,59 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate end\n");
 }
+- (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier {
+  const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
+  if ((check != "webstore-fixture" && check != "webstore-live") || !browser_) return @{};
+  auto* registry = extensions::ExtensionRegistry::Get(browser_->GetProfile());
+  const auto* installed = registry->GetInstalledExtension(identifier.UTF8String);
+  auto* prefs = extensions::ExtensionPrefs::Get(browser_->GetProfile());
+  return @{@"installed": @(installed != nullptr),
+           @"from_store": @(installed && installed->from_webstore()),
+           @"automatic_updates_disabled": @(!extensions::ExtensionUpdater::Get(browser_->GetProfile())->enabled()),
+           @"corrupted": @(installed && prefs->HasDisableReason(
+               installed->id(), extensions::disable_reason::DISABLE_CORRUPTED)),
+           @"enabled": @(registry->enabled_extensions().Contains(identifier.UTF8String))};
+}
+
+- (void)checkCloseWebStoreTab {
+  auto* command = base::CommandLine::ForCurrentProcess();
+  if (!browser_ || command->GetSwitchValueASCII("ararat-check") != "webstore-fixture" ||
+      command->GetSwitchValueASCII("ararat-webstore-case") != "close") return;
+  auto* strip = browser_->GetTabStripModel();
+  auto* tab = strip->GetActiveWebContents();
+  if (tab && tab->GetLastCommittedURL() == GURL(command->GetSwitchValueASCII("apps-gallery-url")))
+    strip->CloseWebContentsAt(strip->active_index(), TabCloseTypes::CLOSE_NONE);
+}
+
+- (void)checkReadWebStoreWorker:(NSString*)identifier {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if (!browser_ || command->GetSwitchValueASCII("ararat-check") != "webstore-fixture" ||
+      command->GetSwitchValueASCII("ararat-webstore-case") != "corrupt") return;
+  auto* registry = extensions::ExtensionRegistry::Get(browser_->GetProfile());
+  const auto* extension = registry->GetInstalledExtension(identifier.UTF8String);
+  if (!extension || !extensions::BackgroundInfo::IsServiceWorkerBased(extension)) return;
+  const auto& url = extensions::BackgroundInfo::GetBackgroundServiceWorkerScriptURL(extension);
+  [self checkNavigate:base::SysUTF8ToNSString(url.spec()) disposition:@"current"];
+}
+
+- (void)checkWebStoreFixtureProof:(NSString*)identifier completion:(void (^)(BOOL))completion {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if (command->GetSwitchValueASCII("ararat-check") != "webstore-fixture") {
+    completion(NO);
+    return;
+  }
+  auto path = command->GetSwitchValuePath("user-data-dir").DirName().Append("extension.crx");
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock()},
+      base::BindOnce([](const base::FilePath& path, const std::string& expected_id) {
+        std::string crx_id;
+        return crx_file::Verify(path, crx_file::VerifierFormat::CRX3_WITH_PUBLISHER_PROOF,
+                                {}, {}, nullptr, &crx_id, nullptr) ==
+                   crx_file::VerifierResult::OK_FULL && crx_id == expected_id;
+      }, std::move(path), base::SysNSStringToUTF8(identifier)),
+      base::BindOnce(^(bool valid) { completion(valid); }));
+}
+
 - (void)checkCreateDeferredBrowsers {
   if (!browser_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "deferred") return;
   Profile* profile = browser_->GetProfile();
@@ -3378,7 +3453,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (void)checkCreateIncognito {
   const auto screen = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen");
   const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
-  if ((IsProfileCheck() || check == "search-suggestions" || screen == "tab-switcher") && browser_)
+  if ((IsProfileCheck() || check == "search-suggestions" ||
+       (check == "webstore-fixture" &&
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-webstore-case") == "private") ||
+       screen == "tab-switcher") && browser_)
     chrome::NewIncognitoWindow(browser_->GetProfile());
 }
 
@@ -4387,6 +4465,32 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return active;
 }
 
+- (void)restorePresentedTabFocus {
+  if (!restore_tab_focus_ || core_->closing() || core_->closed() ||
+      closing_all_ || closing_window_ || !browser_ ||
+      browser_->GetTabStripModel()->closing_all()) return;
+  auto* contents = focus_contents_.get();
+  if (!contents || contents != [self presentedActiveContents] ||
+      contents->GetVisibility() != content::Visibility::VISIBLE) return;
+
+  NSWindow* window = self.window;
+  NSView* view = contents->GetNativeView().GetNativeNSView();
+  if (!IsActiveForTabFocus(window) || !window.isVisible || view.window != window) return;
+
+  NSResponder* responder = window.firstResponder;
+  if (window.attachedSheet || [responder isKindOfClass:NSTextView.class] ||
+      [responder isKindOfClass:NSTextField.class]) {
+    restore_tab_focus_ = false;
+    return;
+  }
+
+  auto* focus = ChromeWebContentsViewFocusHelper::FromWebContents(contents);
+  // RequestFocus on an inactive Views widget can steal key from the command panel.
+  if (!window.isKeyWindow && focus && focus->GetStoredFocus()) return;
+  restore_tab_focus_ = false;
+  if (!focus || !focus->RestoreFocus()) contents->Focus();
+}
+
 - (BOOL)refreshWorkspaceTitleFrom:(BrowserWindowInterface*)source {
   id<ARWindowHostDelegate> delegate = self.delegate;
   if (core_->popup() || ![delegate respondsToSelector:@selector(windowHost:windowTitleForPresentedPage:)]) return NO;
@@ -4539,6 +4643,23 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     [card addSubview:page_position_view_ positioned:NSWindowAbove relativeTo:nil];
   [self positionPage];
   if (!card || split_frozen_) [self refreshPageDialogDims];
+  active = [self presentedActiveContents];
+  auto* previous = focus_contents_.get();
+  if (active != previous) {
+    const bool same_split = active && card && previous && split_frames_.count &&
+        [self isVisibleSplitTab:tabs_[[NSValue valueWithPointer:previous]]];
+    focus_contents_ =
+        active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
+    restore_tab_focus_ = active && !same_split;
+    // Chromium hands off focus within a split independently of tab focus restoration.
+    NSWindow* window = self.window;
+    if (same_split && IsActiveForTabFocus(window) && window.isVisible) {
+      auto* view = previous->GetRenderWidgetHostView();
+      if (view && view->GetNativeView().GetNativeNSView() == window.firstResponder)
+        active->Focus();
+    }
+  }
+  [self restorePresentedTabFocus];
 }
 
 - (void)positionPage {

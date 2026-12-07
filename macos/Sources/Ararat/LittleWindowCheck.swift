@@ -439,24 +439,22 @@ extension Runtime {
                 check.openViaKey = false
                 controller.performOpenIn()
             }
-            guard littleWindows.isEmpty, let controller = littleWindowCheckController else {
+            guard littleWindows.isEmpty, let openedIn = littleWindowCheckController?.checkOpenedIn,
+                  let todayRow = row(openedIn.item) else {
                 if phaseTicks() > 300 { check.mark("open_in", false); finish(); return }
-                wait("open in"); return
+                wait("open in destination row"); return
             }
             check.mark("open_key", check.openViaKey)
-            let openedIn = controller.checkOpenedIn
-            var todayRow: Row?
-            if let openedIn { todayRow = row(openedIn.item) }
             let tab = (host.tabs() as? [any ARTabAPI])?.first { $0.liveId == check.handoffLive }
             let tabsWithLive = (host.tabs() as? [any ARTabAPI])?.filter { $0.liveId == check.handoffLive } ?? []
             var mapped: String?
-            if let openedIn, let adapter {
+            if let adapter {
                 mapped = adapter.session.queue.sync { adapter.session.store?.liveTab(item: openedIn.item) }
             }
             var details: [String: Any] = [:]
-            details["space"] = openedIn?.space ?? ""
-            details["item"] = openedIn?.item ?? ""
-            details["row"] = todayRow?.url ?? ""
+            details["space"] = openedIn.space
+            details["item"] = openedIn.item
+            details["row"] = todayRow.url ?? ""
             details["same_live"] = tab != nil
             details["handoff_live"] = check.handoffLive
             details["tabs_with_live"] = tabsWithLive.count
@@ -464,7 +462,7 @@ extension Runtime {
             details["navigation"] = tab.map { Int($0.navigationCount) } ?? -1
             details["shown"] = snapshot.shownSpaceId ?? ""
             check.details["open_in"] = details
-            check.mark("open_in", openedIn != nil && todayRow?.url == check.pageURL && snapshot.shownSpaceId == openedIn?.space)
+            check.mark("open_in", todayRow.url == check.pageURL && snapshot.shownSpaceId == openedIn.space)
             // L2: the live tab is the only tab with that id, and the core maps the row to it.
             check.mark("handoff_live", tab != nil && tabsWithLive.count == 1
                        && mapped == check.handoffLive)
@@ -508,9 +506,10 @@ extension Runtime {
             panel.checkClickRow(controller.model.filteredSpaces.first(where: { $0.title == "Reading" })?.id ?? "")
             browserCheckPhase = 19
         case 19:
-            guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn else {
+            guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn,
+                  let todayRow = row(opened.item) else {
                 if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(); return }
-                wait("menu handoff"); return
+                wait("menu handoff destination row"); return
             }
             let reading = snapshot.spaces.first { $0.title == "Reading" }
             let tab = (host.tabs() as? [any ARTabAPI])?.first { $0.liveId == check.handoffLive }
@@ -522,14 +521,14 @@ extension Runtime {
             var details: [String: Any] = [:]
             details["space"] = opened.space
             details["reading"] = reading?.id ?? ""
-            details["row"] = row(opened.item)?.url ?? ""
+            details["row"] = todayRow.url ?? ""
             details["live"] = tab != nil
             details["handoff_live"] = check.handoffLive
             details["tabs_with_live"] = tabsWithLive.count
             details["mapped_live"] = mapped ?? "nil"
             details["navigation"] = tab.map { Int($0.navigationCount) } ?? -1
             check.details["menu_handoff"] = details
-            check.mark("menu_handoff", opened.space == reading?.id && row(opened.item)?.url == check.pageURL
+            check.mark("menu_handoff", opened.space == reading?.id && todayRow.url == check.pageURL
                        && tab != nil && tab?.navigationCount == 0
                        && tabsWithLive.count == 1 && mapped == check.handoffLive)
             // The profile switch: the Little Window reopens in the chosen profile and the
@@ -589,16 +588,17 @@ extension Runtime {
             controller.bar.checkClickOpen()
             browserCheckPhase = 23
         case 23:
-            guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn else {
+            guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn,
+                  let todayRow = row(opened.item) else {
                 if phaseTicks() > 300 { check.mark("open_button", false); finish(); return }
-                wait("open button handoff"); return
+                wait("open button destination row"); return
             }
             let tab = (host.tabs() as? [any ARTabAPI])?.first { $0.liveId == check.openButtonLive }
             check.details["open_button"] = ["space": opened.space, "item": opened.item,
-                                            "url": row(opened.item)?.url ?? "",
+                                            "url": todayRow.url ?? "",
                                             "live": tab != nil,
                                             "navigation": tab.map { Int($0.navigationCount) } ?? -1]
-            check.mark("open_button", row(opened.item)?.url == check.pageURL && tab != nil
+            check.mark("open_button", todayRow.url == check.pageURL && tab != nil
                        && tab?.navigationCount == 0)
             check.archiveCountBeforePlaceholder = snapshot.archive.count
             openLittleWindow()

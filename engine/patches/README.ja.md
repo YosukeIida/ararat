@@ -16,4 +16,19 @@ genericのパッチはタグ158.0.8127.107-1からバイト単位で同一のま
 
 `ararat/restore-component-updater.patch`は`components/update_client/update_checker.cc`にある`block-requests`のhunkだけを元に戻す．これによりcomponent updaterはネットワーク経由の更新確認を再び実行する．他のhunkはすべて有効のままとする．Google Safe Browsingもビルドに残す．`fix-building-without-safebrowsing`を取り込まず，`engine/args.gn`に`safe_browsing_mode=0`を設定しないためである（いずれの場合もAPIキーは設定していない）．
 
+`ararat/daily-component-updater.patch` は、コンポーネントの自動確認が成功した時刻を Local State に保存し、その時刻から24時間は新たな自動確認を始めない。起動時は既定で2分待つ。Chromium のスイッチで初期待機を変更でき、以後のタイマーはスリープを除く稼働時間の5時間ごとに発火する。成功時刻が未記録か未来にある場合は、次回の発火時に確認する。バッチ全体が失敗した場合は前回の成功時刻を保持する。バッチ全体が成功した場合は、個別のコンポーネントが失敗しても完了時刻を記録し、24時間の経過後に最初のタイマー発火時に再確認する。新規プロファイルで Widevine の初回ダウンロードが失敗すると、保護されたメディアを再生できるまで1日とタイマーの待ち時間がかかることがある。`chrome://components` の「Check for update」からすぐに再試行を要求できる。テストでは偽時計で、個別のコンポーネントが失敗した場合の1日1回の制限、実行中のバッチとの重複防止、再起動、24時間の経過、時計の巻き戻しを確かめる。
+
+`ararat/stop-keyless-safe-browsing-updates.patch` は、キーが未設定を表す `dummytoken` か空文字列の場合に Safe Browsing V4 のローカルリスト更新タイマーを開始しない。Ararat の出荷構成はキーを設定していないため、`dummytoken` が使われる。テストでは偽時計で両方の値を検査し、起動直後、アイドル中、再起動後の URL ローダーへの要求を数える。
+
+`disable-ai`がPDFビューアのSearchify通知を削除するため，その通知を検証するブラウザテストは除外する．
+
+Web Store用のパッチはフレーム保護を復元し，対象のストア拡張機能とポリシーによる修復対象の拡張機能に厳格なコンテンツ検証を適用する．プライベートとゲストのプロファイルでは権限ダイアログの前にインストールを拒否する．操作元のタブを閉じるとダイアログも閉じてインストールを中止する．fixtureとサインアウト状態の実ストア検査では，ポリシーとインストール完了のダイアログを識別し，OmahaのPOSTを観測する．拡張機能の手動更新の結果はSettingsに表示する（`docs/architecture.ja.md`の§9）．
+
+ブランド表示用のパッチは，Web Storeのインストール完了見出しとサインイン案内，macOSの権限説明とファイルの種類，PDFビューア名に製品名を反映し，バージョンページの画像を差し替える．`CHROMIUM_SRC`にパッチ適用前のChromiumソースのパスを指定すると，各コマンドは対応するGRIT翻訳パッチを標準出力に書き出す．
+
+```sh
+uv run --script engine/scripts/webstore-branding-strings.py "$CHROMIUM_SRC"
+uv run --script engine/scripts/product-branding-strings.py "$CHROMIUM_SRC"
+```
+
 `ararat/viewless-bubble-anchor.patch`のもとで，chooserとファイルシステムの復元権限バブルが実行時にどこに出るかは未確認である．外部インストールのエラーダイアログは`BrowserView`を前提としているため，外部インストールをサポートするにはガードまたはパッチが必要である（我々の規則）．

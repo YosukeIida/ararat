@@ -17,8 +17,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   and the checks at each unit's exit. Run `macos/scripts/build-core.sh` in the plain devshell; Xcode's
   environment (README's `xc`) is for `swift` only. A new worktree needs `direnv allow` before a seat
   uses it. Engine scripts need a clean PATH (no `/nix`) and run under `/bin/bash` 3.2:
-  `env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash engine/scripts/<cmd>`. Every engine
-  launch passes `--use-mock-keychain`.
+  `env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash engine/scripts/<cmd>`. Test and check
+  launches use `--use-mock-keychain` with disposable profiles. Normal Preview startup uses its real
+  Safe Storage Keychain item.
 
 ## Next
 

@@ -48,7 +48,7 @@ void WaitForClose(int remaining) {
       g_check_host = nil;
       g_check_view = nil;
     }
-    AraratQuit();
+    AraratQuit(AraratQuitCheck);
     return;
   }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
