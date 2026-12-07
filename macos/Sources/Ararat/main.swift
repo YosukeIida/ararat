@@ -962,6 +962,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var keyboardRestoreWaited = 0
   var keyboardFindOtherItem = ""
   var keyboardFindOtherLive = ""
+  var keyboardFindReopenDeadline: DispatchTime?
   var keyboardFindTeardownText = ""
   var spaceMatrixPhase = 0
   var spaceMatrixNumber = 1
@@ -6055,8 +6056,30 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard replaced["alive"] as? Bool == false, replaced["delivered"] as? Bool == false else { fail("replaced contents retained find reply"); return }
       guard !["stale-background", "pending-before-replace"].contains(find.field.stringValue) else { fail("stale find result after replacement"); return }
       keyboardResults["find_replace_guard"] = true
-      if find.isHidden { send("find", "f", 3) }
+      browserCheckPhase = 1562
+      if find.isHidden {
+        guard let adapter else { fail("missing adapter for Find visibility"); return }
+        let updateFindBar = adapter.onFindBar
+        keyboardFindReopenDeadline = .now() + .milliseconds(500)
+        adapter.onFindBar = { [weak self, weak adapter] state in
+          updateFindBar?(state)
+          guard let self, let deadline = self.keyboardFindReopenDeadline, DispatchTime.now() < deadline,
+                state["visible"] as? Bool == true, state["live"] as? String == self.keyboardFindOtherLive else { return }
+          self.keyboardFindReopenDeadline = nil
+          adapter?.onFindBar = updateFindBar
+        }
+        send("find", "f", 3)
+      }
+    case 1562:
+      if let deadline = keyboardFindReopenDeadline {
+        if DispatchTime.now() >= deadline { fail("find not visible within 500 ms after tab replacement") }
+        return
+      }
+      guard let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.liveId == keyboardFindOtherLive }),
+            host.activeItemId() == keyboardFindOtherItem,
+            let find = container?.findBar else { fail("replacement Find target changed before tab closure"); return }
       guard !find.isHidden else { fail("find not visible before tab closure"); return }
+      guard !screen || find.hasFocus else { fail("find field not first responder before tab closure"); return }
       guard other.checkHoldFindReply("pending-before-close") else { fail("hold closing find reply"); return }
       openCommandBar(.newTab)
       guard let bar = commandPresenter?.controller else { fail("close tab suggestion panel"); return }
