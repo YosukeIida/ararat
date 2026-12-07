@@ -94,6 +94,7 @@ final class PeekCard: NSView {
             nativePage = preview?.view
             if let nativePage {
                 page.addSubview(nativePage)
+                nativePage.isHidden = false
                 nativePage.nextKeyView = back
                 back.nextKeyView = forward
                 forward.nextKeyView = promote

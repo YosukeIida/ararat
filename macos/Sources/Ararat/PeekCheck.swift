@@ -50,8 +50,9 @@ final class PeekCheck {
                                        values: ["conditions": conditions, "error": errorMessage as Any? ?? NSNull(),
                                                 "inactive_pinned_split_click": inactivePinnedSplitClick as Any? ?? NSNull(),
                                                 "focus_waits": focusWaits, "focus_at_timeout": focusAtTimeout as Any? ?? NSNull(),
-                                                "blank_routes": routeTraces.filter { $0["case"] as? String != "same" },
+                                                "blank_routes": routeTraces.filter { ["blank", "shift-blank"].contains($0["case"] as? String ?? "") },
                                                 "same_site_route": routeTraces.first { $0["case"] as? String == "same" } as Any? ?? NSNull(),
+                                                "meeting_routes": routeTraces.filter { $0["case"] as? String == "meeting" },
                                                 "resize_trace": resizeTrace as Any? ?? NSNull(),
                                                 "mouse_down_traces": mouseDownTraces,
                                                 "overlay_error": overlayError as Any? ?? NSNull(),
@@ -85,25 +86,32 @@ final class PeekCheck {
             try click(sourceTab.view, y: 70, flags: .shift)
             try await wait("Shift-click preview loaded") {
                 runtime.peek.checkPresented?.url == base + "shift" &&
-                    runtime.peek.checkPresented?.title == "peek-preview::0:visible" &&
+                    runtime.peek.checkPresented?.title == "peek-preview::0:visible::0" &&
                     runtime.peek.checkPresented?.readyForFocus == true
             }
-            let live = runtime.peek.checkPresented?.liveId
+            guard let live = runtime.peek.checkPresented?.liveId else { throw CheckError(description: "Missing Peek page") }
             conditions["shift_click"] = sourceTab.url == sourceURL &&
                 Set((host.tabs() as? [any ARTabAPI] ?? []).map(\.liveId)).isSubset(of: initialRows.union([sourceTab.liveId]))
             try click(runtime.peek.checkPresented?.view, y: 25, trace: "initial Peek input")
+            try await wait("Peek input received mouse-down") {
+                runtime.peek.checkPresented?.title == "peek-preview::0:visible:input#value:1"
+            }
+            conditions["peek_input_mouse_down"] = true
             try key("k", code: 40, in: host.window())
-            let formAndScroll = "peek-preview:k:420:visible"
-            try await wait("preview form and scroll") { runtime.peek.checkPresented?.title == formAndScroll }
+            let formAndScroll = "peek-preview:k:420:visible:input#value"
+            try await wait("preview form and scroll") { runtime.peek.checkPresented?.title == formAndScroll + ":1" }
 
             _ = try await select(other, url: otherURL, in: runtime)
             try await wait("hidden preview") { runtime.peek.checkPresented == nil }
             conditions["hidden"] = true
             _ = try await select(source, url: sourceURL, in: runtime)
             try await wait("same preview after switch") {
-                runtime.peek.checkPresented?.liveId == live && runtime.peek.checkPresented?.title == formAndScroll
+                runtime.peek.checkPresented?.liveId == live && runtime.peek.checkPresented?.title == formAndScroll + ":1"
             }
             conditions["retained_form_and_scroll"] = true
+            try click(runtime.peek.checkPresented?.view, y: 25, trace: "retained Peek input")
+            try await wait("retained Peek input received mouse-down") { runtime.peek.checkPresented?.title == formAndScroll + ":2" }
+            conditions["retained_peek_input_mouse_down"] = true
             try await wait("unpromoted regular history") {
                 await host.queryHistory("peek").contains { $0["url"] as? String == base + "shift" }
             }
@@ -117,10 +125,16 @@ final class PeekCheck {
                 let matches = tabs(host).filter { $0.itemId == first.id || $0.liveId == live }
                 guard matches.count == 1, let promoted = matches.first, promoted.itemId == first.id else { return false }
                 return promoted.liveId == live && promoted.url == base + "shift" && !promoted.isLoading &&
-                    promoted.title == formAndScroll &&
+                    promoted.title == formAndScroll + ":2" && host.checkPagePresentation(live)["presented"] as? Bool == true &&
                     runtime.peek.checkPresented == nil && space.today.contains { $0.id == source }
             }
             conditions["open_as_tab_same_page"] = true
+            guard let promoted = tabs(host).first(where: { $0.liveId == live }) else {
+                throw CheckError(description: "Missing promoted Peek tab")
+            }
+            try click(promoted.view, y: 25, trace: "promoted Peek input")
+            try await wait("promoted Peek input received mouse-down") { promoted.title == formAndScroll + ":3" }
+            conditions["promoted_tab_receives_mouse_down"] = true
 
             try await pinSource(source, in: runtime)
             let pinnedTab = try await select(source, url: sourceURL, in: runtime)
@@ -400,21 +414,10 @@ final class PeekCheck {
             try key("\u{1b}", code: 53, in: window)
             try await wait("dismiss after route") { runtime.peek.checkPresented == nil }
         }
-        func foreground(_ url: String, from tab: any ARTabAPI, flags: NSEvent.ModifierFlags) async throws {
-            let original = tab.url
-            let existing = Set(tabs(host).map(\.liveId))
-            try click(tab.view, y: 70, flags: flags)
-            try await wait("foreground tab for \(url)") {
-                tabs(host).contains { !existing.contains($0.liveId) && $0.url == url &&
-                    $0.itemId != nil && host.activeItemId() == $0.itemId }
-            }
-            guard runtime.peek.checkPresented == nil, tab.url == original else {
-                throw CheckError(description: "Foreground tab changed its source or left a Peek")
-            }
-        }
-
         func traceClick(_ name: String, from tab: any ARTabAPI, to destination: String, flags: NSEvent.ModifierFlags = [],
                         milestone: String, until ready: () -> Bool) async throws {
+            let shifted = flags.contains(.shift)
+            let step = name == "meeting" ? (shifted ? "Meet Shift-click" : "Meet click") : name
             let existing = Set(tabs(host).map(\.liveId))
             let childCount = runtime.children.count
             let requestCount = fixtureServer.peekRouteRequests().count
@@ -433,6 +436,7 @@ final class PeekCheck {
                 }
                 var result = focusSnapshot(window: window, tab: tab)
                 result["case"] = name
+                result["shift_click"] = shifted
                 result["destination"] = destination
                 result["before_click"] = beforeClick
                 result["original"] = row(tab) as Any? ?? NSNull()
@@ -458,14 +462,28 @@ final class PeekCheck {
                 clickPoint = point
                 clickHit = hitChain(from: nativeHit(at: point, in: window))
             }
-            try click(tab.view, y: 70, flags: flags, trace: name)
+            try click(tab.view, y: 70, flags: flags, trace: step)
             try await wait(milestone, onTimeout: snapshot) { ready() }
-            if name == "same" {
-                try await wait("same-site trusted link click recorded", onTimeout: snapshot) {
+            if name == "same" || name == "meeting" {
+                try await wait("\(step) trusted link click recorded", onTimeout: snapshot) {
                     fixtureServer.peekRouteRequests().dropFirst(requestCount).contains {
-                        $0.hasPrefix("POST /peek/route-click?mode=same&target=link&trusted=true&")
+                        $0.hasPrefix("POST /peek/route-click?mode=\(name)&target=link&trusted=true&") &&
+                            $0.contains("&shift=\(shifted) ")
                     }
                 }
+            }
+        }
+
+        func foreground(_ url: String, from tab: any ARTabAPI, flags: NSEvent.ModifierFlags) async throws {
+            let original = tab.url
+            let existing = Set(tabs(host).map(\.liveId))
+            let step = flags.contains(.shift) ? "Meet Shift-click" : "Meet click"
+            try await traceClick("meeting", from: tab, to: url, flags: flags, milestone: "\(step) opens a foreground tab") {
+                tabs(host).contains { !existing.contains($0.liveId) && $0.url == url &&
+                    $0.itemId != nil && host.activeItemId() == $0.itemId }
+            }
+            guard runtime.peek.checkPresented == nil, tab.url == original else {
+                throw CheckError(description: "\(step) changed its source or left a Peek")
             }
         }
 
@@ -547,8 +565,13 @@ final class PeekCheck {
         let beforeUnload = try await fixture("beforeunload")
         try await open(base + "beforeunload", from: beforeUnload, flags: .shift)
         guard let guarded = runtime.peek.checkPresented else { throw CheckError(description: "Missing beforeunload page") }
-        try click(guarded.view, y: 70)
-        try await waitForFocus("beforeunload armed", tab: { beforeUnload }) { guarded.title == "peek-beforeunload:armed" }
+        try await wait("beforeunload fixture rendered") { guarded.title == "peek-beforeunload:ready" }
+        try click(guarded.view, y: 70, trace: "arm beforeunload")
+        try await wait("beforeunload armed", onTimeout: {
+            var state = focusSnapshot(window: window, tab: beforeUnload)
+            state["peek_title"] = guarded.title
+            return state
+        }) { window.isKeyWindow && guarded.title == "peek-beforeunload:armed:button#edit" }
         for accept in [false, true] {
             try key("\u{1b}", code: 53, in: window)
             try await wait("beforeunload dialog") { guarded.hasModalDialog }

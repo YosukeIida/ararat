@@ -56,8 +56,11 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/webauthn", "runCreate"),
         ("/peek/source", "observeFocus('peek-source', source)"),
         ("/peek/route?case=keyboard", "observeFocus('peek-link', link)"),
-        ("/peek/route?case=blank", "'peek-blank', link)"),
+        ("/peek/route?case=blank", "'peek-blank' : 'peek-link'"),
         ("/peek/route?case=same", "navigator.sendBeacon('/peek/route-click?'"),
+        ("/peek/route?case=meeting", "shift: event.shiftKey"),
+        ("/peek/shift", "mouseDownTarget, mouseDownCount"),
+        ("/peek/beforeunload", "'peek-beforeunload:armed:' + mouseDownTarget"),
         ("/peek/layers", "id=\"resize\""),
         ("/peek/layers", "++mouseDownCount"),
         ("/peek/layers", "requestMIDIAccess({sysex: true})"),
@@ -67,7 +70,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(body.contains(marker))
     }
 
-    let clickPath = "/peek/route-click?mode=same&target=link&trusted=true"
+    let clickPath = "/peek/route-click?mode=meeting&target=link&trusted=true&shift=true"
     var click = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)\(clickPath)")))
     click.httpMethod = "POST"
     let (_, receipt) = try await session.data(for: click)

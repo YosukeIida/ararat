@@ -84,10 +84,19 @@ final class PromptFixtureServer {
     <input id="value" autofocus>
     <script>
       const input = document.getElementById('value')
+      let mouseDownTarget = ''
+      let mouseDownCount = 0
       function update() {
         if (document.readyState !== 'complete') return
-        document.title = ['peek-preview', input.value, Math.round(scrollY), document.visibilityState].join(':')
+        document.title = ['peek-preview', input.value, Math.round(scrollY), document.visibilityState,
+          mouseDownTarget, mouseDownCount].join(':')
       }
+      document.addEventListener('mousedown', event => {
+        const target = event.target
+        mouseDownTarget = target.localName + (target.id ? '#' + target.id : '')
+        ++mouseDownCount
+        update()
+      }, true)
       input.oninput = () => { scrollTo(0, 420); update() }
       addEventListener('scroll', update)
       document.addEventListener('visibilitychange', update)
@@ -138,11 +147,11 @@ final class PromptFixtureServer {
         link.href = '/peek/' + mode
         if (mode === 'layers') observeFocus('peek-link', link)
       }
-      if (mode === 'blank' || mode === 'shift-blank' || mode === 'same') {
-        observeFocus(mode === 'same' ? 'peek-link' : 'peek-blank', link)
+      if (mode === 'blank' || mode === 'shift-blank' || mode === 'same' || mode === 'meeting') {
+        observeFocus(link.target === '_blank' ? 'peek-blank' : 'peek-link', link)
         document.addEventListener('click', event => {
           const fields = new URLSearchParams({mode, target: event.target.id || event.target.localName,
-            trusted: event.isTrusted, href: link.href, disposition: link.target})
+            trusted: event.isTrusted, href: link.href, disposition: link.target, shift: event.shiftKey})
           navigator.sendBeacon('/peek/route-click?' + fields)
         }, true)
       }
@@ -302,7 +311,21 @@ final class PromptFixtureServer {
           body = """
             <!doctype html><title>peek-beforeunload</title>
             <style>button{position:absolute;top:52px;left:12px;width:140px;padding:8px}</style>
-            <button onclick="onbeforeunload = event => event.preventDefault(); document.title += ':armed'">Edit page</button>
+            <button id="edit">Edit page</button>
+            <script>
+              const edit = document.querySelector('#edit')
+              let mouseDownTarget = ''
+              document.addEventListener('mousedown', event => {
+                const target = event.target
+                mouseDownTarget = target.localName + (target.id ? '#' + target.id : '')
+                document.title = 'peek-beforeunload:mouse-down:' + mouseDownTarget
+              }, true)
+              edit.onclick = () => {
+                window.onbeforeunload = event => event.preventDefault()
+                document.title = 'peek-beforeunload:armed:' + mouseDownTarget
+              }
+              requestAnimationFrame(() => requestAnimationFrame(() => { document.title = 'peek-beforeunload:ready' }))
+            </script>
             """
         case "/peek/close":
           status = "200 OK"; headers = ""

@@ -150,8 +150,9 @@ meeting, context-menu, ordinary-tab, modifier, and disabled-switch routes.
 The check also exercises redirects, scripted clicks and popups, a download,
 `window.close()`, beforeunload cancellation and confirmation, Peek in fullscreen,
 and Little Window Shift-click. The first Shift-click waits for the preview's
-load to complete, verifies a title change after typing, and checks the same
-live page and strip identity after promotion. The check also covers promotion
+load to complete and verifies that its input receives a mouse-down before
+typing. It checks the same live page and strip identity after promotion, then
+verifies another mouse-down in the promoted tab. The check also covers promotion
 during a pending load, rollback after a source close, form
 and scroll retention, source focus, source archive, and normal and private
 history. It resizes the window with Peek open, verifies that the veil consumes
@@ -172,9 +173,11 @@ DOM `mousedown`. Missing observations are JSON null. A key-window timeout
 also includes the shared `window_focus_at_failure` and `post_event_access`
 diagnostics.
 
-`blank_routes` and `same_site_route` record the rendered source and its native
-click target, the fixture's click and destination requests, the original and
-active strip tabs, any new tabs or windows, and the Peek URL and first paint.
+`blank_routes`, `same_site_route`, and `meeting_routes` record the rendered
+source and its native click target, the fixture's click and destination
+requests, the original and active strip tabs, any new tabs or windows, and
+the Peek URL and first paint. The meeting trace distinguishes plain and
+Shift-clicks.
 `resize_trace` records the requested window frame, the geometry and native hit
 before and after resizing, and the DOM elements that received both probe clicks.
 `mouse_down_traces` records the expected and actual AppKit recipients for the
