@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::model::{Appearance, Hlc, Id, Item, ItemKind, Lifecycle, Look, LookColor, Membership, Orientation, Profile, Space, Workspace};
+use crate::model::{Appearance, Hlc, Id, Item, ItemKind, Lifecycle, Look, LookColor, Membership, Orientation, Profile, ProfileName, Space, Workspace};
 use crate::order::key_between;
 use crate::routing::{Destination, MatchStyle, Rule, Routing, SpaceTarget, UrlCondition};
 
@@ -48,7 +48,7 @@ pub struct ImportReport {
 
 type Result<T> = std::result::Result<T, ImportError>;
 
-pub fn arc_sidebar(json: &str, windows_json: Option<&str>, key_bindings_json: Option<&str>, link_routing_json: Option<&str>, owner: Option<Profile>) -> Result<(Workspace, ImportReport)> {
+pub fn arc_sidebar(json: &str, windows_json: Option<&str>, key_bindings_json: Option<&str>, link_routing_json: Option<&str>, owner: Option<Profile>, local_state_json: Option<&str>) -> Result<(Workspace, ImportReport)> {
     let root: Value = serde_json::from_str(json).map_err(|e| ImportError(e.to_string()))?;
     let container = root["sidebar"]["containers"]
         .as_array()
@@ -138,7 +138,22 @@ pub fn arc_sidebar(json: &str, windows_json: Option<&str>, key_bindings_json: Op
             }
         }
     }
-    let mut workspace = Workspace { spaces, items, ..Workspace::default() };
+    let profile_names = local_state_json
+        .and_then(|json| serde_json::from_str::<Value>(json).ok())
+        .and_then(|state| state.pointer("/profile/info_cache")?.as_object().cloned())
+        .into_iter().flatten()
+        .filter(|(directory, entry)| {
+            entry.is_object()
+                && !matches!(directory.as_str(), "" | "." | ".." | "Guest Profile" | "System Profile")
+                && !directory.contains(['/', '\\', '\0'])
+        })
+        .map(|(directory, entry)| {
+            let name = entry["name"].as_str().map(str::trim).filter(|name| !name.is_empty())
+                .unwrap_or(&directory).to_owned();
+            (directory, ProfileName { name, user_renamed: false })
+        })
+        .collect();
+    let mut workspace = Workspace { spaces, items, profile_names, ..Workspace::default() };
     // Arc's file is not trusted to be a tree; a cycle would make every later walk loop.
     workspace.repair_tree();
     workspace.check_tree().map_err(|e| err(&format!("sidebar is not a tree after repair: {e}")))?;
@@ -290,6 +305,15 @@ fn window_pairs<'a>(value: &'a Value, report: &mut ImportReport) -> Vec<(Id, &'a
         let Some(id) = pair[0].as_str() else { report.malformed_window_entries += 1; return None; };
         Some((id.to_string(), &pair[1]))
     }).collect()
+}
+
+pub fn space_favicon_pages<'a>(workspace: &'a Workspace, space: &Space) -> Vec<&'a str> {
+    space.favorites.iter().chain([&space.pinned, &space.today])
+        .flat_map(|container| workspace.outline_entries(container))
+        .filter_map(|(_, item, _)| match &item.kind {
+            ItemKind::Tab { url, .. } if matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) => Some(url.as_str()),
+            _ => None,
+        }).collect()
 }
 
 fn arc_date(value: &Value, now: u64) -> Option<u64> {

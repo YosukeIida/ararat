@@ -13,6 +13,8 @@
 #include <vector>
 #include <unistd.h>
 
+#include "ararat/core/ararat_arc_favicons.h"
+#include "ararat/core/ararat_arc_history.h"
 #include "ararat/core/ararat_browser_window.h"
 #include "ararat/core/ararat_capture.h"
 #include "ararat/core/ararat_downloads.h"
@@ -28,17 +30,20 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/ref_counted_memory.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/i18n/rtl.h"
 #include "base/observer_list.h"
 #include "base/process/process.h"
 #include "base/scoped_observation.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
@@ -62,7 +67,11 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_backend.h"
+#include "components/history/core/browser/history_database.h"
+#include "components/history/core/browser/history_service_observer.h"
 #include "components/history/core/browser/history_types.h"
+#include "components/history/core/browser/url_database.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
@@ -82,6 +91,8 @@
 #include "chrome/browser/extensions/commands/command_service.h"
 #include "chrome/browser/extensions/extension_commands_global_registry.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
+#include "chrome/browser/extensions/updater/extension_updater.h"
+#include "components/crx_file/crx_verifier.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
 #include "chrome/browser/chrome_browser_application_mac.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
@@ -166,12 +177,15 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/management_policy.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "extensions/common/manifest.h"
+#include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_host_registry.h"
 #include "components/remote_cocoa/common/native_widget_ns_window.mojom.h"
@@ -393,6 +407,108 @@ struct HostedProfile : ProfileObserver {
   PrefChangeRegistrar registrar;
   base::ScopedObservation<Profile, ProfileObserver> observation{this};
 };
+
+class SavedFaviconObservations : public history::HistoryServiceObserver {
+ public:
+  void Observe(history::HistoryService* service,
+               const history::HistoryService::FaviconsChangedCallback& callback) {
+    if (observations_.IsObservingSource(service)) {
+      return;
+    }
+    observations_.AddObservation(service);
+    subscriptions_.emplace(service, service->AddFaviconsChangedCallback(callback));
+  }
+
+  void HistoryServiceBeingDeleted(history::HistoryService* service) override {
+    subscriptions_.erase(service);
+    observations_.RemoveObservation(service);
+  }
+
+ private:
+  base::ScopedMultiSourceObservation<history::HistoryService,
+                                     history::HistoryServiceObserver>
+      observations_{this};
+  std::map<history::HistoryService*, base::CallbackListSubscription> subscriptions_;
+};
+
+void SaveArcFavicons(const base::FilePath& marker,
+                     NSArray<NSString*>* page_urls,
+                     void (^completion)(BOOL),
+                     favicon_base::FaviconUsageDataList icons,
+                     Profile* profile) {
+  auto* service = profile && profile->IsRegularProfile()
+                      ? HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::IMPLICIT_ACCESS)
+                      : nullptr;
+  if (!service) {
+    completion(NO);
+    return;
+  }
+  std::set<GURL> workspace_urls;
+  for (NSString* value in page_urls) {
+    GURL url(base::SysNSStringToUTF8(value));
+    if (url.SchemeIsHTTPOrHTTPS()) {
+      workspace_urls.insert(std::move(url));
+    }
+  }
+  service->ScheduleDBTaskForUI(base::BindOnce(
+      [](const base::FilePath& marker, const std::set<GURL>& workspace_urls,
+         const favicon_base::FaviconUsageDataList& icons,
+         base::OnceCallback<void(BOOL)> done, history::HistoryBackend* backend,
+         history::URLDatabase*) {
+        const bool saved =
+            backend->SetImportedFaviconsForWorkspace(icons, workspace_urls);
+        std::move(done).Run(saved && (marker.empty() || base::WriteFile(marker, "")));
+      },
+      marker, std::move(workspace_urls), std::move(icons),
+      base::BindPostTaskToCurrentDefault(base::BindOnce(completion))));
+}
+
+struct ArcHistoryFiles {
+  std::optional<history::URLRows> visits;
+  std::optional<favicon_base::FaviconUsageDataList> icons;
+};
+
+void SaveArcHistory(ArcHistoryFiles files,
+                    void (^completion)(ARArcHistoryImportStatus, ARArcHistoryImportCounts),
+                    Profile* profile) {
+  auto* service = profile && profile->IsRegularProfile() && !profile->IsOffTheRecord()
+                      ? HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS)
+                      : nullptr;
+  if (!service) {
+    completion(ARArcHistoryImportStatusStoreUnavailable, {});
+    return;
+  }
+  auto [done, dropped] = base::SplitOnceCallback(
+      base::BindPostTaskToCurrentDefault(base::BindOnce(completion)));
+  base::ScopedClosureRunner on_drop(base::BindOnce(
+      std::move(dropped), ARArcHistoryImportStatusStoreUnavailable,
+      ARArcHistoryImportCounts{}));
+  service->ScheduleDBTaskForUI(base::BindOnce(
+      [](ArcHistoryFiles files,
+         base::OnceCallback<void(ARArcHistoryImportStatus, ARArcHistoryImportCounts)> done,
+         base::ScopedClosureRunner on_drop, history::HistoryBackend* backend,
+         history::URLDatabase* db) {
+        if (!db) {
+          return;
+        }
+        on_drop.ReplaceClosure({});
+        // RunDBTask supplies its HistoryDatabase here. HistoryBackend::db() is test-only.
+        auto& history_db = static_cast<history::HistoryDatabase&>(*db);
+        auto result = ararat::AddArcHistoryVisits(*backend, history_db, *files.visits);
+        if (files.icons && !result.page_urls.empty()) {
+          for (auto& icon : *files.icons) {
+            std::erase_if(icon.urls, [&](const GURL& url) {
+              return !result.page_urls.contains(url);
+            });
+          }
+          backend->SetImportedFaviconsForWorkspace(*files.icons, {});
+        }
+        const auto status = result.succeeded ? ARArcHistoryImportStatusImported
+                                             : ARArcHistoryImportStatusStoreUnavailable;
+        std::move(done).Run(status, {result.added, result.existing, result.expired});
+      },
+      std::move(files), std::move(done), std::move(on_drop)));
+}
 
 NSUInteger g_check_page_only_save_count = 0;
 
@@ -872,7 +988,7 @@ void AraratOpenOffTheRecordURLs(Profile* profile, NSArray* urls) {
     NSURL* url = entry[@"url"];
     if (!url) continue;
     NavigateParams params(browser, GURL(url.absoluteString.UTF8String), ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = WindowOpenDisposition::kNewForegroundTab;
     if ([entry[@"untrusted"] boolValue]) params.initiator_origin = url::Origin();
     Navigate(&params);
   }
@@ -1683,6 +1799,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   base::CallbackListSubscription search_loaded_subscription_;
   base::CancelableTaskTracker history_queries_;
   base::CancelableTaskTracker favicon_queries_;
+  SavedFaviconObservations saved_favicon_observations_;
   BOOL workspace_page_hidden_;
   BOOL workspace_remote_;
   NSMutableDictionary<NSValue*, ARTab*>* tabs_;
@@ -2528,14 +2645,14 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
   NavigateParams params(browser_, GURL(url.UTF8String), ui::PAGE_TRANSITION_LINK);
   params.source_contents = browser_->GetTabStripModel()->GetActiveWebContents();
-  if ([disposition isEqualToString:@"current"]) params.disposition = WindowOpenDisposition::CURRENT_TAB;
-  else if ([disposition isEqualToString:@"foreground"]) params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
-  else if ([disposition isEqualToString:@"background"]) params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+  if ([disposition isEqualToString:@"current"]) params.disposition = WindowOpenDisposition::kCurrentTab;
+  else if ([disposition isEqualToString:@"foreground"]) params.disposition = WindowOpenDisposition::kNewForegroundTab;
+  else if ([disposition isEqualToString:@"background"]) params.disposition = WindowOpenDisposition::kNewBackgroundTab;
   else if ([screen isEqualToString:@"password-prompt"] && [disposition isEqualToString:@"private"])
-    params.disposition = WindowOpenDisposition::OFF_THE_RECORD;
-  else if ([disposition isEqualToString:@"split"]) params.disposition = WindowOpenDisposition::NEW_SPLIT_VIEW;
-  else if ([disposition isEqualToString:@"window"]) params.disposition = WindowOpenDisposition::NEW_WINDOW;
-  else if ([disposition isEqualToString:@"popup"]) params.disposition = WindowOpenDisposition::NEW_POPUP;
+    params.disposition = WindowOpenDisposition::kOffTheRecord;
+  else if ([disposition isEqualToString:@"split"]) params.disposition = WindowOpenDisposition::kNewSplitView;
+  else if ([disposition isEqualToString:@"window"]) params.disposition = WindowOpenDisposition::kNewWindow;
+  else if ([disposition isEqualToString:@"popup"]) params.disposition = WindowOpenDisposition::kNewPopup;
   else return;
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate begin\n");
@@ -2543,6 +2660,59 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "menu")
     std::fprintf(stderr, "ararat-trace: menu navigate end\n");
 }
+- (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier {
+  const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
+  if ((check != "webstore-fixture" && check != "webstore-live") || !browser_) return @{};
+  auto* registry = extensions::ExtensionRegistry::Get(browser_->GetProfile());
+  const auto* installed = registry->GetInstalledExtension(identifier.UTF8String);
+  auto* prefs = extensions::ExtensionPrefs::Get(browser_->GetProfile());
+  return @{@"installed": @(installed != nullptr),
+           @"from_store": @(installed && installed->from_webstore()),
+           @"automatic_updates_disabled": @(!extensions::ExtensionUpdater::Get(browser_->GetProfile())->enabled()),
+           @"corrupted": @(installed && prefs->HasDisableReason(
+               installed->id(), extensions::disable_reason::DISABLE_CORRUPTED)),
+           @"enabled": @(registry->enabled_extensions().Contains(identifier.UTF8String))};
+}
+
+- (void)checkCloseWebStoreTab {
+  auto* command = base::CommandLine::ForCurrentProcess();
+  if (!browser_ || command->GetSwitchValueASCII("ararat-check") != "webstore-fixture" ||
+      command->GetSwitchValueASCII("ararat-webstore-case") != "close") return;
+  auto* strip = browser_->GetTabStripModel();
+  auto* tab = strip->GetActiveWebContents();
+  if (tab && tab->GetLastCommittedURL() == GURL(command->GetSwitchValueASCII("apps-gallery-url")))
+    strip->CloseWebContentsAt(strip->active_index(), TabCloseTypes::CLOSE_NONE);
+}
+
+- (void)checkReadWebStoreWorker:(NSString*)identifier {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if (!browser_ || command->GetSwitchValueASCII("ararat-check") != "webstore-fixture" ||
+      command->GetSwitchValueASCII("ararat-webstore-case") != "corrupt") return;
+  auto* registry = extensions::ExtensionRegistry::Get(browser_->GetProfile());
+  const auto* extension = registry->GetInstalledExtension(identifier.UTF8String);
+  if (!extension || !extensions::BackgroundInfo::IsServiceWorkerBased(extension)) return;
+  const auto& url = extensions::BackgroundInfo::GetBackgroundServiceWorkerScriptURL(extension);
+  [self checkNavigate:base::SysUTF8ToNSString(url.spec()) disposition:@"current"];
+}
+
+- (void)checkWebStoreFixtureProof:(NSString*)identifier completion:(void (^)(BOOL))completion {
+  const auto* command = base::CommandLine::ForCurrentProcess();
+  if (command->GetSwitchValueASCII("ararat-check") != "webstore-fixture") {
+    completion(NO);
+    return;
+  }
+  auto path = command->GetSwitchValuePath("user-data-dir").DirName().Append("extension.crx");
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock()},
+      base::BindOnce([](const base::FilePath& path, const std::string& expected_id) {
+        std::string crx_id;
+        return crx_file::Verify(path, crx_file::VerifierFormat::CRX3_WITH_PUBLISHER_PROOF,
+                                {}, {}, nullptr, &crx_id, nullptr) ==
+                   crx_file::VerifierResult::OK_FULL && crx_id == expected_id;
+      }, std::move(path), base::SysNSStringToUTF8(identifier)),
+      base::BindOnce(^(bool valid) { completion(valid); }));
+}
+
 - (void)checkCreateDeferredBrowsers {
   if (!browser_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") != "deferred") return;
   Profile* profile = browser_->GetProfile();
@@ -3266,7 +3436,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (void)checkCreateIncognito {
   const auto screen = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen");
   const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
-  if ((IsProfileCheck() || check == "search-suggestions" || screen == "tab-switcher") && browser_)
+  if ((IsProfileCheck() || check == "search-suggestions" ||
+       (check == "webstore-fixture" &&
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-webstore-case") == "private") ||
+       screen == "tab-switcher") && browser_)
     chrome::NewIncognitoWindow(browser_->GetProfile());
 }
 
@@ -3305,7 +3478,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (void)checkNavigateOffTheRecord {
   if (!IsProfileCheck() || !browser_) return;
   NavigateParams params(browser_, GURL("data:text/html,<title>ararat-otr-navigation</title>"), ui::PAGE_TRANSITION_LINK);
-  params.disposition = WindowOpenDisposition::OFF_THE_RECORD;
+  params.disposition = WindowOpenDisposition::kOffTheRecord;
   Navigate(&params);
 }
 
@@ -3546,7 +3719,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   GURL parsed(url.UTF8String);
   if (!parsed.is_valid()) return NO;
   NavigateParams params(browser, parsed, external ? ui::PAGE_TRANSITION_AUTO_TOPLEVEL : ui::PAGE_TRANSITION_TYPED);
-  params.disposition = WindowOpenDisposition::NEW_POPUP;
+  params.disposition = WindowOpenDisposition::kNewPopup;
   params.user_gesture = true;
   if (untrusted) params.initiator_origin = url::Origin();
   if (external) {
@@ -3924,7 +4097,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   content::WebContents* contents = nullptr;
   if (external) {
     NavigateParams params(target, parsed_url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = WindowOpenDisposition::kNewForegroundTab;
     if (untrusted) params.initiator_origin = url::Origin();
     params.web_app_navigation_data.emplace();
     params.web_app_navigation_data->SetNavigationCapturingForceOff(true);
@@ -4742,12 +4915,178 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     completion(nil);
     return YES;
   }
-  return service->GetFaviconImageForPageURL(
-             page_url,
-             base::BindOnce(^(const favicon_base::FaviconImageResult& result) {
-               completion(result.image.IsEmpty() ? nil : result.image.ToNSImage());
+  auto* history = HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::IMPLICIT_ACCESS);
+  if (history) {
+    __weak ARWindowHost* weak_host = self;
+    saved_favicon_observations_.Observe(history, base::BindRepeating(^(
+        const std::set<GURL>& page_urls, const GURL&) {
+      ARWindowHost* host = weak_host;
+      id<ARWindowHostDelegate> delegate = host.delegate;
+      if (page_urls.empty() ||
+          ![delegate respondsToSelector:@selector(windowHost:savedFaviconsChangedForProfile:changedHosts:)]) {
+        return;
+      }
+      NSMutableSet<NSString*>* hosts = [NSMutableSet set];
+      for (const GURL& changed_url : page_urls) {
+        if (changed_url.has_host()) {
+          [hosts addObject:base::SysUTF8ToNSString(changed_url.HostNoBracketsPiece())];
+        }
+      }
+      if (hosts.count) {
+        [delegate windowHost:host savedFaviconsChangedForProfile:directory changedHosts:hosts];
+      }
+    }));
+  }
+  return service->GetRawFaviconForPageURL(
+             page_url, {favicon_base::IconType::kFavicon},
+             /*desired_size_in_pixel=*/0, /*fallback_to_host=*/true,
+             base::BindOnce(^(const favicon_base::FaviconRawBitmapResult& result) {
+               if (!result.is_valid()) {
+                 completion(nil);
+                 return;
+               }
+               NSData* png = [NSData dataWithBytes:result.bitmap_data->front()
+                                           length:result.bitmap_data->size()];
+               completion([[NSImage alloc] initWithData:png]);
              }),
              &favicon_queries_) != base::CancelableTaskTracker::kBadTaskId;
+}
+
+- (void)importArcHistoryFrom:(NSString*)arcDirectory
+             profileDirectory:(NSString*)directory
+                 createProfile:(BOOL)createProfile
+                   completion:(void (^)(ARArcHistoryImportStatus, ARArcHistoryImportCounts))completion {
+  DCHECK([NSThread isMainThread]);
+  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  const base::FilePath name(base::SysNSStringToUTF8(directory));
+  const base::FilePath arc(base::SysNSStringToUTF8(arcDirectory));
+  if (!manager || [self isPrivateWindow] || [self isClosing] || closing_all_ ||
+      name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
+      name.BaseName() != name || name.value() == "." || !arc.IsAbsolute() ||
+      arc.ReferencesParent()) {
+    completion(ARArcHistoryImportStatusStoreUnavailable, {});
+    return;
+  }
+  const auto source = arc.AppendASCII("User Data").Append(name);
+  const auto target = manager->user_data_dir().Append(name);
+  if (!base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+          base::BindOnce([](const base::FilePath& source) {
+            auto visits = ararat::ReadArcHistory(source.AppendASCII("History"));
+            auto icons = visits && !visits->empty()
+                             ? ararat::ReadArcFavicons(source.AppendASCII("Favicons"))
+                             : std::nullopt;
+            return ArcHistoryFiles{std::move(visits), std::move(icons)};
+          }, source),
+          base::BindOnce(^(ArcHistoryFiles files) {
+            auto* profiles = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+            if (!files.visits) {
+              completion(ARArcHistoryImportStatusUnreadable, {});
+              return;
+            }
+            if (!profiles || browser_shutdown::IsTryingToQuit()) {
+              completion(ARArcHistoryImportStatusStoreUnavailable, {});
+              return;
+            }
+            auto save = base::BindOnce(&SaveArcHistory, std::move(files), completion);
+            if (auto* profile = profiles->GetProfileByPath(target)) {
+              std::move(save).Run(profile);
+            } else if (createProfile) {
+              profiles->CreateProfileAsync(target, std::move(save));
+            } else {
+              profiles->LoadProfileByPath(target, /*incognito=*/false, std::move(save));
+            }
+          }))) {
+    completion(ARArcHistoryImportStatusStoreUnavailable, {});
+  }
+}
+
+- (void)importArcFaviconsFrom:(NSString*)arcDirectory
+             profileDirectory:(NSString*)directory
+                     pageURLs:(NSArray<NSString*>*)pageURLs
+                     backfill:(BOOL)backfill
+                   completion:(void (^)(BOOL))completion {
+  DCHECK([NSThread isMainThread]);
+  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  base::FilePath name(base::SysNSStringToUTF8(directory));
+  base::FilePath arc(base::SysNSStringToUTF8(arcDirectory));
+  if (!manager || [self isPrivateWindow] || [self isClosing] || closing_all_ ||
+      name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
+      name.BaseName() != name || name.value() == "." || !arc.IsAbsolute() ||
+      arc.ReferencesParent()) {
+    completion(NO);
+    return;
+  }
+  const auto source = arc.AppendASCII("User Data").Append(name).AppendASCII("Favicons");
+  const auto target = manager->user_data_dir().Append(name);
+  const auto marker = target.AppendASCII("Ararat Arc Favicons Imported");
+  if (!base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+          base::BindOnce(
+              [](const base::FilePath& source, const base::FilePath& marker,
+                 bool backfill) -> std::optional<favicon_base::FaviconUsageDataList> {
+                if ((backfill && base::PathExists(marker)) || !base::PathExists(source)) {
+                  return std::nullopt;
+                }
+                return ararat::ReadArcFavicons(source);
+              },
+              source, marker, backfill),
+          base::BindOnce(^(std::optional<favicon_base::FaviconUsageDataList> icons) {
+            auto* profiles = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+            if (!icons || !profiles || browser_shutdown::IsTryingToQuit()) {
+              completion(NO);
+              return;
+            }
+            auto import = base::BindOnce(&SaveArcFavicons, marker, pageURLs,
+                                         completion, std::move(*icons));
+            if (auto* profile = profiles->GetProfileByPath(target)) {
+              std::move(import).Run(profile);
+            } else if (pageURLs.count == 0) {
+              profiles->LoadProfileByPath(target, /*incognito=*/false, std::move(import));
+            } else {
+              profiles->CreateProfileAsync(target, std::move(import));
+            }
+          }))) {
+    completion(NO);
+  }
+}
+
+- (void)checkFaviconHistoryRowsForPageURLs:(NSArray<NSString*>*)urls
+                         profileDirectory:(NSString*)directory
+                               completion:(void (^)(NSInteger))completion {
+  auto* args = base::CommandLine::ForCurrentProcess();
+  if (args->GetSwitchValueASCII("ararat-check") != "onboarding" ||
+      !args->HasSwitch("ararat-arc-favicons") || [self isPrivateWindow]) {
+    completion(-1);
+    return;
+  }
+  auto* window = core_->windowForProfile(base::SysNSStringToUTF8(directory));
+  auto* service = window && !window->browser()->IsDeleteScheduled()
+                      ? HistoryServiceFactory::GetForProfile(window->browser()->GetProfile(),
+                                                            ServiceAccessType::IMPLICIT_ACCESS)
+                      : nullptr;
+  if (!service) {
+    completion(-1);
+    return;
+  }
+  std::vector<GURL> pages;
+  for (NSString* url in urls) {
+    pages.emplace_back(base::SysNSStringToUTF8(url));
+  }
+  service->ScheduleDBTaskForUI(base::BindOnce(
+      [](const std::vector<GURL>& pages, base::OnceCallback<void(NSInteger)> done,
+         history::HistoryBackend*, history::URLDatabase* db) {
+        NSInteger rows = 0;
+        if (db) {
+          for (const GURL& page : pages) {
+            if (db->GetRowForURL(page, nullptr)) {
+              ++rows;
+            }
+          }
+        }
+        std::move(done).Run(db ? rows : -1);
+      },
+      std::move(pages), base::BindPostTaskToCurrentDefault(base::BindOnce(completion))));
 }
 
 - (double)checkZoomLevel {

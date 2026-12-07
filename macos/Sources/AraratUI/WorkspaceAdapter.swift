@@ -69,21 +69,48 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         }, completion: completion)
     }
 
-    func importArc(files: ArcImportFiles, completion: @escaping Completion<ImportReport>) {
+    func prepareArcImport(directory: URL, completion: @escaping Completion<PreparedArcImport>) {
+        enqueue({
+            guard !self.isPrivate else { throw CoreError.Import(message: "Import requires a regular window.") }
+            let files = try ArcImportFiles(directory: directory)
+            let preview = try files.preview()
+            let store = try self.opened()
+            return PreparedArcImport(files: files, preview: preview,
+                                     existingProfiles: try store.arcFaviconBackfill(sidebar: files.sidebar),
+                                     snapshot: store.snapshot(windowId: self.windowID))
+        }, completion: completion)
+    }
+
+    func importArc(files: ArcImportFiles, completion: @escaping Completion<ImportResult>) {
         enqueue({
             guard !self.isPrivate else { throw CoreError.Import(message: "Import requires a regular window.") }
             let store = try self.opened()
             do {
-                let result = try store.importArcSidebar(windowId: self.windowID, json: files.sidebar,
-                                                        windowsJson: files.windows, keyBindingsJson: files.keyBindings,
-                                                        linkRoutingJson: files.routing, ownerProfile: nil)
-                return result.report
+                return try store.importArcSidebar(windowId: self.windowID, json: files.sidebar,
+                                                  windowsJson: files.windows, keyBindingsJson: files.keyBindings,
+                                                  linkRoutingJson: files.routing, ownerProfile: nil,
+                                                  localStateJson: files.localState)
             } catch CoreError.Import(let message) {
                 throw CoreError.Import(message: "StorableSidebar.json: \(message)")
             } catch CoreError.Store(let message) {
                 throw CoreError.Store(message: "Ararat could not save the imported changes yet and will retry saving them. \(message)")
             }
         }, completion: completion)
+    }
+
+    public func arcFaviconBackfill(directory: URL, completion: @escaping Completion<[ArcFaviconProfile]>) {
+        enqueue({
+            guard !self.isPrivate else { return [] }
+            let store = try self.opened()
+            guard !store.snapshot(windowId: self.windowID).spaces.isEmpty else { return [] }
+            let sidebar = try String(contentsOf: directory.appendingPathComponent("StorableSidebar.json"), encoding: .utf8)
+            return try store.arcFaviconBackfill(sidebar: sidebar)
+        }, completion: completion)
+    }
+
+    func renameProfile(_ directory: String, name: String, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.opened().renameProfile(windowId: self.windowID, directory: directory, name: name) },
+                completion: completion)
     }
 
     // The edits write one op batch each and flush before the
@@ -146,15 +173,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     }
 
     public func setKeyBinding(command: String, key: KeyCombination?, completion: @escaping Completion<[KeyBinding]>) {
-        enqueue({
-            let store = try self.opened()
-            if let key, let hotKey = store.littleWindowDevice().hotKey,
-               key == KeyCombination(key: hotKey.key, command: hotKey.command, control: hotKey.control,
-                                     option: hotKey.option, shift: hotKey.shift) {
-                throw CoreError.Edit(message: "Used by New Little Window (global)")
-            }
-            return try store.setKeyBinding(command: command, key: key)
-        }, completion: completion)
+        enqueue({ try self.opened().setKeyBinding(command: command, key: key) }, completion: completion)
     }
 
     public func resetKeyBinding(command: String, completion: @escaping Completion<[KeyBinding]>) {

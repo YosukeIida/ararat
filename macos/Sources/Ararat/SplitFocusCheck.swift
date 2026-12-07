@@ -85,7 +85,7 @@ extension Runtime {
     }
     switch browserCheckPhase {
     case 0:
-      guard window.isKeyWindow, window.isVisible, host.hasBrowser(), promptFixturePort != nil,
+      guard CheckWindowWait.keyWindowReady(window.isKeyWindow), window.isVisible, host.hasBrowser(), promptFixturePort != nil,
             let row = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId })?.today.first, row.url != nil else { wait("single seed"); return }
       guard let keyBindings else { wait("shortcut catalog"); return }
       browserCheckPhase = 100

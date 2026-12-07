@@ -102,7 +102,7 @@ extension Runtime {
     switch browserCheckPhase {
     case 0:
       guard let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }), let row = space.today.first, row.url != nil,
-            host.hasBrowser(), promptFixturePort != nil, window.isVisible, window.isKeyWindow else { wait("seed and key window"); return }
+            host.hasBrowser(), promptFixturePort != nil, window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("seed and key window"); return }
       check.row = row; browserCheckSeedID = row.id
       container.checkToastAnnouncement = { _ in check.toastAnnouncements += 1 }
       sidebar.checkHistoryAnnouncement = { _ in check.bannerAnnouncements += 1 }

@@ -17,6 +17,18 @@ typedef NS_ENUM(NSInteger, ARTouchIDCheckOutcome) {
   ARTouchIDCheckOutcomeUnresolved,
 };
 
+typedef NS_ENUM(NSInteger, ARArcHistoryImportStatus) {
+  ARArcHistoryImportStatusImported,
+  ARArcHistoryImportStatusUnreadable,
+  ARArcHistoryImportStatusStoreUnavailable,
+};
+
+typedef struct {
+  NSUInteger added;
+  NSUInteger existing;
+  NSUInteger expired;
+} ARArcHistoryImportCounts;
+
 typedef NS_ENUM(NSInteger, ARArcPasswordImportStatus) {
   ARArcPasswordImportStatusImported,
   ARArcPasswordImportStatusNoKey,
@@ -124,6 +136,7 @@ typedef struct {
 - (void)checkReloadExtensionWindow;
 - (void)checkExtensionPopupWindow:(BOOL)remove;
 - (void)checkOpenActionPopup;
+- (void)checkStartWebStoreFixture:(void (^)(BOOL started))completion;
 - (BOOL)checkIsDialogActive;
 - (BOOL)checkDialogHostIsOurs;
 - (BOOL)checkAcceptJavaScriptDialog:(NSString*)text;
@@ -192,6 +205,9 @@ typedef struct {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (void)windowHost:(id<ARWindowHostAPI>)host
+    savedFaviconsChangedForProfile:(NSString*)directory
+                     changedHosts:(NSSet<NSString*>*)hosts;
 - (void)windowHost:(id<ARWindowHostAPI>)host captureSwitcherThumbnailsForTabs:(NSArray<id<ARTabAPI>>*)tabs;
 - (void)windowHost:(id<ARWindowHostAPI>)host reserveSwitcherThumbnailForTab:(id<ARTabAPI>)tab afterDelay:(NSTimeInterval)delay;
 - (void)windowHost:(id<ARWindowHostAPI>)host switcherThumbnailTrace:(NSDictionary<NSString*, id>*)event;
@@ -294,6 +310,22 @@ typedef struct {
         profileDirectory:(NSString*)directory
                completion:(void (^)(NSImage* _Nullable))completion
     NS_SWIFT_NAME(favicon(forPageURL:profileDirectory:completion:));
+- (void)importArcHistoryFrom:(NSString*)arcDirectory
+             profileDirectory:(NSString*)directory
+                 createProfile:(BOOL)createProfile
+                   completion:(void (NS_SWIFT_MAIN_ACTOR ^)(ARArcHistoryImportStatus status,
+                                                            ARArcHistoryImportCounts counts))completion
+    NS_SWIFT_NAME(importArcHistory(from:profileDirectory:createProfile:completion:));
+- (void)importArcFaviconsFrom:(NSString*)arcDirectory
+             profileDirectory:(NSString*)directory
+                     pageURLs:(NSArray<NSString*>*)pageURLs
+                     backfill:(BOOL)backfill
+                   completion:(void (NS_SWIFT_MAIN_ACTOR ^)(BOOL))completion
+    NS_SWIFT_NAME(importArcFavicons(from:profileDirectory:pageURLs:backfill:completion:));
+- (void)checkFaviconHistoryRowsForPageURLs:(NSArray<NSString*>*)urls
+                         profileDirectory:(NSString*)directory
+                               completion:(void (NS_SWIFT_MAIN_ACTOR ^)(NSInteger))completion
+    NS_SWIFT_NAME(checkFaviconHistoryRows(forPageURLs:profileDirectory:completion:));
 - (double)checkZoomLevel;
 - (NSDictionary<NSString*, id>*)checkSiteClearResults;
 - (void)close;
@@ -308,6 +340,10 @@ typedef struct {
 - (NSUInteger)checkStockBrowsers;
 - (NSUInteger)checkBrowserViews;
 - (void)checkNavigate:(NSString*)url disposition:(NSString*)disposition;
+- (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier;
+- (void)checkCloseWebStoreTab;
+- (void)checkReadWebStoreWorker:(NSString*)identifier;
+- (void)checkWebStoreFixtureProof:(NSString*)identifier completion:(void (^)(BOOL valid))completion;
 - (NSDictionary<NSString*, NSNumber*>*)checkPasswordGates;
 - (void)checkCreateDeferredBrowsers;
 - (void)checkMenuCommand:(BOOL)newWindow;
@@ -404,6 +440,15 @@ BOOL AraratSetSiteException(NSString* profile, NSString* origin, NSString* kind,
 // not a count, and is always called.
 __attribute__((visibility("default")))
 void AraratClearSiteData(NSString* profile, NSString* origin, void (^completion)(uint64_t failedDataTypes));
+// Replies on the UI thread with rows {id: sync GUID, name, selected}. An uncreated regular
+// profile gets unselected built-in choices. The list is empty for invalid, guest or system
+// profiles, or when no search service or choices are available.
+__attribute__((visibility("default")))
+void AraratSearchEngines(NSString* profile, void (^completion)(NSArray<NSDictionary<NSString*, id>*>*));
+// Creates a regular profile on its first valid engine choice. Replies on the UI thread with
+// NO if the default is locked, the engine is unknown, or the selection could not be applied.
+__attribute__((visibility("default")))
+void AraratSetDefaultSearchEngine(NSString* profile, NSString* engine, void (^completion)(BOOL));
 // U27x: Settings › Extensions. One profile's extensions, as Chromium's own extensions page lists
 // them: id, name, icon (NSImage or NSNull), enabled, needsReview (disabled for a permissions
 // increase), disableReasons (raw values), siteAccess ("all", "specific", "click" or "none" when the
@@ -432,6 +477,9 @@ NSString* AraratSetExtensionPinned(NSString* profile, NSString* identifier, BOOL
 __attribute__((visibility("default")))
 void AraratReviewExtension(NSString* profile, NSString* identifier, NSWindow* _Nullable window,
                            void (^completion)(BOOL allowed));
+// Called once with the number updated, or -1 if the check failed.
+__attribute__((visibility("default")))
+void AraratCheckForExtensionUpdates(NSString* profile, void (^completion)(NSInteger updated));
 // U27x: the pane's Remove… asks in its own AppKit sheet (the app layer) and this entry performs the
 // uninstall through the registrar, which re-applies the management policy. "" on success;
 // "unknown" when the profile or extension is gone, "forced" when the policy forbids it, otherwise
@@ -452,11 +500,10 @@ void AraratCheckLoadUnpackedExtension(NSString* profile, NSString* path,
 // Check-only: marks an installed extension as disabled for a permissions increase.
 __attribute__((visibility("default")))
 void AraratCheckDisableExtensionForReview(NSString* profile, NSString* identifier);
-// Check-only: accepts ("accept") the re-enable prompt the Review… action opened, and returns the
-// dialog's contents class ("ExtensionInstallDialogView") or an empty string when it is not up. The
-// seam is accept-download-close's (views::Widget::GetWidgetForNativeWindow, then the dialog
-// delegate), because the VM's in-process accessibility tree is empty. The pane's Remove… is an
-// AppKit sheet and needs no seam.
+// Check-only. The VM's accessibility tree cannot drive Chromium's Views dialogs.
+// The post-install and policy probes match the generic BubbleDialogModelHostContentsView
+// class and cannot distinguish it from other DialogModel bubbles.
+// A missing dialog returns an empty string.
 __attribute__((visibility("default")))
 NSString* AraratCheckExtensionDialog(NSWindow* _Nullable parent, NSString* action);
 // U27p: Settings › Privacy. The app's synced core record is the source of the third-party cookie

@@ -1,0 +1,441 @@
+#!/bin/bash
+set -euo pipefail
+
+lan_evidence='probe received a TCP response from the guest gateway without a Local Network alert.'
+
+require_test_console() {
+  if [[ $1 != lume ]]; then
+    echo "Guest preflight failed: expected lume on the console, found ${1:-no console user}." >&2
+    return 2
+  fi
+}
+
+prepare_console() {
+  local lock
+  echo 'Before console setup:'
+  /usr/bin/defaults -currentHost read com.apple.screensaver idleTime 2>/dev/null || echo 'Screen saver idle time is unset.'
+  /usr/sbin/sysadminctl -screenLock status
+  /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0
+  echo 'After console setup:'
+  /usr/bin/defaults -currentHost read com.apple.screensaver idleTime
+  lock=$(/usr/sbin/sysadminctl -screenLock status 2>&1)
+  printf '%s\n' "$lock"
+  if [[ $(/usr/bin/defaults -currentHost read com.apple.screensaver idleTime) != 0 ||
+        $lock != *'screenLock is off' ]]; then
+    echo 'Guest console setup failed: the screen saver or screen lock is still enabled.' >&2
+    return 1
+  fi
+}
+
+run_helper() {
+  local scratch="$1"
+  shift
+  /bin/bash "$console_runner" 35 /usr/bin/open -n -W -a "$helper" \
+    --stdout "$scratch/result" --stderr "$scratch/error" --args "$@"
+}
+
+check_guest_alerts() (
+  local scratch
+  scratch=$(mktemp -d "${TMPDIR%/}/ararat-alert-check.XXXXXX")
+  trap 'rm -rf -- "$scratch"' EXIT
+  : > "$scratch/result"
+  : > "$scratch/error"
+  if ! run_helper "$scratch" --check-alerts 2>"$scratch/launch-error" ||
+     [[ $(<"$scratch/result") != 'No on-screen system alert' ]]; then
+    /bin/cat "$scratch/launch-error" "$scratch/error" >&2
+    echo 'Guest alert check did not confirm a clear screen.' >&2
+    exit 1
+  fi
+  # A fast helper can exit before open -W obtains its PID.
+  /usr/bin/sed '/^Unable to block on application (GetProcessPID() returned [0-9][0-9]*)$/d' "$scratch/launch-error" >&2
+)
+
+executable_uuid() {
+  # The arm64 test guest runs without Xcode or the command-line tools.
+  /usr/bin/ruby -e '
+    File.open(ARGV.fetch(0), "rb") do |file|
+      header = file.read(32).to_s.unpack("V8")
+      abort "Expected a thin arm64 Mach-O executable" unless
+        header.size == 8 && header[0, 2] == [0xfeedfacf, 0x0100000c]
+      offset = 32
+      header[4].times do
+        file.seek(offset)
+        command, size = file.read(8).to_s.unpack("V2")
+        abort "Invalid Mach-O load command" unless size && size >= 8 &&
+          offset + size <= 32 + header[5] && offset + size <= file.size
+        if command == 0x1b
+          abort "Invalid LC_UUID" unless size == 24
+          hex = file.read(16).unpack1("H*").upcase
+          puts [hex[0, 8], hex[8, 4], hex[12, 4], hex[16, 4], hex[20, 12]].join("-")
+          exit
+        end
+        offset += size
+      end
+      abort "Missing LC_UUID"
+    end
+  ' "$1"
+}
+
+record_status() {
+  local directory="$1" uuid="$2" record="$1/$2" expected_uid="${3:-$(id -u)}" mode source
+  [[ ! -L "$directory" ]] || return 2
+  [[ -e "$directory" ]] || return 1
+  [[ -d "$directory" && -O "$directory" && -x "$directory" ]] || return 2
+  mode=$(/usr/bin/stat -f %Lp "$directory") || return 2
+  (( (8#$mode & 0022) == 0 )) || return 2
+  if [[ ! -e "$record" && ! -L "$record" ]]; then
+    return 1
+  fi
+  [[ -f "$record" && ! -L "$record" && -r "$record" ]] || return 2
+  [[ $(/usr/bin/stat -f %u "$record") == "$expected_uid" ]] || return 2
+  source=$(LC_ALL=C /usr/bin/awk -v uuid="$uuid" -v lan_evidence="$lan_evidence" '
+    NR == 1 && $0 == uuid { key = 1 }
+    NR == 2 && ($0 == "helper chose Don’t Allow." || $0 == lan_evidence ||
+      ($4 ~ /^nehelper\[/ && $5 ~ /^\[com\.apple\.networkextension:/ &&
+       /Local network denied by preference for .* \(net\.iodine2\.ararat\)$/)) { evidence = 1 }
+    NR == 3 && /^Source: \// {
+      source = substr($0, 9)
+      sub(/ \([^()]*\)$/, "", source)
+    }
+    END {
+      if (!(key && evidence && (NR == 2 || (NR == 3 && source != "")))) exit 1
+      if (NR == 3) print source
+    }
+  ' "$record") || return 2
+  [[ -z "$source" || ( -f "$source" && -r "$source" ) ]] || return 2
+}
+
+save_evidence() (
+  local directory="$1" uuid="$2" evidence="$3" temporary
+  umask 077
+  mkdir -p "$directory" || exit 1
+  temporary=$(mktemp "$directory/.record.XXXXXX") || exit 1
+  trap 'rm -f -- "$temporary"' EXIT
+  printf '%s\n%s\n' "$uuid" "$evidence" > "$temporary" &&
+    /bin/mv -f -- "$temporary" "$directory/$uuid"
+)
+
+probe_received_response() {
+  LC_ALL=C /usr/bin/awk -v target="$1.$2:" '
+    $1 != "IP" || $3 != ">" || $5 != "Flags" { next }
+    $4 == target && $6 == "[S]," && $7 == "seq" && $8 ~ /^[0-9]+,$/ {
+      expected[$2] = ($8 + 1) % 4294967296
+    }
+    $2 ":" == target && ($6 == "[S.]," || $6 == "[R.],") {
+      peer = substr($4, 1, length($4) - 1)
+      for (i = 7; i < NF; i++)
+        if ($i == "ack" && $(i+1) ~ /^[0-9]+,$/ &&
+            peer in expected && $(i+1) + 0 == expected[peer]) matched = 1
+    }
+    END { exit !matched }
+  '
+}
+
+check_evidence() {
+  case "$1" in
+    denied)
+      echo 'helper chose Don’t Allow.'
+      ;;
+    no-alert)
+      LC_ALL=C /usr/bin/awk -v ready="$2" -v uuid="$3" -v executable="$4" \
+        -v finished="${5:-}" -v probe_response="${6:-false}" -v lan_evidence="$lan_evidence" '
+        BEGIN { path = "Path " executable " for PID " }
+        $4 ~ /^logger\[/ && $NF == ready { live = 1 }
+        live && $4 ~ /^logger\[/ && $NF == finished { complete = 1 }
+        live && !complete && $4 ~ /^nehelper\[/ && $5 ~ /^\[com\.apple\.networkextension:/ {
+          if (/Showing local network alert for net\.iodine2\.ararat( |$)/)
+            alert = 1
+          if (/Local network denied by preference for .* \(net\.iodine2\.ararat\)$/ &&
+              pending[$4] == uuid) denial = $0
+          if (pending[$4] && $6 == "Path" && (start = index($0, path)) &&
+              substr($0, start + length(path)) ~ /^[0-9]+ does not match generic UUIDs, allowing creation of a new rule$/)
+            next
+          delete pending[$4]
+          if ($6 == "Received" && $7 == "UUID" && $9 == "for" && $10 == "net.iodine2.ararat")
+            pending[$4] = toupper($8)
+        }
+        END {
+          if (alert) exit 1
+          if (denial != "") print denial
+          else if (complete && probe_response == "true") print lan_evidence
+          else exit 1
+        }
+      '
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+if [[ $# == 1 && $1 == --self-test ]]; then
+  require_test_console lume
+  for other_console in root loginwindow ''; do
+    if require_test_console "$other_console" 2>/dev/null; then
+      echo 'Guest preflight self-test accepted a different console user.' >&2
+      exit 1
+    fi
+  done
+  ready='ararat-vm-local-network-ready.test'
+  uuid=12345678-1234-1234-1234-123456789ABC
+  other=12345678-1234-1234-1234-123456789ABD
+  executable='/Users/lume/ararat-app/Ararat.app/Contents/MacOS/Ararat'
+  marker="2026-12-02 20:29:50.000 Df logger[223:1234] $ready"
+  finished='ararat-vm-local-network-finished.test'
+  end_marker="2026-12-02 20:30:21.000 Df logger[225:1234] $finished"
+  alert='2026-12-02 20:29:51.275 I nehelper[224:2000] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground'
+  event='2026-12-02 20:29:51.275 I nehelper[224:2000] [com.apple.networkextension:] Local network denied by preference for Ararat (net.iodine2.ararat)'
+  cache_hit='2026-12-02 20:29:51.270 I nehelper[224:2000] [com.apple.networkextension:] UUID cache hit for net.iodine2.ararat'
+  received="2026-12-02 20:29:51.270 I nehelper[224:2000] [com.apple.networkextension:] Received UUID $uuid for net.iodine2.ararat does not match cached UUIDs ("
+  evidence_log="$marker"$'\n'"$cache_hit"$'\n'"$received"$'\n    "cache entry"\n)'$'\n'"$event"
+  develop_uuid=FED56C89-BE0F-3090-9FD4-770AE212A8D4
+  develop_log="$marker"$'\n''2026-12-02 22:55:41.863 I  nehelper[229:4d1d] [com.apple.networkextension:] Received UUID FED56C89-BE0F-3090-9FD4-770AE212A8D4 for net.iodine2.ararat does not match cached UUIDs (
+    "76676EA3-069E-3A4B-B351-4BB1998B9193"
+)
+2026-12-02 22:55:41.865 I  nehelper[229:4d1d] [com.apple.networkextension:] Path /Users/lume/ararat-app/Ararat.app/Contents/MacOS/Ararat for PID 1722 does not match generic UUIDs, allowing creation of a new rule
+2026-12-02 22:55:41.865 I  nehelper[229:4d1d] [com.apple.networkextension:] Local network denied by preference for Ararat (net.iodine2.ararat)'
+  check_evidence denied "$ready" "$uuid" "$executable" </dev/null >/dev/null
+  evidence=$(check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$evidence_log")
+  check_evidence no-alert "$ready" "$develop_uuid" "$executable" <<< "$develop_log" >/dev/null
+  if check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$marker"$'\n'"$event" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$received"$'\n'"$marker"$'\n'"$event" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "${evidence_log/.ararat)/.ararat.preview)}" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$marker"$'\n'"${received/224:2000/224:2001}"$'\n'"$event" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$marker"$'\n'"${received/com.apple.networkextension/com.apple.other}"$'\n'"$event" ||
+     check_evidence no-alert "$ready" "$other" "$executable" <<< "$evidence_log" ||
+     check_evidence no-alert "$ready" "$other" "$executable" <<< "$develop_log" ||
+     check_evidence no-alert "$ready" "$develop_uuid" "$executable.other" <<< "$develop_log" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" <<< "$evidence_log"$'\n'"$alert" ||
+     check_evidence '' "$ready" "$uuid" "$executable" <<< "$evidence_log"; then
+    echo 'Local Network gate self-test accepted invalid evidence.' >&2
+    exit 1
+  fi
+  gateway=192.168.64.1
+  port=65534
+  syn='IP 192.168.64.3.49164 > 192.168.64.1.65534: Flags [S], seq 1202555647, win 65535, length 0'
+  rst='IP 192.168.64.1.65534 > 192.168.64.3.49164: Flags [R.], seq 0, ack 1202555648, win 0, length 0'
+  syn_ack='IP 192.168.64.1.65534 > 192.168.64.3.49164: Flags [S.], seq 123, ack 1202555648, win 65535, length 0'
+  probe_received_response "$gateway" "$port" <<< "$syn"$'\n'"$rst"
+  probe_received_response "$gateway" "$port" <<< "$syn"$'\n'"$syn_ack"
+  no_alert="$marker"$'\n'"$end_marker"
+  [[ $(check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" true <<< "$no_alert") == "$lan_evidence" ]]
+  if probe_received_response "$gateway" "$port" <<< "$syn" ||
+     probe_received_response "$gateway" "$port" <<< "$rst" ||
+     probe_received_response "$gateway" "$port" <<< "$syn"$'\n'"${rst/49164/49165}" ||
+     probe_received_response "$gateway" "$port" <<< "$syn"$'\n'"${rst/1202555648/1202555649}" ||
+     probe_received_response "$gateway" 65535 <<< "$syn"$'\n'"$rst" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" false <<< "$no_alert" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" true <<< "$marker" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" true <<< "$end_marker" ||
+     check_evidence no-alert "$ready" "$uuid" "$executable" "$finished" true <<< "$marker"$'\n'"$alert"$'\n'"$end_marker" ||
+     check_evidence '' "$ready" "$uuid" "$executable" "$finished" true <<< "$no_alert"; then
+    echo 'Local Network gate self-test accepted invalid TCP response or alert evidence.' >&2
+    exit 1
+  fi
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  (
+    export TMPDIR="$scratch"
+    warning='Unable to block on application (GetProcessPID() returned 18446744073709551016)'
+    launch_status=0
+    run_helper() {
+      printf '%s\n' "$warning" 'Other launch diagnostic.' >&2
+      printf '%s\n' 'No on-screen system alert' > "$1/result"
+      return "$launch_status"
+    }
+    [[ $(check_guest_alerts 2>&1) == 'Other launch diagnostic.' ]]
+    launch_status=1
+    if check_guest_alerts 2>"$scratch/alert-error"; then
+      echo 'Guest alert self-test accepted a failed launch.' >&2
+      exit 1
+    fi
+    /usr/bin/grep -Fxq "$warning" "$scratch/alert-error"
+  )
+  /usr/bin/ruby -e 'print [0xfeedfacf, 0x0100000c, 0, 2, 1, 24, 0, 0, 0x1b, 24].pack("V*"),
+    [ARGV.fetch(0).delete("-")].pack("H*")' "$uuid" > "$scratch/Ararat"
+  [[ $(executable_uuid "$scratch/Ararat") == "$uuid" ]]
+  expect_record_status() {
+    local expected="$1" actual=0
+    shift
+    record_status "$@" || actual=$?
+    if [[ "$actual" != "$expected" ]]; then
+      echo "Local Network gate self-test expected record status $expected, got $actual for $*." >&2
+      exit 1
+    fi
+  }
+  records="$scratch/records"
+  expect_record_status 1 "$records" "$uuid"
+  save_evidence "$records" "$uuid" "$lan_evidence"
+  expect_record_status 0 "$records" "$uuid"
+  save_evidence "$records" "$uuid" "$evidence"
+  expect_record_status 0 "$records" "$uuid"
+  expect_record_status 1 "$records" "$other"
+  expect_record_status 2 "$records" "$uuid" "$(( $(id -u) + 1 ))"
+  chmod 770 "$records"
+  expect_record_status 2 "$records" "$uuid"
+  chmod 707 "$records"
+  expect_record_status 2 "$records" "$uuid"
+  chmod 700 "$records"
+  ln -s "$records" "$scratch/record-link"
+  expect_record_status 2 "$scratch/record-link" "$uuid"
+  expect_record_status 2 "$scratch/Ararat" "$uuid"
+  chmod 000 "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  chmod 600 "$records/$uuid"
+  printf '%s\n' "$other" "$evidence" > "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  printf '%s\n' "$uuid" > "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  printf '%s\n' "$uuid" 'garbage evidence' > "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  archive="$scratch/archived evidence.log"
+  printf '%s\n' "$uuid" "$evidence" "Source: $archive (guest log)" > "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  printf '%s\n' "$evidence_log" > "$archive"
+  expect_record_status 0 "$records" "$uuid"
+  printf '%s\n' 'extra line' >> "$records/$uuid"
+  expect_record_status 2 "$records" "$uuid"
+  echo 'Local Network gate self-test passed.'
+  exit 0
+fi
+
+if [[ $# != 1 || $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 || $(id -un) != lume ]]; then
+  echo 'Run as lume in the test VM: bash vm-local-network-setup.sh /path/to/Ararat.app|--check-alerts|--prepare-console' >&2
+  exit 2
+fi
+console_user=$(/usr/sbin/scutil <<< 'show State:/Users/ConsoleUser' | /usr/bin/awk '$1 == "Name" && $2 == ":" { print $3 }')
+require_test_console "$console_user"
+console_runner="$(cd -- "$(dirname -- "$0")" && pwd)/vm-run-in-console.sh"
+helper='/Applications/Ararat VM Local Network Setup.app'
+if [[ ! -d "$helper" ]]; then
+  echo "Install the signed VM Local Network helper at $helper." >&2
+  exit 1
+fi
+/usr/bin/codesign --verify --strict \
+  -R='identifier "net.iodine2.ararat.vm-local-network-setup" and certificate leaf = H"630bc0802b06bae0a78f7394dc3c288aff552706"' \
+  "$helper"
+check_guest_alerts
+case "$1" in
+  --check-alerts) echo 'No on-screen system alert'; exit 0 ;;
+  --prepare-console) prepare_console; exit 0 ;;
+esac
+app=$(cd -- "$1" && pwd -P)
+/usr/bin/codesign --verify "$app"
+identity=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
+if [[ "$identity" != net.iodine2.ararat ]]; then
+  echo "Expected the dev test bundle net.iodine2.ararat, got $identity." >&2
+  exit 2
+fi
+executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+uuid=$(executable_uuid "$app/Contents/MacOS/$executable")
+records="$HOME/Library/Preferences/net.iodine2.ararat.vm-local-network-gate"
+if record_status "$records" "$uuid"; then
+  echo "Local Network gate passed: recorded evidence for $uuid."
+  exit 0
+elif [[ $? != 1 ]]; then
+  echo "Local Network gate failed: invalid record or record directory for $uuid at $records." >&2
+  exit 1
+fi
+route=$(/sbin/route -n get -inet default)
+gateway=$(/usr/bin/awk '$1 == "gateway:" { print $2 }' <<< "$route")
+interface=$(/usr/bin/awk '$1 == "interface:" { print $2 }' <<< "$route")
+[[ "$gateway" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+  { echo 'Local Network gate failed: no IPv4 guest gateway found.' >&2; exit 1; }
+# A port selected for this launch keeps unrelated gateway traffic out of the evidence.
+port=$(/usr/bin/jot -r 1 49152 65535)
+scratch=$(mktemp -d "${TMPDIR%/}/ararat-local-network.XXXXXX")
+stream_pid=
+capture_pid=
+stop_stream() {
+  if [[ -n "$stream_pid" ]]; then
+    kill "$stream_pid" 2>/dev/null || true
+    wait "$stream_pid" 2>/dev/null || true
+    stream_pid=
+  fi
+}
+stop_capture() {
+  if [[ -n "$capture_pid" ]]; then
+    kill "$capture_pid" 2>/dev/null || true
+    wait "$capture_pid" 2>/dev/null || true
+    capture_pid=
+  fi
+}
+trap 'stop_capture; stop_stream; rm -rf -- "$scratch"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir "$scratch/home"
+
+: > "$scratch/result"
+: > "$scratch/error"
+ready="ararat-vm-local-network-ready.${scratch##*.}.$$"
+finished="ararat-vm-local-network-finished.${scratch##*.}.$$"
+/usr/bin/log stream --info --style compact --color none --predicate \
+  "(process == \"nehelper\" AND subsystem == \"com.apple.networkextension\") OR (process == \"logger\" AND (eventMessage == \"$ready\" OR eventMessage == \"$finished\"))" \
+  > "$scratch/log" 2> "$scratch/log-error" &
+stream_pid=$!
+
+# The filter banner can appear before the stream delivers its first event.
+wait_for_log_marker() {
+  local marker="$1" attempt
+  for ((attempt = 0; attempt < 50; attempt++)); do
+    kill -0 "$stream_pid" 2>/dev/null || return 1
+    /usr/bin/logger "$marker" || return 1
+    /bin/sleep 0.1
+    if LC_ALL=C /usr/bin/awk -v marker="$marker" '
+      $4 ~ /^logger\[/ && $NF == marker { found = 1 }
+      END { exit !found }
+    ' "$scratch/log" && kill -0 "$stream_pid" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+if ! wait_for_log_marker "$ready"; then
+  /bin/cat "$scratch/log-error" >&2
+  echo 'Local Network gate failed: the guest’s live log stream did not start.' >&2
+  exit 1
+fi
+
+capture_ready=false
+if [[ "$interface" =~ ^[a-zA-Z][a-zA-Z0-9]*$ ]]; then
+  capture=(/usr/sbin/tcpdump -i "$interface" -nn -t -l -S -p)
+  # The disposable Lume guest uses its default test account for sudo, like the runner.
+  capture=(/usr/bin/sudo -S -p '' -- "${capture[@]}" -Z "$console_user")
+  LC_ALL=C "${capture[@]}" "ip and tcp and host $gateway and port $port and tcp[tcpflags] & (tcp-syn|tcp-rst) != 0" \
+    <<< "$console_user" > "$scratch/packets" 2> "$scratch/capture-error" &
+  capture_pid=$!
+  for ((attempt = 0; attempt < 20; attempt++)); do
+    kill -0 "$capture_pid" 2>/dev/null || break
+    if /usr/bin/grep -q '^listening on ' "$scratch/capture-error" "$scratch/packets"; then
+      capture_ready=true
+      break
+    fi
+    /bin/sleep 0.1
+  done
+else
+  echo 'Could not capture packets: no guest default-route interface found.' > "$scratch/capture-error"
+fi
+
+run_helper "$scratch" "$app" "$scratch" "http://$gateway:$port/"
+check_guest_alerts
+stop_capture
+probe_response=false
+if [[ "$capture_ready" == true ]] && wait_for_log_marker "$finished" &&
+    probe_received_response "$gateway" "$port" < "$scratch/packets"; then
+  probe_response=true
+fi
+stop_stream
+result=$(<"$scratch/result")
+if ! evidence=$(check_evidence "$result" "$ready" "$uuid" "$app/Contents/MacOS/$executable" \
+    "$finished" "$probe_response" < "$scratch/log"); then
+  /bin/cat "$scratch/error" >&2
+  /bin/cat "$scratch/log-error" >&2
+  if [[ "$capture_ready" != true ]]; then
+    /bin/cat "$scratch/capture-error" >&2
+  fi
+  echo "Local Network gate failed: no qualifying evidence for $uuid during this run (alert denied, saved denial, or gateway TCP response with no alert)." >&2
+  exit 1
+fi
+if ! save_evidence "$records" "$uuid" "$evidence"; then
+  echo "Local Network gate failed: could not record evidence for $uuid at $records." >&2
+  exit 1
+fi
+echo "Local Network gate passed: recorded $uuid after $evidence"

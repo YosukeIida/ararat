@@ -544,7 +544,7 @@ const KEY_BINDINGS: &str = r#"{"version":1,"userOverrides":[]}"#;
 // vouched for.
 #[test]
 fn a_fixture_set_of_all_three_siblings_imports_the_routing() {
-    let (workspace, report) = arc_sidebar(SIDEBAR, Some(WINDOWS), Some(KEY_BINDINGS), Some(FIXTURE), None).unwrap();
+    let (workspace, report) = arc_sidebar(SIDEBAR, Some(WINDOWS), Some(KEY_BINDINGS), Some(FIXTURE), None, None).unwrap();
     assert!(!report.missing_link_routing);
     assert_eq!(report.link_routing_error, None);
     assert_eq!(report.imported_rules, 4);
@@ -566,20 +566,20 @@ fn a_fixture_set_of_all_three_siblings_imports_the_routing() {
 // decodes files lossily) still imports the sidebar; only the report notes it.
 #[test]
 fn missing_malformed_and_non_utf8_routing_files_still_import_the_sidebar() {
-    let (workspace, report) = arc_sidebar(SIDEBAR, None, None, None, None).unwrap();
+    let (workspace, report) = arc_sidebar(SIDEBAR, None, None, None, None, None).unwrap();
     assert!(report.missing_link_routing);
     assert_eq!(report.link_routing_error, None);
     assert_eq!(workspace.spaces.len(), 2);
 
     let json = "{\"version\":1,\"rules\":}";
-    let (workspace, report) = arc_sidebar(SIDEBAR, None, None, Some(json), None).unwrap();
+    let (workspace, report) = arc_sidebar(SIDEBAR, None, None, Some(json), None, None).unwrap();
     assert!(!report.missing_link_routing);
     assert!(report.link_routing_error.is_some());
     assert_eq!(workspace.spaces.len(), 2);
     assert!(workspace.routing().rules.is_empty());
 
     let lossy = String::from_utf8_lossy(&[b'{', b'"', 0xff, b'"', b'}']).into_owned();
-    let (workspace, report) = arc_sidebar(SIDEBAR, None, None, Some(&lossy), None).unwrap();
+    let (workspace, report) = arc_sidebar(SIDEBAR, None, None, Some(&lossy), None, None).unwrap();
     assert!(!report.missing_link_routing);
     assert!(report.link_routing_error.is_some());
     assert_eq!(workspace.spaces.len(), 2);
@@ -736,7 +736,7 @@ fn a_rule_whose_space_was_deleted_answers_its_own_profiles_most_recent_space() {
 // The rule's profile gone entirely: the default destination stands, whatever it is.
 #[test]
 fn a_rule_whose_profile_has_no_space_left_answers_the_default_destination() {
-    let (mut workspace, _) = arc_sidebar(SIDEBAR, None, None, None, None).unwrap();
+    let (mut workspace, _) = arc_sidebar(SIDEBAR, None, None, None, None, None).unwrap();
     // The rule rides in a profile the workspace has no space of, at a lost destination.
     workspace.apply(&Op::Put(Record::RoutingRule { order: "a".into(),
         rule: Rule { id: "meet".into(), conditions: vec![contains("meet.google.com")],
@@ -810,7 +810,7 @@ fn put_profiled_spaces(workspace: &mut Workspace) {
 // only existence decides it.
 #[test]
 fn a_cross_profile_destination_is_refused_on_edit_and_matches_are_kept() {
-    let (mut workspace, _) = arc_sidebar(SIDEBAR, None, None, None, None).unwrap();
+    let (mut workspace, _) = arc_sidebar(SIDEBAR, None, None, None, None, None).unwrap();
     // space-work rides in the default profile, space-home in the named "Profile 1".
     let named_rule = Rule { id: "named-by-home".into(), conditions: vec![contains("home.example")],
         destination: space("space-home"), profile: Profile::Named("Profile 1".into()) };
@@ -834,7 +834,7 @@ fn a_cross_profile_destination_is_refused_on_edit_and_matches_are_kept() {
 // does, and a named one only while the workspace carries it.
 #[test]
 fn a_little_window_destination_names_a_profile_the_workspace_has() {
-    let (mut workspace, _) = arc_sidebar(SIDEBAR, None, None, None, None).unwrap();
+    let (mut workspace, _) = arc_sidebar(SIDEBAR, None, None, None, None, None).unwrap();
     let before = workspace.clone();
     assert_eq!(
         workspace.add_rule(rule("meet", vec![contains("meet.google.com")], Destination::LittleWindow(Profile::Named("Deserted".into())))).unwrap_err().0,
@@ -895,7 +895,7 @@ fn a_cross_profile_destination_is_skipped_and_counted_on_import() {
 // the router never finds a written rule outside its destination.
 #[test]
 fn an_unknown_owner_checks_existence_only_and_stamps_every_rule_to_be_routable() {
-    let (workspace, report) = arc_sidebar(SIDEBAR, None, None, Some(FIXTURE), None).unwrap();
+    let (workspace, report) = arc_sidebar(SIDEBAR, None, None, Some(FIXTURE), None, None).unwrap();
     assert_eq!(report.imported_rules, 4);
     assert_eq!(report.skipped_unknown_destinations, 1);
     let routing = workspace.routing();

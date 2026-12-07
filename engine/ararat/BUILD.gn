@@ -28,9 +28,12 @@ config("ararat_exports") {
 }
 
 source_set("hooks") {
-  sources = [ "ararat_hooks.h" ]
-  public = [ "ararat_hooks.h" ]
+  public = [ "ararat_hooks.h", "public/AraratEngine.h" ]
   public_deps = [ "//components/permissions" ]
+}
+
+source_set("update_hooks") {
+  public = [ "ararat_update_hooks.h" ]
 }
 
 source_set("core") {
@@ -54,6 +57,51 @@ test("history_files_unittests") {
     "//base/test:run_all_unittests",
     "//base/test:test_support",
     "//testing/gtest",
+  ]
+}
+
+source_set("arc_database") {
+  sources = [ "ararat_arc_database.cc", "ararat_arc_database.h" ]
+  deps = [ "//base", "//sql" ]
+}
+
+source_set("arc_history") {
+  sources = [ "ararat_arc_history.cc", "ararat_arc_history.h" ]
+  deps = [ ":arc_database", "//base", "//sql", "//ui/base", "//url" ]
+  public_deps = [ "//components/history/core/browser" ]
+}
+
+test("arc_history_unittests") {
+  sources = [ "ararat_arc_history_unittest.cc" ]
+  deps = [
+    ":arc_history",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//components/version_info",
+    "//sql",
+    "//sql:test_support",
+    "//testing/gtest",
+  ]
+}
+
+source_set("arc_favicons") {
+  sources = [ "ararat_arc_favicons.cc", "ararat_arc_favicons.h" ]
+  deps = [ ":arc_database", "//base", "//sql", "//url" ]
+  public_deps = [ "//components/favicon_base" ]
+}
+
+test("arc_favicons_unittests") {
+  sources = [ "ararat_arc_favicons_unittest.cc" ]
+  deps = [
+    ":arc_favicons",
+    "//base",
+    "//base/test:run_all_unittests",
+    "//base/test:test_support",
+    "//sql",
+    "//sql:test_support",
+    "//testing/gtest",
+    "//url",
   ]
 }
 
@@ -137,6 +185,7 @@ source_set("passwords_unit_tests") {
   deps = [
     ":password_prompt",
     ":passwords",
+    ":update_hooks",
     "//base/test:test_support",
     "//chrome/browser/affiliations",
     "//chrome/browser/password_manager/factories",
@@ -192,11 +241,14 @@ source_set("password_prompt") {
 source_set("entry") {
   sources = [ "ararat_capture.h", "ararat_capture.mm", "ararat_site_state.h", "ararat_site_state.mm", "ararat_site_settings.mm", "ararat_privacy.mm", "ararat_extensions.mm" ]
   sources += [ "ararat_downloads.h", "ararat_downloads.mm", "ararat_autofill_bubble_handler.cc", "ararat_autofill_bubble_handler.h", "ararat_extensions_container.cc", "ararat_extensions_container.h", "ararat_permission_prompt.cc", "ararat_permission_prompt.h", "ararat_main.mm", "ararat_browser_window.cc", "ararat_browser_window.h", "ararat_window_host.mm", "ararat_window_host.h", "ararat_window_check.mm", "ararat_window_check.h", "ararat_tabs_check.mm", "ararat_tab.mm", "ararat_tab.h", "ararat_tab_history.mm", "ararat_tab_history.h", "ararat_measure.mm" ]
-  public = [ "public/AraratEngine.h", "public/AraratHostAPI.h", "public/ARWindowHost.h", "public/ARTab.h" ]
+  sources += [ "ararat_safe_storage_check.mm" ]
+  public = [ "public/AraratHostAPI.h", "public/ARWindowHost.h", "public/ARTab.h" ]
+  public_deps = [ ":hooks" ]
   deps = [
+    ":arc_favicons",
+    ":arc_history",
     ":core",
     ":history_files",
-    ":hooks",
     ":password_prompt",
     ":passwords",
     "//base",
@@ -216,6 +268,7 @@ source_set("entry") {
     "//chrome/browser/autocomplete",
     "//chrome/browser/autofill",
     "//chrome/browser/password_manager",
+    "//chrome/browser/password_manager/factories",
     "//chrome/browser/devtools",
     "//chrome/browser/download",
     "//chrome/browser/download/bubble",
@@ -233,6 +286,7 @@ source_set("entry") {
     "//components/favicon/core",
     "//components/page_info",
     "//components/security_state/core",
+    "//components/update_client",
     "//third_party/blink/public/common",
     "//third_party/boringssl",
     "//url",
@@ -327,7 +381,10 @@ source_set("entry") {
     "//components/constrained_window",
     "//components/input",
     "//components/find_in_page",
+    "//components/os_crypt/common:switches",
+    "//components/password_manager/core/browser/password_store:password_store_interface",
     "//components/permissions",
+    "//components/crx_file",
     "//components/javascript_dialogs",
     "//components/prefs",
     "//components/universal_optout",
@@ -341,6 +398,7 @@ source_set("entry") {
     "//content/public/browser",
     "//content/public/common",
     "//extensions/browser",
+    "//extensions/browser/updater",
     "//extensions/common",
     "//extensions/common:extension_features",
     "//net",

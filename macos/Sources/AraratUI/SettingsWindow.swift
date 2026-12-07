@@ -65,6 +65,9 @@ public final class SettingsWindowController: NSWindowController {
     public func setArcImport(_ action: (() -> Void)?) { model.importFromArc = action }
 
     public func refreshGeneralSettings() { model.readGeneral() }
+    public func configureSearchEngines(host: any SearchEngineSettingsHost) {
+        model.searchEnginesHost = host
+    }
     public func modelUpdate(snapshot: WorkspaceSnapshot) { model.update(snapshot: snapshot) }
     public func checkResetSidebarWidth() {
         guard CommandLine.arguments.contains("--ararat-check=keyboard") else { return }
@@ -522,7 +525,7 @@ private struct SettingsDetail: View {
                     case .general:
                         SettingsGeneralSection(model: model)
                     case .tabs:
-                        card("width", title: "Sidebar width", subtitle: "Reset the sidebar to its default width of 240 pt.") { Button("Reset to default", action: model.resetWidth) }
+                        card("width", title: "Sidebar width", subtitle: "Reset the sidebar to its default width of \(Int(SidebarMetrics.defaultWidth)) pt.") { Button("Reset to default", action: model.resetWidth) }
                         card("archive-after", title: "Archive Today's tabs after", subtitle: model.archiveSubtitle) {
                             Picker("Archive Today's tabs after", selection: Binding<ArchiveAfter>(get: { model.archiveAfter }, set: model.setArchiveAfter)) {
                                 Text("12 hours").tag(ArchiveAfter.hours12)
@@ -544,8 +547,11 @@ private struct SettingsDetail: View {
                         SettingsSitePage(model: model, origin: origin, profile: profile)
                     case .extensions:
                         SettingsExtensionsSection(model: model)
+                    case .profiles:
+                        SettingsProfilesSection(model: model)
                     case .passwords:
-                        SettingsPasswordsSection(model: model.passwords, highlighted: model.highlighted)
+                        SettingsPasswordsSection(model: model.passwords, highlighted: model.highlighted,
+                                                 profileDisplayName: model.profileDisplayName)
                     case .privacy:
                         SettingsPrivacySection(model: model)
                     case .littleWindow:
@@ -687,7 +693,9 @@ private struct SettingsDetail: View {
             card("look", title: "Look", subtitle: "Colour and texture · This space") {
                 LookPopoverButton(settings: model, space: space).frame(width: 30, height: 30)
             }
-            card("profile", title: "Profile", subtitle: "Read-only · This space") { Text(space.profileName).foregroundStyle(.secondary) }
+            card("profile", title: "Profile", subtitle: "Read-only · This space") {
+                Text(model.profileDisplayName(space.profileName)).foregroundStyle(.secondary)
+            }
             card("delete", title: "Delete Space", subtitle: model.snapshot.spaces.count == 1 ? "The last space cannot be deleted." : "Move pinned and Today tabs to the Archive.") {
                 Button("Delete Space", role: .destructive) { model.requestDelete(space.id) }
                     .foregroundStyle(SettingsColor.destructive)

@@ -152,8 +152,9 @@ final class CreateSpaceView: NSView, NSTextFieldDelegate {
         prepare(profileName: profileName)
         name.stringValue = ""
         finish(error: nil)
-        window?.makeFirstResponder(name)
     }
+
+    func focusName() { window?.makeFirstResponder(name) }
 
     func finish(error message: String?) {
         submitting = false

@@ -94,6 +94,7 @@ extension Runtime {
             (host.tabs() as? [any ARTabAPI])?.first { $0.itemId == snapshot.selectedId }
         }
         func iconHash(_ item: ExtensionActionItem) -> Data? { item.icon.tiffRepresentation }
+        let singleActionBoundary: CGFloat = 176
         func setWidth(_ width: CGFloat) {
             container.resizeHandle.sidebarWidth = width
             container.layoutSubtreeIfNeeded()
@@ -129,7 +130,7 @@ extension Runtime {
         switch browserCheckPhase {
         case 0:
             guard let ports = siteFixturePorts, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
-                  let row = space.today.first, host.hasBrowser(), window.isVisible, window.isKeyWindow else {
+                  let row = space.today.first, host.hasBrowser(), window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow) else {
                 wait("fixture, seed and key window"); return
             }
             // The windows fixture is loaded by --load-extension; its id is the one the other
@@ -163,6 +164,7 @@ extension Runtime {
             } else if !["done", "unchanged"].contains(adapter?.setExtensionPinned(check.fixtureID, pinned: true) ?? "") {
                 wait("pin command"); return
             }
+            if screen { setWidth(singleActionBoundary) }
             browserCheckPhase = 2
         case 2:
             guard let item = item(), item.pinned else { wait("pinned action"); return }
@@ -185,7 +187,15 @@ extension Runtime {
             check.mark("menu_autoenable_off", staysDisabled)
             check.mark("ext_actions_labels", sidebar.checkActionLabelsComplete)
             check.iconBefore = iconHash(item)
-            if screen { check.mark("capture_action", capture("action")) }
+            if screen {
+                let inField = sidebar.checkInFieldActionIDs
+                let row = sidebar.checkRowActionIDs
+                let captured = inField == [check.fixtureID] && row.isEmpty && capture("action")
+                check.mark("capture_action", captured)
+                if !captured {
+                    check.details["capture_action"] = ["in_field": inField, "row": row]
+                }
+            }
             guard let ports = siteFixturePorts else { wait("badge fixture"); return }
             host.checkNavigate("http://127.0.0.1:\(ports.plain)/clean?badge=7", disposition: "current")
             browserCheckPhase = 3
@@ -228,13 +238,13 @@ extension Runtime {
             if let row = check.seedRow, snapshot.selectedId == row.id, host.activeItemId() == row.id,
                let item = item(), item.badgeText == "7" {
                 check.mark("badge_live")
-                setWidth(164)
+                setWidth(sidebar.checkDefaultWidth)
                 browserCheckPhase = 6
                 return
             }
             if phaseTicks() > 50 {
                 check.mark("badge_live", false)
-                setWidth(164)
+                setWidth(sidebar.checkDefaultWidth)
                 browserCheckPhase = 6
                 return
             }
@@ -250,7 +260,7 @@ extension Runtime {
             check.mark("overflow_row")
             check.mark("overflow_geometry", abs(tile - expectedTile) <= 1 && rowFrame.height == 32)
             if screen { check.mark("capture_overflow", capture("overflow")) }
-            setWidth(sidebar.checkDefaultWidth)
+            setWidth(singleActionBoundary)
             browserCheckPhase = 7
         case 7:
             guard sidebar.checkInFieldActionIDs.contains(check.fixtureID),
@@ -454,7 +464,7 @@ extension Runtime {
             check.mark("fit_two_164")
             _ = adapter?.setExtensionPinned(check.secondID, pinned: false)
             refreshExtensionActions()
-            setWidth(sidebar.checkDefaultWidth)
+            setWidth(singleActionBoundary)
             browserCheckPhase = 19
         case 19:
             guard extensionItems.first(where: { $0.id == check.secondID })?.pinned == false,

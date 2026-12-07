@@ -140,7 +140,7 @@ extension Runtime {
               let window = settings.window else { return }
         func post(_ code: CGKeyCode, _ text: String? = nil) -> Bool {
             guard let events = SettingsATCInput.events(code: code, text: text) else { return false }
-            for event in events { event.post(tap: .cghidEventTap) }
+            for event in events { CheckWindowWait.postHID(event) }
             return true
         }
         func press(_ role: NSAccessibility.Role, _ label: String) -> Bool {
@@ -162,7 +162,7 @@ extension Runtime {
             guard probe.marker(SettingsModel.rowMarker(SettingsModel.airTrafficCardId)) != nil,
                   probe.marker(SettingsModel.rowMarker("atc-test")) != nil else { note("ATC layout"); return }
             check.report("rows", true)
-            guard CGPreflightPostEventAccess() else { end("post_permission", false); return }
+            guard CheckWindowWait.canPostHID() else { end("post_permission", false); return }
             check.report("post_permission", true)
             guard capture("settings-air-traffic") else { end("capture", false); return }
             guard routing?.rules.isEmpty == true else { end("draft_not_stored", false); return }
@@ -175,7 +175,7 @@ extension Runtime {
             guard probe.focusAirTrafficURL() else { note("URL focus"); return }
             step(4)
         case 4:
-            guard window.isKeyWindow, window.firstResponder is NSTextView else { note("URL editor first responder"); return }
+            guard CheckWindowWait.keyWindowReady(window.isKeyWindow), window.firstResponder is NSTextView else { note("URL editor first responder"); return }
             guard post(0, "example."), post(102, "\u{10}"), post(0, "com") else { end("rule_clean", false); return }
             step(5)
         case 5:
@@ -236,7 +236,7 @@ extension Runtime {
             openCommandBar(.newTab)
             step(12)
         case 12:
-            guard let presenter = commandPresenter, presenter.controller.isOpen, presenter.panel.isKeyWindow,
+            guard let presenter = commandPresenter, presenter.controller.isOpen, CheckWindowWait.keyWindowReady(presenter.panel.isKeyWindow),
                   presenter.panel.firstResponder is NSTextView else { note("command bar editor"); return }
             guard post(102, "\u{10}"), post(0, "abc") else { end("command_bar_ime", false); return }
             step(13)

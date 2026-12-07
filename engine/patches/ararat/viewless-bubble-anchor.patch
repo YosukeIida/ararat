@@ -9,7 +9,8 @@ diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browse
  #include "build/build_config.h"
  #include "chrome/browser/ui/browser_element_identifiers.h"
  #include "chrome/browser/ui/browser_window.h"
-@@ -37,5 +38,8 @@ AnchorConfiguration GetPageInfoAnchorConfiguration(
+@@ -35,6 +36,9 @@
+ AnchorConfiguration GetPageInfoAnchorConfiguration(
      BrowserWindowInterface* browser,
      Anchor anchor) {
 +  if (!browser || !browser->GetWindow()) {
@@ -18,7 +19,7 @@ diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browse
    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
    auto* location_bar_view =
        browser_view ? browser_view->GetLocationBarView() : nullptr;
-@@ -68,6 +72,10 @@ AnchorConfiguration GetPageInfoAnchorConfiguration(
+@@ -64,6 +68,10 @@
      }
    }
  
@@ -29,11 +30,17 @@ diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browse
    if (anchor == Anchor::kLocationBar) {
      LocationBar* location_bar =
          browser_view ? browser_view->GetLocationBar() : nullptr;
-@@ -194,6 +202,22 @@ gfx::Rect GetPageInfoAnchorRect(BrowserWindowInterface* browser) {
+@@ -185,12 +193,28 @@
+ }
+ 
+ gfx::Rect GetPageInfoAnchorRect(BrowserWindowInterface* browser) {
 +  if (!browser || !browser->GetWindow()) {
 +    return {};
 +  }
-   DCHECK(GetPageInfoAnchorConfiguration(browser).anchor.IsNull());
+   // GetPageInfoAnchorConfiguration()'s anchor should be preferred if
+   // available.
+   CHECK(GetPageInfoAnchorConfiguration(browser).anchor.IsNull(),
+         base::NotFatalUntil::M162);
  
    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
 +  if (!browser_view) {
@@ -55,8 +62,8 @@ diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browse
 diff --git a/chrome/browser/ui/views/BUILD.gn b/chrome/browser/ui/views/BUILD.gn
 --- a/chrome/browser/ui/views/BUILD.gn
 +++ b/chrome/browser/ui/views/BUILD.gn
-@@ -101,6 +101,7 @@ source_set("bubble_anchor_util_views_impl") {
-   ]
+@@ -89,6 +89,7 @@
+   public_deps = [ ":bubble_anchor_util_views" ]
    deps = [
      "//base",
 +    "//base:i18n",

@@ -1,0 +1,11 @@
+--- a/tools/metrics/histograms/metadata/sql/histograms.xml
++++ b/tools/metrics/histograms/metadata/sql/histograms.xml
+@@ -34,6 +34,8 @@
+       summary="AccessibilityAnnotator (deprecated 08/2026)"/>
+   <variant name="Activity" summary="Activity"/>
+   <variant name="Affiliation" summary="Affiliation"/>
+   <variant name="AnnotationStorage" summary="AnnotationStorage"/>
++  <variant name="AraratArcImport"
++      summary="Ararat's read-only Arc SQLite importer"/>
+   <variant name="ArcContentUrlDatabase" summary="ArcContentUrlDatabase"/>
+   <variant name="BackgroundRequestQueue" summary="BackgroundRequestQueue"/>

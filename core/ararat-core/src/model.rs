@@ -2,6 +2,12 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHILDREN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static CHILDREN_BY_PARENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub type Id = String;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -9,6 +15,19 @@ pub enum Profile {
     #[default]
     Default,
     Named(String),
+}
+
+impl Profile {
+    pub fn directory(&self) -> &str {
+        match self { Self::Default => "Default", Self::Named(directory) => directory }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileName {
+    pub name: String,
+    #[serde(default)]
+    pub user_renamed: bool,
 }
 
 // Spaces carry an order key for the same reason items do: a stored space list would be a second
@@ -133,7 +152,7 @@ pub struct Item {
     pub archive: Option<ArchiveInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowState {
     pub id: Id,
     pub shown_space: Option<Id>,
@@ -143,6 +162,9 @@ pub struct WindowState {
     pub space_history: Vec<Id>,
     #[serde(default)]
     pub departure_selections: HashMap<Id, Option<Id>>,
+    // Pending Opens are process-local, so write identities need not survive a restart either.
+    #[serde(skip)]
+    pub selection_writes: SelectionWrites,
     // Why the field: the kept-records query orders launch and reopen adoption by it, so
     // every write of the record stamps its instant (shown-space change, selection,
     // creation). `default` reads records stored before the field existed.
@@ -154,6 +176,29 @@ pub struct WindowState {
     pub sidebar_width: Option<f64>,
     #[serde(default)]
     pub sidebar_hidden: bool,
+}
+
+impl PartialEq for WindowState {
+    fn eq(&self, other: &Self) -> bool {
+        // Process-local selection writes do not affect equality of persisted window records.
+        self.id == other.id
+            && self.shown_space == other.shown_space
+            && self.selected == other.selected
+            && self.history == other.history
+            && self.space_history == other.space_history
+            && self.departure_selections == other.departure_selections
+            && self.changed_at == other.changed_at
+            && self.frame == other.frame
+            && self.sidebar_width == other.sidebar_width
+            && self.sidebar_hidden == other.sidebar_hidden
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SelectionWrites {
+    pub(crate) current: u64,
+    pub(crate) previous: Option<(Id, u64)>,
+    pub(crate) departures: HashMap<Id, u64>,
 }
 
 /// The Little Window's frame on this device (U27h D8). The Open-in default and close-after
@@ -228,6 +273,7 @@ pub struct Workspace {
     pub history_purges: HashMap<Id, (Profile, Id, u64)>,
     pub history_profiles: HashMap<Id, Profile>,
     pub spaces: Vec<Space>,
+    pub profile_names: HashMap<Id, ProfileName>,
     pub items: HashMap<Id, Item>,
     // Where links from other apps go, synced with the workspace (architecture 8.4): one record
     // per rule (topic.8.3 merges per record), and the default destination when it differs from
@@ -255,6 +301,7 @@ pub enum Kind {
     RoutingDefault,
     HistoryPurge,
     HistoryProfile,
+    ProfileName,
 }
 
 impl Kind {
@@ -277,11 +324,12 @@ impl Kind {
             Kind::RoutingDefault => "routing_default",
             Kind::HistoryPurge => "history_purge",
             Kind::HistoryProfile => "history_profile",
+            Kind::ProfileName => "profile_name",
         }
     }
 
     pub fn parse(s: &str) -> Option<Kind> {
-        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile].into_iter().find(|k| k.as_str() == s)
+        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName].into_iter().find(|k| k.as_str() == s)
     }
 }
 
@@ -304,6 +352,7 @@ pub enum Record {
     RoutingDefault { destination: crate::routing::Destination },
     HistoryPurge { id: Id, profile: Profile, item: Id, changed_at: u64 },
     HistoryProfile { item: Id, profile: Profile },
+    ProfileName { directory: Id, value: ProfileName },
 }
 
 impl Record {
@@ -326,6 +375,7 @@ impl Record {
             Record::RoutingDefault { .. } => Kind::RoutingDefault,
             Record::HistoryPurge { .. } => Kind::HistoryPurge,
             Record::HistoryProfile { .. } => Kind::HistoryProfile,
+            Record::ProfileName { .. } => Kind::ProfileName,
         }
     }
 
@@ -348,6 +398,7 @@ impl Record {
             Record::RoutingDefault { .. } => "workspace".into(),
             Record::HistoryPurge { id, .. } => id.clone(),
             Record::HistoryProfile { item, .. } => item.clone(),
+            Record::ProfileName { directory, .. } => directory.clone(),
         }
     }
 
@@ -372,6 +423,7 @@ impl Record {
             Record::RoutingDefault { destination } => serde_json::to_string(destination),
             Record::HistoryPurge { profile, item, changed_at, .. } => serde_json::to_string(&(profile, item, changed_at)),
             Record::HistoryProfile { profile, .. } => serde_json::to_string(profile),
+            Record::ProfileName { value, .. } => serde_json::to_string(value),
         }
         .expect("model types serialise")
     }
@@ -407,6 +459,7 @@ impl Record {
                 Record::HistoryPurge { id: id.into(), profile, item, changed_at }
             },
             Kind::HistoryProfile => Record::HistoryProfile { item: id.into(), profile: serde_json::from_str(body)? },
+            Kind::ProfileName => Record::ProfileName { directory: id.into(), value: serde_json::from_str(body)? },
         })
     }
 }
@@ -423,6 +476,34 @@ pub enum Op {
 }
 
 impl Workspace {
+    pub fn profile_directories(&self) -> Vec<&str> {
+        let mut directories = vec!["Default"];
+        for directory in self.spaces.iter().map(|space| space.profile.directory()) {
+            if !directories.contains(&directory) { directories.push(directory); }
+        }
+        let mut without_spaces: Vec<_> = self.profile_names.keys().map(String::as_str)
+            .filter(|directory| !directories.contains(directory)).collect();
+        without_spaces.sort_unstable();
+        directories.extend(without_spaces);
+        directories
+    }
+
+    pub fn profile_display_name<'a>(&'a self, directory: &'a str) -> &'a str {
+        self.profile_names.get(directory).map_or(directory, |value| &value.name)
+    }
+
+    pub fn rename_profile(&mut self, directory: Id, name: &str) -> Result<Op, crate::edit::EditError> {
+        let name = name.trim();
+        if name.is_empty() || !self.profile_directories().contains(&directory.as_str()) {
+            return Err(crate::edit::EditError("a known profile and a non-empty name are required".into()));
+        }
+        let op = Op::Put(Record::ProfileName {
+            directory, value: ProfileName { name: name.into(), user_renamed: true },
+        });
+        self.apply(&op);
+        Ok(op)
+    }
+
     pub fn is_private(&self) -> bool { self.off_the_record }
 
     pub fn private(profile: Profile) -> Self {
@@ -433,17 +514,38 @@ impl Workspace {
         workspace
     }
 
-    // Ties fall back to the id, not to map order, so every device derives the same list.
     pub fn children(&self, parent: &str) -> Vec<&Item> {
+        #[cfg(test)]
+        CHILDREN_SCANS.with(|scans| scans.set(scans.get() + 1));
         let mut children: Vec<_> = self
             .items
             .values()
             .filter(|item| item.membership.parent.as_deref() == Some(parent))
             .collect();
+        Self::sort_children(&mut children);
+        children
+    }
+
+    pub(crate) fn children_by_parent(&self) -> HashMap<&str, Vec<&Item>> {
+        #[cfg(test)]
+        CHILDREN_BY_PARENT_SCANS.with(|scans| scans.set(scans.get() + 1));
+        let mut by_parent: HashMap<_, Vec<_>> = HashMap::new();
+        for item in self.items.values() {
+            if let Some(parent) = item.membership.parent.as_deref() {
+                by_parent.entry(parent).or_default().push(item);
+            }
+        }
+        for children in by_parent.values_mut() {
+            Self::sort_children(children);
+        }
+        by_parent
+    }
+
+    // Ties fall back to the id, not to map order, so every device derives the same list.
+    fn sort_children(children: &mut [&Item]) {
         children.sort_by(|a, b| {
             (&a.membership.order, &a.id).cmp(&(&b.membership.order, &b.id))
         });
-        children
     }
 
     pub fn outline(&self, container: &str) -> Vec<(usize, &Item)> {
@@ -579,6 +681,8 @@ impl Workspace {
             Op::Delete(Kind::HistoryPurge, id) => { self.history_purges.remove(id); },
             Op::Put(Record::HistoryProfile { item, profile }) => { self.history_profiles.insert(item.clone(), profile.clone()); },
             Op::Delete(Kind::HistoryProfile, id) => { self.history_profiles.remove(id); },
+            Op::Put(Record::ProfileName { directory, value }) => { self.profile_names.insert(directory.clone(), value.clone()); },
+            Op::Delete(Kind::ProfileName, id) => { self.profile_names.remove(id); },
         }
     }
 
@@ -593,6 +697,9 @@ impl Workspace {
         let purges = self.history_purges.iter().map(|(id, (profile, item, changed_at))| Record::HistoryPurge { id: id.clone(), profile: profile.clone(), item: item.clone(), changed_at: *changed_at });
         let history_profiles = self.history_profiles.iter().map(|(item, profile)| Record::HistoryProfile { item: item.clone(), profile: profile.clone() });
         spaces.chain(items).chain(self.key_binding_overrides.iter().map(|(command, key)| Record::KeyBinding { command: command.clone(), key: key.clone() })).chain(self.folder_collapsed.iter().map(|(item, collapsed)| Record::FolderState { item: item.clone(), collapsed: *collapsed })).chain(self.section_collapsed.iter().map(|(space, collapsed)| Record::SectionState { space: space.clone(), collapsed: *collapsed })).chain((self.settings != Settings::default()).then(|| Record::Settings(self.settings.clone()))).chain(self.archive_after.iter().map(|(p, v)| Record::ArchiveAfter { profile: p.clone(), value: *v })).chain(self.last_selected.iter().map(|(item, at)| Record::LastSelected { item: item.clone(), at: *at })).chain(self.windows.values().cloned().map(Record::Window)).chain(self.last_closed_window_frame.map(Record::LastClosedWindow)).chain(self.little_window_frame.map(Record::LittleWindow)).chain((self.little_window_device != LittleWindowDevice::default()).then(|| Record::LittleWindowDevice(self.little_window_device.clone()))).chain((self.download_device != DownloadDevice::default()).then(|| Record::DownloadDevice(self.download_device.clone()))).chain(rules).chain(default.into_iter()).chain(purges).chain(history_profiles)
+            .chain(self.profile_names.iter().map(|(directory, value)| Record::ProfileName {
+                directory: directory.clone(), value: value.clone(),
+            }))
             .map(Op::Put).collect()
     }
 

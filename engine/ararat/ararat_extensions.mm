@@ -15,33 +15,52 @@
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/public/AraratHostAPI.h"
 
 #include "base/command_line.h"
 #include "base/containers/flat_set.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted.h"
 #include "base/no_destructor.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/values.h"
+#include "base/version.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
+#include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/shared_module_service_factory.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
+#include "chrome/browser/search_engines/template_url_prepopulate_data_resolver_factory.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/common/pref_names.h"
+#include "chrome/common/chrome_constants.h"
 #include "components/prefs/pref_service.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_prepopulate_data_resolver.h"
+#include "components/search_engines/template_url_service.h"
+#include "components/update_client/crx_update_item.h"
+#include "components/update_client/update_client_errors.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_prefs.h"
@@ -56,11 +75,13 @@
 #include "extensions/browser/ui_util.h"
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/browser/unpacked_installer.h"
+#include "extensions/browser/updater/update_service.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/icons/extension_icon_set.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/manifest_handlers/icons_handler.h"
 #include "extensions/common/permissions/permission_set.h"
+#include "services/network/public/cpp/resource_request.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
@@ -71,6 +92,41 @@ namespace {
 bool IsCheckRun() {
   auto* command = base::CommandLine::ForCurrentProcess();
   return command->HasSwitch("ararat-check") || command->HasSwitch("ararat-screen");
+}
+
+void ObserveWebStoreUpdatePost(const network::ResourceRequest& request,
+                               const std::string& post_data) {
+  const GURL& url = request.url;
+  const bool fixture = url.SchemeIs("http") && url.host() == "127.0.0.1" &&
+                       url.path() == "/extension.crx";
+  const bool live = url.SchemeIs("https") &&
+                    url.host() == "update.googleapis.com" &&
+                    url.path() == "/service/update2/json";
+  if (!fixture && !live) return;
+
+  const auto body = base::JSONReader::ReadDict(post_data, base::JSON_PARSE_RFC);
+  const auto* envelope = body ? body->FindDict("request") : nullptr;
+  const auto* apps = envelope ? envelope->FindList("apps") : nullptr;
+  if (!apps) return;
+  for (const auto& value : *apps) {
+    const auto* app = value.GetIfDict();
+    if (!app || !app->FindDict("updatecheck")) continue;
+    const auto* id = app->FindString("appid");
+    if (!id || *id != "aapbdbdomjkkjkaonfhkkikfgjllcleb") continue;
+    base::ListValue request_fields;
+    for (const auto [key, field] : *envelope) request_fields.Append(key);
+    base::ListValue app_fields;
+    for (const auto [key, field] : *app) app_fields.Append(key);
+    base::DictValue summary;
+    summary.Set("endpoint", fixture ? "loopback" : "https://update.googleapis.com/service/update2/json");
+    summary.Set("credentials_omitted",
+                request.credentials_mode == network::mojom::CredentialsMode::kOmit);
+    summary.Set("request_fields", std::move(request_fields));
+    summary.Set("app_fields", std::move(app_fields));
+    if (auto json = base::WriteJson(summary))
+      std::fprintf(stderr, "ararat-webstore-update %s\n", json->c_str());
+    return;
+  }
 }
 
 bool IsRegularProfile(Profile* profile) {
@@ -106,6 +162,75 @@ Profile* LoadedProfileForDirectory(NSString* directory) {
   if (path.empty()) return nullptr;
   Profile* profile = manager->GetProfileByPath(path);
   return IsRegularProfile(profile) ? profile : nullptr;
+}
+
+NSDictionary<NSString*, id>* SearchEngineRow(const TemplateURLData& engine,
+                                             BOOL selected) {
+  return @{
+    @"id": base::SysUTF8ToNSString(engine.sync_guid),
+    @"name": base::SysUTF16ToNSString(engine.short_name()),
+    @"selected": @(selected),
+  };
+}
+
+NSArray<NSDictionary<NSString*, id>*>* SearchEngines(TemplateURLService* service) {
+  NSMutableArray<NSDictionary<NSString*, id>*>* result = [NSMutableArray array];
+  if (const auto* current = service->GetDefaultSearchProvider())
+    [result addObject:SearchEngineRow(current->data(), YES)];
+  for (const TemplateURL* engine : service->GetTemplateURLs()) {
+    if (service->CanMakeDefault(engine))
+      [result addObject:SearchEngineRow(engine->data(), NO)];
+  }
+  return result;
+}
+
+NSArray<NSDictionary<NSString*, id>*>* NewProfileSearchEngines() {
+  // Use Chromium's regional built-ins because a new profile has no search settings yet.
+  const auto profiles = RegularProfiles();
+  NSMutableArray<NSDictionary<NSString*, id>*>* result = [NSMutableArray array];
+  if (!profiles.empty()) {
+    auto* resolver = TemplateURLPrepopulateData::ResolverFactory::GetForProfile(profiles.front());
+    for (const auto& engine : resolver->GetPrepopulatedEngines()) {
+      // Only built-ins have sync GUIDs shared across profiles.
+      if (engine->prepopulate_id > 0 && engine->prepopulate_id <= 1000)
+        [result addObject:SearchEngineRow(*engine, NO)];
+    }
+  }
+  return result;
+}
+
+base::FilePath SearchProfilePath(NSString* directory, ProfileManager* manager) {
+  const auto path = PathForDirectory(directory, manager);
+  const auto basename = path.BaseName();
+  if (basename.value() == FILE_PATH_LITERAL(".") ||
+      basename.value() == chrome::kGuestProfileDir ||
+      basename.value() == chrome::kSystemProfileDir)
+    return {};
+  return path;
+}
+
+void WithLoadedSearchService(Profile* profile,
+                             void (^completion)(TemplateURLService*)) {
+  auto* service =
+      IsRegularProfile(profile) ? TemplateURLServiceFactory::GetForProfile(profile) : nullptr;
+  if (!service || service->loaded()) {
+    completion(service);
+    return;
+  }
+  auto subscription = std::make_shared<base::CallbackListSubscription>();
+  auto cancel = base::ScopedClosureRunner(base::BindPostTaskToCurrentDefault(
+      base::BindOnce(^{ completion(nullptr); })));
+  auto weak_service = service->AsWeakPtr();
+  *subscription = service->RegisterOnLoadedCallback(base::BindOnce(
+      [](std::shared_ptr<base::CallbackListSubscription>, base::ScopedClosureRunner cancel,
+         base::OnceClosure reply) {
+        (void)cancel.Release();
+        std::move(reply).Run();
+      },
+      subscription, std::move(cancel), base::BindPostTaskToCurrentDefault(base::BindOnce(^{
+        completion(static_cast<TemplateURLService*>(weak_service.get()));
+      }))));
+  service->Load();
 }
 
 base::flat_set<std::string>& LoadingProfiles() {
@@ -464,6 +589,64 @@ void InstallUnpacked(Profile* profile, const base::FilePath& directory, void (^r
 
 }  // namespace
 
+void AraratSearchEngines(NSString* directory,
+                        void (^completion)(NSArray<NSDictionary<NSString*, id>*>*)) {
+  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  const auto path = SearchProfilePath(directory, manager);
+  if (path.empty()) {
+    completion(@[]);
+    return;
+  }
+  if (!manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(path)) {
+    completion(NewProfileSearchEngines());
+    return;
+  }
+  manager->LoadProfileByPath(path, /*incognito=*/false, base::BindOnce(^(Profile* profile) {
+    WithLoadedSearchService(profile, ^(TemplateURLService* service) {
+      completion(service ? SearchEngines(service) : @[]);
+    });
+  }));
+}
+
+void AraratSetDefaultSearchEngine(NSString* directory, NSString* identifier,
+                                 void (^completion)(BOOL)) {
+  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  const auto path = SearchProfilePath(directory, manager);
+  if (path.empty()) {
+    completion(NO);
+    return;
+  }
+  auto select = base::BindOnce(^(Profile* profile) {
+    WithLoadedSearchService(profile, ^(TemplateURLService* service) {
+      if (!service || !service->CanDefaultSearchProviderBeModifiedByUser()) {
+        completion(NO);
+        return;
+      }
+      const auto guid = base::SysNSStringToUTF8(identifier);
+      auto* engine = service->GetTemplateURLForGUID(guid);
+      if (!engine || (engine != service->GetDefaultSearchProvider() &&
+                      !service->CanMakeDefault(engine))) {
+        completion(NO);
+        return;
+      }
+      service->SetUserSelectedDefaultSearchProvider(engine);
+      const auto* selected = service->GetDefaultSearchProvider();
+      completion(selected && selected->sync_guid() == guid);
+    });
+  });
+  if (manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(path)) {
+    manager->LoadProfileByPath(path, /*incognito=*/false, std::move(select));
+    return;
+  }
+  for (NSDictionary* row in NewProfileSearchEngines()) {
+    if ([row[@"id"] isEqualToString:identifier]) {
+      manager->CreateProfileAsync(path, std::move(select));
+      return;
+    }
+  }
+  completion(NO);
+}
+
 NSArray<NSDictionary<NSString*, id>*>* AraratExtensions(NSString* profile) {
   bool loading = false;
   Profile* target = ListProfileForDirectory(profile, &loading);
@@ -707,39 +890,51 @@ void AraratCheckDisableExtensionForReview(NSString* profile, NSString* identifie
   registrar->DisableExtension(id, {extensions::disable_reason::DISABLE_PERMISSIONS_INCREASE});
 }
 
-// Check-only: accepts the re-enable prompt the Review… action opened, and returns the dialog's
-// contents class (ExtensionInstallDialogView), or an empty string when it is not up. It is the seam
-// accept-download-close uses (views::Widget::GetWidgetForNativeWindow, then the dialog delegate),
-// because the VM's in-process accessibility tree is empty. Only that prompt's class is accepted, so
-// no other Views dialog is touched; the pane's Remove… is an AppKit sheet and needs no seam.
 namespace {
 
-// The contents class of a Views dialog window, and the dialog itself; empty class means the window
-// is not a Views dialog.
-std::string DialogClassForWindow(NSWindow* window, views::DialogDelegate** dialog) {
-  *dialog = nullptr;
+views::DialogDelegate* DialogForWindow(NSWindow* window) {
   views::Widget* widget = views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(window));
   views::WidgetDelegate* delegate = widget ? widget->widget_delegate() : nullptr;
-  views::DialogDelegate* resolved = delegate ? delegate->AsDialogDelegate() : nullptr;
-  if (!resolved) return std::string();
-  views::View* contents = delegate->GetContentsView();
-  *dialog = resolved;
-  return contents ? std::string(contents->GetClassName()) : std::string();
+  return delegate ? delegate->AsDialogDelegate() : nullptr;
 }
 
 }  // namespace
 
 NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
-  if (!IsCheckRun() || !parent || ![action isEqual:@"accept"]) return @"";
-  constexpr char kInstallDialogClass[] = "ExtensionInstallDialogView";
+  const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
+  const bool webstore = check == "webstore-live" || check == "webstore-fixture";
+  const bool post_install = webstore && [action isEqual:@"post-install"];
+  const bool close_policy = check == "webstore-fixture" && [action isEqual:@"close-policy"];
+  const bool model_dialog = post_install || close_policy;
+  if (!IsCheckRun() || !parent ||
+      (!model_dialog && ![action isEqual:@"accept"] &&
+       !(webstore && ([action isEqual:@"probe"] || [action isEqual:@"cancel"]))))
+    return @"";
+  const char* expected = "ExtensionInstallDialogView";
+  if (post_install) expected = "ExtensionPostInstallDialog";
+  if (close_policy) expected = "ExtensionInstallBlockedDialog";
   auto resolve = [&](NSWindow* window, const char* pass) -> NSString* {
     if (!window.isVisible) return nil;
-    views::DialogDelegate* dialog = nullptr;
-    const std::string name = DialogClassForWindow(window, &dialog);
-    if (!dialog || name != kInstallDialogClass) return nil;
-    std::fprintf(stderr, "ararat-trace: extension-dialog pass=%s action=%s class=%s\n", pass,
+    auto* dialog = DialogForWindow(window);
+    if (!dialog) return nil;
+    std::string name = dialog->internal_name();
+    if (!model_dialog) {
+      auto* contents = dialog->GetContentsView();
+      if (!contents) return nil;
+      name = contents->GetClassName();
+    }
+    if (name != expected) return nil;
+    std::fprintf(stderr, "ararat-trace: extension-dialog pass=%s action=%s name=%s\n", pass,
                  action.UTF8String, name.c_str());
-    dialog->AcceptDialog();
+    const bool attached = window.parentWindow == parent || window.sheetParent == parent;
+    if (model_dialog) {
+      if (attached && close_policy) dialog->AcceptDialog();
+      if (attached && post_install) dialog->GetWidget()->Close();
+      return base::SysUTF8ToNSString(name + (attached ? "/source" : "/detached"));
+    }
+    if (webstore && !attached) return @"detached";
+    if ([action isEqual:@"accept"]) dialog->AcceptDialog();
+    if ([action isEqual:@"cancel"]) dialog->CancelDialog();
     return base::SysUTF8ToNSString(name);
   };
   // The prompt is a free window when Chromium cannot host it under the Settings window, so the
@@ -759,4 +954,80 @@ NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
     if (NSString* name = resolve(window, window.parentWindow == parent ? "parented" : "free")) return name;
   }
   return @"";
+}
+
+void AraratInstallExtensionUpdateHooks(bool fixture, bool live) {
+  g_ararat_use_manual_extension_updates = [] { return true; };
+  if (fixture) g_ararat_allow_fixture_extension_updates = [] { return true; };
+  if (fixture || live) g_ararat_observe_update_post = &ObserveWebStoreUpdatePost;
+}
+
+void AraratCheckForExtensionUpdates(NSString* profile, void (^completion)(NSInteger)) {
+  Profile* target = LoadedProfileForDirectory(profile);
+  auto* service = target ? extensions::UpdateService::Get(target) : nullptr;
+  auto keep_alive = target ? ScopedProfileKeepAlive::TryAcquire(
+      target, ProfileKeepAliveOrigin::kExtensionUpdater) : nullptr;
+  if (!service || !keep_alive) {
+    completion(-1);
+    return;
+  }
+
+  auto* registry = extensions::ExtensionRegistry::Get(target);
+  auto* management = extensions::ExtensionManagementFactory::GetForBrowserContext(target);
+  extensions::ExtensionUpdateCheckParams params;
+  params.priority = extensions::ExtensionUpdateCheckParams::FOREGROUND;
+  params.install_immediately = true;
+  std::map<extensions::ExtensionId, base::Version> versions;
+  for (const auto& extension : registry->GenerateInstalledExtensionsSet(
+           extensions::ExtensionRegistry::EVERYTHING & ~extensions::ExtensionRegistry::BLOCKED)) {
+    if (extension->from_webstore() && !management->IsUpdateUrlOverridden(extension->id()) &&
+        extensions::Manifest::IsAutoUpdateableLocation(extension->location())) {
+      params.update_info.try_emplace(extension->id());
+      versions.emplace(extension->id(), extension->version());
+    }
+  }
+  if (versions.empty()) {
+    completion(0);
+    return;
+  }
+
+  auto checked = base::MakeRefCounted<base::RefCountedData<std::set<std::string>>>();
+  params.state_change_callback = base::BindRepeating(
+      [](const scoped_refptr<base::RefCountedData<std::set<std::string>>>& checked,
+         const update_client::CrxUpdateItem& item) {
+        using update_client::ComponentState;
+        using update_client::ErrorCategory;
+        using update_client::ProtocolError;
+        const auto error = static_cast<ProtocolError>(item.error_code);
+        // Chromium also reports transport and malformed responses as kUpdateCheck.
+        const bool unavailable =
+            item.state == ComponentState::kUpdateError &&
+            item.error_category == ErrorCategory::kUpdateCheck &&
+            (error == ProtocolError::UNKNOWN_APPLICATION ||
+             error == ProtocolError::RESTRICTED_APPLICATION ||
+             error == ProtocolError::INVALID_APPID ||
+             error == ProtocolError::OS_NOT_SUPPORTED ||
+             error == ProtocolError::HW_NOT_SUPPORTED);
+        if (item.state == ComponentState::kUpToDate ||
+            item.state == ComponentState::kUpdated || unavailable)
+          checked->data.insert(item.id);
+      }, checked);
+  const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
+  if (check == "webstore-fixture" || check == "webstore-live")
+    std::fprintf(stderr, "ararat-webstore-manual-check\n");
+  service->StartUpdateCheck(
+      params, {},
+      base::BindOnce(
+          [](std::unique_ptr<ScopedProfileKeepAlive>, Profile* profile,
+             std::map<extensions::ExtensionId, base::Version> versions,
+             scoped_refptr<base::RefCountedData<std::set<std::string>>> checked,
+             void (^completion)(NSInteger)) {
+            auto* registry = extensions::ExtensionRegistry::Get(profile);
+            NSInteger updated = 0;
+            for (const auto& [id, previous] : versions) {
+              const auto version = registry->GetStoredVersion(id);
+              if (version.IsValid() && version > previous) ++updated;
+            }
+            completion(checked->data.size() == versions.size() ? updated : -1);
+          }, std::move(keep_alive), target, std::move(versions), std::move(checked), completion));
 }

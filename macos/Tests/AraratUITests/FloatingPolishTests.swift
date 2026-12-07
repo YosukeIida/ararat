@@ -109,7 +109,7 @@ func floatingAnimationReplacementKeepsTheLatestModelState() throws {
     #expect(panel.frame.minX == 5)
     container.toggleSidebar()
     #expect(container.sidebarState == "docked")
-    #expect(page.frame.minX == 240)
+    #expect(page.frame.minX == SidebarMetrics.defaultWidth)
     container.toggleSidebar()
     #expect(container.sidebarState == "hidden")
     container.toggleSidebar()
@@ -117,7 +117,7 @@ func floatingAnimationReplacementKeepsTheLatestModelState() throws {
     page.layer?.removeAllAnimations()
     #expect(container.sidebarState == "docked")
     #expect(panel.frame.minX == 0)
-    #expect(page.frame.minX == 240)
+    #expect(page.frame.minX == SidebarMetrics.defaultWidth)
 }
 
 @Test @MainActor
@@ -159,7 +159,8 @@ func floatingCornersExposeTheBackdropInsteadOfThePage() throws {
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
     try #require(container.layer).render(in: context)
     let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
-    for point in [NSPoint(x: 244, y: 10), NSPoint(x: 244, y: 589)] {
+    let cornerX = panel.frame.maxX - 1
+    for point in [NSPoint(x: cornerX, y: 10), NSPoint(x: cornerX, y: 589)] {
         let offset = (Int(point.y) * 800 + Int(point.x)) * 4
         #expect(pixels[offset] > 200)
         #expect(pixels[offset + 2] < 50)

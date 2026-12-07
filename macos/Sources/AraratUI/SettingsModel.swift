@@ -6,7 +6,7 @@ import SwiftUI
 public final class SettingsModel: ObservableObject {
     enum Page: Hashable {
         case general, appearance, websites, tabs, shortcuts, airTraffic, spaces, littleWindow
-        case passwords, privacy, extensions, about
+        case passwords, privacy, extensions, profiles, about
         case space(String), site(String, String)
     }
     struct Row: Identifiable, Equatable {
@@ -104,6 +104,10 @@ public final class SettingsModel: ObservableObject {
     /// comparing the rows, so its conditions cannot pass on the model's initial values.
     @Published private(set) var generalLoaded = false
     @Published var importFromArc: (() -> Void)?
+    @Published var profileSearchEngines: [String: [SettingsSearchEngine]] = [:]
+    var profileSearchRequests: [String: UUID] = [:]
+    var profileSearchWrites: Set<String> = []
+    var searchEnginesHost: (any SearchEngineSettingsHost)?
     var defaultBrowserStatus: DefaultBrowserStatus = LaunchServicesDefaultBrowserStatus()
     var defaultBrowserSetter: DefaultBrowserSetter = LaunchServicesDefaultBrowser()
     var downloadsApplied: (DownloadDevice) -> Void = { _ in }
@@ -138,6 +142,7 @@ public final class SettingsModel: ObservableObject {
     /// X1: a profile that exists but whose space has not been shown is loaded on demand; while the
     /// engine answers "loading", the pane keeps its rows and does not draw the empty state.
     @Published private(set) var extensionsLoading = false
+    @Published private var extensionUpdates: [String: ExtensionUpdateStatus] = [:]
     var extensionHost: ExtensionSettingsHost?
     /// Opens chrome://extensions/?id= in a tab of the extension's profile, as the action's menu
     /// does; the app supplies it because it owns the tab.
@@ -275,9 +280,9 @@ public final class SettingsModel: ObservableObject {
         if page == .about {
             return Self.aboutVersionSubtitle(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         }
-        if let space { return "\(tabCountLabel(space)) · \(space.profileName)" }
+        if let space { return "\(tabCountLabel(space)) · \(profileDisplayName(space.profileName))" }
         if case .site(_, let profile) = page {
-            return siteProfiles.count > 1 ? "Site settings · \(profile)" : "Site settings"
+            return siteProfiles.count > 1 ? "Site settings · \(profileDisplayName(profile))" : "Site settings"
         }
         return SettingsRegistry.pane(page: page).subtitle
     }
@@ -464,7 +469,7 @@ public final class SettingsModel: ObservableObject {
         contextGeneration == generation && lookPreviewOwners[id] == owner
     }
     var archiveSpace: SpaceSnapshot? { snapshot.spaces.first { $0.id == snapshot.shownSpaceId } ?? snapshot.spaces.first }
-    var archiveSubtitle: String { "Idle tabs in \(archiveSpace?.profileName ?? "Default") move to the Archive." }
+    var archiveSubtitle: String { "Idle tabs in \(profileDisplayName(archiveSpace?.profileName ?? "Default")) move to the Archive." }
     /// The chosen scroll direction in the pane's own words.
     var spaceScrollDirectionLabel: String {
         switch spaceScrollDirection {
@@ -772,6 +777,9 @@ public final class SettingsModel: ObservableObject {
             case .success:
                 self.littleWindowHotKey = value
                 self.registerHotKey(value, generation: generation)
+                self.keyBindings.load { [weak self] result in
+                    if case .failure(let error) = result { self?.report(error) }
+                }
             case .failure(let error):
                 self.littleWindowHotKey = previous
                 self.report(error)
@@ -844,12 +852,12 @@ public final class SettingsModel: ObservableObject {
 
     /// The summary a site row draws, with the profile named only when the workspace has more
     /// than one (W2): "Camera: Allow · Microphone: Allow".
-    static func siteSummary(_ row: SettingsSiteRow, profiles: [String]) -> String {
+    static func siteSummary(_ row: SettingsSiteRow, profiles: [String], profileName: String? = nil) -> String {
         let parts = SitePermissionKind.allCases.compactMap { kind in
             row.settings[kind].map { "\(kind.title): \($0.title)" }
         }
         var text = parts.joined(separator: " · ")
-        if profiles.count > 1 { text += " · " + row.profile }
+        if profiles.count > 1 { text += " · " + (profileName ?? row.profile) }
         return text
     }
 
@@ -983,6 +991,37 @@ public final class SettingsModel: ObservableObject {
         extensions.first { $0.id == id }
     }
 
+    enum ExtensionUpdateStatus: Equatable {
+        case checking, finished(Int), failed
+
+        var title: String {
+            switch self {
+            case .checking: "Checking…"
+            case .finished(0): "Up to date"
+            case .finished(let count): "\(count) updated"
+            case .failed: "Update check failed"
+            }
+        }
+    }
+
+    var extensionUpdateStatus: ExtensionUpdateStatus? { extensionUpdates[extensionProfile] }
+
+    var canCheckExtensionUpdates: Bool {
+        extensionHost != nil && !extensionProfile.isEmpty && !extensions.isEmpty
+            && !extensionsLoading && extensionUpdateStatus != .checking
+    }
+
+    func checkForExtensionUpdates() {
+        guard canCheckExtensionUpdates, let extensionHost else { return }
+        let profile = extensionProfile
+        extensionUpdates[profile] = .checking
+        extensionHost.checkForUpdates(profile: profile) { [weak self] updated in
+            guard let self else { return }
+            self.extensionUpdates[profile] = updated.map(ExtensionUpdateStatus.finished) ?? .failed
+            if self.extensionProfile == profile { self.refreshExtensions() }
+        }
+    }
+
     /// The switch: written through the engine, then read back, so the row never restates a state
     /// Chromium no longer holds. A "review" answer leaves the row disabled (X3) and names why; an
     /// extension Chromium does not let the user switch offers no switch (X2, design).
@@ -994,8 +1033,8 @@ public final class SettingsModel: ObservableObject {
         refreshExtensions()
         switch result {
         case "done", "unchanged": return true
-        case "review": error = "Chromium disabled this extension for new permissions. Use Review…"
-        case "policy": error = "Chromium does not allow changing this extension."
+        case "review": error = "This extension needs new permissions. Use Review…"
+        case "policy": error = "This extension cannot be changed."
         default: error = "The extension could not be found."
         }
         return false
@@ -1026,7 +1065,7 @@ public final class SettingsModel: ObservableObject {
         let result = host.setPinned(profile: extensionProfile, identifier: id, pinned: !row.pinned)
         refreshExtensions()
         guard result == "done" || result == "unchanged" else {
-            error = result == "forced" ? "Chromium pins this extension." : "The extension could not be found."
+            error = result == "forced" ? "This extension must stay pinned." : "The extension could not be found."
             return false
         }
         return true
@@ -1065,7 +1104,7 @@ public final class SettingsModel: ObservableObject {
         pendingRemoval = nil
         let result = host.uninstall(profile: extensionProfile, identifier: id)
         if !result.isEmpty {
-            error = result == "forced" ? "Chromium does not allow removing this extension." : result
+            error = result == "forced" ? "This extension cannot be removed." : result
         }
         refreshExtensions()
     }
@@ -1370,12 +1409,10 @@ public final class SettingsModel: ObservableObject {
     /// The display (key caps, "None", right-click Reset/Remove, click-to-record) is reused from Cra's MIT
     /// `Sources/Cra/UI/Settings/ShortcutsPane.swift`. Internal so tests can build rows from synthesized tables.
     static func shortcutRows(_ table: [KeyBinding]) -> [Row] {
-        let holder = { (key: KeyCombination, loser: String) -> String? in
-            table.first { $0.key == key && $0.command != loser && $0.conflicting == false }?.title
-        }
         return table.map { binding in
             var subtitle = binding.description
-            if binding.conflicting, let assigned = binding.assignedKey, let holder = holder(assigned, binding.command) {
+            if binding.conflicting, let assigned = binding.assignedKey {
+                let holder = table.first { $0.key == assigned }?.title ?? "New Little Window (global)"
                 subtitle += " Conflicting: \(SidebarTooltip.display(for: assigned)) is held by \(holder)."
             }
             return Row(id: "shortcut-\(binding.command)", pane: .shortcuts, title: binding.title, subtitle: subtitle,

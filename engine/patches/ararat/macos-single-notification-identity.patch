@@ -1,0 +1,573 @@
+diff --git a/chrome/browser/notifications/mac/mac_notification_provider_factory.cc b/chrome/browser/notifications/mac/mac_notification_provider_factory.cc
+index 27e4e07..ad5417c 100644
+--- a/chrome/browser/notifications/mac/mac_notification_provider_factory.cc
++++ b/chrome/browser/notifications/mac/mac_notification_provider_factory.cc
+@@ -8,34 +8,19 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/notreached.h"
+ #include "base/scoped_multi_source_observation.h"
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+ #include "chrome/browser/apps/app_shim/app_shim_manager_mac.h"
+-#include "chrome/browser/child_process_host_flags.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.h"
+ #include "chrome/services/mac_notifications/mac_notification_provider_impl.h"
+ #include "chrome/services/mac_notifications/public/mojom/mac_notifications.mojom.h"
+-#include "content/public/browser/service_process_host.h"
+-#include "content/public/common/content_switches.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ 
+ namespace {
+ 
+-// Launches a new utility process that can display alert notifications.
+-mojo::Remote<mac_notifications::mojom::MacNotificationProvider>
+-LaunchOutOfProcessProvider() {
+-  return content::ServiceProcessHost::Launch<
+-      mac_notifications::mojom::MacNotificationProvider>(
+-      content::ServiceProcessHost::Options()
+-          .WithDisplayName("Notification Service")
+-          .WithExtraCommandLineSwitches({switches::kMessageLoopTypeUi})
+-          .WithChildFlags(std::to_underlying(
+-              ChildProcessHostFlags::kChildProcessHelperAlerts))
+-          .Pass());
+-}
+-
+ // Binds the |receiver| to a new provider on a background task runner.
+ void BindInProcessProvider(
+     mojo::PendingReceiver<mac_notifications::mojom::MacNotificationProvider>
+@@ -78,7 +63,7 @@ MacNotificationProviderFactory::LaunchProvider() {
+     case mac_notifications::NotificationStyle::kBanner:
+       return LaunchInProcessProvider();
+     case mac_notifications::NotificationStyle::kAlert:
+-      return LaunchOutOfProcessProvider();
++      NOTREACHED();
+     case mac_notifications::NotificationStyle::kAppShim:
+       return apps::AppShimManager::Get()->LaunchNotificationProvider(
+           web_app_id_);
+diff --git a/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc b/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc
+index 967672e..3cc4f95 100644
+--- a/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc
++++ b/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc
+@@ -66,16 +66,13 @@ CreateGetDisplayedBarrierCallback(size_t num_callbacks,
+ 
+ NotificationPlatformBridgeMac::NotificationPlatformBridgeMac(
+     std::unique_ptr<NotificationDispatcherMac> banner_dispatcher,
+-    std::unique_ptr<NotificationDispatcherMac> alert_dispatcher,
+     WebAppDispatcherFactory web_app_dispatcher_factory)
+     : banner_dispatcher_(std::move(banner_dispatcher)),
+-      alert_dispatcher_(std::move(alert_dispatcher)),
+       web_app_dispatcher_factory_(std::move(web_app_dispatcher_factory)) {}
+ 
+ NotificationPlatformBridgeMac::~NotificationPlatformBridgeMac() {
+   // TODO(miguelg) do not remove banners if possible.
+   banner_dispatcher_->CloseAllNotifications();
+-  alert_dispatcher_->CloseAllNotifications();
+ }
+ 
+ // static
+@@ -84,9 +81,6 @@ NotificationPlatformBridge::Create() {
+   auto banner_dispatcher = std::make_unique<NotificationDispatcherMojo>(
+       std::make_unique<MacNotificationProviderFactory>(
+           mac_notifications::NotificationStyle::kBanner));
+-  auto alert_dispatcher = std::make_unique<NotificationDispatcherMojo>(
+-      std::make_unique<MacNotificationProviderFactory>(
+-          mac_notifications::NotificationStyle::kAlert));
+   auto create_dispatcher_for_web_app =
+       base::BindRepeating([](const webapps::AppId& web_app_id)
+                               -> std::unique_ptr<NotificationDispatcherMac> {
+@@ -96,8 +90,7 @@ NotificationPlatformBridge::Create() {
+       });
+ 
+   return std::make_unique<NotificationPlatformBridgeMac>(
+-      std::move(banner_dispatcher), std::move(alert_dispatcher),
+-      std::move(create_dispatcher_for_web_app));
++      std::move(banner_dispatcher), std::move(create_dispatcher_for_web_app));
+ }
+ 
+ // static
+@@ -134,8 +127,8 @@ void NotificationPlatformBridgeMac::Display(
+   }
+ 
+   if (!dispatcher) {
+-    bool is_alert = IsAlertNotificationMac(notification);
+-    dispatcher = is_alert ? alert_dispatcher_.get() : banner_dispatcher_.get();
++    // A separate alert provider would ask macOS for a second permission.
++    dispatcher = banner_dispatcher_.get();
+   }
+   dispatcher->DisplayNotification(notification_type, profile, notification);
+   CloseImpl(profile, notification.id(), dispatcher);
+@@ -154,16 +147,11 @@ void NotificationPlatformBridgeMac::CloseImpl(
+   bool incognito = profile->IsOffTheRecord();
+ 
+   // Closing across multiple dispatchers is needed because an updated
+-  // notification may move between dispatchers (e.g. between banner and alert,
+-  // or between Chrome and a web app if a PWA is installed or uninstalled).
++  // notification may move between the browser and an installed web app.
+   if (banner_dispatcher_.get() != excluded_dispatcher) {
+     banner_dispatcher_->CloseNotificationWithId(
+         {notification_id, profile_id, incognito});
+   }
+-  if (alert_dispatcher_.get() != excluded_dispatcher) {
+-    alert_dispatcher_->CloseNotificationWithId(
+-        {notification_id, profile_id, incognito});
+-  }
+   // TODO(crbug.com/574102798): Avoid fanning out to unrelated app dispatchers,
+   // as that can relaunch an unrelated app shim in the background if it had
+   // notifications on screen when it last quit.
+@@ -196,13 +184,8 @@ void NotificationPlatformBridgeMac::GetDisplayed(
+   std::string profile_id = GetProfileId(profile);
+   bool incognito = profile->IsOffTheRecord();
+ 
+-  auto get_notifications_callback =
+-      CreateGetDisplayedBarrierCallback(2, std::move(callback));
+-
+   banner_dispatcher_->GetDisplayedNotificationsForProfileId(
+-      profile_id, incognito, get_notifications_callback);
+-  alert_dispatcher_->GetDisplayedNotificationsForProfileId(
+-      profile_id, incognito, get_notifications_callback);
++      profile_id, incognito, std::move(callback));
+ }
+ 
+ void NotificationPlatformBridgeMac::GetDisplayedForOrigin(
+@@ -233,12 +216,10 @@ void NotificationPlatformBridgeMac::GetDisplayedForOrigin(
+   }
+ 
+   auto get_notifications_callback = CreateGetDisplayedBarrierCallback(
+-      2 + web_app_ids.size(), std::move(callback));
++      1 + web_app_ids.size(), std::move(callback));
+ 
+   banner_dispatcher_->GetDisplayedNotificationsForProfileIdAndOrigin(
+       profile_id, incognito, origin, get_notifications_callback);
+-  alert_dispatcher_->GetDisplayedNotificationsForProfileIdAndOrigin(
+-      profile_id, incognito, origin, get_notifications_callback);
+ 
+   for (const webapps::AppId& web_app_id : web_app_ids) {
+     auto* dispatcher = GetOrCreateDispatcherForWebApp(web_app_id);
+@@ -253,7 +234,7 @@ void NotificationPlatformBridgeMac::SetReadyCallback(
+ }
+ 
+ void NotificationPlatformBridgeMac::DisplayServiceShutDown(Profile* profile) {
+-  // Close all alerts and banners for |profile| on shutdown. We have to clean up
++  // Close the browser's notifications for |profile| on shutdown. Clean up
+   // here instead of the destructor as mojo messages won't be delivered from
+   // there as it's too late in the shutdown process. If the profile is null it
+   // was the SystemNotificationHelper instance but we never show notifications
+@@ -278,7 +259,6 @@ void NotificationPlatformBridgeMac::CloseAllNotificationsForProfile(
+   bool incognito = profile->IsOffTheRecord();
+ 
+   banner_dispatcher_->CloseNotificationsWithProfileId(profile_id, incognito);
+-  alert_dispatcher_->CloseNotificationsWithProfileId(profile_id, incognito);
+ }
+ 
+ NotificationDispatcherMac*
+diff --git a/chrome/browser/notifications/mac/notification_platform_bridge_mac.h b/chrome/browser/notifications/mac/notification_platform_bridge_mac.h
+index e37e8a5..6752f5e 100644
+--- a/chrome/browser/notifications/mac/notification_platform_bridge_mac.h
++++ b/chrome/browser/notifications/mac/notification_platform_bridge_mac.h
+@@ -29,7 +29,6 @@ class NotificationPlatformBridgeMac : public NotificationPlatformBridge {
+ 
+   NotificationPlatformBridgeMac(
+       std::unique_ptr<NotificationDispatcherMac> banner_dispatcher,
+-      std::unique_ptr<NotificationDispatcherMac> alert_dispatcher,
+       WebAppDispatcherFactory web_app_dispatcher_factory);
+   NotificationPlatformBridgeMac(const NotificationPlatformBridgeMac&) = delete;
+   NotificationPlatformBridgeMac& operator=(
+@@ -71,12 +70,9 @@ class NotificationPlatformBridgeMac : public NotificationPlatformBridge {
+   NotificationDispatcherMac* GetOrCreateDispatcherForWebApp(
+       const webapps::AppId& web_app_id) const;
+ 
+-  // The object in charge of dispatching banner notifications.
++  // The dispatcher for notifications attributed to the browser.
+   std::unique_ptr<NotificationDispatcherMac> banner_dispatcher_;
+ 
+-  // The object in charge of dispatching remote notifications.
+-  std::unique_ptr<NotificationDispatcherMac> alert_dispatcher_;
+-
+   // The objects in charge of dispatching per-app notifications.
+   // TODO(crbug.com/40616749): Implement some logic for cleaning up no
+   // longer needed dispatchers.
+diff --git a/chrome/browser/notifications/mac/notification_platform_bridge_mac_unittest.cc b/chrome/browser/notifications/mac/notification_platform_bridge_mac_unittest.cc
+index 99deefa..c527c34 100644
+--- a/chrome/browser/notifications/mac/notification_platform_bridge_mac_unittest.cc
++++ b/chrome/browser/notifications/mac/notification_platform_bridge_mac_unittest.cc
+@@ -124,12 +124,6 @@ class NotificationPlatformBridgeMacTest : public testing::Test {
+     return banner_dispatcher;
+   }
+ 
+-  std::unique_ptr<NotificationDispatcherMac> CreateAlertDispatcher() {
+-    auto alert_dispatcher = std::make_unique<StubNotificationDispatcherMac>();
+-    alert_dispatcher_ = alert_dispatcher->AsWeakPtr();
+-    return alert_dispatcher;
+-  }
+-
+   NotificationPlatformBridgeMac::WebAppDispatcherFactory
+   CreateWebAppDispatcherFactory() {
+     return base::BindLambdaForTesting(
+@@ -145,10 +139,6 @@ class NotificationPlatformBridgeMacTest : public testing::Test {
+     return banner_dispatcher_.get();
+   }
+ 
+-  StubNotificationDispatcherMac* alert_dispatcher() {
+-    return alert_dispatcher_.get();
+-  }
+-
+   StubNotificationDispatcherMac* dispatcher_for_web_app(
+       const webapps::AppId& web_app_id) {
+     auto it = web_app_dispatchers_.find(web_app_id);
+@@ -165,7 +155,6 @@ class NotificationPlatformBridgeMacTest : public testing::Test {
+   TestingProfileManager profile_manager_;
+   raw_ptr<TestingProfile> profile_ = nullptr;
+   base::WeakPtr<StubNotificationDispatcherMac> banner_dispatcher_;
+-  base::WeakPtr<StubNotificationDispatcherMac> alert_dispatcher_;
+   std::map<webapps::AppId, base::WeakPtr<StubNotificationDispatcherMac>>
+       web_app_dispatchers_;
+ };
+@@ -175,8 +164,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestDisplayNoButtons) {
+       CreateBanner("Title", "Context", "https://gmail.com", nullptr, nullptr);
+ 
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   *notification, nullptr);
+   const auto& notifications = banner_dispatcher()->notifications();
+@@ -193,8 +181,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestDisplayNoButtons) {
+ 
+ TEST_F(NotificationPlatformBridgeMacTest, TestIncognitoProfile) {
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   std::unique_ptr<Notification> notification =
+       CreateBanner("Title", "Context", "https://gmail.com", nullptr, nullptr);
+ 
+@@ -230,8 +217,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestDisplayNoSettings) {
+       /*require_interaction=*/false, /*show_settings_button=*/false);
+ 
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   *notification, nullptr);
+   const auto& notifications = banner_dispatcher()->notifications();
+@@ -251,8 +237,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestDisplayOneButton) {
+       "Title", "Context", "https://gmail.com", "Button 1", nullptr);
+ 
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   *notification, nullptr);
+ 
+@@ -275,17 +260,14 @@ TEST_F(NotificationPlatformBridgeMacTest, TestDisplayProgress) {
+   notification->set_type(message_center::NOTIFICATION_TYPE_PROGRESS);
+ 
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   *notification, nullptr);
+ 
+-  // Progress notifications are considered alerts
+-  EXPECT_EQ(0u, banner_dispatcher()->notifications().size());
+-  const auto& displayed_alerts = alert_dispatcher()->notifications();
+-  ASSERT_EQ(1u, displayed_alerts.size());
++  const auto& notifications = banner_dispatcher()->notifications();
++  ASSERT_EQ(1u, notifications.size());
+ 
+-  const auto& delivered_notification = displayed_alerts[0];
++  const auto& delivered_notification = notifications[0];
+   std::u16string expected = base::FormatPercent(kSamplePercent) + u" - Title";
+   EXPECT_EQ(expected, delivered_notification->title);
+ }
+@@ -297,15 +279,13 @@ TEST_F(NotificationPlatformBridgeMacTest,
+       /*require_interaction=*/false, /*show_settings_button=*/false);
+ 
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   *notification, nullptr);
+ 
+   {
+     const auto& notifications = banner_dispatcher()->notifications();
+     ASSERT_EQ(1u, notifications.size());
+-    EXPECT_TRUE(alert_dispatcher()->notifications().empty());
+     const auto& delivered_notification = notifications[0];
+     EXPECT_EQ(u"Title", delivered_notification->title);
+   }
+@@ -318,22 +298,19 @@ TEST_F(NotificationPlatformBridgeMacTest,
+   {
+     const auto& notifications = banner_dispatcher()->notifications();
+     ASSERT_EQ(1u, notifications.size());
+-    EXPECT_TRUE(alert_dispatcher()->notifications().empty());
+     const auto& delivered_notification = notifications[0];
+     EXPECT_EQ(u"New Title", delivered_notification->title);
+   }
+ 
+   notification = CreateNotification(
+-      "New Title", "Context", "https://gmail.com", nullptr, nullptr,
++      "Interaction Requested", "Context", "https://gmail.com", nullptr, nullptr,
+       /*require_interaction=*/true, /*show_settings_button=*/false);
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   *notification, nullptr);
+   {
+-    const auto& notifications = alert_dispatcher()->notifications();
++    const auto& notifications = banner_dispatcher()->notifications();
+     ASSERT_EQ(1u, notifications.size());
+-    EXPECT_TRUE(banner_dispatcher()->notifications().empty());
+-    const auto& delivered_notification = notifications[0];
+-    EXPECT_EQ(u"New Title", delivered_notification->title);
++    EXPECT_EQ(u"Interaction Requested", notifications[0]->title);
+   }
+ }
+ 
+@@ -342,8 +319,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestCloseNotification) {
+       "Title", "Context", "https://gmail.com", "Button 1", nullptr);
+ 
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   EXPECT_EQ(0u, banner_dispatcher()->notifications().size());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   *notification, nullptr);
+@@ -357,8 +333,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestGetDisplayed) {
+   std::unique_ptr<Notification> notification = CreateBanner(
+       "Title", "Context", "https://gmail.com", "Button 1", nullptr);
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   EXPECT_EQ(0u, banner_dispatcher()->notifications().size());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   *notification, nullptr);
+@@ -388,8 +363,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestQuitRemovesNotifications) {
+       "Title", "Context", "https://gmail.com", "Button 1", nullptr);
+   {
+     auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-        CreateBannerDispatcher(), CreateAlertDispatcher(),
+-        CreateWebAppDispatcherFactory());
++        CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+     EXPECT_EQ(0u, banner_dispatcher()->notifications().size());
+     bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                     *notification, nullptr);
+@@ -400,8 +374,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestQuitRemovesNotifications) {
+ TEST_F(NotificationPlatformBridgeMacTest,
+        TestProfileShutdownRemovesNotifications) {
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+ 
+   std::unique_ptr<Notification> notification = CreateBanner(
+       "Title", "Context", "https://gmail.com", "Button 1", "Button 2");
+@@ -431,82 +404,37 @@ TEST_F(NotificationPlatformBridgeMacTest,
+ // Regression test for crbug.com/40751657
+ TEST_F(NotificationPlatformBridgeMacTest, TestNullProfileShutdown) {
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   // Emulate shutdown of the null profile.
+   bridge->DisplayServiceShutDown(/*profile=*/nullptr);
+ }
+ 
+-TEST_F(NotificationPlatformBridgeMacTest, TestDisplayAlert) {
+-  std::unique_ptr<Notification> alert =
+-      CreateAlert("Title", "Context", "https://gmail.com", "Button 1", nullptr);
++TEST_F(NotificationPlatformBridgeMacTest, BrowserDispatcherHandlesBothKinds) {
++  auto banner = CreateBanner("Banner", "Context", "https://gmail.com", nullptr,
++                             nullptr);
++  auto alert =
++      CreateAlert("Alert", "Context", "https://gmail.com", nullptr, nullptr);
++  auto dispatcher = std::make_unique<MockNotificationDispatcherMac>();
++  auto* browser_dispatcher = dispatcher.get();
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
+-  bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(), *alert,
+-                  nullptr);
+-  EXPECT_EQ(0u, banner_dispatcher()->notifications().size());
+-  EXPECT_EQ(1u, alert_dispatcher()->notifications().size());
+-}
++      std::move(dispatcher), CreateWebAppDispatcherFactory());
+ 
+-TEST_F(NotificationPlatformBridgeMacTest, TestDisplayBannerAndAlert) {
+-  std::unique_ptr<Notification> alert =
+-      CreateAlert("Title", "Context", "https://gmail.com", "Button 1", nullptr);
+-  std::unique_ptr<Notification> banner = CreateBanner(
+-      "Title", "Context", "https://gmail.com", "Button 1", nullptr);
+-  auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+-                  Notification("notification_id1", *banner), nullptr);
++                  Notification("banner", *banner), nullptr);
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+-                  Notification("notification_id2", *alert), nullptr);
+-  EXPECT_EQ(1u, banner_dispatcher()->notifications().size());
+-  EXPECT_EQ(1u, alert_dispatcher()->notifications().size());
+-}
+-
+-TEST_F(NotificationPlatformBridgeMacTest, TestCloseAlert) {
+-  std::unique_ptr<Notification> alert =
+-      CreateAlert("Title", "Context", "https://gmail.com", "Button 1", nullptr);
+-  auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
+-  EXPECT_EQ(0u, alert_dispatcher()->notifications().size());
+-  bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(), *alert,
+-                  nullptr);
+-  EXPECT_EQ(1u, alert_dispatcher()->notifications().size());
++                  Notification("alert", *alert), nullptr);
++  EXPECT_EQ(2u, browser_dispatcher->notifications().size());
+ 
+-  bridge->Close(profile(), "id1");
+-  EXPECT_EQ(0u, banner_dispatcher()->notifications().size());
+-}
++  base::test::TestFuture<std::set<std::string>, bool> restored;
++  bridge->GetDisplayed(profile(), restored.GetCallback());
++  EXPECT_EQ((std::set<std::string>{"alert", "banner"}), restored.Get<0>());
++  EXPECT_TRUE(restored.Get<1>());
+ 
+-TEST_F(NotificationPlatformBridgeMacTest, TestQuitRemovesBannersAndAlerts) {
+-  std::unique_ptr<Notification> notification = CreateBanner(
+-      "Title", "Context", "https://gmail.com", "Button 1", nullptr);
+-  std::unique_ptr<Notification> alert =
+-      CreateAlert("Title", "Context", "https://gmail.com", "Button 1", nullptr);
+-
+-  auto banner_dispatcher = std::make_unique<MockNotificationDispatcherMac>();
+-  MockNotificationDispatcherMac* banner_dispatcher_ptr =
+-      banner_dispatcher.get();
+-  auto alert_dispatcher = std::make_unique<MockNotificationDispatcherMac>();
+-  MockNotificationDispatcherMac* alert_dispatcher_ptr = alert_dispatcher.get();
+-  auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      std::move(banner_dispatcher), std::move(alert_dispatcher),
+-      CreateWebAppDispatcherFactory());
+-
+-  EXPECT_EQ(0u, banner_dispatcher_ptr->notifications().size());
+-  EXPECT_EQ(0u, alert_dispatcher_ptr->notifications().size());
+-  bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+-                  Notification("notification_id1", *notification), nullptr);
+-  bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+-                  Notification("notification_id2", *alert), nullptr);
+-  EXPECT_EQ(1u, banner_dispatcher_ptr->notifications().size());
+-  EXPECT_EQ(1u, alert_dispatcher_ptr->notifications().size());
++  bridge->Close(profile(), "alert");
++  ASSERT_EQ(1u, browser_dispatcher->notifications().size());
++  EXPECT_EQ(u"Banner", browser_dispatcher->notifications()[0]->title);
+ 
+-  // Destructing the bridge should close all alerts and banners.
+-  EXPECT_CALL(*banner_dispatcher_ptr, CloseAllNotifications());
+-  EXPECT_CALL(*alert_dispatcher_ptr, CloseAllNotifications());
++  EXPECT_CALL(*browser_dispatcher, CloseAllNotifications());
+   bridge.reset();
+ }
+ 
+@@ -516,8 +444,7 @@ TEST_F(NotificationPlatformBridgeMacTest, TestDisplayETLDPlusOne) {
+       "Button 1", nullptr);
+ 
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   Notification("notification_id1", *notification), nullptr);
+ 
+@@ -598,14 +525,12 @@ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+       CreateBanner("Title", "Context", "https://gmail.com", "Button 1", nullptr,
+                    installed_app_id_);
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   Notification("notification_id1", *banner), nullptr);
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   Notification("notification_id2", *alert), nullptr);
+   EXPECT_EQ(0u, banner_dispatcher()->notifications().size());
+-  EXPECT_EQ(0u, alert_dispatcher()->notifications().size());
+   auto* app_dispatcher = dispatcher_for_web_app(installed_app_id_);
+   ASSERT_TRUE(app_dispatcher);
+   EXPECT_EQ(2u, app_dispatcher->notifications().size());
+@@ -617,8 +542,7 @@ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+       CreateBanner("Title", "Context", "https://gmail.com", "Button 1", nullptr,
+                    installed_app_id_);
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   Notification("notification_id1", *banner), nullptr);
+   auto* app_dispatcher = dispatcher_for_web_app(installed_app_id_);
+@@ -635,13 +559,11 @@ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+       "Title", "Context", "https://gmail.com", "Button 1", /*button2=*/nullptr,
+       /*web_app_id=*/"");
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   Notification("notification_id1", *banner), nullptr);
+ 
+   EXPECT_FALSE(dispatcher_for_web_app(installed_app_id_));
+-  EXPECT_TRUE(alert_dispatcher()->notifications().empty());
+   EXPECT_EQ(1u, banner_dispatcher()->notifications().size());
+ 
+   banner = CreateBanner("Title", "Context", "https://gmail.com", "Button 1",
+@@ -652,7 +574,6 @@ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+   auto* app_dispatcher = dispatcher_for_web_app(installed_app_id_);
+   ASSERT_TRUE(app_dispatcher);
+   EXPECT_EQ(1u, app_dispatcher->notifications().size());
+-  EXPECT_TRUE(alert_dispatcher()->notifications().empty());
+   EXPECT_TRUE(banner_dispatcher()->notifications().empty());
+ }
+ 
+@@ -662,8 +583,7 @@ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+       CreateBanner("Title", "Context", "https://gmail.com", "Button 1", nullptr,
+                    installed_app_id_);
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   bridge->Display(NotificationHandler::Type::WEB_PERSISTENT, profile(),
+                   Notification("notification_id1", *banner), nullptr);
+   auto* app_dispatcher = dispatcher_for_web_app(installed_app_id_);
+@@ -698,7 +618,7 @@ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+     // If one dispatcher arm does not support synchronization (e.g. a dead app
+     // shim service), GetDisplayedForOrigin should still return live arms'
+     // notifications while reporting supports_synchronization = false.
+-    alert_dispatcher()->set_supports_synchronization(false);
++    banner_dispatcher()->set_supports_synchronization(false);
+     base::test::TestFuture<std::set<std::string>, bool> future;
+     bridge->GetDisplayedForOrigin(profile(), GURL("https://gmail.com"),
+                                   future.GetCallback());
+@@ -714,8 +634,7 @@ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+       CreateBanner("Title", "Context", "https://gmail.com", "Button 1", nullptr,
+                    installed_app_id_);
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   EXPECT_FALSE(dispatcher_for_web_app(installed_app_id_));
+ 
+   {
+@@ -733,8 +652,7 @@ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+ TEST_F(NotificationPlatformBridgeMacTestWithNotificationAttribution,
+        GetDisplayedWithoutInstalledShim) {
+   auto bridge = std::make_unique<NotificationPlatformBridgeMac>(
+-      CreateBannerDispatcher(), CreateAlertDispatcher(),
+-      CreateWebAppDispatcherFactory());
++      CreateBannerDispatcher(), CreateWebAppDispatcherFactory());
+   EXPECT_FALSE(dispatcher_for_web_app(uninstalled_app_id_));
+ 
+   {

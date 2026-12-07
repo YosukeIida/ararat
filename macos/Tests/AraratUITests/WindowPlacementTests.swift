@@ -78,8 +78,11 @@ import AraratKit
     container.windowFullscreen = false
     container.restorePresentation(WindowPresentation(frame: nil, sidebarWidth: 250, sidebarHidden: true))
     #expect(container.sidebarState == "hidden")
-    container.restorePresentation(WindowPresentation(frame: nil, sidebarWidth: 250, sidebarHidden: false))
+    container.restorePresentation(WindowPresentation(frame: nil, sidebarWidth: 240, sidebarHidden: false))
     #expect(container.sidebarState == "docked")
+    #expect(container.resizeHandle.sidebarWidth == 240)
+    container.resizeHandle.resetWidth()
+    #expect(container.resizeHandle.sidebarWidth == SidebarMetrics.defaultWidth)
 }
 
 @Test @MainActor func crashRecoveryWaitsForEveryRestoredWorkspace() {

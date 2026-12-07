@@ -373,7 +373,7 @@ func harnessValidatedCommandsKeepTheirRepliesAndFreeTextArguments() throws {
     #expect(run.status == 0, "\(run.error)")
     #expect(run.runningBeforeStop)
     let lines = run.output.split(separator: "\n").map(String.init)
-    #expect(Array(lines.prefix(12)) == ["ok 240", "ok 240", "ok docked", "ok floating", "ok library", "ok library close",
+    #expect(Array(lines.prefix(12)) == ["ok 173", "ok 173", "ok docked", "ok floating", "ok library", "ok library close",
         "ok archive-search count 0", "ok archive-search count 0", "ok space 0", "ok select tab-spec", "ok select tab-mail", "ok close tab-spec"])
     #expect(lines.contains { $0.hasPrefix("error restore tab-spec:") })
     #expect(lines.contains { $0.hasPrefix("error archive-delete missing:") })

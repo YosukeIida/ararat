@@ -6,7 +6,7 @@ fn mixed_profile_matrix_keeps_exact_command_lives_and_rejects_invalid_readiness(
     assert!(!path.exists());
     let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let w = "matrix-review".to_string();
-    store.import_arc_sidebar(w.clone(), include_str!("matrix-seed.json").into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar(w.clone(), include_str!("matrix-seed.json").into(), None, None, None, None, None).unwrap();
     let mut targets = vec![];
     for space in ["default", "named"] {
         store.show_space(w.clone(), space.into()).unwrap();
@@ -32,7 +32,7 @@ fn mixed_profile_matrix_keeps_exact_command_lives_and_rejects_invalid_readiness(
         assert_eq!(switched.selected_id.as_ref(), Some(item));
         assert!(switched.spaces.iter().find(|s| &s.id == space).unwrap().today.iter().any(|row| &row.id == item && !row.unloaded));
         assert_eq!(store.show_space_selecting_tab(w.clone(), space.clone(), item.clone()).unwrap().selected_id.as_ref(), Some(item));
-        let cmd = store.live_open(item.clone(), "about:blank".into()).unwrap();
+        let cmd = store.live_open(w.clone(), item.clone(), "about:blank".into()).unwrap();
         assert!(cmd.id.starts_with("cmd-"));
         assert_eq!(store.live_tab(item.clone()), Some(cmd.id.clone()));
         assert_eq!(store.item_for_live(cmd.id.clone()), Some(item.clone()));
@@ -57,7 +57,7 @@ fn mixed_profile_matrix_keeps_exact_command_lives_and_rejects_invalid_readiness(
     assert!(!apply(1, 10, LiveCause::Engine, bad, None).applied);
     assert_eq!(store.snapshot(w.clone()), before);
     let activate = store.live_activate(item.clone()).unwrap();
-    assert!(store.live_cancel(activate.id.clone()));
+    assert!(store.live_cancel(activate.id.clone(), None));
     assert!(!apply(1, 11, LiveCause::Command(activate.id), tabs.clone(), tabs.first().map(|t| t.live_id.clone())).applied);
     let missing = tabs.remove(0);
     assert!(apply(1, 12, LiveCause::Engine, tabs.clone(), None).applied);
@@ -85,7 +85,7 @@ fn mixed_profile_matrix_keeps_exact_command_lives_and_rejects_invalid_readiness(
 }
 
 #[test]
-fn an_unloaded_space_switch_loads_the_last_selected_row_and_an_empty_history_the_first() {
+fn an_unloaded_space_switch_loads_only_a_remembered_or_recent_row() {
     let path = std::env::temp_dir().join(format!("matrix-review-unloaded-{}.sqlite", std::process::id()));
     assert!(!path.exists());
     let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
@@ -116,15 +116,14 @@ fn an_unloaded_space_switch_loads_the_last_selected_row_and_an_empty_history_the
     assert_eq!(first.url.as_deref(), Some("https://example.test/1"));
     assert!(!first.unloaded);
     assert!(today.today.iter().filter(|row| row.id != ids[0]).all(|row| row.unloaded));
-    // A second window has no history in the space, so the first eligible row wins (an
-    // Unloaded one, which the switch loads) even though window w left 1 Open.
+    // Another window's selection does not supply a selection for a new visitor.
     store.create_space(fresh.clone(), "Home".into(), "home".into()).unwrap();
     let switched = store.show_space_selecting(fresh.clone(), "work".into()).unwrap();
-    assert_eq!(switched.selected_id.as_ref(), Some(&ids[2]));
+    assert_eq!(switched.selected_id, None);
     let today = switched.spaces.iter().find(|s| s.id == "work").unwrap();
     let first = today.today.iter().find(|row| row.id == ids[2]).unwrap();
     assert_eq!(first.url.as_deref(), Some("https://example.test/3"));
-    assert!(!first.unloaded);
+    assert!(first.unloaded);
 }
 #[test]
 fn showing_the_current_space_keeps_an_empty_selection_in_a_window_that_never_left() {
@@ -132,7 +131,7 @@ fn showing_the_current_space_keeps_an_empty_selection_in_a_window_that_never_lef
     assert!(!path.exists());
     let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let window = "current-space".to_string();
-    store.import_arc_sidebar(window.clone(), include_str!("matrix-seed.json").into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar(window.clone(), include_str!("matrix-seed.json").into(), None, None, None, None, None).unwrap();
     let candidate = store.create_tab(window.clone(), "about:blank?candidate".into()).unwrap().selected_id.unwrap();
     let last = store.create_tab(window.clone(), "about:blank?last".into()).unwrap().selected_id.unwrap();
     store.move_item(window.clone(), last.clone(), "pin-default".into(), 0, false).unwrap();
@@ -157,7 +156,7 @@ fn switching_back_restores_empty_and_valid_selections_but_skips_an_archived_sele
     let open = || WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
     let store = open();
     let window = "departures".to_string();
-    store.import_arc_sidebar(window.clone(), include_str!("matrix-seed.json").into(), None, None, None, None).unwrap();
+    store.import_arc_sidebar(window.clone(), include_str!("matrix-seed.json").into(), None, None, None, None, None).unwrap();
     let today = store.create_tab(window.clone(), "about:blank?today".into()).unwrap().selected_id.unwrap();
     let pin = store.create_tab(window.clone(), "about:blank?pin".into()).unwrap().selected_id.unwrap();
     store.move_item(window.clone(), pin.clone(), "pin-default".into(), 0, false).unwrap();

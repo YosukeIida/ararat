@@ -7,11 +7,14 @@
 #include <atomic>
 #include <cstdio>
 #include <iostream>
+#include <map>
+#include <os/log.h>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "ararat/core/ararat_hooks.h"
+#include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/ararat_password_prompt.h"
 #include "ararat/core/ararat_passwords.h"
 #include "ararat/core/ararat_permission_prompt.h"
@@ -45,6 +48,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/os_crypt/common/os_crypt_switches.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_throttle.h"
@@ -54,6 +58,8 @@
 #import "ui/base/cocoa/nsmenuitem_additions.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 #import "ararat/core/public/AraratHostAPI.h"
 
 // 157 declares ChromeMain file-locally (chrome/app/chrome_main.cc:89-93) and
@@ -105,8 +111,13 @@ void AddPasswordsNavigationThrottle(content::NavigationThrottleRegistry& registr
 }
 // AraratQuit is callable from anywhere, including before the browser's task
 // executor exists; the request is honoured at the started stage when it is.
-std::atomic<bool> g_quit_requested{false};
-std::atomic<bool> g_ui_ready{false};
+constexpr int kQuitNotRequested = 0;
+constexpr int kQuitUIReady = -1;
+std::atomic<int> g_quit_state{kQuitNotRequested};
+os_log_t LifecycleLog() {
+  static os_log_t log = os_log_create("net.iodine2.ararat", "lifecycle");
+  return log;
+}
 bool g_check_tabs = false;
 bool g_check_split = false;
 bool g_check_transfer = false;
@@ -164,10 +175,12 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
   void PostBrowserStart() override {
     ChromeBrowserMainExtraParts::PostBrowserStart();
     ararat::tab_history::StartHistoryWatcher();
-    g_ui_ready.store(true, std::memory_order_release);
+    int queued_reason = g_quit_state.exchange(kQuitUIReady);
     // A quit requested before the loop exists is honoured here; the posted task
     // runs once the main loop runs.
-    if (g_quit_requested.load(std::memory_order_acquire)) {
+    if (queued_reason != kQuitNotRequested) {
+      os_log(LifecycleLog(), "ararat_quit_dispatch reason=%{public}d queued=1",
+             queued_reason);
       content::GetUIThreadTaskRunner({})->PostTask(
           FROM_HERE, base::BindOnce(&chrome::AttemptExit));
     }
@@ -204,6 +217,13 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
   // means the run is a scratch one and the JSON line is the whole contract.
   void RunCheck() {
     auto* command_line = base::CommandLine::ForCurrentProcess();
+    const auto check = command_line->GetSwitchValueASCII("ararat-check");
+    if (check == "safe-storage-seed" || check == "safe-storage-verify" ||
+        check == "safe-storage-denied") {
+      AraratRunSafeStorageCheck(check == "safe-storage-seed",
+                                check == "safe-storage-denied");
+      return;
+    }
     if (command_line->GetSwitchValueASCII("ararat-check") == "window") {
       AraratCheckWindow();
       return;
@@ -232,9 +252,78 @@ class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
     }
     std::cout << "{\"check\":\"started\",\"ok\":true,\"browsers\":" << browsers
               << "}\n" << std::flush;
-    AraratQuit();
+    AraratQuit(AraratQuitCheck);
   }
 };
+
+void CheckWebStoreArguments(int argc, const char** argv,
+                            const std::string& temp_dir) {
+  bool requested = false;
+  for (int i = 1; i < argc; ++i) {
+    std::string_view arg(argv[i] ? argv[i] : "");
+    if (arg.starts_with("-") && !arg.starts_with("--"))
+      arg.remove_prefix(1);
+    else if (arg.starts_with("--"))
+      arg.remove_prefix(2);
+    requested |= arg.starts_with("ararat-check=webstore-") ||
+                 arg.starts_with("apps-gallery-") ||
+                 arg.starts_with("ararat-webstore-");
+  }
+  if (!requested) return;
+
+  auto refuse = [] {
+    std::cerr << "engine: Web Store checks require the runner's scratch profile and workspace\n";
+    exit(2);
+  };
+  std::map<std::string, std::string> args;
+  for (int i = 1; i < argc; ++i) {
+    std::string_view arg(argv[i] ? argv[i] : "");
+    if (!arg.starts_with("--") || arg == "--") refuse();
+    arg.remove_prefix(2);
+    auto equals = arg.find('=');
+    std::string key(arg.substr(0, equals));
+    std::string value(equals == std::string_view::npos ? "" : arg.substr(equals + 1));
+    if (key != "ararat-check" && key != "user-data-dir" &&
+        key != "ararat-db" && key != "use-mock-keychain" &&
+        key != "ararat-webstore-case" && key != "apps-gallery-url" &&
+        key != "apps-gallery-download-url" && key != "apps-gallery-update-url" &&
+        key != "disable-background-networking")
+      refuse();
+    if (!args.emplace(key, value).second) refuse();
+  }
+
+  const base::FilePath profile(args["user-data-dir"]);
+  const base::FilePath workspace(args["ararat-db"]);
+  const auto scratch = profile.DirName();
+  const auto canonical_temp = base::MakeAbsoluteFilePath(base::FilePath(temp_dir));
+  if (canonical_temp.empty() || !scratch.BaseName().value().starts_with("ararat-webstore.") ||
+      profile != scratch.Append("profile") || workspace != scratch.Append("workspace.sqlite") ||
+      base::MakeAbsoluteFilePath(scratch) != scratch || scratch.DirName() != canonical_temp ||
+      base::IsLink(profile) || base::IsLink(workspace) || !base::DirectoryExists(profile) ||
+      base::IsLink(profile.Append("Default")) || base::IsLink(profile.Append("Local State")) ||
+      !args.contains("use-mock-keychain") || !args.at("use-mock-keychain").empty())
+    refuse();
+
+  const bool fixture = args["ararat-check"] == "webstore-fixture";
+  if (fixture) {
+    const auto& scenario = args["ararat-webstore-case"];
+    if (scenario != "cancel" && scenario != "close" && scenario != "policy" &&
+        scenario != "private" && scenario != "interrupted" && scenario != "invalid" &&
+        scenario != "install" && scenario != "reopen" && scenario != "corrupt")
+      refuse();
+    const GURL gallery(args["apps-gallery-url"]);
+    const GURL download(args["apps-gallery-download-url"]);
+    if (!gallery.SchemeIs("http") || gallery.host() != "127.0.0.1" ||
+        !gallery.has_port() || gallery != url::Origin::Create(gallery).GetURL() ||
+        download != gallery.Resolve("extension.crx") ||
+        download != GURL(args["apps-gallery-update-url"]) ||
+        !args.contains("disable-background-networking") ||
+        !args.at("disable-background-networking").empty())
+      refuse();
+  } else if (args["ararat-check"] != "webstore-live" || args.size() != 4) {
+    refuse();
+  }
+}
 
 // Why not base::CommandLine: ChromeMain initialises it later, and the guards
 // must run before the engine starts at all. Why not base::GetTempDir: on macOS
@@ -243,6 +332,7 @@ void CheckGuards(int argc, const char** argv) {
   const char* temp = getenv("TMPDIR");
   std::string temp_dir = temp ? temp : "";
   while (!temp_dir.empty() && temp_dir.back() == '/') { temp_dir.pop_back(); }
+  CheckWebStoreArguments(argc, argv, temp_dir);
   bool has_check = false;
   bool bare_check = false;
   bool check_started = false;
@@ -414,6 +504,9 @@ void CheckGuards(int argc, const char** argv) {
       browser_check = browser_check || name == "urlfield";
       browser_check = browser_check || name == "auto-archive" || name == "delete-space-live";
       browser_check = browser_check || name == "close-successor" || name == "search-suggestions";
+      browser_check = browser_check || name == "safe-storage-seed" ||
+                      name == "safe-storage-denied" || name == "safe-storage-verify";
+      browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -543,6 +636,16 @@ void* AraratRequestHost(bool popup, bool off_the_record, void* profile,
 __attribute__((visibility("default"))) int AraratMain(int argc, const char** argv, const AraratCallbacks* callbacks) {
   g_ararat_callbacks = callbacks ? *callbacks : AraratCallbacks{};
   CheckGuards(argc, argv);
+  g_ararat_safe_storage_startup = [] {
+    const auto* command = base::CommandLine::ForCurrentProcess();
+    const auto check = command->GetSwitchValueASCII("ararat-check");
+    if (!command->HasSwitch(os_crypt::switches::kUseMockKeychain) ||
+        check == "safe-storage-seed" || check == "safe-storage-verify")
+      return AraratSafeStorageStartup::kRequire;
+    return check == "safe-storage-denied"
+               ? AraratSafeStorageStartup::kSimulateDenial
+               : AraratSafeStorageStartup::kSkip;
+  };
   g_ararat_add_passwords_navigation_throttle = &AddPasswordsNavigationThrottle;
   g_ararat_add_check_navigation_throttle = &AraratCheckAddNavigationThrottle;
   content::g_ararat_reject_javascript_dialog = &AraratCheckRejectJavaScriptDialog;
@@ -552,12 +655,17 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   content::g_ararat_leave_beforeunload_manager = &AraratCheckLeaveBeforeUnloadManager;
   bool profiles = false;
   bool reverse = false;
+  bool webstore_fixture = false;
+  bool webstore_live = false;
   for (int i = 1; i < argc; ++i) {
     if (!argv[i]) continue;
     if (strcmp(argv[i], "--") == 0) break;
     if (strcmp(argv[i], "--ararat-check=profiles") == 0) profiles = true;
+    if (strcmp(argv[i], "--ararat-check=webstore-fixture") == 0) webstore_fixture = true;
+    if (strcmp(argv[i], "--ararat-check=webstore-live") == 0) webstore_live = true;
     if (strncmp(argv[i], "--ararat-cross-window-reverse-check=", 36) == 0) reverse = true;
   }
+  AraratInstallExtensionUpdateHooks(webstore_fixture, webstore_live);
   g_trace_teardown = profiles && reverse;
   AraratInstallWindowFactory();
   AraratInstallPermissionPrompt();
@@ -647,12 +755,15 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
                          (g_check_slice && !g_slice_passed)) ? 1 : result;
 }
 
-__attribute__((visibility("default"))) void AraratQuit(void) {
-  g_quit_requested.store(true, std::memory_order_release);
+__attribute__((visibility("default"))) void AraratQuit(AraratQuitReason reason) {
   // Before the started stage there is no task executor to post to; the extra
   // parts post the request once the loop is near. After it, any thread can
   // post, and AttemptExit is the engine's own quit path.
-  bool ready = g_ui_ready.load(std::memory_order_acquire);
+  int state = kQuitNotRequested;
+  g_quit_state.compare_exchange_strong(state, reason);
+  bool ready = state == kQuitUIReady;
+  os_log(LifecycleLog(), "ararat_quit_request reason=%{public}d ui_ready=%{public}d",
+         static_cast<int>(reason), ready);
   if (TraceTeardown()) std::fprintf(stderr, "ararat-teardown: quit entered ui_ready=%d\n", ready);
   if (!ready) {
     return;
@@ -727,5 +838,5 @@ __attribute__((visibility("default"))) NSUInteger AraratBrowserCount(void) {
 __attribute__((visibility("default"))) void AraratFinishSliceCheck(BOOL passed) {
   if (TraceTeardown()) std::fprintf(stderr, "ararat-teardown: finish entered passed=%d\n", passed);
   g_slice_passed = passed;
-  AraratQuit();
+  AraratQuit(AraratQuitCheck);
 }

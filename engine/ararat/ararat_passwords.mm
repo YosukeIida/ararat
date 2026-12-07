@@ -6,13 +6,14 @@
 #import <Security/Security.h>
 
 #include <cstdlib>
-#include <set>
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "ararat/core/ararat_arc_login_data.h"
+#include "base/barrier_closure.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
@@ -182,6 +183,8 @@ bool IsScratchPasswordProfile(const base::FilePath& path) {
   std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator_;
   NSUInteger authenticationRequest_;
   BOOL authenticating_;
+  void (^waitingArcImport_)(void);
+  void (^arcImportCompletion_)(ARArcPasswordImportStatus, ARArcPasswordImportCounts);
 }
 
 - (instancetype)initWithProfile:(Profile*)profile {
@@ -215,6 +218,8 @@ bool IsScratchPasswordProfile(const base::FilePath& path) {
   credentials_.clear();
   rows_ = nil;
   changed_ = nil;
+  waitingArcImport_ = nil;
+  [self finishArcImport:ARArcPasswordImportStatusStoreUnavailable counts:ARArcPasswordImportCounts{}];
 }
 
 - (void)profileDestroyed {
@@ -278,7 +283,9 @@ bool IsScratchPasswordProfile(const base::FilePath& path) {
 - (BOOL)checkUsesArcFixtureKey {
   const auto* command = base::CommandLine::ForCurrentProcess();
   return profile_ &&
-         command->GetSwitchValueASCII("ararat-check") == "arc-password-import" &&
+         (command->GetSwitchValueASCII("ararat-check") == "arc-password-import" ||
+          (command->GetSwitchValueASCII("ararat-check") == "onboarding" &&
+           command->HasSwitch("ararat-arc-data"))) &&
          command->HasSwitch("use-mock-keychain") &&
          IsScratchPasswordProfile(profile_->GetPath());
 }
@@ -443,6 +450,11 @@ bool IsScratchPasswordProfile(const base::FilePath& path) {
     ARPasswords* strong = weak;
     if (strong) {
       strong->changePending_ = NO;
+      if (strong->waitingArcImport_ && [strong state] != ARPasswordsStateLoading) {
+        auto waiting = strong->waitingArcImport_;
+        strong->waitingArcImport_ = nil;
+        waiting();
+      }
       if (strong->changed_)
         strong->changed_();
     }
@@ -549,35 +561,67 @@ bool IsScratchPasswordProfile(const base::FilePath& path) {
   return YES;
 }
 
+- (void)finishArcImport:(ARArcPasswordImportStatus)status
+                 counts:(ARArcPasswordImportCounts)counts {
+  auto completion = arcImportCompletion_;
+  arcImportCompletion_ = nil;
+  if (completion)
+    completion(status, counts);
+}
+
 - (void)importArcPasswordsFrom:(NSString*)loginData
                     completion:(void (^)(ARArcPasswordImportStatus,
                                          ARArcPasswordImportCounts))completion {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   const base::FilePath source(base::SysNSStringToUTF8(loginData));
-  if ([self state] != ARPasswordsStateReady || !source.IsAbsolute() ||
-      source.ReferencesParent()) {
-    completion(source.IsAbsolute() ? ARArcPasswordImportStatusStoreUnavailable
-                                   : ARArcPasswordImportStatusUnreadable,
-               ARArcPasswordImportCounts{});
+  if (!source.IsAbsolute() || source.ReferencesParent()) {
+    completion(ARArcPasswordImportStatusUnreadable, {});
+    return;
+  }
+  if (arcImportCompletion_) {
+    completion(ARArcPasswordImportStatusStoreUnavailable, {});
+    return;
+  }
+  arcImportCompletion_ = [completion copy];
+  [self startStore];
+  if ([self state] == ARPasswordsStateLoading) {
+    __weak ARPasswords* weakSelf = self;
+    waitingArcImport_ = ^{
+      [weakSelf readArcPasswords:source];
+    };
+  } else {
+    [self readArcPasswords:source];
+  }
+}
+
+- (void)readArcPasswords:(const base::FilePath&)source {
+  if ([self state] != ARPasswordsStateReady) {
+    [self finishArcImport:ARArcPasswordImportStatusStoreUnavailable counts:ARArcPasswordImportCounts{}];
     return;
   }
   __weak ARPasswords* weakSelf = self;
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&ReadArcCopy, source, [self checkUsesArcFixtureKey]),
-      base::BindOnce(^(ArcRead read) {
-        ARPasswords* strongSelf = weakSelf;
-        const bool ready =
-            strongSelf && [strongSelf state] == ARPasswordsStateReady;
-        ARArcPasswordImportCounts counts =
-            ready ? [strongSelf addArcLogins:read.result]
-                  : ARArcPasswordImportCounts{};
-        for (auto& login : read.result.logins)
-          crypto::SecureZeroBuffer(base::as_writable_byte_span(login.password));
-        completion(ready ? ArcStatus(read)
-                         : ARArcPasswordImportStatusStoreUnavailable,
-                   counts);
-      }));
+  if (!base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+          base::BindOnce(&ReadArcCopy, source, [self checkUsesArcFixtureKey]),
+          base::BindOnce(^(ArcRead read) {
+            ARPasswords* strongSelf = weakSelf;
+            const auto status = ArcStatus(read);
+            if (strongSelf && [strongSelf state] == ARPasswordsStateReady) {
+              [strongSelf addArcLogins:read.result completion:^(ARArcPasswordImportCounts counts) {
+                ARPasswords* strong = weakSelf;
+                [strong finishArcImport:[strong state] == ARPasswordsStateReady
+                                            ? status
+                                            : ARArcPasswordImportStatusStoreUnavailable
+                                   counts:counts];
+              }];
+            } else {
+              [strongSelf finishArcImport:ARArcPasswordImportStatusStoreUnavailable counts:ARArcPasswordImportCounts{}];
+            }
+            for (auto& login : read.result.logins)
+              crypto::SecureZeroBuffer(base::as_writable_byte_span(login.password));
+          }))) {
+    [self finishArcImport:ARArcPasswordImportStatusStoreUnavailable counts:ARArcPasswordImportCounts{}];
+  }
 }
 
 - (BOOL)checkWriteArcFixture:(NSString*)path {
@@ -612,23 +656,29 @@ bool IsScratchPasswordProfile(const base::FilePath& path) {
   return ararat::WriteArcLoginDataForTesting(target, "fixture-arc-secret", rows);
 }
 
-- (ARArcPasswordImportCounts)addArcLogins:(const ararat::ArcLoginDataResult&)result {
-  ARArcPasswordImportCounts counts{};
+- (void)addArcLogins:(const ararat::ArcLoginDataResult&)result
+          completion:(void (^)(ARArcPasswordImportCounts))completion {
+  __block ARArcPasswordImportCounts counts{};
   counts.undecryptable = result.undecryptable;
-  if (result.status != ararat::ArcLoginDataStatus::kOk ||
-      [self state] != ARPasswordsStateReady)
-    return counts;
-  const auto saved = presenter_->GetSavedCredentials();
-  std::set<std::pair<std::string, std::u16string>> added;
+  if (result.status != ararat::ArcLoginDataStatus::kOk) {
+    completion(counts);
+    return;
+  }
+  const auto barrier = base::BarrierClosure(
+      result.logins.size() + 1, base::BindOnce(^{ completion(counts); }));
+  using AddResult = SavedPasswordsPresenter::AddResult;
+  std::map<std::pair<std::string, std::u16string>, std::string_view> added;
   for (const auto& login : result.logins) {
     if (login.blocked) {
       ++counts.neverSaved;
+      barrier.Run();
       continue;
     }
     // Not imported: AddCredential stores every entry as an HTML form, so a
     // Basic or Digest row would become a form password for the wrong prompt.
     if (login.scheme != static_cast<int>(password_manager::PasswordForm::Scheme::kHtml)) {
       ++counts.invalid;
+      barrier.Run();
       continue;
     }
     CredentialUIEntry entry;
@@ -640,25 +690,39 @@ bool IsScratchPasswordProfile(const base::FilePath& path) {
     entry.password = password_manager::PasswordString(base::UTF8ToUTF16(login.password));
     entry.stored_in = {password_manager::PasswordForm::Store::kProfileStore};
     const auto key = std::make_pair(login.signon_realm, login.username);
-    const auto match = std::find_if(saved.begin(), saved.end(), [&](const auto& c) {
-      return c.GetFirstSignonRealm() == key.first && c.username == key.second;
-    });
-    if (match != saved.end()) {
-      if (match->password.secure_value() == entry.password.secure_value())
+    if (auto prior = added.find(key); prior != added.end()) {
+      if (prior->second == login.password)
         ++counts.existing;
       else
         ++counts.conflicts;
-    } else if (added.contains(key)) {
-      ++counts.existing;
-    } else if (presenter_->AddCredential(
-                   entry, password_manager::PasswordForm::Type::kImported)) {
-      added.insert(key);
-      ++counts.added;
-    } else {
-      ++counts.invalid;
+      barrier.Run();
+      continue;
     }
+    switch (presenter_->GetExpectedAddResult(entry)) {
+      case AddResult::kSuccess:
+        if (presenter_->AddCredential(entry, password_manager::PasswordForm::Type::kImported,
+                                      base::OnceClosure(barrier))) {
+          added.emplace(key, login.password);
+          ++counts.added;
+        } else {
+          ++counts.invalid;
+        }
+        continue;
+      case AddResult::kExactMatch:
+        ++counts.existing;
+        break;
+      case AddResult::kConflictInProfileStore:
+      case AddResult::kConflictInAccountStore:
+      case AddResult::kConflictInProfileAndAccountStore:
+        ++counts.conflicts;
+        break;
+      case AddResult::kInvalid:
+        ++counts.invalid;
+        break;
+    }
+    barrier.Run();
   }
-  return counts;
+  barrier.Run();
 }
 
 @end

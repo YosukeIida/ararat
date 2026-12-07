@@ -1,0 +1,301 @@
+diff --git a/components/component_updater/component_updater_service.cc b/components/component_updater/component_updater_service.cc
+index 3ff88f7..7a671b0 100644
+--- a/components/component_updater/component_updater_service.cc
++++ b/components/component_updater/component_updater_service.cc
+@@ -48,6 +48,10 @@ namespace {
+ using CrxInstaller = ::update_client::CrxInstaller;
+ using UpdateClient = ::update_client::UpdateClient;
+ 
++constexpr char kLastSuccessfulAutomaticCheck[] =
++    "ararat.component_updater.last_successful_automatic_check";
++constexpr base::TimeDelta kAutomaticCheckInterval = base::Days(1);
++
+ enum UpdateType {
+   UPDATE_TYPE_MANUAL = 0,
+   UPDATE_TYPE_AUTOMATIC,
+@@ -462,12 +466,18 @@ bool CrxUpdateService::CheckForUpdates(
+   UMA_HISTOGRAM_ENUMERATION("ComponentUpdater.Calls", UPDATE_TYPE_AUTOMATIC,
+                             UPDATE_TYPE_COUNT);
+ 
+-  if (components_order_.empty()) {
++  const base::Time now = base::Time::Now();
++  const base::Time last_check =
++      config_->GetPrefService()->GetTime(kLastSuccessfulAutomaticCheck);
++  if (components_order_.empty() || automatic_update_in_progress_ ||
++      (!last_check.is_null() && last_check <= now &&
++       now - last_check < kAutomaticCheckInterval)) {
+     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE, std::move(on_finished));
+     return true;
+   }
+ 
++  automatic_update_in_progress_ = true;
+   config_->GetCrxCache()->RemoveIfNot(
+       components_order_,
+       base::BindOnce(
+@@ -475,18 +485,28 @@ bool CrxUpdateService::CheckForUpdates(
+           base::BindOnce(&CrxUpdateService::GetCrxComponents,
+                          weak_ptr_factory_.GetWeakPtr()),
+           base::DoNothing(), false,
+-          base::BindOnce(&CrxUpdateService::OnUpdateComplete,
+-                         weak_ptr_factory_.GetWeakPtr(),
+-                         base::BindOnce(
+-                             [](UpdateScheduler::OnFinishedCallback on_finished,
+-                                update_client::Error /*error*/) {
+-                               std::move(on_finished).Run();
+-                             },
++          base::BindOnce(
++              &CrxUpdateService::OnUpdateComplete,
++              weak_ptr_factory_.GetWeakPtr(),
++              base::BindOnce(&CrxUpdateService::OnAutomaticUpdateComplete,
++                             weak_ptr_factory_.GetWeakPtr(),
+                              std::move(on_finished)),
+-                         base::TimeTicks::Now())));
++              base::TimeTicks::Now())));
+   return true;
+ }
+ 
++void CrxUpdateService::OnAutomaticUpdateComplete(
++    UpdateScheduler::OnFinishedCallback on_finished,
++    update_client::Error error) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (error == update_client::Error::NONE) {
++    config_->GetPrefService()->SetTime(kLastSuccessfulAutomaticCheck,
++                                       base::Time::Now());
++  }
++  automatic_update_in_progress_ = false;
++  std::move(on_finished).Run();
++}
++
+ bool CrxUpdateService::GetComponentDetails(const std::string& id,
+                                            CrxUpdateItem* item) const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+@@ -612,6 +632,7 @@ void RegisterComponentUpdateServicePrefs(PrefRegistrySimple* registry) {
+ 
+   registry->RegisterBooleanPref(prefs::kComponentUpdatesEnabled,
+                                 kComponentUpdatesEnabledByDefault);
++  registry->RegisterTimePref(kLastSuccessfulAutomaticCheck, base::Time());
+ }
+ 
+ }  // namespace component_updater
+diff --git a/components/component_updater/component_updater_service_internal.h b/components/component_updater/component_updater_service_internal.h
+index 9efae7e..fcc9a39 100644
+--- a/components/component_updater/component_updater_service_internal.h
++++ b/components/component_updater/component_updater_service_internal.h
+@@ -81,6 +81,9 @@ class CrxUpdateService : public ComponentUpdateService,
+   void Start();
+ 
+   bool CheckForUpdates(UpdateScheduler::OnFinishedCallback on_finished);
++  void OnAutomaticUpdateComplete(
++      UpdateScheduler::OnFinishedCallback on_finished,
++      update_client::Error error);
+ 
+   void OnDemandUpdateInternal(const std::string& id,
+                               Priority priority,
+@@ -115,6 +118,8 @@ class CrxUpdateService : public ComponentUpdateService,
+   // If true, components are registered but never checked for updates.
+   const bool update_checks_disabled_;
+ 
++  bool automatic_update_in_progress_ = false;
++
+   // A collection of every registered component.
+   using Components = base::flat_map<std::string, ComponentRegistration>;
+   Components components_;
+diff --git a/components/component_updater/component_updater_service_unittest.cc b/components/component_updater/component_updater_service_unittest.cc
+index 6b4d65b..4ba0729 100644
+--- a/components/component_updater/component_updater_service_unittest.cc
++++ b/components/component_updater/component_updater_service_unittest.cc
+@@ -13,6 +13,7 @@
+ 
+ #include "base/containers/to_vector.h"
+ #include "base/files/file_path.h"
++#include "base/files/scoped_temp_dir.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+@@ -20,6 +21,7 @@
+ #include "base/memory/ref_counted.h"
+ #include "base/run_loop.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/task_environment.h"
+ #include "base/test/test_future.h"
+@@ -27,8 +29,13 @@
+ #include "base/values.h"
+ #include "build/branding_buildflags.h"
+ #include "components/component_updater/component_updater_service_internal.h"
++#include "components/component_updater/configurator_impl.h"
+ #include "components/component_updater/pref_names.h"
++#include "components/component_updater/timer_update_scheduler.h"
++#include "components/prefs/pref_registry_simple.h"
++#include "components/prefs/pref_service_factory.h"
+ #include "components/prefs/testing_pref_service.h"
++#include "components/update_client/command_line_config_policy.h"
+ #include "components/update_client/crx_update_item.h"
+ #include "components/update_client/test_configurator.h"
+ #include "components/update_client/test_installer.h"
+@@ -322,6 +329,110 @@ TEST_F(ComponentUpdaterTest, AddObserver) {
+   component_updater().AddObserver(&observer);
+ }
+ 
++TEST(ComponentUpdaterScheduleTest, AutomaticChecksAcrossRelaunches) {
++  base::test::TaskEnvironment task_environment(
++      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
++  base::ScopedTempDir user_data_dir;
++  ASSERT_TRUE(user_data_dir.CreateUniqueTempDir());
++  auto file_task_runner =
++      base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()});
++  auto launch = [&] {
++    auto registry = base::MakeRefCounted<PrefRegistrySimple>();
++    RegisterComponentUpdateServicePrefs(registry.get());
++    update_client::RegisterPrefs(registry.get());
++    PrefServiceFactory prefs;
++    prefs.SetUserPrefsFile(user_data_dir.GetPath().AppendASCII("Local State"),
++                           file_task_runner.get());
++    return prefs.Create(std::move(registry));
++  };
++
++  auto mock_client = base::MakeRefCounted<MockUpdateClient>();
++  constexpr char kLastSuccess[] =
++      "ararat.component_updater.last_successful_automatic_check";
++  int checks = 0;
++  update_client::Callback pending_completion;
++  EXPECT_CALL(*mock_client, Update(_, _, _, false, _))
++      .WillRepeatedly([&](const std::vector<std::string>& ids,
++                          UpdateClient::CrxDataCallback,
++                          UpdateClient::CrxStateChangeCallback state_change,
++                          bool, update_client::Callback callback) {
++        ++checks;
++        if (checks == 1) {
++          CrxUpdateItem item;
++          item.id = ids.front();
++          item.state = update_client::ComponentState::kUpdateError;
++          item.error_category = update_client::ErrorCategory::kDownload;
++          state_change.Run(item);
++          pending_completion = std::move(callback);
++          return;
++        }
++        std::move(callback).Run(update_client::Error::NONE);
++      });
++
++  const ComponentRegistration component(
++      "abagagagagagagagagagagagagagagag", /*name=*/{},
++      base::ToVector(update_client::abag_hash), base::Version("1.0"),
++      /*fingerprint=*/{}, /*installer_attributes=*/{},
++      /*action_handler=*/nullptr, base::MakeRefCounted<MockInstaller>(),
++      /*requires_network_encryption=*/false,
++      /*supports_group_policy_enable_component_updates=*/true,
++      /*allow_cached_copies=*/true,
++      /*allow_updates_on_metered_connection=*/true, /*allow_updates=*/true);
++  auto start = [&](PrefService* prefs, base::TimeDelta initial_delay) {
++    auto config = base::MakeRefCounted<TestConfigurator>(prefs);
++    config->SetInitialDelay(initial_delay);
++    return std::make_unique<CrxUpdateService>(
++        std::move(config), std::make_unique<TimerUpdateScheduler>(),
++        mock_client, "",
++        /*update_checks_disabled=*/false);
++  };
++
++  {
++    auto prefs = launch();
++    ConfiguratorImpl default_config(update_client::CommandLineConfigPolicy(),
++                                    /*require_encryption=*/false);
++    auto service = start(prefs.get(), default_config.InitialDelay());
++    ASSERT_TRUE(service->RegisterComponent(component));
++    task_environment.FastForwardBy(base::Minutes(2) - base::Seconds(1));
++    EXPECT_EQ(checks, 0);
++    task_environment.FastForwardBy(base::Seconds(1));
++    ASSERT_EQ(checks, 1);
++    ASSERT_TRUE(pending_completion);
++    task_environment.FastForwardBy(base::Seconds(1));
++    EXPECT_EQ(checks, 1);
++    const base::Time completed_at = base::Time::Now();
++    std::move(pending_completion).Run(update_client::Error::NONE);
++    task_environment.RunUntilIdle();
++    EXPECT_EQ(completed_at, prefs->GetTime(kLastSuccess));
++    task_environment.FastForwardBy(base::Seconds(1));
++    EXPECT_EQ(checks, 1);
++    base::test::TestFuture<void> written;
++    prefs->CommitPendingWrite(written.GetCallback());
++    ASSERT_TRUE(written.Wait());
++  }
++
++  {
++    auto prefs = launch();
++    auto service = start(prefs.get(), base::Seconds(10));
++    ASSERT_TRUE(service->RegisterComponent(component));
++    task_environment.FastForwardBy(base::Seconds(10));
++    EXPECT_EQ(checks, 1);
++
++    // Age the stored wall time without advancing the scheduler's TimeTicks.
++    prefs->SetTime(kLastSuccess,
++                   base::Time::Now() - base::Days(1) + base::Seconds(2));
++    task_environment.FastForwardBy(base::Seconds(1));
++    EXPECT_EQ(checks, 1);
++    task_environment.FastForwardBy(base::Seconds(1));
++    EXPECT_EQ(checks, 2);
++
++    prefs->SetTime(kLastSuccess, base::Time::Now() + base::Days(2));
++    task_environment.FastForwardBy(base::Seconds(1));
++    EXPECT_EQ(checks, 3);
++    EXPECT_EQ(base::Time::Now(), prefs->GetTime(kLastSuccess));
++  }
++}
++
+ TEST_F(ComponentUpdaterTest, RemoveObserver) {
+   MockServiceObserver observer;
+   EXPECT_CALL(update_client(), RemoveObserver(&observer));
+diff --git a/components/component_updater/configurator_impl.cc b/components/component_updater/configurator_impl.cc
+index 2d59566..7aaad7e 100644
+--- a/components/component_updater/configurator_impl.cc
++++ b/components/component_updater/configurator_impl.cc
+@@ -57,7 +57,7 @@ base::TimeDelta ConfiguratorImpl::InitialDelay() const {
+   if (!initial_delay_.is_zero()) {
+     return initial_delay_;
+   }
+-  return fast_update_ ? base::Seconds(10) : base::Minutes(1);
++  return fast_update_ ? base::Seconds(10) : base::Minutes(2);
+ }
+ 
+ base::TimeDelta ConfiguratorImpl::NextCheckDelay() const {
+diff --git a/components/component_updater/configurator_impl_unittest.cc b/components/component_updater/configurator_impl_unittest.cc
+index 24bb20a..ec9e818 100644
+--- a/components/component_updater/configurator_impl_unittest.cc
++++ b/components/component_updater/configurator_impl_unittest.cc
+@@ -29,7 +29,7 @@ TEST_F(ComponentUpdaterConfiguratorImplTest, FastUpdate) {
+   base::CommandLine cmdline(base::CommandLine::NO_PROGRAM);
+   std::unique_ptr<ConfiguratorImpl> config = std::make_unique<ConfiguratorImpl>(
+       ComponentUpdaterCommandLineConfigPolicy(&cmdline), false);
+-  EXPECT_EQ(base::Minutes(1), config->InitialDelay());
++  EXPECT_EQ(base::Minutes(2), config->InitialDelay());
+   EXPECT_EQ(base::Hours(5), config->NextCheckDelay());
+   EXPECT_EQ(base::Minutes(30), config->OnDemandDelay());
+   EXPECT_EQ(base::Minutes(15), config->UpdateDelay());
+@@ -63,7 +63,7 @@ TEST_F(ComponentUpdaterConfiguratorImplTest, FastUpdateWithCustomPolicy) {
+ 
+   std::unique_ptr<ConfiguratorImpl> config = std::make_unique<ConfiguratorImpl>(
+       DefaultCommandLineConfigPolicy(), false);
+-  EXPECT_EQ(base::Minutes(1), config->InitialDelay());
++  EXPECT_EQ(base::Minutes(2), config->InitialDelay());
+   EXPECT_EQ(base::Hours(5), config->NextCheckDelay());
+   EXPECT_EQ(base::Minutes(30), config->OnDemandDelay());
+   EXPECT_EQ(base::Minutes(15), config->UpdateDelay());
+@@ -87,7 +87,7 @@ TEST_F(ComponentUpdaterConfiguratorImplTest, FastUpdateWithCustomPolicy) {
+ TEST_F(ComponentUpdaterConfiguratorImplTest, InitialDelay) {
+   std::unique_ptr<ConfiguratorImpl> config = std::make_unique<ConfiguratorImpl>(
+       update_client::CommandLineConfigPolicy(), false);
+-  EXPECT_EQ(base::Minutes(1), config->InitialDelay());
++  EXPECT_EQ(base::Minutes(2), config->InitialDelay());
+ 
+   class CommandLineConfigPolicy
+       : public update_client::CommandLineConfigPolicy {
+@@ -124,7 +124,7 @@ TEST_F(ComponentUpdaterConfiguratorImplTest, InitialDelay) {
+     CommandLineConfigPolicy clcp;
+     clcp.set_fast_update(false);
+     config = std::make_unique<ConfiguratorImpl>(clcp, false);
+-    EXPECT_EQ(base::Minutes(1), config->InitialDelay());
++    EXPECT_EQ(base::Minutes(2), config->InitialDelay());
+   }
+ 
+   {

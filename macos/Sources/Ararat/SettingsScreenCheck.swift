@@ -399,7 +399,7 @@ extension Runtime {
             return
         }
         if mode == .spaces, owner.settings == nil {
-            guard let host, host.window().isKeyWindow else { note("waiting for the browser window"); return }
+            guard let host, CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { note("waiting for the browser window"); return }
             guard let menu = NSApp.mainMenu?.item(withTitle: "Spaces")?.submenu,
                   let sidebar else { end("spaces_menu", false); return }
             let rows = menu.items.filter { $0.identifier?.rawValue.hasPrefix("show_space_") == true }
@@ -647,7 +647,7 @@ extension Runtime {
 
     /// The selected result is drawn (M1): the selection grey at the row's left inside edge and
     /// another result's own grey there must differ. Marker frames alone cannot tell a drawn fill.
-    private func selectionIsDrawn(_ probe: SettingsCheckProbe) -> Bool {
+    private func selectionIsDrawn(_ probe: SettingsCheckProbe, in bitmap: NSBitmapImageRep) -> Bool {
         guard let marker = probe.selectedResultMarker, let row = probe.marker(marker) else { return false }
         let other = probe.markers(prefix: "result-").first {
             $0.id != SettingsModel.selectedResultMarker && $0.id != marker
@@ -655,7 +655,7 @@ extension Runtime {
         guard let other else { return false }
         // 6 pt in from each row's left edge, level with its middle: inside the fill, left of the title.
         let greys = probe.greys(at: [NSPoint(x: row.minX + 6, y: row.midY),
-                                     NSPoint(x: other.minX + 6, y: other.midY)])
+                                     NSPoint(x: other.minX + 6, y: other.midY)], in: bitmap)
         guard let selected = greys[0], let plain = greys[1] else { return false }
         return abs(selected - plain) > 10
     }
@@ -663,6 +663,14 @@ extension Runtime {
     private func settingsSearchTick(_ probe: SettingsCheckProbe, check: SettingsScreenCheck, note: (String) -> Void, trace: (String) -> Void,
                                     step: (Int) -> Void, end: (String, Bool) -> Void, finish: () -> Void, capture: (String) -> Bool,
                                     near: (CGFloat, CGFloat) -> Bool) {
+        func screenshot(_ name: String) -> NSBitmapImageRep? {
+            guard capture(name), let path = check.images[name],
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let bitmap = NSBitmapImageRep(data: data) else {
+                end("capture", false)
+                return nil
+            }
+            return bitmap
+        }
         switch check.phase {
         case 2:
             probe.setQuery("space")
@@ -672,8 +680,9 @@ extension Runtime {
                 note("results: \(probe.resultTitles.count)"); return
             }
             trace("first=\(probe.selectedResultTitle ?? "-")")
+            guard let bitmap = screenshot("search-first") else { return }
             check.report("first_selected", probe.selectedIndex == 0 && selected.height >= 24
-                && probe.selectedResultTitle == probe.resultTitles.first && selectionIsDrawn(probe))
+                && probe.selectedResultTitle == probe.resultTitles.first && selectionIsDrawn(probe, in: bitmap))
             _ = probe.searchKey(.down)
             _ = probe.searchKey(.down)
             step(4)
@@ -694,7 +703,8 @@ extension Runtime {
                 note("index after one up: \(probe.selectedIndex) marker=\(probe.selectedResultMarker ?? "-")")
                 return
             }
-            let drawn = selectionIsDrawn(probe)
+            guard let bitmap = screenshot("search-moved") else { return }
+            let drawn = selectionIsDrawn(probe, in: bitmap)
             if !drawn { note("the moved selection is not drawn") }
             check.report("arrow_moves", drawn)
             check.expectedRowID = probe.selectedResultID ?? ""
@@ -726,7 +736,8 @@ extension Runtime {
                   let offset = probe.detailScrollOffset else {
                 note("hit row \(probe.highlightedRowID ?? "-") scroll=\(String(describing: probe.detailScrollOffset))"); return
             }
-            let greys = probe.greys(at: [NSPoint(x: row.minX + 1.5, y: row.midY), NSPoint(x: row.minX + 6, y: row.midY)])
+            guard let bitmap = screenshot("search") else { return }
+            let greys = probe.greys(at: [NSPoint(x: row.minX + 1.5, y: row.midY), NSPoint(x: row.minX + 6, y: row.midY)], in: bitmap)
             trace("hit \(id) row=\(row) offset=\(offset) greys=\(greys)")
             // Both reads must land: one nil and one dark pixel must not read as an inset.
             let cards = greys[0]
@@ -737,20 +748,19 @@ extension Runtime {
             check.report("hit_look", row.height >= SettingsMetrics.hitRowHeight && cards != nil && fills != nil
                 && abs((cards ?? 0) - (fills ?? 0)) > 10)
             check.hitRowID = id
-            guard capture("search") else { end("capture", false); return }
+            probe.setQuery("")
             step(9)
         case 9:
             // With the query cleared the rail is the pane list again; the detail keeps the pane
             // and the row keeps its fill ("The highlight stays", E-Search).
-            probe.setQuery("")
-            guard let row = probe.marker(SettingsModel.rowMarker(check.hitRowID)), check.hitRowID == probe.highlightedRowID,
+            guard probe.query.isEmpty, let row = probe.marker(SettingsModel.rowMarker(check.hitRowID)), check.hitRowID == probe.highlightedRowID,
                   !check.hitResultPage.isEmpty, probe.pageID == check.hitResultPage else {
                 note("after clearing: highlight=\(probe.highlightedRowID ?? "-") page=\(probe.pageID)"); return
             }
-            let greys = probe.greys(at: [NSPoint(x: row.minX + 1.5, y: row.midY), NSPoint(x: row.minX + 6, y: row.midY)])
+            guard let bitmap = screenshot("search-cleared") else { return }
+            let greys = probe.greys(at: [NSPoint(x: row.minX + 1.5, y: row.midY), NSPoint(x: row.minX + 6, y: row.midY)], in: bitmap)
             check.report("highlight_stays", greys[0] != nil && greys[1] != nil
                 && abs((greys[0] ?? 0) - (greys[1] ?? 0)) > 10)
-            guard capture("search-cleared") else { end("capture", false); return }
             finish()
         default: break
         }

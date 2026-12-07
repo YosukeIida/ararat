@@ -12,7 +12,7 @@ func hiddenEmptyWindowSelectsForegroundOpenAfterUnselectedPinDrop() throws {
     let opened = try #require(store.createTab(windowId: "one", url: "https://opened.example/").selectedId)
     _ = try store.selectItem(windowId: "one", id: old)
     _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine, strips: []))
-    let command = try store.liveOpen(item: opened, url: "https://opened.example/")
+    let command = try store.liveOpen(windowId: "one", item: opened, url: "https://opened.example/")
     let drop = try store.moveItem(windowId: "one", id: opened, container: "work:pinned", index: 0, openFolder: false)
     #expect(drop.selectedId == nil)
     #expect(store.selectedItem(windowId: "one") == old)

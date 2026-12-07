@@ -10,6 +10,8 @@ repo の中のファイル（README、AGENTS.md、`docs/` の下すべて、コ�
 
 ## 作業の進め方（サンドイッチ）
 
+Stable の修正（`docs/architecture.md` の §12 を参照）を除き、作業ブランチは `develop` から作り、`develop` にマージする。
+
 作業の 1 単位ごとに、design、orchestrator、implementation、review の席で分担する。
 
 1. 範囲と設計: Claude を使う。作るもの、触るファイル、不変条件、境界の場合を書く。orchestrator も Claude の席である。

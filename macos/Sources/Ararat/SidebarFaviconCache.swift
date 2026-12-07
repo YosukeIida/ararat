@@ -28,6 +28,17 @@ final class SidebarFaviconCache {
         unloadedItems.removeAll()
     }
 
+    @discardableResult
+    func invalidateMisses(forHosts hosts: Set<String>) -> Bool {
+        let previousCount = entries.count
+        entries = entries.filter { url, entry in
+            if case .resolved(_?) = entry { return true }
+            guard let host = URL(string: url)?.host(percentEncoded: false) else { return true }
+            return !hosts.contains(host.lowercased())
+        }
+        return entries.count != previousCount
+    }
+
     func images(existing: [Row], shown: [Row], live: [String: NSImage?],
                 switcher: [String: String] = [:],
                 request: Request,
@@ -111,6 +122,10 @@ extension CommandBarPresenter {
                 for item in items { images[item.index] = found[item.url] }
             }
             return images
+        }
+        faviconStoreChanged = { [weak view] directory, hosts in
+            guard caches[directory]?.invalidateMisses(forHosts: hosts) == true else { return }
+            view?.sync()
         }
     }
 }

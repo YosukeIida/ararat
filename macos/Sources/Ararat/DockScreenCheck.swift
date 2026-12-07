@@ -319,7 +319,7 @@ extension Runtime {
             check.report("minimum_docked", abs(window.contentMinSize.width - (sidebar.bounds.width + 250)) < 0.01)
             browserCheckPhase = 12
         case 12:
-            guard container.spaceTintVisible, !screen || window.isKeyWindow else { return }
+            guard container.spaceTintVisible, !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { return }
             check.report("tint_initial", true)
             guard screen else { browserCheckPhase = 8; return }
             FileHandle.standardError.write(Data("ararat-trace: dock switch window inactive\n".utf8))
@@ -334,7 +334,7 @@ extension Runtime {
             window.makeKeyAndOrderFront(nil)
             browserCheckPhase += 1
         case 8:
-            guard !screen || window.isKeyWindow else { return }
+            guard !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { return }
             if screen { check.report("tint_active", container.spaceTintVisible) }
             FileHandle.standardError.write(Data("ararat-trace: dock toggle sidebar\n".utf8))
             container.toggleSidebar()
@@ -372,7 +372,7 @@ extension Runtime {
         case 121:
             guard current.shownSpaceId == check.deletedSpaceID,
                   host.profileDirectory() == check.deletedProfile,
-                  !screen || window.isKeyWindow else { return }
+                  !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { return }
             browserCheckPhase = 122
         case 122:
             let items = sidebar.dockMenuItems(for: check.deletedSpaceID)
@@ -452,7 +452,6 @@ extension Runtime {
             browserCheckPhase = 21
         case 21:
             guard !container.sidebarAnimating, sidebar.libraryOpen else { return }
-            // libwidth: the Library takes its own measured width, not the user's 240 pt sidebar.
             let width = sidebar.bounds.width
             let arc = SidebarContainerView.libraryWidthsForCheck
             check.report("library_own_width", width == arc.library)

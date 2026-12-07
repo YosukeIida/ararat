@@ -3,11 +3,11 @@ use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Orientation, Pro
 use ararat_core::storage::Store;
 
 fn set_selection(ws: &mut Workspace, id: &str) {
-    ws.windows.insert("test".into(), WindowState { id: "test".into(), shown_space: ws.spaces.first().map(|space| space.id.clone()), selected: Some(id.into()), history: vec![], space_history: vec![], departure_selections: Default::default(), frame: None, sidebar_width: None, sidebar_hidden: false, changed_at: 0 });
+    ws.windows.insert("test".into(), WindowState { id: "test".into(), shown_space: ws.spaces.first().map(|space| space.id.clone()), selected: Some(id.into()), history: vec![], space_history: vec![], departure_selections: Default::default(), selection_writes: Default::default(), frame: None, sidebar_width: None, sidebar_hidden: false, changed_at: 0 });
 }
 
 fn workspace() -> Workspace {
-    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     for (id, order) in [("a", "a"), ("b", "b"), ("c", "c")] {
         add(&mut ws, id, "today-work", order, ItemKind::Tab { url: format!("https://{id}.example"), saved_title: None });
     }

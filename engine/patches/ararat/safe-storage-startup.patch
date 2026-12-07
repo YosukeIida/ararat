@@ -1,0 +1,187 @@
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -14,6 +14,7 @@
+ #include <utility>
+ #include <vector>
+
++#include "ararat/core/ararat_hooks.h"
+ #include "base/atomic_ref_count.h"
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
+@@ -1616,7 +1617,9 @@
+ }
+ #endif  // BUILDFLAG(IS_WIN)
+
+-void BrowserProcessImpl::PreMainMessageLoopRun() {
++AraratSafeStorageStartup (*g_ararat_safe_storage_startup)() = nullptr;
++
++bool BrowserProcessImpl::PreMainMessageLoopRun() {
+   TRACE_EVENT0("startup", "BrowserProcessImpl::PreMainMessageLoopRun");
+
+   // Initialize the SessionIdGenerator instance, providing a PrefService to
+@@ -1683,23 +1686,53 @@
+       /*precedence=*/5u, std::make_unique<os_crypt_async::PosixKeyProvider>());
+ #endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_LINUX)
+
++  bool safe_storage_available = true;
+ #if BUILDFLAG(IS_MAC)
++  const auto startup = g_ararat_safe_storage_startup
++                           ? g_ararat_safe_storage_startup()
++                           : AraratSafeStorageStartup::kSkip;
++  safe_storage_available = startup == AraratSafeStorageStartup::kSkip;
++  auto add_keychain_provider =
++      [&](size_t precedence,
++          std::unique_ptr<os_crypt_async::KeychainKeyProvider> provider) {
++        if (startup != AraratSafeStorageStartup::kSkip) {
++          // Pumping the UI loop here could dispatch a profile-opening event
++          // before the Keychain result is known.
++          base::WaitableEvent done;
++          if (!base::ThreadPool::PostTask(
++                  FROM_HERE,
++                  {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++                  base::BindOnce(
++                      [](os_crypt_async::KeychainKeyProvider* provider,
++                         bool deny, bool* available, base::WaitableEvent* done) {
++                        *available = provider->LoadKeyForAraratStartup(deny);
++                        done->Signal();
++                      },
++                      base::Unretained(provider.get()),
++                      startup == AraratSafeStorageStartup::kSimulateDenial,
++                      &safe_storage_available, &done))) {
++            return;
++          }
++          base::ScopedAllowBaseSyncPrimitivesOutsideBlockingScope allow_wait;
++          done.Wait();
++        }
++        providers.emplace_back(precedence, std::move(provider));
++      };
++
+   if (base::FeatureList::IsEnabled(features::kUseKeychainKeyProvider)) {
+     if (!base::FeatureList::IsEnabled(
+             features::kKeychainKeyProviderUserDataDirProtection) ||
+         chrome::IsUsingDefaultDataDirectory().value_or(false)) {
+-      providers.emplace_back(
+-          /*precedence=*/10u,
+-          std::make_unique<os_crypt_async::KeychainKeyProvider>());
++      add_keychain_provider(
++          10u, std::make_unique<os_crypt_async::KeychainKeyProvider>());
+     } else {
+       constexpr auto kCustomUserDataSalt =
+           std::to_array<uint8_t>({'p', 'e', 'p', 'p', 'e', 'r'});
+       providers.emplace_back(
+           /*precedence=*/10u, std::make_unique<UnavailableKeyProvider>("v10"));
+-      providers.emplace_back(
+-          /*precedence=*/15u,
+-          std::make_unique<os_crypt_async::KeychainKeyProvider>(
+-              "v11", kCustomUserDataSalt));
++      add_keychain_provider(
++          15u, std::make_unique<os_crypt_async::KeychainKeyProvider>(
++                   "v11", kCustomUserDataSalt));
+     }
+   }
+ #endif  // BUILDFLAG(IS_MAC)
+@@ -1790,6 +1823,7 @@
+     features_->audio_process_ml_model_forwarder()->Initialize(
+         features_->optimization_guide_global_feature()->GetModelProvider());
+   }
++  return safe_storage_available;
+ }
+
+ void BrowserProcessImpl::CreateIconManager() {
+--- a/chrome/browser/browser_process_impl.h
++++ b/chrome/browser/browser_process_impl.h
+@@ -150,7 +150,7 @@
+   // Called after the threads have been created but before the message loops
+   // starts running. Allows the browser process to do any initialization that
+   // requires all threads running.
+-  void PreMainMessageLoopRun();
++  bool PreMainMessageLoopRun();
+
+   // Most cleanup is done by these functions, driven from
+   // ChromeBrowserMain based on notifications from the content
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -9,6 +9,7 @@
+ #include <tuple>
+ #include <utility>
+
++#include "ararat/core/public/AraratEngine.h"
+ #include "base/base_switches.h"
+ #include "base/check.h"
+ #include "base/command_line.h"
+@@ -1796,7 +1797,11 @@
+
+   // Do any initializing in the browser process that requires all threads
+   // running.
+-  browser_process_->PreMainMessageLoopRun();
++  if (!browser_process_->PreMainMessageLoopRun()) {
++    static_assert(ARARAT_SAFE_STORAGE_UNAVAILABLE >
++                  static_cast<int>(CHROME_RESULT_CODE_CHROME_LAST_CODE));
++    return ARARAT_SAFE_STORAGE_UNAVAILABLE;
++  }
+
+ #if BUILDFLAG(IS_WIN)
+   // If the command line specifies 'uninstall' then we need to work here
+--- a/components/os_crypt/async/browser/keychain_key_provider.h
++++ b/components/os_crypt/async/browser/keychain_key_provider.h
+@@ -7,6 +7,7 @@
+
+ #include <stdint.h>
+
++#include <optional>
+ #include <string>
+ #include <vector>
+
+@@ -34,6 +35,8 @@
+   KeychainKeyProvider& operator=(const KeychainKeyProvider&) = delete;
+   ~KeychainKeyProvider() override;
+
++  bool LoadKeyForAraratStartup(bool simulate_denial);
++
+  private:
+   friend class KeychainKeyProviderCompatTest;
+   FRIEND_TEST_ALL_PREFIXES(KeychainKeyProviderTest, GetKey_Success);
+@@ -55,6 +58,7 @@
+   raw_ptr<crypto::apple::KeychainV2> keychain_for_testing_ = nullptr;
+   const std::string key_tag_;
+   const std::vector<uint8_t> pbkdf2_salt_;
++  std::optional<base::expected<Encryptor::Key, KeyError>> startup_key_;
+ };
+
+ }  // namespace os_crypt_async
+--- a/components/os_crypt/async/browser/keychain_key_provider.mm
++++ b/components/os_crypt/async/browser/keychain_key_provider.mm
+@@ -11,6 +11,7 @@
+ #include <vector>
+
+ #include "base/apple/osstatus_logging.h"
++#include "base/check.h"
+ #include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/containers/to_vector.h"
+@@ -94,7 +95,25 @@
+
+ KeychainKeyProvider::~KeychainKeyProvider() = default;
+
++bool KeychainKeyProvider::LoadKeyForAraratStartup(bool simulate_denial) {
++  if (simulate_denial) {
++    CHECK(base::CommandLine::ForCurrentProcess()->HasSwitch(
++        os_crypt::switches::kUseMockKeychain));
++    crypto::apple::FakeKeychainV2 keychain("test-access-group");
++    keychain.set_find_generic_result(errSecUserCanceled);
++    startup_key_ = GetKeyTask(crypto::SubtlePassKey{}, pbkdf2_salt_, &keychain);
++  } else {
++    startup_key_ =
++        GetKeyTask(crypto::SubtlePassKey{}, pbkdf2_salt_, keychain_for_testing_);
++  }
++  return startup_key_->has_value();
++}
++
+ void KeychainKeyProvider::GetKey(KeyCallback callback) {
++  if (auto key = std::exchange(startup_key_, std::nullopt)) {
++    std::move(callback).Run(key_tag_, std::move(*key));
++    return;
++  }
+   // Apple's documentation [1] recommends accessing the keychain on a worker
+   // thread. [1]
+   // https://developer.apple.com/documentation/security/secitemcopymatching%28_%3A_%3A%29#Performance-considerations

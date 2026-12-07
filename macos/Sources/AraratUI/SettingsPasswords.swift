@@ -299,6 +299,7 @@ final class SettingsPasswordsModel: ObservableObject {
 struct SettingsPasswordsSection: View {
     @ObservedObject var model: SettingsPasswordsModel
     let highlighted: String?
+    let profileDisplayName: (String) -> String
 
     var body: some View {
         VStack(spacing: SettingsMetrics.cardGap) {
@@ -327,7 +328,7 @@ struct SettingsPasswordsSection: View {
                 SettingsCardRow(first: true, hit: highlighted == "password-manager",
                                 marker: SettingsModel.rowMarker("password-manager")) {
                     SettingsRowLabel(title: "Use Ararat’s password manager",
-                                     subtitle: model.profile.map { "Profile: " + $0 } ?? "Profile unavailable")
+                                     subtitle: model.profile.map { "Profile: " + profileDisplayName($0) } ?? "Profile unavailable")
                     Toggle("Use Ararat’s password manager", isOn: Binding(
                         get: { model.handle?.enabled == true }, set: model.setManagerEnabled
                     )).labelsHidden().toggleStyle(.switch).disabled(model.handle == nil)

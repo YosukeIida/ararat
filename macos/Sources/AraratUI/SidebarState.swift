@@ -44,7 +44,7 @@ enum SidebarMetrics {
     static let archiveRowRadius: CGFloat = 8
     static let archiveHoverAlpha: CGFloat = 0.08
     static let libraryFontSize: CGFloat = 14
-    static let defaultWidth: CGFloat = 240
+    static let defaultWidth: CGFloat = 173
     static let minimumWidth: CGFloat = 164
     static let maximumWidth: CGFloat = 500
     static let collapseX: CGFloat = 81
@@ -106,6 +106,7 @@ enum SidebarMetrics {
     // The U20 board's split row (`.split`): 36 pt segments 2 pt apart, the row's 11 pt radius on
     // the first and last segment's outer end and 4 pt inside (middle segments 4 pt all round);
     // each pane's glyph 16 pt at 10 pt from the segment's left and its title 13 pt at 32 pt.
+    static let rowHeight: CGFloat = 41
     static let rowFillHeight: CGFloat = 36
     static let rowIconInset: CGFloat = 10
     static let splitSegmentGap: CGFloat = 2

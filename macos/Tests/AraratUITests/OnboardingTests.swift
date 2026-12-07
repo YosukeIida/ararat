@@ -45,7 +45,7 @@ func onboardingRendersFixturePasswordProfilesAndReports() throws {
     controller.checkRender()
     let probe = try #require(controller.checkProbe())
     probe.layout()
-    #expect(probe.alsoRows.last?.text == "Passwords Default, University")
+    #expect(probe.importChoices == ["Workspace", "History", "Passwords"])
     model.advance()
     model.notNow()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -56,13 +56,13 @@ func onboardingRendersFixturePasswordProfilesAndReports() throws {
         "1 Never row skipped, 2 unreadable, 1 invalid.",
         "University: Access to Arc Safe Storage was not allowed",
     ])
-    #expect(OnboardingFixturePasswordResult(profile: "Default",
+    #expect(OnboardingPasswordResult(profile: "Default",
         outcome: .imported(added: 0, existing: 0, conflicts: 2, neverSaved: 2, undecryptable: 0, invalid: 0))
         .reportLines.map(\.text) == [
             "Default passwords: 0 added, 0 existing, 2 conflicts.",
             "2 Never rows skipped, 0 unreadable, 0 invalid.",
         ])
-    #expect(OnboardingFixturePasswordResult(profile: "University", outcome: .unsupportedVersion)
+    #expect(OnboardingPasswordResult(profile: "University", outcome: .unsupportedVersion)
         .reportLines.map(\.text) == ["University: Unsupported Arc password database version"])
 }
 
@@ -298,15 +298,25 @@ func onboardingReportsSkippedFavouritesWithTheirCountAndProfile() throws {
     #expect(model.lines.map(\.text).contains("8 favourites were skipped from “Missing Profile” because the profile had no imported space."))
 }
 
-/// Screen 3: the fixture's spaces with their profiles and pinned counts, and the Also list is only
-/// what the core importer carries.
+/// Screen 3 previews workspace spaces and requires at least one selected kind.
 @Test @MainActor
 func theImportScreenListsTheFixturesSpacesAndWhatTheImporterCarries() throws {
     let (model, directory) = try onboardingTestModel()
     defer { try? FileManager.default.removeItem(at: directory) }
     #expect(model.spaceRows.map { "\($0.title) · \($0.profileName) · \($0.pinnedCount)" }
             == ["Work · University · 6", "Personal · Default · 4", "Reading · Default · 11"])
-    #expect(model.alsoRows == ["Favourites", "Looks", "Air Traffic Control routes", "Folder open states"])
+    model.advance()
+    model.advance()
+    #expect(model.importChoices == Set(OnboardingImportChoice.allCases))
+    for choice in OnboardingImportChoice.allCases {
+        model.setImportChoice(choice, enabled: false)
+    }
+    #expect(!model.canImport)
+    model.advance()
+    #expect(model.stage == .whatToImport)
+    model.setImportChoice(.history, enabled: true)
+    model.advance()
+    #expect(model.stage == .defaultBrowser)
     // The fixture says Arc is installed; the source screen counts its spaces.
     #expect(model.arcInstalled)
     #expect(model.arcSpaceCount == 3)
@@ -339,8 +349,11 @@ func aMissingSidebarDirectoryStopsBeforeTheDefaultBrowserStep() throws {
     let model = OnboardingModel(storePath: directory.appendingPathComponent("onboarding.sqlite").path,
                                 workspace: WorkspaceAdapter(windowID: "onboarding"), arcDirectory: directory,
                                 detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: setter,
-                                workspaceChanged: {})
-    model.advance(); model.advance(); model.advance()
+                                importBrowserData: { _, _, _ in [] }, workspaceChanged: { _ in })
+    model.advance(); model.advance()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    #expect(model.canImport)
+    model.advance()
     #expect(model.stage == .checkingImport)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     #expect(model.stage == .importUnavailable("StorableSidebar.json was not found."))
@@ -368,18 +381,22 @@ func goingBackChecksTheArcFilesAgainAndIgnoresAbandonedChecks() async throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     let sidebar = directory.appendingPathComponent("StorableSidebar.json")
     try OnboardingFixtures.showcaseSidebar.write(to: sidebar, atomically: true, encoding: .utf8)
-    let workspace = WorkspaceAdapter(windowID: "onboarding")
-    let model = OnboardingModel(storePath: directory.appendingPathComponent("onboarding.sqlite").path,
-                                workspace: workspace, arcDirectory: directory,
+    let path = directory.appendingPathComponent("onboarding.sqlite").path
+    let session = WorkspaceSession()
+    session.store = try WorkspaceStore.open(path: path)
+    let workspace = WorkspaceAdapter(windowID: "onboarding", session: session)
+    let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
                                 detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
-                                workspaceChanged: {})
+                                importBrowserData: { _, _, _ in [] }, workspaceChanged: { _ in })
     func drainChecks() async {
         await withCheckedContinuation { continuation in
             workspace.enqueue({}) { _ in continuation.resume() }
         }
     }
 
-    model.advance(); model.advance(); model.advance()
+    model.advance(); model.advance()
+    await drainChecks()
+    model.advance()
     await drainChecks()
     try #require(model.stage == .defaultBrowser)
     model.goBack()
@@ -405,7 +422,81 @@ func goingBackChecksTheArcFilesAgainAndIgnoresAbandonedChecks() async throws {
     }
     model.advance(); model.advance()
     await drainChecks()
+    model.advance()
+    await drainChecks()
     #expect(model.stage == .defaultBrowser)
+}
+
+@Test @MainActor
+func earlierArcSpacesDefaultToImportingHistoryAndPasswords() async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let sidebar = OnboardingFixtures.showcaseSidebar
+    try sidebar.write(to: directory.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
+    let session = WorkspaceSession()
+    let store = try WorkspaceStore.open(path: path)
+    session.store = store
+    _ = try store.importArcSidebar(windowId: "onboarding", json: sidebar, windowsJson: nil,
+                                   keyBindingsJson: nil, linkRoutingJson: nil, ownerProfile: nil)
+    let workspace = WorkspaceAdapter(windowID: "onboarding", session: session)
+    let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
+                                detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
+                                importBrowserData: { _, _, _ in [] }, workspaceChanged: { _ in })
+    model.advance()
+    model.advance()
+    await withCheckedContinuation { completion in
+        workspace.enqueue({}) { _ in completion.resume() }
+    }
+    #expect(model.canImport)
+    #expect(model.importChoices == [.history, .passwords])
+}
+
+@Test @MainActor
+func dataOnlyImportSkipsArcProfilesAbsentFromTheWorkspace() async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let sidebar = OnboardingFixtures.showcaseSidebar.replacingOccurrences(of: "University", with: "Profile 1")
+    try sidebar.write(to: directory.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
+    let session = WorkspaceSession()
+    let store = try WorkspaceStore.open(path: path)
+    session.store = store
+    #expect(store.snapshot(windowId: "onboarding").profiles.map(\.directory) == ["Default"])
+
+    var targets: [String] = []
+    let workspace = WorkspaceAdapter(windowID: "onboarding", session: session)
+    let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
+                                detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
+                                importBrowserData: { choices, profiles, _ in
+        #expect(choices == [.history, .passwords])
+        targets = profiles.map(\.directory)
+        return []
+    }, workspaceChanged: { _ in Issue.record("Data-only import wrote the workspace") })
+
+    func drainChecks() async {
+        await withCheckedContinuation { completion in
+            workspace.enqueue({}) { _ in completion.resume() }
+        }
+    }
+    model.advance()
+    model.advance()
+    await drainChecks()
+    try #require(model.canImport)
+    model.setImportChoice(.workspace, enabled: false)
+    model.advance()
+    await drainChecks()
+    try #require(model.stage == .defaultBrowser)
+    model.notNow()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while model.stage != .done, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(model.stage == .done)
+    #expect(targets == ["Default"])
+    #expect(model.lines == [.init(id: "profile-skipped-Profile 1",
+                                  text: "Profile 1: import the workspace first to bring this profile’s history and passwords.")])
 }
 
 /// Screen 8: the sidebar imports and the sibling file's error is a report field; the screen names

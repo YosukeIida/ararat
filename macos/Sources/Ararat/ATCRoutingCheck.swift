@@ -45,9 +45,11 @@ final class ATCRoutingCheck {
             var values: [String: Any] = ["conditions": conditions, "failed_conditions": names.filter { conditions[$0] != true }, "phase": phase]
             if let process, !process.isRunning { values["forward_exit"] = process.terminationStatus }
             if let error { values["error"] = error }
-            owner.finishBrowserCheck(ok: error == nil && names.allSatisfy { conditions[$0] == true }, values: values)
+            owner.finishBrowserCheck(ok: error == nil && names.allSatisfy { conditions[$0] == true }, values: values,
+                                     keyWindowTimedOut: error == "ATC timeout" && CheckWindowWait.isWaitingForKeyWindow)
         }
         guard Date().timeIntervalSince(started) < 100 else { finish("ATC timeout"); return }
+        CheckWindowWait.beginTick()
         guard let session = owner.adapter?.session else { return }
         func current(_ window: Runtime) -> WorkspaceSnapshot? {
             session.queue.sync { session.store?.snapshot(windowId: window.windowID) }
@@ -144,7 +146,7 @@ final class ATCRoutingCheck {
                 // Why not capture at host creation: its initial private tab may not be adopted yet.
                 guard Self.privateBaselineReady(privateWindow.snapshot, activeItem: privateWindow.host?.activeItemId()) else { return }
                 privateWindow.host?.window().makeKeyAndOrderFront(nil)
-                guard privateWindow.host?.window().isKeyWindow == true else { return }
+                guard CheckWindowWait.keyWindowReady(privateWindow.host?.window().isKeyWindow == true) else { return }
                 // Why not Most Recent: presentation saves can change the newest kept regular window.
                 _ = try session.queue.sync { try session.store!.setDefaultDestination(windowId: owner.windowID, destination: .space(.space("named"))) }
                 privateRows = privateState

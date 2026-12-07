@@ -10,7 +10,7 @@ private final class MenuFixture {
     let directory: URL
     let store: WorkspaceStore
     let sidebar: SidebarView
-    let window: NSWindow
+    let window: OffscreenKeyWindow
     var edits: [SidebarItemEdit] = []
     var moves: [(String, String, Int)] = []
     var closes: [String] = []
@@ -22,11 +22,11 @@ private final class MenuFixture {
         _ = try store.importArcSidebar(windowId: "menus", json: String(contentsOf: root.appendingPathComponent("core/ararat-core/tests/fixtures/arc-sidebar-synthetic.json"), encoding: .utf8), windowsJson: nil, keyBindingsJson: nil, linkRoutingJson: nil, ownerProfile: nil).snapshot
         _ = try store.createSpace(windowId: "menus", name: "Other", spaceId: "other")
         try store.showSpace(windowId: "menus", spaceId: "space-work")
-        _ = try store.liveOpen(item: "tab-spec", url: "https://docs.example.com/spec")
-        _ = try store.liveOpen(item: "tab-mail", url: "https://mail.example.com/")
+        _ = try store.liveOpen(windowId: "menus", item: "tab-spec", url: "https://docs.example.com/spec")
+        _ = try store.liveOpen(windowId: "menus", item: "tab-mail", url: "https://mail.example.com/")
         _ = NSApplication.shared
         sidebar = SidebarView(snapshot: store.snapshot(windowId: "menus"))
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 700), styleMask: [], backing: .buffered, defer: false)
+        window = OffscreenKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 700), styleMask: [], backing: .buffered, defer: false)
         window.contentView = sidebar
         sidebar.layoutSubtreeIfNeeded()
         sidebar.layoutSubtreeIfNeeded()
@@ -219,6 +219,7 @@ func organizeRenameAndDeleteResolveFolderFocusOrSelectedTab() throws {
     do {
         let f = try MenuFixture(); defer { f.dispose() }
         #expect(f.window.makeFirstResponder(try f.view("folder-docs")))
+        f.window.setKey(true)
         f.sidebar.organize(command: "new_folder")
         let id = try #require(f.sidebar.renamingID)
         #expect(try f.row(id).parentId == "folder-docs")
@@ -313,6 +314,7 @@ func organizeCommandsActOnSelectedRowsAndRespectHiddenOrEditingStates() throws {
     do {
         let f = try MenuFixture(); defer { f.dispose() }
         f.sidebar.updateSelection(id: "tab-spec")
+        f.window.setKey(true)
         f.sidebar.organize(command: "new_folder")
         let id = try #require(f.sidebar.renamingID)
         #expect(try f.row(id).parentId == f.space.pinnedId)
@@ -353,8 +355,125 @@ func renameCommitsCancelsClearsAndRefusesEmptyFolder() throws {
 }
 
 @Test @MainActor
+func newFolderWaitsForTheSameKeyWindowAndAnAvailableRenameTarget() throws {
+    for outcome in ["immediate", "immediate during rename", "deferred", "removed", "another rename"] {
+        let f = try MenuFixture(); defer { f.dispose() }
+        let immediate = outcome.hasPrefix("immediate")
+        let edit = try #require(f.sidebar.onItemEdit)
+        var complete: (() -> Void)?
+        f.sidebar.onItemEdit = { request, done in complete = { edit(request, done) } }
+        f.window.setKey(true)
+        #expect(f.window.makeFirstResponder(f.sidebar))
+        let existing = try f.view("folder-docs")
+        if outcome == "immediate during rename" {
+            f.sidebar.beginRename(id: existing.row.id)
+            let field = try #require(existing.renameField)
+            field.stringValue = "Sources"
+            #expect(field.currentEditor() === f.window.firstResponder)
+        }
+        try invoke(f.sidebar.emptyAreaMenu(), "New Folder")
+        if !immediate { f.window.setKey(false) }
+        let finish = try #require(complete)
+        f.sidebar.onItemEdit = edit
+        finish()
+        let id = try #require(f.space.pinned.first { $0.title == "Untitled" }?.id)
+        if immediate {
+            #expect(f.sidebar.renamingID == id)
+            let field = try #require(f.view(id).renameField)
+            #expect(field.currentEditor() === f.window.firstResponder)
+            if outcome == "immediate during rename" {
+                #expect(existing.renameField == nil)
+                #expect(try f.row(existing.row.id).title == "Sources")
+            }
+            continue
+        }
+        #expect(f.window.firstResponder === f.sidebar)
+        let row = try f.view(id)
+        #expect(f.sidebar.renamingID == nil && row.renameField == nil)
+        if outcome == "removed" {
+            _ = try f.store.deleteFolder(windowId: "menus", id: id)
+            f.sidebar.update(snapshot: f.snapshot)
+        }
+        if outcome == "another rename" {
+            f.sidebar.beginRename(id: "folder-docs")
+            try f.view("folder-docs").finishRename(commit: false)
+        }
+        f.window.setKey(true)
+        if outcome == "deferred" {
+            #expect(f.sidebar.renamingID == id)
+            let field = try #require(f.view(id).renameField)
+            #expect(field.currentEditor() === f.window.firstResponder)
+        } else {
+            #expect(f.sidebar.renamingID == nil)
+        }
+        #expect(!f.window.isVisible)
+    }
+}
+
+@Test @MainActor
+func renameFailureRestoresFocusWhenTheWindowBecomesKey() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    f.window.setKey(true)
+    var complete: ((WorkspaceSnapshot?) -> Void)?
+    f.sidebar.onItemEdit = { _, done in complete = done }
+    f.sidebar.beginRename(id: "folder-docs")
+    let field = try #require(f.view("folder-docs").renameField)
+    field.stringValue = "Sources"
+    field.finish(commit: true)
+    f.window.setKey(false)
+    #expect(f.window.makeFirstResponder(f.sidebar))
+    let finish = try #require(complete)
+    finish(nil)
+    #expect(f.window.firstResponder === f.sidebar)
+    #expect(field.stringValue == "Sources")
+    f.window.setKey(true)
+    #expect(field.currentEditor() === f.window.firstResponder)
+}
+
+@Test @MainActor
+func renameFailureRefocusesTheFieldInAKeyWindow() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    f.window.setKey(true)
+    let otherField = NSTextField(string: "Other")
+    f.sidebar.addSubview(otherField)
+    var complete: ((WorkspaceSnapshot?) -> Void)?
+    f.sidebar.onItemEdit = { _, done in complete = done }
+    f.sidebar.beginRename(id: "folder-docs")
+    let field = try #require(f.view("folder-docs").renameField)
+    field.stringValue = "Sources"
+    field.finish(commit: true)
+    try #require(f.window.makeFirstResponder(otherField))
+    let editor = try #require(otherField.currentEditor())
+    #expect(f.window.firstResponder === editor)
+    let finish = try #require(complete)
+    finish(nil)
+    #expect(field.stringValue == "Sources")
+    #expect(field.currentEditor() === f.window.firstResponder)
+}
+
+@Test @MainActor
+func createSpaceFocusWaitsForTheKeyWindowAndAnOpenForm() throws {
+    for closeBeforeActivation in [false, true] {
+        let f = try MenuFixture(); defer { f.dispose() }
+        try #require(f.window.makeFirstResponder(f.sidebar))
+        f.sidebar.setCreateSpaceOpen(true)
+        let name = try #require(descendants(f.sidebar).compactMap { $0 as? NSTextField }
+            .first { $0.placeholderString == "Name" })
+        #expect(f.window.firstResponder === f.sidebar)
+        if closeBeforeActivation { f.sidebar.setCreateSpaceOpen(false, scrolling: true) }
+        f.window.setKey(true)
+        if closeBeforeActivation {
+            #expect(f.window.firstResponder === f.sidebar)
+        } else {
+            #expect(name.currentEditor() === f.window.firstResponder)
+        }
+    }
+}
+
+@Test @MainActor
 func newFoldersAppendAndRenameAndDeletionUsesInjectedConfirmation() throws {
     let f = try MenuFixture(); defer { f.dispose() }
+    f.window.setKey(true)
     let previous = f.space.pinnedCount
     try invoke(f.sidebar.newSpaceMenu, "New Folder")
     let id = try #require(f.sidebar.renamingID)
@@ -386,6 +505,7 @@ func newFoldersAppendAndRenameAndDeletionUsesInjectedConfirmation() throws {
 @Test @MainActor
 func nestedFolderCreationOpensParentAndDoubleClickStartsRename() throws {
     let f = try MenuFixture(); defer { f.dispose() }
+    f.window.setKey(true)
     _ = try f.store.setFolderCollapsed(windowId: "menus", id: "folder-docs", collapsed: true)
     f.sidebar.update(snapshot: f.snapshot)
     try invoke(f.sidebar.folderMenu(row: try f.row("folder-docs")), "New Nested Folder…")

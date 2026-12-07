@@ -156,16 +156,16 @@ func widthChangesRelayoutACleanContainerWithoutToggling() {
         #expect(page.frame.minX == width)
         #expect(!container.needsLayout)
         container.resizeHandle.resetWidth()
-        #expect(panel.frame.width == 240)
-        #expect(page.frame.minX == 240)
+        #expect(panel.frame.width == SidebarMetrics.defaultWidth)
+        #expect(page.frame.minX == SidebarMetrics.defaultWidth)
         #expect(!container.needsLayout)
     }
     #expect(container.resizeHandle.accessibilityPerformIncrement())
-    #expect(panel.frame.width == 241)
-    #expect(page.frame.minX == 241)
+    #expect(panel.frame.width == SidebarMetrics.defaultWidth + 1)
+    #expect(page.frame.minX == SidebarMetrics.defaultWidth + 1)
     #expect(container.resizeHandle.accessibilityPerformDecrement())
-    #expect(panel.frame.width == 240)
-    #expect(page.frame.minX == 240)
+    #expect(panel.frame.width == SidebarMetrics.defaultWidth)
+    #expect(page.frame.minX == SidebarMetrics.defaultWidth)
 }
 
 @Test @MainActor
@@ -184,7 +184,7 @@ func windowFullscreenHidesAndRestoresSidebar() {
     #expect(container.sidebarState == "hidden")
     container.windowFullscreen = false
     #expect(container.sidebarState == "docked")
-    #expect(page.frame == NSRect(x: 240, y: 10, width: 850, height: 700))
+    #expect(page.frame == NSRect(x: SidebarMetrics.defaultWidth, y: 10, width: 1090 - SidebarMetrics.defaultWidth, height: 700))
 }
 
 @Test @MainActor
@@ -218,10 +218,10 @@ func floatingPanelGeometryAndDragCollapseKeepTheExistingSidebar() {
     container.reduceMotion = { false }
     container.frame = NSRect(x: 0, y: 0, width: 1100, height: 720)
     container.layoutSubtreeIfNeeded()
-    #expect(page.frame == NSRect(x: 240, y: 10, width: 850, height: 700))
+    #expect(page.frame == NSRect(x: SidebarMetrics.defaultWidth, y: 10, width: 1090 - SidebarMetrics.defaultWidth, height: 700))
     container.toggleSidebar()
     let panel = container.subviews.compactMap { $0 as? SidebarPanelView }.first!
-    #expect(panel.frame == NSRect(x: 5, y: 5, width: 240, height: 710))
+    #expect(panel.frame == NSRect(x: 5, y: 5, width: SidebarMetrics.defaultWidth, height: 710))
     #expect(panel.layer?.cornerCurve == .continuous)
     #expect(panel.layer?.cornerRadius == 11)
     #expect(panel.layer?.borderWidth == 1)
@@ -236,7 +236,7 @@ func floatingPanelGeometryAndDragCollapseKeepTheExistingSidebar() {
     container.layoutSubtreeIfNeeded()
     #expect(sidebar.selectRow(id: "tab"))
     container.selectionChanged()
-    let down = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 238, y: 300), modifierFlags: [], timestamp: 0,
+    let down = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: SidebarMetrics.defaultWidth - 2, y: 300), modifierFlags: [], timestamp: 0,
                                   windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: NSPoint(x: 80, y: 300), modifierFlags: [], timestamp: 1,
                                   windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
@@ -289,7 +289,7 @@ func minimumWindowWidthFollowsTheSidebarAndTheHiddenCard() {
     defer { window.contentView = nil }
     #expect(container.sidebarState == "docked")
     // The rule is sidebar + the 240 pt card + the 10 pt card inset.
-    #expect(window.contentMinSize.width == 490)
+    #expect(window.contentMinSize.width == SidebarMetrics.defaultWidth + 240 + 10)
     #expect(container.frame.width == 1100)
     for (width, minimum) in [(164, 414), (240, 490), (500, 750)] as [(CGFloat, CGFloat)] {
         container.resizeHandle.sidebarWidth = width
@@ -311,7 +311,7 @@ func hiddenSidebarKeepsThePageCardAtItsMinimumWindowWidth() {
     let (window, _, container, _) = windowedSidebar(selected: true)
     defer { window.contentView = nil }
     #expect(container.sidebarState == "docked")
-    #expect(window.contentMinSize.width == 490)
+    #expect(window.contentMinSize.width == SidebarMetrics.defaultWidth + 240 + 10)
     container.toggleSidebar()
     #expect(container.sidebarState == "hidden")
     #expect(window.contentMinSize.width == 260)
@@ -321,10 +321,10 @@ func hiddenSidebarKeepsThePageCardAtItsMinimumWindowWidth() {
 func aWindowNarrowerThanTheRuleGrowsOnTheNextLayout() {
     let (window, _, container, panel) = windowedSidebar(windowWidth: 300)
     defer { window.contentView = nil }
-    #expect(window.contentMinSize.width == 490)
-    #expect(container.frame.width == 490)
+    #expect(window.contentMinSize.width == SidebarMetrics.defaultWidth + 240 + 10)
+    #expect(container.frame.width == SidebarMetrics.defaultWidth + 240 + 10)
     container.layoutSubtreeIfNeeded()
-    #expect(panel.frame.width == 240)
+    #expect(panel.frame.width == SidebarMetrics.defaultWidth)
     container.resizeHandle.sidebarWidth = 500
     window.layoutIfNeeded()
     container.layoutSubtreeIfNeeded()

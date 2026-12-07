@@ -23,12 +23,25 @@ struct SettingsExtensionsSection: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     Picker("Profile", selection: Binding(get: { model.extensionProfile },
                                                          set: model.selectExtensionProfile)) {
-                        ForEach(model.extensionProfiles, id: \.self) { Text($0).tag($0) }
+                        ForEach(model.extensionProfiles, id: \.self) { Text(model.profileDisplayName($0)).tag($0) }
                     }
                     .labelsHidden().frame(width: 120)
                     .background(SettingsMarker(id: SettingsModel.extensionsProfileMenuMarker))
                     .accessibilityLabel("Profile")
                 }.id(SettingsModel.extensionsProfileRowID)
+            }
+            SettingsGroupCard {
+                SettingsCardRow(height: 52, first: true) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Extension Updates")
+                        if let status = model.extensionUpdateStatus {
+                            Text(status.title).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Check for Updates") { model.checkForExtensionUpdates() }
+                        .disabled(!model.canCheckExtensionUpdates)
+                        .background(SettingsMarker(id: "extensions-check-for-updates"))
+                }
             }
             SettingsGroupCard(heading: "Installed", marker: SettingsModel.rowMarker(SettingsModel.extensionsListCardID)) {
                 if model.extensionsLoading && model.extensions.isEmpty {

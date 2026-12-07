@@ -1,0 +1,43 @@
+--- a/components/history/core/browser/history_types.h
++++ b/components/history/core/browser/history_types.h
+@@ -56,6 +56,8 @@
+   SOURCE_SAFARI_IMPORTED = 5,
+   SOURCE_ACTOR = 6,  // Added by the GLIC actor.
+   SOURCE_OS_MIGRATION_IMPORTED = 7,
++  // The adjacent values are reserved for Chromium's persisted sources.
++  SOURCE_ARC_IMPORTED = 1000,
+ };
+ 
+ // Corresponds to the "id" column of the "visited_links" SQL table.
+--- a/components/history/core/browser/visit_database.cc
++++ b/components/history/core/browser/visit_database.cc
+@@ -123,6 +123,7 @@
+     case SOURCE_SAFARI_IMPORTED:
+     case SOURCE_ACTOR:
+     case SOURCE_OS_MIGRATION_IMPORTED:
++    case SOURCE_ARC_IMPORTED:
+       return converted;
+   }
+   // In cases of database corruption, SOURCE_BROWSED is a safe default value.
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -1609,8 +1609,17 @@
+         return;
+       }
+ 
+-      if (url_exists && visit_info.visit_time > existing_url.last_visit()) {
+-        existing_url.set_last_visit(visit_info.visit_time);
++      if (url_exists && (visit_source == SOURCE_ARC_IMPORTED ||
++                         visit_info.visit_time > existing_url.last_visit())) {
++        if (visit_source == SOURCE_ARC_IMPORTED) {
++          if (existing_url.visit_count() < std::numeric_limits<int>::max()) {
++            existing_url.set_visit_count(existing_url.visit_count() + 1);
++          }
++          existing_url.set_typed_count(
++              std::max(existing_url.typed_count(), i->typed_count()));
++        }
++        existing_url.set_last_visit(
++            std::max(existing_url.last_visit(), visit_info.visit_time));
+         if (db_->UpdateURLRow(url_id, existing_url)) {
+           changed_urls.push_back(std::move(existing_url));
+         } else {

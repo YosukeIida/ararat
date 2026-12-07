@@ -177,6 +177,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     // creates and rebinds its own PageInfo, so the app only reads and forwards.
     public var onSiteStateChanged: (@MainActor () -> Void)?
     public var onExtensionActionsChanged: (@MainActor () -> Void)?
+    public var onSavedFaviconsChanged: (@MainActor (String, Set<String>) -> Void)?
+
+    public func windowHost(_ host: any ARWindowHostAPI, savedFaviconsChangedForProfile profile: String, changedHosts: Set<String>) {
+        MainActor.assumeIsolated { onSavedFaviconsChanged?(profile, changedHosts) }
+    }
 
     public func siteStateChanged(forWindowHost host: any ARWindowHostAPI) {
         MainActor.assumeIsolated { onSiteStateChanged?() }
@@ -657,12 +662,6 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 if CommandLine.arguments.contains("--ararat-check=close") {
                     FileHandle.standardError.write(Data("ararat-trace: select-open=\(needsOpen)\n".utf8))
                 }
-                let command = try needsOpen
-                    ? store.liveOpen(item: id, url: url)
-                    : store.liveActivate(item: id)
-                if needsOpen { self.traceLittleWindow("reserve source=select item=\(id) command=\(command.id)") }
-                if !needsOpen { _ = store.liveSelectionIntent(commandId: command.id, windowId: self.windowID) }
-                self.pendingSelectionCommands.insert(command.id)
                 func leaves(_ pane: SplitPane) -> [SplitPane] {
                     if pane.kind == .tab { return [pane] }
                     return pane.children.flatMap(leaves)
@@ -678,7 +677,6 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     }
                 } ?? false
                 let lone = Self.takesLoneMember(wholeSplit: wholeSplit, drawingSplit: drawing, split: split?.id, remoteSibling: remote)
-                self.tracePrivate("select decision item=\(id) generation=\(generation) whole=\(wholeSplit) drawing=\(drawing ?? "nil") split=\(split?.id ?? "nil") remoteSibling=\(remote) lone=\(lone) owner=\(store.liveWindow(item: id) ?? "nil") selected=\(snapshot.selectedId ?? "nil") needsOpen=\(needsOpen) command=\(command.id) profile=\(selectedProfile ?? "nil") space=\(selectedSpace ?? "nil")")
                 // A member taken alone is this window's row from now on, whatever the engine's
                 // handoff takes: the core selection is written here, as a restored selection is,
                 // so the row is selected and its page shown while the tab comes over (U25d S4).
@@ -695,11 +693,18 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     }
                     loneSnapshot = store.snapshot(windowId: self.windowID)
                 }
+                let command = try needsOpen
+                    ? store.liveOpen(windowId: self.windowID, item: id, url: url)
+                    : store.liveActivate(item: id)
+                if needsOpen { self.traceLittleWindow("reserve source=select item=\(id) command=\(command.id)") }
+                if !needsOpen { _ = store.liveSelectionIntent(commandId: command.id, windowId: self.windowID) }
+                self.pendingSelectionCommands.insert(command.id)
+                self.tracePrivate("select decision item=\(id) generation=\(generation) whole=\(wholeSplit) drawing=\(drawing ?? "nil") split=\(split?.id ?? "nil") remoteSibling=\(remote) lone=\(lone) owner=\(store.liveWindow(item: id) ?? "nil") selected=\(snapshot.selectedId ?? "nil") needsOpen=\(needsOpen) command=\(command.id) profile=\(selectedProfile ?? "nil") space=\(selectedSpace ?? "nil")")
                 let siblings = lone ? [] : split.map { leaves($0).filter { $0.id != id } } ?? []
                 DispatchQueue.main.async {
                     guard !self.selectionClosed, let host = self.host, !host.isClosing(), !host.isClosingAll() else {
                         self.tracePrivate("select cancel before dispatch item=\(id) generation=\(generation) host closed")
-                        self.cancelSelectionCommand(command); return
+                        self.cancelSelectionCommand(command, withdrawing: true); return
                     }
                     if self.selectionRequest?.generation == generation { self.selectionRequest?.command = command.id }
                     self.loneSplitPane = lone ? id : nil
@@ -714,7 +719,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                                   (restoring == nil || self.store?.restorationCandidate(windowId: self.windowID) == restoring)
                               }) else {
                             self.tracePrivate("select cancel registered item=\(id) generation=\(generation) currentGeneration=\(self.selectionGeneration) command=\(command.id)")
-                            self.cancelSelectionCommand(command)
+                            self.cancelSelectionCommand(command, withdrawing: true)
                             return
                         }
                         self.checkSelectionCommand?(id, command.id, needsOpen)
@@ -750,8 +755,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         let withdrawn = openingSelections.keys.filter { host?.cancelPendingOpen($0) == true }
         openingSelections.removeAll()
         queue.async {
-            for id in withdrawn { _ = self.store?.liveCancel(commandId: id) }
-            for id in self.pendingSelectionCommands { _ = self.store?.liveCancel(commandId: id) }
+            for id in withdrawn { _ = self.store?.liveWithdraw(commandId: id) }
+            for id in self.pendingSelectionCommands { _ = self.store?.liveWithdraw(commandId: id) }
             self.pendingSelectionCommands.removeAll()
         }
     }
@@ -931,7 +936,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 for entry in urls {
                     let current = try store.createTab(windowId: self.windowID, url: entry.url)
                     if let id = current.selectedId {
-                        let command = try store.liveOpen(item: id, url: entry.url)
+                        let command = try store.liveOpen(windowId: self.windowID, item: id, url: entry.url)
                         self.traceLittleWindow("reserve source=external item=\(id) command=\(command.id)")
                         self.pendingSelectionCommands.insert(command.id)
                         commands.append((command, entry.untrusted))
@@ -956,7 +961,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                       current.spaces.first(where: { $0.id == expectedSpace })?.profileName == profile else { return }
                 let snapshot = try store.createTab(windowId: self.windowID, url: url)
                 guard let item = snapshot.selectedId else { return }
-                let command = try store.liveOpen(item: item, url: url)
+                let command = try store.liveOpen(windowId: self.windowID, item: item, url: url)
                 self.traceLittleWindow("reserve source=open-command item=\(item) command=\(command.id)")
                 self.pendingSelectionCommands.insert(command.id)
                 DispatchQueue.main.async {
@@ -1206,17 +1211,19 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         setSelectionClosed(false)
         handoffGeneration += 1
         let profile = host.profileDirectory()
-        let snapshot: WorkspaceSnapshot? = queue.sync {
-            guard let store = self.store else { return nil }
-            do { return try Self.snapshotAfterCloseCancellation(store: store, windowID: windowID, forcedProfile: profile) }
-            catch { report(error); return store.snapshot(windowId: windowID) }
+        let (snapshot, selectedId): (WorkspaceSnapshot?, String?) = queue.sync {
+            guard let store = self.store else { return (nil, nil) }
+            let snapshot: WorkspaceSnapshot
+            do { snapshot = try Self.snapshotAfterCloseCancellation(store: store, windowID: windowID, forcedProfile: profile) }
+            catch { report(error); snapshot = store.snapshot(windowId: windowID) }
+            return (snapshot, store.selectedItem(windowId: windowID))
         }
         guard let snapshot, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }) else { return }
         host.setWorkspacePageHidden(true)
         guard host.setProfileDirectory(space.profileName) else { return }
         invalidateSelection()
         MainActor.assumeIsolated { deliverIfCurrent(snapshot) }
-        if let id = snapshot.selectedId,
+        if let id = selectedId,
            let row = (space.today + space.pinned + space.favorites).first(where: { $0.id == id }),
            let url = row.url { select(id: id, url: url) }
     }
@@ -1332,7 +1339,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 let reactivations = outcome.commands.compactMap { command -> (LiveCommand, EngineAdapter, Int)? in
                     guard let window = command.targetWindow else { return nil }
                     guard let (target, generation) = selections.first(where: { $0.0.windowID == window }) else {
-                        _ = store.liveCancel(commandId: command.id)
+                        _ = store.liveWithdraw(commandId: command.id)
                         return nil
                     }
                     target.pendingSelectionCommands.insert(command.id)
@@ -1787,9 +1794,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         return true
     }
 
-    private func cancelSelectionCommand(_ command: LiveCommand) {
+    private func cancelSelectionCommand(_ command: LiveCommand, withdrawing: Bool = false) {
         tracePrivate("cancel command=\(command.id) item=\(command.item)")
         guard command.kind == .open || command.kind == .activate else { return }
+        let displayedItem = host?.activeItemId()
         DispatchQueue.main.async {
             if self.selectionRequest?.command == command.id { self.finishSelectionRequest() }
             self.pendingSplitOpens.removeValue(forKey: command.id)
@@ -1802,8 +1810,12 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
         queue.async {
             self.pendingSelectionCommands.remove(command.id)
-            _ = self.store?.liveCancel(commandId: command.id)
-            self.publish()
+            if withdrawing {
+                _ = self.store?.liveWithdraw(commandId: command.id)
+            } else {
+                _ = self.store?.liveCancel(commandId: command.id, displayedItem: displayedItem)
+                self.publish()
+            }
         }
     }
 
@@ -1821,7 +1833,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     }
                     guard let url = pane.url else { continue }
                     do {
-                        let command = try store.liveOpen(item: pane.id, url: url)
+                        let command = try store.liveOpen(windowId: self.windowID, item: pane.id, url: url)
                         self.traceLittleWindow("reserve source=split-sibling item=\(pane.id) command=\(command.id)")
                         self.pendingSelectionCommands.insert(command.id)
                         commands.append(command)
@@ -1845,7 +1857,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                         self.transferBackground(item: item, live: live, context: context, deadline: .now() + 5)
                     }
                 } else {
-                    for command in prepared { self.cancelSelectionCommand(command) }
+                    for command in prepared { self.cancelSelectionCommand(command, withdrawing: true) }
                 }
                 self.maybeFinishCrashRecovery()
             }
@@ -1948,11 +1960,15 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         traceLittleWindow("execute command=\(command.id) kind=\(command.kind) item=\(command.item) requested=\(selectionRequest?.item ?? "nil") host_active=\(host?.activeItemId() ?? "nil")")
         tracePrivate("execute command=\(command.id) item=\(command.item) kind=\(command.kind) generation=\(selectionGeneration) expected=\(selection?.generation.description ?? "nil") background=\(background)")
         guard let host else {
-            cancelSelectionCommand(command)
+            cancelSelectionCommand(command, withdrawing: true)
             return
         }
         switch command.kind {
         case .open:
+            guard !host.isClosing(), !host.isClosingAll() else {
+                cancelSelectionCommand(command, withdrawing: true)
+                return
+            }
             let opening: (String, HistoryAdmission)? = queue.sync {
                 guard self.pendingSelectionCommands.remove(command.id) != nil else { return nil }
                 guard let store = self.store, let profile = store.itemProfile(itemId: command.item) else { return nil }
@@ -1960,7 +1976,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 switch profile { case .default: directory = "Default"; case .named(let name): directory = name }
                 return (directory, store.historyAdmission(item: command.item))
             }
-            guard let (profile, admission) = opening, !host.isClosing(), !host.isClosingAll() else {
+            guard let (profile, admission) = opening else {
                 cancelSelectionCommand(command)
                 return
             }

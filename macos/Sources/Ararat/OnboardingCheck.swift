@@ -21,7 +21,7 @@ final class FakeDefaultBrowserSetter: DefaultBrowserSetter {
 final class OnboardingCheckState {
     static let conditions = [
         "window_open", "window_size", "entry_settings", "entry_settings_search", "entry_command_bar",
-        "welcome", "welcome_buttons", "source_rows", "source_later", "space_rows", "also_rows",
+        "welcome", "welcome_buttons", "source_rows", "source_later", "space_rows", "import_choices",
         "no_signin_rows", "default_browser", "setter_called", "real_default_unchanged",
         "progress_step", "report_numbers", "report_lines", "no_signin_line",
         "fixture_store_only", "error_screen", "error_message", "copy_details",
@@ -209,11 +209,10 @@ extension Runtime {
                             "Personal Profile Default · 4 pinned",
                             "Reading Profile Default · 11 pinned"]
             mark("space_rows", spaces == expected)
-            let also = probe.alsoRows.map(\.text)
-            mark("also_rows", also == ["Favourites", "Looks", "Air Traffic Control routes", "Folder open states",
-                                       "Passwords Default, University"])
-            let all = (spaces + also).joined(separator: " ").lowercased()
-            mark("no_signin_rows", !all.contains("sign-in") && !all.contains("archive") && !all.contains("history"))
+            let choices = probe.importChoices
+            mark("import_choices", choices == ["Workspace", "History", "Passwords"])
+            let all = (spaces + choices).joined(separator: " ").lowercased()
+            mark("no_signin_rows", !all.contains("sign-in") && !all.contains("archive"))
             guard capture("what-to-import") else { wait("capture what to import"); return }
             probe.click("onboarding-next")
             browserCheckPhase = 5

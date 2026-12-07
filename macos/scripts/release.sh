@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-usage() { printf 'usage: release.sh <tag> [--engine <Chromium.app>] [--dry-run]\n'; }
+usage() { printf 'usage: release.sh <tag> [--engine <Chromium.app>] [--notes-file <file>] [--dry-run]\n'; }
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
 [[ "${1:-}" == -h || "${1:-}" == --help ]] && { usage; exit 0; }
@@ -18,12 +18,18 @@ parse_release_tag "$tag" || die "expected vX.Y.Z or vX.Y.Z-preview.N"
 set_release_identity
 
 engine="$HOME/chromium-build/src/out/Ararat/Chromium.app"
+extra_notes=""
 dry_run=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --engine)
       [[ -n "${2:-}" && "$2" != -* ]] || die "--engine requires a path to Chromium.app"
       engine="$2"
+      shift 2
+      ;;
+    --notes-file)
+      [[ -n "${2:-}" && -f "$2" && -r "$2" ]] || die "--notes-file requires a readable file"
+      extra_notes="$(cat -- "$2")" || die "could not read release notes: $2"
       shift 2
       ;;
     --dry-run)
@@ -37,6 +43,9 @@ done
 release_flag=--latest
 [[ "$release_channel" != preview ]] || release_flag=--prerelease
 printf -v notes '%s channel. Unzip the download and move `%s.app` to Applications. This build is ad-hoc signed. In Terminal, run `xattr -dr com.apple.quarantine "/Applications/%s.app"`.\n' "$channel_name" "$app_name" "$app_name"
+if [[ -n "$extra_notes" ]]; then
+  printf -v notes '%s\n%s\n' "$notes" "$extra_notes"
+fi
 if [[ "$dry_run" == 1 ]]; then
   printf 'App: %s.app\nBundle ID: %s\nZip: %s\nRelease: %s %s (%s)\n%s' \
     "$app_name" "$bundle_id" "$archive_name" "$app_name" "$release_version" "$release_flag" "$notes"
@@ -48,10 +57,12 @@ cd -- "$scripts/../.."
 
 changes="$(git status --porcelain --untracked-files=normal)"
 [[ -z "$changes" ]] || die "use a clean checkout (including untracked files)"
-git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+release_branch=main
+[[ "$release_channel" != preview ]] || release_branch=develop
+git fetch --no-tags origin "refs/heads/$release_branch:refs/remotes/origin/$release_branch"
 head="$(git rev-parse --verify HEAD)"
-[[ "$head" == "$(git rev-parse --verify refs/remotes/origin/main)" ]] ||
-  die "HEAD must match origin/main"
+[[ "$head" == "$(git rev-parse --verify "refs/remotes/origin/$release_branch")" ]] ||
+  die "HEAD must match origin/$release_branch for a $release_channel tag"
 
 require_new_tag() {
   local status

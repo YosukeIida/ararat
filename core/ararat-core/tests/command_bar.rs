@@ -1,4 +1,4 @@
-use ararat_core::{command_bar::{self, Index, Source, Suggestion, Target}, import::arc_sidebar, model::{ItemKind, Lifecycle, Op, Record}};
+use ararat_core::{command_bar::{self, Index, Source, Suggestion, Target}, import::arc_sidebar, model::{ItemKind, Lifecycle, Op, Record, Workspace}};
 
 macro_rules! score_test {
     ($name:ident, $query:expr, $title:expr, $url:expr, $score:expr) => {
@@ -154,7 +154,7 @@ fn extra_source_is_ranked_deduplicated_and_typed_row_comes_first() {
 }
 #[test]
 fn index_covers_sources_and_excludes_the_current_tab() {
-    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0;
+    let mut ws = arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0;
     ws.items.get_mut("tab-a").unwrap().membership.parent = Some("today-work".into());
     ws.items.get_mut("tab-b").unwrap().membership.parent = Some("today-work".into());
     ws.items.get_mut("tab-a").unwrap().title = Some("Unique Alpha".into());
@@ -181,7 +181,7 @@ fn index_covers_sources_and_excludes_the_current_tab() {
 }
 
 fn fixture() -> ararat_core::model::Workspace {
-    arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None).unwrap().0
+    arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0
 }
 
 #[test]
@@ -681,6 +681,21 @@ fn a_history_page_of_an_open_tab_is_dropped_in_the_tab_s_favour() {
 }
 
 #[test]
+fn updating_history_keeps_the_same_rows_and_order_as_a_fresh_query() {
+    let ws = fixture();
+    let index = Index::new(&ws, "one", 1_000_000);
+    let local = index.query("spec", &[]);
+    let entries = [
+        history("Spec", "https://docs.example.com/spec", 1_000_000),
+        history("Spec notes", "https://example.org/spec-notes", 1_000_000),
+    ];
+    let updated = index.query("spec", &entries);
+    assert_ne!(updated, local);
+    assert_eq!(updated, Index::new(&ws, "one", 1_000_000).query("spec", &entries));
+    assert_eq!(local, index.query("spec", &[]));
+}
+
+#[test]
 fn a_private_command_bar_offers_only_the_commands_a_private_space_has() {
     let ws = fixture();
     let ids = |query: &str, private: bool| -> Vec<String> {
@@ -723,18 +738,19 @@ fn recent_tabs_are_the_shown_space_s_mru_minus_the_current_tab_and_favourites() 
     ws.last_selected.insert("tab-spec".into(), 20);
     ws.last_selected.insert("tab-mail".into(), 40);
     let ids = |rows: Vec<Suggestion>| rows.into_iter().map(|s| match s.target { Target::Tab { id, .. } => id, _ => panic!("not a tab") }).collect::<Vec<_>>();
-    assert_eq!(ids(command_bar::recent_tabs(&ws, "one", 5)), ["tab-b", "tab-spec", "tab-a"]);
+    let recents = |ws: &Workspace, limit| command_bar::recent_tabs(ws, "one", limit, |parent| ws.children(parent));
+    assert_eq!(ids(recents(&ws, 5)), ["tab-b", "tab-spec", "tab-a"]);
     // The selected tab leaves the list; a shown split leaves as a whole, and a tab outside it stays.
     ws.select_item("one", "tab-spec").unwrap();
-    assert_eq!(ids(command_bar::recent_tabs(&ws, "one", 5)), ["tab-b", "tab-a"]);
+    assert_eq!(ids(recents(&ws, 5)), ["tab-b", "tab-a"]);
     ws.select_item("one", "split-1").unwrap();
-    assert_eq!(ids(command_bar::recent_tabs(&ws, "one", 5)), ["tab-spec"]);
+    assert_eq!(ids(recents(&ws, 5)), ["tab-spec"]);
     // A favourite is not one of the space's tabs, and the limit is honoured.
     ws.clear_selection("one");
-    assert!(!ids(command_bar::recent_tabs(&ws, "one", 5)).contains(&"tab-mail".to_string()));
-    assert_eq!(command_bar::recent_tabs(&ws, "one", 2).len(), 2);
+    assert!(!ids(recents(&ws, 5)).contains(&"tab-mail".to_string()));
+    assert_eq!(recents(&ws, 2).len(), 2);
     // The empty command-bar list and the switcher share the rule.
-    assert_eq!(ids(command_bar::recent_tabs(&ws, "one", 5)), ids(Index::new(&ws, "one", 0).query("", &[]).rows));
+    assert_eq!(ids(recents(&ws, 5)), ids(Index::new(&ws, "one", 0).query("", &[]).rows));
 }
 
 #[test]

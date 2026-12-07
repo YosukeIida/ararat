@@ -251,7 +251,7 @@ private func commitHarness(_ directory: URL) async throws -> (HarnessDelegate, W
 }
 
 @Test @MainActor
-func switchingSpacesSelectsAnOpenRowInTheDestination() async throws {
+func switchingSpacesRestoresASelectionAfterAnEmptyFirstVisit() async throws {
     let directory = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let (_, adapter) = try await commitHarness(directory)
@@ -259,9 +259,10 @@ func switchingSpacesSelectsAnOpenRowInTheDestination() async throws {
     let initialHome = try await commitValue { adapter.createTab(url: "https://home.example", completion: $0) }.snapshot
     let expectedHomeID = try #require(initialHome.selectedId)
     let first = try await commitValue { adapter.showSpaceSelecting(id: "space-work", completion: $0) }
-    let work = try #require(first.spaces.first { $0.id == "space-work" })
-    let workID = try #require(first.selectedId)
-    #expect((work.today + work.pinned + work.favorites).contains { $0.id == workID && !$0.unloaded })
+    #expect(first.shownSpaceId == "space-work")
+    #expect(first.selectedId == nil)
+    let initialWork = try await commitValue { adapter.createTab(url: "https://work.example", completion: $0) }.snapshot
+    let workID = try #require(initialWork.selectedId)
     let home = try await commitValue { adapter.showSpaceSelecting(id: "space-home", completion: $0) }
     let destination = try #require(home.spaces.first { $0.id == "space-home" })
     let homeID = try #require(home.selectedId)
@@ -269,6 +270,7 @@ func switchingSpacesSelectsAnOpenRowInTheDestination() async throws {
     #expect((destination.today + destination.pinned + destination.favorites).contains { $0.id == homeID && !$0.unloaded })
     let back = try await commitValue { adapter.showSpaceSelecting(id: "space-work", completion: $0) }
     #expect(back.selectedId == workID)
+    #expect(back.spaces.first { $0.id == "space-work" }?.today.contains { $0.id == workID && !$0.unloaded } == true)
 }
 
 @Test @MainActor

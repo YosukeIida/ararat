@@ -24,34 +24,47 @@ public struct OnboardingData: Sendable {
     public let windows: String
     public let keyBindings: String
     public let routing: String
+    public let localState: String?
     public let spaces: [OnboardingSpaceSource]
-    var fixturePasswordResults: [OnboardingFixturePasswordResult] = []
+    var fixturePasswordResults: [OnboardingPasswordResult] = []
     /// The importers that are listed dimmed with "Later" (F-Onboarding screen 2).
     public let laterBrowsers: [String]
 
     public init(sidebar: String, windows: String, keyBindings: String, routing: String,
-                spaces: [OnboardingSpaceSource], laterBrowsers: [String] = ["Dia", "Chrome", "Safari", "Firefox"]) {
+                spaces: [OnboardingSpaceSource], laterBrowsers: [String] = ["Dia", "Chrome", "Safari", "Firefox"],
+                localState: String? = nil) {
         self.sidebar = sidebar
         self.windows = windows
         self.keyBindings = keyBindings
         self.routing = routing
         self.spaces = spaces
+        self.localState = localState
         self.laterBrowsers = laterBrowsers
     }
 }
 
-struct OnboardingFixturePasswordResult: Sendable {
-    enum Outcome: Sendable {
-        case imported(added: Int, existing: Int, conflicts: Int, neverSaved: Int, undecryptable: Int, invalid: Int)
+public struct OnboardingPasswordResult: Sendable {
+    public enum Outcome: Sendable {
+        case imported(added: UInt, existing: UInt, conflicts: UInt, neverSaved: UInt, undecryptable: UInt, invalid: UInt)
         case noKey
+        case skippedAfterKeychainDenial
         case unsupportedVersion
+        case unreadable
+        case storeUnavailable
     }
 
     let profile: String
     let outcome: Outcome
+    let directory: String
 
-    var reportLines: [OnboardingReportLine] {
-        let id = "passwords-" + profile
+    public init(profile: String, outcome: Outcome, directory: String? = nil) {
+        self.profile = profile
+        self.outcome = outcome
+        self.directory = directory ?? profile
+    }
+
+    public var reportLines: [OnboardingReportLine] {
+        let id = "passwords-" + directory
         switch outcome {
         case let .imported(added, existing, conflicts, neverSaved, undecryptable, invalid):
             return [
@@ -60,8 +73,14 @@ struct OnboardingFixturePasswordResult: Sendable {
             ]
         case .noKey:
             return [.init(id: id, text: "\(profile): Access to Arc Safe Storage was not allowed")]
+        case .skippedAfterKeychainDenial:
+            return [.init(id: id, text: "\(profile) passwords were not read: Keychain access denied.")]
         case .unsupportedVersion:
             return [.init(id: id, text: "\(profile): Unsupported Arc password database version")]
+        case .unreadable:
+            return [.init(id: id, text: "\(profile): Arc passwords could not be read.")]
+        case .storeUnavailable:
+            return [.init(id: id, text: "\(profile): Ararat’s password store was unavailable.")]
         }
     }
 }
@@ -153,6 +172,12 @@ public struct OnboardingReportLine: Equatable, Identifiable, Sendable {
     }
 }
 
+public enum OnboardingImportChoice: String, CaseIterable, Sendable {
+    case workspace = "Workspace"
+    case history = "History"
+    case passwords = "Passwords"
+}
+
 @MainActor
 public final class OnboardingModel: NSObject, ObservableObject {
     public enum Stage: Equatable {
@@ -194,11 +219,24 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public typealias ImportScheduler = @MainActor (@escaping @MainActor () -> Void) -> Void
     public let schedule: ImportScheduler
     public var onFinish: (() -> Void)?
-    private var prepareDirectory: ((@escaping WorkspaceAdapter.Completion<(ArcImportFiles, String?)>) -> Void)?
-    private var importIntoWorkspace: ((ArcImportFiles) -> Void)?
-    private var preparedFiles: ArcImportFiles?
+    public typealias ImportBrowserData = @MainActor (
+        Set<OnboardingImportChoice>, [ArcFaviconProfile], WorkspaceSnapshot
+    ) async -> [OnboardingReportLine]
+
+    public private(set) var importChoices = Set(OnboardingImportChoice.allCases)
+    var hasEarlierArcImport = false
+    var canChooseImport: Bool { !checkingExistingSpaces }
+    public var canImport: Bool { canChooseImport && !importChoices.isEmpty }
+    private var checkingExistingSpaces = false
+    private var prepareDirectory: ((@escaping WorkspaceAdapter.Completion<PreparedArcImport>) -> Void)?
+    private var importIntoWorkspace: ((ArcImportFiles, @escaping WorkspaceAdapter.Completion<ImportResult>) -> Void)?
+    private var workspaceChanged: ((ImportResult?) -> Void)?
+    private var importBrowserData: ImportBrowserData?
+    private var prepared: PreparedArcImport?
+    private var previewSpaces: [OnboardingSpaceSource]?
     private var importCheckGeneration = 0
     private var wantsDefaultBrowser = false
+    private var importingBrowserData = false
     public var usesArcDirectory: Bool { prepareDirectory != nil }
 
     var finishWithoutImportTitle: String {
@@ -224,25 +262,17 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public convenience init(storePath: String, workspace: WorkspaceAdapter, arcDirectory: URL,
                             detector: OnboardingSourceDetector = LaunchServicesSourceDetector(),
                             defaultBrowser: DefaultBrowserSetter = LaunchServicesDefaultBrowser(),
-                            workspaceChanged: @escaping @MainActor @Sendable () -> Void) {
+                            importBrowserData: @escaping ImportBrowserData,
+                            workspaceChanged: @escaping @MainActor @Sendable (ImportResult?) -> Void) {
         self.init(storePath: storePath, data: OnboardingData(sidebar: "", windows: "", keyBindings: "",
                                                             routing: "", spaces: []),
                   detector: detector, defaultBrowser: defaultBrowser)
         prepareDirectory = { completion in
-            workspace.enqueue({
-                let files = try ArcImportFiles(directory: arcDirectory)
-                return (files, try files.validate())
-            }, completion: completion)
+            workspace.prepareArcImport(directory: arcDirectory, completion: completion)
         }
-        importIntoWorkspace = { [weak self] files in
-            workspace.importArc(files: files) { [weak self] result in
-                workspaceChanged()
-                switch result {
-                case .success(let report): self?.finishImport(report, warning: files.warning)
-                case .failure(let error): self?.stage = Self.errorStage(error)
-                }
-            }
-        }
+        importIntoWorkspace = workspace.importArc
+        self.workspaceChanged = workspaceChanged
+        self.importBrowserData = importBrowserData
     }
 
     /// The shipping path: the import runs on the next main run-loop turn, so the window can draw
@@ -277,20 +307,29 @@ public final class OnboardingModel: NSObject, ObservableObject {
 
     // MARK: - Screen 3's rows
 
-    public var spaceRows: [OnboardingSpaceSource] { data.spaces }
+    public var spaceRows: [OnboardingSpaceSource] { previewSpaces ?? data.spaces }
 
-    /// What the core importer actually carries (import.rs): favourites, looks, Air Traffic Control
-    /// routes and folder open states.
-    public var alsoRows: [String] { ["Favourites", "Looks", "Air Traffic Control routes", "Folder open states"] }
-    public var passwordProfileNames: [String] { data.fixturePasswordResults.map(\.profile) }
+    public func setImportChoice(_ choice: OnboardingImportChoice, enabled: Bool) {
+        guard stage == .whatToImport, !checkingExistingSpaces else { return }
+        if enabled {
+            importChoices.insert(choice)
+        } else {
+            importChoices.remove(choice)
+        }
+    }
 
     // MARK: - Navigation
 
     public func advance() {
         switch stage {
         case .welcome: stage = .source
-        case .source: stage = .whatToImport
-        case .whatToImport, .importUnavailable: checkImportFiles()
+        case .source:
+            importChoices = Set(OnboardingImportChoice.allCases)
+            hasEarlierArcImport = false
+            checkingExistingSpaces = arcInstalled && prepareDirectory != nil
+            stage = .whatToImport
+            previewArcSpaces()
+        case .whatToImport where canImport, .importUnavailable: checkImportFiles()
         case .reviewPartialImport: stage = .defaultBrowser
         case .defaultBrowser: enterProgress()
         default: break
@@ -301,7 +340,10 @@ public final class OnboardingModel: NSObject, ObservableObject {
         switch stage {
         case .source: stage = .welcome
         case .whatToImport, .checkingImport:
-            preparedFiles = nil
+            prepared = nil
+            previewSpaces = nil
+            checkingExistingSpaces = false
+            importCheckGeneration += 1
             stage = .source
         case .defaultBrowser: stage = .whatToImport
         default: break
@@ -315,7 +357,10 @@ public final class OnboardingModel: NSObject, ObservableObject {
     /// Back to the first screen with nothing imported. A shipping build never calls it; the check
     /// uses it to walk a second fixture through the same window.
     public func restart() {
-        preparedFiles = nil
+        prepared = nil
+        previewSpaces = nil
+        checkingExistingSpaces = false
+        importCheckGeneration += 1
         wantsDefaultBrowser = false
         summary = nil
         lines = []
@@ -333,7 +378,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public func notNow() { advance() }
 
     private func checkImportFiles() {
-        preparedFiles = nil
+        prepared = nil
         guard arcInstalled else {
             stage = .importUnavailable(Self.arcNotFoundMessage)
             return
@@ -341,12 +386,16 @@ public final class OnboardingModel: NSObject, ObservableObject {
         importCheckGeneration += 1
         let generation = importCheckGeneration
         stage = .checkingImport
-        let checked: WorkspaceAdapter.Completion<(ArcImportFiles, String?)> = { [weak self] result in
+        let checked: WorkspaceAdapter.Completion<PreparedArcImport> = { [weak self] result in
             guard let self, self.stage == .checkingImport, self.importCheckGeneration == generation else { return }
             switch result {
-            case .success(let (files, warning)):
-                self.preparedFiles = files
+            case .success(let prepared):
+                self.prepared = prepared
+                let warning = self.importChoices.contains(.workspace)
+                    ? prepared.files.warning ?? Self.siblingError(prepared.preview.report) : nil
                 self.stage = warning.map { .reviewPartialImport($0) } ?? .defaultBrowser
+            case .failure(CoreError.Store(let message)):
+                self.stage = .importUnavailable(message)
             case .failure(let error):
                 self.stage = .importUnavailable(error.localizedDescription)
             }
@@ -354,8 +403,32 @@ public final class OnboardingModel: NSObject, ObservableObject {
         if let prepareDirectory {
             prepareDirectory(checked)
         } else {
-            let files = ArcImportFiles(data: data)
-            checked(Result { (files, try files.validate()) })
+            checked(Result {
+                let files = ArcImportFiles(data: data)
+                let preview = try files.preview()
+                return PreparedArcImport(files: files, preview: preview, existingProfiles: [], snapshot: preview.snapshot)
+            })
+        }
+    }
+
+    private func previewArcSpaces() {
+        guard checkingExistingSpaces, let prepareDirectory else { return }
+        importCheckGeneration += 1
+        let generation = importCheckGeneration
+        prepareDirectory { [weak self] result in
+            guard let self, self.stage == .whatToImport, self.importCheckGeneration == generation else { return }
+            self.checkingExistingSpaces = false
+            if case .success(let prepared) = result {
+                self.hasEarlierArcImport = !prepared.existingProfiles.isEmpty
+                if self.hasEarlierArcImport { self.importChoices.remove(.workspace) }
+                let snapshot = prepared.preview.snapshot
+                self.previewSpaces = snapshot.spaces.map { space in
+                    OnboardingSpaceSource(id: space.id, title: space.title,
+                                         profileName: snapshot.profileDisplayName(space.profileName),
+                                         pinnedCount: Int(space.pinnedCount))
+                }
+            }
+            self.onChange?()
         }
     }
 
@@ -368,6 +441,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         summary = nil
         lines = []
         report = nil
+        importingBrowserData = !importChoices.contains(.workspace)
         stage = .progress
         schedule { [weak self] in self?.performImport() }
     }
@@ -375,39 +449,107 @@ public final class OnboardingModel: NSObject, ObservableObject {
     public var currentImportStep: String? {
         switch stage {
         case .checkingImport: return "Checking Arc files"
-        case .progress: return "Importing workspace"
+        case .progress:
+            guard importingBrowserData else { return "Importing workspace" }
+            return "Importing \(selectedBrowserDataNames)"
         default: return nil
         }
     }
 
+    private var selectedBrowserDataNames: String {
+        OnboardingImportChoice.allCases
+            .filter { $0 != .workspace && importChoices.contains($0) }
+            .map { $0.rawValue.lowercased() }
+            .joined(separator: " and ")
+    }
+
     private func performImport() {
-        guard stage == .progress, let files = preparedFiles else { return }
+        guard stage == .progress, let prepared else { return }
+        let files = prepared.files
         if let importIntoWorkspace {
-            importIntoWorkspace(files)
+            if importChoices.contains(.workspace) {
+                importIntoWorkspace(files) { [weak self] result in
+                    guard let self else { return }
+                    self.workspaceChanged?(try? result.get())
+                    switch result {
+                    case .success(let imported): self.finishShippingImport(imported, prepared: prepared)
+                    case .failure(let error): self.stage = Self.errorStage(error)
+                    }
+                }
+            } else {
+                finishShippingImport(nil, prepared: prepared)
+            }
+            return
+        }
+        guard importChoices.contains(.workspace) else {
+            finishImport(nil)
             return
         }
         do {
             let store = try WorkspaceStore.open(path: storePath)
             let result = try store.importArcSidebar(windowId: "onboarding", json: files.sidebar,
                                                     windowsJson: files.windows, keyBindingsJson: files.keyBindings,
-                                                    linkRoutingJson: files.routing, ownerProfile: nil)
-            finishImport(result.report)
+                                                    linkRoutingJson: files.routing, ownerProfile: nil,
+                                                    localStateJson: files.localState)
+            finishImport(result)
         } catch {
             stage = Self.errorStage(error)
         }
     }
 
-    private func finishImport(_ report: ImportReport, warning: String? = nil) {
+    private func finishShippingImport(_ imported: ImportResult?, prepared: PreparedArcImport) {
+        let choices = importChoices
+        let warning = imported == nil ? nil : prepared.files.warning
+        guard !choices.subtracting([.workspace]).isEmpty, let importBrowserData else {
+            finishImport(imported, warning: warning)
+            return
+        }
+        importingBrowserData = true
+        onChange?()
+        let profiles: [ArcFaviconProfile]
+        let skipped: [OnboardingReportLine]
+        if let imported {
+            profiles = imported.faviconProfiles
+            skipped = []
+        } else {
+            let known = Set(prepared.snapshot.profiles.map(\.directory))
+                .union(prepared.existingProfiles.map(\.directory))
+                .union(["Default"])
+            let candidates = prepared.preview.faviconProfiles
+            profiles = candidates.filter { known.contains($0.directory) }
+            let kinds = selectedBrowserDataNames
+            skipped = candidates.filter { !known.contains($0.directory) }.map { profile in
+                let name = prepared.preview.snapshot.profileDisplayName(profile.directory)
+                return .init(id: "profile-skipped-" + profile.directory,
+                             text: "\(name): import the workspace first to bring this profile’s \(kinds).")
+            }
+        }
+        let snapshot = imported?.snapshot ?? prepared.snapshot
+        Task { @MainActor in
+            let dataLines = profiles.isEmpty ? [] : await importBrowserData(choices, profiles, snapshot)
+            finishImport(imported, warning: warning, dataLines: dataLines + skipped)
+        }
+    }
+
+    private func finishImport(_ imported: ImportResult?, warning: String? = nil,
+                              dataLines: [OnboardingReportLine] = []) {
+        let report = imported?.report
         self.report = report
-        summary = OnboardingSummary(report: report)
-        lines = Self.reportLines(report) + data.fixturePasswordResults.flatMap(\.reportLines)
-        preparedFiles = nil
+        if let imported {
+            summary = OnboardingSummary(report: imported.report)
+            lines = Self.reportLines(imported.report, profileName: imported.snapshot.profileDisplayName)
+        }
+        lines += dataLines
+        if importChoices.contains(.passwords) {
+            lines += data.fixturePasswordResults.flatMap(\.reportLines)
+        }
+        prepared = nil
         if wantsDefaultBrowser {
             wantsDefaultBrowser = false
             defaultBrowser.requestDefaultBrowser()
             defaultBrowserCalls += 1
         }
-        stage = (warning ?? Self.siblingError(report)).map { .siblingFile($0) } ?? .done
+        stage = (warning ?? report.flatMap(Self.siblingError)).map { .siblingFile($0) } ?? .done
     }
 
     public func retry() {
@@ -445,7 +587,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
 
     /// The "Imported differently" rows, in the board's order, each from its own counter. A zero
     /// counter draws nothing.
-    static func reportLines(_ report: ImportReport) -> [OnboardingReportLine] {
+    static func reportLines(_ report: ImportReport, profileName: (String) -> String = { $0 }) -> [OnboardingReportLine] {
         var lines: [OnboardingReportLine] = []
         func add(_ id: String, _ count: Int, _ text: (Int) -> String) {
             guard count > 0 else { return }
@@ -464,7 +606,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         }
         for (profile, count) in report.skippedFavouritesByProfile.sorted(by: { $0.key < $1.key }) {
             add("favourites-\(profile)", Int(count)) {
-                "\($0) \($0 == 1 ? "favourite was" : "favourites were") skipped from “\(profile)” because the profile had no imported space."
+                "\($0) \($0 == 1 ? "favourite was" : "favourites were") skipped from “\(profileName(profile))” because the profile had no imported space."
             }
         }
         add("profile-routes", Int(report.skippedProfileDestinations)) {

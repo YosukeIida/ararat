@@ -52,7 +52,7 @@ extension Runtime {
     case 1:
       guard snapshot.selectedId == check.id, host.activeItemId() == check.id,
             let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == check.id }), !tab.isLoading, tab.navigationCount > 0,
-            !screen || (host.window().isVisible && host.window().isKeyWindow) else { wait("active seed tab and key window"); return }
+            !screen || (host.window().isVisible && CheckWindowWait.keyWindowReady(host.window().isKeyWindow)) else { wait("active seed tab and key window"); return }
       if let reason = check.seedHeaderWait(loading: header.loading, liveId: tab.liveId, url: tab.url) {
         wait(reason)
         return
@@ -61,7 +61,15 @@ extension Runtime {
       check.conditions["seed"] = true
       let initialMenu = header.makeMenu().items.filter { !$0.isSeparatorItem }
       check.conditions["initial_state"] = !tab.canGoBack && header.checkEnabled["back"] == false && header.checkEnabled["forward"] == false && !initialMenu[3].isEnabled && !initialMenu[4].isEnabled
-      let widths: [(CGFloat, [String])] = [(240, ["toggle_sidebar", "back", "forward", "reload", "menu"]), (232, ["toggle_sidebar", "back", "forward", "reload", "menu"]), (231, ["back", "forward", "reload", "menu"]), (200, ["back", "forward", "reload", "menu"]), (199, ["back", "forward", "menu"]), (164, ["back", "forward", "menu"])]
+      let widths: [(CGFloat, [String])] = [
+        (240, ["toggle_sidebar", "back", "forward", "reload", "menu"]),
+        (232, ["toggle_sidebar", "back", "forward", "reload", "menu"]),
+        (231, ["back", "forward", "reload", "menu"]),
+        (200, ["back", "forward", "reload", "menu"]),
+        (199, ["back", "forward", "menu"]),
+        (sidebar.checkDefaultWidth, ["back", "forward", "menu"]),
+        (164, ["back", "forward", "menu"])
+      ]
       var widthsOK = true
       var capturesOK = true
       for (width, expected) in widths {

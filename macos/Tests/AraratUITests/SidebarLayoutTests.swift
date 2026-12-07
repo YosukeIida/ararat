@@ -27,6 +27,13 @@ func dockCheckUsesTheOwningSidebarWithANestedPreview() {
 }
 
 @Test @MainActor
+func defaultSidebarWidthIsTheFirstWidthWithThreeFavoriteColumns() {
+    let gridWidth = SidebarMetrics.defaultWidth - 16
+    #expect(SidebarDragMetrics.favoriteColumns(width: gridWidth, slots: 4) == 3)
+    #expect(SidebarDragMetrics.favoriteColumns(width: gridWidth - 1, slots: 4) == 2)
+}
+
+@Test @MainActor
 func favoritesUseColumnsThatFit() {
     let favorites = (0..<5).map {
         Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: "fav-\($0)", title: "Favorite", url: nil, depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
@@ -34,7 +41,7 @@ func favoritesUseColumnsThatFit() {
     let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [
         SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "space", title: "Work", icon: nil, look: nil, favorites: favorites, pinned: [favorites[0]], today: [])
     ])
-    for (width, columns) in [(240.0, 4), (228, 4), (227, 3), (164, 2)] {
+    for (width, columns) in [(240.0, 4), (228, 4), (227, 3), (SidebarMetrics.defaultWidth, 3), (SidebarMetrics.defaultWidth - 1, 2), (164, 2)] {
         let sidebar = SidebarView(snapshot: snapshot)
         let rowBeforeLayout = descendants(of: sidebar).first { $0 is SidebarRowView }!
         sidebar.frame = NSRect(x: 0, y: 0, width: width, height: 720)
@@ -378,7 +385,7 @@ func sidebarWidthClampsAndResets() {
         #expect(handle.sidebarWidth == expected)
     }
     handle.resetWidth()
-    #expect(handle.sidebarWidth == 240)
+    #expect(handle.sidebarWidth == SidebarMetrics.defaultWidth)
 }
 
 @Test @MainActor
@@ -440,6 +447,28 @@ private func urlFieldSidebar(live: String?, width: CGFloat = 240, select: Bool =
     sidebar.update(snapshot: snapshot)
     sidebar.layoutSubtreeIfNeeded()
     return sidebar
+}
+
+@Test @MainActor
+func pinnedExtensionUsesClickableTileAt173Points() throws {
+    let sidebar = urlFieldSidebar(live: "https://docs.example.com/spec", width: 173)
+    let action = try #require(ExtensionActionItem(["id": "pinned", "pinned": true, "enabled": true]))
+    sidebar.extensionActions = [action]
+    sidebar.layoutSubtreeIfNeeded()
+
+    #expect(sidebar.bounds.width == 173)
+    #expect(sidebar.checkInFieldActionIDs.isEmpty)
+    #expect(sidebar.checkRowActionIDs == [action.id])
+    let tile = try #require(sidebar.checkActionButton(action.id))
+    let frame = tile.convert(tile.bounds, to: nil)
+    #expect(frame.height == 32)
+    #expect(frame.maxY <= sidebar.urlFieldCheckFrame.minY)
+    #expect(sidebar.hitTest(NSPoint(x: frame.midX, y: frame.midY)) === tile)
+
+    var opened: String?
+    sidebar.onExtensionAction = { opened = $0.id }
+    tile.performClick(nil)
+    #expect(opened == action.id)
 }
 
 @Test @MainActor

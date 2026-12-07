@@ -1,0 +1,712 @@
+diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
+index 34590cb..51ea5fe 100644
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -3067,29 +3067,31 @@ std::vector<URLResult> HistoryBackend::QueryHistoryBasicLegacy(
+ // Text-based querying of history.
+ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
+                                       const QueryOptions& options,
+-                                      QueryResults* result) {
+-  URLRows text_matches;
+-  if (text_query.empty()) {
+-    // Host-only search.
+-    text_matches = GetMatchesForHost(options.hostname_suffix);
+-  } else {
+-    // Text search or combined text + host search.
+-    text_matches = db_->GetTextMatchesWithAlgorithm(
+-        text_query, options.matching_algorithm.value_or(
+-                        query_parser::MatchingAlgorithm::DEFAULT));
++                                      QueryResults* result,
++                                      bool use_optimizations,
++                                      size_t* ordered_matches_for_testing) {
++  const auto algorithm = options.matching_algorithm.value_or(
++      query_parser::MatchingAlgorithm::DEFAULT);
++  const auto get_text_matches = [&] {
++    if (text_query.empty()) {
++      return GetMatchesForHost(options.hostname_suffix);
++    }
+ 
++    URLRows matches = db_->GetTextMatchesWithAlgorithm(text_query, algorithm,
++                                                       use_optimizations);
+     if (!options.hostname_suffix.empty()) {
+       const bool use_improved_matching = base::FeatureList::IsEnabled(
+           kBrowsingHistoryImprovedHostnameSuffixMatching);
+       const std::string hostname_suffix =
+           use_improved_matching ? base::ToLowerASCII(options.hostname_suffix)
+                                 : options.hostname_suffix;
+-      std::erase_if(text_matches, [&](const URLRow& row) {
++      std::erase_if(matches, [&](const URLRow& row) {
+         return use_improved_matching ? !row.url().DomainIs(hostname_suffix)
+                                      : (row.url().GetHost() != hostname_suffix);
+       });
+     }
+-  }
++    return matches;
++  };
+ 
+   const size_t max_results = options.max_count == 0
+                                  ? std::numeric_limits<size_t>::max()
+@@ -3106,44 +3108,93 @@ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
+     }
+   };
+ 
+-  bool use_original_order = options.max_count <= 0 ||
+-                            text_matches.size() <= max_results;
+-  if (!use_original_order) {
+-    std::vector<const URLRow*> newest_urls;
+-    newest_urls.reserve(text_matches.size());
+-    for (const auto& url : text_matches) {
+-      newest_urls.push_back(&url);
+-    }
+-    std::ranges::sort(newest_urls, std::greater{}, &URLRow::last_visit);
+-
+-    // Keep one extra result to preserve reached_beginning and detect ties
+-    // at the truncation point.
++  const bool ordered_scan = use_optimizations && options.max_count > 0 &&
++                            !text_query.empty() &&
++                            options.hostname_suffix.empty();
++  URLRows text_matches = ordered_scan ? URLRows() : get_text_matches();
++  const bool bounded =
++      ordered_scan || (use_optimizations && options.max_count > 0 &&
++                       text_matches.size() > max_results);
++  bool use_original_order = !bounded;
++  if (bounded) {
++    // A URL match can yield zero or multiple visible visits.
+     const size_t retained_count = max_results + 1;
+-    for (auto url = newest_urls.cbegin(); url != newest_urls.cend(); ++url) {
+-      if (matching_visits.size() == retained_count &&
+-          (*url)->last_visit() < matching_visits[max_results - 1].visit_time()) {
+-        const auto stale_urls = db_->GetURLsWithStaleLastVisit(
+-            matching_visits[max_results - 1].visit_time());
+-        use_original_order =
+-            !stale_urls ||
+-            (!stale_urls->empty() &&
+-             std::ranges::any_of(url, newest_urls.cend(), [&](const URLRow* row) {
+-               return stale_urls->contains(row->id());
+-             }));
+-        break;
+-      }
+-      append_visits(**url);
++    const auto append_bounded = [&](const URLRow& url) {
++      append_visits(url);
+       if (matching_visits.size() >= retained_count) {
+         std::partial_sort(matching_visits.begin(),
+                           matching_visits.begin() + retained_count,
+                           matching_visits.end(), URLResult::CompareVisitTime);
+         matching_visits.resize(retained_count);
+       }
++    };
++    const auto below_cutoff = [&](base::Time last_visit) {
++      return matching_visits.size() == retained_count &&
++             last_visit < matching_visits[max_results - 1].visit_time();
++    };
++    const auto find_stale_urls = [&] {
++      return db_->GetURLsWithStaleLastVisit(
++          matching_visits[max_results - 1].visit_time());
++    };
++
++    if (ordered_scan) {
++      std::set<URLID> visited_urls;
++      const bool succeeded = db_->ScanTextMatchesByRecency(
++          text_query, algorithm,
++          [&](base::Time last_visit) {
++            if (!below_cutoff(last_visit)) {
++              return false;
++            }
++            const auto stale_urls = find_stale_urls();
++            if (!stale_urls) {
++              use_original_order = true;
++            } else if (!stale_urls->empty()) {
++              std::vector<URLID> unvisited_urls;
++              for (URLID id : *stale_urls) {
++                if (!visited_urls.contains(id)) {
++                  unvisited_urls.push_back(id);
++                }
++              }
++              use_original_order =
++                  db_->HasTextMatchInURLs(text_query, algorithm, unvisited_urls)
++                      .value_or(true);
++            }
++            return true;
++          },
++          [&](const URLRow& row) {
++            visited_urls.insert(row.id());
++            append_bounded(row);
++          });
++      if (ordered_matches_for_testing) {
++        *ordered_matches_for_testing = visited_urls.size();
++      }
++      use_original_order |= !succeeded;
++    } else {
++      std::vector<const URLRow*> newest_urls;
++      newest_urls.reserve(text_matches.size());
++      for (const auto& url : text_matches) {
++        newest_urls.push_back(&url);
++      }
++      std::ranges::sort(newest_urls, std::greater{}, &URLRow::last_visit);
++      for (auto url = newest_urls.cbegin(); url != newest_urls.cend(); ++url) {
++        if (below_cutoff((*url)->last_visit())) {
++          const auto stale_urls = find_stale_urls();
++          use_original_order =
++              !stale_urls ||
++              (!stale_urls->empty() &&
++               std::ranges::any_of(url, newest_urls.cend(),
++                                   [&](const URLRow* row) {
++                                     return stale_urls->contains(row->id());
++                                   }));
++          break;
++        }
++        append_bounded(**url);
++      }
+     }
++
+     std::sort(matching_visits.begin(), matching_visits.end(),
+               URLResult::CompareVisitTime);
+-    // Chromium's sort does not break ties. Preserve its exact order by
+-    // sorting the full original input if a tie can affect the output.
++    // An unstable sort of a subset can change the order of tied visits.
+     use_original_order |=
+         std::ranges::adjacent_find(matching_visits, std::equal_to{},
+                                    &URLResult::visit_time) !=
+@@ -3152,6 +3203,9 @@ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
+                             use_original_order);
+   }
+   if (use_original_order) {
++    if (ordered_scan) {
++      text_matches = get_text_matches();
++    }
+     matching_visits.clear();
+     for (const auto& url : text_matches) {
+       append_visits(url);
+diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
+index 794aa61..119f666 100644
+--- a/components/history/core/browser/history_backend.h
++++ b/components/history/core/browser/history_backend.h
+@@ -988,7 +988,9 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
+                                                  const VisitSourceMap& sources);
+   void QueryHistoryText(const std::u16string& text_query,
+                         const QueryOptions& options,
+-                        QueryResults* result);
++                        QueryResults* result,
++                        bool use_optimizations = true,
++                        size_t* ordered_matches_for_testing = nullptr);
+ 
+   // Performs a brute force search over the database to find any host names that
+   // match the `hostname_suffix` string. Returns any matches.
+diff --git a/components/history/core/browser/history_backend_unittest.cc b/components/history/core/browser/history_backend_unittest.cc
+index f029e96..d2fd6c3 100644
+--- a/components/history/core/browser/history_backend_unittest.cc
++++ b/components/history/core/browser/history_backend_unittest.cc
+@@ -503,6 +503,45 @@ class HistoryBackendTest : public HistoryBackendTestBase {
+   ~HistoryBackendTest() override = default;
+ 
+  protected:
++  void ExpectFullTextSearch(const std::u16string& query,
++                            const QueryOptions& options) {
++    auto actual = backend_->QueryHistory(query, options);
++    ExpectFullTextSearch(query, options, actual);
++  }
++
++  void ExpectFullTextSearch(const std::u16string& query,
++                            const QueryOptions& options,
++                            QueryResults& actual) {
++    QueryResults reference;
++    backend_->QueryHistoryText(query, options, &reference, false);
++    ASSERT_EQ(actual.size(), reference.size());
++    EXPECT_EQ(actual.reached_beginning(), reference.reached_beginning());
++    for (size_t i = 0; i < actual.size(); ++i) {
++      SCOPED_TRACE(i);
++      EXPECT_EQ(actual[i].visit_id(), reference[i].visit_id());
++      EXPECT_EQ(actual[i].url(), reference[i].url());
++      EXPECT_EQ(actual[i].title(), reference[i].title());
++      EXPECT_EQ(actual[i].last_visit(), reference[i].last_visit());
++      EXPECT_EQ(actual[i].visit_time(), reference[i].visit_time());
++      EXPECT_EQ(actual[i].app_id(), reference[i].app_id());
++      EXPECT_EQ(actual[i].has_actor_source(), reference[i].has_actor_source());
++      EXPECT_EQ(actual[i].content_annotations().page_language,
++                reference[i].content_annotations().page_language);
++    }
++  }
++
++  QueryResults QueryTextWithMatchCount(const std::u16string& query,
++                                       const QueryOptions& options,
++                                       size_t& matched_urls) {
++    QueryResults actual;
++    backend_->QueryHistoryText(query, options, &actual, true, &matched_urls);
++    return actual;
++  }
++
++  void SetFirstRecordedTime(base::Time time) {
++    backend_->first_recorded_time_ = time;
++  }
++
+   favicon::FaviconDatabase* favicon_db() {
+     return backend_->favicon_backend_ ? backend_->favicon_backend_->db()
+                                       : nullptr;
+@@ -2594,29 +2633,27 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+   }
+   backend_->AddPagesWithDetails(urls, SOURCE_SAFARI_IMPORTED);
+ 
+-  const auto check_results = [&](bool expect_fallback) {
++  const auto check_results = [&](bool expect_fallback,
++                                 std::optional<size_t> expected_matches =
++                                     std::nullopt) {
+     base::HistogramTester histogram_tester;
+     QueryOptions options;
+-    auto reference = backend_->QueryHistory(u"history", options);
+     options.max_count = 50;
+-    auto bounded = backend_->QueryHistory(u"history", options);
++    size_t matched_urls = 0;
++    auto actual = QueryTextWithMatchCount(u"history", options, matched_urls);
++    ASSERT_EQ(actual.size(), 50u);
++    EXPECT_FALSE(actual.reached_beginning());
++    if (expected_matches) {
++      EXPECT_EQ(matched_urls, *expected_matches);
++    }
++    ExpectFullTextSearch(u"history", options, actual);
+     histogram_tester.ExpectUniqueSample(
+         "Ararat.History.BoundedTextQueryFallback", expect_fallback, 1);
+-    ASSERT_GT(reference.size(), 51u);
+-    ASSERT_EQ(bounded.size(), 50u);
+-    EXPECT_FALSE(bounded.reached_beginning());
+-    for (size_t i = 0; i < bounded.size(); ++i) {
+-      EXPECT_EQ(bounded[i].visit_id(), reference[i].visit_id());
+-      EXPECT_EQ(bounded[i].url(), reference[i].url());
+-      EXPECT_EQ(bounded[i].title(), reference[i].title());
+-      EXPECT_EQ(bounded[i].last_visit(), reference[i].last_visit());
+-      EXPECT_EQ(bounded[i].visit_time(), reference[i].visit_time());
+-      EXPECT_EQ(bounded[i].has_actor_source(), reference[i].has_actor_source());
+-    }
+   };
+ 
+   URLRow hidden(GURL("https://example.test/history/hidden"));
+   hidden.set_title(u"Synthetic history");
++  hidden.set_hidden(true);
+   hidden.set_last_visit(now);
+   const URLID hidden_id = backend_->db()->AddURL(hidden);
+   ASSERT_NE(hidden_id, 0);
+@@ -2627,7 +2664,17 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+     visit.source = SOURCE_BROWSED;
+     ASSERT_NE(backend_->db()->AddVisit(&visit), 0);
+   }
+-  check_results(false);
++  check_results(false, 51);
++
++  URLRow processed_stale;
++  ASSERT_NE(0, backend_->db()->GetRowForURL(urls[9].url(), &processed_stale));
++  processed_stale.set_last_visit(urls[50].last_visit());
++  ASSERT_TRUE(
++      backend_->db()->UpdateURLRow(processed_stale.id(), processed_stale));
++  check_results(false, 51);
++  processed_stale.set_last_visit(urls[9].last_visit());
++  ASSERT_TRUE(
++      backend_->db()->UpdateURLRow(processed_stale.id(), processed_stale));
+ 
+   // A newer visit on an unrelated URL cannot change the search results.
+   URLRow unrelated(GURL("https://example.test/unrelated"));
+@@ -2635,6 +2682,18 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+   backend_->AddPagesWithDetails({unrelated}, SOURCE_SAFARI_IMPORTED);
+   unrelated.set_last_visit(now + base::Seconds(1));
+   backend_->AddPagesWithDetails({unrelated}, SOURCE_SAFARI_IMPORTED);
++  URLRow stale_unrelated;
++  ASSERT_NE(0, backend_->db()->GetRowForURL(unrelated.url(), &stale_unrelated));
++  stale_unrelated.set_last_visit(urls.back().last_visit());
++  ASSERT_TRUE(
++      backend_->db()->UpdateURLRow(stale_unrelated.id(), stale_unrelated));
++  VisitRow hidden_visit(hidden_id, now + base::Seconds(2), 0,
++                        ui::PAGE_TRANSITION_LINK, 0, false, 0);
++  hidden_visit.source = SOURCE_BROWSED;
++  ASSERT_NE(0, backend_->db()->AddVisit(&hidden_visit));
++  hidden.set_id(hidden_id);
++  hidden.set_last_visit(urls.back().last_visit());
++  ASSERT_TRUE(backend_->db()->UpdateURLRow(hidden_id, hidden));
+   check_results(false);
+ 
+   URLRow reimported = urls.back();
+@@ -2653,7 +2712,7 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+   const auto stale_urls =
+       backend_->db()->GetURLsWithStaleLastVisit(urls[49].last_visit());
+   ASSERT_TRUE(stale_urls);
+-  EXPECT_TRUE(stale_urls->empty());
++  EXPECT_FALSE(stale_urls->contains(stored.id()));
+   check_results(false);
+ 
+   // Rows written before the import fix can still invalidate the cutoff.
+@@ -2667,13 +2726,94 @@ TEST_F(HistoryBackendTest, BoundedTextQueryMatchesFullSort) {
+   EXPECT_EQ(results[0].url(), reimported.url());
+   backend_->DeleteURL(reimported.url());
+ 
++  URLRow equal_cutoff(GURL("https://example.test/history/stale-at-cutoff"));
++  equal_cutoff.set_last_visit(urls[100].last_visit());
++  const URLID equal_cutoff_id = backend_->db()->AddURL(equal_cutoff);
++  ASSERT_NE(0, equal_cutoff_id);
++  VisitRow at_cutoff(equal_cutoff_id, urls[49].last_visit(), 0,
++                     ui::PAGE_TRANSITION_LINK, 0, false, 0);
++  at_cutoff.source = SOURCE_BROWSED;
++  ASSERT_NE(0, backend_->db()->AddVisit(&at_cutoff));
++  check_results(true);
++  backend_->DeleteURL(equal_cutoff.url());
++
++  URLRow tied_inside(GURL("https://example.test/history/tied-inside"));
++  tied_inside.set_last_visit(urls[9].last_visit());
++  backend_->AddPagesWithDetails({tied_inside}, SOURCE_SAFARI_IMPORTED);
++  check_results(true);
++  backend_->DeleteURL(tied_inside.url());
++
+   URLRow tied(GURL("https://example.test/history/tied"));
+-  tied.set_title(u"Synthetic history");
++  URLRow tied_outside(GURL("https://example.test/history/tied-outside"));
+   tied.set_last_visit(urls[49].last_visit());
+-  backend_->AddPagesWithDetails({tied}, SOURCE_SAFARI_IMPORTED);
++  tied_outside.set_last_visit(tied.last_visit());
++  backend_->AddPagesWithDetails({tied, tied_outside}, SOURCE_SAFARI_IMPORTED);
+   check_results(true);
+ }
+ 
++TEST_F(HistoryBackendTest, BoundedTextQueryVisitOptions) {
++  const base::Time origin = base::Time::Now() - base::Minutes(1);
++  SetFirstRecordedTime(origin);
++
++  URLRow invisible(GURL("https://example.test/history/invisible"));
++  invisible.set_last_visit(origin + base::Seconds(9));
++  const URLID invisible_id = backend_->db()->AddURL(invisible);
++  ASSERT_NE(0, invisible_id);
++  VisitRow redirect(invisible_id, invisible.last_visit(), 0,
++                    ui::PAGE_TRANSITION_AUTO_SUBFRAME, 0, false, 0);
++  redirect.source = SOURCE_BROWSED;
++  ASSERT_NE(0, backend_->db()->AddVisit(&redirect));
++
++  URLRow repeated(GURL("https://example.test/repeated"));
++  repeated.set_title(u"History K");
++  repeated.set_last_visit(origin + base::Seconds(6));
++  const URLID repeated_id = backend_->db()->AddURL(repeated);
++  ASSERT_NE(0, repeated_id);
++  for (int seconds : {0, 2, 4, 6}) {
++    VisitRow visit(repeated_id, origin + base::Seconds(seconds), 0,
++                   ui::PAGE_TRANSITION_LINK, 0, false, 0);
++    visit.source = SOURCE_BROWSED;
++    const VisitID id = backend_->db()->AddVisit(&visit);
++    ASSERT_NE(0, id);
++    VisitContentAnnotations annotations;
++    annotations.page_language = "en";
++    backend_->db()->AddContentAnnotationsForVisit(id, annotations);
++  }
++
++  URLRow idn(GURL("https://xn--bcher-kva.de/history"));
++  idn.set_title(u"歴史");
++  idn.set_last_visit(origin + base::Seconds(1));
++  backend_->AddPagesWithDetails({idn}, SOURCE_SAFARI_IMPORTED);
++
++  for (int limit : {-1, 0, 1, 2, 4, 5, 6}) {
++    SCOPED_TRACE(limit);
++    QueryOptions options;
++    options.max_count = limit;
++    options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
++    for (const char16_t* query :
++         {u"history", u"k", u"bücher", u"歴史", u"\"history k\""}) {
++      ExpectFullTextSearch(query, options);
++    }
++    options.hostname_suffix = "example.test";
++    ExpectFullTextSearch(u"history", options);
++    options.hostname_suffix.clear();
++
++    for (auto visit_order :
++         {QueryOptions::RECENT_FIRST, QueryOptions::OLDEST_FIRST}) {
++      options.visit_order = visit_order;
++      options.end_time = origin + base::Seconds(4);
++      for (base::Time begin :
++           {origin - base::Seconds(1), origin, origin + base::Seconds(2)}) {
++        options.begin_time = begin;
++        ExpectFullTextSearch(u"history", options);
++      }
++      options.duplicate_policy = QueryOptions::REMOVE_ALL_DUPLICATES;
++      ExpectFullTextSearch(u"history", options);
++      options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
++    }
++  }
++}
++
+ TEST_F(HistoryBackendTest, SetHasUrlKeyedImage) {
+   ASSERT_TRUE(backend_.get());
+ 
+diff --git a/components/history/core/browser/url_database.cc b/components/history/core/browser/url_database.cc
+index bef58b4..b954bee 100644
+--- a/components/history/core/browser/url_database.cc
++++ b/components/history/core/browser/url_database.cc
+@@ -507,6 +507,61 @@ bool URLDatabase::GetURLCountAndLastVisitForPrefix(
+   return true;
+ }
+ 
++namespace {
++
++class URLTextMatcher {
++ public:
++  URLTextMatcher(const std::u16string& query,
++                 query_parser::MatchingAlgorithm algorithm,
++                 bool use_prefilter) {
++    query_parser::QueryParser::ParseQueryNodes(query, algorithm, &query_nodes_);
++    if (use_prefilter && query_nodes_.size() == 1 &&
++        query_nodes_.front()->IsWord()) {
++      auto lower = base::i18n::ToLower(query);
++      if (!lower.empty() &&
++          base::ContainsOnlyChars(lower, u"abcdefghijklmnopqrstuvwxyz")) {
++        ascii_word_ = std::move(lower);
++      }
++    }
++  }
++
++  bool Matches(sql::Statement& statement) const {
++    const std::u16string url = base::i18n::ToLower(statement.ColumnString16(1));
++    const std::u16string title =
++        base::i18n::ToLower(statement.ColumnString16(2));
++    const GURL parsed_url(url);
++    std::u16string decoded_host;
++    if (parsed_url.is_valid()) {
++      decoded_host = url_formatter::IDNToUnicode(parsed_url.GetHost());
++      if (decoded_host == base::ASCIIToUTF16(parsed_url.GetHost())) {
++        decoded_host.clear();
++      }
++    }
++
++    // Check the same normalized inputs as ICU so case mapping and IDN
++    // canonicalization cannot turn a rejected row into a match.
++    if (!ascii_word_.empty() && url.find(ascii_word_) == std::u16string::npos &&
++        title.find(ascii_word_) == std::u16string::npos &&
++        decoded_host.find(ascii_word_) == std::u16string::npos) {
++      return false;
++    }
++
++    query_parser::QueryWordVector query_words;
++    query_parser::QueryParser::ExtractQueryWords(url, &query_words);
++    if (!decoded_host.empty()) {
++      query_parser::QueryParser::ExtractQueryWords(decoded_host, &query_words);
++    }
++    query_parser::QueryParser::ExtractQueryWords(title, &query_words);
++    return query_parser::QueryParser::DoesQueryMatch(query_words, query_nodes_);
++  }
++
++ private:
++  query_parser::QueryNodeVector query_nodes_;
++  std::u16string ascii_word_;
++};
++
++}  // namespace
++
+ URLRows URLDatabase::GetTextMatches(const std::u16string& query) {
+   return GetTextMatchesWithAlgorithm(query,
+                                      query_parser::MatchingAlgorithm::DEFAULT);
+@@ -514,30 +569,15 @@ URLRows URLDatabase::GetTextMatches(const std::u16string& query) {
+ 
+ URLRows URLDatabase::GetTextMatchesWithAlgorithm(
+     const std::u16string& query,
+-    query_parser::MatchingAlgorithm algorithm) {
+-  query_parser::QueryNodeVector query_nodes;
+-  query_parser::QueryParser::ParseQueryNodes(query, algorithm, &query_nodes);
+-
++    query_parser::MatchingAlgorithm algorithm,
++    bool use_prefilter) {
++  URLTextMatcher matcher(query, algorithm, use_prefilter);
+   URLRows results;
+   sql::Statement statement(GetDB().GetCachedStatement(SQL_FROM_HERE,
+       "SELECT" HISTORY_URL_ROW_FIELDS "FROM urls WHERE hidden = 0"));
+ 
+   while (statement.Step()) {
+-    query_parser::QueryWordVector query_words;
+-    std::u16string url = base::i18n::ToLower(statement.ColumnString16(1));
+-    query_parser::QueryParser::ExtractQueryWords(url, &query_words);
+-    GURL gurl(url);
+-    if (gurl.is_valid()) {
+-      // Decode punycode to match IDN.
+-      std::u16string ascii = base::ASCIIToUTF16(gurl.GetHost());
+-      std::u16string utf = url_formatter::IDNToUnicode(gurl.GetHost());
+-      if (ascii != utf)
+-        query_parser::QueryParser::ExtractQueryWords(utf, &query_words);
+-    }
+-    std::u16string title = base::i18n::ToLower(statement.ColumnString16(2));
+-    query_parser::QueryParser::ExtractQueryWords(title, &query_words);
+-
+-    if (query_parser::QueryParser::DoesQueryMatch(query_words, query_nodes)) {
++    if (matcher.Matches(statement)) {
+       URLResult info;
+       if (FillURLRow(statement, &info)) {
+         results.push_back(info);
+@@ -547,6 +587,54 @@ URLRows URLDatabase::GetTextMatchesWithAlgorithm(
+   return results;
+ }
+ 
++bool URLDatabase::ScanTextMatchesByRecency(
++    const std::u16string& query,
++    query_parser::MatchingAlgorithm algorithm,
++    base::FunctionRef<bool(base::Time)> should_stop,
++    base::FunctionRef<void(const URLRow&)> on_match) {
++  URLTextMatcher matcher(query, algorithm, true);
++  sql::Statement statement(GetDB().GetCachedStatement(
++      SQL_FROM_HERE,
++      "SELECT" HISTORY_URL_ROW_FIELDS
++      "FROM urls WHERE hidden = 0 ORDER BY last_visit_time DESC"));
++  while (statement.Step()) {
++    if (should_stop(statement.ColumnTime(5))) {
++      return true;
++    }
++    if (matcher.Matches(statement)) {
++      URLRow row;
++      if (FillURLRow(statement, &row)) {
++        on_match(row);
++      }
++    }
++  }
++  return statement.Succeeded();
++}
++
++std::optional<bool> URLDatabase::HasTextMatchInURLs(
++    const std::u16string& query,
++    query_parser::MatchingAlgorithm algorithm,
++    base::span<const URLID> url_ids) {
++  URLTextMatcher matcher(query, algorithm, true);
++  sql::Statement statement(GetDB().GetCachedStatement(
++      SQL_FROM_HERE,
++      "SELECT" HISTORY_URL_ROW_FIELDS "FROM urls WHERE hidden = 0 AND id = ?"));
++  for (URLID id : url_ids) {
++    statement.BindInt64(0, id);
++    if (statement.Step() && matcher.Matches(statement)) {
++      URLRow row;
++      if (FillURLRow(statement, &row)) {
++        return true;
++      }
++    }
++    if (!statement.Succeeded()) {
++      return std::nullopt;
++    }
++    statement.Reset(true);
++  }
++  return false;
++}
++
+ bool URLDatabase::InitKeywordSearchTermsTable() {
+   has_keyword_search_terms_ = true;
+   if (!GetDB().DoesTableExist("keyword_search_terms")) {
+diff --git a/components/history/core/browser/url_database.h b/components/history/core/browser/url_database.h
+index 32fe12a..d5e18cc 100644
+--- a/components/history/core/browser/url_database.h
++++ b/components/history/core/browser/url_database.h
+@@ -8,11 +8,13 @@
+ #include <stddef.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+ #include "base/containers/flat_map.h"
+ #include "base/containers/span.h"
++#include "base/functional/function_ref.h"
+ #include "base/time/time.h"
+ #include "components/history/core/browser/history_types.h"
+ #include "components/history/core/browser/keyword_id.h"
+@@ -225,9 +227,23 @@ class URLDatabase {
+ 
+   // Same as GetTextMatches, using `algorithm` as the text matching
+   // algorithm.
+-  URLRows GetTextMatchesWithAlgorithm(
++  URLRows GetTextMatchesWithAlgorithm(const std::u16string& query,
++                                      query_parser::MatchingAlgorithm algorithm,
++                                      bool use_prefilter = true);
++
++  // Returns false for a failed scan. The visitor sees matches in descending URL
++  // last-visit order. The stop check also sees untested rows, before matching.
++  bool ScanTextMatchesByRecency(
++      const std::u16string& query,
++      query_parser::MatchingAlgorithm algorithm,
++      base::FunctionRef<bool(base::Time)> should_stop,
++      base::FunctionRef<void(const URLRow&)> on_match);
++
++  // Returns nullopt on a database error.
++  std::optional<bool> HasTextMatchInURLs(
+       const std::u16string& query,
+-      query_parser::MatchingAlgorithm algorithm);
++      query_parser::MatchingAlgorithm algorithm,
++      base::span<const URLID> url_ids);
+ 
+   // Keyword Search Terms ------------------------------------------------------
+ 
+diff --git a/components/history/core/browser/url_database_unittest.cc b/components/history/core/browser/url_database_unittest.cc
+index d3fc4c7..52983f3 100644
+--- a/components/history/core/browser/url_database_unittest.cc
++++ b/components/history/core/browser/url_database_unittest.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "components/history/core/browser/url_database.h"
+ 
++#include <algorithm>
+ #include <limits>
+ #include <memory>
++#include <optional>
+ #include <vector>
+ 
+ #include "base/containers/flat_map.h"
+@@ -101,6 +103,65 @@ class URLDatabaseTest : public testing::Test,
+   sql::Database db_{sql::test::kTestTag};
+ };
+ 
++TEST_F(URLDatabaseTest, NegativeTextPrefilterMatchesOriginal) {
++  const auto insert = [&](const char* url, const std::u16string& title) {
++    URLRow row{GURL(url)};
++    row.set_title(title);
++    return AddURL(row);
++  };
++  const URLID kelvin = insert("https://example.test/one", u"K");
++  const URLID upper = insert("https://example.test/two", u"KITE");
++  const URLID idn = insert("https://xn--bcher-kva.de/", u"");
++  ASSERT_NE(0, kelvin);
++  ASSERT_NE(0, upper);
++  ASSERT_NE(0, idn);
++  ASSERT_NE(0, insert("https://example.test/engineering", u"歴史 kit cat"));
++  ASSERT_NE(0, insert("https://example.test/three", u"toolkit"));
++
++  const URLID escaped = insert("https://example.org/", u"");
++  ASSERT_NE(0, escaped);
++  ASSERT_TRUE(
++      GetDB().Execute("UPDATE urls SET url='https://%6b.example.org/' WHERE "
++                      "url='https://example.org/'"));
++
++  using query_parser::MatchingAlgorithm;
++  for (auto algorithm :
++       {MatchingAlgorithm::DEFAULT, MatchingAlgorithm::ALWAYS_PREFIX_SEARCH}) {
++    for (const char16_t* query :
++         {u"k", u"K", u"kit", u"engineering", u"missing", u"\"kit cat\"",
++          u"kit engineering", u"bücher", u"歴史"}) {
++      SCOPED_TRACE(base::UTF16ToUTF8(query));
++      const auto reference =
++          GetTextMatchesWithAlgorithm(query, algorithm, false);
++      const auto actual = GetTextMatchesWithAlgorithm(query, algorithm);
++      ASSERT_EQ(actual.size(), reference.size());
++      for (size_t i = 0; i < actual.size(); ++i) {
++        EXPECT_EQ(actual[i].id(), reference[i].id());
++        EXPECT_EQ(actual[i].url(), reference[i].url());
++        EXPECT_EQ(actual[i].title(), reference[i].title());
++      }
++    }
++  }
++
++  const auto k = GetTextMatches(u"k");
++  ASSERT_FALSE(k.empty());
++  EXPECT_EQ(k.front().id(), kelvin);
++  const auto prefix = GetTextMatchesWithAlgorithm(
++      u"k", MatchingAlgorithm::ALWAYS_PREFIX_SEARCH);
++  EXPECT_TRUE(std::ranges::any_of(
++      prefix, [&](const URLRow& row) { return row.id() == upper; }));
++  EXPECT_EQ(HasTextMatchInURLs(u"k", MatchingAlgorithm::DEFAULT,
++                               base::span_from_ref(kelvin)),
++            std::optional(true));
++  EXPECT_EQ(HasTextMatchInURLs(u"k", MatchingAlgorithm::DEFAULT,
++                               base::span_from_ref(escaped)),
++            std::optional(false));
++  // Punycode preserves ASCII order, so test a Unicode-only decoded host hit.
++  const auto decoded_only = GetTextMatches(u"bücher");
++  ASSERT_EQ(decoded_only.size(), 1u);
++  EXPECT_EQ(decoded_only.front().id(), idn);
++}
++
+ // Test add, update, upsert, and query for the URL table in the HistoryDatabase.
+ TEST_F(URLDatabaseTest, AddAndUpdateURL) {
+   // First, add two URLs.

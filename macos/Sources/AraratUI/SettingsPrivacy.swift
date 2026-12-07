@@ -94,7 +94,7 @@ struct SettingsPrivacyClearSheet: View {
                 .background(SettingsMarker(id: SettingsModel.privacySheetRangeMenuMarker))
                 Spacer(minLength: 8)
                 Text("Profile").foregroundStyle(.secondary)
-                Text(model.privacyProfile).lineLimit(1)
+                Text(model.profileDisplayName(model.privacyProfile)).lineLimit(1)
                     .background(SettingsMarker(id: SettingsModel.privacySheetProfileMarker))
             }
             VStack(alignment: .leading, spacing: 8) {

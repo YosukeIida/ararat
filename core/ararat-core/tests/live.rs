@@ -1,7 +1,7 @@
 // The live-tab coordinator (architecture 5.1/5.2). Each test names what it checks; P2,
 // P3, P4, P5, P7 and P8 are review 1's probe cases.
 
-use ararat_core::live::{Cause, CommandKind, Live, LiveTab, Strip, Transaction};
+use ararat_core::live::{Cancellation, Cause, CommandKind, Live, LiveTab, Strip, Transaction};
 use ararat_core::model::{Item, ItemKind, Lifecycle, LittleWindowFrame, Membership, Op, Record, Workspace};
 use ararat_core::storage::Store;
 
@@ -600,14 +600,14 @@ fn rejected_open_can_be_cancelled_and_unloaded() {
     let (_, command) = live.open(&mut ws, "a", "u").unwrap();
     live.command_sent(&command);
     let lifecycle = ws.items["a"].lifecycle.clone();
-    assert!(!live.cancel(&mut ws, "unknown").0);
+    assert!(!live.cancel(&mut ws, "unknown", Cancellation::Withdraw).0);
     assert_eq!(live.live_tab("a").as_deref(), Some(command.id.as_str()));
     assert_eq!(live.item_for(&command.id).as_deref(), Some("a"));
     assert_eq!(ws.items["a"].lifecycle, lifecycle);
-    let (cancelled, ops) = live.cancel(&mut ws, &command.id);
+    let (cancelled, ops) = live.cancel(&mut ws, &command.id, Cancellation::Failed { displayed_item: None });
     assert!(cancelled);
     assert!(!ops.is_empty());
-    assert!(!live.cancel(&mut ws, &command.id).0);
+    assert!(!live.cancel(&mut ws, &command.id, Cancellation::Failed { displayed_item: None }).0);
     assert_eq!(live.live_tab("a"), None);
     assert_eq!(live.item_for(&command.id), None);
     assert_eq!(ws.items["a"].lifecycle, Lifecycle::Unloaded);
@@ -628,8 +628,8 @@ fn cancelling_a_pending_activation_keeps_the_live_tab_and_rejects_a_late_complet
     assert!(outcome.applied);
     let activate = live.activate(&ws, "a").unwrap();
     live.command_sent(&activate);
-    assert!(live.cancel(&mut ws, &activate.id).0);
-    assert!(!live.cancel(&mut ws, &activate.id).0);
+    assert!(live.cancel(&mut ws, &activate.id, Cancellation::Withdraw).0);
+    assert!(!live.cancel(&mut ws, &activate.id, Cancellation::Withdraw).0);
     assert_eq!(live.live_tab("a").as_deref(), Some(open.id.as_str()));
     let (_, outcome) = live.apply(&mut ws, Transaction { off_the_record: false,
         epoch: 1, rev: 2, cause: Cause::Command(activate.id),
@@ -848,7 +848,7 @@ fn a_late_activation_from_the_space_the_window_left_keeps_the_shown_selection() 
     assert_eq!(outcome.commands.len(), 1);
     assert_eq!(outcome.commands[0].kind, CommandKind::Activate);
     assert_eq!(outcome.commands[0].item, "d");
-    let (cancelled, cancel_ops) = live.cancel(&mut ws, &outcome.commands[0].id);
+    let (cancelled, cancel_ops) = live.cancel(&mut ws, &outcome.commands[0].id, Cancellation::Failed { displayed_item: None });
     assert!(cancelled);
     assert!(cancel_ops.is_empty());
     let (_, outcome) = live.apply(&mut ws, Transaction { off_the_record: false,
