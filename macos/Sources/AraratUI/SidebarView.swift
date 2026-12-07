@@ -2543,7 +2543,8 @@ public final class SidebarView: NSView {
                                         direction: spaceScrollDirection, wheelPausedUntil: &wheelPausedUntil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        var diagnosesCommit = false
+        defer { commitSpaceScrollTransaction(diagnosesSpring: diagnosesCommit) }
         switch action {
         case .vertical: return (false, "vertical")
         case .ignored: return (true, "ignored")
@@ -2596,9 +2597,23 @@ public final class SidebarView: NSView {
                 else { setLibraryOpen(false, scrolling: true); setCreateSpaceOpen(false, scrolling: true); scrollToSpace(at: index) }
             }
             prepareScrollPages(offset: from, departingIndex: logicalIndex)
+            diagnosesCommit = input.kind == .wheel && SpaceWheelMotionTrace.diagnosesLayers
             settleScroll(from: from, switched: switched, wheel: input.kind == .wheel)
             if excess > 0 { returnPullIndicator(excess: excess) }
             return (true, "settle \(logicalIndex)->\(index)\(switched ? " switched" : "")")
+        }
+    }
+
+    private func commitSpaceScrollTransaction(diagnosesSpring: Bool) {
+        let trace = diagnosesSpring ? wheelMotionTrace : nil
+        if let trace {
+            trace.transaction(stage: "before-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
+                              disableActions: CATransaction.disableActions())
+        }
+        CATransaction.commit()
+        if let trace {
+            trace.transaction(stage: "after-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
+                              disableActions: CATransaction.disableActions())
         }
     }
 
@@ -2627,19 +2642,26 @@ public final class SidebarView: NSView {
 
     private func sampleWheelMotion(source: String, displayLink: CADisplayLink? = nil) {
         guard SpaceWheelMotionTrace.samplesMotion, let trace = wheelMotionTrace, trace.start != nil else { return }
+        var probe: (layer: CALayer?, presentation: CALayer?, time: CFTimeInterval)?
+        let activeView = pageView
         let pages: [[String: Any]] = scrollPages.enumerated().map { index, page in
             let (view, origin) = page
+            let layer = view.layer
+            let active = view === activeView
+            let readTime = active && displayLink != nil && SpaceWheelMotionTrace.diagnosesLayers ? CACurrentMediaTime() : nil
+            let presentation = layer?.presentation()
+            if let readTime { probe = (layer, presentation, readTime) }
             let name = index == 0 ? "space-column" : index == 1 ? "library" : index == 2 ? "creation" : "preview"
             return ["page": name, "id": ObjectIdentifier(view).debugDescription, "origin": origin,
-                    "model": Double(view.layer?.transform.m41 ?? 0),
-                    "offset": view.layer?.presentation().map { Double($0.transform.m41) } as Any? ?? NSNull(),
-                    "animation": view.layer?.animation(forKey: "space.scroll") != nil,
-                    "has_presentation": view.layer?.presentation() != nil,
-                    "layer_attached": view.layer?.superlayer != nil,
-                    "active": view === pageView,
-                    "hidden": view.isHidden]
+                    "model": Double(layer?.transform.m41 ?? 0),
+                    "offset": presentation.map { Double($0.transform.m41) } as Any? ?? NSNull(),
+                    "animation": layer?.animation(forKey: "space.scroll") != nil,
+                    "has_presentation": presentation != nil, "layer_attached": layer?.superlayer != nil,
+                    "active": active, "hidden": view.isHidden]
         }
-        trace.sample(pages, source: source, displayLink: displayLink)
+        let sampleTime = probe == nil ? nil : CACurrentMediaTime()
+        let layerRead = probe.map { SpaceWheelMotionTrace.layerRead($0.layer, presentation: $0.presentation, at: $0.time) }
+        trace.sample(pages, source: source, displayLink: displayLink, layerRead: layerRead, at: sampleTime)
     }
 
     private func removeSpaceScrollAnimation(_ view: NSView) {
@@ -2687,9 +2709,11 @@ public final class SidebarView: NSView {
                 "draw_count": row.drawCount, "last_drawn_space": row.lastDrawnSpace as Any? ?? NSNull()]
     }
 
-    public var checkSpaceWheelMotionConditions: [String: Bool] {
-        guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion"), let trace = wheelMotionTrace else { return [:] }
-        return trace.conditions
+    public var checkSpaceWheelMotionResult: (conditions: [String: Bool], inconclusive: Set<String>) {
+        guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion"), let trace = wheelMotionTrace else {
+            return ([:], [])
+        }
+        return (trace.conditions, trace.inconclusive)
     }
 
     private var libraryPageOrigin: Double { Double(-1 - scrollPageIndex) * spacePagePitch }

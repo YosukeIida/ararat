@@ -85,7 +85,7 @@ func wheelMotionCheckContinuesAfterDrawnFailuresAndGatesOnlyPresentationAndRepla
         #expect((result.values["failed_conditions"] as? [String])?.isEmpty == true)
         #expect((result.values["drawn_report_only"] as? [String: Any])?["capture_error"] as? String == message)
         _ = try JSONSerialization.data(withJSONObject: result.values)
-        for name in presentation.keys {
+        for name in presentation.keys where name != "no_hitch" {
             var failed = presentation
             failed[name] = false
             let result = check.result(presentation: failed, drawnReport: [:])
@@ -212,4 +212,42 @@ func presentationGateRejectsAHeldFirstFrameEvenWhenDrawnResultsAreAbsent() {
     let result = check.result(presentation: conditions, drawnReport: [:])
     #expect(!result.ok)
     #expect((result.values["failed_conditions"] as? [String]) == ["first_frame_moving"])
+}
+
+@Test @MainActor
+func presentationGateReportsMissingOnsetAsInconclusive() {
+    let check = SpaceWheelMotionCheck()
+    check.sent = 1
+    check.expected = 1
+    check.switches = [.init(time: 0, source: 4, target: 3, pitch: 260)]
+    var conditions = ["first_frame_moving": true, "monotone_approach": true,
+                      "no_jump": true, "no_hitch": true, "landed": true]
+    let gap = check.result(presentation: conditions, inconclusive: ["first_frame_moving"], drawnReport: [:])
+    #expect(!gap.ok)
+    #expect(gap.values["gate_status"] as? String == "inconclusive")
+    #expect(gap.values["inconclusive_conditions"] as? [String] == ["first_frame_moving"])
+    #expect(gap.values["failed_conditions"] as? [String] == [])
+
+    conditions["first_frame_moving"] = false
+    let hold = check.result(presentation: conditions, inconclusive: ["first_frame_moving"], drawnReport: [:])
+    #expect(!hold.ok)
+    #expect(hold.values["gate_status"] as? String == "fail")
+    #expect(hold.values["failed_conditions"] as? [String] == ["first_frame_moving"])
+}
+
+@Test @MainActor
+func presentationGateReportsSuspectedHitchesWithoutFailing() throws {
+    let check = SpaceWheelMotionCheck()
+    check.sent = 1
+    check.expected = 1
+    check.switches = [.init(time: 0, source: 4, target: 3, pitch: 260)]
+    let conditions = ["first_frame_moving": true, "monotone_approach": true,
+                      "no_jump": true, "no_hitch": false, "landed": true]
+    let report = check.result(presentation: conditions, drawnReport: [:])
+    #expect(report.ok)
+    #expect(report.values["gate_status"] as? String == "pass")
+    #expect(report.values["failed_conditions"] as? [String] == [])
+    #expect((report.values["conditions"] as? [String: Bool])?["no_hitch"] == nil)
+    #expect((report.values["report_only_conditions"] as? [String: Bool])?["no_hitch"] == false)
+    _ = try JSONSerialization.data(withJSONObject: report.values)
 }

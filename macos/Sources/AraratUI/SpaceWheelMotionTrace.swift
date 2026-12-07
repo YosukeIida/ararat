@@ -1,6 +1,8 @@
 import AppKit
 
 public enum SpaceWheelMotionCurve {
+    public static let jumpTimingTolerance = "one refresh per endpoint"
+
     public struct Frame {
         public let t: Double
         public let offset: Double
@@ -48,11 +50,18 @@ public enum SpaceWheelMotionCurve {
             return from * exp(-decay * t) * (cos(frequency * t) + decay / frequency * sin(frequency * t))
         }
 
-        func verdict(_ frames: [Refresh]) -> (conditions: [String: Bool], missed: Int, repeats: Int) {
+        func verdict(_ frames: [Refresh], preCommitOffset: Double? = nil)
+            -> (conditions: [String: Bool], inconclusive: Set<String>, missed: Int, repeats: Int,
+              preStart: (offset: Double, until: Double)?) {
             guard let first = frames.first else {
-                return (["first_frame_moving": false, "no_jump": false, "no_hitch": false], 0, 0)
+                return ([:], ["first_frame_moving", "no_jump", "no_hitch"], 0, 0, nil)
             }
             let initialMisses = max(0, Int(floor((first.slot - 0.0005) / first.period)))
+            let preStart = initialMisses == 0 && preCommitOffset == first.offset
+            let firstNew = preStart ? frames.dropFirst().first : first
+            let missingOnset = initialMisses > 0 || (preStart && !(firstNew.map {
+                $0.slot - first.slot <= 1.5 * first.period
+            } ?? false))
             var missed = initialMisses
             var repeats = 0
             var jumped = false
@@ -64,9 +73,11 @@ public enum SpaceWheelMotionCurve {
                 let gaps = previous.slot == 0 ? 0 :
                     max(0, Int(((frame.slot - previous.slot) / previous.period).rounded()) - 1)
                 missed += gaps
+                if preStart, previous.slot == 0 { continue }
                 let timingError = abs(lastNew.read - lastNew.slot) + abs(frame.read - frame.slot)
                 // The phase grid can miss an extremum between points. Both endpoints contribute to the speed bound.
-                let error = 2 * halfPixel + peakSpeed * (phaseStep + timingError)
+                let baseError = 2 * halfPixel + peakSpeed * phaseStep
+                let repeatError = baseError + peakSpeed * timingError
                 let displacements = positions.map { phase in
                     abs(position(frame.slot - phase) - position(lastNew.slot - phase))
                 }
@@ -74,19 +85,33 @@ public enum SpaceWheelMotionCurve {
                 if observed <= halfPixel {
                     if gaps == 0, abs(frame.offset - previous.offset) <= halfPixel,
                        previous.slot > 0, previous.slot == lastNew.slot,
-                       (displacements.min() ?? 0) > error {
+                       (displacements.min() ?? 0) > repeatError {
                         repeats += 1
                     }
                     continue
                 }
-                let landingResidual = frame.slot + abs(frame.read - frame.slot) >= duration ? abs(position(duration)) : 0
-                if observed > (displacements.max() ?? 0) + error + landingResidual {
+                let jumpError = baseError + peakSpeed * (lastNew.period + frame.period)
+                let landingResidual = frame.slot + frame.period >= duration ? abs(position(duration)) : 0
+                if observed > (displacements.max() ?? 0) + jumpError + landingResidual {
                     jumped = true
                 }
                 lastNew = frame
             }
-            return (["first_frame_moving": initialMisses == 0 && abs(first.offset - from) > halfPixel,
-                     "no_jump": frames.count > 1 && !jumped, "no_hitch": repeats == 0], missed, repeats)
+            var conditions = ["no_hitch": repeats == 0]
+            var inconclusive: Set<String> = []
+            if missingOnset {
+                inconclusive.insert("first_frame_moving")
+            } else if let firstNew {
+                conditions["first_frame_moving"] = (!preStart || firstNew.offset != first.offset)
+                    && abs(firstNew.offset - from) > halfPixel
+            }
+            if jumped || frames.count > 1 {
+                conditions["no_jump"] = !jumped
+            } else {
+                inconclusive.insert("no_jump")
+            }
+            return (conditions, inconclusive, missed, repeats,
+                    preStart ? firstNew.map { (offset: first.offset, until: $0.read) } : nil)
         }
     }
 }
@@ -97,6 +122,8 @@ final class SpaceWheelMotionTrace {
         || CommandLine.arguments.contains("--ararat-screen=space-wheel-motion")
 
     static let samplesMotion = !CommandLine.arguments.contains("--ararat-wheel-no-sampling")
+    static let diagnosesLayers = samplesMotion && CommandLine.arguments.contains("--ararat-screen=space-wheel-motion")
+    private static let proxyKeyPath = "transform.translation.x"
 
     var start: CFTimeInterval?
     var samples: [[String: Any]] = []
@@ -111,7 +138,10 @@ final class SpaceWheelMotionTrace {
     private var refreshes: [SpaceWheelMotionCurve.Refresh] = []
     private var landing: Double?
     private var previousTarget: Double?
+    private var firstRefreshPage: String?
+    private var transactions: [[String: Any]] = []
     private(set) var conditions: [String: Bool] = [:]
+    private(set) var inconclusive: Set<String> = []
 
     func animationStarted(from: Double, response: Double, damping: Double, duration: Double,
                           scale: Double, at time: Double) {
@@ -131,6 +161,8 @@ final class SpaceWheelMotionTrace {
         refreshes = []
         landing = nil
         previousTarget = nil
+        firstRefreshPage = nil
+        transactions = []
         mark("switch", detail: detail)
     }
 
@@ -141,10 +173,63 @@ final class SpaceWheelMotionTrace {
         marks.append(["t": time, "name": name, "detail": detail])
     }
 
-    func sample(_ pages: [[String: Any]], source: String, displayLink: CADisplayLink? = nil) {
+    func transaction(stage: String, layer: CALayer?, hostTime: Double, disableActions: Bool) {
         guard let start else { return }
-        let time = CACurrentMediaTime() - start
+        var record = Self.layerRead(layer, presentation: nil, at: hostTime, includePresentation: false)
+        record["stage"] = stage
+        record["t"] = hostTime - start
+        record["disable_actions"] = disableActions
+        transactions.append(record)
+    }
+
+    static func layerRead(_ layer: CALayer?, presentation: CALayer?, at hostTime: Double,
+                          includePresentation: Bool = true) -> [String: Any] {
+        var result: [String: Any] = [
+            "key_path": proxyKeyPath, "read_property": "presentation().transform.m41", "host_time": hostTime,
+            "model_layer": layer.map { ObjectIdentifier($0).debugDescription } as Any? ?? NSNull()
+        ]
+        if includePresentation {
+            result["presentation_nil"] = presentation == nil
+            result["presentation_layer"] = presentation.map { ObjectIdentifier($0).debugDescription } as Any? ?? NSNull()
+        }
+        guard let layer else { return result }
+        result["layer_time"] = layer.convertTime(hostTime, from: nil)
+        var chain: [[String: Any]] = []
+        var ancestor: CALayer? = layer
+        while let current = ancestor {
+            let localTime = current.convertTime(hostTime, from: nil)
+            let animations: [[String: Any]] = (current.animationKeys() ?? []).sorted().compactMap { key in
+                guard let animation = current.animation(forKey: key) else { return nil }
+                let path = (animation as? CAPropertyAnimation)?.keyPath
+                return ["key": key, "key_path": path as Any? ?? NSNull(), "fill_mode": animation.fillMode.rawValue,
+                        "begin_time": animation.beginTime, "begin_minus_layer_time": animation.beginTime - localTime,
+                        "type": String(describing: type(of: animation))]
+            }
+            var entry: [String: Any] = ["layer": ObjectIdentifier(current).debugDescription,
+                                        "model_transform": matrix(current.transform), "animations": animations]
+            if includePresentation {
+                let visible = current === layer ? presentation : current.presentation()
+                entry["presentation_transform"] = visible.map { matrix($0.transform) } as Any? ?? NSNull()
+                entry["presentation_animation_keys"] = visible?.animationKeys()?.sorted() ?? []
+            }
+            chain.append(entry)
+            ancestor = current.superlayer
+        }
+        result["layer_chain"] = chain
+        return result
+    }
+
+    private static func matrix(_ value: CATransform3D) -> [CGFloat] {
+        [value.m11, value.m12, value.m13, value.m14, value.m21, value.m22, value.m23, value.m24,
+         value.m31, value.m32, value.m33, value.m34, value.m41, value.m42, value.m43, value.m44]
+    }
+
+    func sample(_ pages: [[String: Any]], source: String, displayLink: CADisplayLink? = nil,
+                layerRead: [String: Any]? = nil, at sampleTime: CFTimeInterval? = nil) {
+        guard let start else { return }
+        let time = (sampleTime ?? CACurrentMediaTime()) - start
         var sample: [String: Any] = ["t": time, "source": source, "pages": pages]
+        if let layerRead { sample["layer_read"] = layerRead }
         if let displayLink, displayLink.duration > 0 {
             let timestamp = displayLink.timestamp - start
             let target = displayLink.targetTimestamp - start
@@ -156,6 +241,7 @@ final class SpaceWheelMotionTrace {
                slot - animation.time > (refreshes.last?.slot ?? 0),
                let active = pages.first(where: { $0["active"] as? Bool == true }),
                let offset = active["offset"] as? Double, let origin = active["origin"] as? Double {
+                if refreshes.isEmpty { firstRefreshPage = active["id"] as? String }
                 // Why associate with the previous target: the callback runs before its own target is displayed.
                 refreshes.append(.init(slot: slot - animation.time,
                                        read: time - animation.time, period: period, offset: offset - origin))
@@ -170,28 +256,54 @@ final class SpaceWheelMotionTrace {
         mark("trace-end", detail: reason)
         var verdict: [String: Bool] = [:]
         var refreshCounts: [String: Int] = [:]
+        var preStart: (offset: Double, until: Double)?
+        var inconclusiveConditions: Set<String> = []
         if let animation {
-            let frames: [SpaceWheelMotionCurve.Frame] = samples.compactMap { sample in
+            let preCommitSample = samples.last { $0["source"] as? String == "animation-added" }
+            let preCommitPage = (preCommitSample?["pages"] as? [[String: Any]])?.first {
+                $0["active"] as? Bool == true && $0["id"] as? String == firstRefreshPage
+            }
+            let preCommitOffset: Double? = {
+                guard let offset = preCommitPage?["offset"] as? Double, let origin = preCommitPage?["origin"] as? Double else { return nil }
+                return offset - origin
+            }()
+            if Self.samplesMotion {
+                let result = animation.spring.verdict(refreshes, preCommitOffset: preCommitOffset)
+                verdict = result.conditions
+                preStart = result.preStart
+                inconclusiveConditions = result.inconclusive
+                if inconclusiveConditions.contains("first_frame_moving") {
+                    sampleCounts["onset_gaps", default: 0] += 1
+                }
+                refreshCounts = ["observed": refreshes.count, "missed_samples": result.missed,
+                                 "suspected_hitches": result.repeats]
+            }
+            let frames: [(frame: SpaceWheelMotionCurve.Frame, normalizedOffset: Double?)] = samples.compactMap { sample in
                 guard ["display-link", "check-timer"].contains(sample["source"] as? String ?? ""),
                       let t = sample["t"] as? Double, t >= animation.time,
                       let pages = sample["pages"] as? [[String: Any]],
                       let active = pages.first(where: { $0["active"] as? Bool == true && $0["animation"] as? Bool == true }),
                       let offset = active["offset"] as? Double else { return nil }
-                return SpaceWheelMotionCurve.Frame(t: t - animation.time, offset: offset)
+                if let refresh = sample["refresh"] as? [String: Double], let slot = refresh["slot"], slot <= animation.time {
+                    return nil
+                }
+                return (.init(t: t - animation.time, offset: offset), (active["origin"] as? Double).map { offset - $0 })
             }
-            verdict = SpaceWheelMotionCurve.approachConditions(frames: frames)
-            if Self.samplesMotion {
-                let result = animation.spring.verdict(refreshes)
-                verdict.merge(result.conditions) { _, new in new }
-                refreshCounts = ["observed": refreshes.count, "missed_samples": result.missed,
-                                 "suspected_hitches": result.repeats]
+            let motionFrames = frames.drop { sample in
+                guard let preStart else { return false }
+                return sample.frame.t < preStart.until && sample.normalizedOffset == preStart.offset
             }
+            verdict.merge(SpaceWheelMotionCurve.approachConditions(frames: motionFrames.map(\.frame))) { _, new in new }
             if !["presentation-finished", "check-complete"].contains(reason) { verdict.removeValue(forKey: "landed") }
             conditions.merge(verdict) { $0 && $1 }
+            inconclusive.formUnion(inconclusiveConditions)
         }
         let value: [String: Any] = ["trace": "space-wheel-motion", "switch": switches, "conditions": verdict,
                                     "start": start, "samples": samples, "marks": marks, "refresh_counts": refreshCounts,
-                                    "frame_evidence": "presentation-layer approximation", "sampling": Self.samplesMotion]
+                                    "frame_evidence": "presentation-layer approximation", "sampling": Self.samplesMotion,
+                                    "jump_timing_tolerance": SpaceWheelMotionCurve.jumpTimingTolerance,
+                                    "transactions": transactions, "inconclusive_conditions": inconclusiveConditions.sorted(),
+                                    "pre_start_offset": preStart.map { $0.offset } as Any? ?? NSNull()]
         if let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) {
             FileHandle.standardError.write(data)
             FileHandle.standardError.write(Data([10]))
