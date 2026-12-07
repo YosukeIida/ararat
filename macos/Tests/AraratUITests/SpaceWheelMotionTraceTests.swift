@@ -47,14 +47,51 @@ func wheelMotionConditionsRejectPartialStartsAndRestarts() {
 func interruptedSwitchesDoNotHaveToLandButCompletedSwitchesDo() throws {
     let trace = SpaceWheelMotionTrace()
     trace.begin("first")
-    trace.animationStarted(from: 240, pitch: 240, at: try #require(trace.start))
+    trace.animationStarted(from: 240, response: 0.25, damping: 0.88, duration: 0.4, scale: 1, at: try #require(trace.start))
     trace.sample([["active": true, "animation": true, "offset": 240.0]], source: "check-timer")
     trace.finish("interrupted-by-next-switch")
-    #expect(trace.conditions["first_frame_full_offset"] == true)
+    #expect(trace.conditions["first_frame_moving"] == false)
     #expect(trace.conditions["landed"] == nil)
     trace.begin("second")
-    trace.animationStarted(from: 240, pitch: 240, at: try #require(trace.start))
+    trace.animationStarted(from: 240, response: 0.25, damping: 0.88, duration: 0.4, scale: 1, at: try #require(trace.start))
     trace.sample([["active": true, "animation": true, "offset": 240.0]], source: "check-timer")
     trace.finish("check-complete")
     #expect(trace.conditions["landed"] == false)
+}
+
+@Test
+func wheelSpringDistinguishesSamplingGapsFromJumpsAndHolds() {
+    let spring = SpaceWheelMotionCurve.Spring(from: -173, response: 0.25, damping: 0.88,
+                                             duration: 0.4, halfPixel: 0.5)
+    let period = 1.0 / 60
+    let frames = (1...10).map { index in
+        let time = Double(index) * period - 0.004
+        return SpaceWheelMotionCurve.Refresh(slot: time, read: time, period: period,
+                                             offset: spring.position(time))
+    }
+    #expect(spring.verdict(frames).conditions.values.allSatisfy { $0 })
+
+    var gap = frames
+    gap.remove(at: 3)
+    #expect(spring.verdict(gap).missed == 1)
+    #expect(spring.verdict(gap).conditions.values.allSatisfy { $0 })
+    #expect(spring.verdict(Array(frames.dropFirst())).conditions["first_frame_moving"] == false)
+
+    for original in [frames, gap] {
+        var jump = original
+        let index = jump.firstIndex { $0.slot == frames[4].slot }!
+        let sample = jump[index]
+        jump[index] = .init(slot: sample.slot, read: sample.read, period: period, offset: 50)
+        #expect(spring.verdict(jump).conditions["no_jump"] == false)
+    }
+
+    var held = frames
+    held[0] = .init(slot: held[0].slot, read: held[0].read, period: period, offset: spring.from)
+    #expect(spring.verdict(held).conditions["first_frame_moving"] == false)
+    #expect(spring.verdict(held).conditions["no_jump"] == true)
+
+    var repeated = frames
+    repeated[3] = .init(slot: frames[3].slot, read: frames[3].read, period: period, offset: frames[2].offset)
+    #expect(spring.verdict(repeated).conditions["no_hitch"] == false)
+    #expect(spring.verdict(repeated).conditions["no_jump"] == true)
 }

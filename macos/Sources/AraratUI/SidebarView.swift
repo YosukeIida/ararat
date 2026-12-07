@@ -2641,16 +2641,18 @@ public final class SidebarView: NSView {
             guard let trace, trace.switches == switchNumber else { return }
             trace.finish("trace-deadline")
         }
-        if window != nil {
-            trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay))
+        if SpaceWheelMotionTrace.samplesMotion, window != nil {
+            trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay(_:)))
             trace.displayLink?.add(to: .main, forMode: .common)
         }
     }
 
-    @objc private func sampleWheelMotionDisplay() { sampleWheelMotion(source: "display-link") }
+    @objc private func sampleWheelMotionDisplay(_ link: CADisplayLink) {
+        sampleWheelMotion(source: "display-link", displayLink: link)
+    }
 
-    private func sampleWheelMotion(source: String) {
-        guard let trace = wheelMotionTrace, trace.start != nil else { return }
+    private func sampleWheelMotion(source: String, displayLink: CADisplayLink? = nil) {
+        guard SpaceWheelMotionTrace.samplesMotion, let trace = wheelMotionTrace, trace.start != nil else { return }
         let pages: [[String: Any]] = scrollPages.enumerated().map { index, page in
             let (view, origin) = page
             let name = index == 0 ? "space-column" : index == 1 ? "library" : index == 2 ? "creation" : "preview"
@@ -2663,7 +2665,7 @@ public final class SidebarView: NSView {
                     "active": view === pageView,
                     "hidden": view.isHidden]
         }
-        trace.sample(pages, source: source)
+        trace.sample(pages, source: source, displayLink: displayLink)
     }
 
     private func removeSpaceScrollAnimation(_ view: NSView) {
@@ -3009,13 +3011,17 @@ public final class SidebarView: NSView {
             }
         }
         let start = CACurrentMediaTime()
-        if wheel { wheelMotionTrace?.animationStarted(from: offset, pitch: spacePagePitch, at: start) }
-        for (view, origin) in scrollPages {
+        for (index, (view, origin)) in scrollPages.enumerated() {
             let spring = CASpringAnimation(keyPath: "transform.translation.x")
             spring.mass = 1
             spring.stiffness = omega * omega
             spring.damping = 2 * damping * omega
             spring.duration = spring.settlingDuration
+            if wheel, index == 0 {
+                wheelMotionTrace?.animationStarted(from: offset, response: response, damping: Double(damping),
+                                                   duration: spring.duration,
+                                                   scale: Double(window?.backingScaleFactor ?? 1), at: start)
+            }
             spring.fillMode = .both
             spring.isRemovedOnCompletion = false
             spring.fromValue = origin + offset

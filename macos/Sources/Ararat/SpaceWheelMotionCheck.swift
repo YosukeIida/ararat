@@ -171,13 +171,14 @@ final class SpaceWheelMotionCheck {
 
     func result(presentation: [String: Bool], drawnReport: [String: Any]) -> (ok: Bool, values: [String: Any]) {
         var conditions = Dictionary(uniqueKeysWithValues:
-            ["first_frame_full_offset", "monotone_approach", "no_late_jump", "landed"].map { ($0, presentation[$0] ?? false) })
+            ["first_frame_moving", "monotone_approach", "no_jump", "no_hitch", "landed"].map { ($0, presentation[$0] ?? false) })
         conditions["events_sent"] = !failed && sent == expected
         conditions["space_switched"] = !switches.isEmpty
         return (conditions.values.allSatisfy { $0 }, ["check": "space-wheel-motion", "conditions": conditions,
             "failed_conditions": conditions.filter { !$0.value }.keys.sorted(),
             "events_sent": sent, "input_failed": failed, "switches": switches.count,
-            "drawn_report_only": drawnReport, "motion_trace": "stderr JSON lines"])
+            "drawn_report_only": drawnReport, "motion_trace": "stderr JSON lines",
+            "frame_evidence": "presentation-layer approximation"])
     }
 }
 
@@ -230,33 +231,37 @@ extension Runtime {
             sidebar.spaceScrollDirection = .natural
             sidebar.showSpace(at: min(4, snapshot.spaces.count - 2))
             Task { @MainActor [self, sidebar, check] in
-                await check.prepareCapture {
-                    sidebar.layoutSubtreeIfNeeded()
-                    let rect = sidebar.checkSpaceWheelDrawnRect
-                    guard let window = sidebar.window, rect.width > 0, rect.height > 0 else {
-                        throw SpaceWheelMotionCheck.Failure(description: "drawn_capture_rect value=\(rect)")
-                    }
-                    let capture = SpaceWheelDrawnCapture(width: Int(rect.width), filter: try SpaceWheelDrawnCapture.Filter.selected(arguments: CommandLine.arguments))
-                    check.capture = capture
-                    try await capture.start(window: window, row: rect)
-                    for _ in 0..<100 {
-                        if let frame = capture.samples().last,
-                           SpaceWheelDrawnPattern.offset(pixels: frame.pixels, source: sidebar.spaceShown,
-                               target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)) != nil { break }
-                        try await Task.sleep(for: .milliseconds(10))
-                    }
-                    guard let baseline = capture.samples().last,
-                          SpaceWheelDrawnPattern.offset(pixels: baseline.pixels, source: sidebar.spaceShown,
-                              target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)) != nil else {
-                        throw SpaceWheelMotionCheck.Failure(description: "drawn_pattern_baseline source=\(sidebar.spaceShown) width=\(capture.width)")
+                if !CommandLine.arguments.contains("--ararat-wheel-skip-drawn-capture") {
+                    await check.prepareCapture {
+                        sidebar.layoutSubtreeIfNeeded()
+                        let rect = sidebar.checkSpaceWheelDrawnRect
+                        guard let window = sidebar.window, rect.width > 0, rect.height > 0 else {
+                            throw SpaceWheelMotionCheck.Failure(description: "drawn_capture_rect value=\(rect)")
+                        }
+                        let capture = SpaceWheelDrawnCapture(width: Int(rect.width), filter: try SpaceWheelDrawnCapture.Filter.selected(arguments: CommandLine.arguments))
+                        check.capture = capture
+                        try await capture.start(window: window, row: rect)
+                        for _ in 0..<100 {
+                            if let frame = capture.samples().last,
+                               SpaceWheelDrawnPattern.offset(pixels: frame.pixels, source: sidebar.spaceShown,
+                                   target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)) != nil { break }
+                            try await Task.sleep(for: .milliseconds(10))
+                        }
+                        guard let baseline = capture.samples().last,
+                              SpaceWheelDrawnPattern.offset(pixels: baseline.pixels, source: sidebar.spaceShown,
+                                  target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)) != nil else {
+                            throw SpaceWheelMotionCheck.Failure(description: "drawn_pattern_baseline source=\(sidebar.spaceShown) width=\(capture.width)")
+                        }
                     }
                 }
                 check.replayScheduled = true
-                let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.sidebar?.checkSampleSpaceWheelMotion() }
+                if !CommandLine.arguments.contains("--ararat-wheel-no-sampling") {
+                    let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.sidebar?.checkSampleSpaceWheelMotion() }
+                    }
+                    check.timer = timer
+                    RunLoop.main.add(timer, forMode: .common)
                 }
-                check.timer = timer
-                RunLoop.main.add(timer, forMode: .common)
                 let start = ProcessInfo.processInfo.systemUptime + 0.2
                 for input in inputs {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2 + input.time - first.time) { [weak sidebar, weak check] in

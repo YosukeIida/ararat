@@ -141,11 +141,19 @@ subject to the quarantine below.
 
 As of December 7, 2026, run `screen-space-wheel-motion-slow` and
 `screen-space-wheel-motion-quick` (the slow and quick two-finger wheel cases)
-under quarantine in every full VM gate. Only `no_late_jump` and the
+under quarantine in every full VM gate. Only `no_jump` and the
 report-only displayed-frame capture may fail. Any other failing condition in
-either case blocks the gate. Remove this paragraph
-once `swipeprep` has merged and its replacement display-link case passes in
-a full VM gate.
+either case blocks the gate. Remove this paragraph after both display-link cases pass ten
+consecutive runs each on develop.
+
+The wheel checks report a **presentation-layer approximation** of the spring.
+They corroborate the intended refresh cadence with the window's
+`CADisplayLink` timestamps and sample Core Animation presentation offsets.
+Jump limits use the spring's expected displacement over each observed
+interval. The check requires movement in the first sampled refresh slot
+after spring start and reports missed samples and suspected hitches
+separately. ScreenCaptureKit is an optional report-only diagnostic.
+Pass `--ararat-wheel-skip-drawn-capture` to omit it from timing runs.
 
 Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`

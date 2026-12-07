@@ -72,7 +72,7 @@ func wheelMotionReplayRejectsMalformedFields() {
 @Test @MainActor
 func wheelMotionCheckContinuesAfterDrawnFailuresAndGatesOnlyPresentationAndReplay() async throws {
     let check = SpaceWheelMotionCheck()
-    let presentation = ["first_frame_full_offset": true, "monotone_approach": true, "no_late_jump": true, "landed": true]
+    let presentation = ["first_frame_moving": true, "monotone_approach": true, "no_jump": true, "no_hitch": true, "landed": true]
     for message in ["drawn_pattern_baseline", "drawn_capture_frames count=0", "capture start denied"] {
         await check.prepareCapture { throw SpaceWheelMotionCheck.Failure(description: message) }
         #expect(check.captureError == message)
@@ -137,7 +137,7 @@ func wheelMotionCheckFinishesBeforeDeadlineWhenCaptureResponds(landed: Bool) asy
     check.sent = 1
     check.expected = 1
     check.switches = [.init(time: 1, source: 4, target: 3, pitch: 260)]
-    let presentation = ["first_frame_full_offset": true, "monotone_approach": true, "no_late_jump": true, "landed": landed]
+    let presentation = ["first_frame_moving": true, "monotone_approach": true, "no_jump": true, "no_hitch": true, "landed": landed]
     let drawnReport = ["frames": 12]
 
     let start = CaptureDeadline()
@@ -160,7 +160,7 @@ func wheelMotionCheckFinishesBeforeDeadlineWhenCaptureResponds(landed: Bool) asy
 @MainActor
 func wheelMotionCheckFinishesOnPresentationWhileCaptureIsSuspended(stage: String, landed: Bool) async throws {
     let check = SpaceWheelMotionCheck()
-    let presentation = ["first_frame_full_offset": true, "monotone_approach": true, "no_late_jump": true, "landed": landed]
+    let presentation = ["first_frame_moving": true, "monotone_approach": true, "no_jump": true, "no_hitch": true, "landed": landed]
     let suspended = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
     let deadline = CaptureDeadline()
     let inactiveDeadline = CaptureDeadline()
@@ -203,14 +203,13 @@ func wheelMotionCheckFinishesOnPresentationWhileCaptureIsSuspended(stage: String
 }
 
 @Test @MainActor
-func presentationGateRejectsTheEarlyStartCurveEvenWhenDrawnResultsAreAbsent() {
+func presentationGateRejectsAHeldFirstFrameEvenWhenDrawnResultsAreAbsent() {
     let check = SpaceWheelMotionCheck()
     check.sent = 1
     check.expected = 1
     check.switches = [.init(time: 0, source: 4, target: 3, pitch: 260)]
-    let partial = [(0.1, 100.0), (0.18, 60.0), (0.25, 0.0)].map { SpaceWheelMotionCurve.Frame(t: $0, offset: $1) }
-    let conditions = SpaceWheelMotionCurve.conditions(frames: partial, from: 260, pitch: 260)
+    let conditions = ["first_frame_moving": false, "monotone_approach": true, "no_jump": true, "no_hitch": true, "landed": true]
     let result = check.result(presentation: conditions, drawnReport: [:])
     #expect(!result.ok)
-    #expect((result.values["failed_conditions"] as? [String])?.contains("first_frame_full_offset") == true)
+    #expect((result.values["failed_conditions"] as? [String]) == ["first_frame_moving"])
 }
