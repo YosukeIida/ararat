@@ -28,7 +28,7 @@ final class SplitFocusCheck {
     waitCount += 1
   }
   func diagnostics(screen: Bool) -> [String: Any] {
-    let required = Self.names + (screen ? ["sidebar_pane_input", "capture_a", "capture_b", "capture_frozen", "capture_release"] : [])
+    let required = Self.names + (screen ? ["sidebar_pane_input", "command_panel_pane_input", "capture_a", "capture_b", "capture_frozen", "capture_release"] : [])
     return ["conditions": Dictionary(uniqueKeysWithValues: required.map { ($0, conditions[$0] == true) }),
             "failed_conditions": required.filter { conditions[$0] != true }, "wait": waitName, "images": images, "presses": presses, "observations": observations]
   }
@@ -161,7 +161,36 @@ extension Runtime {
       browserCheckPhase = 72
     case 72:
       guard snapshot.selectedId == "close-split-b", host.activeItemId() == "close-split-b" else { wait("sidebar select b"); return }
+      if check.conditions["command_panel_pane_input"] != true {
+        guard let page = tabs.first(where: { $0.itemId == "close-split-b" })?.view,
+              let responder = window.firstResponder as? NSView, responder === page || responder.isDescendant(of: page) else { wait("pane b first responder"); return }
+        openCommandBar(.newTab)
+        browserCheckPhase = 73
+        return
+      }
       key(true); browserCheckPhase = 8
+    case 73:
+      guard let presenter = commandPresenter, let target = tabs.first(where: { $0.itemId == "close-split-a" }) else { fail("open command panel for pane A"); return }
+      guard presenter.panel.isKeyWindow else { wait("command panel key"); return }
+      // The controller normally closes the panel before dispatching a suggestion.
+      presenter.onCommit(Suggestion(title: target.title, subtitle: "", url: target.url, key: nil,
+                                    target: .tab(id: "close-split-a", spaceId: nil), score: 0), .newTab, false)
+      browserCheckPhase = 74
+    case 74:
+      guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a" else { wait("command panel select a"); return }
+      guard commandPresenter?.panel.isKeyWindow == true else { fail("command panel lost key during pane switch"); return }
+      keyboardSend(host, command: "", key: "\u{1b}", code: 53, flags: [], screen: true)
+      browserCheckPhase = 75
+    case 75:
+      guard commandPresenter == nil, CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("close command panel"); return }
+      keyboardSend(host, command: "", key: "k", code: 40, flags: [], screen: true)
+      browserCheckPhase = 76
+    case 76:
+      guard tabs.first(where: { $0.itemId == "close-split-a" })?.title == "Split input: jk" else { wait("typing in pane a after command panel"); return }
+      check.mark("command_panel_pane_input")
+      guard let target = tabs.first(where: { $0.itemId == "close-split-b" }) else { fail("missing pane B"); return }
+      adapter.select(id: "close-split-b", url: target.url, wholeSplit: false)
+      browserCheckPhase = 72
     case 8:
       guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a" else {
         wait("next wraps")

@@ -284,6 +284,10 @@ static void PostExtensionRemoval(void (^completion)(NSString*, NSString*), NSStr
 }
 
 namespace {
+bool IsActiveForTabFocus(NSWindow* window) {
+  return NSApp.isActive && (window.isMainWindow || window.isKeyWindow);
+}
+
 bool CanRemoveExtension(Profile* profile, const extensions::Extension* extension) {
   if (!profile || !extension || extensions::Manifest::IsComponentLocation(extension->location())) return false;
   auto* system = extensions::ExtensionSystem::Get(profile);
@@ -4471,8 +4475,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
   NSWindow* window = self.window;
   NSView* view = contents->GetNativeView().GetNativeNSView();
-  if (!NSApp.isActive || !window.isVisible ||
-      !(window.isMainWindow || window.isKeyWindow) || view.window != window) return;
+  if (!IsActiveForTabFocus(window) || !window.isVisible || view.window != window) return;
 
   NSResponder* responder = window.firstResponder;
   if (window.attachedSheet || [responder isKindOfClass:NSTextView.class] ||
@@ -4648,9 +4651,11 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     focus_contents_ =
         active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
     restore_tab_focus_ = active && !same_split;
-    if (same_split && self.window.isKeyWindow) {
+    // Chromium hands off focus within a split independently of tab focus restoration.
+    NSWindow* window = self.window;
+    if (same_split && IsActiveForTabFocus(window) && window.isVisible) {
       auto* view = previous->GetRenderWidgetHostView();
-      if (view && view->GetNativeView().GetNativeNSView() == self.window.firstResponder)
+      if (view && view->GetNativeView().GetNativeNSView() == window.firstResponder)
         active->Focus();
     }
   }

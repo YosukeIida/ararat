@@ -138,6 +138,8 @@ has yet to post an event.
 
 `screen-keyboard` checks that the successor tab's renderer gains focus after
 closing the active tab. The check waits for focus before requesting fullscreen.
+`screen-split-focus` checks that typing reaches the newly selected pane after a
+sidebar selection and after closing a command panel that stayed key during the switch.
 
 For the interactive check, open two pages with autofocus inputs. Switch tabs
 and type without clicking the page. Return to the first tab and verify that
