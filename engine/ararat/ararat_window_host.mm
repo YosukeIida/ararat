@@ -1805,7 +1805,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL workspace_page_hidden_;
   BOOL workspace_remote_;
   base::WeakPtr<content::WebContents> focus_contents_;
-  bool restore_tab_focus_ = false;
+  BOOL restore_tab_focus_;
   NSMutableDictionary<NSValue*, ARTab*>* tabs_;
   NSSet<NSString*>* dimmed_dialog_tabs_;
   NSDictionary<NSString*, NSValue*>* split_frames_;
@@ -4482,7 +4482,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
 
   auto* focus = ChromeWebContentsViewFocusHelper::FromWebContents(contents);
-  // RequestFocus on an inactive Views widget may make its window key ahead of the command panel.
+  // RequestFocus on an inactive Views widget can steal key from the command panel.
   if (!window.isKeyWindow && focus && focus->GetStoredFocus()) return;
   restore_tab_focus_ = false;
   if (!focus || !focus->RestoreFocus()) contents->Focus();
@@ -4642,7 +4642,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (!card || split_frozen_) [self refreshPageDialogDims];
   active = [self presentedActiveContents];
   if (active != focus_contents_.get()) {
-    focus_contents_ = active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
+    focus_contents_ =
+        active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
     restore_tab_focus_ = active != nullptr;
   }
   [self restorePresentedTabFocus];
