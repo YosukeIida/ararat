@@ -134,6 +134,22 @@ records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
 
+## Tab focus
+
+`screen-keyboard` checks that the successor tab's renderer gains focus after
+closing the active tab. The check waits for focus before requesting fullscreen.
+
+For the interactive check, open two pages with autofocus inputs. Switch tabs
+and type without clicking the page. Return to the first tab and verify that
+typing resumes in its input. Repeat in a private window. In Little Window,
+open a page with an autofocus input and verify that it accepts typing on arrival.
+
+Switch the selected tab while the Find bar owns the keyboard and verify that
+typing still edits the Find query. Repeat with the command bar and with the
+sidebar URL button's Edit URL mode. While each editor is open, keep it open
+across the switch and verify that the next keystroke reaches that editor.
+Dismiss the panel and verify that subsequent typing reaches the selected page.
+
 ## Live-alert verification
 
 On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),

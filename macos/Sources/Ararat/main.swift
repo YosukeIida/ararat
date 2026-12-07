@@ -6580,7 +6580,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard host.tabs().count == 1, host.activeItemId() == browserCheckSeedID else { return }
       if screen {
         guard CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow) else { return }
-        tab.focusCheckPage()
         guard host.checkFullscreenState()["view_focused"] as? Bool == true else { return }
       }
       keyboardResults["close"] = true

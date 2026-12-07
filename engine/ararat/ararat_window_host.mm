@@ -97,6 +97,7 @@
 #include "chrome/browser/chrome_browser_application_mac.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
+#include "chrome/browser/ui/views/tab_contents/chrome_web_contents_view_focus_helper.h"
 #include "components/sessions/core/serialized_user_agent_override.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
@@ -1532,6 +1533,7 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 
 @interface ARWindowHost (TabState)
 - (void)updateActive:(BOOL)active;
+- (void)restorePresentedTabFocus;
 - (void)stripChanged:(const TabStripModelChange&)change selection:(const TabStripSelectionChange&)selection strip:(TabStripModel*)strip;
 - (void)normalizeChromeSplit:(split_tabs::SplitTabId)splitId;
 - (NSDictionary*)stripSnapshot:(BOOL)consumeNavigation;
@@ -1802,6 +1804,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   SavedFaviconObservations saved_favicon_observations_;
   BOOL workspace_page_hidden_;
   BOOL workspace_remote_;
+  base::WeakPtr<content::WebContents> focus_contents_;
+  bool restore_tab_focus_ = false;
   NSMutableDictionary<NSValue*, ARTab*>* tabs_;
   NSSet<NSString*>* dimmed_dialog_tabs_;
   NSDictionary<NSString*, NSValue*>* split_frames_;
@@ -1841,6 +1845,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSUInteger devtools_hook_count_;
   id became_key_observer_;
   id resigned_key_observer_;
+  id app_became_active_observer_;
   std::unique_ptr<ExtensionPopupCheck> extension_popup_check_;
   NSString* extension_popup_storage_;
   base::OnceClosure check_chooser_close_;
@@ -2159,10 +2164,16 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     }];
     became_key_observer_ = [NSNotificationCenter.defaultCenter
         addObserverForName:NSWindowDidBecomeKeyNotification object:self.window queue:nil
-        usingBlock:^(NSNotification*) { [host updateActive:YES]; }];
+        usingBlock:^(NSNotification*) {
+          [host updateActive:YES];
+          [host restorePresentedTabFocus];
+        }];
     resigned_key_observer_ = [NSNotificationCenter.defaultCenter
         addObserverForName:NSWindowDidResignKeyNotification object:self.window queue:nil
         usingBlock:^(NSNotification*) { [host updateActive:NO]; }];
+    app_became_active_observer_ = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSApplicationDidBecomeActiveNotification object:NSApp queue:nil
+        usingBlock:^(NSNotification*) { [host restorePresentedTabFocus]; }];
     closing_all_subscription_ = chrome::AddClosingAllBrowsersCallback(
         base::BindRepeating(^(bool closing) {
           ARWindowHost* strong_host = host;
@@ -2193,6 +2204,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   [ReportingHosts() removeObject:self];
   if (became_key_observer_) [NSNotificationCenter.defaultCenter removeObserver:became_key_observer_];
   if (resigned_key_observer_) [NSNotificationCenter.defaultCenter removeObserver:resigned_key_observer_];
+  if (app_became_active_observer_)
+    [NSNotificationCenter.defaultCenter removeObserver:app_became_active_observer_];
 }
 
 - (void)updateActive:(BOOL)active {
@@ -4448,6 +4461,33 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return active;
 }
 
+- (void)restorePresentedTabFocus {
+  if (!restore_tab_focus_ || core_->closing() || core_->closed() ||
+      closing_all_ || closing_window_ || !browser_ ||
+      browser_->GetTabStripModel()->closing_all()) return;
+  auto* contents = focus_contents_.get();
+  if (!contents || contents != [self presentedActiveContents] ||
+      contents->GetVisibility() != content::Visibility::VISIBLE) return;
+
+  NSWindow* window = self.window;
+  NSView* view = contents->GetNativeView().GetNativeNSView();
+  if (!NSApp.isActive || !window.isVisible ||
+      !(window.isMainWindow || window.isKeyWindow) || view.window != window) return;
+
+  NSResponder* responder = window.firstResponder;
+  if (window.attachedSheet || [responder isKindOfClass:NSTextView.class] ||
+      [responder isKindOfClass:NSTextField.class]) {
+    restore_tab_focus_ = false;
+    return;
+  }
+
+  auto* focus = ChromeWebContentsViewFocusHelper::FromWebContents(contents);
+  // RequestFocus on an inactive Views widget may make its window key ahead of the command panel.
+  if (!window.isKeyWindow && focus && focus->GetStoredFocus()) return;
+  restore_tab_focus_ = false;
+  if (!focus || !focus->RestoreFocus()) contents->Focus();
+}
+
 - (BOOL)refreshWorkspaceTitleFrom:(BrowserWindowInterface*)source {
   id<ARWindowHostDelegate> delegate = self.delegate;
   if (core_->popup() || ![delegate respondsToSelector:@selector(windowHost:windowTitleForPresentedPage:)]) return NO;
@@ -4600,6 +4640,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     [card addSubview:page_position_view_ positioned:NSWindowAbove relativeTo:nil];
   [self positionPage];
   if (!card || split_frozen_) [self refreshPageDialogDims];
+  active = [self presentedActiveContents];
+  if (active != focus_contents_.get()) {
+    focus_contents_ = active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
+    restore_tab_focus_ = active != nullptr;
+  }
+  [self restorePresentedTabFocus];
 }
 
 - (void)positionPage {
