@@ -4641,10 +4641,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   [self positionPage];
   if (!card || split_frozen_) [self refreshPageDialogDims];
   active = [self presentedActiveContents];
-  if (active != focus_contents_.get()) {
+  auto* previous = focus_contents_.get();
+  if (active != previous) {
+    const bool same_split = active && card && previous && split_frames_.count &&
+        [self isVisibleSplitTab:tabs_[[NSValue valueWithPointer:previous]]];
     focus_contents_ =
         active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
-    restore_tab_focus_ = active != nullptr;
+    restore_tab_focus_ = active && !same_split;
   }
   [self restorePresentedTabFocus];
 }

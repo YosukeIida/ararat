@@ -5457,6 +5457,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       }
       let modeOK = screen
         ? keyboardResults["command_ime"] as? Bool == true && keyboardResults["find_ime_escape"] as? Bool == true &&
+          keyboardResults["selected_tab_input"] as? Bool == true && keyboardResults["selected_tab_command_bar_input"] as? Bool == true &&
           keyboardResults["devtools_find"] as? Bool == true && keyboardResults["fullscreen_command_marked_escape"] as? Bool == true &&
           keyboardResults["fullscreen_find_marked_escape"] as? Bool == true && keyboardResults["core_menu_shortcut"] as? Bool == true &&
           keyboardResults["core_menu_library"] as? Bool == true && keyboardResults["core_menu_reset_width"] as? Bool == true &&
@@ -5498,6 +5499,15 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardResults["error"] = reason
       keyboardResults["phase"] = browserCheckPhase
       finishBrowserCheck(ok: false, values: keyboardResults)
+    }
+    func readEditValue(_ target: any ARTabAPI) -> String? {
+      if let result = keyboardScriptResult {
+        keyboardScriptResult = nil
+        if let state = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any],
+           let value = state["value"] as? String { return value }
+      }
+      keyboardRead(target, script: 0)
+      return nil
     }
     func capture(_ name: String) {
       guard screen else { return }
@@ -6004,6 +6014,51 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
             let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == row.id }),
             host.activeItemId() == row.id, !other.isLoading else { return }
       keyboardFindOtherItem = row.id
+      guard let seed = browserCheckSeedID else { fail("tab suggestion seed"); return }
+      if screen {
+        guard let adapter else { fail("missing adapter for tab selection"); return }
+        adapter.select(id: seed, url: baseURL, wholeSplit: false)
+        browserCheckPhase = 1553
+      } else {
+        browserCheckPhase = 1558
+      }
+    case 1553:
+      guard host.activeItemId() == browserCheckSeedID,
+            host.checkPagePresentation(tab.liveId)["presented"] as? Bool == true,
+            CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
+      keyboardSend(host, command: "", key: "j", code: 38, flags: [], screen: true)
+      browserCheckPhase = 1554
+    case 1554:
+      guard readEditValue(tab)?.contains("j") == true else { return }
+      keyboardResults["selected_tab_input"] = true
+      openCommandBar(.newTab)
+      guard commandPresenter?.panel.isKeyWindow == true, let adapter else { fail("open command bar before tab selection"); return }
+      adapter.select(id: keyboardFindOtherItem, url: baseURL + "?find-second", wholeSplit: false)
+      browserCheckPhase = 1555
+    case 1555:
+      guard host.activeItemId() == keyboardFindOtherItem,
+            let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == keyboardFindOtherItem }),
+            host.checkPagePresentation(other.liveId)["presented"] as? Bool == true else { return }
+      guard let presenter = commandPresenter, presenter.panel.isKeyWindow,
+            let editor = presenter.view.field.currentEditor() as? NSTextView,
+            presenter.panel.firstResponder === editor else { fail("command bar lost focus during tab selection"); return }
+      keyboardSend(host, command: "", key: "k", code: 40, flags: [], screen: true)
+      guard editor.string == "k" else { fail("typing missed command bar after tab selection"); return }
+      keyboardSend(host, command: "", key: "\u{1b}", code: 53, flags: [], screen: true)
+      browserCheckPhase = 1556
+    case 1556:
+      guard commandPresenter == nil, host.activeItemId() == keyboardFindOtherItem,
+            CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
+      keyboardSend(host, command: "", key: "z", code: 6, flags: [], screen: true)
+      browserCheckPhase = 1557
+    case 1557:
+      guard let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == keyboardFindOtherItem }),
+            let value = readEditValue(other) else { return }
+      guard !value.contains("k") else { fail("command bar key reached selected page"); return }
+      guard value.contains("z") else { return }
+      keyboardResults["selected_tab_command_bar_input"] = true
+      browserCheckPhase = 1558
+    case 1558:
       guard let seed = browserCheckSeedID else { fail("tab suggestion seed"); return }
       openCommandBar(.newTab)
       guard let bar = commandPresenter?.controller else { fail("tab suggestion panel"); return }
