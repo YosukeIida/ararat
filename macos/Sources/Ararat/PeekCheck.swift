@@ -13,7 +13,8 @@ final class PeekCheck {
     private let host: any ARWindowHostAPI
     private var focusWaits: [[String: Any]] = []
     private var focusAtTimeout: [String: Any]?
-    private var blankRoutes: [[String: Any]] = []
+    private var routeTraces: [[String: Any]] = []
+    private var resizeTrace: [String: Any]?
     private var keyWindowTimedOut = false
 
     private init(host: any ARWindowHostAPI) {
@@ -36,7 +37,10 @@ final class PeekCheck {
                                        values: ["conditions": conditions, "error": errorMessage as Any? ?? NSNull(),
                                                 "inactive_pinned_split_click": inactivePinnedSplitClick as Any? ?? NSNull(),
                                                 "focus_waits": focusWaits, "focus_at_timeout": focusAtTimeout as Any? ?? NSNull(),
-                                                "blank_routes": blankRoutes, "overlay_error": overlayError as Any? ?? NSNull(),
+                                                "blank_routes": routeTraces.filter { $0["case"] as? String != "same" },
+                                                "same_site_route": routeTraces.first { $0["case"] as? String == "same" } as Any? ?? NSNull(),
+                                                "resize_trace": resizeTrace as Any? ?? NSNull(),
+                                                "overlay_error": overlayError as Any? ?? NSNull(),
                                                 "overlay_focus_at_timeout": overlayFocusAtTimeout as Any? ?? NSNull(),
                                                 "presentation_error": presentationError as Any? ?? NSNull()],
                                        keyWindowTimedOut: keyWindowTimedOut)
@@ -207,11 +211,52 @@ final class PeekCheck {
         }
         func pageBounds() -> NSRect { container.pageCard.convert(container.pageCard.bounds, to: nil) }
         let savedFrame = window.frame
-        window.setFrame(savedFrame.insetBy(dx: 24, dy: 20), display: true)
+        func resizeState() -> (windowChanged: Bool, aligned: Bool, hitPreview: Bool) {
+            (window.frame.size != savedFrame.size, overlay.convert(overlay.bounds, to: nil) == pageBounds(),
+             hits(view, at: pagePoint(view, y: 25)))
+        }
+        func resizeSnapshot() -> [String: Any] {
+            let state = resizeState()
+            let point = pagePoint(view, y: 25)
+            return [
+                "window_size_changed": state.windowChanged, "peek_matches_page": state.aligned, "hit_preview": state.hitPreview,
+                "window_frame": runtime.rectFields(window.frame), "root_bounds": runtime.rectFields(root.bounds),
+                "page_frame": runtime.rectFields(pageBounds()),
+                "veil_frame": runtime.rectFields(overlay.convert(overlay.bounds, to: nil)),
+                "preview_frame": runtime.rectFields(view.convert(view.bounds, to: nil)),
+                "click_point": ["x": point.x, "y": point.y], "hit_chain": hitChain(from: root.hitTest(point)),
+            ]
+        }
+        let beforeResize = resizeSnapshot()
+        let minimum = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+        var target = savedFrame.insetBy(dx: 24, dy: 20)
+        target.size = NSSize(width: max(target.width, minimum.width), height: max(target.height, minimum.height))
+        window.setFrame(target, display: true)
         defer { window.setFrame(savedFrame, display: true) }
-        try await wait("resized Peek aligned to page and still receives input") {
-            window.frame.size != savedFrame.size && overlay.convert(overlay.bounds, to: nil) == pageBounds() &&
-                hits(view, at: pagePoint(view, y: 25))
+        do {
+            let titlePrefix = "peek-layers:"
+            var nativeHitBeforeClick: Bool?
+            defer {
+                resizeTrace = ["before": beforeResize, "requested_window_frame": runtime.rectFields(target),
+                               "after": resizeSnapshot(), "hit_preview_before_click": nativeHitBeforeClick as Any? ?? NSNull(),
+                               "mouse_down_target": preview.title.hasPrefix(titlePrefix) ?
+                                   String(preview.title.dropFirst(titlePrefix.count)) : NSNull() as Any]
+            }
+            try await wait("resized Peek aligned to page") {
+                let state = resizeState()
+                return state.windowChanged && state.aligned
+            }
+            do {
+                try await wait("resized Peek native hit") { resizeState().hitPreview }
+            } catch is CheckError {
+                // The DOM probe can distinguish a native hit-test mismatch from lost input.
+            }
+            nativeHitBeforeClick = resizeState().hitPreview
+            try click(view, y: 25)
+            try await wait("resized Peek received the probe mouse-down") {
+                runtime.peek.checkPresented?.liveId == preview.liveId && preview.title == "peek-layers:button#resize"
+            }
+            guard nativeHitBeforeClick == true else { throw CheckError(description: "Resized Peek failed native hit test") }
         }
         conditions["peek_resize"] = true
 
@@ -266,8 +311,8 @@ final class PeekCheck {
         host.findAction("close", text: "", selection: NSRange(location: 0, length: 0), liveId: preview.liveId, profile: host.profileDirectory())
         try await wait("Find closed with Peek still open") { find.isHidden && runtime.peek.checkPresented?.liveId == preview.liveId }
 
-        for (name, y, code, character) in [("javascript_alert", 24.0, UInt16(36), "\r"),
-                                           ("permission_bubble", 67.0, UInt16(53), "\u{1b}")] {
+        for (name, y, code, character) in [("javascript_alert", 64.0, UInt16(36), "\r"),
+                                           ("permission_bubble", 104.0, UInt16(53), "\u{1b}")] {
             let existingWindows = window.childWindows ?? []
             try click(view, y: y)
             var dialog: NSWindow?
@@ -340,13 +385,11 @@ final class PeekCheck {
             }
         }
 
-        let blankCases: [(String, NSEvent.ModifierFlags)] = [("blank", []), ("shift-blank", .shift)]
-        for (name, flags) in blankCases {
-            let tab = try await fixture(name)
-            let destination = (flags.contains(.shift) ? base : remote) + name
+        func traceClick(_ name: String, from tab: any ARTabAPI, to destination: String, flags: NSEvent.ModifierFlags = [],
+                        milestone: String, until ready: () -> Bool) async throws {
             let existing = Set(tabs(host).map(\.liveId))
             let childCount = runtime.children.count
-            let requestCount = fixtureServer.peekBlankRequests().count
+            let requestCount = fixtureServer.peekRouteRequests().count
             var beforeClick = focusSnapshot(window: window, tab: tab)
             var clickPoint: NSPoint?
             var clickHit: [String] = []
@@ -374,28 +417,37 @@ final class PeekCheck {
                 result["peek"] = preview as Any? ?? NSNull()
                 result["click_point"] = clickPoint.map { ["x": $0.x, "y": $0.y] } as Any? ?? NSNull()
                 result["click_hit"] = clickHit
-                result["fixture_requests"] = Array(fixtureServer.peekBlankRequests().dropFirst(requestCount))
+                result["fixture_requests"] = Array(fixtureServer.peekRouteRequests().dropFirst(requestCount))
                 return result
             }
-            do {
-                defer { blankRoutes.append(snapshot()) }
-                try await waitForFocus("\(name) fixture rendered", tab: { tab }) {
-                    Self.fixtureFocus(tab.title).documentHasFocus != nil
-                }
-                beforeClick = focusSnapshot(window: window, tab: tab)
-                beforeClick["title"] = tab.title
-                if let point = tab.view.map({ pagePoint($0, y: 70) }) {
-                    clickPoint = point
-                    var hit = window.contentView?.hitTest(point)
-                    while let view = hit {
-                        clickHit.append(NSStringFromClass(type(of: view)))
-                        hit = view.superview
+            defer { routeTraces.append(snapshot()) }
+            try await waitForFocus("\(name) fixture rendered", tab: { tab }) {
+                Self.fixtureFocus(tab.title).documentHasFocus != nil
+            }
+            beforeClick = focusSnapshot(window: window, tab: tab)
+            beforeClick["title"] = tab.title
+            if let point = tab.view.map({ pagePoint($0, y: 70) }) {
+                clickPoint = point
+                clickHit = hitChain(from: window.contentView?.hitTest(point))
+            }
+            try click(tab.view, y: 70, flags: flags)
+            try await wait(milestone, onTimeout: snapshot) { ready() }
+            if name == "same" {
+                try await wait("same-site trusted link click recorded", onTimeout: snapshot) {
+                    fixtureServer.peekRouteRequests().dropFirst(requestCount).contains {
+                        $0.hasPrefix("POST /peek/route-click?mode=same&target=link&trusted=true&")
                     }
                 }
-                try click(tab.view, y: 70, flags: flags)
-                try await wait("Peek \(destination)", onTimeout: snapshot) {
-                    runtime.peek.checkPresented?.url == destination && runtime.peek.checkPresented?.readyForFocus == true
-                }
+            }
+        }
+
+        let blankCases: [(String, NSEvent.ModifierFlags)] = [("blank", []), ("shift-blank", .shift)]
+        for (name, flags) in blankCases {
+            let tab = try await fixture(name)
+            let destination = (flags.contains(.shift) ? base : remote) + name
+            let existing = Set(tabs(host).map(\.liveId))
+            try await traceClick(name, from: tab, to: destination, flags: flags, milestone: "Peek \(destination)") {
+                runtime.peek.checkPresented?.url == destination && runtime.peek.checkPresented?.readyForFocus == true
             }
             guard host.activeItemId() == tab.itemId, tab.url == base + "route?case=" + name,
                   Set(tabs(host).map(\.liveId)) == existing else {
@@ -428,8 +480,13 @@ final class PeekCheck {
             let tab = try await fixture(name, pin: name != "today")
             let count = tabs(host).count
             let expected = (name == "same" ? base : remote) + name
-            try click(tab.view, y: 70)
-            try await wait("ordinary navigation for \(name)") { !tab.isLoading && tab.url == expected }
+            let milestone = "ordinary navigation for \(name)"
+            if name == "same" {
+                try await traceClick(name, from: tab, to: expected, milestone: milestone) { !tab.isLoading && tab.url == expected }
+            } else {
+                try click(tab.view, y: 70)
+                try await wait(milestone) { !tab.isLoading && tab.url == expected }
+            }
             conditions[name + "_stays_in_source"] = runtime.peek.checkPresented == nil &&
                 tabs(host).count == count && host.activeItemId() == tab.itemId
         }
@@ -541,9 +598,9 @@ final class PeekCheck {
             let pending = base.replacingOccurrences(of: "/peek/", with: "/switcher/slow?peek=" + name)
             try await wait("pending load for \(name)") { runtime.peek.checkPresented?.url == pending }
             guard let live = runtime.peek.checkPresented?.liveId else { throw CheckError(description: "Missing pending Peek") }
-            runtime.peek.checkOpenAsTab()
-            guard runtime.peek.checkPromoting else { throw CheckError(description: "Pending Peek did not begin promotion") }
             if name == "stale" {
+                runtime.peek.promote()
+                guard runtime.peek.checkPromoting else { throw CheckError(description: "Pending Peek did not begin promotion") }
                 // Advance the selection in the same turn so the workspace callback cannot win the race.
                 runtime.selectionGeneration += 1
                 runtime.adapter?.close(id: item, archive: true)
@@ -559,13 +616,20 @@ final class PeekCheck {
                         !tabs(host).contains { $0.liveId == live || $0.url == pending }
                 }
             } else {
+                runtime.peek.checkOpenAsTab()
+                runtime.peek.checkOpenAsTab()
                 try await wait("same loading WebContents at the top of Today") {
                     let matches = tabs(host).filter { $0.liveId == live || $0.url == pending }
                     guard matches.count == 1, let promoted = matches.first,
-                          promoted.liveId == live, promoted.isLoading, let row = promoted.itemId else { return false }
-                    let space = runtime.snapshot.spaces.first { $0.id == runtime.snapshot.shownSpaceId }
-                    return space?.today.first?.id == row && space?.today.filter { $0.url == pending }.count == 1 &&
-                        host.activeItemId() == row && runtime.peek.checkPresented == nil
+                          promoted.liveId == live, promoted.url == pending, promoted.isLoading, let row = promoted.itemId,
+                          host.activeItemId() == row, runtime.peek.checkPresented == nil,
+                          let workspace = runtime.workspace else { return false }
+                    let latest = await withCheckedContinuation { continuation in
+                        workspace.snapshot { continuation.resume(returning: try? $0.get()) }
+                    }
+                    guard let latest, let space = latest.spaces.first(where: { $0.id == latest.shownSpaceId }) else { return false }
+                    return space.today.first?.id == row && latest.spaces.flatMap(\.today).filter { $0.url == pending }.count == 1 &&
+                        space.today.contains { $0.id == item && $0.url == url } && !latest.archive.contains { $0.url == pending }
                 }
             }
             conditions[name + "_promotion"] = true
@@ -794,6 +858,16 @@ final class PeekCheck {
 
     private func pagePoint(_ view: NSView, y: CGFloat) -> NSPoint {
         view.convert(NSPoint(x: 70, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
+    }
+
+    private func hitChain(from hit: NSView?) -> [String] {
+        var chain: [String] = []
+        var current = hit
+        while let view = current {
+            chain.append(NSStringFromClass(type(of: view)))
+            current = view.superview
+        }
+        return chain
     }
 
     private func click(_ view: NSView?, y: CGFloat, flags: NSEvent.ModifierFlags = [], right: Bool = false) throws {

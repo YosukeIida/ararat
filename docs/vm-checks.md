@@ -164,7 +164,7 @@ of a split.
 `focus_at_timeout` records the state when a wait times out. Both report
 `key_window`, the AppKit `first_responder` class, and
 `renderer_view_focused` (whether the target tab's native page view or a
-descendant is first responder). The input, Enter and `_blank` fixtures also report
+descendant is first responder). The input, Enter, `_blank` and same-site fixtures also report
 `document_has_focus` and `active_element_is_source` as separate values from
 the fixture title. The check waits for the rendered fixture title before
 clicking. `mouse_down_target` records the element that last received a
@@ -172,9 +172,13 @@ DOM `mousedown`. Missing observations are JSON null. A key-window timeout
 also includes the shared `window_focus_at_failure` and `post_event_access`
 diagnostics.
 
-`blank_routes` records the rendered source and its native click target, the
-fixture's click and destination requests, the original and active strip tabs,
-any new tabs or windows, and the Peek URL and first paint.
+`blank_routes` and `same_site_route` record the rendered source and its native
+click target, the fixture's click and destination requests, the original and
+active strip tabs, any new tabs or windows, and the Peek URL and first paint.
+`resize_trace` records the requested window frame, the geometry and native hit
+before and after resizing, and the DOM element that received the probe click.
+The pending-load promotion check invokes Open as Tab twice and verifies that
+there is one live tab and one persisted Today row for the destination.
 
 On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that

@@ -56,7 +56,9 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/webauthn", "runCreate"),
         ("/peek/source", "observeFocus('peek-source', source)"),
         ("/peek/route?case=keyboard", "observeFocus('peek-link', link)"),
-        ("/peek/route?case=blank", "observeFocus('peek-blank', link)"),
+        ("/peek/route?case=blank", "'peek-blank', link)"),
+        ("/peek/route?case=same", "navigator.sendBeacon('/peek/route-click?'"),
+        ("/peek/layers", "id=\"resize\""),
         ("/peek/layers", "requestMIDIAccess({sysex: true})"),
     ] {
         let (http, body) = try await response(path)
@@ -64,15 +66,19 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(body.contains(marker))
     }
 
-    var click = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)/peek/route-click?target=link")))
+    let clickPath = "/peek/route-click?mode=same&target=link&trusted=true"
+    var click = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)\(clickPath)")))
     click.httpMethod = "POST"
     let (_, receipt) = try await session.data(for: click)
     #expect((receipt as? HTTPURLResponse)?.statusCode == 204)
     let (destination, _) = try await response("/peek/blank", host: "localhost")
     #expect(destination.statusCode == 200)
-    #expect(server.peekBlankRequests().map { $0.lowercased() } == [
-        "post /peek/route-click?target=link http/1.1 host: 127.0.0.1:\(port)",
+    let (sameSite, _) = try await response("/peek/same")
+    #expect(sameSite.statusCode == 200)
+    #expect(server.peekRouteRequests().map { $0.lowercased() } == [
+        "post \(clickPath) http/1.1 host: 127.0.0.1:\(port)",
         "get /peek/blank http/1.1 host: localhost:\(port)",
+        "get /peek/same http/1.1 host: 127.0.0.1:\(port)",
     ])
 
     let (query, queryBody) = try await response("/autofill?submitted=address")

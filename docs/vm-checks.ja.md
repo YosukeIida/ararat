@@ -113,13 +113,16 @@ C1では，ベールが分割した両方のペインを覆うことも確認す
 `focus_at_timeout` は待機がタイムアウトした時点の状態を記録する．いずれもキーウィンドウの有無を
 `key_window`，AppKitのファーストレスポンダーのクラスを `first_responder`，対象タブの
 ネイティブページビューかその子孫がファーストレスポンダーかを `renderer_view_focused` に記録する．
-入力欄，Enter，`_blank` の試験ページは，タイトルを介して `document_has_focus` と
+入力欄，Enter，`_blank`，同一サイト遷移の試験ページは，タイトルを介して `document_has_focus` と
 `active_element_is_source` を個別に返す．描画後の試験ページのタイトルを確認してからクリックする．
 `mouse_down_target` はDOMの `mousedown` を最後に受け取った要素を記録する．観測値を取得できない項目はJSONのnullとする．
 キーウィンドウ待ちのタイムアウトには，共通の `window_focus_at_failure` と `post_event_access` も含まれる．
 
-`blank_routes` には，描画済みの元ページとクリックを受けたネイティブビュー，試験ページからのクリックと遷移先の通信，
+`blank_routes` と `same_site_route` には，描画済みの元ページとクリックを受けたネイティブビュー，試験ページからのクリックと遷移先の通信，
 元タブとアクティブタブ，新しいタブやウィンドウ，PeekのURLと初回描画の状態を記録する．
+`resize_trace` には，指定したウィンドウの矩形，リサイズ前後の各ビューの矩形とネイティブのヒット判定，
+クリックを受けたDOM要素を記録する．読み込み中の昇格では「Open as Tab」を2回実行し，
+遷移先のライブタブとTodayに保存された行がそれぞれ1つであることを確認する．
 
 C1の `inactive_pinned_split_click` には，ピン留めした分割の非アクティブなペインで
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．

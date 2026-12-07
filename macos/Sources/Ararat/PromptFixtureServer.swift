@@ -10,7 +10,7 @@ final class PromptFixtureServer {
   private var resumeAllowed = false
   private var pendingConnections: [NWConnection] = []
   private var pendingPeekDownload: (() -> Void)?
-  private var peekBlankTraffic: [String] = []
+  private var peekRouteTraffic: [String] = []
 
   init(tracePasswordPrompt: Bool = false) throws {
     self.tracePasswordPrompt = tracePasswordPrompt
@@ -109,14 +109,6 @@ final class PromptFixtureServer {
       if (mode === 'blank' || mode === 'shift-blank' || mode === 'off-shift') {
         link.href = mode === 'shift-blank' ? '/peek/shift-blank' : otherSite + mode
         link.target = '_blank'
-        if (mode !== 'off-shift') {
-          observeFocus('peek-blank', link)
-          document.addEventListener('click', event => {
-            const fields = new URLSearchParams({mode, target: event.target.id || event.target.localName,
-              trusted: event.isTrusted, href: link.href, disposition: link.target})
-            navigator.sendBeacon('/peek/route-click?' + fields)
-          }, true)
-        }
       } else if (mode === 'meeting') {
         link.href = 'https://meet.google.com/abc-defg-hij'
       } else if (mode === 'synthetic' || mode === 'popup') {
@@ -146,6 +138,14 @@ final class PromptFixtureServer {
         link.href = '/peek/' + mode
         if (mode === 'layers') observeFocus('peek-link', link)
       }
+      if (mode === 'blank' || mode === 'shift-blank' || mode === 'same') {
+        observeFocus(mode === 'same' ? 'peek-link' : 'peek-blank', link)
+        document.addEventListener('click', event => {
+          const fields = new URLSearchParams({mode, target: event.target.id || event.target.localName,
+            trusted: event.isTrusted, href: link.href, disposition: link.target})
+          navigator.sendBeacon('/peek/route-click?' + fields)
+        }, true)
+      }
     </script>
     """
 
@@ -153,7 +153,7 @@ final class PromptFixtureServer {
     queue.sync { (suggestions, searches) }
   }
 
-  func peekBlankRequests() -> [String] { queue.sync { peekBlankTraffic } }
+  func peekRouteRequests() -> [String] { queue.sync { peekRouteTraffic } }
   func allowDownloadResume(_ completion: @escaping () -> Void) {
     queue.async { self.resumeAllowed = true; completion() }
   }
@@ -177,9 +177,9 @@ final class PromptFixtureServer {
         let line = headerLines.first ?? ""
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
-        if ["/peek/blank", "/peek/shift-blank", "/peek/route-click"].contains(path) {
+        if ["/peek/blank", "/peek/shift-blank", "/peek/same", "/peek/route-click"].contains(path) {
           let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
-          self.peekBlankTraffic.append("\(line) \(host)")
+          self.peekRouteTraffic.append("\(line) \(host)")
         }
         if path == "/password-success", line.hasPrefix("POST ") {
           let length = headerLines.dropFirst().first {
@@ -266,9 +266,14 @@ final class PromptFixtureServer {
         case "/peek/layers":
           status = "200 OK"; headers = ""; body = """
             <!doctype html><title>peek-layers</title>
-            <style>button{position:absolute;left:12px;width:140px} #alert{top:12px} #permission{top:56px}</style>
-            <button id="alert">JavaScript alert</button><button id="permission">MIDI permission</button>
+            <style>button{position:absolute;left:12px;width:140px} #resize{top:12px} #alert{top:52px} #permission{top:92px}</style>
+            <button id="resize">Resize probe</button><button id="alert">JavaScript alert</button>
+            <button id="permission">MIDI permission</button>
             <script>
+              document.addEventListener('mousedown', event => {
+                const target = event.target
+                document.title = 'peek-layers:' + target.localName + (target.id ? '#' + target.id : '')
+              }, true)
               document.querySelector('#alert').onclick = () => {
                 window.alert('Peek fixture'); document.title = 'peek-alert-dismissed'
               }
