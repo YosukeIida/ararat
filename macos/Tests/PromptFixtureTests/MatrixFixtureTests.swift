@@ -455,6 +455,78 @@ private func matrixTransaction(_ fake: MatrixFakeHost, window: String, epoch: UI
                          "active": fake.entries.first(where: { $0.itemId == fake.active })?.liveId as Any? ?? NSNull()]]]
 }
 
+enum InitialTabStrip: CaseIterable {
+    case snapshotFirst, stripFirst, command, rejected
+}
+
+@Test(arguments: InitialTabStrip.allCases) @MainActor
+func newChromeWindowReleasesVisibilityAfterItsFirstTabStrip(_ scenario: InitialTabStrip) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("workspace.sqlite").path
+    let runtime = Runtime(windowID: "child", awaitingInitialTabStrip: true)
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: path, windowID: runtime.windowID, card: NSView(), session: session)
+    let (fake, host) = matrixFake()
+    runtime.host = host
+    runtime.adapter = engine
+    runtime.quitPath = path
+    defer { engine.shutdown() }
+    let initial = try session.queue.sync {
+        let store = try #require(session.store)
+        _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine, strips: []))
+        return store.snapshot(windowId: runtime.windowID)
+    }
+    try #require(initial.selectedId == nil)
+    var sawInitial = false
+    var applied: Bool?
+    engine.onSnapshot = { snapshot in
+        sawInitial = sawInitial || snapshot.selectedId == nil
+        runtime.snapshot = snapshot
+        runtime.updatePageVisibility(snapshot)
+    }
+    engine.onTransaction = { transaction, accepted in
+        runtime.finishInitialTabStrip(transaction)
+        applied = accepted
+    }
+    engine.attach(host)
+    if scenario != .stripFirst { try await matrixWait { sawInitial } }
+    let command: LiveCommand? = try session.queue.sync {
+        guard scenario == .command else { return nil }
+        let store = try #require(session.store)
+        let item = try #require(try store.createTab(windowId: "source", url: "about:blank").selectedId)
+        return try store.liveOpen(windowId: runtime.windowID, item: item, url: "about:blank")
+    }
+    let tab = MatrixFakeTab(item: command?.item ?? "", live: command?.id ?? "new-tab", profile: "Default", owner: fake)
+    tab.itemId = command?.item
+    fake.entries = [tab]
+    var transaction = matrixTransaction(fake, window: runtime.windowID, epoch: 1,
+                                        rev: scenario == .rejected ? 0 : 1, command: command?.id)
+    var strip = try #require((transaction["strips"] as? [[String: Any]])?.first)
+    strip["active"] = fake.hidden ? NSNull() : tab.liveId as Any
+    if command == nil { transaction["cause"] = "Chrome" }
+    transaction["strips"] = [strip]
+    engine.windowHost(host, didReceiveTransaction: transaction)
+    try await matrixWait { applied != nil }
+    if scenario == .stripFirst { #expect(!sawInitial) }
+    if scenario == .rejected {
+        #expect(applied == false)
+        #expect(runtime.snapshot.selectedId == nil)
+        #expect(fake.hidden)
+        return
+    }
+    try #require(applied == true)
+
+    let item = try #require(tab.itemId)
+    #expect(runtime.snapshot.selectedId == item)
+    #expect(!fake.hidden)
+    let rows = try #require(runtime.captureCheckRows())
+    #expect(rows.contains { $0.count == 3 && $0[0] == "last_selected" && $0[1] == item })
+    runtime.updatePageVisibility(initial)
+    #expect(fake.hidden)
+}
+
 @Test @MainActor
 func littleWindowHandoffAdoptsTheMovedTabWhenTheDestinationBecomesKey() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
