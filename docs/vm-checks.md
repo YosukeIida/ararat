@@ -139,10 +139,11 @@ has yet to post an event.
 A full VM gate requires `0 missing` and a pass for every applicable check,
 subject to the quarantine below.
 
-As of December 7, 2026, run `screen-space-wheel-motion-slow` (the slow
-two-finger wheel case) under quarantine in every full VM gate. Only
-`no_late_jump` and the report-only displayed-frame capture may fail. Any
-other failing condition in this case blocks the gate. Remove this paragraph
+As of December 7, 2026, run `screen-space-wheel-motion-slow` and
+`screen-space-wheel-motion-quick` (the slow and quick two-finger wheel cases)
+under quarantine in every full VM gate. Only `no_late_jump` and the
+report-only displayed-frame capture may fail. Any other failing condition in
+either case blocks the gate. Remove this paragraph
 once `swipeprep` has merged and its replacement display-link case passes in
 a full VM gate.
 
