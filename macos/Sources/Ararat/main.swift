@@ -5501,14 +5501,17 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardResults["phase"] = browserCheckPhase
       finishBrowserCheck(ok: false, values: keyboardResults)
     }
-    func readEditValue(_ target: any ARTabAPI) -> String? {
+    func readEditState(_ target: any ARTabAPI) -> [String: Any]? {
       if let result = keyboardScriptResult {
         keyboardScriptResult = nil
-        if let state = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any],
-           let value = state["value"] as? String { return value }
+        if let state = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any] { return state }
       }
       keyboardRead(target, script: 0)
       return nil
+    }
+    func openSecondFindTab() {
+      adapter?.openCommandURL(baseURL + "?find-second", expectedSpace: "default", profile: "Default")
+      browserCheckPhase = 155
     }
     func capture(_ name: String) {
       guard screen else { return }
@@ -6008,8 +6011,24 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 154
     case 154:
       guard tab.url == baseURL, !tab.isLoading else { return }
-      adapter?.openCommandURL(baseURL + "?find-second", expectedSpace: "default", profile: "Default")
-      browserCheckPhase = 155
+      guard screen else { openSecondFindTab(); return }
+      guard host.activeItemId() == browserCheckSeedID, let view = tab.view, let window = view.window,
+            CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow) else { return }
+      // A history navigation can leave the field's selection intact while clearing its DOM focus.
+      let inset = NSPoint(x: 50, y: 16)
+      let location = view.convert(NSPoint(x: view.bounds.minX + inset.x,
+        y: view.isFlipped ? view.bounds.minY + inset.y : view.bounds.maxY - inset.y), to: nil)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { fail("click seed page input"); return }
+        NSApp.postEvent(event, atStart: false)
+      }
+      browserCheckPhase = 1540
+    case 1540:
+      guard let state = readEditState(tab), state["focused"] as? Bool == true,
+            host.checkFullscreenState()["view_focused"] as? Bool == true else { return }
+      openSecondFindTab()
     case 155:
       guard let row = snapshot.spaces.first(where: { $0.id == "default" })?.today.first(where: { $0.url == baseURL + "?find-second" }),
             let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == row.id }),
@@ -6030,7 +6049,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardSend(host, command: "", key: "j", code: 38, flags: [], screen: true)
       browserCheckPhase = 1554
     case 1554:
-      guard readEditValue(tab)?.contains("j") == true else { return }
+      guard let value = readEditState(tab)?["value"] as? String, value.contains("j") else { return }
       keyboardResults["selected_tab_input"] = true
       openCommandBar(.newTab)
       browserCheckPhase = 1559
@@ -6057,7 +6076,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 1557
     case 1557:
       guard let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == keyboardFindOtherItem }),
-            let value = readEditValue(other) else { return }
+            let value = readEditState(other)?["value"] as? String else { return }
       guard !value.contains("k") else { fail("command bar key reached selected page"); return }
       guard value.contains("z") else { return }
       keyboardResults["selected_tab_command_bar_input"] = true
