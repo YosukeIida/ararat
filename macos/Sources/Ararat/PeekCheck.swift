@@ -185,16 +185,28 @@ final class PeekCheck {
             }
             try await checkRoutes(runtime, fixtureServer: fixture, base: base, remote: remote, conditions: &conditions)
 
-            host.checkNewIncognitoWindow()
-            try await wait("private workspace window") { runtime.children.contains { $0.isPrivateWindow && $0.hasUsableHost } }
-            guard let child = runtime.children.first(where: { $0.isPrivateWindow && $0.hasUsableHost }),
+            let existingChildren = Set(runtime.children.map(\.windowID))
+            func newPrivateChild() -> Runtime? {
+                runtime.children.first {
+                    !existingChildren.contains($0.windowID) && $0.isPrivateWindow && $0.hasUsableHost &&
+                        $0.host?.isPrivateWindow() == true
+                }
+            }
+            try await waitForFocus("workspace key before new private window", tab: { nil }) { NSApp.isActive }
+            try key("n", code: 45, flags: [.command, .shift], charactersIgnoringModifiers: "N", in: window)
+            try await wait("private workspace window") { newPrivateChild() != nil }
+            guard let child = newPrivateChild(),
                   let privateHost = child.host else { throw CheckError(description: "Missing private host") }
+            let privateWindow = privateHost.window()
+            try await waitForFocus("new private workspace is key", window: { privateWindow }, tab: { nil })
+            conditions["new_private_workspace_is_key"] = true
             let privateURL = sourceURL + "?private=1"
             let privateItem = try await create(privateURL, in: child)
             let privateTab = try await select(privateItem, url: privateURL, in: child)
-            let privateWindow = privateHost.window()
             let privateFocus = { self.focusSnapshot(window: privateWindow, tab: privateTab) }
-            try await waitForFocus("private key window", window: { privateWindow }, tab: { privateTab })
+            try await waitForFocus("private fixture rendered in key window", window: { privateWindow }, tab: { privateTab }) {
+                Self.fixtureFocus(privateTab.title).documentHasFocus != nil
+            }
             try click(privateTab.view, y: 70, flags: .shift)
             try await wait("private Peek load", onTimeout: privateFocus) {
                 child.peek.checkPresented?.url == base + "private" &&
@@ -330,9 +342,16 @@ final class PeekCheck {
         func abovePeek(_ child: NSWindow) -> Bool {
             guard child.isVisible, child.isKeyWindow, child.parent === window || child.sheetParent === window,
                   child.frame.intersects(window.convertToScreen(overlay.convert(overlay.bounds, to: nil))) else { return false }
-            let ordered = NSApp.orderedWindows
-            guard let childIndex = ordered.firstIndex(of: child), let parentIndex = ordered.firstIndex(of: window) else { return false }
-            return childIndex < parentIndex
+            var sawChild = false
+            var childAboveParent = false
+            NSApp.enumerateWindows(options: .orderedFrontToBack) { candidate, stop in
+                if candidate === child { sawChild = true }
+                if candidate === window {
+                    childAboveParent = sawChild
+                    stop.pointee = true
+                }
+            }
+            return childAboveParent
         }
         try await wait("command bar above Peek") {
             runtime.commandPresenter.map { abovePeek($0.panel) && $0.view.field.currentEditor() != nil } ?? false
@@ -1007,10 +1026,12 @@ final class PeekCheck {
         mouseDownTraces.append(result)
     }
 
-    private func key(_ text: String, code: UInt16, in window: NSWindow) throws {
-        guard window.isKeyWindow, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+    private func key(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = [],
+                     charactersIgnoringModifiers: String? = nil, in window: NSWindow) throws {
+        guard window.isKeyWindow, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                                               context: nil, characters: text, charactersIgnoringModifiers: text,
+                                                               context: nil, characters: text,
+                                                               charactersIgnoringModifiers: charactersIgnoringModifiers ?? text,
                                                                isARepeat: false, keyCode: code) else { throw CheckError(description: "Missing key event") }
         NSApp.sendEvent(event)
     }
