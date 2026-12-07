@@ -549,7 +549,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var hostClosing = false
   var selectionGeneration = 0
   var hasUsableHost: Bool { !hostClosing && host.map { !$0.isClosing() && !$0.isClosingAll() } == true }
-  init(windowID: String = UUID().uuidString) { self.windowID = windowID; super.init() }
+  private var awaitingInitialTabStrip: Bool
+
+  init(windowID: String = UUID().uuidString, awaitingInitialTabStrip: Bool = false) {
+    self.windowID = windowID
+    self.awaitingInitialTabStrip = awaitingInitialTabStrip
+    super.init()
+  }
   var checksQuitConfirmation: Bool {
     quitMode == "screen-quit" && CommandLine.arguments.contains("--ararat-quit-confirm-check")
   }
@@ -842,7 +848,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     guard let session = key.adapter?.session else { return fallback("no-session") }
     let shownSpace = key.recentSpace(forProfile: profile)
-    let child = Runtime(windowID: UUID().uuidString)
+    let child = Runtime(awaitingInitialTabStrip: true)
     child.root = self
     let opening: WindowPlacement.Opening = dispatchingNewWindow ? .ararat : .chromium(bounds: bounds)
     do { try child.start(session: session, shownSpace: shownSpace, opening: opening) }
@@ -1732,6 +1738,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     adapter.onTransaction = { [weak self] transaction, applied in
       guard let self else { return }
+      self.finishInitialTabStrip(transaction)
       if self.browserCheckMode == "screen-dialogs" && self.sliceTransactions == 0 {
         let strips = transaction.strips.map { "window=\($0.window) active=\($0.active ?? "nil") items=\($0.tabs.map { $0.item ?? "nil" })" }
         FileHandle.standardError.write(Data("ararat-trace: dialogs first-transaction rev=\(transaction.rev) cause=\(transaction.cause) applied=\(applied) strips=\(strips)\n".utf8))
@@ -2168,11 +2175,20 @@ final class Runtime: NSObject, NSMenuItemValidation {
     pageTitle ?? snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.title
   }
 
+  func finishInitialTabStrip(_ transaction: LiveTransaction) {
+    guard awaitingInitialTabStrip,
+          transaction.strips.contains(where: { $0.window == windowID && !$0.tabs.isEmpty }) else { return }
+    awaitingInitialTabStrip = false
+    updatePageVisibility(snapshot)
+  }
+
   func updatePageVisibility(_ snapshot: WorkspaceSnapshot) {
     if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-measure=") }) {
       host?.setWorkspacePageHidden(false)
       return
     }
+    // Hiding before the first tab strip would suppress its active tab in the strip itself.
+    guard !awaitingInitialTabStrip else { return }
     let space = snapshot.spaces.first { $0.id == snapshot.shownSpaceId }
     let rows = space.map { $0.today + $0.pinned + $0.favorites } ?? []
     let visible = snapshot.selectedId.map { id in rows.contains { $0.id == splitOwner(id, rows: rows) } } ?? false
