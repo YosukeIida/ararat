@@ -138,6 +138,16 @@ final class PromptFixtureServer {
           status = "200 OK"; headers = ""; body = "<!doctype html><title>Protocol fixture</title>"
         case "/keyboard":
           status = "200 OK"; headers = ""; body = Self.keyboardPage
+        case "/split-keyboard":
+          status = "200 OK"; headers = ""; body = """
+            <!doctype html><title>Split keyboard fixture</title>
+            <input autofocus>
+            <script>
+            document.querySelector('input').addEventListener('input', event => {
+              document.title = 'Split input: ' + event.target.value;
+            });
+            </script>
+            """
         case "/search":
           status = "200 OK"; headers = ""; body = "<!doctype html><title>Search fixture</title>"
         case "/autofill":

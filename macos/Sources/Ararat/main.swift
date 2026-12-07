@@ -962,6 +962,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var keyboardRestoreWaited = 0
   var keyboardFindOtherItem = ""
   var keyboardFindOtherLive = ""
+  var keyboardFindReopenDeadline: DispatchTime?
+  var keyboardFindReopenHandler: (@MainActor ([String: Any]) -> Void)?
   var keyboardFindTeardownText = ""
   var spaceMatrixPhase = 0
   var spaceMatrixNumber = 1
@@ -5456,6 +5458,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       }
       let modeOK = screen
         ? keyboardResults["command_ime"] as? Bool == true && keyboardResults["find_ime_escape"] as? Bool == true &&
+          keyboardResults["selected_tab_input"] as? Bool == true && keyboardResults["selected_tab_command_bar_input"] as? Bool == true &&
           keyboardResults["devtools_find"] as? Bool == true && keyboardResults["fullscreen_command_marked_escape"] as? Bool == true &&
           keyboardResults["fullscreen_find_marked_escape"] as? Bool == true && keyboardResults["core_menu_shortcut"] as? Bool == true &&
           keyboardResults["core_menu_library"] as? Bool == true && keyboardResults["core_menu_reset_width"] as? Bool == true &&
@@ -5497,6 +5500,18 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardResults["error"] = reason
       keyboardResults["phase"] = browserCheckPhase
       finishBrowserCheck(ok: false, values: keyboardResults)
+    }
+    func readEditState(_ target: any ARTabAPI) -> [String: Any]? {
+      if let result = keyboardScriptResult {
+        keyboardScriptResult = nil
+        if let state = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any] { return state }
+      }
+      keyboardRead(target, script: 0)
+      return nil
+    }
+    func openSecondFindTab() {
+      adapter?.openCommandURL(baseURL + "?find-second", expectedSpace: "default", profile: "Default")
+      browserCheckPhase = 155
     }
     func capture(_ name: String) {
       guard screen else { return }
@@ -5996,13 +6011,77 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 154
     case 154:
       guard tab.url == baseURL, !tab.isLoading else { return }
-      adapter?.openCommandURL(baseURL + "?find-second", expectedSpace: "default", profile: "Default")
-      browserCheckPhase = 155
+      guard screen else { openSecondFindTab(); return }
+      guard host.activeItemId() == browserCheckSeedID, let view = tab.view, let window = view.window,
+            CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow) else { return }
+      // A history navigation can leave the field's selection intact while clearing its DOM focus.
+      let inset = NSPoint(x: 50, y: 16)
+      let location = view.convert(NSPoint(x: view.bounds.minX + inset.x,
+        y: view.isFlipped ? view.bounds.minY + inset.y : view.bounds.maxY - inset.y), to: nil)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { fail("click seed page input"); return }
+        NSApp.postEvent(event, atStart: false)
+      }
+      browserCheckPhase = 1540
+    case 1540:
+      guard let state = readEditState(tab), state["focused"] as? Bool == true,
+            host.checkFullscreenState()["view_focused"] as? Bool == true else { return }
+      openSecondFindTab()
     case 155:
       guard let row = snapshot.spaces.first(where: { $0.id == "default" })?.today.first(where: { $0.url == baseURL + "?find-second" }),
             let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == row.id }),
             host.activeItemId() == row.id, !other.isLoading else { return }
       keyboardFindOtherItem = row.id
+      guard let seed = browserCheckSeedID else { fail("tab suggestion seed"); return }
+      if screen {
+        guard let adapter else { fail("missing adapter for tab selection"); return }
+        adapter.select(id: seed, url: baseURL, wholeSplit: false)
+        browserCheckPhase = 1553
+      } else {
+        browserCheckPhase = 1558
+      }
+    case 1553:
+      guard host.activeItemId() == browserCheckSeedID,
+            host.checkPagePresentation(tab.liveId)["presented"] as? Bool == true,
+            CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
+      keyboardSend(host, command: "", key: "j", code: 38, flags: [], screen: true)
+      browserCheckPhase = 1554
+    case 1554:
+      guard let value = readEditState(tab)?["value"] as? String, value.contains("j") else { return }
+      keyboardResults["selected_tab_input"] = true
+      openCommandBar(.newTab)
+      browserCheckPhase = 1559
+    case 1559:
+      guard let presenter = commandPresenter, let adapter else { fail("open command bar before tab selection"); return }
+      guard presenter.panel.isKeyWindow else { return }
+      adapter.select(id: keyboardFindOtherItem, url: baseURL + "?find-second", wholeSplit: false)
+      browserCheckPhase = 1555
+    case 1555:
+      guard host.activeItemId() == keyboardFindOtherItem,
+            let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == keyboardFindOtherItem }),
+            host.checkPagePresentation(other.liveId)["presented"] as? Bool == true else { return }
+      guard let presenter = commandPresenter, presenter.panel.isKeyWindow,
+            let editor = presenter.view.field.currentEditor() as? NSTextView,
+            presenter.panel.firstResponder === editor else { fail("command bar lost focus during tab selection"); return }
+      keyboardSend(host, command: "", key: "k", code: 40, flags: [], screen: true)
+      guard editor.string == "k" else { fail("typing missed command bar after tab selection"); return }
+      keyboardSend(host, command: "", key: "\u{1b}", code: 53, flags: [], screen: true)
+      browserCheckPhase = 1556
+    case 1556:
+      guard commandPresenter == nil, host.activeItemId() == keyboardFindOtherItem,
+            CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
+      keyboardSend(host, command: "", key: "z", code: 6, flags: [], screen: true)
+      browserCheckPhase = 1557
+    case 1557:
+      guard let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == keyboardFindOtherItem }),
+            let value = readEditState(other)?["value"] as? String else { return }
+      guard !value.contains("k") else { fail("command bar key reached selected page"); return }
+      guard value.contains("z") else { return }
+      keyboardResults["selected_tab_command_bar_input"] = true
+      browserCheckPhase = 1558
+    case 1558:
       guard let seed = browserCheckSeedID else { fail("tab suggestion seed"); return }
       openCommandBar(.newTab)
       guard let bar = commandPresenter?.controller else { fail("tab suggestion panel"); return }
@@ -6055,8 +6134,31 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard replaced["alive"] as? Bool == false, replaced["delivered"] as? Bool == false else { fail("replaced contents retained find reply"); return }
       guard !["stale-background", "pending-before-replace"].contains(find.field.stringValue) else { fail("stale find result after replacement"); return }
       keyboardResults["find_replace_guard"] = true
-      if find.isHidden { send("find", "f", 3) }
+      browserCheckPhase = 1562
+      if find.isHidden {
+        guard let adapter, let updateFindBar = adapter.onFindBar else { fail("missing handler for Find visibility"); return }
+        keyboardFindReopenHandler = updateFindBar
+        keyboardFindReopenDeadline = .now() + .milliseconds(500)
+        adapter.onFindBar = { [weak self] state in
+          updateFindBar(state)
+          guard let self, let deadline = self.keyboardFindReopenDeadline, DispatchTime.now() < deadline,
+                state["visible"] as? Bool == true, state["live"] as? String == self.keyboardFindOtherLive else { return }
+          self.keyboardFindReopenDeadline = nil
+        }
+        send("find", "f", 3)
+      }
+    case 1562:
+      if let deadline = keyboardFindReopenDeadline, DispatchTime.now() < deadline { return }
+      if let updateFindBar = keyboardFindReopenHandler {
+        adapter?.onFindBar = updateFindBar
+        keyboardFindReopenHandler = nil
+      }
+      guard keyboardFindReopenDeadline == nil else { fail("find not visible within 500 ms after tab replacement"); return }
+      guard let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.liveId == keyboardFindOtherLive }),
+            host.activeItemId() == keyboardFindOtherItem,
+            let find = container?.findBar else { fail("replacement Find target changed before tab closure"); return }
       guard !find.isHidden else { fail("find not visible before tab closure"); return }
+      guard !screen || find.hasFocus else { fail("find field not first responder before tab closure"); return }
       guard other.checkHoldFindReply("pending-before-close") else { fail("hold closing find reply"); return }
       openCommandBar(.newTab)
       guard let bar = commandPresenter?.controller else { fail("close tab suggestion panel"); return }
@@ -6580,7 +6682,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard host.tabs().count == 1, host.activeItemId() == browserCheckSeedID else { return }
       if screen {
         guard CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow) else { return }
-        tab.focusCheckPage()
         guard host.checkFullscreenState()["view_focused"] as? Bool == true else { return }
       }
       keyboardResults["close"] = true
