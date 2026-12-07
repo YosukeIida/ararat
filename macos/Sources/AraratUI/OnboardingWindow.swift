@@ -213,7 +213,7 @@ final class OnboardingContentView: NSView {
         case .welcome:
             appIcon(y: &y, width: width)
             title("Welcome to Ararat", width: width, y: &y, centered: true)
-            body("Vertical tabs, spaces and a command bar, on Chromium.", width: width, y: &y, centered: true)
+            body("Vertical tabs, spaces and a command bar.", width: width, y: &y, centered: true)
         case .source:
             title("Bring your browser with you", width: width, y: &y)
             body("Bring your workspace, history and saved passwords from Arc.", width: width, y: &y)

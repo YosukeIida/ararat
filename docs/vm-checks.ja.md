@@ -114,3 +114,9 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 モックのキーチェーンを使って永続Cookieとパスワードを保存し、SQLiteの両方の行に暗号文が入ったことを検査する。同じ一時プロファイルでキーチェーンへのアクセス取り消しを模擬し、終了コードが44で、暗号文が前と一致することを検査する。拒否後もプロファイルが開いた場合は、失敗を報告する前に両方のストアを読み出す。これにより、暗号文の比較でCookie行の削除を検出できる。最後の起動で両方を読み出し、保存時の値と比較する。検査が表示するのは比較結果だけである。
 
 `--alert`を指定すると、もう一度取り消しを模擬し、製品と同じアラートを表示する。**Retry**を押し、新しい起動の試行でアラートが再び表示されることを確かめる。次に**Esc**で**Quit**を実行し、ブラウザウィンドウが開かずに正常終了することを確かめる。この検査中、モックは毎回アクセスを拒否する。自動実行では`--alert`を省く。
+
+## Previewの通知表示
+
+ビルド済みバンドルに対し，`uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>`を実行する．表示名，アイコンの内容，ローカライズ済みの権限説明と，英語・日本語のlocale packにある対象のリソースIDを確認する．
+
+初回起動を調べるときは，`ararat-test`で未使用のGUIアカウントか，新しいbundle IDを割り当ててアドホック署名した検査用コピーを使う．通知センターがアプリ名とアイコンを取得できるよう，コピーは起動前にLaunchServicesに登録する．プロファイルとワークスペースには別々の一時パスを指定し，`--use-mock-keychain`を渡す．`SystemNotifications`は有効にする．`log stream --level info --predicate 'process == "usernoted"'`で記録し，`bash macos/scripts/check-notification-permission-log.sh <ログ> <検査用bundle ID>`を実行する．Araratの名前とアイコンが付いた許可バナー1件を撮影し，許可を与えずに閉じる．
