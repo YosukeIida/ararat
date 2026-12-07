@@ -28,7 +28,7 @@ final class SplitFocusCheck {
     waitCount += 1
   }
   func diagnostics(screen: Bool) -> [String: Any] {
-    let required = Self.names + (screen ? ["capture_a", "capture_b", "capture_frozen", "capture_release"] : [])
+    let required = Self.names + (screen ? ["sidebar_pane_input", "capture_a", "capture_b", "capture_frozen", "capture_release"] : [])
     return ["conditions": Dictionary(uniqueKeysWithValues: required.map { ($0, conditions[$0] == true) }),
             "failed_conditions": required.filter { conditions[$0] != true }, "wait": waitName, "images": images, "presses": presses, "observations": observations]
   }
@@ -112,7 +112,7 @@ extension Runtime {
       capture("a")
       check.mark("gap", state.dividers.count == 1 && abs(state.dividers[0].width - 10) < 0.01)
       check.mark("divider_edges", state.dividerEdgesHit)
-      host.checkNavigate("http://127.0.0.1:\(port)/search", disposition: "current")
+      host.checkNavigate("http://127.0.0.1:\(port)/\(screen ? "split-keyboard" : "search")", disposition: "current")
       browserCheckPhase = 3
     case 3:
       guard let tab = tabs.first(where: { $0.itemId == "close-split-a" }), tab.url.hasPrefix("http://127.0.0.1:"), !tab.isLoading else { wait("navigate a"); return }
@@ -141,6 +141,26 @@ extension Runtime {
       capture("b")
       guard let page = tabs.first(where: { $0.itemId == "close-split-b" })?.view,
             let responder = window.firstResponder as? NSView, responder === page || responder.isDescendant(of: page) else { wait("page first responder"); return }
+      if screen {
+        guard let target = tabs.first(where: { $0.itemId == "close-split-a" }) else { fail("missing pane A"); return }
+        adapter.select(id: "close-split-a", url: target.url, wholeSplit: false)
+        browserCheckPhase = 70
+        return
+      }
+      key(true); browserCheckPhase = 8
+    case 70:
+      guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a",
+            CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("sidebar select a"); return }
+      keyboardSend(host, command: "", key: "j", code: 38, flags: [], screen: true)
+      browserCheckPhase = 71
+    case 71:
+      guard tabs.first(where: { $0.itemId == "close-split-a" })?.title == "Split input: j" else { wait("typing in pane a"); return }
+      check.mark("sidebar_pane_input")
+      guard let target = tabs.first(where: { $0.itemId == "close-split-b" }) else { fail("missing pane B"); return }
+      adapter.select(id: "close-split-b", url: target.url, wholeSplit: false)
+      browserCheckPhase = 72
+    case 72:
+      guard snapshot.selectedId == "close-split-b", host.activeItemId() == "close-split-b" else { wait("sidebar select b"); return }
       key(true); browserCheckPhase = 8
     case 8:
       guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a" else {

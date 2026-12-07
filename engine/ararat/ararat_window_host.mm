@@ -4648,6 +4648,11 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     focus_contents_ =
         active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
     restore_tab_focus_ = active && !same_split;
+    if (same_split && self.window.isKeyWindow) {
+      auto* view = previous->GetRenderWidgetHostView();
+      if (view && view->GetNativeView().GetNativeNSView() == self.window.firstResponder)
+        active->Focus();
+    }
   }
   [self restorePresentedTabFocus];
 }

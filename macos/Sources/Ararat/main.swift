@@ -963,6 +963,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var keyboardFindOtherItem = ""
   var keyboardFindOtherLive = ""
   var keyboardFindReopenDeadline: DispatchTime?
+  var keyboardFindReopenHandler: (@MainActor ([String: Any]) -> Void)?
   var keyboardFindTeardownText = ""
   var spaceMatrixPhase = 0
   var spaceMatrixNumber = 1
@@ -6032,7 +6033,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard readEditValue(tab)?.contains("j") == true else { return }
       keyboardResults["selected_tab_input"] = true
       openCommandBar(.newTab)
-      guard commandPresenter?.panel.isKeyWindow == true, let adapter else { fail("open command bar before tab selection"); return }
+      browserCheckPhase = 1559
+    case 1559:
+      guard let presenter = commandPresenter, let adapter else { fail("open command bar before tab selection"); return }
+      guard presenter.panel.isKeyWindow else { return }
       adapter.select(id: keyboardFindOtherItem, url: baseURL + "?find-second", wholeSplit: false)
       browserCheckPhase = 1555
     case 1555:
@@ -6113,23 +6117,24 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       keyboardResults["find_replace_guard"] = true
       browserCheckPhase = 1562
       if find.isHidden {
-        guard let adapter else { fail("missing adapter for Find visibility"); return }
-        let updateFindBar = adapter.onFindBar
+        guard let adapter, let updateFindBar = adapter.onFindBar else { fail("missing handler for Find visibility"); return }
+        keyboardFindReopenHandler = updateFindBar
         keyboardFindReopenDeadline = .now() + .milliseconds(500)
-        adapter.onFindBar = { [weak self, weak adapter] state in
-          updateFindBar?(state)
+        adapter.onFindBar = { [weak self] state in
+          updateFindBar(state)
           guard let self, let deadline = self.keyboardFindReopenDeadline, DispatchTime.now() < deadline,
                 state["visible"] as? Bool == true, state["live"] as? String == self.keyboardFindOtherLive else { return }
           self.keyboardFindReopenDeadline = nil
-          adapter?.onFindBar = updateFindBar
         }
         send("find", "f", 3)
       }
     case 1562:
-      if let deadline = keyboardFindReopenDeadline {
-        if DispatchTime.now() >= deadline { fail("find not visible within 500 ms after tab replacement") }
-        return
+      if let deadline = keyboardFindReopenDeadline, DispatchTime.now() < deadline { return }
+      if let updateFindBar = keyboardFindReopenHandler {
+        adapter?.onFindBar = updateFindBar
+        keyboardFindReopenHandler = nil
       }
+      guard keyboardFindReopenDeadline == nil else { fail("find not visible within 500 ms after tab replacement"); return }
       guard let other = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.liveId == keyboardFindOtherLive }),
             host.activeItemId() == keyboardFindOtherItem,
             let find = container?.findBar else { fail("replacement Find target changed before tab closure"); return }
