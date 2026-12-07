@@ -2596,33 +2596,7 @@ public final class SidebarView: NSView {
                 else { setLibraryOpen(false, scrolling: true); setCreateSpaceOpen(false, scrolling: true); scrollToSpace(at: index) }
             }
             prepareScrollPages(offset: from, departingIndex: logicalIndex)
-            if input.kind == .wheel {
-                // Why not share the gesture transaction: page preparation must commit before the wheel spring starts.
-                refreshLook(offset: from)
-                updateDockSelection(offset: from)
-                for (view, origin) in scrollPages { view.layer?.transform = CATransform3DMakeTranslation(origin + from, 0, 0) }
-                // Why not start after flush: it does not wait for an enclosing transaction's completion.
-                let generation = scrollGeneration
-                CATransaction.setCompletionBlock { [weak self] in
-                    DispatchQueue.main.async {
-                        guard let self, self.scrollGeneration == generation else { return }
-                        self.traceSpaceWheelMotion("wheel-preparation-completed")
-                        self.sampleWheelMotion(source: "preparation-completed")
-                        CATransaction.begin()
-                        CATransaction.setDisableActions(true)
-                        self.settleScroll(from: from, switched: switched, wheel: true)
-                        CATransaction.commit()
-                    }
-                }
-                traceSpaceWheelMotion("wheel-preparation-commit")
-                CATransaction.commit()
-                CATransaction.flush()
-                traceSpaceWheelMotion("wheel-preparation-committed")
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-            } else {
-                settleScroll(from: from, switched: switched)
-            }
+            settleScroll(from: from, switched: switched, wheel: input.kind == .wheel)
             if excess > 0 { returnPullIndicator(excess: excess) }
             return (true, "settle \(logicalIndex)->\(index)\(switched ? " switched" : "")")
         }
@@ -2988,10 +2962,8 @@ public final class SidebarView: NSView {
 
     private func settleScroll(from offset: Double, switched: Bool, wheel: Bool = false) {
         traceSpaceWheelMotion("settleScroll", detail: "from=\(offset) to=0 switched=\(switched)")
-        if !wheel {
-            refreshLook(offset: offset)
-            updateDockSelection(offset: offset)
-        }
+        refreshLook(offset: offset)
+        updateDockSelection(offset: offset)
         lookSampling?.invalidate()
         if window != nil {
             lookSampling = displayLink(target: self, selector: #selector(sampleLook))
@@ -3012,6 +2984,7 @@ public final class SidebarView: NSView {
         }
         let start = CACurrentMediaTime()
         for (index, (view, origin)) in scrollPages.enumerated() {
+            guard let layer = view.layer else { continue }
             let spring = CASpringAnimation(keyPath: "transform.translation.x")
             spring.mass = 1
             spring.stiffness = omega * omega
@@ -3026,9 +2999,11 @@ public final class SidebarView: NSView {
             spring.isRemovedOnCompletion = false
             spring.fromValue = origin + offset
             spring.toValue = origin
+            // Why not use the default wheel start: Core Animation would start on its next update.
+            if wheel { spring.beginTime = layer.convertTime(start, from: nil) }
             // Why not use the wheel's landing transform: a model read could jump ahead of the spring.
-            view.layer?.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
-            view.layer?.add(spring, forKey: "space.scroll")
+            layer.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
+            layer.add(spring, forKey: "space.scroll")
         }
         CATransaction.commit()
         traceSpaceWheelMotion("spring-committed")
