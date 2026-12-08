@@ -238,8 +238,6 @@
 @end
 
 @implementation AraratCommandDispatcherDelegate
-@synthesize host = _host;
-
 - (ui::PerformKeyEquivalentResult)prePerformKeyEquivalent:(NSEvent*)event
                                                    window:(NSWindow*)window {
   ARWindowHost* host = self.host;

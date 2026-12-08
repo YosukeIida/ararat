@@ -145,7 +145,7 @@
                Item(IDS_STOP_MENU_MAC)
                    .command_id(IDC_STOP),
                Item(IDS_RELOAD_MENU_MAC)
-@@ -515,53 +529,67 @@
+@@ -515,53 +529,69 @@
            .submenu({
                Item(is_rtl ? IDS_TAB_CXMENU_NEWTABTOLEFT
                            : IDS_TAB_CXMENU_NEWTABTORIGHT)
@@ -158,9 +158,13 @@
 +                  .set_hidden(true)
 +                  .remove_if(g_ararat_shown_browser),
                Item(IDS_NEXT_TAB_MAC)
-                   .command_id(IDC_CYCLE_TO_NEXT_TAB),
+-                  .command_id(IDC_CYCLE_TO_NEXT_TAB),
++                  .command_id(IDC_CYCLE_TO_NEXT_TAB)
++                  .remove_if(g_ararat_shown_browser),
                Item(IDS_PREV_TAB_MAC)
-                   .command_id(IDC_CYCLE_TO_PREV_TAB),
+-                  .command_id(IDC_CYCLE_TO_PREV_TAB),
++                  .command_id(IDC_CYCLE_TO_PREV_TAB)
++                  .remove_if(g_ararat_shown_browser),
                Item(IDS_DUPLICATE_TAB_MAC)
 -                  .command_id(IDC_DUPLICATE_TAB),
 +                  .command_id(IDC_DUPLICATE_TAB)
@@ -228,7 +232,7 @@
            })
            .Build();
    // clang-format on
-@@ -626,6 +654,11 @@
+@@ -626,6 +656,11 @@
             &BuildWindowMenu,
             &BuildHelpMenu,
         }) {

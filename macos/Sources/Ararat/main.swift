@@ -1667,7 +1667,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     adapter.onPageFullscreenChanged = { [weak container] in container?.pageFullscreen = $0 }
     adapter.onWindowFullscreenChanged = { [weak container] in container?.windowFullscreen = $0 }
     adapter.onWorkspaceCommand = { [weak self] command in self?.performWorkspaceCommand(command) }
-    adapter.onTabSwitcherKeyEquivalent = { [weak self] event in self?.performTabSwitcherKeyEquivalent(event) == true }
+    connectTabSwitcherShortcut(to: adapter)
     adapter.onFindBar = { [weak container, weak host] state in
       if CommandLine.arguments.contains("--ararat-compositor=c2"), state["visible"] as? Bool == true,
          let root = host?.window().contentView { container?.placeFindBarAbovePage(in: root) }
@@ -2921,8 +2921,6 @@ final class Runtime: NSObject, NSMenuItemValidation {
       tabsMenu = tabs
       tabsItem.title = "Tabs"
       tabs.title = "Tabs"
-      if let next = tabs.item(withTag: 34062) { tabs.removeItem(next) } // IDC_CYCLE_TO_NEXT_TAB
-      if let previous = tabs.item(withTag: 34063) { tabs.removeItem(previous) } // IDC_CYCLE_TO_PREV_TAB
       tabs.insertItem(command("cycle_tabs_next"), at: 0)
       tabs.insertItem(command("cycle_tabs_previous"), at: 1)
       if let mute = tabs.item(withTag: 35012) { // IDC_WINDOW_MUTE_SITE
@@ -3096,7 +3094,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
     return true
   }
 
-  func performTabSwitcherKeyEquivalent(_ event: NSEvent) -> Bool {
+  func connectTabSwitcherShortcut(to adapter: EngineAdapter) {
+    adapter.onTabSwitcherKeyEquivalent = { [weak self] event in self?.performTabSwitcherKeyEquivalent(event) == true }
+  }
+
+  private func performTabSwitcherKeyEquivalent(_ event: NSEvent) -> Bool {
     guard event.type == .keyDown, hasUsableHost, workspace != nil, let window = host?.window(), window.isKeyWindow else { return false }
     let owner = root ?? self
     let bindings = (keyBindings ?? owner.keyBindings)?.bindings ?? defaultKeyBindings()

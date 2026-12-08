@@ -444,11 +444,18 @@ private func matrixWait(polls: Int = 200, _ predicate: () -> Bool) async throws 
 }
 
 enum RecentTabInput: CaseIterable {
-    case hold, holdPrevious, quickRelease, rebound, menuClick
+    case hold, holdPrevious, quickRelease, rebound, menuClick, textField
+}
+
+@MainActor
+private final class SwitcherTextField: NSTextView {
+    private(set) var receivedKeys: [NSEvent] = []
+
+    override func keyDown(with event: NSEvent) { receivedKeys.append(event) }
 }
 
 @Test(arguments: RecentTabInput.allCases) @MainActor
-func recentTabShortcutUsesTheKeyEventAndCommitsOnce(input: RecentTabInput) async throws {
+func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
     _ = NSApplication.shared
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -476,9 +483,7 @@ func recentTabShortcutUsesTheKeyEventAndCommitsOnce(input: RecentTabInput) async
     let bindings = KeyBindingsModel(adapter: workspace, mainMenu: { menu })
     runtime.keyBindings = bindings
     runtime.installCoreMenu(in: menu)
-    engine.onTabSwitcherKeyEquivalent = { [weak runtime] event in
-        runtime?.performTabSwitcherKeyEquivalent(event) == true
-    }
+    runtime.connectTabSwitcherShortcut(to: engine)
     window.keyForTest = true
     window.orderFront(nil)
     defer {
@@ -496,6 +501,17 @@ func recentTabShortcutUsesTheKeyEventAndCommitsOnce(input: RecentTabInput) async
     }
 
     let controlTab = try key(.keyDown, code: 48, char: "\t", flags: .control)
+    if input == .textField {
+        let field = SwitcherTextField(frame: NSRect(x: 10, y: 10, width: 80, height: 24))
+        window.contentView?.addSubview(field)
+        try #require(window.makeFirstResponder(field))
+        try #require(window.firstResponder === field)
+        #expect(engine.windowHost(host, performTabSwitcherKeyEquivalent: controlTab))
+        #expect(field.receivedKeys.count == 1)
+        #expect(field.receivedKeys.first === controlTab)
+        #expect(runtime.tabSwitcher == nil)
+        return
+    }
     let showsPanel = input == .hold || input == .holdPrevious
     let release = try key(.flagsChanged, code: 59, char: "", flags: [])
     let event: NSEvent
