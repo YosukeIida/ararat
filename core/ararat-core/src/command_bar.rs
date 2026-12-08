@@ -230,7 +230,7 @@ impl Index {
             });
             (entry, key)
         }).collect();
-        let recent = recent_tabs(ws, window, ROW_LIMIT, children);
+        let recent = recent_tabs(ws, window, None, ROW_LIMIT, children);
         Self { entries, local_candidates: Mutex::default(), recent, now, private_window: false }
     }
 
@@ -440,27 +440,35 @@ pub const SWITCHER_LIMIT: usize = 5;
 
 /// The empty query's list and the ⌃Tab switcher's list (D4): the shown space's most recently
 /// selected tabs, newest first, with the selected tab and the shown split's members left out.
+/// If the switcher supplies a newer shown item, the stored selection takes priority among alternatives.
 /// Unloaded tabs take part; the list is limited to pinned and Today.
 pub fn recent_tabs<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEndedIterator>>(
     ws: &'a Workspace,
     window: &str,
+    shown_item: Option<&str>,
     limit: usize,
     children: impl Fn(&str) -> C,
 ) -> Vec<Suggestion> {
     ws.shown_space(window)
         .and_then(|id| ws.spaces.iter().find(|space| space.id == id))
-        .map_or_else(Vec::new, |space| recent_tabs_in_space(ws, space, ws.selected(window), limit, children))
+        .map_or_else(Vec::new, |space| {
+            let stored = ws.selected(window);
+            // The engine can show a different tab before its transaction reaches the store.
+            let current = shown_item.filter(|id| ws.is_in_space(id, &space.id)).or(stored);
+            recent_tabs_in_space(ws, space, current, stored.filter(|_| stored != current), limit, children)
+        })
 }
 
 fn recent_tabs_in_space<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEndedIterator>>(
     ws: &'a Workspace,
     space: &crate::model::Space,
     current: Option<&str>,
+    previous: Option<&str>,
     limit: usize,
     children: impl Fn(&str) -> C,
 ) -> Vec<Suggestion> {
     let current_split = current.and_then(|id| ws.outermost_split(id));
-    let mut rows: Vec<(Option<u64>, Suggestion)> = Vec::new();
+    let mut rows = Vec::new();
     for (root, pinned) in [(&space.pinned, true), (&space.today, false)] {
         let mut stack = children(root).into_iter().rev().collect::<Vec<_>>();
         while let Some(item) = stack.pop() {
@@ -469,7 +477,8 @@ fn recent_tabs_in_space<'a, C: IntoIterator<Item = &'a Item, IntoIter: DoubleEnd
             let ItemKind::Tab { url, .. } = &item.kind else { continue };
             if Some(item.id.as_str()) == current
                 || current_split.as_ref().is_some_and(|split| ws.outermost_split(&item.id).as_ref() == Some(split)) { continue; }
-            rows.push((ws.last_selected.get(&item.id).copied(), Suggestion {
+            let rank = (previous == Some(item.id.as_str()), ws.last_selected.get(&item.id).copied());
+            rows.push((rank, Suggestion {
                 title: item.display_title().into(),
                 subtitle: if pinned { "Pinned" } else { "Today" }.into(),
                 url: Some(url.clone()), key: None,
@@ -487,7 +496,7 @@ pub fn switcher_thumbnail_items(ws: &Workspace, window: &str, space: &crate::mod
         ws.is_in_space(id, &space.id)
     });
     let limit = SWITCHER_LIMIT + usize::from(current.is_none());
-    let mut items: Vec<_> = recent_tabs_in_space(ws, space, current, limit, |parent| ws.children(parent))
+    let mut items: Vec<_> = recent_tabs_in_space(ws, space, current, None, limit, |parent| ws.children(parent))
         .into_iter().filter_map(|row| match row.target {
             Target::Tab { id, .. } => Some(id),
             _ => None,

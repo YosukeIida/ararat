@@ -1667,6 +1667,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     adapter.onPageFullscreenChanged = { [weak container] in container?.pageFullscreen = $0 }
     adapter.onWindowFullscreenChanged = { [weak container] in container?.windowFullscreen = $0 }
     adapter.onWorkspaceCommand = { [weak self] command in self?.performWorkspaceCommand(command) }
+    connectTabSwitcherShortcut(to: adapter)
     adapter.onFindBar = { [weak container, weak host] state in
       if CommandLine.arguments.contains("--ararat-compositor=c2"), state["visible"] as? Bool == true,
          let root = host?.window().contentView { container?.placeFindBarAbovePage(in: root) }
@@ -2560,8 +2561,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let rows = shown.map { $0.today + $0.pinned + $0.favorites } ?? []
     let selectedIsVisible = snapshot.selectedId.map { id in rows.contains { $0.id == id } } ?? false
     switch command {
-    case "cycle_tabs_next": cycleTabs(backwards: false)
-    case "cycle_tabs_previous": cycleTabs(backwards: true)
+    case "cycle_tabs_next": cycleTabs(backwards: false, holdingControl: false)
+    case "cycle_tabs_previous": cycleTabs(backwards: true, holdingControl: false)
     case "focus_next_pane": splitFocusDispatches[command, default: 0] += 1; adapter?.focusPane(backwards: false)
     case "focus_previous_pane": splitFocusDispatches[command, default: 0] += 1; adapter?.focusPane(backwards: true)
     case "force_reload": host?.forceReload()
@@ -2827,6 +2828,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   private weak var spacesMenu: NSMenu?
+  private weak var tabsMenu: NSMenu?
 
   func installCoreMenu(in menu: NSMenu? = nil) {
     guard !coreMenuInstalled, let menu = menu ?? NSApp.mainMenu else { return }
@@ -2916,6 +2918,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
     }
     if let tabsItem, let tabs = tabsItem.submenu {
+      tabsMenu = tabs
       tabsItem.title = "Tabs"
       tabs.title = "Tabs"
       tabs.insertItem(command("cycle_tabs_next"), at: 0)
@@ -3069,7 +3072,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     guard let target = workspaceMenuTarget
        ?? (command == "settings" ? ([owner] + owner.children).first(where: { $0.popups.contains { $0.host?.window().isKeyWindow == true } }) : nil) else { return }
-    if let event = NSApp.currentEvent, let window = NSApp.keyWindow,
+    if let event = NSApp.currentEvent, event.type == .keyDown, let window = NSApp.keyWindow,
        WorkspaceCommands.yieldsToOwnField(target.keyBindings?.bindings ?? defaultKeyBindings(), event: event, in: window) {
       window.firstResponder?.keyDown(with: event)
       return
@@ -3088,6 +3091,28 @@ final class Runtime: NSObject, NSMenuItemValidation {
           owner.validateMenuItem(item) else { return false }
     // Chromium's hidden tab accelerators take these chords before AppKit can dispatch the menu.
     owner.coreMenuCommand(item)
+    return true
+  }
+
+  func connectTabSwitcherShortcut(to adapter: EngineAdapter) {
+    adapter.onTabSwitcherKeyEquivalent = { [weak self] event in self?.performTabSwitcherKeyEquivalent(event) == true }
+  }
+
+  private func performTabSwitcherKeyEquivalent(_ event: NSEvent) -> Bool {
+    guard event.type == .keyDown, hasUsableHost, workspace != nil, let window = host?.window(), window.isKeyWindow else { return false }
+    let owner = root ?? self
+    let bindings = (keyBindings ?? owner.keyBindings)?.bindings ?? defaultKeyBindings()
+    guard let binding = bindings.first(where: {
+      ($0.command == "cycle_tabs_next" || $0.command == "cycle_tabs_previous") &&
+      $0.key.map { WorkspaceCommands.matches($0, event: event) } == true
+    }),
+      let item = owner.tabsMenu?.items.first(where: { $0.identifier?.rawValue == binding.command }),
+      !item.keyEquivalent.isEmpty, !item.isHidden, item.isEnabled, owner.validateMenuItem(item) else { return false }
+    if WorkspaceCommands.yieldsToOwnField(bindings, event: event, in: window) {
+      window.firstResponder?.keyDown(with: event)
+    } else {
+      cycleTabs(backwards: binding.command == "cycle_tabs_previous", holdingControl: event.modifierFlags.contains(.control))
+    }
     return true
   }
 
@@ -3249,10 +3274,14 @@ final class Runtime: NSObject, NSMenuItemValidation {
     tabSwitcher?.refreshImages(changedIcons)
   }
 
-  func cycleTabs(backwards: Bool, holdForCheck: Bool = false) {
-    if let switcher = tabSwitcher, switcher.isOpen { switcher.advance(backwards: backwards); return }
+  func cycleTabs(backwards: Bool, holdingControl: Bool) {
+    if let switcher = tabSwitcher, switcher.isOpen {
+      switcher.advance(backwards: backwards)
+      if !holdingControl { switcher.commit() }
+      return
+    }
     guard hasUsableHost, let host, let workspace else { return }
-    commandBarTrace("cycle-tabs backwards=\(backwards) hold=\(holdForCheck) key=\(NSApp.keyWindow?.windowNumber ?? -1) responder=\(NSApp.keyWindow?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") current=\(NSApp.currentEvent.map { "\($0.type.rawValue)/\($0.modifierFlags.rawValue)" } ?? "nil")")
+    commandBarTrace("cycle-tabs backwards=\(backwards) control=\(holdingControl)")
     let space = snapshot.shownSpaceId
     let tracePreview = ["screen-tab-switcher", "screen-commandbar", "commandbar"].contains(browserCheckMode ?? "")
     let switcher = TabSwitcher(parent: host.window(), backwards: backwards, bindings: keyBindings?.bindings ?? [], accent: spaceAccent,
@@ -3270,7 +3299,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       })
     tabSwitcher = switcher
     if let tabSwitcherScreenCheck {
-      tabSwitcherScreenCheck.trace("cycle-tabs current_control=\(NSApp.currentEvent?.modifierFlags.contains(.control) == true) hold_override=\(holdForCheck)")
+      tabSwitcherScreenCheck.trace("cycle-tabs control=\(holdingControl)")
       switcher.onRevealTraceForCheck = { [weak tabSwitcherScreenCheck] message in
         tabSwitcherScreenCheck?.trace(message)
       }
@@ -3290,7 +3319,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       guard let self, self.snapshot.shownSpaceId == space, case .tab(let id, _) = row.target, let url = row.url else { return }
       self.adapter?.select(id: id, url: url)
     }
-    workspace.recentTabs { [weak self, weak switcher] result in
+    workspace.recentTabs(shownItem: host.activeItemId()) { [weak self, weak switcher] result in
       guard let self, let switcher, self.tabSwitcher === switcher, self.snapshot.shownSpaceId == space else {
         self?.commandBarTrace("cycle-tabs rows skipped same=\(self?.tabSwitcher === switcher) space=\(self?.snapshot.shownSpaceId ?? "-") captured=\(space ?? "-")")
         switcher?.cancel()
@@ -3303,10 +3332,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       self.commandBarTrace("cycle-tabs rows=\(rows.count)")
       switcher.load(rows)
     }
-    if !holdForCheck && NSApp.currentEvent?.modifierFlags.contains(.control) != true {
-      commandBarTrace("cycle-tabs committing: current event lacks control")
-      switcher.commit()
-    }
+    if !holdingControl { switcher.commit() }
   }
 
   // MARK: U26e pass 4: site controls

@@ -2962,13 +2962,12 @@ impl WorkspaceStore {
         Arc::new(CommandBarSession { index: ararat_core::command_bar::Index::new(&workspace, &window_id, now).private_window(private_window || self.private) })
     }
 
-    /// The shown space's most recently selected tabs, newest first, for the ⌃Tab switcher
-    /// (U23 D4, D8): the same list an empty command bar shows.
-    pub fn recent_tabs(&self, window_id: String) -> Vec<Suggestion> {
+    /// The shown space's recent tabs for the ⌃Tab switcher (U23 D4, D8).
+    pub fn recent_tabs(&self, window_id: String, shown_item: Option<String>) -> Vec<Suggestion> {
         let mut workspace = self.workspace.lock().unwrap().clone();
         workspace.repair_tree();
         use ararat_core::command_bar::{recent_tabs, SWITCHER_LIMIT};
-        recent_tabs(&workspace, &window_id, SWITCHER_LIMIT, |parent| workspace.children(parent)).into_iter().map(|s| Suggestion {
+        recent_tabs(&workspace, &window_id, shown_item.as_deref(), SWITCHER_LIMIT, |parent| workspace.children(parent)).into_iter().map(|s| Suggestion {
             title: s.title, subtitle: s.subtitle, url: s.url, key: s.key.map(Into::into), score: s.score,
             target: s.target.into(),
         }).collect()

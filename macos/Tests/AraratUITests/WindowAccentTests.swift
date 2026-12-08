@@ -435,6 +435,39 @@ func favoriteTextAndBottomBarGlyphsMeetTheirContrastMinimums() throws {
 }
 
 @Test @MainActor
+func sampledLookRefreshesDockGlyphsThatSelectionSkips() throws {
+    _ = NSApplication.shared
+    let dark = look(LookColor(red: 0, green: 0, blue: 0, x: 0.5, y: 0.5))
+    let light = look(LookColor(red: 1, green: 1, blue: 1, x: 0.5, y: 0.5))
+    let spaces = [space("dark", look: dark), space("light", look: light), space("closed", look: nil)]
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "dark", selectedId: nil, spaces: spaces))
+    let container = SidebarContainerView(sidebar: sidebar, page: NSView())
+    container.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+    container.layoutSubtreeIfNeeded()
+    let views = descendants(sidebar)
+    let cell = try #require(views.compactMap { $0 as? SpaceDockButton }.first { $0.spaceID == "closed" })
+    let plus = try #require(views.compactMap { $0 as? SidebarDockButton }.first { $0.accessibilityLabel() == "New Space menu" })
+
+    let darkOffset = -0.1 * Double(sidebar.bounds.width)
+    sidebar.refreshLook(offset: darkOffset, sampling: true)
+    sidebar.updateDockSelection(offset: darkOffset, sampling: true)
+    #expect(cell.openFraction == 0)
+    #expect(cell.checkGlyphColor == .labelColor)
+    #expect(plus.contentTintColor == nil)
+
+    let lightOffset = -0.95 * Double(sidebar.bounds.width)
+    sidebar.refreshLook(offset: lightOffset, sampling: true)
+    sidebar.updateDockSelection(offset: lightOffset, sampling: true)
+    #expect(cell.openFraction == 0)
+    #expect(sidebar.libraryOpenFraction == 0)
+    #expect(cell.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+    let cellTint = try #require(cell.checkGlyphColor.usingColorSpace(.sRGB))
+    let plusTint = try #require(plus.contentTintColor?.usingColorSpace(.sRGB))
+    #expect(cellTint.redComponent < 0.5)
+    #expect(plusTint.redComponent < 0.5)
+}
+
+@Test @MainActor
 func sidebarAccentOnlyUsesOpaqueFallbackWhenItsAlphaCannotReachThreeToOne() {
     let base = NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1)
     #expect(SpaceAccent.visible(SpaceAccent.teal, on: .white) == SpaceAccent.teal)

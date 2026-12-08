@@ -5,7 +5,10 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 core="$here/../core"
 cd "$core"
 cargo build --release -p ararat-ffi
-out=$(mktemp -d)
+scratch_root="${here%/*}/.scratch"
+mkdir -p -- "$scratch_root"
+out=$(mktemp -d "$scratch_root/ararat-core.XXXXXX")
+trap 'rm -rf -- "$out"' EXIT
 cargo run -q --release --bin uniffi-bindgen -- generate \
   --library target/release/libararat_ffi.dylib --language swift --out-dir "$out"
 mkdir -p "$here/Sources/ararat_ffiFFI/include"
