@@ -30,7 +30,7 @@ uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS..
 
 ランナーの`guest-u16matrix.sh`と`guest-exitchecks.sh`はこのrepoになく，`~/.config/herdr-agent-team/ararat/design/vm/`に置いている．各ランナーは，`vm-local-network-setup.sh`と同じディレクトリに配置した`vm-run-in-console.sh`を通してSSHから起動する．`osascript`や`open`をSSH配下で動かすと，`sshd-session`の画面アクセスを確認するダイアログが出ることがあるためである．既存のゲストを更新する場合は，手順1に従ってヘルパーを作り直し，再配置する．ゲートがシステムのアラートで止まったときは，ゲストのコンソールでアラートを閉じてから再実行する．ヘルパーが実際のダイアログに応答した直後に，同じビルドでゲートを再実行する挙動は未確認である．
 
-ホスト側の作業ディレクトリはworktreeの`.scratch/`に置く．`~/.config/herdr-agent-team/ararat/design/`にあるホスト側の`vm-u16matrix.sh`は，`~/ararat-vm-share`を転送に使う．実行ごとに固有のIDを指定する．ランナーは終了時に`stage-<run>.tar`を削除し，指定されたホスト側の出力先への展開に成功した後で`res-<run>.tar`を削除する．ゲスト側の展開先と一時ファイルはゲストのディスクに置く．
+`~/.config/herdr-agent-team/ararat/design/`にあるホスト側の`vm-u16matrix.sh`は，`~/ararat-vm-share`を転送に使う．実行ごとに固有のIDを指定する．ランナーは結果を指定されたホスト側の出力先に展開する．転送や展開に失敗した場合も，`EXIT`トラップで`stage-<run>.tar`，`res-<run>.tar`，一時バンドル`.scratch/ararat-bundle.*`を削除する．トラップが動く前にランナーが停止すると，tarが共有フォルダに残ることがある．計画Bでは，`vm-unit.sh stop <unit>`で共有フォルダに残ったそのユニットのファイルを削除する．ゲスト側の展開先と一時ファイルはゲストのディスクに置く．
 
 ゲートは通過条件を確認した主実行ファイルのUUIDごとに，ゲストユーザーの`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`に記録を保存する．この場所は`nehelper`のUUIDキャッシュと同じゲストディスクにあり，クリーンイメージからゲストを作り直すと両方が失われる．
 

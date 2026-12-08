@@ -2,7 +2,7 @@
 
 Branch work units from `develop` and merge them into `develop`, except for Stable fixes (see §12 of `docs/architecture.md`).
 
-Put host working directories under the worktree's gitignored `.scratch/` and keep `/private/tmp` and the system `$TMPDIR` free of them. Keep engine clones in `~/chromium-build/engines.noindex` and release copies in `src/out/<name>` on the build volume. Guest temporary files stay on the guest.
+Put host working directories that outlive the command under the worktree's gitignored `.scratch/`. Directories removed on exit may use the system `$TMPDIR`. You can empty `.scratch/` at any time. Keep engine clones in `~/chromium-build/engines.noindex` and release engine copies in `src/out/<name>` on the build volume. Guest temporary files stay on the guest.
 
 ## Other projects
 

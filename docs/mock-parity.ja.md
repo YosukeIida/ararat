@@ -32,7 +32,7 @@ uv run --no-project python macos/scripts/mock-values/check_structure.py /path/to
 
 ## 比較画像
 
-ホストでモックをレンダリングする際は、VM から取得した PNG を指定する。スクリプトは PNG のピクセル寸法を読み、専用の一時プロファイルでヘッドレス Chrome を実行する。モックの縦横比を保ち、指定の寸法に収める。一つのページに見本が複数ある場合は、`--selector` で対象の CSS セレクタを指定する。両方のコマンドがworktreeの`.scratch/`に出力し，ファイルのパスを表示する．比較画像の左側がモック、右側が VM の撮影画像である。
+ホストでモックをレンダリングする際は、VM から取得した PNG を指定する。スクリプトは PNG のピクセル寸法を読み、専用の一時プロファイルでヘッドレス Chrome を実行する。モックの縦横比を保ち、指定の寸法に収める。一つのページに見本が複数ある場合は、`--selector` で対象の CSS セレクタを指定する。両方のコマンドがworktreeの`.scratch/`に出力し、ファイルのパスを表示する。比較画像の左側がモック、右側が VM の撮影画像である。
 
 ```sh
 VM_PNG=/path/to/copied/captures/split-focus-a.png

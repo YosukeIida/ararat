@@ -54,12 +54,14 @@ from step 1 when updating an existing guest. When the gate stops on a system
 alert, dismiss it in the guest console before retrying. An immediate rerun
 with the same build after the helper answers a live alert remains unverified.
 
-Put host working directories under the worktree's `.scratch/`. The host
-runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/` uses
-`~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
-removes `stage-<run>.tar` on exit and `res-<run>.tar` after successful
-extraction into the requested host output directory. Guest staging and
-temporary files stay on the guest disk.
+The host runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/`
+uses `~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
+extracts results into the requested host output directory. Its `EXIT` trap
+removes `stage-<run>.tar`, `res-<run>.tar`, and the temporary
+`.scratch/ararat-bundle.*` bundle, including when transfer or extraction fails.
+Archives can remain in the share if the runner stops before the trap runs.
+Under plan B, `vm-unit.sh stop <unit>` will remove the unit's leftover files
+from the share. Guest staging and temporary files stay on the guest disk.
 
 The gate keeps one record per verified executable UUID in the guest user's
 `~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`, on the same
