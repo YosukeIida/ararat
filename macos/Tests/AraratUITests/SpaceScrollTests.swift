@@ -641,7 +641,7 @@ func wheelSpringUsesThePreparationTransactionAndAnExplicitStart() throws {
     }
     sidebar.wheelMotionTrace = trace
     var sampledLook = false
-    sidebar.onLookChanged = { _, _, _ in
+    sidebar.onLookChanged = { _, _, _, _ in
         if !sampledLook && trace.marks.contains(where: { $0["name"] as? String == "prepareScrollPages-end" }) {
             sampledLook = true
             trace.mark("look-work-completed")

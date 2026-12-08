@@ -6,7 +6,7 @@ import AraratKit
 public final class SpaceDockView: NSView {
     public enum CellState: Equatable { case letter(String), dot }
     var selectedIndex = 0 { didSet { needsLayout = true } }
-    var selectionPosition: CGFloat = 0 { didSet { updateStates() } }
+    private(set) var selectionPosition: CGFloat = 0
     public var cellStates: [(state: CellState, openFraction: CGFloat, refused: Bool)] {
         subviews.compactMap { ($0 as? SpaceDockButton).map { ($0.glyph, $0.openFraction, $0.refused) } }
     }
@@ -21,12 +21,21 @@ public final class SpaceDockView: NSView {
         return (0..<count).map { $0 == selected ? 22 : other }
     }
 
-    func updateStates() {
+    func updateSelection(at position: CGFloat, sampling: Bool) {
+        if sampling, position == selectionPosition { return }
+        selectionPosition = position
+        updateStates(sampling: sampling)
+    }
+
+    private func updateStates(sampling: Bool = false) {
         let dense = subviews.count > 1 && floor(max(0, bounds.width) / CGFloat(subviews.count) * 2) / 2 < 22
         for (index, view) in subviews.enumerated() {
             guard let cell = view as? SpaceDockButton else { continue }
-            cell.glyph = dense && index != selectedIndex ? .dot : .letter(cell.title)
-            cell.openFraction = max(0, 1 - abs(selectionPosition - CGFloat(index)))
+            let glyph: CellState = dense && index != selectedIndex ? .dot : .letter(cell.title)
+            let fraction = max(0, 1 - abs(selectionPosition - CGFloat(index)))
+            if sampling, cell.glyph == glyph, cell.openFraction == fraction { continue }
+            cell.glyph = glyph
+            cell.openFraction = fraction
             cell.refreshGlyph()
         }
     }

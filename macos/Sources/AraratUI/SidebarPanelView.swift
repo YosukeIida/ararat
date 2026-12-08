@@ -77,10 +77,14 @@ final class SidebarPanelView: NSView {
         grain.backgroundColor = NSColor(patternImage: LookGrainTile.tile(pointSize: LookGrainTile.pointSize, scale: scale)).cgColor
     }
 
-    func updateLook(_ source: Look?, _ destination: Look?, fraction: Double) {
+    func updateLook(_ source: Look?, _ destination: Look?, fraction: Double, sampling: Bool = false) {
+        let fraction = min(1, max(0, fraction))
+        // Why not skip explicit updates: they also recolor newly laid out rows and previews.
+        if sampling, self.source == source, self.destination == destination,
+           source == destination || self.fraction == fraction { return }
         self.source = source
         self.destination = destination
-        self.fraction = min(1, max(0, fraction))
+        self.fraction = fraction
         renderLook()
     }
 
