@@ -3319,7 +3319,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       guard let self, self.snapshot.shownSpaceId == space, case .tab(let id, _) = row.target, let url = row.url else { return }
       self.adapter?.select(id: id, url: url)
     }
-    workspace.recentTabs { [weak self, weak switcher] result in
+    workspace.recentTabs(shownItem: host.activeItemId()) { [weak self, weak switcher] result in
       guard let self, let switcher, self.tabSwitcher === switcher, self.snapshot.shownSpaceId == space else {
         self?.commandBarTrace("cycle-tabs rows skipped same=\(self?.tabSwitcher === switcher) space=\(self?.snapshot.shownSpaceId ?? "-") captured=\(space ?? "-")")
         switcher?.cancel()

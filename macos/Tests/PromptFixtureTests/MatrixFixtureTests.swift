@@ -444,7 +444,7 @@ private func matrixWait(polls: Int = 200, _ predicate: () -> Bool) async throws 
 }
 
 enum RecentTabInput: CaseIterable {
-    case hold, holdPrevious, quickRelease, rebound, menuClick, textField
+    case hold, holdPrevious, quickRelease, quickTwice, rebound, menuClick, textField
 }
 
 @MainActor
@@ -514,6 +514,30 @@ func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
     }
     let showsPanel = input == .hold || input == .holdPrevious
     let release = try key(.flagsChanged, code: 59, char: "", flags: [])
+    if input == .quickTwice {
+        let current = try #require(runtime.snapshot.selectedId)
+        let previous = try #require(runtime.snapshot.spaces.flatMap(\.today).first { $0.url == "https://previous.test" }?.id)
+        runtime.adapter = engine
+        engine.attach(host)
+        fake.entries = [current, previous].map { MatrixFakeTab(item: $0, live: "live-\($0)", profile: "Default", owner: fake) }
+        fake.active = current
+        var ready = false
+        engine.onTransaction = { _, applied in ready = applied }
+        engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: windowID, epoch: 1, rev: 0, command: nil))
+        try await matrixWait { ready }
+
+        var presentations: [Bool] = []
+        for (index, target) in [previous, current].enumerated() {
+            #expect(session.queue.sync { session.store?.selectedItem(windowId: windowID) } == current)
+            try #require(engine.windowHost(host, performTabSwitcherKeyEquivalent: controlTab))
+            let switcher = try #require(runtime.tabSwitcher)
+            switcher.onPresentationForCheck = { visible, _, _ in presentations.append(visible) }
+            NSApp.sendEvent(release)
+            try await matrixWait { runtime.tabSwitcher == nil && fake.active == target && fake.activated.count == index + 1 }
+        }
+        #expect(presentations.isEmpty)
+        return
+    }
     let event: NSEvent
     if input == .rebound {
         try await withCheckedThrowingContinuation { continuation in

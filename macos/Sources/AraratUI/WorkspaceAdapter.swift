@@ -288,11 +288,11 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ try self.opened().commandBarSession(windowId: self.windowID, privateWindow: privateWindow) }, completion: completion)
     }
 
-    /// The shown space's most recently selected tabs, newest first: the ⌃Tab switcher's list.
-    public func recentTabs(completion: @escaping Completion<(rows: [Suggestion], unloaded: [String: String])>) {
+    /// The ⌃Tab switcher's list of recent tabs relative to the window's shown item.
+    public func recentTabs(shownItem: String?, completion: @escaping Completion<(rows: [Suggestion], unloaded: [String: String])>) {
         enqueue({
             let store = try self.opened()
-            let rows = store.recentTabs(windowId: self.windowID)
+            let rows = store.recentTabs(windowId: self.windowID, shownItem: shownItem)
             var unloaded: [String: String] = [:]
             if !self.isPrivate {
                 for row in rows {
