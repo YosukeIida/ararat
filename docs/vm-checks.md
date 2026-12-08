@@ -26,6 +26,11 @@ signing certificate.
    `bash vm-local-network-setup.sh --prepare-console` as `lume` after staging it
    beside `vm-run-in-console.sh`. The command disables the screen saver and
    verifies that the screen saver and screen lock are both off.
+5. Let `lume` set the clock without a password: install
+   `/etc/sudoers.d/ararat-date` with mode 0440 containing
+   `lume ALL=(root) NOPASSWD: /bin/date`. A clone boots with the clock the
+   base had at shutdown, and `vm-unit.sh start` sets it to the host's time
+   before the suite runs.
 
 ## Update `ararat-base`
 

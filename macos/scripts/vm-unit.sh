@@ -80,6 +80,12 @@ until lume ssh --storage "$storage" --timeout 5 "$vm" \
   (( SECONDS < deadline )) || fail "Timed out waiting for the lume console. Clean up with vm-unit.sh stop $unit."
   sleep 2
 done
+# The clone wakes with the base's shutdown clock; a time sync during the suite would jump guest timeouts.
+lume ssh --storage "$storage" --timeout 20 "$vm" "sudo -n /bin/date -u $(date -u +%m%d%H%M%Y.%S)" >/dev/null ||
+  fail "Failed to set the guest clock. Clean up with vm-unit.sh stop $unit."
+guest_now=$(lume ssh --storage "$storage" --timeout 20 "$vm" '/bin/date -u +%s' | tr -d '\r' | tail -n 1)
+[[ $guest_now =~ ^[0-9]+$ ]] && (( guest_now - $(date -u +%s) < 10 && $(date -u +%s) - guest_now < 10 )) ||
+  fail "Guest clock is not within 10 s of the host. Clean up with vm-unit.sh stop $unit."
 if ! uv run --script "$scripts/vm-display-preflight.py" --vm "$vm" --storage "$storage"; then
   fail "Display preflight failed. Clean up with vm-unit.sh stop $unit."
 fi
