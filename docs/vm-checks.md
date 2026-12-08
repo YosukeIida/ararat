@@ -145,10 +145,19 @@ Jump limits use the spring's expected displacement over each observed
 interval, allowing one refresh period of timing uncertainty at each endpoint.
 At onset, an observed slot that exactly matches the presentation value
 sampled before the spring transaction was submitted is treated as pre-start.
+The check assumes this slot still shows the old frame. A one-slot flash of
+the destination space at rest would produce the same sample. The check accepts
+this ambiguity because content, geometry, and the spring share a single
+Core Animation commit (`0ec11afd`).
 At most one onset slot can use that value. The next slot must be observed
-and show movement. A missing required slot makes the outcome inconclusive
-when no other condition fails. Repeat an inconclusive run. The pre-start
-observation is excluded from the jump and monotone-approach checks.
+and show movement. The pre-start observation is excluded from the jump and
+monotone-approach checks. A missing required slot makes the outcome inconclusive
+when no other condition fails. Repeat an inconclusive check once per case per
+full gate. A second inconclusive result counts as a failure.
+
+The wheel trace reports `first_moving_slot_ms`, the time from spring start to
+the first refresh slot that satisfies the onset movement check. The value is
+`null` when that check does not pass. The timing is report-only.
 
 The check reports suspected hitches as `report_only_conditions.no_hitch`.
 The candidate flagged 2 of 68 switches and develop flagged 0 of 60.

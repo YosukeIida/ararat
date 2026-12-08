@@ -94,6 +94,10 @@ func wheelSpringDistinguishesSamplingGapsFromJumpsAndHolds() {
     held[0] = .init(slot: held[0].slot, read: held[0].read, period: period, offset: spring.from)
     #expect(spring.verdict(held).conditions["first_frame_moving"] == false)
     #expect(spring.verdict(held).conditions["no_jump"] == true)
+    let heldWithPreCommitSample = spring.verdict(held, preCommitOffset: 0)
+    #expect(heldWithPreCommitSample.conditions["first_frame_moving"] == false)
+    #expect(heldWithPreCommitSample.preStart == nil)
+    #expect(heldWithPreCommitSample.firstMovingSlot == nil)
 
     var repeated = frames
     repeated[3] = .init(slot: frames[3].slot, read: frames[3].read, period: period, offset: frames[2].offset)
@@ -114,6 +118,7 @@ func wheelSpringAllowsOneMatchingPreCommitSlot() {
     let verdict = spring.verdict(frames, preCommitOffset: 0)
     #expect(verdict.preStart?.offset == 0)
     #expect(verdict.preStart?.until == frames[1].read)
+    #expect(verdict.firstMovingSlot == frames[1].slot)
     #expect(verdict.conditions["first_frame_moving"] == true)
     #expect(verdict.conditions["no_jump"] == true)
     #expect(spring.verdict(frames, preCommitOffset: 0.001).conditions["no_jump"] == false)

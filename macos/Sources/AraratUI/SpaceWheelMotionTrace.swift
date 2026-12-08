@@ -15,6 +15,7 @@ public enum SpaceWheelMotionCurve {
          "landed": frames.last.map { abs($0.offset) <= 2 } ?? false]
     }
 
+    // Only the report-only drawn capture uses these checks because it lacks display-link slot timing.
     public static func conditions(frames: [Frame], from: Double, pitch: Double) -> [String: Bool] {
         let pairs = Array(zip(frames, frames.dropFirst()))
         var verdict = approachConditions(frames: frames)
@@ -52,9 +53,9 @@ public enum SpaceWheelMotionCurve {
 
         func verdict(_ frames: [Refresh], preCommitOffset: Double? = nil)
             -> (conditions: [String: Bool], inconclusive: Set<String>, missed: Int, repeats: Int,
-              preStart: (offset: Double, until: Double)?) {
+              preStart: (offset: Double, until: Double)?, firstMovingSlot: Double?) {
             guard let first = frames.first else {
-                return ([:], ["first_frame_moving", "no_jump", "no_hitch"], 0, 0, nil)
+                return ([:], ["first_frame_moving", "no_jump", "no_hitch"], 0, 0, nil, nil)
             }
             let initialMisses = max(0, Int(floor((first.slot - 0.0005) / first.period)))
             let preStart = initialMisses == 0 && preCommitOffset == first.offset
@@ -111,7 +112,8 @@ public enum SpaceWheelMotionCurve {
                 inconclusive.insert("no_jump")
             }
             return (conditions, inconclusive, missed, repeats,
-                    preStart ? firstNew.map { (offset: first.offset, until: $0.read) } : nil)
+                    preStart ? firstNew.map { (offset: first.offset, until: $0.read) } : nil,
+                    conditions["first_frame_moving"] == true ? firstNew?.slot : nil)
         }
     }
 }
@@ -257,6 +259,7 @@ final class SpaceWheelMotionTrace {
         var verdict: [String: Bool] = [:]
         var refreshCounts: [String: Int] = [:]
         var preStart: (offset: Double, until: Double)?
+        var firstMovingSlotMs: Double?
         var inconclusiveConditions: Set<String> = []
         if let animation {
             let preCommitSample = samples.last { $0["source"] as? String == "animation-added" }
@@ -271,6 +274,7 @@ final class SpaceWheelMotionTrace {
                 let result = animation.spring.verdict(refreshes, preCommitOffset: preCommitOffset)
                 verdict = result.conditions
                 preStart = result.preStart
+                firstMovingSlotMs = result.firstMovingSlot.map { $0 * 1000 }
                 inconclusiveConditions = result.inconclusive
                 if inconclusiveConditions.contains("first_frame_moving") {
                     sampleCounts["onset_gaps", default: 0] += 1
@@ -301,6 +305,7 @@ final class SpaceWheelMotionTrace {
         let value: [String: Any] = ["trace": "space-wheel-motion", "switch": switches, "conditions": verdict,
                                     "start": start, "samples": samples, "marks": marks, "refresh_counts": refreshCounts,
                                     "frame_evidence": "presentation-layer approximation", "sampling": Self.samplesMotion,
+                                    "first_moving_slot_ms": firstMovingSlotMs as Any? ?? NSNull(),
                                     "jump_timing_tolerance": SpaceWheelMotionCurve.jumpTimingTolerance,
                                     "transactions": transactions, "inconclusive_conditions": inconclusiveConditions.sorted(),
                                     "pre_start_offset": preStart.map { $0.offset } as Any? ?? NSNull()]
