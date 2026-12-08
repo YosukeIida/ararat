@@ -20,12 +20,14 @@ for name in app-entitlements helper-renderer-entitlements helper-gpu-entitlement
 done
 
 export STUB_IDENTITIES="$scratch/identities" STUB_LOOKUPS="$scratch/lookups" STUB_SIGNED="$scratch/signed"
+export STUB_LEAVES="$scratch/leaves"
 : > "$STUB_LOOKUPS"
 : > "$STUB_SIGNED"
+: > "$STUB_LEAVES"
 cat > "$scratch/bin/security" <<'EOF'
 #!/bin/bash
 set -euo pipefail
-[[ "$*" == "find-identity -v -p codesigning${ARARAT_SIGNING_KEYCHAIN:+ $ARARAT_SIGNING_KEYCHAIN}" ]]
+[[ "$*" == "find-identity -p codesigning${ARARAT_SIGNING_KEYCHAIN:+ $ARARAT_SIGNING_KEYCHAIN}" ]] || exit 1
 printf '%s\n' "$*" >> "$STUB_LOOKUPS"
 cat "$STUB_IDENTITIES"
 EOF
@@ -33,21 +35,27 @@ cat > "$scratch/bin/codesign" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 if [[ "$1" == --verify ]]; then
-  [[ $# == 4 && "$2 $3" == '--deep --strict' ]]
+  [[ $# == 4 && "$2 $3" == '--deep --strict' ]] || exit 1
   printf 'verified %s\n' "${4##*/}" >> "$STUB_SIGNED"
   exit 0
 fi
-[[ "$1 $2 $3" == "--force --sign ${STUB_CERTIFICATE:--}" ]]
+if [[ "$1" == -v ]]; then
+  [[ $# == 4 && "$2" == -R && "$3" == "=certificate leaf = H\"$STUB_CERTIFICATE\"" && -e "$4" ]] || exit 1
+  [[ "${4##*/}" != "${STUB_WRONG_LEAF:-}" ]] || exit 1
+  printf '%s\n' "${4##*/}" >> "$STUB_LEAVES"
+  exit 0
+fi
+[[ "$1 $2 $3" == "--force --sign ${STUB_CERTIFICATE:--}" ]] || exit 1
 shift 3
 if [[ -n "${STUB_KEYCHAIN:-}" ]]; then
-  [[ "$1" == --keychain && "$2" == "$STUB_KEYCHAIN" ]]
+  [[ "$1" == --keychain && "$2" == "$STUB_KEYCHAIN" ]] || exit 1
   shift 2
 fi
 if [[ "$1" == --entitlements ]]; then
-  [[ -r "$2" ]]
+  [[ -r "$2" ]] || exit 1
   shift 2
 fi
-[[ $# == 1 && -e "$1" ]]
+[[ $# == 1 && -e "$1" ]] || exit 1
 printf '%s\n' "${1##*/}" >> "$STUB_SIGNED"
 EOF
 cat > "$scratch/bin/swift" <<'EOF'
@@ -143,7 +151,13 @@ Sparkle.framework
 $1.app
 verified $1.app
 EOF
+  if [[ "${2:-}" == release ]]; then
+    sed '$d' "$STUB_SIGNED" | diff -u - "$STUB_LEAVES"
+  else
+    [[ ! -s "$STUB_LEAVES" ]]
+  fi
   : > "$STUB_SIGNED"
+  : > "$STUB_LEAVES"
 }
 
 expect_release_failure() {
@@ -165,17 +179,35 @@ printf '  1) %s "Ararat Release Signing"\n  2) %s "Ararat Release Signing"\n    
   "$default_hash" "$override_hash" > "$STUB_IDENTITIES"
 expect_release_failure 'ambiguous release signing identity: Ararat Release Signing'
 
-printf '  1) %s "Ararat Release Signing"\n  2) %s "Fixture Release Signing"\n     2 valid identities found\n' \
-  "$default_hash" "$override_hash" > "$STUB_IDENTITIES"
+cat > "$STUB_IDENTITIES" <<EOF
+Policy: Code Signing
+  Matching identities
+  1) $default_hash "Ararat Release Signing" (CSSMERR_TP_NOT_TRUSTED)
+  2) $override_hash "Fixture Release Signing"
+     2 identities found
+  Valid identities only
+  1) $override_hash "Fixture Release Signing"
+     1 valid identities found
+EOF
 STUB_CERTIFICATE="$default_hash" /bin/bash "$bundler" --release "$input" "$scratch/release"
-expect_signatures Ararat
+expect_signatures Ararat release
+
+if STUB_CERTIFICATE="$default_hash" STUB_WRONG_LEAF=Downloader.xpc \
+  /bin/bash "$bundler" --release "$input" "$scratch/rejected" > "$scratch/log" 2>&1; then
+  echo 'Expected release to reject a nested signature from a different certificate' >&2
+  exit 1
+fi
+grep -Eq 'release signature does not match Ararat Release Signing: .*Downloader\.xpc$' "$scratch/log"
+[[ ! -e "$scratch/rejected/Ararat.app" ]]
+: > "$STUB_SIGNED"
+: > "$STUB_LEAVES"
 
 keychain="$scratch/fixture keychain"
 ARARAT_RELEASE_IDENTITY='Fixture Release Signing' ARARAT_SIGNING_KEYCHAIN="$keychain" \
   STUB_KEYCHAIN="$keychain" STUB_CERTIFICATE="$override_hash" ARARAT_VERSION=1.2.3-preview.1 \
   /bin/bash "$bundler" --release "$input" "$scratch/release"
-expect_signatures 'Ararat Preview'
-grep -Fxq "find-identity -v -p codesigning $keychain" "$STUB_LOOKUPS"
+expect_signatures 'Ararat Preview' release
+grep -Fxq "find-identity -p codesigning $keychain" "$STUB_LOOKUPS"
 
 : > "$STUB_LOOKUPS"
 ARARAT_RELEASE_IDENTITY='Fixture Release Signing' ARARAT_SIGNING_KEYCHAIN="$keychain" \

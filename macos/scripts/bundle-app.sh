@@ -49,7 +49,7 @@ if [[ "$release" == 1 ]]; then
   [[ "$build_version" =~ ^[0-9]+$ ]] || die "--release requires an integer ARARAT_BUILD_VERSION"
   identity_name="${ARARAT_RELEASE_IDENTITY:-Ararat Release Signing}"
   [[ "$identity_name" != - ]] || die "--release requires a signing identity"
-  lookup_args=(find-identity -v -p codesigning)
+  lookup_args=(find-identity -p codesigning)
   if [[ -n "${ARARAT_SIGNING_KEYCHAIN:-}" ]]; then
     lookup_args+=("$ARARAT_SIGNING_KEYCHAIN")
   fi
@@ -58,6 +58,7 @@ if [[ "$release" == 1 ]]; then
     ARARAT_RELEASE_IDENTITY="$identity_name" awk '
       length($2) == 40 && $2 ~ /^[[:xdigit:]]+$/ {
         name = substr($0, index($0, "\""))
+        sub(/[[:space:]]+\(CSSMERR_[A-Z0-9_]+\)[[:space:]]*$/, "", name)
         if (name == "\"" ENVIRON["ARARAT_RELEASE_IDENTITY"] "\"" && !seen[$2]++) print $2
       }
     ')" || die "could not look up the release signing identity"
@@ -285,7 +286,11 @@ sign() {
     ent_file="$(entitlements "$name")"
     args+=(--entitlements "$ent_file")
   fi
-  codesign "${args[@]}" "$path"
+  codesign "${args[@]}" "$path" || die "could not sign $path"
+  if [[ "$release" == 1 ]]; then
+    codesign -v -R "=certificate leaf = H\"$identity_hash\"" "$path" ||
+      die "release signature does not match $identity_name: $path"
+  fi
 }
 
 . "$script_dir/sign-bundle.sh"
