@@ -300,7 +300,7 @@ Before publishing a Preview release or merging an engine change, run the full VM
 
 Tag Preview releases on `develop`. For a Stable release, design merges `develop` into `main` up to a Preview tag that has been used without problems, then the release is tagged on `main`. For a Stable fix, create a short-lived branch from `main`, merge the fix into `main` and tag it there, then merge `main` back into `develop`. Do not create `release/*` branches. Preview releases require a passing full VM suite and can proceed without owner approval (owner decision, 2026-12-04). Get the owner's approval each time you publish a Stable release or merge `develop` into `main`.
 
-Pass `--notes-file <file>` to `macos/scripts/release.sh` to append release notes to the installation instructions.
+Pass `--notes-file <file>` to `macos/scripts/release.sh` to append release notes to the installation instructions. The script keeps release files in the worktree's `.scratch/` and prints the output directory.
 
 ## 13. Development process
 
@@ -337,7 +337,7 @@ The DevTools pixel checks detect a blank or uniform region, not the correctness 
 
 On macOS, Ararat asks for notification permission at first launch. The browser handles ordinary notifications and requests with `requireInteraction` through one macOS notification identity. Both use banners by default and stay in Notification Center after the banner disappears. To keep notifications on screen until dismissed, select the persistent alert style for Ararat in **System Settings → Notifications**. Installed web apps can still use their own notification identity. [Apple’s notification settings guide](https://support.apple.com/en-us/guide/mac-help/mh40583/mac)
 
-Each check needs a newly built bundle and a fresh scratch directory; run each command with a separate directory (ours):
+Run these checks in the test guest with a newly built bundle and a fresh guest-local scratch directory for each command (ours).
 
 ```sh
 APP=/absolute/path/to/Ararat.app

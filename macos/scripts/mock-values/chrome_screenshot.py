@@ -7,6 +7,7 @@ import tempfile
 
 
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+SCRATCH = Path(__file__).resolve().parents[3] / ".scratch"
 
 
 def png_size(path):

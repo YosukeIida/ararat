@@ -92,7 +92,9 @@ engine_src="$(cd -- "$engine_layout/../../.." && pwd)"
 if [[ "$release" == 1 ]]; then
   changes="$(git -C "$package_dir" status --porcelain --untracked-files=normal)"
   [[ -z "$changes" ]] || die "use a clean checkout before bundling a release (including untracked files)"
-  env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin ARARAT_SRC_DIR="$engine_src" \
+  scratch_root="${package_dir%/*}/.scratch"
+  mkdir -p -- "$scratch_root"
+  env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$scratch_root" ARARAT_SRC_DIR="$engine_src" \
     ARARAT_BUILD_ROOT="$(dirname -- "$engine_src")" \
     /bin/bash "$package_dir/../engine/scripts/series-check" --release
 elif [[ ! -x "$exe" ]]; then
