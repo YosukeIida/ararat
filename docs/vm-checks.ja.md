@@ -1,6 +1,6 @@
 # VMチェックのローカルネットワーク権限
 
-`ararat-test` では、Araratのローカルネットワーク確認ダイアログにVMランナーが「許可しない」と回答する。
+テストVMでは，Araratのローカルネットワーク確認ダイアログにVMランナーが「許可しない」と回答する．
 ブラウザのテストフィクスチャはループバックとdata URLを使う。
 バンドルIDと署名証明書が同じでも、実行ファイルが変わるとmacOSが再度確認することがある。
 
@@ -15,22 +15,43 @@
 3. 「システム設定」→「プライバシーとセキュリティ」→「画面収録とシステムオーディオ録音」で、`ararat-test-sign` で署名した開発用バンドル（`net.iodine2.ararat`）を追加し、スイッチをオンにする。
    `vm-run-in-console.sh` から起動したランナーの画面収録には、この許可が必要である。
    設定済みのゲストディスクを保存し、以後のテストでも両方の署名IDを維持する。
-4. テストユーザーの画面ロックを無効にする。`ararat-test` で `vm-local-network-setup.sh` を `vm-run-in-console.sh` と同じディレクトリに置き、`lume` として `bash vm-local-network-setup.sh --prepare-console` を実行する。
+4. テストユーザーの画面ロックを無効にする．ベースゲストで `vm-local-network-setup.sh` を `vm-run-in-console.sh` と同じディレクトリに置き，`lume` として `bash vm-local-network-setup.sh --prepare-console` を実行する．
    コマンドはスクリーンセーバーを無効にし、スクリーンセーバーと画面ロックがともに無効であることを確認する。
+
+## `ararat-base`の更新
+
+`ararat-base`はメンテナンス時に限って起動する．クローンはベースと同じ`machineIdentifier`を使い，macOSのApple Account初期設定画面が再び表示されるのを防ぐ．ベースや旧`ararat-test`を含め，AraratのVMは同時に1台までとする．ベースを起動する前に実行中のテストを終える．
+
+1. `ARARAT_VM_STORAGE`に，外付けAPFSボリューム上でLumeに登録済みのストレージの絶対パスを設定する（例 `/Volumes/PRO-G40/lume`）．`lume ls`でAraratのVMがすべて停止していることを確認し，`lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`で起動する．
+2. ゲストでmacOSまたはテストに必要なソフトウェアを更新する．最初のクローン作成前とメンテナンス後に，ゲストの`/private/var/folders`に残るAraratの一時ディレクトリ，`~/ararat-favicons-*`，`~/results`の古いテスト結果を削除する．`/private/var/folders`内のシステムデータは保持する．
+3. ホストの別のシェルから`lume stop ararat-base --storage "$ARARAT_VM_STORAGE"`を実行する．停止後に`machineIdentifier`をホストのdesignディレクトリに記録する．
+
+   ```sh
+   identity="$HOME/.config/herdr-agent-team/ararat/design/ararat-base-machine-identifier.json"
+   mkdir -p "${identity%/*}"
+   jq -e '.machineIdentifier | select(type == "string" and length > 0)' \
+     "$ARARAT_VM_STORAGE/ararat-base/config.json" > "$identity.new" &&
+     mv -- "$identity.new" "$identity"
+   ```
 
 ## チェックの実行
 
-VMスイートの前に，ホストで画面更新を確認する．`--` の後にホスト側ランナーとその引数を渡すと，事前確認に通った場合だけランナーを起動する．
+ホストのシェルで`ARARAT_VM_STORAGE`をエクスポートし，`macos/scripts/vm-unit.sh start <unit>`を実行する．スクリプトは同じボリューム上に`ararat-base`のクローン`ararat-<unit>`を作成し，記録済みの識別子を設定してから`~/ararat-vm-share`を共有して起動する．`lume`のログイン後にディスプレイの事前確認を実行する．`start`が成功したら，`ARARAT_TEST_VM=ararat-<unit>`を指定してランナーを実行する．スイートは起動直後のクローンを使う．
+
+事前確認を単独で実行する場合はVM名とストレージを指定する．`--`の後にホスト側のコマンドを渡すと，事前確認を通過した場合に実行する．
 
 ```sh
-uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS...]
+uv run --script macos/scripts/vm-display-preflight.py \
+  --vm ararat-example --storage "$ARARAT_VM_STORAGE" -- /bin/zsh RUNNER [ARGS...]
 ```
 
-事前確認は `ararat-test` の起動時刻を記録し，`lume` がアクティブなコンソールにログインしていることを確認する．署名済みヘルパーは，コンソールの準備前と一時ウィンドウが赤から青に切り替わった後に，アラートを確認する．ホストはフレームを取得するたびにVNCに接続し，両方の色を順に検出する．SSHが応答していても，画面が更新されなければスイートを中止する．ホストからの取得に画面収録の許可は必要ない．`--self-test` でゲストを使わずにフレームの判定と失敗時の報告を検証できる．
+事前確認は指定したVMの起動時刻を記録し，`lume`がアクティブなコンソールにログインしていることを確認する．署名済みヘルパーは，コンソールの準備前と一時ウィンドウが赤から青に切り替わった後に，アラートを確認する．ホストはフレームを取得するたびにVNCに接続し，両方の色を順に検出する．SSHが応答していても，画面が更新されなければスイートを中止する．ホストからの取得に画面収録の許可は必要ない．`--self-test`でゲストを使わずにフレームの判定と失敗時の報告を検証できる．
 
 ランナーの`guest-u16matrix.sh`と`guest-exitchecks.sh`はこのrepoになく，`~/.config/herdr-agent-team/ararat/design/vm/`に置いている．各ランナーは，`vm-local-network-setup.sh`と同じディレクトリに配置した`vm-run-in-console.sh`を通してSSHから起動する．`osascript`や`open`をSSH配下で動かすと，`sshd-session`の画面アクセスを確認するダイアログが出ることがあるためである．既存のゲストを更新する場合は，手順1に従ってヘルパーを作り直し，再配置する．ゲートがシステムのアラートで止まったときは，ゲストのコンソールでアラートを閉じてから再実行する．ヘルパーが実際のダイアログに応答した直後に，同じビルドでゲートを再実行する挙動は未確認である．
 
-`~/.config/herdr-agent-team/ararat/design/`にあるホスト側の`vm-u16matrix.sh`は，`~/ararat-vm-share`を転送に使う．実行ごとに固有のIDを指定する．ランナーは結果を指定されたホスト側の出力先に展開する．転送や展開に失敗した場合も，`EXIT`トラップで`stage-<run>.tar`，`res-<run>.tar`，一時バンドル`.scratch/ararat-bundle.*`を削除する．トラップが動く前にランナーが停止すると，tarが共有フォルダに残ることがある．計画Bでは，`vm-unit.sh stop <unit>`で共有フォルダに残ったそのユニットのファイルを削除する．ゲスト側の展開先と一時ファイルはゲストのディスクに置く．
+`~/.config/herdr-agent-team/ararat/design/`にあるホスト側の`vm-u16matrix.sh`は，`~/ararat-vm-share`を転送に使う．実行ごとに固有のIDを指定する．ランナーは結果を指定されたホスト側の出力先に展開する．転送や展開に失敗した場合も，`EXIT`トラップで`<unit>.stage-<run>.tar`，`<unit>.res-<run>.tar`，一時バンドル`.scratch/ararat-bundle.*`を削除する．トラップが動く前にランナーが停止すると，tarが共有フォルダに残ることがある．
+
+結果の回収後に`macos/scripts/vm-unit.sh stop <unit>`を実行する．このコマンドはクローンを停止・削除し，共有フォルダに残った`<unit>.`で始まるファイルを削除する．起動やテストに失敗した場合も同じコマンドを使う．次のクローンは前のクローンの削除後に作成できる．ゲスト側の展開先と一時ファイルはゲストのディスクに置く．
 
 ゲートは通過条件を確認した主実行ファイルのUUIDごとに，ゲストユーザーの`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`に記録を保存する．この場所は`nehelper`のUUIDキャッシュと同じゲストディスクにあり，クリーンイメージからゲストを作り直すと両方が失われる．
 
@@ -71,7 +92,7 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 
 ## Safe Storageの起動時検査
 
-使い捨ての`ararat-test` VMに検査対象のアプリを配置する。ロックを解除したGUIセッションで、バンドル内の実行ファイルを指定して次を実行する。
+使い捨てVMに検査対象のアプリを配置する．ロックを解除したGUIセッションで，バンドル内の実行ファイルを指定して次を実行する．
 
 ```sh
 bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/Ararat --alert
@@ -85,4 +106,4 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 
 ビルド済みバンドルに対し，`uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>`を実行する．表示名，アイコンの内容，ローカライズ済みの権限説明と，英語・日本語のlocale packにある対象のリソースIDを確認する．
 
-初回起動を調べるときは，`ararat-test`で未使用のGUIアカウントか，新しいbundle IDを割り当ててアドホック署名した検査用コピーを使う．通知センターがアプリ名とアイコンを取得できるよう，コピーは起動前にLaunchServicesに登録する．プロファイルとワークスペースには別々の一時パスを指定し，`--use-mock-keychain`を渡す．`SystemNotifications`は有効にする．`log stream --level info --predicate 'process == "usernoted"'`で記録し，`bash macos/scripts/check-notification-permission-log.sh <ログ> <検査用bundle ID>`を実行する．Araratの名前とアイコンが付いた許可バナー1件を撮影し，許可を与えずに閉じる．
+初回起動を調べるときは，使い捨てVMで未使用のGUIアカウントか，新しいbundle IDを割り当ててアドホック署名した検査用コピーを使う．通知センターがアプリ名とアイコンを取得できるよう，コピーは起動前にLaunchServicesに登録する．プロファイルとワークスペースには別々の一時パスを指定し，`--use-mock-keychain`を渡す．`SystemNotifications`は有効にする．`log stream --level info --predicate 'process == "usernoted"'`で記録し，`bash macos/scripts/check-notification-permission-log.sh <ログ> <検査用bundle ID>`を実行する．Araratの名前とアイコンが付いた許可バナー1件を撮影し，許可を与えずに閉じる．
