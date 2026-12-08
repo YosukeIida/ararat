@@ -414,6 +414,7 @@ public enum SidebarItemEdit: Sendable {
     case duplicate(id: String)
     case createFolder(id: String, container: String, index: Int)
     case rename(id: String, title: String, folder: Bool)
+    case setPinnedURL(id: String, url: String)
     case collapse(id: String, collapsed: Bool)
     case deleteFolder(id: String)
     case collapseSection(spaceID: String, collapsed: Bool)
@@ -431,6 +432,8 @@ extension WorkspaceAdapter {
             case let .rename(id, title, folder):
                 if folder { return try store.renameFolder(windowId: self.windowID, id: id, name: title) }
                 return try store.renameTab(windowId: self.windowID, id: id, title: title)
+            case let .setPinnedURL(id, url):
+                return try store.setTabUrl(windowId: self.windowID, id: id, url: url)
             case let .collapse(id, collapsed):
                 return try store.setFolderCollapsed(windowId: self.windowID, id: id, collapsed: collapsed)
             case let .deleteFolder(id):

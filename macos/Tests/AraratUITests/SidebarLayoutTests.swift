@@ -63,7 +63,7 @@ func favoritesUseColumnsThatFit() {
 }
 
 @Test @MainActor
-func fewerFavoritesThanColumnsShareTheWholeWidth() {
+func fewerFavoritesThanColumnsKeepTheWidthOfFourColumns() {
     for count in 1...3 {
         let favorites = (0..<count).map {
             Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: "fav-\($0)", title: "Favorite", url: nil, depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
@@ -77,8 +77,8 @@ func fewerFavoritesThanColumnsShareTheWholeWidth() {
         let tiles = descendants(of: sidebar).compactMap { $0 as? FavoriteTile }
         #expect(tiles.count == count)
         let last = sidebar.convert(tiles[count - 1].bounds, from: tiles[count - 1])
-        #expect(abs(last.maxX - 232) <= 0.5)
-        #expect(abs(last.width - (224 - Double(count - 1) * 8) / Double(count)) <= 0.5)
+        #expect(abs(last.minX - (8 + Double(count - 1) * 58)) <= 0.5)
+        #expect(abs(last.width - 50) <= 0.5)
     }
 }
 

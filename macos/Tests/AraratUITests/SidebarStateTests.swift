@@ -334,7 +334,7 @@ func aWindowNarrowerThanTheRuleGrowsOnTheNextLayout() {
 }
 
 @Test @MainActor
-func sidebarKeepsItsLookWhenTheWindowOrAppDeactivates() {
+func sidebarFlattensItsLookWhenTheWindowOrAppDeactivates() {
     let darkLook = Look(colors: [LookColor(red: 0.05, green: 0.05, blue: 0.05, x: 0.5, y: 0.5)],
                         opacity: 1, grain: 0.5, glass: false, appearance: .auto)
     let (window, sidebar, container, panel) = windowedSidebar(selected: true, look: darkLook)
@@ -353,19 +353,23 @@ func sidebarKeepsItsLookWhenTheWindowOrAppDeactivates() {
     NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
     #expect(!panel.coating.isHidden)
     #expect(panel.checkDrawnColor == color)
-    #expect(panel.grain.opacity == 0.5)
+    #expect(container.inactiveSidebarFlatForCheck)
     #expect(sidebar.appearance == NSAppearance(named: .darkAqua))
+
+    container.windowKey = { true }
+    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    #expect(!panel.vibrancy.isHidden && panel.grain.opacity == 0.5)
 
     container.applicationActive = { false }
     NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
     #expect(!panel.coating.isHidden)
     #expect(panel.checkDrawnColor == color)
-    #expect(panel.grain.opacity == 0.5)
+    #expect(container.inactiveSidebarFlatForCheck)
     #expect(sidebar.appearance == NSAppearance(named: .darkAqua))
 }
 
 @Test @MainActor
-func sidebarKeepsItsGlassViewWhenTheWindowOrAppDeactivates() throws {
+func sidebarHidesGlassOnDeactivationAndRestoresIt() throws {
     guard #available(macOS 26.0, *) else { return }
     let look = Look(colors: [LookColor(red: 0, green: 0, blue: 1, x: 0.5, y: 0.5)],
                     opacity: 0, grain: 0.5, glass: true, appearance: .dark)
@@ -380,12 +384,16 @@ func sidebarKeepsItsGlassViewWhenTheWindowOrAppDeactivates() throws {
 
     container.windowKey = { false }
     NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
-    #expect(glass.superview === panel && !glass.isHidden)
-    #expect(glass.style == .regular)
-    #expect(glass.appearance == NSAppearance(named: .darkAqua))
+    #expect(glass.isHidden && container.inactiveSidebarFlatForCheck)
 
     container.applicationActive = { false }
     NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+    container.windowKey = { true }
+    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    #expect(glass.isHidden && container.inactiveSidebarFlatForCheck)
+
+    container.applicationActive = { true }
+    NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
     #expect(glass.superview === panel && !glass.isHidden)
     #expect(glass.style == .regular)
     #expect(glass.appearance == NSAppearance(named: .darkAqua))

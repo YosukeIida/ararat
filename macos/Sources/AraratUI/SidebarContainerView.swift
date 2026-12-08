@@ -183,6 +183,9 @@ public final class SidebarContainerView: NSView {
         return page.convert(page.bounds, to: nil)
     }
     public var spaceTintVisible: Bool { !panel.coating.isHidden }
+    public var inactiveSidebarFlatForCheck: Bool {
+        panel.vibrancy.isHidden && panel.gradient.colors == nil && panel.gradient.backgroundColor?.alpha == 1 && panel.grain.opacity == 0
+    }
     /// The look the sidebar is previewing while an editor drags, for the look check.
     public var lookPreviewForCheck: Look? { sidebar.lookPreviewForCheck }
     /// The sidebar panel's rect in screen coordinates, for the grain check's capture band.
@@ -806,7 +809,7 @@ public final class SidebarContainerView: NSView {
             NotificationCenter.default.addObserver(self, selector: #selector(menuChanged(_:)), name: name, object: nil)
         }
         updateWindowMinimumWidth()
-        processPointer()
+        contextChanged()
     }
 
     @objc private func chromeChanged() {
@@ -832,7 +835,9 @@ public final class SidebarContainerView: NSView {
     override public func mouseExited(with event: NSEvent) { processPointer() }
 
     @objc private func contextChanged() {
-        if window?.isKeyWindow != true || !NSApp.isActive {
+        let inactive = !(windowKey?() ?? (window?.isKeyWindow == true)) || !applicationActive()
+        panel.inactive = inactive
+        if inactive {
             shortcutKeys.removeAll()
             shortcutFlags = []
             header.clearKeys()

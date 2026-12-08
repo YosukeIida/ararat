@@ -17,6 +17,7 @@ final class SidebarPanelView: NSView {
     private var backdropBase = NSColor.clear
     var reduceTransparency: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
     var systemAppearance: () -> NSAppearance = { NSApp.effectiveAppearance }
+    var inactive = false { didSet { if oldValue != inactive { renderLook() } } }
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -114,7 +115,10 @@ final class SidebarPanelView: NSView {
         let unthemed = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? Self.defaultDarkBackground : NSColor.clear
         let reduced = reduceTransparency()
-        let colors = [0.0, 0.5, 1.0].map { position in
+        let average = Self.mix(source == nil ? unthemed : Self.average(source),
+                               destination == nil ? unthemed : Self.average(destination),
+                               fraction: fraction, base: base)
+        let colors = inactive ? [average, average, average] : [0.0, 0.5, 1.0].map { position in
             Self.mix(source == nil ? unthemed : Self.sample(source, at: position),
                      destination == nil ? unthemed : Self.sample(destination, at: position),
                      fraction: fraction, base: nil)
@@ -124,11 +128,7 @@ final class SidebarPanelView: NSView {
         switch mode {
         case .dark: dark = true
         case .light: dark = false
-        case .auto:
-            let composed = Self.mix(source == nil ? unthemed : Self.average(source),
-                                    destination == nil ? unthemed : Self.average(destination),
-                                    fraction: fraction, base: base)
-            dark = Self.usesLightText(composed)
+        case .auto: dark = Self.usesLightText(average)
         }
         // Why not force Auto's backdrop appearance: its vibrancy must keep following the system.
         vibrancy.appearance = mode == .auto ? nil : backgroundAppearance
@@ -136,7 +136,7 @@ final class SidebarPanelView: NSView {
         for view in subviews where view !== vibrancy && view !== coating && view !== glass {
             if view.appearance != textAppearance { view.appearance = textAppearance }
         }
-        let useGlass = chosen?.glass == true && !reduced
+        let useGlass = chosen?.glass == true && !reduced && !inactive
         if #available(macOS 26.0, *) {
             if useGlass && glass == nil {
                 let effect = NSGlassEffectView()
@@ -148,8 +148,8 @@ final class SidebarPanelView: NSView {
             }
             glass?.isHidden = !useGlass
             glass?.appearance = mode == .auto ? nil : backgroundAppearance
-            vibrancy.isHidden = useGlass
-        } else { vibrancy.isHidden = false }
+            vibrancy.isHidden = useGlass || inactive
+        } else { vibrancy.isHidden = inactive }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if colors.dropFirst().allSatisfy({ $0 == colors[0] }) {
@@ -159,8 +159,8 @@ final class SidebarPanelView: NSView {
             gradient.backgroundColor = nil
             gradient.colors = colors.map(\.cgColor)
         }
-        grain.opacity = Float(((source?.grain ?? 0) * (1 - fraction) + (destination?.grain ?? 0) * fraction))
-        coating.isHidden = !hasLook && unthemed.alphaComponent == 0
+        grain.opacity = inactive ? 0 : Float((source?.grain ?? 0) * (1 - fraction) + (destination?.grain ?? 0) * fraction)
+        coating.isHidden = !inactive && !hasLook && unthemed.alphaComponent == 0
         CATransaction.commit()
         backdropBase = base
         for case let sidebar as SidebarView in subviews {

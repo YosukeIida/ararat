@@ -53,6 +53,7 @@ public final class SidebarView: NSView {
     public var onCreateSpace: ((String) -> Void)?
     public var onCreatePageChanged: (() -> Void)?
     private(set) public var createSpaceOpen = false
+    private var tabForNewSpace: String?
     private let creation = CreateSpaceView(frame: .zero)
     private let plusButton = SidebarDockButton()
     let newSpaceMenu = NSMenu()
@@ -521,6 +522,7 @@ public final class SidebarView: NSView {
         if !scrolling { clearScrollPresentation(); spaceScroll = SpaceScrollState() }
         if open { creationLookSpaceID = snapshotSpace?.id }
         createSpaceOpen = open
+        if !open { tabForNewSpace = nil }
         if open { downloadsPopover?.close() }
         libraryButton.isHidden = open
         dock.isHidden = open || privateWindow
@@ -547,10 +549,15 @@ public final class SidebarView: NSView {
 
     public func applyCreatedSpace(snapshot: WorkspaceSnapshot) {
         if deferScrollSnapshot({ $0.applyCreatedSpace(snapshot: snapshot) }) { return }
+        let tab = tabForNewSpace
         creation.finish(error: nil)
         applySelection(snapshot: snapshot)
         if let index = snapshot.spaces.firstIndex(where: { $0.id == snapshot.shownSpaceId }) { showSpace(at: index) }
         setCreateSpaceOpen(false)
+        if let tab, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
+           snapshot.spaces.contains(where: { source in source.id != space.id && source.today.contains { $0.id == tab && $0.parentId == source.todayId } }) {
+            menuMove(tab, container: space.todayId, index: Int(space.todayCount))
+        }
     }
 
     public func creationFailed(_ message: String) { creation.finish(error: message) }
@@ -1637,7 +1644,7 @@ public final class SidebarView: NSView {
             clearScrollPresentation(drainSnapshots: false)
             laidOutSidebarWidth = bounds.width
         }
-        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: 4)
+        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16)
         if columns != favoriteColumns {
             favoriteColumns = columns
             reloadFavorites()
@@ -1748,7 +1755,7 @@ public final class SidebarView: NSView {
     /// sidebar's current width.
     public var checkActionTileExpectedWidth: CGFloat {
         let width = bounds.width - 16
-        let columns = SidebarDragMetrics.favoriteColumns(width: width, slots: 4)
+        let columns = SidebarDragMetrics.favoriteColumns(width: width)
         return (width + 8) / CGFloat(columns) - 8
     }
     public var checkSiteControlsButton: SiteControlsButton { siteControlsButton }
@@ -2125,7 +2132,7 @@ public final class SidebarView: NSView {
         for id in Array(favoriteTiles.keys) where !ids.contains(id) {
             favoriteTiles.removeValue(forKey: id)?.removeFromSuperview()
         }
-        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: models.count)
+        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: dragFavoriteIndex == nil ? 4 : models.count)
         let lineCount = (models.count + columns - 1) / columns
         favoritesHeight.constant = CGFloat(lineCount * 47 + max(0, lineCount - 1) * 8)
         spaceColumn.setCustomSpacing(models.isEmpty ? 0 : 22, after: favorites)
@@ -2358,6 +2365,7 @@ public final class SidebarView: NSView {
     private func select(_ row: Row) {
         if row.kind == .noTabs { return }
         if row.kind == .folder {
+            tooltip.dismiss()
             performEdit(.collapse(id: row.id, collapsed: !row.collapsed))
             return
         }
@@ -3663,7 +3671,7 @@ extension SidebarView: NSMenuDelegate {
         return item
     }
 
-    private func moveItem(_ row: Row) -> NSMenuItem {
+    private func moveItem(_ row: Row, allowsNewSpace: Bool = false) -> NSMenuItem {
         let item = NSMenuItem(title: "Move to", action: nil, keyEquivalent: "")
         let targets = snapshot.spaces.filter { $0.profileKey == snapshotSpace?.profileKey && $0.id != snapshotSpace?.id }
         let menu = NSMenu()
@@ -3677,8 +3685,17 @@ extension SidebarView: NSMenuDelegate {
                 self.menuMove(row.id, container: container, index: index)
             })
         }
+        if allowsNewSpace {
+            menu.addItem(SidebarMenuItem("New Space…", enabled: onCreateSpace != nil && onMove != nil) { [weak self] in
+                guard let self, self.onCreateSpace != nil, self.onMove != nil,
+                      let space = self.snapshotSpace,
+                      space.today.contains(where: { $0.id == row.id && $0.parentId == space.todayId }) else { return }
+                self.tabForNewSpace = row.id
+                self.setCreateSpaceOpen(true)
+            })
+        }
         item.submenu = menu
-        item.isEnabled = !targets.isEmpty
+        item.isEnabled = !menu.items.isEmpty
         return item
     }
 
@@ -3690,8 +3707,49 @@ extension SidebarView: NSMenuDelegate {
             return itemMenu([copyItem(row), renameItem(row), addSplitViewItem(row),
                              SidebarMenuItem("Close Tab") { [weak self] in self?.onClose?(row.id) }])
         }
-        return itemMenu([copyItem(row), renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row),
-                  SidebarMenuItem("Archive Tab") { [weak self] in self?.onArchive?(row.id) }])
+        let url = row.url.flatMap { URL(string: $0) }.flatMap { $0.scheme == nil ? nil : $0 }
+        let share = SidebarMenuItem("Share", enabled: url != nil) { [weak self] in
+            guard let self, let url else { return }
+            let anchor = self.rowViews[row.id] as NSView? ?? self
+            let link: Any = url.isFileURL ? url.absoluteString as Any : url
+            NSSharingServicePicker(items: [link]).show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxX)
+        }
+        return itemMenu([copyItem(row), share, renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row, allowsNewSpace: true),
+                         SidebarMenuItem("Archive Tab") { [weak self] in self?.onArchive?(row.id) },
+                         SidebarMenuItem("Archive Tabs Below", enabled: !todayTabsBelow(row.id).isEmpty) { [weak self] in
+                             guard let self else { return }
+                             for id in self.todayTabsBelow(row.id).reversed() { self.onArchive?(id) }
+                         }])
+    }
+
+    private func todayTabsBelow(_ id: String) -> [String] {
+        guard let space = snapshotSpace,
+              let index = space.today.firstIndex(where: { $0.id == id && $0.parentId == space.todayId }) else { return [] }
+        return space.today.dropFirst(index + 1).filter { $0.parentId == space.todayId && ($0.kind == .tab || $0.kind == .split) }.map(\.id)
+    }
+
+    private func editPinnedPage(_ row: Row, value: String, invalid: Bool = false) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Edit Pinned Page"
+        alert.informativeText = invalid ? "Enter a complete page URL." : "Change the URL this tab opens when loaded from its pin."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = value
+        field.setAccessibilityLabel("Pinned page URL")
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Save").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { [weak self] result in
+            guard let self, result == .alertFirstButtonReturn else { return }
+            let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+                  (scheme != "http" && scheme != "https") || url.host?.isEmpty == false else {
+                self.editPinnedPage(row, value: value, invalid: true)
+                return
+            }
+            if url.absoluteString != row.url { self.performEdit(.setPinnedURL(id: row.id, url: url.absoluteString)) }
+        }
     }
 
     func pinnedMenu(row: Row) -> NSMenu {
@@ -3704,7 +3762,11 @@ extension SidebarView: NSMenuDelegate {
             if archives { self.onArchive?(id) } else { self.onClose?(id) }
         }
         close.identifier = NSUserInterfaceItemIdentifier("close_tab")
-        return itemMenu([copyItem(row), renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row), close,
+        let editPage = SidebarMenuItem("Edit Pinned Page", enabled: row.url != nil) { [weak self] in
+            guard let value = row.url else { return }
+            self?.editPinnedPage(row, value: value)
+        }
+        return itemMenu([copyItem(row), renameItem(row), duplicateItem(row), addSplitViewItem(row), editPage, moveItem(row), close,
                          SidebarMenuItem("Remove Pin") { [weak self] in
                              guard let self, let container = self.snapshotSpace?.todayId else { return }
                              self.menuMove(row.id, container: container, index: 0)
