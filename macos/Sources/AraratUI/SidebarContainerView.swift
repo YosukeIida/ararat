@@ -339,8 +339,8 @@ public final class SidebarContainerView: NSView {
                 self.resizeHandle.libraryWidth = open ? SidebarMetrics.libraryWidth : nil
             }
         }
-        sidebar.onLookChanged = { [weak self] from, to, fraction in
-            self?.panel.updateLook(from, to, fraction: fraction)
+        sidebar.onLookChanged = { [weak self] from, to, fraction, sampling in
+            self?.panel.updateLook(from, to, fraction: fraction, sampling: sampling)
         }
         sidebar.onLinkCopied = { [weak self] in self?.showLinkCopied() }
         paneDrop.accent = sidebar.spaceAccent

@@ -119,7 +119,7 @@ public final class SidebarView: NSView {
     var libraryPage: String { library.page.rawValue }
     public var onShowSpace: ((String) -> Void)?
 
-    var onLookChanged: ((Look?, Look?, Double) -> Void)?
+    var onLookChanged: ((Look?, Look?, Double, Bool) -> Void)?
     var onSpaceAccentChanged: ((NSColor) -> Void)?
     private(set) var spaceAccent = SpaceAccent.teal
     func refreshRowColors() {
@@ -2543,7 +2543,8 @@ public final class SidebarView: NSView {
                                         direction: spaceScrollDirection, wheelPausedUntil: &wheelPausedUntil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        var diagnosesCommit = false
+        defer { commitSpaceScrollTransaction(diagnosesSpring: diagnosesCommit) }
         switch action {
         case .vertical: return (false, "vertical")
         case .ignored: return (true, "ignored")
@@ -2596,35 +2597,23 @@ public final class SidebarView: NSView {
                 else { setLibraryOpen(false, scrolling: true); setCreateSpaceOpen(false, scrolling: true); scrollToSpace(at: index) }
             }
             prepareScrollPages(offset: from, departingIndex: logicalIndex)
-            if input.kind == .wheel {
-                // Why not share the gesture transaction: page preparation must commit before the wheel spring starts.
-                refreshLook(offset: from)
-                updateDockSelection(offset: from)
-                for (view, origin) in scrollPages { view.layer?.transform = CATransform3DMakeTranslation(origin + from, 0, 0) }
-                // Why not start after flush: it does not wait for an enclosing transaction's completion.
-                let generation = scrollGeneration
-                CATransaction.setCompletionBlock { [weak self] in
-                    DispatchQueue.main.async {
-                        guard let self, self.scrollGeneration == generation else { return }
-                        self.traceSpaceWheelMotion("wheel-preparation-completed")
-                        self.sampleWheelMotion(source: "preparation-completed")
-                        CATransaction.begin()
-                        CATransaction.setDisableActions(true)
-                        self.settleScroll(from: from, switched: switched, wheel: true)
-                        CATransaction.commit()
-                    }
-                }
-                traceSpaceWheelMotion("wheel-preparation-commit")
-                CATransaction.commit()
-                CATransaction.flush()
-                traceSpaceWheelMotion("wheel-preparation-committed")
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-            } else {
-                settleScroll(from: from, switched: switched)
-            }
+            diagnosesCommit = input.kind == .wheel && SpaceWheelMotionTrace.diagnosesLayers
+            settleScroll(from: from, switched: switched, wheel: input.kind == .wheel)
             if excess > 0 { returnPullIndicator(excess: excess) }
             return (true, "settle \(logicalIndex)->\(index)\(switched ? " switched" : "")")
+        }
+    }
+
+    private func commitSpaceScrollTransaction(diagnosesSpring: Bool) {
+        let trace = diagnosesSpring ? wheelMotionTrace : nil
+        if let trace {
+            trace.transaction(stage: "before-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
+                              disableActions: CATransaction.disableActions())
+        }
+        CATransaction.commit()
+        if let trace {
+            trace.transaction(stage: "after-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
+                              disableActions: CATransaction.disableActions())
         }
     }
 
@@ -2641,29 +2630,38 @@ public final class SidebarView: NSView {
             guard let trace, trace.switches == switchNumber else { return }
             trace.finish("trace-deadline")
         }
-        if window != nil {
-            trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay))
+        if SpaceWheelMotionTrace.samplesMotion, window != nil {
+            trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay(_:)))
             trace.displayLink?.add(to: .main, forMode: .common)
         }
     }
 
-    @objc private func sampleWheelMotionDisplay() { sampleWheelMotion(source: "display-link") }
+    @objc private func sampleWheelMotionDisplay(_ link: CADisplayLink) {
+        sampleWheelMotion(source: "display-link", displayLink: link)
+    }
 
-    private func sampleWheelMotion(source: String) {
-        guard let trace = wheelMotionTrace, trace.start != nil else { return }
+    private func sampleWheelMotion(source: String, displayLink: CADisplayLink? = nil) {
+        guard SpaceWheelMotionTrace.samplesMotion, let trace = wheelMotionTrace, trace.start != nil else { return }
+        var probe: (layer: CALayer?, presentation: CALayer?, time: CFTimeInterval)?
+        let activeView = pageView
         let pages: [[String: Any]] = scrollPages.enumerated().map { index, page in
             let (view, origin) = page
+            let layer = view.layer
+            let active = view === activeView
+            let readTime = active && displayLink != nil && SpaceWheelMotionTrace.diagnosesLayers ? CACurrentMediaTime() : nil
+            let presentation = layer?.presentation()
+            if let readTime { probe = (layer, presentation, readTime) }
             let name = index == 0 ? "space-column" : index == 1 ? "library" : index == 2 ? "creation" : "preview"
             return ["page": name, "id": ObjectIdentifier(view).debugDescription, "origin": origin,
-                    "model": Double(view.layer?.transform.m41 ?? 0),
-                    "offset": view.layer?.presentation().map { Double($0.transform.m41) } as Any? ?? NSNull(),
-                    "animation": view.layer?.animation(forKey: "space.scroll") != nil,
-                    "has_presentation": view.layer?.presentation() != nil,
-                    "layer_attached": view.layer?.superlayer != nil,
-                    "active": view === pageView,
-                    "hidden": view.isHidden]
+                    "model": Double(layer?.transform.m41 ?? 0),
+                    "offset": presentation.map { Double($0.transform.m41) } as Any? ?? NSNull(),
+                    "animation": layer?.animation(forKey: "space.scroll") != nil,
+                    "has_presentation": presentation != nil, "layer_attached": layer?.superlayer != nil,
+                    "active": active, "hidden": view.isHidden]
         }
-        trace.sample(pages, source: source)
+        let sampleTime = probe == nil ? nil : CACurrentMediaTime()
+        let layerRead = probe.map { SpaceWheelMotionTrace.layerRead($0.layer, presentation: $0.presentation, at: $0.time) }
+        trace.sample(pages, source: source, displayLink: displayLink, layerRead: layerRead, at: sampleTime)
     }
 
     private func removeSpaceScrollAnimation(_ view: NSView) {
@@ -2711,9 +2709,11 @@ public final class SidebarView: NSView {
                 "draw_count": row.drawCount, "last_drawn_space": row.lastDrawnSpace as Any? ?? NSNull()]
     }
 
-    public var checkSpaceWheelMotionConditions: [String: Bool] {
-        guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion"), let trace = wheelMotionTrace else { return [:] }
-        return trace.conditions
+    public var checkSpaceWheelMotionResult: (conditions: [String: Bool], inconclusive: Set<String>) {
+        guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion"), let trace = wheelMotionTrace else {
+            return ([:], [])
+        }
+        return (trace.conditions, trace.inconclusive)
     }
 
     private var libraryPageOrigin: Double { Double(-1 - scrollPageIndex) * spacePagePitch }
@@ -2884,7 +2884,7 @@ public final class SidebarView: NSView {
         traceSpaceWheelMotion("preview-ready", detail: "index=\(preview.spaceIndex)")
     }
 
-    func refreshLook(offset: Double = 0) {
+    func refreshLook(offset: Double = 0, sampling: Bool = false) {
         traceSpaceWheelMotion("refreshLook")
         defer { traceSpaceWheelMotion("refreshLook-end") }
         let accent = SpaceAccent.resolve(snapshotSpace?.look, privateWindow: privateWindow)
@@ -2903,7 +2903,7 @@ public final class SidebarView: NSView {
         guard let onLookChanged else { return }
         // U26f: a private window is always dark, whatever its space's look (it has none).
         if privateWindow {
-            onLookChanged(Self.privateLook, Self.privateLook, 0)
+            onLookChanged(Self.privateLook, Self.privateLook, 0, sampling)
             return
         }
         let position = Double(scrollPageIndex) - (spacePagePitch > 0 ? offset / spacePagePitch : 0)
@@ -2914,13 +2914,14 @@ public final class SidebarView: NSView {
             return (snapshot.spaces.first { $0.id == id } ?? snapshotSpace)?.look
         }
         let fraction = position - Double(lower)
-        onLookChanged(look(at: lower), look(at: fraction == 0 ? lower : lower + 1), fraction)
+        onLookChanged(look(at: lower), look(at: fraction == 0 ? lower : lower + 1), fraction, sampling)
     }
 
-    func updateDockSelection(offset: Double = 0) {
+    func updateDockSelection(offset: Double = 0, sampling: Bool = false) {
         let position = CGFloat(scrollPageIndex) - (spacePagePitch > 0 ? CGFloat(offset / spacePagePitch) : 0)
-        dock.selectionPosition = position
+        dock.updateSelection(at: position, sampling: sampling)
         let fraction = max(0, 1 - abs(position + 1))
+        if sampling, fraction == 0, libraryOpenFraction == 0 { return }
         libraryOpenFraction = fraction
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2957,8 +2958,8 @@ public final class SidebarView: NSView {
 
     @objc private func sampleLook() {
         let offset = pagePresentationOffset
-        refreshLook(offset: offset)
-        updateDockSelection(offset: offset)
+        refreshLook(offset: offset, sampling: true)
+        updateDockSelection(offset: offset, sampling: true)
     }
 
     // Check hook: the sampler above runs from a display link, which delivers no callbacks on a VM
@@ -2986,10 +2987,8 @@ public final class SidebarView: NSView {
 
     private func settleScroll(from offset: Double, switched: Bool, wheel: Bool = false) {
         traceSpaceWheelMotion("settleScroll", detail: "from=\(offset) to=0 switched=\(switched)")
-        if !wheel {
-            refreshLook(offset: offset)
-            updateDockSelection(offset: offset)
-        }
+        refreshLook(offset: offset)
+        updateDockSelection(offset: offset)
         lookSampling?.invalidate()
         if window != nil {
             lookSampling = displayLink(target: self, selector: #selector(sampleLook))
@@ -3009,20 +3008,27 @@ public final class SidebarView: NSView {
             }
         }
         let start = CACurrentMediaTime()
-        if wheel { wheelMotionTrace?.animationStarted(from: offset, pitch: spacePagePitch, at: start) }
-        for (view, origin) in scrollPages {
+        for (index, (view, origin)) in scrollPages.enumerated() {
+            guard let layer = view.layer else { continue }
             let spring = CASpringAnimation(keyPath: "transform.translation.x")
             spring.mass = 1
             spring.stiffness = omega * omega
             spring.damping = 2 * damping * omega
             spring.duration = spring.settlingDuration
+            if wheel, index == 0 {
+                wheelMotionTrace?.animationStarted(from: offset, response: response, damping: Double(damping),
+                                                   duration: spring.duration,
+                                                   scale: Double(window?.backingScaleFactor ?? 1), at: start)
+            }
             spring.fillMode = .both
             spring.isRemovedOnCompletion = false
             spring.fromValue = origin + offset
             spring.toValue = origin
+            // Why not use the default wheel start: Core Animation would start on its next update.
+            if wheel { spring.beginTime = layer.convertTime(start, from: nil) }
             // Why not use the wheel's landing transform: a model read could jump ahead of the spring.
-            view.layer?.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
-            view.layer?.add(spring, forKey: "space.scroll")
+            layer.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
+            layer.add(spring, forKey: "space.scroll")
         }
         CATransaction.commit()
         traceSpaceWheelMotion("spring-committed")

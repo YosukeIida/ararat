@@ -125,10 +125,10 @@ final class SpaceWheelMotionCheck {
         }
     }
 
-    func finish(presentation: [String: Bool], timeout: Duration = .seconds(1),
+    func finish(presentation: [String: Bool], inconclusive: Set<String> = [], timeout: Duration = .seconds(1),
                 stopCapture: @escaping @MainActor () async -> Void,
                 drawnReport: () -> [String: Any]) async -> (ok: Bool, values: [String: Any]) {
-        var verdict = result(presentation: presentation, drawnReport: [:])
+        var verdict = result(presentation: presentation, inconclusive: inconclusive, drawnReport: [:])
         if !captureTimeout { await captureWithinDeadline(stage: "stop", timeout: timeout, operation: stopCapture) }
         verdict.values["capture_stage"] = captureStage
         verdict.values["capture_timeout"] = captureTimeout
@@ -169,15 +169,25 @@ final class SpaceWheelMotionCheck {
         timer.cancel()
     }
 
-    func result(presentation: [String: Bool], drawnReport: [String: Any]) -> (ok: Bool, values: [String: Any]) {
-        var conditions = Dictionary(uniqueKeysWithValues:
-            ["first_frame_full_offset", "monotone_approach", "no_late_jump", "landed"].map { ($0, presentation[$0] ?? false) })
+    func result(presentation: [String: Bool], inconclusive: Set<String> = [],
+                drawnReport: [String: Any]) -> (ok: Bool, values: [String: Any]) {
+        let keys = ["first_frame_moving", "monotone_approach", "no_jump", "landed"]
+        let inconclusiveKeys = keys.filter { inconclusive.contains($0) && presentation[$0] != false }
+        var conditions = Dictionary(uniqueKeysWithValues: keys.filter { !inconclusiveKeys.contains($0) }
+            .map { ($0, presentation[$0] ?? false) })
         conditions["events_sent"] = !failed && sent == expected
         conditions["space_switched"] = !switches.isEmpty
-        return (conditions.values.allSatisfy { $0 }, ["check": "space-wheel-motion", "conditions": conditions,
-            "failed_conditions": conditions.filter { !$0.value }.keys.sorted(),
+        let hitch = presentation["no_hitch"]
+        let reportedHitch = inconclusive.contains("no_hitch") && hitch != false ? nil : hitch
+        let failedConditions = conditions.filter { !$0.value }.keys.sorted()
+        let status = !failedConditions.isEmpty ? "fail" : inconclusiveKeys.isEmpty ? "pass" : "inconclusive"
+        return (status == "pass", ["check": "space-wheel-motion", "conditions": conditions,
+            "gate_status": status, "failed_conditions": failedConditions, "inconclusive_conditions": inconclusiveKeys.sorted(),
             "events_sent": sent, "input_failed": failed, "switches": switches.count,
-            "drawn_report_only": drawnReport, "motion_trace": "stderr JSON lines"])
+            "report_only_conditions": ["no_hitch": reportedHitch as Any? ?? NSNull()],
+            "drawn_report_only": drawnReport, "motion_trace": "stderr JSON lines",
+            "frame_evidence": "presentation-layer approximation",
+            "jump_timing_tolerance": SpaceWheelMotionCurve.jumpTimingTolerance])
     }
 }
 
@@ -195,9 +205,9 @@ extension Runtime {
             check.timer?.invalidate()
             sidebar.checkFinishSpaceWheelMotion()
             let counts = sidebar.checkSpaceWheelMotionCounts
-            let presentation = sidebar.checkSpaceWheelMotionConditions
+            let presentation = sidebar.checkSpaceWheelMotionResult
             Task { @MainActor [self, sidebar, check] in
-                let result = await check.finish(presentation: presentation, stopCapture: {
+                let result = await check.finish(presentation: presentation.conditions, inconclusive: presentation.inconclusive, stopCapture: {
                     await check.capture?.stop()
                 }, drawnReport: {
                     let drawn = SpaceWheelDrawnCapture.report(check.capture?.samples() ?? [], switches: check.switches)
@@ -230,33 +240,37 @@ extension Runtime {
             sidebar.spaceScrollDirection = .natural
             sidebar.showSpace(at: min(4, snapshot.spaces.count - 2))
             Task { @MainActor [self, sidebar, check] in
-                await check.prepareCapture {
-                    sidebar.layoutSubtreeIfNeeded()
-                    let rect = sidebar.checkSpaceWheelDrawnRect
-                    guard let window = sidebar.window, rect.width > 0, rect.height > 0 else {
-                        throw SpaceWheelMotionCheck.Failure(description: "drawn_capture_rect value=\(rect)")
-                    }
-                    let capture = SpaceWheelDrawnCapture(width: Int(rect.width), filter: try SpaceWheelDrawnCapture.Filter.selected(arguments: CommandLine.arguments))
-                    check.capture = capture
-                    try await capture.start(window: window, row: rect)
-                    for _ in 0..<100 {
-                        if let frame = capture.samples().last,
-                           SpaceWheelDrawnPattern.offset(pixels: frame.pixels, source: sidebar.spaceShown,
-                               target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)) != nil { break }
-                        try await Task.sleep(for: .milliseconds(10))
-                    }
-                    guard let baseline = capture.samples().last,
-                          SpaceWheelDrawnPattern.offset(pixels: baseline.pixels, source: sidebar.spaceShown,
-                              target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)) != nil else {
-                        throw SpaceWheelMotionCheck.Failure(description: "drawn_pattern_baseline source=\(sidebar.spaceShown) width=\(capture.width)")
+                if !CommandLine.arguments.contains("--ararat-wheel-skip-drawn-capture") {
+                    await check.prepareCapture {
+                        sidebar.layoutSubtreeIfNeeded()
+                        let rect = sidebar.checkSpaceWheelDrawnRect
+                        guard let window = sidebar.window, rect.width > 0, rect.height > 0 else {
+                            throw SpaceWheelMotionCheck.Failure(description: "drawn_capture_rect value=\(rect)")
+                        }
+                        let capture = SpaceWheelDrawnCapture(width: Int(rect.width), filter: try SpaceWheelDrawnCapture.Filter.selected(arguments: CommandLine.arguments))
+                        check.capture = capture
+                        try await capture.start(window: window, row: rect)
+                        for _ in 0..<100 {
+                            if let frame = capture.samples().last,
+                               SpaceWheelDrawnPattern.offset(pixels: frame.pixels, source: sidebar.spaceShown,
+                                   target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)) != nil { break }
+                            try await Task.sleep(for: .milliseconds(10))
+                        }
+                        guard let baseline = capture.samples().last,
+                              SpaceWheelDrawnPattern.offset(pixels: baseline.pixels, source: sidebar.spaceShown,
+                                  target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)) != nil else {
+                            throw SpaceWheelMotionCheck.Failure(description: "drawn_pattern_baseline source=\(sidebar.spaceShown) width=\(capture.width)")
+                        }
                     }
                 }
                 check.replayScheduled = true
-                let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.sidebar?.checkSampleSpaceWheelMotion() }
+                if !CommandLine.arguments.contains("--ararat-wheel-no-sampling") {
+                    let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.sidebar?.checkSampleSpaceWheelMotion() }
+                    }
+                    check.timer = timer
+                    RunLoop.main.add(timer, forMode: .common)
                 }
-                check.timer = timer
-                RunLoop.main.add(timer, forMode: .common)
                 let start = ProcessInfo.processInfo.systemUptime + 0.2
                 for input in inputs {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2 + input.time - first.time) { [weak sidebar, weak check] in

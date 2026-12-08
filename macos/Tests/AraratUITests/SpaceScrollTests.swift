@@ -629,7 +629,7 @@ func trackpadViewTakesOverAWheelSlideAtItsPresentedOffset() async throws {
 }
 
 @Test @MainActor
-func wheelSpringStartsAfterPreparedTransactionAndLookWork() async throws {
+func wheelSpringUsesThePreparationTransactionAndAnExplicitStart() throws {
     let (window, sidebar) = scrollTestWindow()
     defer { window.contentView = nil }
     sidebar.showSpaceWithoutNotification(id: "space-2")
@@ -641,24 +641,23 @@ func wheelSpringStartsAfterPreparedTransactionAndLookWork() async throws {
     }
     sidebar.wheelMotionTrace = trace
     var sampledLook = false
-    sidebar.onLookChanged = { _, _, _ in
+    sidebar.onLookChanged = { _, _, _, _ in
         if !sampledLook && trace.marks.contains(where: { $0["name"] as? String == "prepareScrollPages-end" }) {
             sampledLook = true
             trace.mark("look-work-completed")
         }
     }
+    let before = CACurrentMediaTime()
     sidebar.scrollWheel(with: trackpadEvent(dx: 2, phase: nil, time: 100))
-    let current = try currentScrollColumn(sidebar)
-    let layer = try #require(current.layer)
-    layer.speed = 0
-    #expect(layer.animation(forKey: "space.scroll") == nil)
-    try await waitUntil { layer.animation(forKey: "space.scroll") != nil }
+    let after = CACurrentMediaTime()
+    let layer = try #require(try currentScrollColumn(sidebar).layer)
     let spring = try #require(layer.animation(forKey: "space.scroll") as? CASpringAnimation)
+    #expect(spring.beginTime >= layer.convertTime(before, from: nil))
+    #expect(spring.beginTime <= layer.convertTime(after, from: nil))
     #expect(spring.fromValue as? Double == -240)
     #expect(spring.fillMode == .both)
     #expect(layer.transform.m41 == -240)
-    let expected = ["prepareScrollPages-end", "look-work-completed", "wheel-preparation-committed",
-                    "wheel-preparation-completed", "animation-start", "spring-committed"]
+    let expected = ["prepareScrollPages-end", "look-work-completed", "animation-start", "spring-committed"]
     #expect(trace.marks.compactMap { $0["name"] as? String }.filter { expected.contains($0) } == expected)
     #expect(!window.isVisible)
     let expireTrace = try #require(expire)

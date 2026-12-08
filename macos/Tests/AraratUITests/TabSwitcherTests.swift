@@ -30,7 +30,7 @@ func unloadedPrivateSwitcherRowUsesGlobeWithoutRequestingSavedFavicon() async th
 
     let workspace = WorkspaceAdapter(windowID: windowID, session: session, private: true)
     let recent: (rows: [Suggestion], unloaded: [String: String]) = try await withCheckedThrowingContinuation { continuation in
-        workspace.recentTabs { continuation.resume(with: $0) }
+        workspace.recentTabs(shownItem: nil) { continuation.resume(with: $0) }
     }
     #expect(recent.unloaded.isEmpty)
     let row = try #require(recent.rows.first {
