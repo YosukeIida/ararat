@@ -21,7 +21,7 @@ Download the Stable build marked **Latest**, or choose a **Pre-release** to try
 the Preview channel ahead of Stable. [GitHub Releases](https://github.com/YosukeIida/ararat/releases)
 
 Unzip the download and move the app to `/Applications`. Gatekeeper blocks
-the ad-hoc build because Apple has not notarized it. Remove its quarantine
+the self-signed build because Apple has not notarized it. Remove its quarantine
 attribute in Terminal.
 
 ```sh

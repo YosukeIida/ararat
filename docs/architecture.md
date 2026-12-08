@@ -292,13 +292,17 @@ A small Rust service: blob put/get/list per group, device-key verification, rate
 
 - Publish the feed and archives to the owner's chosen host (GitHub Releases or iodine2.net).
 - Bundle id, team id, entitlements (keychain access group for passkeys, Bluetooth usage) and helper signing are settled in the phase-3 spike, because credential storage depends on them.
-- Passkey creation through iCloud Keychain or the Touch ID profile authenticator requires the team-bound browser credential or keychain access-group entitlement, respectively. The ad-hoc bundle omits both. Production capability approval and verification require the owner's Developer ID setup (ours).
+- Passkey creation through iCloud Keychain or the Touch ID profile authenticator requires the team-bound browser credential or keychain access-group entitlement, respectively. Bundles signed without an Apple team omit both. Production capability approval and verification require the owner's Developer ID setup (ours).
 - The phase-3 bundle has no `NSBluetoothAlwaysUsageDescription`. WebAuthn discovery can reach Bluetooth before its dialog; a Bluetooth API call can abort the process or trigger a system permission prompt. Exercise this path only in the visible prompts screen check (ours).
 - Windows and Linux updaters are decided in their phases.
 
 Before publishing a Preview release or merging an engine change, run the full VM suite (the U16 matrix and exit checks) on builds from the candidate app and engine revisions. Apply the [full VM gate criteria](vm-checks.md#full-vm-gate-criteria).
 
 Tag Preview releases on `develop`. For a Stable release, design merges `develop` into `main` up to a Preview tag that has been used without problems, then the release is tagged on `main`. For a Stable fix, create a short-lived branch from `main`, merge the fix into `main` and tag it there, then merge `main` back into `develop`. Do not create `release/*` branches. Preview releases require a passing full VM suite and can proceed without owner approval (owner decision, 2026-12-04). Get the owner's approval each time you publish a Stable release or merge `develop` into `main`.
+
+`macos/scripts/release.sh` requires the owner's self-signed code-signing identity for Stable and Preview. The default is `Ararat Release Signing` in the owner's login keychain. Set `ARARAT_RELEASE_IDENTITY` to select a different certificate by name. For a test identity in a separate keychain, set `ARARAT_SIGNING_KEYCHAIN` to its path. Bundling stops if the identity is unavailable. Development and test bundles built without `--release` use ad-hoc signing.
+
+With ad-hoc signing, the designated requirement depends on the code directory hash (cdhash), which changes with each update and triggers another prompt to access Safe Storage (`Chromium Safe Storage` on Stable and `Ararat Preview Safe Storage` on Preview). Signing updates with the same certificate preserves the designated requirement for that channel. Existing users may see one prompt on the first self-signed update. If the signing key is lost, users will need to grant access again on the first update signed with its replacement.
 
 Pass `--notes-file <file>` to `macos/scripts/release.sh` to append release notes to the installation instructions.
 

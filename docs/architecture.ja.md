@@ -295,13 +295,17 @@ workspace、Air Traffic Control の規則、キーバインド、設定、パス
 
 - フィードとアーカイブは、オーナーが選ぶ配布先（GitHub Releases または iodine2.net）に公開する。
 - bundle id、team id、entitlement（passkey 用のキーチェーンのアクセスグループ、Bluetooth の使用）、ヘルパーの署名は、資格情報の保存がこれらに依存するため、phase 3 の spike で確定する。
-- iCloud Keychain または Touch ID の profile authenticator で passkey を作成するには、それぞれ team に結び付いた browser credential entitlement または keychain access group が必要である。ad-hoc バンドルは両方を外す。本番の entitlement の承認と検証には、オーナーによる Developer ID の設定が必要である（我々の規則）。
+- iCloud KeychainまたはTouch IDのprofile authenticatorでpasskeyを作成するには，それぞれAppleのチームに結び付いたbrowser credential entitlementまたはkeychain access groupが必要である．Appleのチームに属さない署名では両方を外す．本番のentitlementの承認と検証には，オーナーによるDeveloper IDの設定が必要である（我々の規則）．
 - phase 3 のバンドルには `NSBluetoothAlwaysUsageDescription` がない。WebAuthn の discovery はダイアログの表示前に Bluetooth に到達し得る。Bluetooth API の呼び出しでプロセスが異常終了するか、システムの権限確認が出る可能性がある。この経路は表示ありの prompts の画面検査でのみ試す（我々の規則）。
 - Windows と Linux のアップデーターは、それぞれの phase で決定する。
 
 Previewのリリース前とエンジン変更のマージ前に，候補のアプリとエンジンのリビジョンからビルドし，VMの全テスト（U16マトリクスとexit checks）を実行する．合否は[フルVMゲートの通過条件](vm-checks.ja.md#フルvmゲートの通過条件)に従う．
 
 Preview のタグは `develop` に付ける。Stable をリリースするときは、利用して問題がなかった Preview のタグが指すコミットまでを design が `develop` から `main` にマージし、`main` にタグを付ける。Stable を修正するときは、`main` から短期の修正ブランチを作り、`main` にマージしてタグを付けた後、`main` を `develop` にマージする。`release/*` ブランチは作らない。PreviewはフルVMゲートを通過すれば、オーナーの承認なしでリリースできる（オーナーの決定、2026-12-04）。Stable のリリースと `develop` から `main` へのマージは、実施前に毎回オーナーの承認を得る。
+
+`macos/scripts/release.sh`は，StableとPreviewの署名にオーナーの自己署名のコード署名IDを必要とする．既定はオーナーのログインキーチェーンにある`Ararat Release Signing`である．別の証明書を使う場合は，証明書名を`ARARAT_RELEASE_IDENTITY`に指定する．テスト用の署名IDが別のキーチェーンにある場合は，そのパスを`ARARAT_SIGNING_KEYCHAIN`に指定する．署名IDを取得できなければバンドルの作成を中断する．`--release`を付けずに作成する開発・テスト用のバンドルはad-hoc署名を使う．
+
+ad-hoc署名の指定要件（designated requirement）はコードディレクトリのハッシュ（cdhash）で決まる．更新ごとにハッシュが変わるため，キーチェーンのSafe Storage項目（Stableは`Chromium Safe Storage`，Previewは`Ararat Preview Safe Storage`）へのアクセス確認が毎回表示される．同じ証明書で更新版に署名すると，チャンネルごとの指定要件が維持される．既存の利用者には，自己署名への切り替え後の初回の更新で確認が表示されることがある．署名鍵を失った場合は，代わりの鍵で署名した最初の更新で，利用者によるアクセスの許可が再度必要になる．
 
 `macos/scripts/release.sh`に`--notes-file <file>`を渡すと，インストール手順の後にそのリリースの変更点を追記できる．
 

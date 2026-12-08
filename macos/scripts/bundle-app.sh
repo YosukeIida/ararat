@@ -5,16 +5,19 @@ usage() {
   cat <<'USAGE'
 usage: bundle-app.sh [--release] <engine-app> <out-dir>
 
-Builds an ad-hoc signed Ararat.app or Ararat Preview.app using the matching
-SwiftPM executable and Sparkle framework. ARARAT_FEED_URL (Stable) or
-ARARAT_PREVIEW_FEED_URL (Preview) and ARARAT_ED_PUBLIC_KEY enable updating.
+Builds Ararat.app or Ararat Preview.app using the matching SwiftPM executable
+and Sparkle framework. Development bundles use ad-hoc signing.
+ARARAT_FEED_URL (Stable) or ARARAT_PREVIEW_FEED_URL (Preview), together
+with ARARAT_ED_PUBLIC_KEY, enable updating.
 ARARAT_VERSION sets the version and channel (X.Y.Z for stable,
 X.Y.Z-preview.N for preview). Unversioned builds use 0.0.0-dev.
 ARARAT_BUILD_VERSION overrides CFBundleVersion and is required for updates.
 ARARAT_CORRESPONDING_SOURCE_URL is the HTTPS address of the release source archive.
 
-With --release, set both version variables and use a clean checkout. The
-script verifies the engine tree and emits Corresponding Source before bundling.
+With --release, set both version variables and use a clean checkout. The script
+requires the self-signed ARARAT_RELEASE_IDENTITY (default: Ararat Release Signing).
+ARARAT_SIGNING_KEYCHAIN can scope lookup and signing to a specific keychain.
+The script verifies the engine tree and emits Corresponding Source before bundling.
 USAGE
 }
 
@@ -39,10 +42,31 @@ if [[ "${ARARAT_VERSION+x}" ]]; then
   parse_release_tag "v$ARARAT_VERSION" || die "expected X.Y.Z or X.Y.Z-preview.N in ARARAT_VERSION"
 fi
 set_release_identity
+sign_args=(--force --sign -)
 if [[ "$release" == 1 ]]; then
   [[ -n "${ARARAT_VERSION:-}" && -n "$build_version" ]] ||
     die "--release requires ARARAT_VERSION and ARARAT_BUILD_VERSION"
   [[ "$build_version" =~ ^[0-9]+$ ]] || die "--release requires an integer ARARAT_BUILD_VERSION"
+  identity_name="${ARARAT_RELEASE_IDENTITY:-Ararat Release Signing}"
+  [[ "$identity_name" != - ]] || die "--release requires a signing identity"
+  lookup_args=(find-identity -v -p codesigning)
+  if [[ -n "${ARARAT_SIGNING_KEYCHAIN:-}" ]]; then
+    lookup_args+=("$ARARAT_SIGNING_KEYCHAIN")
+  fi
+  # Resolve the exact certificate so codesign cannot select a partial name match.
+  identity_hash="$(security "${lookup_args[@]}" |
+    ARARAT_RELEASE_IDENTITY="$identity_name" awk '
+      length($2) == 40 && $2 ~ /^[[:xdigit:]]+$/ {
+        name = substr($0, index($0, "\""))
+        if (name == "\"" ENVIRON["ARARAT_RELEASE_IDENTITY"] "\"" && !seen[$2]++) print $2
+      }
+    ')" || die "could not look up the release signing identity"
+  [[ -n "$identity_hash" ]] || die "release signing identity not found: $identity_name"
+  [[ "$identity_hash" != *$'\n'* ]] || die "ambiguous release signing identity: $identity_name"
+  sign_args=(--force --sign "$identity_hash")
+  if [[ -n "${ARARAT_SIGNING_KEYCHAIN:-}" ]]; then
+    sign_args+=(--keychain "$ARARAT_SIGNING_KEYCHAIN")
+  fi
 fi
 if [[ -n "$build_version" && ! "$build_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
   die "expected a numeric ARARAT_BUILD_VERSION"
@@ -230,7 +254,7 @@ entitlements() {
   local dst="$scratch/$name.plist" keys key value drop
   cp -- "$ent_dir/$name.plist" "$dst" || return 1
   keys="$(plutil -convert xml1 -o - "$dst" | sed -n 's/^[[:space:]]<key>\(.*\)<\/key>$/\1/p')" || return 1
-  # Without a team, ad-hoc signing cannot carry these entitlements.
+  # Signing without an Apple team cannot carry these entitlements.
   while IFS= read -r key; do
     [[ -n "$key" ]] || continue
     drop=0
@@ -256,12 +280,12 @@ com.apple.developer.associated-domains*)
 
 sign() {
   local path="$1" name="${2:-}" ent_file
+  local args=("${sign_args[@]}")
   if [[ -n "$name" ]]; then
     ent_file="$(entitlements "$name")"
-    codesign --force --sign - --entitlements "$ent_file" "$path"
-  else
-    codesign --force --sign - "$path"
+    args+=(--entitlements "$ent_file")
   fi
+  codesign "${args[@]}" "$path"
 }
 
 . "$script_dir/sign-bundle.sh"

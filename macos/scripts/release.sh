@@ -42,7 +42,7 @@ done
 
 release_flag=--latest
 [[ "$release_channel" != preview ]] || release_flag=--prerelease
-printf -v notes '%s channel. Unzip the download and move `%s.app` to Applications. This build is ad-hoc signed. In Terminal, run `xattr -dr com.apple.quarantine "/Applications/%s.app"`.\n' "$channel_name" "$app_name" "$app_name"
+printf -v notes '%s channel. Unzip the download and move `%s.app` to Applications. This build is self-signed. In Terminal, run `xattr -dr com.apple.quarantine "/Applications/%s.app"`.\n' "$channel_name" "$app_name" "$app_name"
 if [[ -n "$extra_notes" ]]; then
   printf -v notes '%s\n%s\n' "$notes" "$extra_notes"
 fi
