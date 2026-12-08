@@ -39,7 +39,8 @@ xc() { env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer "
 macos/scripts/build-core.sh             # build the core and regenerate the Swift bindings
 (cd macos && xc swift run AraratHarness) # sidebar harness on a synthetic Arc sidebar
 (cd macos && xc swift run AraratHarness --check path/to/StorableSidebar.json)
-(cd macos && xc swift run AraratHarness --db "$TMPDIR/ararat.sqlite")
+mkdir -p .scratch
+(cd macos && xc swift run AraratHarness --db ../.scratch/ararat.sqlite)
 printf 'space 1\nselect tab-a\nstate\n' | (cd macos && xc swift run AraratHarness)   # drive the harness without the pointer
 xc node ~/workspace/github.com/morluto/rea/scripts/rea.mjs doctor   # REA with the devshell's Ghidra
 ```

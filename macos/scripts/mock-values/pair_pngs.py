@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from chrome_screenshot import CHROME, png_size, screenshot
+from chrome_screenshot import CHROME, SCRATCH, png_size, screenshot
 
 
 def panel(label, path, size):
@@ -37,7 +37,8 @@ img { display:block; }
 </style><main>"""
         html += panel("Mock · " + args.mock.name, args.mock, left)
         html += panel("Ararat VM · " + args.capture.name, args.capture, right) + "</main>"
-        destination = Path(tempfile.mkdtemp(prefix="ararat-mock-sheet-")) / "comparison.png"
+        SCRATCH.mkdir(exist_ok=True)
+        destination = Path(tempfile.mkdtemp(prefix="ararat-mock-sheet-", dir=SCRATCH)) / "comparison.png"
         screenshot(args.chrome, html, destination,
                    (left[0] + right[0] + 48, max(left[1], right[1]) + 64))
         print(destination)

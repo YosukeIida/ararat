@@ -205,6 +205,7 @@ typedef struct {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host performTabSwitcherKeyEquivalent:(NSEvent*)event;
 - (void)windowHost:(id<ARWindowHostAPI>)host
     savedFaviconsChangedForProfile:(NSString*)directory
                      changedHosts:(NSSet<NSString*>*)hosts;

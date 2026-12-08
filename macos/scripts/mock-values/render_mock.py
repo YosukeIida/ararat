@@ -8,7 +8,7 @@ import re
 import subprocess
 import tempfile
 
-from chrome_screenshot import CHROME, png_size, screenshot
+from chrome_screenshot import CHROME, SCRATCH, png_size, screenshot
 
 
 def viewport(text):
@@ -68,7 +68,8 @@ def main():
 
     try:
         dimensions = png_size(args.capture) if args.capture else args.size
-        destination = Path(tempfile.mkdtemp(prefix="ararat-mock-pngs-"))
+        SCRATCH.mkdir(exist_ok=True)
+        destination = Path(tempfile.mkdtemp(prefix="ararat-mock-pngs-", dir=SCRATCH))
         for index, page in enumerate(args.pages, start=1):
             page = page.resolve(strict=True)
             filename = page.name.removesuffix(".dc.html")

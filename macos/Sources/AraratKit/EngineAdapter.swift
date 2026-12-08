@@ -159,6 +159,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public var onPageFullscreenChanged: (@MainActor (Bool) -> Void)?
     public var onWindowFullscreenChanged: (@MainActor (Bool) -> Void)?
     public var onWorkspaceCommand: (@MainActor (String) -> Void)?
+    public var onTabSwitcherKeyEquivalent: (@MainActor (NSEvent) -> Bool)?
     public var onFindBar: (@MainActor ([String: Any]) -> Void)?
     public var findBarHasFocus: (@MainActor () -> Bool)?
     public var onFindPageRect: (@MainActor (NSRect) -> Void)?
@@ -568,6 +569,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     public func windowHost(_ host: any ARWindowHostAPI, performWorkspaceCommand command: String) {
         MainActor.assumeIsolated { onWorkspaceCommand?(command) }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, performTabSwitcherKeyEquivalent event: NSEvent) -> Bool {
+        MainActor.assumeIsolated { onTabSwitcherKeyEquivalent?(event) == true }
     }
 
     public func windowHost(_ host: any ARWindowHostAPI, updateFindBar state: [String: Any]) {

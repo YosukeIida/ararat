@@ -714,7 +714,7 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             guard let self, self.shownSpaceID == space, case .tab(let id, let spaceID) = row.target else { return }
             self.switchToCommandBarTab(id: id, spaceId: spaceID)
         }
-        adapter.recentTabs { [weak self, weak switcher] result in
+        adapter.recentTabs(shownItem: snapshot.selectedId) { [weak self, weak switcher] result in
             guard let self, let switcher, self.tabSwitcher === switcher, self.shownSpaceID == space else { switcher?.cancel(); return }
             switcher.load((try? result.get().rows) ?? [])
         }
