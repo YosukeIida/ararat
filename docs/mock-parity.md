@@ -31,7 +31,7 @@ uv run --no-project python macos/scripts/mock-values/check_structure.py /path/to
 
 ## Comparison PNGs
 
-On the host, pass a copied VM PNG to the mock renderer. It reads the PNG's pixel dimensions and runs headless Chrome with a fresh temporary profile. The renderer fits the board into those dimensions at its original aspect ratio. For a board containing several specimens, pass `--selector` with the CSS selector of the matching specimen. Both commands print their output paths under `$TMPDIR`. The sheet labels the mock on the left and the VM capture on the right.
+On the host, pass a copied VM PNG to the mock renderer. It reads the PNG's pixel dimensions and runs headless Chrome with a fresh temporary profile. The renderer fits the board into those dimensions at its original aspect ratio. For a board containing several specimens, pass `--selector` with the CSS selector of the matching specimen. Both commands print their output paths under the worktree's `.scratch/`. The sheet labels the mock on the left and the VM capture on the right.
 
 ```sh
 VM_PNG=/path/to/copied/captures/split-focus-a.png
