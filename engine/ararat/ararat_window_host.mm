@@ -234,9 +234,23 @@
 @end
 
 @interface AraratCommandDispatcherDelegate : ChromeCommandDispatcherDelegate
+@property(nonatomic, weak) ARWindowHost* host;
 @end
 
 @implementation AraratCommandDispatcherDelegate
+@synthesize host = _host;
+
+- (ui::PerformKeyEquivalentResult)prePerformKeyEquivalent:(NSEvent*)event
+                                                   window:(NSWindow*)window {
+  ARWindowHost* host = self.host;
+  id<ARWindowHostDelegate> delegate = host.delegate;
+  // Why not the menu pass: WebContents can redispatch after currentEvent has changed.
+  if ([delegate respondsToSelector:@selector(windowHost:performTabSwitcherKeyEquivalent:)] &&
+      [delegate windowHost:host performTabSwitcherKeyEquivalent:event])
+    return ui::PerformKeyEquivalentResult::kHandled;
+  return [super prePerformKeyEquivalent:event window:window];
+}
+
 - (ui::PerformKeyEquivalentResult)postPerformKeyEquivalent:(NSEvent*)event
                                                     window:(NSWindow*)window
                                               isRedispatch:(BOOL)isRedispatch {
@@ -538,8 +552,11 @@ class HostNativeWidgetMac : public views::NativeWidgetMac {
 
  protected:
   void OnWindowInitialized() override {
-    if (auto* bridge = GetInProcessNSWindowBridge())
-      bridge->SetCommandDispatcher([[AraratCommandDispatcherDelegate alloc] init], [[BrowserWindowCommandHandler alloc] init]);
+    if (auto* bridge = GetInProcessNSWindowBridge()) {
+      auto* delegate = [[AraratCommandDispatcherDelegate alloc] init];
+      delegate.host = (__bridge ARWindowHost*)host_->owner();
+      bridge->SetCommandDispatcher(delegate, [[BrowserWindowCommandHandler alloc] init]);
+    }
   }
   void ValidateUserInterfaceItem(int32_t command, remote_cocoa::mojom::ValidateUserInterfaceItemResult* result) override {
     auto* window = host_->window();
@@ -1866,8 +1883,6 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   else if (command == IDC_FOCUS_SEARCH) name = @"search";
   else if (command == IDC_CLOSE_TAB) name = @"close_tab";
   else if (command == IDC_OPTIONS) name = @"settings";
-  else if (command == IDC_CYCLE_TO_NEXT_TAB) name = @"cycle_tabs_next";
-  else if (command == IDC_CYCLE_TO_PREV_TAB) name = @"cycle_tabs_previous";
   else if (command == IDC_SELECT_NEXT_TAB) name = @"focus_next_pane";
   else if (command == IDC_SELECT_PREVIOUS_TAB) name = @"focus_previous_pane";
   else if (command == IDC_RELOAD_BYPASSING_CACHE) {
@@ -1880,7 +1895,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     name = @"force_reload";
   }
   if (!name) return NO;
-  if ((command == IDC_CYCLE_TO_NEXT_TAB || command == IDC_CYCLE_TO_PREV_TAB || command == IDC_SELECT_NEXT_TAB || command == IDC_SELECT_PREVIOUS_TAB) && NSApp.currentEvent.type == NSEventTypeKeyDown) {
+  if ((command == IDC_SELECT_NEXT_TAB || command == IDC_SELECT_PREVIOUS_TAB) && NSApp.currentEvent.type == NSEventTypeKeyDown) {
     NSMenu* menu = [NSApp.mainMenu itemWithTag:0x4152434d].submenu;
     if (![[menu cr_menuItemForKeyEquivalentEvent:NSApp.currentEvent].identifier isEqualToString:name]) return YES;
   }

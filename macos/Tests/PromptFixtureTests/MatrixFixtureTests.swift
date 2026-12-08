@@ -443,6 +443,112 @@ private func matrixWait(polls: Int = 200, _ predicate: () -> Bool) async throws 
     throw NSError(domain: "matrix-fixture-timeout", code: 1)
 }
 
+enum RecentTabInput: CaseIterable {
+    case hold, holdPrevious, quickRelease, rebound, menuClick
+}
+
+@Test(arguments: RecentTabInput.allCases) @MainActor
+func recentTabShortcutUsesTheKeyEventAndCommitsOnce(input: RecentTabInput) async throws {
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let windowID = "tab-switcher-shortcut"
+    let (fake, host) = matrixFake()
+    let window = fake.fakeWindow
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: windowID, card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let runtime = Runtime(windowID: windowID)
+    runtime.host = host
+    let workspace = WorkspaceAdapter(windowID: windowID, session: session)
+    runtime.workspace = workspace
+    runtime.snapshot = try session.queue.sync {
+        let store = try #require(session.store)
+        _ = try store.createTab(windowId: windowID, url: "https://previous.test")
+        return try store.createTab(windowId: windowID, url: "https://current.test")
+    }
+    let menu = NSMenu()
+    let tabs = NSMenuItem(title: "Tabs", action: nil, keyEquivalent: "")
+    tabs.tag = 57323
+    tabs.submenu = NSMenu()
+    menu.addItem(tabs)
+    let bindings = KeyBindingsModel(adapter: workspace, mainMenu: { menu })
+    runtime.keyBindings = bindings
+    runtime.installCoreMenu(in: menu)
+    engine.onTabSwitcherKeyEquivalent = { [weak runtime] event in
+        runtime?.performTabSwitcherKeyEquivalent(event) == true
+    }
+    window.keyForTest = true
+    window.orderFront(nil)
+    defer {
+        runtime.tabSwitcher?.cancel()
+        window.orderOut(nil)
+    }
+    let marker = try #require(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+        subtype: 0, data1: 0, data2: 0))
+
+    func key(_ type: NSEvent.EventType, code: UInt16, char: String, flags: NSEvent.ModifierFlags) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code))
+    }
+
+    let controlTab = try key(.keyDown, code: 48, char: "\t", flags: .control)
+    let showsPanel = input == .hold || input == .holdPrevious
+    let release = try key(.flagsChanged, code: 59, char: "", flags: [])
+    let event: NSEvent
+    if input == .rebound {
+        try await withCheckedThrowingContinuation { continuation in
+            bindings.set(command: "cycle_tabs_next", key: KeyCombination(key: "j", command: true, control: false, option: false, shift: false)) { result in
+                continuation.resume(with: result)
+            }
+        }
+        #expect(!engine.windowHost(host, performTabSwitcherKeyEquivalent: controlTab))
+        event = try key(.keyDown, code: 38, char: "j", flags: .command)
+    } else if input == .holdPrevious {
+        event = try key(.keyDown, code: 48, char: "\u{19}", flags: [.control, .shift])
+    } else {
+        event = controlTab
+    }
+    do {
+        // Why not dequeue the marker: pumping the AppKit event queue can end the test runner before it resumes the test.
+        let method = try #require(class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.currentEvent)))
+        let getter: @convention(block) (NSApplication) -> NSEvent = { _ in marker }
+        let implementation = imp_implementationWithBlock(getter)
+        let previous = method_setImplementation(method, implementation)
+        defer {
+            method_setImplementation(method, previous)
+            imp_removeBlock(implementation)
+        }
+        try #require(NSApp.currentEvent?.type == .applicationDefined)
+        try #require(NSApp.currentEvent?.modifierFlags.contains(.control) == false)
+        if input == .menuClick {
+            let item = try #require(tabs.submenu?.items.first { $0.identifier?.rawValue == "cycle_tabs_next" })
+            runtime.coreMenuCommand(item)
+        } else {
+            try #require(engine.windowHost(host, performTabSwitcherKeyEquivalent: event))
+        }
+    }
+    let switcher = try #require(runtime.tabSwitcher)
+    var selected: [String] = []
+    var presentations: [Bool] = []
+    switcher.onSelect = { selected.append($0.url ?? "") }
+    switcher.onPresentationForCheck = { visible, _, _ in presentations.append(visible) }
+    if showsPanel {
+        try await matrixWait { switcher.visibleWindow != nil }
+        #expect(selected.isEmpty)
+        #expect(presentations == [true])
+    }
+    if showsPanel || input == .quickRelease { NSApp.sendEvent(release) }
+    try await matrixWait { runtime.tabSwitcher == nil }
+    if !showsPanel { try await Task.sleep(for: .milliseconds(170)) }
+    NSApp.sendEvent(release)
+    #expect(selected == ["https://previous.test"])
+    #expect(presentations == (showsPanel ? [true, false] : []))
+}
+
 @MainActor
 private func matrixTransaction(_ fake: MatrixFakeHost, window: String, epoch: UInt64, rev: UInt64, command: String?, crashedItem: String? = nil) -> [String: Any] {
     let tabs: [[String: Any]] = fake.entries.map { tab in
