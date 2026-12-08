@@ -2140,27 +2140,44 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSMutableDictionary<NSString*, id>* check_site_clear_results_;
 }
 
+- (BOOL)dispatchPageCommand:(NSInteger)command {
+  ARPeek* peek = [self presentedPeek];
+  NSView* view = peek.view;
+  NSResponder* responder = view.window.firstResponder;
+  if (![responder isKindOfClass:NSView.class] ||
+      (responder != view && ![(NSView*)responder isDescendantOf:view]))
+    peek = nil;
+
+  switch (command) {
+    case IDC_FIND:
+    case IDC_FIND_NEXT:
+    case IDC_FIND_PREVIOUS:
+      if (auto* find = FindBarController::From(browser_)) {
+        auto* target = peek ? peek.contents : [self presentedActiveContents];
+        if (target && find->web_contents() != target) find->ChangeWebContents(target);
+        if (peek) {
+          find->Show(command != IDC_FIND, command != IDC_FIND_PREVIOUS);
+          return YES;
+        }
+      }
+      return NO;
+  }
+  if (!peek) return NO;
+  switch (command) {
+    case IDC_BACK: [peek goBack]; return YES;
+    case IDC_FORWARD: [peek goForward]; return YES;
+    case IDC_RELOAD: [peek reload]; return YES;
+    case IDC_RELOAD_BYPASSING_CACHE:
+      peek.contents->GetController().Reload(content::ReloadType::BYPASSING_CACHE, true);
+      return YES;
+  }
+  return NO;
+}
+
 - (BOOL)dispatchWorkspaceCommand:(NSInteger)command {
   if (core_->popup()) return command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH;
   if (core_->closing() || core_->closed() || closing_all_ || closing_window_) return NO;
-  if (ARPeek* peek = [self presentedPeek]) {
-    switch (command) {
-      case IDC_BACK: [peek goBack]; return YES;
-      case IDC_FORWARD: [peek goForward]; return YES;
-      case IDC_RELOAD: [peek reload]; return YES;
-      case IDC_RELOAD_BYPASSING_CACHE:
-        peek.contents->GetController().Reload(content::ReloadType::BYPASSING_CACHE, true);
-        return YES;
-      case IDC_FIND:
-      case IDC_FIND_NEXT:
-      case IDC_FIND_PREVIOUS:
-        if (auto* find = FindBarController::From(browser_)) {
-          find->ChangeWebContents(peek.contents);
-          find->Show(command != IDC_FIND, command != IDC_FIND_PREVIOUS);
-        }
-        return YES;
-    }
-  }
+  if ([self dispatchPageCommand:command]) return YES;
   NSString* name = nil;
   if (command == IDC_NEW_TAB) name = @"new_tab";
   else if (command == IDC_FOCUS_LOCATION) name = @"edit_url";
@@ -2633,7 +2650,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   ARTab* tab = tabs_[[NSValue valueWithPointer:contents]];
   NSDictionary* presentation = [self checkPagePresentation:tab.liveId ?: @""];
   return @{ @"profile": self.profileDirectory ?: @"", @"live": tab.liveId ?: @"", @"item": tab.itemId ?: @"",
-            @"active": @([tab.liveId isEqualToString:[self findLiveId]]),
+            @"active": @(contents && contents == [self presentedActiveContents]),
             @"presented": presentation[@"presented"] ?: @NO, @"attachment": presentation };
 }
 
@@ -3387,7 +3404,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 
 - (void)forceReload {
-  if (browser_ && !browser_->IsDeleteScheduled()) chrome::ExecuteCommand(browser_, IDC_RELOAD_BYPASSING_CACHE);
+  if (browser_ && !browser_->IsDeleteScheduled() && ![self dispatchPageCommand:IDC_RELOAD_BYPASSING_CACHE])
+    chrome::ExecuteCommand(browser_, IDC_RELOAD_BYPASSING_CACHE);
 }
 
 - (void)checkKeyboardCommand:(NSString*)command {
@@ -4193,8 +4211,9 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
 - (NSString*)findLiveId {
   if (!core_->popup() && (workspace_page_hidden_ || workspace_remote_)) return nil;
-  if (ARPeek* peek = [self presentedPeek]) return peek.liveId;
-  auto* contents = browser_ ? browser_->GetTabStripModel()->GetActiveWebContents() : nullptr;
+  auto* controller = FindBarController::From(browser_);
+  auto* contents = controller ? controller->web_contents() : nullptr;
+  if (ARPeek* peek = [self peekForContents:contents]) return peek.liveId;
   return contents ? tabs_[[NSValue valueWithPointer:contents]].liveId : nil;
 }
 
@@ -4202,9 +4221,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (core_->closing() || core_->closed() || closing_all_ || !browser_ || browser_->IsDeleteScheduled()) return;
   if (!liveId.length || ![[self findLiveId] isEqualToString:liveId] || ![self.profileDirectory isEqualToString:profile]) return;
   auto* controller = FindBarController::From(browser_);
-  ARPeek* peek = [self presentedPeek];
-  auto* contents = peek ? peek.contents : browser_->GetTabStripModel()->GetActiveWebContents();
-  if (!controller || !contents) return;
+  auto* contents = controller ? controller->web_contents() : nullptr;
+  if (!contents) return;
   auto* helper = find_in_page::FindTabHelper::FromWebContents(contents);
   if (!helper) return;
   if ([action isEqualToString:@"close"]) {
@@ -5610,7 +5628,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     @"zoom_in": @(IDC_ZOOM_PLUS), @"zoom_out": @(IDC_ZOOM_MINUS),
     @"print": @(IDC_PRINT), @"find": @(IDC_FIND)
   };
-  if (NSNumber* value = commands[command]) return chrome::ExecuteCommand(browser_, value.intValue);
+  if (NSNumber* value = commands[command])
+    return [self dispatchPageCommand:value.intValue] || chrome::ExecuteCommand(browser_, value.intValue);
   BOOL cookies = [command isEqualToString:@"clear_cookies_site"];
   if (!cookies && ![command isEqualToString:@"clear_cache_site"]) return NO;
   auto* contents = browser_->GetTabStripModel()->GetActiveWebContents();

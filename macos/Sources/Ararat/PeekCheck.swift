@@ -360,17 +360,38 @@ final class PeekCheck {
         runtime.commandPresenter?.close()
         try await waitForFocus("workspace key after command bar", tab: { tab })
 
-        _ = host.runCommand("find")
         let find = container.findBar
-        try await wait("Find field above Peek") {
-            guard !find.isHidden, find.hasFocus else { return false }
-            let frame = find.field.convert(find.field.bounds, to: nil)
-            let point = NSPoint(x: frame.midX, y: frame.midY)
-            return pageBounds().contains(point) && hits(find, at: point)
+        guard let sourceView = tab.view else { throw CheckError(description: "Missing overlay source view") }
+        let findTargets = [("peek", view, preview.liveId, "Resize probe", preview.focus),
+                           ("source", sourceView, tab.liveId, "Test link", tab.focus)]
+        for (target, targetView, liveID, query, focus) in findTargets {
+            focus()
+            try await waitForFocus("\(target) focused with Peek open", tab: { tab }) {
+                guard let responder = window.firstResponder as? NSView else { return false }
+                return runtime.peek.checkPresented?.liveId == preview.liveId &&
+                    (responder === targetView || responder.isDescendant(of: targetView))
+            }
+            try key("f", code: 3, flags: .command, in: window)
+            try await wait("Find field above Peek with \(target) focused") {
+                guard !find.isHidden, find.hasFocus else { return false }
+                let frame = find.field.convert(find.field.bounds, to: nil)
+                let point = NSPoint(x: frame.midX, y: frame.midY)
+                return pageBounds().contains(point) && hits(find, at: point)
+            }
+            guard let editor = find.field.currentEditor() as? NSTextView else {
+                throw CheckError(description: "Missing Find editor")
+            }
+            editor.selectAll(nil)
+            editor.insertText(query, replacementRange: editor.selectedRange())
+            try await wait("Find matches the \(target) page") {
+                find.finalUpdate && find.matches == 1 && find.field.stringValue == query &&
+                    runtime.peek.checkPresented?.liveId == preview.liveId
+            }
+            conditions["find_targets_" + target] = true
+            host.findAction("close", text: "", selection: NSRange(location: 0, length: 0), liveId: liveID, profile: host.profileDirectory())
+            try await wait("Find closed with Peek still open") { find.isHidden && runtime.peek.checkPresented?.liveId == preview.liveId }
         }
         conditions["find_above_peek"] = true
-        host.findAction("close", text: "", selection: NSRange(location: 0, length: 0), liveId: preview.liveId, profile: host.profileDirectory())
-        try await wait("Find closed with Peek still open") { find.isHidden && runtime.peek.checkPresented?.liveId == preview.liveId }
 
         for (name, y, code, character) in [("javascript_alert", 64.0, UInt16(36), "\r"),
                                            ("permission_bubble", 104.0, UInt16(53), "\u{1b}")] {

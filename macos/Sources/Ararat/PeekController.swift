@@ -161,8 +161,9 @@ final class PeekController {
         guard let page = presented?.page else { return false }
         switch command {
         case "close_tab": dismiss()
-        case "force_reload": page.reload()
         case "copy_link":
+            guard let view = page.view, let responder = view.window?.firstResponder as? NSView,
+                  responder === view || responder.isDescendant(of: view) else { return false }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(page.url, forType: .string)
             runtime?.container?.showLinkCopied()
