@@ -6,7 +6,14 @@ import ObjectiveC.runtime
 @MainActor
 final class PeekCheck {
     nonisolated static let mode = "peek"
+    nonisolated static let reduceMotionArgument = "--ararat-peek-reduce-motion"
     private static let webAreaRole = NSAccessibility.Role(rawValue: "AXWebArea")
+
+    nonisolated static func isFocused(_ arguments: [String]) -> Bool {
+        !arguments.contains("--") && arguments.filter {
+            $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") || $0.hasPrefix("--ararat-measure=")
+        } == ["--ararat-check=\(mode)"]
+    }
 
     private struct CheckError: Error {
         let description: String
@@ -34,13 +41,14 @@ final class PeekCheck {
         self.host = host
     }
 
-    static func run(_ runtime: Runtime, host: any ARWindowHostAPI) async {
-        await PeekCheck(host: host).run(runtime)
+    static func run(_ runtime: Runtime, host: any ARWindowHostAPI, expectedReduceMotion: Bool?) async {
+        await PeekCheck(host: host).run(runtime, expectedReduceMotion: expectedReduceMotion)
     }
 
-    private func run(_ runtime: Runtime) async {
+    private func run(_ runtime: Runtime, expectedReduceMotion: Bool?) async {
         let window = host.window()
         root = runtime
+        if expectedReduceMotion == true { runtime.peek.useReducedOpeningMotionForCheck() }
         runtime.adapter?.onCheckPeekPreferenceRead = { [weak self] item, key, enabled in
             if let item { self?.preferenceReads[item, default: [:]][key] = enabled }
         }
@@ -61,25 +69,30 @@ final class PeekCheck {
         var presentationError: String?
         var inactivePinnedSplitClick: String?
         defer {
-            runtime.finishBrowserCheck(ok: errorMessage == nil && !conditions.values.contains(false),
-                                       values: ["conditions": conditions, "error": errorMessage as Any? ?? NSNull(),
-                                                "inactive_pinned_split_click": inactivePinnedSplitClick as Any? ?? NSNull(),
-                                                "focus_waits": focusWaits, "focus_at_timeout": focusAtTimeout as Any? ?? NSNull(),
-                                                "blank_routes": routeTraces.filter { ["blank", "shift-blank"].contains($0["case"] as? String ?? "") },
-                                                "same_site_route": routeTraces.first { $0["case"] as? String == "same" } as Any? ?? NSNull(),
-                                                "meeting_routes": routeTraces.filter { $0["case"] as? String == "meeting" },
-                                                "redirect_route": routeTraces.first { $0["case"] as? String == "redirect" } as Any? ?? NSNull(),
-                                                "download_route": routeTraces.first { $0["case"] as? String == "download" } as Any? ?? NSNull(),
-                                                "fixture_requests": fixture?.peekRouteRequests() ?? [],
-                                                "route_traces": routeTraces, "key_traces": keyTraces, "pointer_traces": pointerTraces,
-                                                "settings_trace": settingsTrace, "menu_trace": runtime.linkMenuReadout, "timeouts": timeouts,
-                                                "print_trace": printTrace,
-                                                "popup_traces": popupTraces,
-                                                "resize_trace": resizeTrace as Any? ?? NSNull(),
-                                                "mouse_down_traces": mouseDownTraces,
-                                                "overlay_error": overlayError as Any? ?? NSNull(),
-                                                "overlay_focus_at_timeout": overlayFocusAtTimeout as Any? ?? NSNull(),
-                                                "presentation_error": presentationError as Any? ?? NSNull()],
+            var values: [String: Any] = [
+                "conditions": conditions, "error": errorMessage as Any? ?? NSNull(),
+                "inactive_pinned_split_click": inactivePinnedSplitClick as Any? ?? NSNull(),
+                "focus_waits": focusWaits, "focus_at_timeout": focusAtTimeout as Any? ?? NSNull(),
+                "blank_routes": routeTraces.filter { ["blank", "shift-blank"].contains($0["case"] as? String ?? "") },
+                "same_site_route": routeTraces.first { $0["case"] as? String == "same" } as Any? ?? NSNull(),
+                "meeting_routes": routeTraces.filter { $0["case"] as? String == "meeting" },
+                "redirect_route": routeTraces.first { $0["case"] as? String == "redirect" } as Any? ?? NSNull(),
+                "download_route": routeTraces.first { $0["case"] as? String == "download" } as Any? ?? NSNull(),
+                "fixture_requests": fixture?.peekRouteRequests() ?? [],
+                "route_traces": routeTraces, "key_traces": keyTraces, "pointer_traces": pointerTraces,
+                "settings_trace": settingsTrace, "menu_trace": runtime.linkMenuReadout, "timeouts": timeouts,
+                "print_trace": printTrace,
+                "popup_traces": popupTraces,
+                "resize_trace": resizeTrace as Any? ?? NSNull(),
+                "mouse_down_traces": mouseDownTraces,
+                "overlay_error": overlayError as Any? ?? NSNull(),
+                "overlay_focus_at_timeout": overlayFocusAtTimeout as Any? ?? NSNull(),
+                "presentation_error": presentationError as Any? ?? NSNull(),
+            ]
+            if let expectedReduceMotion {
+                values["reduce_motion_source"] = expectedReduceMotion ? "override" : "system"
+            }
+            runtime.finishBrowserCheck(ok: errorMessage == nil && !conditions.values.contains(false), values: values,
                                        keyWindowTimedOut: keyWindowTimedOut)
         }
         do {
@@ -113,6 +126,11 @@ final class PeekCheck {
                 runtime.peek.checkPresented?.url == base + "shift" &&
                     runtime.peek.checkPresented?.title == "peek-preview::0:visible::0" &&
                     runtime.peek.checkPresented?.readyForFocus == true
+            }
+            if let expectedReduceMotion {
+                let condition = expectedReduceMotion ? "reduce_motion_skips_open_animation" : "normal_motion_installs_open_animation"
+                conditions[condition] = runtime.peek.checkOpeningAnimation == !expectedReduceMotion
+                return
             }
             guard let live = runtime.peek.checkPresented?.liveId else { throw CheckError(description: "Missing Peek page") }
             conditions["shift_click"] = sourceTab.url == sourceURL &&
@@ -1160,9 +1178,6 @@ final class PeekCheck {
         let fullscreenOffset = fixture?.peekRouteRequests().count ?? 0
         try click(tab.view, y: 70, flags: .shift, trace: "fullscreen Shift-click")
         try await wait("Peek presented in fullscreen") { runtime.peek.checkPresented != nil }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            conditions["reduce_motion_skips_open_animation"] = !runtime.peek.checkOpeningAnimation
-        }
         try await confirmInput(since: fullscreenOffset, source: sourceURL, target: "shift", flags: .shift,
                                href: base + "shift", step: "fullscreen Shift-click")
         try await wait("preview visible over \(c2 ? "C2 page" : "C1 split")") {

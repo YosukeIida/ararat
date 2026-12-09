@@ -27,6 +27,7 @@ final class PeekCard: NSView {
     }
     var onDismiss: (() -> Void)?
     var onPromote: (() -> Void)?
+    var reduceOpeningMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -133,7 +134,7 @@ final class PeekCard: NSView {
     }
 
     func animateOpen(at point: NSPoint?) {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard !reduceOpeningMotion() else { return }
         let animation = CABasicAnimation(keyPath: point == nil ? "opacity" : "transform")
         if let point {
             let offset = NSPoint(x: point.x - card.frame.midX, y: point.y - card.frame.midY)
@@ -149,7 +150,10 @@ final class PeekCard: NSView {
         card.layer?.add(animation, forKey: "peek.open")
     }
 
-    var checkOpeningAnimation: Bool { card.layer?.animation(forKey: "peek.open") != nil }
+    var checkOpeningAnimation: Bool? {
+        guard card.window != nil, let layer = card.layer else { return nil }
+        return layer.animation(forKey: "peek.open") != nil
+    }
 
     func animateDismissal(completion: @escaping @MainActor () -> Void) {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { completion(); return }

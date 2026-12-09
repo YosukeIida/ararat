@@ -8,6 +8,7 @@ final class PeekController {
         let page: any ARPeekAPI
         var closing = false
         var focusOnFirstPaint = false
+        var openingAnimation: Bool?
 
         init(_ page: any ARPeekAPI) { self.page = page }
     }
@@ -87,13 +88,19 @@ final class PeekController {
         guard let item = source.itemId, runtime?.hasUsableHost == true,
               runtime?.host?.activeItemId() == item else { return false }
         previews.discard { !$0.page.sourceValid }
-        guard previews.retain(Preview(page), for: item) else { return false }
+        let preview = Preview(page)
+        guard previews.retain(preview, for: item) else { return false }
         refresh()
+        let origin: NSPoint?
         if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.window === card.window,
            ProcessInfo.processInfo.systemUptime - event.timestamp < 0.2 {
-            card.animateOpen(at: card.convert(event.locationInWindow, from: nil))
+            origin = card.convert(event.locationInWindow, from: nil)
         } else {
-            card.animateOpen(at: nil)
+            origin = nil
+        }
+        card.animateOpen(at: origin)
+        if presented === preview {
+            preview.openingAnimation = card.checkOpeningAnimation
         }
         return true
     }
@@ -153,8 +160,10 @@ final class PeekController {
     var checkClosing: Bool { presented?.closing == true }
     var checkPromoting: Bool { presented.map { previews.isPromoting($0) } == true }
     var checkShowsHint: Bool { card.checkShowsHint }
-    var checkOpeningAnimation: Bool { card.checkOpeningAnimation }
+    var checkOpeningAnimation: Bool? { presented?.openingAnimation }
     var checkOpenAsTabButton: NSButton { card.checkOpenAsTabButton }
+
+    func useReducedOpeningMotionForCheck() { card.reduceOpeningMotion = { true } }
 
     var isPresented: Bool { presented != nil }
 
