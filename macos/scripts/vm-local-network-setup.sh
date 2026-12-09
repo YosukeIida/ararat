@@ -202,6 +202,21 @@ probe_port() {
   fi
 }
 
+capture_is_ready() {
+  /usr/bin/grep -qs '^listening on ' "$1/capture-error" "$1/packets"
+}
+
+wait_for_capture() {
+  local attempt
+  for ((attempt = 0; attempt < 20; attempt++)); do
+    if capture_is_ready "$1"; then
+      return 0
+    fi
+    /bin/sleep 0.1
+  done
+  return 1
+}
+
 probe_received_response() {
   LC_ALL=C /usr/bin/awk -v target="$1.$2:" '
     $1 ~ /^[0-9]+\.[0-9]+$/ && $2 == "IP" { sub(/^[^[:space:]]+[[:space:]]+/, "") }
@@ -343,6 +358,17 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   fi
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
+  (
+    kill() { return 1; }
+    : > "$scratch/packets"
+    : > "$scratch/capture-error"
+    if capture_is_ready "$scratch"; then
+      echo 'Local Network gate self-test reported readiness without the tcpdump banner.' >&2
+      exit 1
+    fi
+    printf 'listening on en0, link-type EN10MB\n' > "$scratch/capture-error"
+    wait_for_capture "$scratch"
+  )
   printf '%s\n' "$evidence_log" > "$scratch/log"
   signal_probe_decision "$scratch" false "$gateway" "$port" "$ready" "$uuid" "$executable"
   [[ -f "$scratch/probe-decided" ]]
@@ -647,14 +673,9 @@ if [[ "$interface" =~ ^[a-zA-Z][a-zA-Z0-9]*$ ]]; then
     <<< "$console_user" > "$scratch/packets" 2> "$scratch/capture-error" &
   capture_pid=$!
   trace "$scratch" "capture-start pid=$capture_pid"
-  for ((attempt = 0; attempt < 20; attempt++)); do
-    kill -0 "$capture_pid" 2>/dev/null || break
-    if /usr/bin/grep -q '^listening on ' "$scratch/capture-error" "$scratch/packets"; then
-      capture_ready=true
-      break
-    fi
-    /bin/sleep 0.1
-  done
+  if wait_for_capture "$scratch"; then
+    capture_ready=true
+  fi
 else
   echo 'Could not capture packets: no guest default-route interface found.' > "$scratch/capture-error"
 fi
@@ -676,6 +697,9 @@ stop_observer
 trace "$scratch" 'post-alert-check'
 check_guest_alerts "$scratch/alert-check"
 stop_capture
+if capture_is_ready "$scratch"; then
+  capture_ready=true
+fi
 probe_response=false
 if [[ "$capture_ready" == true ]] && wait_for_log_marker "$finished" &&
     probe_received_response "$gateway" "$port" < "$scratch/packets"; then
