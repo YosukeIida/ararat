@@ -672,6 +672,11 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         }
     }
 
+    func profileWillBeDeleted() {
+        pageTransferred = true
+        if popup.host?.hasBrowser(forProfile: profileName) == false { close(archive: false) }
+    }
+
     func close(archive: Bool = true) {
         if !archive { pageTransferred = true }
         lastPageURL = pageTab?.url ?? lastPageURL

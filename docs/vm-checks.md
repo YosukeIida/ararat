@@ -181,6 +181,32 @@ Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`
 and exclude it from the failure count.
 
+## Profile deletion
+
+Apply the profile deletion runner patch to the design scripts. Run
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . profiledelete`
+against the disposable VM to run only this check. The full gate includes
+it through `full-exit-extras.txt`.
+
+`--ararat-check=profiledelete` uses a fresh `ararat-profiledelete.*`
+temporary directory for each case. It creates three fixture profiles,
+including a workspace registration with no Chromium directory. The live
+case verifies the Settings refusals, duplicate names and confirmation,
+beforeunload refusal, download hold and cancellation, and window closure.
+It verifies the deleted IDs stay absent after search, external routing,
+Arc data-only import, and restart. It reads the surviving profile's
+fixture cookie, password, and extension, and checks the saved download.
+
+Four more launches stop with SIGKILL after the intent is saved, after
+Chromium windows and history writes have drained, after Chromium
+unregisters the target, and after the workspace commits deletion. The runner
+requires the expected checkpoint and signal status before relaunching
+the same fixture. It checks the resulting workspace, Chromium registry,
+and directory cleanup after every relaunch.
+
+The runner keeps the output and trace for each launch under `exit/`,
+with a screenshot and a UI snapshot when available on failure.
+
 ## Tab focus
 
 `screen-keyboard` checks that the successor tab's renderer gains focus after

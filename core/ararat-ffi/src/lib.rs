@@ -662,6 +662,15 @@ impl WorkspaceStore {
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
+    pub fn create_space_in_profile(&self, window_id: String, name: String, space_id: String, directory: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let ops = workspace.create_space_in_profile_ops(&name, &space_id, &directory)?;
+        self.store.write_confirmed(ops.clone())?;
+        for op in &ops { workspace.apply(op); }
+        Ok(snapshot(workspace.clone(), &window_id))
+    }
+
     pub fn rename_space(&self, window_id: String, space_id: String, name: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();

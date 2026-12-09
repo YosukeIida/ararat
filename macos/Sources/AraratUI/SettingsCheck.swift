@@ -182,6 +182,60 @@ public final class SettingsCheckProbe: NSObject {
     public func openSpacesPane() { model.navigate(.spaces) }
     public func openProfilesPane() { model.navigate(.profiles) }
     public var profiles: [WorkspaceProfile] { model.snapshot.profiles }
+    public func profileDeleteLabel(_ directory: String) -> String { model.profileLabel(directory) }
+    public var profileDeletionState: SettingsProfileDeletionState { model.profileDeletionState }
+
+    public func profileDeleteControl(_ directory: String) -> (enabled: Bool, label: String)? {
+        guard let content, let button = accessibilityButton(label: "Delete Profile… " + model.profileLabel(directory),
+                                                            under: content) else { return nil }
+        return (button.isAccessibilityEnabled(), button.accessibilityLabel() ?? "")
+    }
+
+    public func clickProfileDeleteControl(_ directory: String) -> Bool {
+        let id = "profile-delete-" + directory
+        if let scroll = detailScrollView, let content, let row = marker(id) {
+            let visible = topDown(scroll.convert(scroll.bounds, to: content), in: content)
+            if !visible.contains(row) {
+                _ = scrollDetail(to: scroll.contentView.bounds.minY + row.midY - visible.midY)
+                layout()
+            }
+        }
+        guard let rect = marker(id), let point = windowPoint(topDown: rect) else { return false }
+        return clickWindowPoint(point, enqueue: true)
+    }
+
+    public func pressProfileCheckButton(_ label: String, in sheet: NSWindow? = nil) -> Bool {
+        guard let content = (sheet ?? window).contentView,
+              let button = accessibilityButton(label: label, under: content),
+              button.isAccessibilityEnabled() else { return false }
+        return button.accessibilityPerformPress()
+    }
+
+    public func profileCheckSpaceName(_ name: String, in sheet: NSWindow) -> Bool {
+        func enter(_ node: any NSAccessibilityProtocol) -> Bool {
+            if node.accessibilityRole() == .textField {
+                node.setAccessibilityValue(name)
+                return node.accessibilityValue() as? String == name
+            }
+            return NSAccessibility.unignoredChildren(from: node.accessibilityChildren() ?? [])
+                .compactMap { $0 as? any NSAccessibilityProtocol }.contains(where: enter)
+        }
+        return sheet.contentView.map { enter($0) } ?? false
+    }
+
+    public var profileCheckAccessibility: [String] { accessibilityDump() }
+
+    public func profileCheckHasText(_ text: String) -> Bool {
+        func contains(_ node: any NSAccessibilityProtocol) -> Bool {
+            if [node.accessibilityLabel(), node.accessibilityValue() as? String].contains(where: { $0?.contains(text) == true }) {
+                return true
+            }
+            return NSAccessibility.unignoredChildren(from: node.accessibilityChildren() ?? [])
+                .compactMap { $0 as? any NSAccessibilityProtocol }.contains(where: contains)
+        }
+        return content.map { contains($0) } ?? false
+    }
+
     public func searchEngines(profile: String) -> [SettingsSearchEngine]? { model.profileSearchEngines[profile] }
     public func setDefaultSearchEngine(profile: String, id: String) { model.setDefaultSearchEngine(id, profile: profile) }
 

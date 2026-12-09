@@ -9,6 +9,7 @@ final class PromptFixtureServer {
   private var searches: [String] = []
   private var resumeAllowed = false
   private var pendingConnections: [NWConnection] = []
+  private var profileDeleteDownloads: [NWConnection] = []
 
   init(tracePasswordPrompt: Bool = false) throws {
     self.tracePasswordPrompt = tracePasswordPrompt
@@ -41,6 +42,16 @@ final class PromptFixtureServer {
   }
   func allowDownloadResume(_ completion: @escaping () -> Void) {
     queue.async { self.resumeAllowed = true; completion() }
+  }
+
+  func finishProfileDeleteDownload() {
+    queue.async {
+      for connection in self.profileDeleteDownloads {
+        connection.send(content: Data(repeating: 65, count: 8191),
+                        completion: .contentProcessed { _ in connection.cancel() })
+      }
+      self.profileDeleteDownloads.removeAll()
+    }
   }
 
   private func receive(_ connection: NWConnection, data: Data) {
@@ -80,6 +91,12 @@ final class PromptFixtureServer {
         if path == "/pending" {
           self.pendingConnections.append(connection)
           let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100000\r\n\r\n<title>Pending</title>"
+          connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
+          return
+        }
+        if path == "/profiledelete-download" {
+          self.profileDeleteDownloads.append(connection)
+          let response = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=profiledelete.bin\r\nContent-Length: 8192\r\nCache-Control: no-store\r\n\r\nA"
           connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
           return
         }
@@ -125,6 +142,13 @@ final class PromptFixtureServer {
         }
         let (status, headers, body): (String, String, String)
         switch path {
+        case "/profiledelete-cookie-set":
+          status = "200 OK"; headers = "Set-Cookie: profiledelete=survivor; Max-Age=86400; Path=/\r\n"
+          body = "<title>Profile deletion cookie set</title>"
+        case "/profiledelete-cookie-read":
+          status = "200 OK"; headers = "Cache-Control: no-store\r\n"
+          let found = headerLines.contains { $0.lowercased().hasPrefix("cookie:") && $0.contains("profiledelete=survivor") }
+          body = found ? "<title>Profile deletion cookie present</title>" : "<title>Profile deletion cookie missing</title>"
         case "/password-login":
           status = "200 OK"; headers = ""; body = Self.passwordLoginPage
         case "/password-complete",

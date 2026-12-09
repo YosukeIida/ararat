@@ -78,3 +78,5 @@ ararat/stop-keyless-safe-browsing-updates.patch
 ararat/product-branding.patch
 ararat/product-branding-strings.patch
 ararat/macos-single-notification-identity.patch
+ararat/profile-deletion.patch
+ararat/profile-window-requests.patch

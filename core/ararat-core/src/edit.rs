@@ -852,6 +852,28 @@ impl Workspace {
         if self.profile_deletions.contains_key(profile.directory()) {
             return Err(EditError("this profile has been deleted".into()));
         }
+        let changed_at = self.lifecycle_time();
+        let created = self.new_space_ops(name, id, profile, changed_at)?;
+        let mut ops = self.stamp_outgoing(window, None, changed_at);
+        ops.extend(created);
+        let mut state = self.window_state(window);
+        self.set_shown_space(&mut state, id);
+        state.space_history.insert(0, id.into());
+        state.select(None);
+        state.changed_at = changed_at;
+        ops.push(Op::Put(Record::Window(state)));
+        for op in &ops { self.apply(op); }
+        Ok(ops)
+    }
+
+    pub fn create_space_in_profile_ops(&self, name: &str, id: &str, directory: &str) -> Result<Vec<Op>, EditError> {
+        if self.is_private() || !self.is_regular_profile(directory) {
+            return Err(EditError("the profile is unavailable".into()));
+        }
+        self.new_space_ops(name, id, Profile::from_directory(directory), self.lifecycle_time())
+    }
+
+    fn new_space_ops(&self, name: &str, id: &str, profile: Profile, changed_at: u64) -> Result<Vec<Op>, EditError> {
         let name = name.trim();
         if name.is_empty() { return Err(EditError("space name is empty".into())); }
         let pinned = format!("{id}:pinned");
@@ -864,19 +886,10 @@ impl Workspace {
             id: id.into(), order: crate::order::key_between(self.spaces.last().map(|space| space.order.as_str()), None),
             title: name.into(), profile, icon: None, look: None, pinned: pinned.clone(), today: today.clone(), favorites: favorites.clone(),
         };
-        let changed_at = self.lifecycle_time();
-        let mut ops = self.stamp_outgoing(window, None, changed_at);
-        let mut state = self.window_state(window);
-        self.set_shown_space(&mut state, id);
-        state.space_history.insert(0, id.into());
-        state.select(None);
-        ops.push(Op::Put(Record::Space(space)));
+        let mut ops = vec![Op::Put(Record::Space(space))];
         for id in [pinned, today].into_iter().chain(favorites) {
             ops.push(Op::Put(Record::Item(crate::model::Item::container(id, changed_at))));
         }
-        state.changed_at = changed_at;
-        ops.push(Op::Put(Record::Window(state)));
-        for op in &ops { self.apply(op); }
         Ok(ops)
     }
 

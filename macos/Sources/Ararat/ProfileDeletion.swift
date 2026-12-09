@@ -1,0 +1,163 @@
+import AraratEngineAPI
+import AraratKit
+import Combine
+import Darwin
+import Foundation
+
+@MainActor
+final class ProfileDeletion: ObservableObject {
+    enum State: Equatable {
+        case idle, running(String, ARProfileDeletionPhase), cancelled(String), deleted(String), failed(String, String)
+    }
+
+    @Published private(set) var state = State.idle
+    let engine: any ARProfileDeletionAPI
+    let path: String
+    let usesDefaultPath: Bool
+    private let checkScenario: ProfileDeleteFixture.Scenario?
+    let session = WorkspaceSession()
+    var pending: PendingProfileDeletion? { session.queue.sync { session.store?.pendingProfileDeletion() } }
+
+    init(engine: any ARProfileDeletionAPI, userData: String, arguments: [String],
+         checkScenario: ProfileDeleteFixture.Scenario?) throws {
+        self.engine = engine
+        self.checkScenario = checkScenario
+        let options = PasswordsStoreCheck.guardOptions(arguments)
+        let guarded = options.contains("--ararat-screen=password-prompt")
+            || options.contains("--ararat-screen=passwords-touch-id")
+        let requested = (guarded ? options : arguments).first { $0.hasPrefix("--ararat-db=") }
+        usesDefaultPath = requested == nil
+        path = requested.map { String($0.dropFirst(12)) }
+            ?? URL(fileURLWithPath: userData).appendingPathComponent("Ararat/workspace.sqlite").path
+        var blocked: [String] = []
+        var fallback: String?
+        var info = stat()
+        let exists = lstat(path, &info) == 0
+        if !exists && errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if exists {
+            let store = try WorkspaceStore.open(path: path)
+            session.store = store
+            blocked = store.blockedProfileDirectories()
+            if !blocked.isEmpty {
+                fallback = pending?.fallback ?? store.snapshot(windowId: "").spaces.first {
+                    store.isRegularProfileRegistered(directory: $0.profileName)
+                }?.profileName
+                guard let fallback, store.isRegularProfileRegistered(directory: fallback) else {
+                    throw CoreError.Store(message: "No remaining space can open this workspace.")
+                }
+                try Self.verifyNames([fallback], store: store)
+            }
+        }
+        engine.configureBlocked(blocked, fallback: fallback, crashAfterDrainForCheck: checkScenario == .drained)
+    }
+
+    private static func verifyNames(_ names: [String], store: WorkspaceStore) throws {
+        let directories = store.snapshot(windowId: "").profiles.map(\.directory) + store.blockedProfileDirectories()
+        for name in names {
+            let alias = directories.contains {
+                !$0.utf8.elementsEqual(name.utf8)
+                    && $0.compare(name, options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX")) == .orderedSame
+            }
+            guard !alias else { throw CoreError.Store(message: "The profile directory has more than one registered spelling.") }
+        }
+    }
+
+    private func withStore<T>(_ body: (WorkspaceStore) throws -> T) throws -> T {
+        try session.queue.sync {
+            guard let store = session.store else { throw CoreError.Store(message: "The workspace is unavailable.") }
+            return try body(store)
+        }
+    }
+
+    func preview(directory: String) throws -> ProfileDeletionPreview {
+        try withStore { store in
+            let preview = try store.previewProfileDeletion(directory: directory)
+            try Self.verifyNames([preview.directory, preview.fallback], store: store)
+            return preview
+        }
+    }
+
+    func confirm(_ preview: ProfileDeletionPreview) throws {
+        try run(PendingProfileDeletion(directory: preview.directory, fallback: preview.fallback), preview: preview)
+    }
+
+    func retry() throws {
+        guard let pending else { throw CoreError.Store(message: "There is no pending profile deletion.") }
+        try run(pending, preview: nil)
+    }
+
+    func reconcileAtStartup(reportRegistryError: (Error) -> Void) {
+        let directories = engine.regularDirectories()
+        if !directories.isEmpty {
+            do {
+                try withStore { try $0.registerRegularProfiles(directories: directories) }
+            } catch {
+                reportRegistryError(error)
+            }
+        }
+        guard let pending else { return }
+        do {
+            try run(pending, preview: nil)
+        } catch {
+            state = .failed(pending.directory, String(describing: error))
+        }
+    }
+
+    func cancel() { engine.cancel() }
+
+    private func run(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview?) throws {
+        if case .running = state { throw CoreError.Store(message: "A profile deletion is already running.") }
+        let directory = intent.directory
+        try withStore { store in
+            try Self.verifyNames([directory, intent.fallback], store: store)
+            guard store.isRegularProfileRegistered(directory: intent.fallback),
+                  preview == nil ? store.pendingProfileDeletion() == intent : store.isRegularProfileRegistered(directory: directory)
+            else { throw CoreError.Store(message: "The profile is unavailable.") }
+        }
+        var beginError: Error?
+        state = .running(directory, .preparing)
+        engine.deleteDirectory(directory, fallback: intent.fallback, resume: preview == nil) { [self] in
+            do {
+                try withStore { store in
+                    try Self.verifyNames([directory, intent.fallback], store: store)
+                    if let preview { try store.beginProfileDeletion(preview: preview) }
+                    guard store.pendingProfileDeletion() == intent else {
+                        throw CoreError.Store(message: "The pending profile deletion has changed.")
+                    }
+                }
+                ProfileDeleteFixture.crashIfSelected(.intent, scenario: checkScenario, directory: directory)
+                return true
+            } catch {
+                beginError = error
+                return false
+            }
+        } progress: { [self] phase in
+            if phase == .deleting {
+                for popup in Launcher.runtime?.windowTree.flatMap(\.popups) ?? [] {
+                    if let little = popup.littleWindow, little.profileName == directory { little.profileWillBeDeleted() }
+                }
+            }
+            state = .running(directory, phase)
+        } completion: { [self] cancelled, message in
+            do {
+                if let beginError { throw beginError }
+                if let message { throw CoreError.Store(message: message) }
+                if cancelled { state = .cancelled(directory); return }
+                ProfileDeleteFixture.crashIfSelected(.unregistered, scenario: checkScenario, directory: directory)
+                try withStore { store in
+                    guard store.pendingProfileDeletion() == intent else {
+                        throw CoreError.Store(message: "The pending profile deletion has changed.")
+                    }
+                    try store.finishProfileDeletion(directory: directory)
+                }
+                ProfileDeleteFixture.crashIfSelected(.finished, scenario: checkScenario, directory: directory)
+                for runtime in Launcher.runtime?.windowTree ?? [] where !runtime.isPrivateWindow { runtime.adapter?.refresh() }
+                state = .deleted(directory)
+            } catch {
+                state = .failed(directory, String(describing: error))
+            }
+        }
+    }
+}

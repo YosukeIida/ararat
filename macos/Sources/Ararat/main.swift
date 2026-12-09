@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import OSLog
 import SQLite3
 import AraratEngineAPI
@@ -87,6 +88,11 @@ if CommandLine.arguments.contains(where: { ["--ararat-close-empty-new-window-che
   }
 }
 
+let profileDeleteScenario: ProfileDeleteFixture.Scenario? = {
+  do { return try ProfileDeleteFixture.prepareLaunch(arguments: CommandLine.arguments) }
+  catch { fail("profiledelete requires an isolated fixture: \(error)") }
+}()
+
 if PasswordsStoreCheck.requiresScratchGuard(CommandLine.arguments),
    !PasswordsStoreCheck.validArguments(CommandLine.arguments) {
   fail("passwords check requires one scratch profile, one scratch database and --use-mock-keychain")
@@ -114,6 +120,7 @@ if let check = CommandLine.arguments.first(where: { $0 == "--ararat-check=relaun
 }
 
 enum Launcher {
+  @MainActor static var profileDeletion: ProfileDeletion?
   static var handle: UnsafeMutableRawPointer!
   static var startupWatchdog: DispatchSourceTimer?
   static var teardownDeadline: TeardownDeadline?
@@ -759,7 +766,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   func openExternalSpace(_ entry: (url: String, untrusted: Bool), space: String, profile: String,
                          deadline: DispatchTime, completion: @escaping () -> Void) {
-    guard let host, hasUsableHost else { completion(); return }
+    guard let host, hasUsableHost, isRegisteredProfile(profile) else { completion(); return }
     guard host.setProfileDirectory(profile), host.hasBrowser(forProfile: profile) else {
       host.prepareTransferProfile(profile)
       guard DispatchTime.now() < deadline else { report(NSError(domain: "Ararat.external-profile", code: 1)); completion(); return }
@@ -769,6 +776,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       return
     }
     workspace?.showSpaceSelecting(id: space) { [self] result in
+      guard isRegisteredProfile(profile) else { completion(); return }
       guard case .success(let next) = result else {
         if case .failure(let error) = result { report(error) }
         completion(); return
@@ -1320,7 +1328,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       $0 == "--ararat-screen=password-prompt" || $0 == "--ararat-screen=passwords-real-auth" || $0 == "--ararat-screen=passwords-touch-id"
     }).map { String($0.dropFirst(16)) }
       ?? arguments.first(where: { $0.hasPrefix("--ararat-screen=") }).map { String($0.dropFirst(16)) }
-    if session == nil, !isWebStoreCheck, let checkName, !["slice", "quit", "quit-cancel", "close", "newtab", "popup", "menu", "empty", "deferred", "profiles", "ext-windows", "ext-popup", "ext-windows-popup", "incognito", "permissions", "dialogs", "protocol", "autofill", "devtools", "fullscreen", "keyboard", "organize", "look", "downloads", "download-close", "errorpages", "dock", "commandbar", "sadtab", "relaunch-seed", "relaunch-verify", "history-clear", "history-purge", "private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "sidebar-rows", "folder-empty", "today", "space-name", "toasts", "split-focus", "split-commands", "header", "urlfield", "site-controls", "passwords", ArcPasswordImportCheck.mode, "ext-actions", "little-window", "onboarding", "window-drag", "create-space", "folder-upload", "auto-archive", "delete-space-live", "atc-routing", CloseSuccessorCheck.mode, SearchSuggestionsCheck.mode].contains(checkName) { return }
+    if session == nil, !isWebStoreCheck, let checkName, !["slice", "quit", "quit-cancel", "close", "newtab", "popup", "menu", "empty", "deferred", "profiles", "ext-windows", "ext-popup", "ext-windows-popup", "incognito", "permissions", "dialogs", "protocol", "autofill", "devtools", "fullscreen", "keyboard", "organize", "look", "downloads", "download-close", "errorpages", "dock", "commandbar", "sadtab", "relaunch-seed", "relaunch-verify", "history-clear", "history-purge", "private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "sidebar-rows", "folder-empty", "today", "space-name", "toasts", "split-focus", "split-commands", "header", "urlfield", "site-controls", "passwords", ArcPasswordImportCheck.mode, "ext-actions", "little-window", "onboarding", "window-drag", "create-space", "folder-upload", "auto-archive", "delete-space-live", "atc-routing", CloseSuccessorCheck.mode, SearchSuggestionsCheck.mode, ProfileDeleteFixture.mode].contains(checkName) { return }
     if session == nil {
       if isWebStoreCheck { browserCheckMode = checkName }
       quitMode = screenName == "quit" ? "screen-quit" : (["quit", "quit-cancel", "close"].contains(checkName ?? "") ? checkName : nil)
@@ -1420,30 +1428,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
     }
     guard let createSymbol = dlsym(Launcher.handle, "AraratWindowHostCreate"),
-          let pathSymbol = dlsym(Launcher.handle, "AraratUserDataDirectory") else {
+          let deletion = Launcher.profileDeletion else {
       throw NSError(domain: "Ararat", code: 1)
     }
-    typealias UserData = @convention(c) () -> UnsafeMutableRawPointer?
-    let userData = unsafeBitCast(pathSymbol, to: UserData.self)
-    let requested = (passwordPromptScreen || passwordsTouchIDScreen ? guardedOptions : arguments)
-      .first { $0.hasPrefix("--ararat-db=") }.map { String($0.dropFirst(12)) }
     let organize = browserCheckMode == "organize" || browserCheckMode == "screen-organize"
     let wheelMotionCheckActive = browserCheckMode == "screen-space-wheel-motion"
     let dockCheckMode = browserCheckMode == "dock" || browserCheckMode == "screen-dock"
-    let directory: String
-    if let requested {
-      directory = (requested as NSString).deletingLastPathComponent
-    } else {
-      guard let pointer = userData(),
-            let root = Unmanaged<NSString>.fromOpaque(pointer).takeUnretainedValue() as String? else {
-        throw NSError(domain: "Ararat", code: 2)
-      }
-      directory = (root as NSString).appendingPathComponent("Ararat")
-    }
-    try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-    let path = requested ?? (directory as NSString).appendingPathComponent("workspace.sqlite")
+    let path = deletion.path
+    try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
+                                            withIntermediateDirectories: true)
     quitPath = path
-    let running = session ?? WorkspaceSession()
+    let running = session ?? deletion.session
     if let privateProfile { self.privateProfile = privateProfile }
     guard let purgeSymbol = dlsym(Launcher.handle, "AraratPurgeTabHistory"),
           let finishSymbol = dlsym(Launcher.handle, "AraratFinishCrashRecovery") else {
@@ -1468,10 +1463,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let owner = root ?? self
       let openIDs = Set(([owner] + owner.children).filter { $0.hasUsableHost }.map(\.windowID))
       let enableInitialShortcut = Bundle.main.bundleIdentifier != "net.iodine2.ararat.preview"
-      running.queue.sync {
-        running.store = try? running.store ?? WorkspaceStore.openWithGlobalShortcut(
+      try running.queue.sync {
+        // Without the persisted workspace, restoration would lose its spaces and the registry that protects deleted profiles.
+        running.store = try running.store ?? WorkspaceStore.openWithGlobalShortcut(
           path: path, enableInitialShortcut: enableInitialShortcut)
       }
+      if session == nil { deletion.reconcileAtStartup(reportRegistryError: report) }
       let kept = running.queue.sync { running.store?.keptWindows() ?? [] }
       let launchRoot = session == nil && !reopening && restoringWindow == nil
       let startup = launchRoot
@@ -1502,7 +1499,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let liveBatchCheckActive = ["auto-archive", "delete-space-live"].contains(browserCheckMode ?? "") || closeSuccessorCheckActive
     if session == nil && closeSuccessorCheckActive { try CloseSuccessorCheck.seed(running, path: path, window: windowID) }
     if session == nil && !closeSuccessorCheckActive && liveBatchCheckActive { try LiveBatchCheck.seed(running, path: path, window: windowID) }
-    let check = session == nil && !liveBatchCheckActive && (arguments.contains("--ararat-check=slice") || quitMode != nil || browserCheckMode != nil)
+    let check = session == nil && !liveBatchCheckActive && browserCheckMode != ProfileDeleteFixture.mode && (arguments.contains("--ararat-check=slice") || quitMode != nil || browserCheckMode != nil)
     let profileCheck = ["atc-routing", "passwords", "profiles", "ext-windows", "incognito", "private-window", "private-isolation", "screen-private-window", "screen-profiles", "keyboard", "screen-keyboard", "screen-dialogs", "downloads", "screen-downloads", "toasts", "screen-toasts", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands"].contains(browserCheckMode ?? "") || quitMode == "quit-cancel"
     let sidebarCheckActive = ["sidebar-rows", "folder-empty", "today", "space-name", "screen-sidebar-rows", "screen-folder-empty", "screen-today", "screen-space-name"].contains(browserCheckMode ?? "")
     self.sidebarChecksActive = sidebarCheckActive
@@ -1932,7 +1929,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     sidebar.pageHalfAt = { [weak container] point, axis in container?.paneDropHalf(at: point, axis: axis) }
     sidebar.showPaneDrop = { [weak container] half in container?.showPaneDrop(half) }
     adapter.attach(host)
-    if session == nil && requested == nil && !check && !Runtime.onboardingCheckMode {
+    if session == nil && deletion.usesDefaultPath && !check && !Runtime.onboardingCheckMode {
       backfillArcFavicons(directory: Self.arcDirectory)
     }
     refreshSiteState()
@@ -1964,6 +1961,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
       typealias StartMeasure = @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> Void
       let scenario = String(argument.dropFirst(17)) as NSString
       unsafeBitCast(symbol, to: StartMeasure.self)(Unmanaged.passUnretained(host as AnyObject).toOpaque(), Unmanaged.passUnretained(scenario).toOpaque())
+      return
+    }
+    if browserCheckMode == ProfileDeleteFixture.mode {
+      NSApp.activate(ignoringOtherApps: true)
+      host.window().makeKeyAndOrderFront(nil)
+      Task { @MainActor in await ProfileDeleteCheck.run(self, host: host, arguments: arguments) }
       return
     }
     if reopening {
@@ -2652,7 +2655,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   private func attemptLittleWindow(url: String?, profile: String, frame: NSRect,
                                    replacing: LittleWindowController?, external: Bool, untrusted: Bool, deadline: DispatchTime,
                                    completion: @escaping () -> Void) {
-    guard let host, hasUsableHost else {
+    guard let host, hasUsableHost, isRegisteredProfile(profile) else {
       Launcher.pendingLittleWindow = nil
       completion()
       return
@@ -2666,6 +2669,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
       self?.attemptLittleWindow(url: url, profile: profile, frame: frame,
                                 replacing: replacing, external: external, untrusted: untrusted, deadline: deadline, completion: completion)
     }
+  }
+
+  func isRegisteredProfile(_ directory: String) -> Bool {
+    guard let session = Launcher.profileDeletion?.session else { return false }
+    return session.queue.sync { session.store?.isRegularProfileRegistered(directory: directory) == true }
   }
 
   @objc func newLittleWindow(_ sender: Any?) {
@@ -2715,6 +2723,19 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if owner.settings == nil {
       owner.settings = SettingsWindowController(model: SettingsModel(snapshot: snapshot, adapter: workspace, publish: publish,
         resetWidth: resetWidth, preview: preview, keyBindings: keyBindings, airTraffic: airTraffic))
+      if let deletion = Launcher.profileDeletion {
+        owner.settings?.configureProfileDeletion(preview: deletion.preview, confirm: deletion.confirm,
+          cancel: deletion.cancel, retry: deletion.retry, state: deletion.$state.map { state in
+            switch state {
+            case .idle: .idle
+            case .running(let directory, let phase):
+              .running(directory, phase, canCancel: phase != .deleting && deletion.pending == nil)
+            case .cancelled(let directory): .cancelled(directory)
+            case .deleted(let directory): .deleted(directory)
+            case .failed(let directory, let message): .failed(directory, message, canRetry: deletion.pending != nil)
+            }
+          }.eraseToAnyPublisher())
+      }
     } else {
       owner.settings?.retarget(snapshot: snapshot, adapter: workspace, publish: publish, resetWidth: resetWidth,
                                preview: preview, keyBindings: keyBindings, airTraffic: airTraffic)
@@ -11208,6 +11229,19 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 }
 
 var callbacks = AraratCallbacks(
+  prepare_profiles: { _, raw, directory in
+    MainActor.assumeIsolated {
+      guard let raw, let directory,
+            let engine = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? any ARProfileDeletionAPI
+      else { fail("cannot initialize profile deletion") }
+      do {
+        Launcher.profileDeletion = try ProfileDeletion(engine: engine, userData: String(cString: directory),
+                                                      arguments: CommandLine.arguments, checkScenario: profileDeleteScenario)
+      } catch {
+        fail("cannot read workspace profile registry: \(error)")
+      }
+    }
+  },
   started: { _ in
     MainActor.assumeIsolated {
       if safeStorageCheck != nil { return }
@@ -11329,7 +11363,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {

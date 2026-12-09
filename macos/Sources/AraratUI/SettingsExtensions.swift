@@ -23,7 +23,7 @@ struct SettingsExtensionsSection: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     Picker("Profile", selection: Binding(get: { model.extensionProfile },
                                                          set: model.selectExtensionProfile)) {
-                        ForEach(model.extensionProfiles, id: \.self) { Text(model.profileDisplayName($0)).tag($0) }
+                        ForEach(model.extensionProfiles, id: \.self) { Text(model.profileLabel($0)).tag($0) }
                     }
                     .labelsHidden().frame(width: 120)
                     .background(SettingsMarker(id: SettingsModel.extensionsProfileMenuMarker))
@@ -120,6 +120,7 @@ private struct ExtensionMenu: View {
                     Button(entry.title) { model.toggleExtensionPin(row.id) }
                 case .manage:
                     Button(entry.title) { model.manageExtension(row.id) }
+                        .disabled(model.spacesInProfile(model.extensionProfile).isEmpty)
                 case .remove:
                     Button(entry.title, role: .destructive) { model.requestRemoveExtension(row.id) }
                 }
