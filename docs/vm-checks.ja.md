@@ -22,7 +22,7 @@
 
 `ararat-base`はメンテナンス時に限って起動する．クローンはベースと同じ`machineIdentifier`を使い，macOSのApple Account初期設定画面が再び表示されるのを防ぐ．ベースや旧`ararat-test`を含め，AraratのVMは同時に1台までとする．ベースを起動する前に実行中のテストを終える．
 
-1. `ARARAT_VM_STORAGE`に，外付けAPFSボリューム上でLumeに登録済みのストレージの絶対パスを設定する（例 `/Volumes/PRO-G40/lume`）．`lume ls`でAraratのVMがすべて停止していることを確認し，`lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`で起動する．
+1. `ARARAT_VM_STORAGE`に，外付けAPFSボリューム上のLumeストレージの絶対パスを設定する（例 `/Volumes/PRO-G40/lume`）．`vm-unit.sh start`と同様に，`"$ARARAT_VM_STORAGE"/ararat-*/config.json`または`"$HOME"/.lume/ararat-*/config.json`に該当する各ファイルに対して`lsof -t`を実行する．起動途中も含め，Lumeの実行ロックを保持するプロセスがあればPIDが表示される．すべての確認で終了コードが1かつ出力が空であることを確かめてから，`lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`で起動する．
 2. ゲストでmacOSまたはテストに必要なソフトウェアを更新する．最初のクローン作成前とメンテナンス後に，ゲストの`/private/var/folders`に残るAraratの一時ディレクトリ，`~/ararat-favicons-*`，`~/results`の古いテスト結果を削除する．`/private/var/folders`内のシステムデータは保持する．
 3. ホストの別のシェルから`lume stop ararat-base --storage "$ARARAT_VM_STORAGE"`を実行する．停止後に`machineIdentifier`をホストのdesignディレクトリに記録する．
 
@@ -36,7 +36,7 @@
 
 ## チェックの実行
 
-ホストのシェルで`ARARAT_VM_STORAGE`をエクスポートし，`macos/scripts/vm-unit.sh start <unit>`を実行する．スクリプトは同じボリューム上に`ararat-base`のクローン`ararat-<unit>`を作成し，記録済みの識別子を設定してから`~/ararat-vm-share`を共有して起動する．`lume`のログイン後にディスプレイの事前確認を実行する．`start`が成功したら，`ARARAT_TEST_VM=ararat-<unit>`を指定してランナーを実行する．スイートは起動直後のクローンを使う．
+ホストのシェルで`ARARAT_VM_STORAGE`をエクスポートし，`macos/scripts/vm-unit.sh start <unit>`を実行する．スクリプトは`$ARARAT_VM_STORAGE/.ararat-<unit>.vm-unit`にリースを作ってから，同じボリューム上に`ararat-base`のクローン`ararat-<unit>`を作成する．記録済みの識別子を設定し，`~/ararat-vm-share`を共有して起動する．`lume`のログイン後にディスプレイの事前確認を実行する．`start`が成功したら，`ARARAT_TEST_VM=ararat-<unit>`を指定してランナーを実行する．スイートは起動直後のクローンを使う．
 
 事前確認を単独で実行する場合はVM名とストレージを指定する．`--`の後にホスト側のコマンドを渡すと，事前確認を通過した場合に実行する．
 
@@ -51,7 +51,7 @@ uv run --script macos/scripts/vm-display-preflight.py \
 
 `~/.config/herdr-agent-team/ararat/design/`にあるホスト側の`vm-u16matrix.sh`は，`~/ararat-vm-share`を転送に使う．実行ごとに固有のIDを指定する．ランナーは結果を指定されたホスト側の出力先に展開する．転送や展開に失敗した場合も，`EXIT`トラップで`<unit>.stage-<run>.tar`，`<unit>.res-<run>.tar`，一時バンドル`.scratch/ararat-bundle.*`を削除する．トラップが動く前にランナーが停止すると，tarが共有フォルダに残ることがある．
 
-結果の回収後に`macos/scripts/vm-unit.sh stop <unit>`を実行する．このコマンドはクローンを停止・削除し，共有フォルダに残った`<unit>.`で始まるファイルを削除する．起動やテストに失敗した場合も同じコマンドを使う．次のクローンは前のクローンの削除後に作成できる．ゲスト側の展開先と一時ファイルはゲストのディスクに置く．
+結果の回収後に`macos/scripts/vm-unit.sh stop <unit>`を実行する．このコマンドはクローンを停止・削除し，共有フォルダに残った`<unit>.`で始まるファイルを削除する．複製・起動・テストに失敗した場合も同じコマンドを使う．`stop`が後片付けを終えてリースを削除すると，次のクローンを作成できる．ゲスト側の展開先と一時ファイルはゲストのディスクに置く．
 
 ゲートは通過条件を確認した主実行ファイルのUUIDごとに，ゲストユーザーの`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`に記録を保存する．この場所は`nehelper`のUUIDキャッシュと同じゲストディスクにあり，クリーンイメージからゲストを作り直すと両方が失われる．
 

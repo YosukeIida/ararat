@@ -40,9 +40,13 @@ Every clone uses the base `machineIdentifier` to prevent macOS from opening
 the Apple Account setup screen again. Finish the active test run before
 booting the base.
 
-1. Set `ARARAT_VM_STORAGE` to the absolute path of the registered Lume store on
-   the external APFS volume, such as `/Volumes/PRO-G40/lume`. Verify with `lume ls`
-   that all Ararat VMs are stopped, then run
+1. Set `ARARAT_VM_STORAGE` to the absolute path of the Lume store on the
+   external APFS volume, such as `/Volumes/PRO-G40/lume`. As `vm-unit.sh start`
+   does, run `lsof -t` on each existing config matched by
+   `"$ARARAT_VM_STORAGE"/ararat-*/config.json` or `"$HOME"/.lume/ararat-*/config.json`.
+   A PID indicates a VM holding a Lume run lock, including during boot.
+   Proceed only when every check exits with status 1 and produces no output.
+   Then run
    `lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`.
 2. Update macOS or the test prerequisites in the guest. Before the first clone
    and after maintenance, remove old Ararat test scratch directories under
@@ -66,9 +70,10 @@ With `ARARAT_VM_STORAGE` exported in the host shell, run
 `macos/scripts/vm-unit.sh start <unit>`. It clones `ararat-base` on the same
 volume and restores the recorded identity before booting `ararat-<unit>`
 with `~/ararat-vm-share` mounted. After `lume` logs in, it runs the display
-preflight. Run the suite after `start` succeeds, passing the clone name to
-the runner as `ARARAT_TEST_VM=ararat-<unit>`. The clone's first boot serves
-as the fresh boot for the suite.
+preflight. Before cloning, `start` creates the lease
+`$ARARAT_VM_STORAGE/.ararat-<unit>.vm-unit`. Run the suite after `start`
+succeeds, passing the clone name to the runner as `ARARAT_TEST_VM=ararat-<unit>`.
+The clone's first boot serves as the fresh boot for the suite.
 
 For a separate preflight, pass the VM name and storage. The optional host
 command after `--` runs only when the preflight passes.
@@ -103,8 +108,9 @@ removes `<unit>.stage-<run>.tar`, `<unit>.res-<run>.tar`, and the temporary
 Archives can remain in the share if the runner stops before the trap runs.
 After collecting results, run `macos/scripts/vm-unit.sh stop <unit>` to stop
 and delete the clone and remove its `<unit>.` files from the share. Use the
-same command after a failed start or run. The clone occupies the test slot
-until it is deleted. Guest staging and temporary files stay on the guest disk.
+same command after a failed clone, start, or run. The lease occupies the test
+slot until `stop` removes it after cleanup. Guest staging and temporary files
+stay on the guest disk.
 
 The gate keeps one record per verified executable UUID in the guest user's
 `~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`, on the same
