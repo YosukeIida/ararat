@@ -467,12 +467,18 @@ void AraratSetDefaultSearchEngine(NSString* profile, NSString* engine, void (^co
 // them: id, name, icon (NSImage or NSNull), enabled, needsReview (disabled for a permissions
 // increase), disableReasons (raw values), siteAccess ("all", "specific", "click" or "none" when the
 // extension requests no site access), pinned and canPin (the toolbar action and its pin prefs),
-// canDisable (Chromium's rule for offering the switch), removable. The list is empty when the
-// profile does not exist or is not regular; while a profile that exists but is not loaded yet is
+// canDisable (Chromium's rule for offering the switch), removable, fromWebStore. Entries with
+// only hiddenInstalledID identify installed extensions omitted from the Settings list.
+// The list is empty when the profile does not exist or is not regular. While an existing profile is
 // being loaded it is one entry {"loading": true}, so the pane keeps its rows instead of drawing
 // the empty state.
 __attribute__((visibility("default")))
 NSArray<NSDictionary<NSString*, id>*>* AraratExtensions(NSString* profile);
+// Installs an ID the app selected from its Store extension records, with Chromium's permission prompt.
+// The completion receives an empty string on success or the reason installation stopped.
+__attribute__((visibility("default")))
+void AraratInstallExtensionFromWebStore(NSString* profile, NSString* identifier,
+                                      NSWindow* _Nullable window, void (^completion)(NSString* error));
 // Enables or disables one extension: "done", "unchanged", "unknown", "policy", or "review" when
 // Chromium disabled it for a permissions increase (only the re-enable prompt may enable it).
 __attribute__((visibility("default")))
@@ -505,6 +511,11 @@ NSString* AraratRemoveExtension(NSString* profile, NSString* identifier);
 // removal, enable, disable). Pass nil to stop.
 __attribute__((visibility("default")))
 void AraratSetExtensionsChangedHandler(void (^ _Nullable handler)(void));
+// Reports a regular profile's complete installed-extension snapshot on load, install and removal.
+// Starting observation reports snapshots of the regular profiles already loaded.
+__attribute__((visibility("default")))
+void AraratSetWebStoreExtensionsHandler(void (^handler)(NSString* profile,
+                                                        NSArray<NSDictionary<NSString*, id>*>* rows));
 // Check-only: installs an unpacked fixture into one profile ("loaded" or an error). Refused
 // outside a check run. Unpacked updates are trusted locations, so Chrome never disables them for
 // a permissions increase; the next call produces that state for the settings check.

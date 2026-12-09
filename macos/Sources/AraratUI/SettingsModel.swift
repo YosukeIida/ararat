@@ -143,6 +143,9 @@ public final class SettingsModel: ObservableObject {
     /// engine answers "loading", the pane keeps its rows and does not draw the empty state.
     @Published private(set) var extensionsLoading = false
     @Published private var extensionUpdates: [String: ExtensionUpdateStatus] = [:]
+    @Published private(set) var otherProfileExtensions: [OtherProfileExtension] = []
+    @Published private(set) var installingExtension: (profile: String, id: String)?
+    @Published private var extensionInstallErrors: [String: [String: String]] = [:]
     var extensionHost: ExtensionSettingsHost?
     /// Opens chrome://extensions/?id= in a tab of the extension's profile, as the action's menu
     /// does; the app supplies it because it owns the tab.
@@ -175,9 +178,14 @@ public final class SettingsModel: ObservableObject {
         // instead of waiting for the next routing answer the pane triggers.
         if spaceIds != snapshot.spaces.map(\.id) { airTraffic.reloadDeletedSpaces() }
         siteProfiles = Self.profileOrder(snapshot, exceptions: siteExceptions)
-        extensionProfiles = Self.extensionProfileOrder(snapshot)
-        if !extensionProfiles.isEmpty, !extensionProfiles.contains(extensionProfile) {
-            extensionProfile = extensionProfiles[0]
+        let profiles = Self.extensionProfileOrder(snapshot)
+        if profiles != extensionProfiles {
+            extensionProfiles = profiles
+            if !profiles.contains(extensionProfile) {
+                extensionProfile = profiles.first ?? ""
+                extensions = []
+                otherProfileExtensions = []
+            }
             refreshExtensions()
         }
     }
@@ -927,7 +935,8 @@ public final class SettingsModel: ObservableObject {
     /// is never among them: the settings window acts on the regular workspace only.
     static func extensionProfileOrder(_ snapshot: WorkspaceSnapshot) -> [String] {
         var names: [String] = []
-        for name in snapshot.spaces.map(\.profileName) where !names.contains(name) {
+        for name in snapshot.spaces.map(\.profileName) + snapshot.profiles.map(\.directory)
+            where !names.contains(name) {
             names.append(name)
         }
         return names
@@ -939,8 +948,7 @@ public final class SettingsModel: ObservableObject {
         extensionProfiles = Self.extensionProfileOrder(snapshot)
         guard !extensionProfiles.isEmpty else {
             extensionProfile = ""
-            extensions = []
-            extensionsLoading = false
+            refreshExtensions()
             return
         }
         let shown = shownSpaceID.flatMap { id in snapshot.spaces.first { $0.id == id }?.profileName }
@@ -948,6 +956,7 @@ public final class SettingsModel: ObservableObject {
         if chosen != extensionProfile {
             extensionProfile = chosen
             extensions = []
+            otherProfileExtensions = []
         }
         refreshExtensions()
     }
@@ -960,13 +969,29 @@ public final class SettingsModel: ObservableObject {
         guard !extensionProfile.isEmpty else {
             extensions = []
             extensionsLoading = false
+            otherProfileExtensions = []
             return
         }
         let list = extensionHost?.extensions(profile: extensionProfile) ?? .empty
         extensionsLoading = list.loading
-        if !list.loading { extensions = list.rows }
+        guard !list.loading else { return }
+        extensions = list.rows
+        var candidates: [String: OtherProfileExtension] = [:]
+        let installedIDs = list.hiddenInstalledIDs.union(list.rows.map(\.id))
+        for profile in extensionProfiles where profile != extensionProfile {
+            for record in adapter.webStoreExtensions(profile: profile) where !installedIDs.contains(record.id)
+                && candidates[record.id]?.profiles.last != profile {
+                candidates[record.id, default: OtherProfileExtension(row: SettingsExtension(
+                    id: record.id, name: record.name, icon: record.icon.flatMap(NSImage.init(data:))), profiles: [])]
+                    .profiles.append(profile)
+            }
+        }
+        otherProfileExtensions = candidates.values.sorted {
+            let order = $0.row.name.localizedStandardCompare($1.row.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
         // A removal reported elsewhere (X5) ends a sheet asking about that extension.
-        if !list.loading, let pending = pendingRemoval,
+        if let pending = pendingRemoval,
            !extensions.contains(where: { $0.id == pending.id }) {
             pendingRemoval = nil
             dismissRemoveSheet?()
@@ -984,11 +1009,38 @@ public final class SettingsModel: ObservableObject {
         guard extensionProfiles.contains(profile), profile != extensionProfile else { return }
         extensionProfile = profile
         extensions = []
+        otherProfileExtensions = []
         refreshExtensions()
     }
 
     func extensionRow(id: String) -> SettingsExtension? {
         extensions.first { $0.id == id }
+    }
+
+    struct OtherProfileExtension: Identifiable {
+        let row: SettingsExtension
+        var profiles: [String]
+        var id: String { row.id }
+    }
+
+    func extensionInstallError(_ id: String) -> String? {
+        extensionInstallErrors[extensionProfile]?[id]
+    }
+
+    @discardableResult
+    func installExtensionFromOtherProfile(_ id: String) -> Bool {
+        guard let extensionHost, !extensionsLoading, installingExtension == nil,
+              otherProfileExtensions.contains(where: { $0.id == id }) else { return false }
+        let profile = extensionProfile
+        extensionInstallErrors[profile]?[id] = nil
+        installingExtension = (profile, id)
+        extensionHost.installFromWebStore(profile: profile, identifier: id, window: extensionWindow()) { [weak self] error in
+            guard let self else { return }
+            self.installingExtension = nil
+            if let error { self.extensionInstallErrors[profile, default: [:]][id] = error }
+            self.refreshExtensions()
+        }
+        return true
     }
 
     enum ExtensionUpdateStatus: Equatable {

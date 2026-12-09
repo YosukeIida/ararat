@@ -18,8 +18,11 @@ final class EngineExtensionSettingsHost: ExtensionSettingsHost {
                                               @escaping @convention(block) (ObjCBool) -> Void) -> Void
     private typealias CheckUpdates = @convention(c) (NSString,
                                                      @escaping @convention(block) (Int) -> Void) -> Void
+    private typealias InstallFromWebStore = @convention(c) (
+        NSString, NSString, NSWindow?, @escaping @convention(block) (NSString) -> Void) -> Void
     private typealias Remove = @convention(c) (NSString, NSString) -> Unmanaged<NSString>?
     private typealias SetChangeHandler = @convention(c) (@escaping @convention(block) () -> Void) -> Void
+    private typealias SetWebStoreHandler = @convention(c) (@escaping @convention(block) (NSString, NSArray) -> Void) -> Void
     private typealias CheckLoad = @convention(c) (NSString, NSString,
                                                   @escaping @convention(block) (NSString) -> Void) -> Void
     private typealias CheckDisableForReview = @convention(c) (NSString, NSString) -> Void
@@ -31,6 +34,7 @@ final class EngineExtensionSettingsHost: ExtensionSettingsHost {
     private lazy var setPinnedSymbol: SetPinned? = Self.symbol("AraratSetExtensionPinned")
     private lazy var reviewSymbol: Review? = Self.symbol("AraratReviewExtension")
     private lazy var checkUpdatesSymbol: CheckUpdates? = Self.symbol("AraratCheckForExtensionUpdates")
+    private lazy var installFromWebStoreSymbol: InstallFromWebStore? = Self.symbol("AraratInstallExtensionFromWebStore")
     private lazy var removeSymbol: Remove? = Self.symbol("AraratRemoveExtension")
     private lazy var changeHandlerSymbol: SetChangeHandler? = Self.symbol("AraratSetExtensionsChangedHandler")
     private lazy var checkLoadSymbol: CheckLoad? = Self.symbol("AraratCheckLoadUnpackedExtension")
@@ -69,9 +73,11 @@ final class EngineExtensionSettingsHost: ExtensionSettingsHost {
                 pinned: entry["pinned"] as? Bool ?? false,
                 canPin: entry["canPin"] as? Bool ?? false,
                 canDisable: entry["canDisable"] as? Bool ?? true,
-                removable: entry["removable"] as? Bool ?? false)
+                removable: entry["removable"] as? Bool ?? false,
+                fromWebStore: entry["fromWebStore"] as? Bool ?? false)
         }
-        return ExtensionProfileList(loading: false, rows: rows)
+        let hiddenIDs = entries.compactMap { $0["hiddenInstalledID"] as? String }
+        return ExtensionProfileList(loading: false, rows: rows, hiddenInstalledIDs: Set(hiddenIDs))
     }
 
     func setEnabled(profile: String, identifier: String, enabled: Bool) -> String {
@@ -104,6 +110,14 @@ final class EngineExtensionSettingsHost: ExtensionSettingsHost {
         }
     }
 
+    func installFromWebStore(profile: String, identifier: String, window: NSWindow?,
+                             completion: @escaping (String?) -> Void) {
+        guard let installFromWebStoreSymbol else { completion("Web Store installation is unavailable."); return }
+        installFromWebStoreSymbol(profile as NSString, identifier as NSString, window) { result in
+            MainActor.assumeIsolated { completion(result.length == 0 ? nil : result as String) }
+        }
+    }
+
     func uninstall(profile: String, identifier: String) -> String {
         guard let removeSymbol else { return "unknown" }
         return Self.text(removeSymbol(profile as NSString, identifier as NSString))
@@ -116,6 +130,27 @@ final class EngineExtensionSettingsHost: ExtensionSettingsHost {
             changeHandlerSymbol { MainActor.assumeIsolated { handler() } }
         } else {
             changeHandlerSymbol {}
+        }
+    }
+
+    func observeWebStoreExtensions(session: WorkspaceSession, report: @escaping @MainActor @Sendable (Error) -> Void) {
+        guard let observe: SetWebStoreHandler = Self.symbol("AraratSetWebStoreExtensionsHandler") else { return }
+        observe { [weak session] profile, entries in
+            guard let session, let entries = entries as? [[String: Any]] else { return }
+            let directory = profile as String
+            let rows = entries.compactMap { entry -> ObservedExtension? in
+                guard let id = entry["id"] as? String, !id.isEmpty,
+                      let name = entry["name"] as? String else { return nil }
+                let metadata = WebStoreExtension(id: id, name: name, icon: entry["icon"] as? Data)
+                return ObservedExtension(metadata: metadata, fromWebStore: entry["fromWebStore"] as? Bool == true)
+            }
+            session.queue.async {
+                do {
+                    try session.store?.replaceWebStoreExtensions(profile: directory, observed: rows)
+                } catch {
+                    Task { @MainActor in report(error) }
+                }
+            }
         }
     }
 

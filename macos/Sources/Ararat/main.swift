@@ -1543,6 +1543,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
     }
     let workspace = WorkspaceAdapter(windowID: windowID, session: adapter.session, private: isPrivateWindow)
+    if session == nil && !isPrivateWindow {
+      EngineExtensionSettingsHost.shared.observeWebStoreExtensions(session: adapter.session) { [weak self] in self?.report($0) }
+    }
     // U27k D5: the Theme is one synced setting for the whole app, so it is applied before this
     // window exists (no flash of the other appearance) and again by every later window, which
     // reads the same record. A private window's own workspace starts from the built-in values,
