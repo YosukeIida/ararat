@@ -181,6 +181,10 @@ enum ArcDataImportCheck {
         guard passwords.checkWriteArcFixture(profile.appendingPathComponent("Login Data").path) else {
             throw CheckError(description: "Could not write fixture Login Data")
         }
+        try writeHistoryFixture(profile)
+    }
+
+    static func writeHistoryFixture(_ profile: URL) throws {
         let path = profile.appendingPathComponent("History").path
         var db: OpaquePointer?
         defer { if let db { sqlite3_close(db) } }

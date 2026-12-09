@@ -105,6 +105,10 @@ public final class SettingsModel: ObservableObject {
     @Published private(set) var generalLoaded = false
     @Published var importFromArc: (() -> Void)?
     @Published var profileSearchEngines: [String: [SettingsSearchEngine]] = [:]
+    @Published var profileDeletionState: SettingsProfileDeletionState = .idle
+    var requestProfileDeletion: ((WorkspaceProfile) -> Void)?
+    var cancelProfileDeletion: (() -> Void)?
+    var retryProfileDeletion: ((String) -> Void)?
     var profileSearchRequests: [String: UUID] = [:]
     var profileSearchWrites: Set<String> = []
     var searchEnginesHost: (any SearchEngineSettingsHost)?
@@ -934,12 +938,7 @@ public final class SettingsModel: ObservableObject {
     /// The regular profiles the chooser offers, in the snapshot's order (X1). A private profile
     /// is never among them: the settings window acts on the regular workspace only.
     static func extensionProfileOrder(_ snapshot: WorkspaceSnapshot) -> [String] {
-        var names: [String] = []
-        for name in snapshot.spaces.map(\.profileName) + snapshot.profiles.map(\.directory)
-            where !names.contains(name) {
-            names.append(name)
-        }
-        return names
+        snapshot.profiles.map(\.directory)
     }
 
     /// Reads the pane on every open: the chooser's list, the chosen profile (the one the window
