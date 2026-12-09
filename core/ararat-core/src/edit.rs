@@ -803,6 +803,10 @@ impl Workspace {
             .ok_or_else(|| EditError(format!("unknown space {id}")))?;
         if self.spaces.len() == 1 { return Err(EditError("cannot delete the last space".into())); }
         let space = &self.spaces[index];
+        if self.profile_deletions.values().flatten().any(|fallback| fallback == space.profile.directory())
+            && !self.spaces.iter().any(|s| s.id != space.id && s.profile == space.profile) {
+            return Err(EditError("This space is needed to finish deleting a profile.".into()));
+        }
         let neighbour = &self.spaces[if index + 1 < self.spaces.len() { index + 1 } else { index - 1 }].id;
         let changing: HashSet<_> = [&space.pinned, &space.today].into_iter().chain(space.favorites.iter())
             .flat_map(|root| self.outline_entries(root).into_iter().map(|(_, item, _)| item.id.clone())).collect();
@@ -843,6 +847,11 @@ impl Workspace {
     }
 
     pub fn create_space(&mut self, window: &str, name: &str, id: &str) -> Result<Vec<Op>, EditError> {
+        let profile = self.shown_space(window).and_then(|id| self.spaces.iter().find(|space| space.id == id))
+            .map_or(Profile::Default, |space| space.profile.clone());
+        if self.profile_deletions.contains_key(profile.directory()) {
+            return Err(EditError("this profile has been deleted".into()));
+        }
         let name = name.trim();
         if name.is_empty() { return Err(EditError("space name is empty".into())); }
         let pinned = format!("{id}:pinned");
@@ -851,8 +860,6 @@ impl Workspace {
         if id.trim().is_empty() || [id, pinned.as_str(), today.as_str()].into_iter().chain(favorites.as_deref()).any(|id| {
             self.items.contains_key(id) || self.spaces.iter().any(|space| space.id == id)
         }) { return Err(EditError("space id already exists or is empty".into())); }
-        let profile = self.shown_space(window).and_then(|id| self.spaces.iter().find(|space| space.id == id))
-            .map_or(crate::model::Profile::Default, |space| space.profile.clone());
         let space = crate::model::Space {
             id: id.into(), order: crate::order::key_between(self.spaces.last().map(|space| space.order.as_str()), None),
             title: name.into(), profile, icon: None, look: None, pinned: pinned.clone(), today: today.clone(), favorites: favorites.clone(),
@@ -958,6 +965,7 @@ impl Workspace {
     pub fn archive(&self) -> Vec<&crate::model::Item> {
         let mut items: Vec<_> = self.items.values().filter(|item|
             matches!(item.lifecycle, Lifecycle::Closed | Lifecycle::Archived)
+            && !self.item_profile_is_blocked(&item.id)
             && (matches!(item.kind, ItemKind::Tab { .. }) || item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(item.id.as_str())))
             && !item.archive.as_ref().and_then(|info| info.group.as_ref()).is_some_and(|group| group != &item.id
                 && self.items.get(group).is_some_and(|root| matches!(root.lifecycle, Lifecycle::Closed | Lifecycle::Archived)))).collect();
@@ -972,6 +980,7 @@ impl Workspace {
     }
 
     pub fn archive_little_window(&mut self, window: &str, profile: &Profile, url: &str, title: &str) -> Result<Vec<Op>, EditError> {
+        if self.profile_deletions.contains_key(profile.directory()) { return Ok(Vec::new()); }
         if self.is_private() || url.is_empty() || url == "about:blank" { return Ok(Vec::new()); }
         let space = self.recent_space_for_profile(window, profile)
             .and_then(|id| self.spaces.iter().find(|space| space.id == id))
@@ -990,6 +999,10 @@ impl Workspace {
     pub fn archive_profile(&self, id: &str) -> Option<&Profile> {
         self.items.get(id)?.archive.as_ref().map(|info| &info.profile)
             .or_else(|| self.item_profile(id)).or_else(|| self.history_profiles.get(id))
+    }
+
+    pub fn item_profile_is_blocked(&self, id: &str) -> bool {
+        !self.profile_deletions.is_empty() && self.archive_profile(id).is_some_and(|p| self.profile_deletions.contains_key(p.directory()))
     }
 
     pub fn clear_archive(&mut self, profile: &Profile) -> Result<Vec<Op>, EditError> {
@@ -1732,6 +1745,9 @@ impl Workspace {
     // The default destination belongs to no rule, so only existence decides its space; a
     // Little window still names a profile the workspace has.
     fn check_routing_destination(&self, destination: &crate::routing::Destination, profile: Option<&Profile>) -> Result<(), EditError> {
+        if profile.is_some_and(|p| self.profile_deletions.contains_key(p.directory())) {
+            return Err(EditError("the route's profile has been deleted".into()));
+        }
         match destination {
             crate::routing::Destination::Space(crate::routing::SpaceTarget::Space(id)) => {
                 let space = self.spaces.iter().find(|space| &space.id == id)
@@ -1741,8 +1757,11 @@ impl Workspace {
                 }
             }
             crate::routing::Destination::LittleWindow(profile) => {
+                if self.profile_deletions.contains_key(profile.directory()) {
+                    return Err(EditError("the destination profile has been deleted".into()));
+                }
                 if let Profile::Named(name) = profile {
-                    if !self.space_profiles().any(|candidate| candidate == profile) {
+                    if !self.is_regular_profile(name) {
                         return Err(EditError(format!("unknown profile {name}")));
                     }
                 }
@@ -1750,14 +1769,6 @@ impl Workspace {
             crate::routing::Destination::Space(crate::routing::SpaceTarget::MostRecent) => {},
         }
         Ok(())
-    }
-
-    // The named profiles the workspace carries, from every record that is per profile: a
-    // named profile outlives its spaces (the archive threshold remains), so
-    // the spaces list alone is not the whole answer.
-    fn space_profiles(&self) -> impl Iterator<Item = &Profile> {
-        self.spaces.iter().map(|s| &s.profile)
-            .chain(self.archive_after.keys())
     }
 
     pub fn set_default_destination(&mut self, destination: crate::routing::Destination) -> Result<Vec<Op>, EditError> {

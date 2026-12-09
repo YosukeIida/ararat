@@ -2,8 +2,8 @@
 // the core's internal representation.
 
 use ararat_core::import;
-use ararat_core::model::{Id, Item, ItemKind, Lifecycle, ProfileName, SidebarTree, Space, Workspace};
-use ararat_core::storage::{Store, StoreError};
+use ararat_core::model::{Id, Item, ItemKind, Lifecycle, SidebarTree, Space, Workspace};
+use ararat_core::storage::{ProfileDeletionStep, Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -240,20 +240,29 @@ impl WorkspaceStore {
     #[uniffi::method(default(local_state_json = None))]
     pub fn import_arc_sidebar(&self, window_id: String, json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
         self.admit(true)?;
-        let (mut imported, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
-        let favicon_profiles = arc_favicon_profiles(&imported, imported.profile_names.keys().map(String::as_str));
+        let names = import::arc_profile_names(local_state_json.as_deref());
+        let explicit_names: BTreeSet<_> = names.keys().cloned().collect();
+        let (mut imported, report) = import::arc_sidebar_with_profiles(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), names).map_err(|e| CoreError::Import { message: e.0 })?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let mut workspace = self.workspace.lock().unwrap();
-        imported.profile_names.retain(|directory, _| {
-            !workspace.profile_names.get(directory).is_some_and(|name| name.user_renamed)
-        });
-        for directory in imported.spaces.iter().map(|space| space.profile.directory()) {
-            if directory != "Default" && !workspace.profile_names.contains_key(directory) {
-                imported.profile_names.entry(directory.into()).or_insert_with(|| ProfileName {
-                    name: directory.into(), user_renamed: false,
-                });
-            }
+        let blocked_destination = |d: &ararat_core::routing::Destination| matches!(d,
+            ararat_core::routing::Destination::LittleWindow(p) if workspace.profile_deletions.contains_key(p.directory()));
+        if imported.spaces.iter().any(|s| workspace.profile_deletions.contains_key(s.profile.directory()))
+            || imported.routing_rules.values().any(|r| workspace.profile_deletions.contains_key(r.rule.profile.directory()) || blocked_destination(&r.rule.destination))
+            || (imported.routing_default != Default::default() && blocked_destination(&imported.routing_default)) {
+            return Err(CoreError::Import { message: "This workspace refers to a deleted profile.".into() });
         }
+        if let Some(fallback) = workspace.profile_deletions.values().flatten().next()
+            && !imported.spaces.iter().any(|s| s.profile.directory() == fallback)
+            && !workspace.spaces.iter().any(|s| s.profile.directory() == fallback && !imported.spaces.iter().any(|i| i.id == s.id)) {
+            return Err(CoreError::Import { message: "This import replaces a space needed to finish deleting a profile.".into() });
+        }
+        imported.profile_names.retain(|directory, _| !workspace.profile_deletions.contains_key(directory));
+        let favicon_profiles = arc_favicon_profiles(&imported, imported.profile_names.keys().map(String::as_str));
+        imported.profile_names.retain(|directory, value| {
+            workspace.profile_names.get(directory).is_none_or(|current| !current.user_renamed
+                && current != value && explicit_names.contains(directory))
+        });
         let live = self.live.lock().unwrap();
         for item in imported.items.values_mut().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
             imported.last_selected.entry(item.id.clone()).or_insert(now);
@@ -297,6 +306,61 @@ impl WorkspaceStore {
         self.store.write(vec![op]);
         self.store.flush()?;
         Ok(snapshot(workspace.clone(), &window_id))
+    }
+
+    pub fn register_regular_profiles(&self, directories: Vec<String>) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let ops = workspace.register_profiles(directories);
+        if !ops.is_empty() {
+            self.store.write_confirmed(ops.clone())?;
+            for op in &ops { workspace.apply(op); }
+        }
+        Ok(())
+    }
+
+    pub fn is_regular_profile_registered(&self, directory: String) -> bool {
+        !self.private && self.workspace.lock().unwrap().is_regular_profile(&directory)
+    }
+
+    pub fn preview_profile_deletion(&self, directory: String) -> Result<ProfileDeletionPreview, CoreError> {
+        self.admit(true)?;
+        let workspace = self.workspace.lock().unwrap();
+        Ok(ProfileDeletionPreview {
+            fallback: workspace.deletion_fallback(&directory)?,
+            rule_count: workspace.profile_deletion_rule_count(&directory),
+            directory,
+        })
+    }
+
+    pub fn begin_profile_deletion(&self, preview: ProfileDeletionPreview) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let step = ProfileDeletionStep::Begin { fallback: preview.fallback, rule_count: preview.rule_count };
+        for op in self.store.delete_profile(preview.directory, step)? { workspace.apply(&op); }
+        Ok(())
+    }
+
+    pub fn pending_profile_deletion(&self) -> Option<PendingProfileDeletion> {
+        self.workspace.lock().unwrap().profile_deletions.iter().find_map(|(directory, fallback)| {
+            fallback.clone().map(|fallback| PendingProfileDeletion { directory: directory.clone(), fallback })
+        })
+    }
+
+    pub fn blocked_profile_directories(&self) -> Vec<String> {
+        let mut directories: Vec<_> = self.workspace.lock().unwrap().profile_deletions.keys().cloned().collect();
+        directories.sort_unstable();
+        directories
+    }
+
+    pub fn finish_profile_deletion(&self, directory: String) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        if matches!(workspace.profile_deletions.get(&directory), Some(None)) { return Ok(()); }
+        let ops = self.store.delete_profile(directory, ProfileDeletionStep::Finish)?;
+        let deleted_items = workspace.apply_profile_deletion(ops);
+        self.live.lock().unwrap().forget_deleted_items(&deleted_items);
+        Ok(())
     }
 
     // Routing crosses as its own snapshot type, not a full workspace snapshot: the pane only
@@ -493,7 +557,8 @@ impl WorkspaceStore {
         if workspace.history_purges.is_empty() { return Ok(Vec::new()); }
         self.store.flush()?;
         let live = self.live.lock().unwrap();
-        let mut purges: Vec<_> = workspace.history_purges.iter().filter(|(id, _)| !live.pending_close_purge(id)).map(|(id, (profile, item, changed_at))|
+        let mut purges: Vec<_> = workspace.history_purges.iter().filter(|(id, (p, _, _))|
+            !workspace.profile_deletions.contains_key(p.directory()) && !live.pending_close_purge(id)).map(|(id, (profile, item, changed_at))|
             HistoryPurge { id: id.clone(), profile: profile.clone().into(), item: item.clone(), changed_at: *changed_at }).collect();
         purges.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(purges)
@@ -501,9 +566,11 @@ impl WorkspaceStore {
 
     pub fn history_admission(&self, item: String) -> HistoryAdmission {
         let workspace = self.workspace.lock().unwrap();
+        if workspace.item_profile_is_blocked(&item) { return HistoryAdmission { stamp: 0, purges: Vec::new() }; }
         let stamp = workspace.items.get(&item).map_or(0, |i| i.lifecycle_changed_at);
         let live = self.live.lock().unwrap();
-        let purges = workspace.history_purges.iter().filter(|(purge, (_, id, _))| id == &item && !live.pending_close_purge(purge))
+        let purges = workspace.history_purges.iter().filter(|(purge, (p, id, _))| id == &item
+            && !workspace.profile_deletions.contains_key(p.directory()) && !live.pending_close_purge(purge))
             .map(|(id, (profile, item, changed_at))| HistoryPurge { id: id.clone(), profile: profile.clone().into(), item: item.clone(), changed_at: *changed_at }).collect();
         HistoryAdmission { stamp, purges }
     }
@@ -1659,6 +1726,19 @@ pub enum MatchStyle { Contains, Equals }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Profile { Default, Named(String) }
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProfileDeletionPreview {
+    pub directory: String,
+    pub fallback: String,
+    pub rule_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PendingProfileDeletion {
+    pub directory: String,
+    pub fallback: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum SpaceTarget { MostRecent, Space(String) }
