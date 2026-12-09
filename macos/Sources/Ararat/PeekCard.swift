@@ -13,6 +13,7 @@ final class PeekCard: NSView {
     private let clippingView = NSView()
     private let bar = NSView()
     private let page = NSView()
+    private let hint = NSTextField(labelWithString: "Open as Tab to use this")
     private let address = NSTextField(labelWithString: "")
     private let back = NSButton()
     private let forward = NSButton()
@@ -41,6 +42,11 @@ final class PeekCard: NSView {
         card.addSubview(clippingView)
         clippingView.addSubview(page)
         clippingView.addSubview(bar)
+        clippingView.addSubview(hint)
+        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        hint.alignment = .center
+        hint.lineBreakMode = .byTruncatingTail
+        hint.isHidden = true
         for (button, symbol, label, action) in [
             (back, "chevron.left", "Back", #selector(goBack)),
             (forward, "chevron.right", "Forward", #selector(goForward)),
@@ -102,6 +108,7 @@ final class PeekCard: NSView {
                 close.nextKeyView = nativePage
             }
         }
+        hint.isHidden = preview?.showsOpenAsTabHint != true
         guard let web else { return }
         address.stringValue = web.url
         address.toolTip = web.url
@@ -166,7 +173,10 @@ final class PeekCard: NSView {
         clippingView.frame = card.bounds
         card.layer?.shadowPath = CGPath(roundedRect: card.bounds, cornerWidth: 8, cornerHeight: 8, transform: nil)
         bar.frame = NSRect(x: 0, y: max(0, card.bounds.height - 32), width: width, height: 32)
-        page.frame = NSRect(x: 0, y: 0, width: width, height: bar.frame.minY)
+        let hintHeight: CGFloat = hint.isHidden ? 0 : 22
+        let pageHeight = max(0, bar.frame.minY - hintHeight)
+        hint.frame = NSRect(x: 8, y: pageHeight + 4, width: max(0, width - 16), height: 16)
+        page.frame = NSRect(x: 0, y: 0, width: width, height: pageHeight)
         if nativePage?.superview === page { nativePage?.frame = page.bounds }
         failure?.frame = page.bounds
         back.frame = NSRect(x: 6, y: 2, width: 27, height: 28)
@@ -190,5 +200,6 @@ final class PeekCard: NSView {
     @objc private func openAsTab() { onPromote?() }
     @objc private func dismiss() { onDismiss?() }
 
+    var checkShowsHint: Bool { !hint.isHidden && hint.window != nil }
     func checkOpenAsTab() { promote.performClick(nil) }
 }

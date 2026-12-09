@@ -393,28 +393,6 @@ final class PeekCheck {
         }
         conditions["find_above_peek"] = true
 
-        for (name, y, code, character) in [("javascript_alert", 64.0, UInt16(36), "\r"),
-                                           ("permission_bubble", 104.0, UInt16(53), "\u{1b}")] {
-            let existingWindows = window.childWindows ?? []
-            try click(view, y: y)
-            var dialog: NSWindow?
-            try await wait("\(name) above Peek") {
-                dialog = ((window.childWindows ?? []) + [window.attachedSheet].compactMap { $0 })
-                    .first { !existingWindows.contains($0) && abovePeek($0) }
-                return preview.hasModalDialog && dialog != nil
-            }
-            guard let dialog else { throw CheckError(description: "Missing \(name) window") }
-            if name == "javascript_alert" {
-                try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval) + .milliseconds(25))
-            }
-            try key(character, code: code, in: dialog)
-            try await wait("\(name) dismissed without closing Peek") {
-                let expected = name == "javascript_alert" ? "peek-alert-dismissed" : "peek-permission-NotAllowedError"
-                return !dialog.isVisible && preview.title == expected && runtime.peek.checkPresented?.liveId == preview.liveId
-            }
-            conditions[name + "_above_peek"] = true
-        }
-
         try await waitForFocus("workspace key for veil click", tab: { tab }) {
             Self.fixtureFocus(tab.title).mouseDownTarget == "a#link"
         }
@@ -612,19 +590,9 @@ final class PeekCheck {
             state["peek_title"] = guarded.title
             return state
         }) { window.isKeyWindow && guarded.title == "peek-beforeunload:armed:button#edit" }
-        for accept in [false, true] {
-            try key("\u{1b}", code: 53, in: window)
-            try await wait("beforeunload dialog") { guarded.hasModalDialog }
-            guard guarded.checkRespond(toBeforeUnload: accept) else { throw CheckError(description: "Could not answer beforeunload") }
-            if !accept {
-                try await waitForFocus("beforeunload cancelled", tab: { beforeUnload }) {
-                    !guarded.hasModalDialog && !runtime.peek.checkClosing &&
-                        runtime.peek.checkPresented?.liveId == guarded.liveId
-                }
-            }
-        }
-        try await wait("beforeunload confirmed") { runtime.peek.checkPresented == nil }
-        conditions["beforeunload_cancel_and_confirm"] = true
+        try await dismiss()
+        conditions["beforeunload_dismisses_without_prompt"] = !guarded.hasModalDialog &&
+            !guarded.showsOpenAsTabHint && window.attachedSheet == nil && host.activeItemId() == beforeUnload.itemId
 
         try await open(base + "close", from: fixture("close"), flags: .shift)
         try click(runtime.peek.checkPresented?.view, y: 70)
@@ -638,7 +606,8 @@ final class PeekCheck {
         let attachment = base.replacingOccurrences(of: "/peek/", with: "/complete-download?peek=1")
         try click(download.view, y: 70, flags: .shift)
         try await wait("pending download in Peek") {
-            runtime.peek.checkPresented?.url == attachment && fixtureServer.releasePeekDownload()
+            runtime.peek.checkPresented?.url == attachment && !runtime.peek.checkShowsHint &&
+                fixtureServer.releasePeekDownload()
         }
         try await wait("download and blank Peek dismissal") {
             host.downloads().contains { $0["url"] as? String == attachment } &&
@@ -646,6 +615,121 @@ final class PeekCheck {
         }
         conditions["download_dismisses_blank_peek"] = host.activeItemId() == download.itemId &&
             download.url == base + "route?case=download"
+
+        func openRequest(_ name: String) async throws -> (any ARTabAPI, any ARPeekAPI) {
+            let tab = try await fixture("request-" + name, pin: false)
+            try await open(base + "request?case=" + name, from: tab, flags: .shift)
+            guard let preview = runtime.peek.checkPresented else {
+                throw CheckError(description: "Missing request fixture for \(name)")
+            }
+            try await wait("Fresh Peek request fixture for \(name)") {
+                preview.title == "peek-request:ready" && !runtime.peek.checkShowsHint
+            }
+            try click(preview.view, y: 70, trace: "Peek request \(name)")
+            return (tab, preview)
+        }
+
+        let requests = [
+            ("alert", "dismissed", true), ("confirm", "false", true), ("prompt", "null", true),
+            ("file", "cancelled", true), ("picker", "NotAllowedError", true), ("media", "NotAllowedError", true),
+            ("location", "denied", true), ("notification", "denied", true),
+            ("fullscreen", "refused", false), ("back", "stayed", false),
+        ]
+        for (name, result, hint) in requests {
+            let (tab, preview) = try await openRequest(name)
+            try await wait("Peek answers \(name)", onTimeout: {
+                ["title": preview.title, "hint": runtime.peek.checkShowsHint, "modal": preview.hasModalDialog]
+            }) {
+                runtime.peek.checkPresented?.liveId == preview.liveId &&
+                    preview.title == "peek-request:\(name):\(result)" &&
+                    runtime.peek.checkShowsHint == hint && !preview.hasModalDialog &&
+                    window.attachedSheet == nil && window.isKeyWindow
+            }
+            conditions["peek_request_" + name] = host.activeItemId() == tab.itemId &&
+                !window.styleMask.contains(.fullScreen) && !preview.canGoBack
+            try await dismiss()
+        }
+
+        let existingWindows = Set(NSApp.windows.map(\.windowNumber))
+        let (alertSource, alertPeek) = try await openRequest("source-alert")
+        var sourceDialog: NSWindow?
+        try await wait("Source alert reachable while Peek is open") {
+            guard runtime.peek.checkPresented?.liveId == alertPeek.liveId,
+                  host.activeItemId() == alertSource.itemId else { return false }
+            sourceDialog = window.childWindows?.first { dialog in
+                guard dialog.isVisible, !existingWindows.contains(dialog.windowNumber) else { return false }
+                let center = NSPoint(x: dialog.frame.midX, y: dialog.frame.midY)
+                return NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == dialog.windowNumber
+            }
+            return sourceDialog != nil && alertSource.title != "peek-source-alert:answered"
+        }
+        guard let sourceDialog else { throw CheckError(description: "Missing source alert window") }
+        sourceDialog.makeKey()
+        try await wait("Source alert takes keyboard focus") { sourceDialog.isKeyWindow }
+        try key("\r", code: 36, in: sourceDialog)
+        try await wait("Source alert answered with Peek still open") {
+            alertSource.title == "peek-source-alert:answered" && !sourceDialog.isVisible &&
+                runtime.peek.checkPresented?.liveId == alertPeek.liveId && window.isKeyWindow
+        }
+        try await dismiss()
+        conditions["source_alert_reachable_during_peek"] = host.activeItemId() == alertSource.itemId && NSApp.isActive
+
+        let (_, auth) = try await openRequest("auth")
+        try await wait("Peek cancels HTTP authentication") {
+            runtime.peek.checkPresented?.liveId == auth.liveId && auth.url == base + "auth" &&
+                auth.title == "peek-auth-cancelled" && runtime.peek.checkShowsHint && !auth.hasModalDialog && window.attachedSheet == nil && window.isKeyWindow
+        }
+        conditions["peek_request_http_auth"] = true
+        try await dismiss()
+
+        let (_, downloading) = try await openRequest("download")
+        let committedDownload = attachment.replacingOccurrences(of: "peek=1", with: "peek=committed")
+        try await wait("Download from a committed Peek leaves it open") {
+            host.downloads().contains { $0["url"] as? String == committedDownload } &&
+                runtime.peek.checkPresented?.liveId == downloading.liveId && !runtime.peek.checkShowsHint
+        }
+        conditions["download_preserves_committed_peek"] = true
+        try await dismiss()
+
+        let popupCountBeforePeek = runtime.popups.count
+        let (popupOpener, peekOpener) = try await openRequest("popup")
+        try await wait("Peek opens a sized window with its opener") {
+            runtime.popups.count == popupCountBeforePeek + 1 &&
+                runtime.popups.last?.host.map { tabs($0).contains { $0.title == "peek-popup:opener" } } == true &&
+                peekOpener.title == "peek-request:popup:opened"
+        }
+        runtime.popups.last?.host?.close()
+        try await waitForFocus("Peek survives closing its popup", tab: { popupOpener }) {
+            runtime.popups.count == popupCountBeforePeek && runtime.peek.checkPresented?.liveId == peekOpener.liveId
+        }
+        conditions["peek_request_window_open"] = !runtime.peek.checkShowsHint
+        try await dismiss()
+
+        let (blankOpener, blankPeek) = try await openRequest("blank")
+        try await wait("Peek target blank opens a foreground tab") {
+            runtime.peek.checkPresented == nil &&
+                tabs(host).contains { $0.itemId == host.activeItemId() && $0.url == base + "popup" } &&
+                blankPeek.title == "peek-request:blank:clicked"
+        }
+        guard let blankOpenerId = blankOpener.itemId else { throw CheckError(description: "Missing target-blank source") }
+        _ = try await select(blankOpenerId, url: blankOpener.url, in: runtime)
+        try await wait("Peek returns with its source after target blank") {
+            runtime.peek.checkPresented?.liveId == blankPeek.liveId
+        }
+        conditions["peek_request_target_blank"] = !runtime.peek.checkShowsHint
+        try await dismiss()
+
+        let (_, printing) = try await openRequest("print")
+        try await wait("Peek print preview") {
+            runtime.peek.checkPresented?.liveId == printing.liveId && printing.hasModalDialog
+        }
+        try key("\u{1b}", code: 53, in: NSApp.keyWindow ?? window)
+        try await wait("Closing print preview leaves Peek open") {
+            runtime.peek.checkPresented?.liveId == printing.liveId && !printing.hasModalDialog &&
+                printing.title == "peek-request:print:finished" && window.isKeyWindow
+        }
+        conditions["peek_request_print"] = !runtime.peek.checkShowsHint
+        try await dismiss()
 
         let defaults = UserDefaults.standard
         defaults.set(false, forKey: PeekLinkPreferences.automatic)

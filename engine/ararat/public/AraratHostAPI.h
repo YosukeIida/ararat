@@ -214,6 +214,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 @property(nonatomic, readonly) BOOL failed;
 @property(nonatomic, readonly) BOOL readyForFocus;
 @property(nonatomic, readonly) BOOL hasModalDialog;
+@property(nonatomic, readonly) BOOL showsOpenAsTabHint;
 - (void)setPresented:(BOOL)presented;
 - (void)focus;
 - (void)restoreSourceFocus;
@@ -221,7 +222,6 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (void)goForward;
 - (void)reload;
 - (void)requestClose:(void (NS_SWIFT_MAIN_ACTOR ^)(BOOL accepted))completion NS_SWIFT_DISABLE_ASYNC;
-- (BOOL)checkRespondToBeforeUnload:(BOOL)accept NS_SWIFT_NAME(checkRespond(toBeforeUnload:));
 - (BOOL)promoteToItem:(NSString*)itemId NS_SWIFT_NAME(promote(toItem:));
 @end
 

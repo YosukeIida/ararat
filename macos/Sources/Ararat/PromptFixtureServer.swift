@@ -143,6 +143,15 @@ final class PromptFixtureServer {
         link.href = otherSite + 'redirect'
       } else if (mode === 'loading' || mode === 'stale') {
         link.href = '/switcher/slow?peek=' + mode
+      } else if (mode.startsWith('request-')) {
+        link.href = '/peek/request?case=' + mode.slice(8)
+        if (mode === 'request-source-alert') {
+          const channel = new BroadcastChannel('peek-source-alert')
+          channel.onmessage = () => {
+            alert('Peek source fixture')
+            document.title = 'peek-source-alert:answered'
+          }
+        }
       } else if (mode === 'beforeunload' || mode === 'close' || mode === 'layers') {
         link.href = '/peek/' + mode
         if (mode === 'layers') observeFocus('peek-link', link)
@@ -154,6 +163,94 @@ final class PromptFixtureServer {
             trusted: event.isTrusted, href: link.href, disposition: link.target, shift: event.shiftKey})
           navigator.sendBeacon('/peek/route-click?' + fields)
         }, true)
+      }
+    </script>
+    """
+
+  private static let peekRequestPage = """
+    <!doctype html><title>peek-request:ready</title>
+    <style>#request,#file,#link{position:absolute;top:52px;left:12px;width:145px;padding:8px}</style>
+    <button id="request">Request</button>
+    <input id="file" type="file" hidden>
+    <a id="link" href="/peek/popup" target="_blank" hidden>Open target blank</a>
+    <script>
+      const mode = new URLSearchParams(location.search).get('case')
+      const button = document.querySelector('#request')
+      const input = document.querySelector('#file')
+      const link = document.querySelector('#link')
+      const report = value => { document.title = 'peek-request:' + mode + ':' + value }
+      if (mode === 'file') {
+        button.hidden = true
+        input.hidden = false
+        input.addEventListener('cancel', () => report('cancelled'))
+        input.addEventListener('change', () => report('selected'))
+      }
+      if (mode === 'blank' || mode === 'download') {
+        button.hidden = true
+        link.hidden = false
+        link.addEventListener('click', () => report('clicked'))
+        if (mode === 'download') {
+          link.removeAttribute('target')
+          link.href = '/complete-download?peek=committed'
+          link.textContent = 'Download fixture'
+          link.download = 'peek-fixture.bin'
+        }
+      }
+      addEventListener('beforeprint', () => report('printing'))
+      addEventListener('afterprint', () => report('finished'))
+      button.onclick = async () => {
+        switch (mode) {
+          case 'alert': alert('Peek fixture'); report('dismissed'); break
+          case 'source-alert': {
+            const channel = new BroadcastChannel('peek-source-alert')
+            channel.postMessage('alert')
+            channel.close()
+            break
+          }
+          case 'confirm': report(confirm('Peek fixture')); break
+          case 'prompt': report(prompt('Peek fixture') === null ? 'null' : 'accepted'); break
+          case 'picker':
+            try { await window.showOpenFilePicker(); report('selected') }
+            catch (error) { report(error.name) }
+            break
+          case 'media':
+            try {
+              const stream = await navigator.mediaDevices.getUserMedia({video: true, audio: true})
+              stream.getTracks().forEach(track => track.stop())
+              report('granted')
+            } catch (error) { report(error.name) }
+            break
+          case 'location': {
+            const status = await navigator.permissions.query({name: 'geolocation'})
+            const before = status.state
+            navigator.geolocation.getCurrentPosition(
+              () => report('granted'),
+              async error => {
+                const after = await navigator.permissions.query({name: 'geolocation'})
+                report(error.code === error.PERMISSION_DENIED && before === after.state ? 'denied' : 'unexpected')
+              })
+            break
+          }
+          case 'notification': {
+            const before = Notification.permission
+            const result = await Notification.requestPermission()
+            report(result === 'denied' && before === Notification.permission ? 'denied' : 'unexpected')
+            break
+          }
+          case 'auth': location.href = '/peek/auth'; break
+          case 'fullscreen':
+            try { await button.requestFullscreen(); report('entered') }
+            catch { report(document.fullscreenElement ? 'entered' : 'refused') }
+            break
+          case 'print': window.print(); break
+          case 'popup':
+            report(window.open('/peek/popup', '_blank', 'popup,width=340,height=260') ? 'opened' : 'blocked')
+            break
+          case 'back':
+            history.back()
+            setTimeout(() => report('stayed'), 100)
+            break
+        }
       }
     </script>
     """
@@ -275,28 +372,21 @@ final class PromptFixtureServer {
         case "/peek/layers":
           status = "200 OK"; headers = ""; body = """
             <!doctype html><title>peek-layers</title>
-            <style>button{position:absolute;left:12px;width:140px} #resize{top:12px} #alert{top:52px} #permission{top:92px}</style>
-            <button id="resize">Resize probe</button><button id="alert">JavaScript alert</button>
-            <button id="permission">MIDI permission</button>
+            <style>button{position:absolute;left:12px;width:140px} #resize{top:12px}</style>
+            <button id="resize">Resize probe</button>
             <script>
               let mouseDownCount = 0
               document.addEventListener('mousedown', event => {
                 const target = event.target
                 document.title = 'peek-layers:' + target.localName + (target.id ? '#' + target.id : '') + ':' + ++mouseDownCount
               }, true)
-              document.querySelector('#alert').onclick = () => {
-                window.alert('Peek fixture'); document.title = 'peek-alert-dismissed'
-              }
-              document.querySelector('#permission').onclick = async () => {
-                try {
-                  await navigator.requestMIDIAccess({sysex: true})
-                  document.title = 'peek-permission-granted'
-                } catch (error) {
-                  document.title = 'peek-permission-' + error.name
-                }
-              }
             </script>
             """
+        case "/peek/request":
+          status = "200 OK"; headers = ""; body = Self.peekRequestPage
+        case "/peek/auth":
+          status = "401 Unauthorized"; headers = "WWW-Authenticate: Basic realm=\"Ararat Peek fixture\"\r\n"
+          body = "<!doctype html><title>peek-auth-cancelled</title><p>Authentication required</p>"
         case "/peek/shift", "/peek/automatic", "/peek/private", "/peek/blank", "/peek/shift-blank",
              "/peek/off-shift", "/peek/same", "/peek/today", "/peek/command", "/peek/off-auto",
              "/peek/keyboard", "/peek/synthetic", "/peek/redirected":

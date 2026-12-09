@@ -17,8 +17,6 @@ class GURL;
 extern bool (*g_ararat_adopt_link_peek)(content::WebContents*, const GURL&,
                                       std::unique_ptr<content::WebContents>&);
 extern bool (*g_ararat_can_open_link_peek)(content::WebContents*, const GURL&);
-extern bool (*g_ararat_is_link_peek)(content::WebContents*);
-extern bool (*g_ararat_close_link_peek)(content::WebContents*);
 extern void (*g_ararat_add_passwords_navigation_throttle)(
     content::NavigationThrottleRegistry&);
 extern bool (*g_ararat_password_prompt)(content::WebContents*, bool show,

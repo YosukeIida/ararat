@@ -152,6 +152,7 @@ final class PeekController {
     var checkOverlay: NSView { card }
     var checkClosing: Bool { presented?.closing == true }
     var checkPromoting: Bool { presented.map { previews.isPromoting($0) } == true }
+    var checkShowsHint: Bool { card.checkShowsHint }
     var checkOpeningAnimation: Bool { card.checkOpeningAnimation }
     func checkOpenAsTab() { card.checkOpenAsTab() }
 

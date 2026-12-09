@@ -148,8 +148,7 @@ single-pane path. Enable Reduce Motion in the guest to include the opening
 animation assertion. Results include the `_blank`, Shift+`_blank`, Enter,
 meeting, context-menu, ordinary-tab, modifier, and disabled-switch routes.
 The check also exercises redirects, scripted clicks and popups, a download,
-`window.close()`, beforeunload cancellation and confirmation, Peek in fullscreen,
-and Little Window Shift-click. The first Shift-click waits for the preview's
+`window.close()`, Peek in browser fullscreen, and Little Window Shift-click. The first Shift-click waits for the preview's
 load to complete and verifies that its input receives a mouse-down before
 typing. It checks the same live page and strip identity after promotion, then
 verifies another mouse-down in the promoted tab. The check also covers promotion
@@ -157,9 +156,15 @@ during a pending load, rollback after a source close, form
 and scroll retention, source focus, source archive, and normal and private
 history. It resizes the window with Peek open, verifies that the veil consumes
 a click outside the preview, and checks the floating sidebar, command bar,
-Find, a JavaScript alert and a permission bubble above Peek. The permission
-bubble is dismissed with Escape. C1 also checks that the veil covers both panes
-of a split.
+and Find above Peek. C1 also checks that the veil covers both panes of a split.
+
+Both compositors run the [Peek page request matrix](research/peek.md#requests-from-a-peek-page).
+Each case checks that the app responds, the card is present or dismissed as
+expected, and the hint is shown only for requests that require it. The fixture
+uses fake capture devices for the media request.
+Both compositors also check that a source-tab alert appears while Peek is
+open, can be answered with Return, and still allows the same Peek to close
+with Esc. The result is `source_alert_reachable_during_peek`.
 
 `focus_waits` records the start and end of each focus wait.
 `focus_at_timeout` records the state when a wait times out. Both report

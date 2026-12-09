@@ -80,8 +80,6 @@
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
-#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
-#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
@@ -137,7 +135,10 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/file_select_listener.h"
 #include "content/public/browser/javascript_dialog_manager.h"
+#include "content/public/browser/media_stream_request.h"
+#include "content/public/browser/select_audio_output_request.h"
 #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
 #include "chrome/browser/ui/views/extensions/extension_popup.h"
 #include "chrome/browser/ui/views/extensions/extension_keybinding_registry_views.h"
@@ -153,6 +154,7 @@
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+#include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "content/public/browser/storage_partition.h"
 #include "net/base/load_flags.h"
 #include "net/cookies/canonical_cookie.h"
@@ -161,7 +163,6 @@
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
-#include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/permissions/chooser_controller.h"
 #include "components/permissions/permission_request.h"
@@ -1600,14 +1601,190 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 - (content::WebContents*)source;
 - (void)invalidate;
 - (void)queueChange;
+- (void)showOpenAsTabHint;
 - (void)finishClose:(BOOL)accepted;
 - (void)closeFromPage;
 - (BOOL)isClosingFromPage;
-- (void)dispatchClose;
 - (std::unique_ptr<tabs::TabModel>)takeTab;
 @end
 
 namespace {
+class PeekContentsDelegate : public content::WebContentsDelegate,
+                             public content::JavaScriptDialogManager {
+ public:
+  explicit PeekContentsDelegate(ARPeek* peek) : peek_(peek) {}
+
+  content::JavaScriptDialogManager* GetJavaScriptDialogManager(
+      content::WebContents*) override {
+    return this;
+  }
+
+  void RunJavaScriptDialog(content::WebContents*,
+                           content::RenderFrameHost*,
+                           content::JavaScriptDialogType type,
+                           const std::u16string&,
+                           const std::u16string&,
+                           DialogClosedCallback callback,
+                           bool* did_suppress_message) override {
+    [peek_ showOpenAsTabHint];
+    *did_suppress_message = false;
+    std::move(callback).Run(type == content::JAVASCRIPT_DIALOG_TYPE_ALERT, {});
+  }
+
+  void RunBeforeUnloadDialog(content::WebContents*,
+                             content::RenderFrameHost*,
+                             bool,
+                             DialogClosedCallback callback) override {
+    std::move(callback).Run(true, {});
+  }
+
+  void CancelDialogs(content::WebContents*, bool) override {}
+
+  void BeforeUnloadFired(content::WebContents*,
+                         bool,
+                         bool* fire_unload) override {
+    *fire_unload = false;
+  }
+
+  void RunFileChooser(content::RenderFrameHost*,
+                      scoped_refptr<content::FileSelectListener> listener,
+                      const blink::mojom::FileChooserParams&) override {
+    [peek_ showOpenAsTabHint];
+    listener->FileSelectionCanceled();
+  }
+
+  void EnumerateDirectory(content::WebContents*,
+                          scoped_refptr<content::FileSelectListener> listener,
+                          const base::FilePath&) override {
+    [peek_ showOpenAsTabHint];
+    listener->FileSelectionCanceled();
+  }
+
+  bool ShouldBlockPagePrompt() override {
+    [peek_ showOpenAsTabHint];
+    return true;
+  }
+
+  void RequestMediaAccessPermission(
+      content::WebContents*,
+      const content::MediaStreamRequest&,
+      content::MediaResponseCallback callback) override {
+    [peek_ showOpenAsTabHint];
+    std::move(callback).Run(
+        blink::mojom::StreamDevicesSet(),
+        blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
+  }
+
+  bool CheckMediaAccessPermission(content::RenderFrameHost*,
+                                  const url::Origin&,
+                                  blink::mojom::MediaStreamType) override {
+    return false;
+  }
+
+  void ProcessSelectAudioOutput(
+      const content::SelectAudioOutputRequest&,
+      content::SelectAudioOutputCallback callback) override {
+    [peek_ showOpenAsTabHint];
+    std::move(callback).Run(
+        base::unexpected(content::SelectAudioOutputError::kNoPermission));
+  }
+
+  bool CanEnterFullscreenModeForTab(content::RenderFrameHost*) override {
+    return false;
+  }
+
+  bool IsContentsActive(content::WebContents* contents) override {
+    return contents->GetVisibility() == content::Visibility::VISIBLE;
+  }
+
+  bool IsBackForwardCacheSupported(content::WebContents&) override {
+    return true;
+  }
+
+  bool ShouldAllowRunningInsecureContent(content::WebContents* source,
+                                         bool allowed_per_prefs,
+                                         const url::Origin& origin,
+                                         const GURL& resource_url) override {
+    auto* browser = BrowserDelegate();
+    return browser ? browser->ShouldAllowRunningInsecureContent(
+                         source, allowed_per_prefs, origin, resource_url)
+                   : allowed_per_prefs;
+  }
+
+  void CloseContents(content::WebContents*) override { [peek_ closeFromPage]; }
+
+  content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
+      content::WebContents* source,
+      const input::NativeWebKeyboardEvent& event) override {
+    auto* browser = BrowserDelegate();
+    return browser ? browser->PreHandleKeyboardEvent(source, event)
+                   : content::KeyboardEventProcessingResult::NOT_HANDLED;
+  }
+
+  bool HandleKeyboardEvent(
+      content::WebContents* source,
+      const input::NativeWebKeyboardEvent& event) override {
+    auto* browser = BrowserDelegate();
+    return browser && browser->HandleKeyboardEvent(source, event);
+  }
+
+  content::WebContents* OpenURLFromTab(
+      content::WebContents* source,
+      const content::OpenURLParams& params,
+      base::OnceCallback<void(content::NavigationHandle&)> callback) override {
+    if (params.disposition != WindowOpenDisposition::kCurrentTab) {
+      auto* browser = BrowserDelegate();
+      return browser
+                 ? browser->OpenURLFromTab(source, params, std::move(callback))
+                 : nullptr;
+    }
+    content::NavigationController::LoadURLParams load(params);
+    auto navigation = source->GetController().LoadURLWithParams(load);
+    if (navigation && callback)
+      std::move(callback).Run(*navigation);
+    return source;
+  }
+
+  std::optional<gfx::Rect> GetWindowBoundsInScreen() override {
+    auto* browser = BrowserDelegate();
+    return browser ? browser->GetWindowBoundsInScreen() : std::nullopt;
+  }
+
+  void WebContentsCreated(content::WebContents* source,
+                          const content::GlobalRenderFrameHostId& opener,
+                          const std::string& frame_name,
+                          const GURL& target_url,
+                          content::WebContents* created) override {
+    if (auto* browser = BrowserDelegate()) {
+      browser->WebContentsCreated(source, opener, frame_name, target_url,
+                                  created);
+    }
+  }
+
+  content::WebContents* AddNewContents(
+      content::WebContents* source,
+      std::unique_ptr<content::WebContents> contents,
+      const GURL& target_url,
+      WindowOpenDisposition disposition,
+      const blink::mojom::WindowFeatures& window_features,
+      bool user_gesture,
+      bool* was_blocked) override {
+    auto* browser = BrowserDelegate();
+    return browser ? browser->AddNewContents(
+                         source, std::move(contents), target_url, disposition,
+                         window_features, user_gesture, was_blocked)
+                   : nullptr;
+  }
+
+ private:
+  content::WebContentsDelegate* BrowserDelegate() const {
+    ARPeek* peek = peek_;
+    return peek.sourceValid ? peek.source->GetDelegate() : nullptr;
+  }
+
+  __weak ARPeek* peek_;
+};
+
 class PeekModalDelegate : public web_modal::WebContentsModalDialogManagerDelegate {
  public:
   explicit PeekModalDelegate(ARWindowHost* host) : host_(host) {}
@@ -1656,11 +1833,13 @@ class PeekObserver : public content::WebContentsObserver {
   __weak ARTab* source_tab_;
   content::WeakDocumentPtr document_;
   std::unique_ptr<tabs::TabModel> tab_;
+  std::unique_ptr<PeekContentsDelegate> contents_delegate_;
   std::unique_ptr<PeekModalDelegate> modal_delegate_;
   std::unique_ptr<PeekObserver> observer_;
   NSString* live_id_;
   void (^close_completion_)(BOOL);
   BOOL state_queued_;
+  BOOL shows_open_as_tab_hint_;
   BOOL presented_;
   BOOL closing_from_page_;
 }
@@ -1675,6 +1854,8 @@ class PeekObserver : public content::WebContentsObserver {
     document_ = source.contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     tab_ = std::move(tab);
     live_id_ = [@"peek-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    contents_delegate_ = std::make_unique<PeekContentsDelegate>(self);
+    self.contents->SetDelegate(contents_delegate_.get());
     observer_ = std::make_unique<PeekObserver>(self.contents, self);
     modal_delegate_ = std::make_unique<PeekModalDelegate>(host);
     if (auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(self.contents))
@@ -1716,23 +1897,18 @@ class PeekObserver : public content::WebContentsObserver {
 - (BOOL)hasModalDialog {
   auto* contents = self.contents;
   if (!contents) return NO;
-  auto* dialog = javascript_dialogs::AppModalDialogQueue::GetInstance()->active_dialog();
-  if (dialog && dialog->web_contents() == contents) return YES;
   auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(contents);
   return manager && manager->IsDialogActive();
 }
 
-- (BOOL)checkRespondToBeforeUnload:(BOOL)accept {
-  auto* command = base::CommandLine::ForCurrentProcess();
-  if (command->GetSwitchValueASCII("ararat-check") != "peek" &&
-      command->GetSwitchValueASCII("ararat-screen") != "peek") return NO;
-  auto* contents = self.contents;
-  auto* dialog = javascript_dialogs::AppModalDialogQueue::GetInstance()->active_dialog();
-  if (!contents || !dialog || !dialog->is_before_unload_dialog() ||
-      dialog->web_contents() != contents || !contents->GetDelegate()) return NO;
-  auto* manager = contents->GetDelegate()->GetJavaScriptDialogManager(contents);
-  return manager && manager->HandleJavaScriptDialog(contents, accept, nullptr);
+- (BOOL)showsOpenAsTabHint { return shows_open_as_tab_hint_; }
+
+- (void)showOpenAsTabHint {
+  if (shows_open_as_tab_hint_) return;
+  shows_open_as_tab_hint_ = YES;
+  [self queueChange];
 }
+
 - (void)goBack { if (self.canGoBack) self.contents->GetController().GoBack(); }
 - (void)goForward { if (self.canGoForward) self.contents->GetController().GoForward(); }
 - (void)reload { if (self.contents) self.contents->GetController().Reload(content::ReloadType::NORMAL, true); }
@@ -1775,22 +1951,10 @@ class PeekObserver : public content::WebContentsObserver {
     return;
   }
   close_completion_ = [completion copy];
-  auto capture = MediaCaptureDevicesDispatcher::GetInstance()->GetMediaStreamCaptureIndicator();
-  if (capture && (capture->IsCapturingAudio(self.contents) || capture->IsCapturingVideo(self.contents))) {
-    NSAlert* alert = [NSAlert new];
-    alert.messageText = @"Close Peek and stop sharing?";
-    [alert addButtonWithTitle:@"Keep Peek"];
-    [alert addButtonWithTitle:@"Close Peek"].hasDestructiveAction = YES;
-    NSWindow* window = [host_ window];
-    if (!window) { [self finishClose:NO]; return; }
-    __weak ARPeek* weak = self;
-    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
-      if (response == NSAlertSecondButtonReturn) [weak dispatchClose];
-      else [weak finishClose:NO];
-    }];
-    return;
-  }
-  [self dispatchClose];
+  if (self.contents->NeedToFireBeforeUnload())
+    self.contents->DispatchBeforeUnload(/*auto_cancel=*/false);
+  else
+    [self finishClose:YES];
 }
 
 - (BOOL)isClosingFromPage { return closing_from_page_; }
@@ -1815,14 +1979,6 @@ class PeekObserver : public content::WebContentsObserver {
   }));
 }
 
-- (void)dispatchClose {
-  if (!self.sourceValid) { [self finishClose:NO]; return; }
-  if (self.contents->NeedToFireBeforeUnload())
-    self.contents->DispatchBeforeUnload(/*auto_cancel=*/false);
-  else
-    [self finishClose:YES];
-}
-
 - (void)finishClose:(BOOL)accepted {
   if (!close_completion_) return;
   void (^completion)(BOOL) = close_completion_;
@@ -1838,19 +1994,20 @@ class PeekObserver : public content::WebContentsObserver {
 - (std::unique_ptr<tabs::TabModel>)takeTab {
   [self.view removeFromSuperview];
   if (self.contents) {
+    self.contents->SetDelegate(nullptr);
     [host_ clearPeekFindTarget:self.contents];
     if (auto* manager = web_modal::WebContentsModalDialogManager::FromWebContents(self.contents))
       manager->SetDelegate(nullptr);
   }
   observer_.reset();
   modal_delegate_.reset();
+  contents_delegate_.reset();
   presented_ = NO;
   return std::move(tab_);
 }
 
 - (void)invalidate {
-  auto tab = [self takeTab];
-  if (tab) tab->GetContents()->SetDelegate(nullptr);
+  [self takeTab];
   [self finishClose:NO];
 }
 
@@ -4840,14 +4997,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     create.initially_hidden = true;
     contents = content::WebContents::Create(create);
   }
-  contents->SetDelegate(source->GetDelegate());
   auto tab = std::make_unique<tabs::TabModel>(std::move(contents), strip);
   auto* preview_contents = tab->GetContents();
   ARPeek* peek = [[ARPeek alloc] initWithSource:source_tab tab:std::move(tab) host:self];
   if (![delegate windowHost:self retainPeek:peek source:source_tab]) {
     if (created) {
       *created = tabs::TabModel::DestroyAndTakeWebContents([peek takeTab]);
-      (*created)->SetDelegate(nullptr);
     }
     return NO;
   }
@@ -5779,14 +5934,6 @@ static ARWindowHost* AraratPeekHostFor(content::WebContents* source) {
   return nil;
 }
 
-static ARPeek* AraratPeekForContents(content::WebContents* contents) {
-  for (auto* core : AraratHosts()) {
-    ARWindowHost* host = (__bridge ARWindowHost*)core->owner();
-    if (ARPeek* peek = [host peekForContents:contents]) return peek;
-  }
-  return nil;
-}
-
 static void AraratInstallPeekRouting() {
   content::g_ararat_open_link_peek = [](content::WebContents* source,
                                        const content::OpenURLParams& params) -> bool {
@@ -5805,14 +5952,5 @@ static void AraratInstallPeekRouting() {
   };
   g_ararat_can_open_link_peek = [](content::WebContents* source, const GURL& url) -> bool {
     return [AraratPeekHostFor(source) canOpenContextPeekFrom:source url:url];
-  };
-  g_ararat_is_link_peek = [](content::WebContents* contents) {
-    return AraratPeekForContents(contents) != nil;
-  };
-  g_ararat_close_link_peek = [](content::WebContents* contents) {
-    ARPeek* peek = AraratPeekForContents(contents);
-    if (!peek) return false;
-    [peek closeFromPage];
-    return true;
   };
 }

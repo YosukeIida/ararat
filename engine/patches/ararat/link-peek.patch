@@ -307,36 +307,21 @@ diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_fra
    view_params->web_preferences = GetWebView()->GetWebPreferences();
  
    view_params->replication_state = blink::mojom::FrameReplicationState::New();
-diff --git a/chrome/browser/ui/browser_ui_controller/browser_ui_controller.cc b/chrome/browser/ui/browser_ui_controller/browser_ui_controller.cc
---- a/chrome/browser/ui/browser_ui_controller/browser_ui_controller.cc
-+++ b/chrome/browser/ui/browser_ui_controller/browser_ui_controller.cc
-@@ -121,6 +121,8 @@ void BrowserUiController::ScheduleUIUpdate(content::WebContents* source,
-   // from WebContents when it's removed so this doesn't happen - then put a
-   // DCHECK back here.
-   tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(source);
--  if (!tab || tab->GetBrowserWindowInterface() != &*browser_) {
-+  // A Peek can name this browser before its tab has joined the strip.
-+  if (!tab ||
-+      tab_strip_model_->GetIndexOfWebContents(source) == TabStripModel::kNoTab) {
-     return;
-   }
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-@@ -697,6 +697,12 @@ void BrowserWebContentsDelegate::VisibleSecurityStateChanged(
+@@ -697,6 +697,10 @@ void BrowserWebContentsDelegate::VisibleSecurityStateChanged(
    }
  }
  
 +bool (*g_ararat_adopt_link_peek)(content::WebContents*,
 +                                const GURL&,
 +                                std::unique_ptr<content::WebContents>&) = nullptr;
-+bool (*g_ararat_is_link_peek)(content::WebContents*) = nullptr;
-+bool (*g_ararat_close_link_peek)(content::WebContents*) = nullptr;
 +
  content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      content::WebContents* source,
      std::unique_ptr<content::WebContents> new_contents,
-@@ -705,6 +711,13 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -705,6 +709,13 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      const blink::mojom::WindowFeatures& window_features,
      bool user_gesture,
      bool* was_blocked) {
@@ -350,45 +335,6 @@ diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_content
    // Handle a window.open() split tab request. The renderer chooses a tab or
    // popup disposition as the fallback, and the browser decides whether to
    // create the split. The renderer doesn't send the request if the user's
-@@ -804,6 +817,8 @@ void BrowserWebContentsDelegate::ActivateContents(
- 
- bool BrowserWebContentsDelegate::IsContentsActive(
-     content::WebContents* contents) {
-+  if (g_ararat_is_link_peek && g_ararat_is_link_peek(contents))
-+    return contents->GetVisibility() == content::Visibility::VISIBLE;
-   return browser_->GetTabStripModel()->GetActiveWebContents() == contents;
- }
- 
-@@ -817,6 +832,8 @@ void BrowserWebContentsDelegate::LoadingStateChanged(
- }
- 
- void BrowserWebContentsDelegate::CloseContents(content::WebContents* source) {
-+  if (g_ararat_close_link_peek && g_ararat_close_link_peek(source))
-+    return;
-   unload_controller_->CloseContents(source);
- }
- 
-@@ -917,6 +934,10 @@ void BrowserWebContentsDelegate::BeforeUnloadFired(
-     content::WebContents* web_contents,
-     bool proceed,
-     bool* proceed_to_fire_unload) {
-+  if (g_ararat_is_link_peek && g_ararat_is_link_peek(web_contents)) {
-+    *proceed_to_fire_unload = false;
-+    return;
-+  }
-   unload_controller_->BeforeUnloadFired(web_contents, proceed,
-                                         proceed_to_fire_unload);
- }
-@@ -1232,6 +1253,9 @@ ui::mojom::WindowShowState BrowserWebContentsDelegate::GetWindowShowState()
- 
- bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
-     content::RenderFrameHost* requesting_frame) {
-+  if (g_ararat_is_link_peek && g_ararat_is_link_peek(
-+          content::WebContents::FromRenderFrameHost(requesting_frame)))
-+    return false;
-   // If the tab strip isn't editable then a drag session is in progress, and it
-   // is not safe to enter fullscreen. https://crbug.com/40059349
-   if (!browser_->GetTabStripModel()->delegate()->IsTabStripEditable()) {
 diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
 --- a/chrome/app/chrome_command_ids.h
 +++ b/chrome/app/chrome_command_ids.h
@@ -528,3 +474,110 @@ diff --git a/third_party/blink/public/mojom/renderer_preferences.mojom b/third_p
  
    // Whether to allow the use of Encrypted Media Extensions (EME), except for
    // the use of Clear Key key system which is always allowed as required by the
+diff --git a/content/public/browser/web_contents_delegate.h b/content/public/browser/web_contents_delegate.h
+--- a/content/public/browser/web_contents_delegate.h
++++ b/content/public/browser/web_contents_delegate.h
+@@ -262,6 +262,10 @@
+   // Default is false.
+   virtual bool ShouldSuppressDialogs(WebContents* source);
+ 
++  // Call only when handling a permission, login or file picker request.
++  // The delegate may notify the user when it blocks the request.
++  virtual bool ShouldBlockPagePrompt();
++
+   // Returns whether pending NavigationEntries for aborted browser-initiated
+   // navigations should be preserved (and thus returned from GetVisibleURL).
+   // Defaults to false.
+diff --git a/content/public/browser/web_contents_delegate.cc b/content/public/browser/web_contents_delegate.cc
+--- a/content/public/browser/web_contents_delegate.cc
++++ b/content/public/browser/web_contents_delegate.cc
+@@ -70,6 +70,10 @@
+   return false;
+ }
+ 
++bool WebContentsDelegate::ShouldBlockPagePrompt() {
++  return false;
++}
++
+ bool WebContentsDelegate::ShouldPreserveAbortedURLs(WebContents* source) {
+   return false;
+ }
+diff --git a/content/browser/permissions/permission_controller_impl.cc b/content/browser/permissions/permission_controller_impl.cc
+--- a/content/browser/permissions/permission_controller_impl.cc
++++ b/content/browser/permissions/permission_controller_impl.cc
+@@ -28,6 +28,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_delegate.h"
+ #include "third_party/blink/public/common/permissions/permission_utils.h"
+ #include "third_party/blink/public/common/web_preferences/web_preferences.h"
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
+@@ -540,6 +541,15 @@
+     return;
+   }
+ 
++  auto* contents = WebContents::FromRenderFrameHost(render_frame_host);
++  auto* contents_delegate = contents ? contents->GetDelegate() : nullptr;
++  if (contents_delegate && contents_delegate->ShouldBlockPagePrompt()) {
++    std::move(callback).Run(std::vector<PermissionResult>(
++        request_description.permissions.size(),
++        PermissionResult(PermissionStatus::DENIED)));
++    return;
++  }
++
+   for (const auto& permission : request_description.permissions) {
+     NotifySchedulerAboutPermissionRequest(
+         render_frame_host,
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -7511,6 +7511,11 @@
+   }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++  auto* delegate = web_contents ? web_contents->GetDelegate() : nullptr;
++  if (delegate && delegate->ShouldBlockPagePrompt()) {
++    return nullptr;
++  }
++
+   if (!http_auth_coordinator_) {
+     http_auth_coordinator_ = CreateHttpAuthCoordinator();
+   }
+@@ -9884,6 +9889,11 @@
+ bool ChromeContentBrowserClient::IsFileSystemAccessApiFilePickerAllowed(
+     WebContents* web_contents) {
++  if (auto* delegate = web_contents->GetDelegate();
++      delegate && delegate->ShouldBlockPagePrompt()) {
++    return false;
++  }
++
+ #if !BUILDFLAG(IS_ANDROID)
+   if (base::FeatureList::IsEnabled(
+           actor::kGlicBlockFileSystemAccessApiFilePicker)) {
+     return !IsActorActingOnWebContents(web_contents);
+diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
+--- a/components/permissions/permission_request_manager.cc
++++ b/components/permissions/permission_request_manager.cc
+@@ -59,6 +59,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_delegate.h"
+ #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom.h"
+ #include "ui/base/window_open_disposition_utils.h"
+ #include "ui/display/screen.h"
+@@ -226,6 +227,13 @@
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           switches::kDenyPermissionPrompts)) {
+     request->PermissionDenied();
++    return;
++  }
++
++  if (auto* delegate = web_contents()->GetDelegate();
++      delegate && delegate->ShouldBlockPagePrompt()) {
++    // Denying here would persist a content setting.
++    request->Cancelled();
+     return;
+   }
+ 

@@ -710,6 +710,11 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // denied with NO_HARDWARE before any prompt then, so it gets a fake capture device. Why not
   // --use-fake-ui-for-media-stream: that auto-accepts and would hide the prompt the check reads.
   for (int i = 1; i < argc; ++i) {
+    if (argv[i] && (strcmp(argv[i], "--ararat-check=peek") == 0 ||
+                    strcmp(argv[i], "--ararat-screen=peek") == 0)) {
+      browser_args.push_back("--use-fake-device-for-media-stream");
+      break;
+    }
     if (argv[i] && (strcmp(argv[i], "--ararat-check=site-controls") == 0 ||
                     strcmp(argv[i], "--ararat-screen=site-controls") == 0 ||
                     strcmp(argv[i], "--ararat-screen=settings-websites") == 0 ||

@@ -63,7 +63,18 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/peek/beforeunload", "'peek-beforeunload:armed:' + mouseDownTarget"),
         ("/peek/layers", "id=\"resize\""),
         ("/peek/layers", "++mouseDownCount"),
-        ("/peek/layers", "requestMIDIAccess({sysex: true})"),
+        ("/peek/route?case=request-prompt", "'/peek/request?case=' + mode.slice(8)"),
+        ("/peek/route?case=request-source-alert", "mode === 'request-source-alert'"),
+        ("/peek/route?case=request-source-alert", "new BroadcastChannel('peek-source-alert')"),
+        ("/peek/route?case=request-source-alert", "alert('Peek source fixture')"),
+        ("/peek/route?case=request-source-alert", "document.title = 'peek-source-alert:answered'"),
+        ("/peek/request?case=source-alert", "case 'source-alert':"),
+        ("/peek/request?case=source-alert", "new BroadcastChannel('peek-source-alert')"),
+        ("/peek/request?case=source-alert", "channel.postMessage('alert')"),
+        ("/peek/request?case=prompt", "prompt('Peek fixture') === null"),
+        ("/peek/request?case=file", "addEventListener('cancel'"),
+        ("/peek/request?case=picker", "window.showOpenFilePicker()"),
+        ("/peek/request?case=notification", "Notification.requestPermission()"),
     ] {
         let (http, body) = try await response(path)
         #expect(http.statusCode == 200)
@@ -108,6 +119,11 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
     #expect(auth.value(forHTTPHeaderField: "WWW-Authenticate") == "Basic realm=\"Ararat fixture\"")
     #expect(authBody.contains("401 body"))
     #expect(authBody.contains("dataset.auth = 'body'"))
+
+    let (peekAuth, peekAuthBody) = try await response("/peek/auth")
+    #expect(peekAuth.statusCode == 401)
+    #expect(peekAuth.value(forHTTPHeaderField: "WWW-Authenticate") == "Basic realm=\"Ararat Peek fixture\"")
+    #expect(peekAuthBody.contains("peek-auth-cancelled"))
 
     let (missing, _) = try await response("/missing")
     #expect(missing.statusCode == 404)
