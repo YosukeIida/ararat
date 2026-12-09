@@ -181,7 +181,7 @@ final class PromptFixtureServer {
         link.href = '/peek/' + mode
         if (mode === 'layers') observeFocus('peek-link', link)
       }
-      if (mode === 'blank' || mode === 'shift-blank' || mode === 'same' || mode === 'meeting' || mode === 'redirect') {
+      if (['blank', 'shift-blank', 'same', 'meeting', 'redirect', 'download'].includes(mode)) {
         observeFocus(link.target === '_blank' ? 'peek-blank' : 'peek-link', link)
         document.addEventListener('click', event => {
           const fields = new URLSearchParams({mode, target: event.target.id || event.target.localName,
@@ -289,6 +289,8 @@ final class PromptFixtureServer {
   }
 
   func peekRouteRequests() -> [String] { queue.sync { peekRouteTraffic } }
+  var hasPendingPeekDownload: Bool { queue.sync { pendingPeekDownload != nil } }
+
   func allowDownloadResume(_ completion: @escaping () -> Void) {
     queue.async { self.resumeAllowed = true; completion() }
   }
@@ -312,8 +314,9 @@ final class PromptFixtureServer {
         let line = headerLines.first ?? ""
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
+        let peekAttachment = line.hasPrefix("GET ") && target == "/complete-download?peek=1"
         if ["/peek/blank", "/peek/shift-blank", "/peek/same", "/peek/route-click"].contains(path) ||
-            (line.hasPrefix("GET ") && ["/peek/popup", "/peek/redirect", "/peek/redirected"].contains(path)) {
+            peekAttachment || (line.hasPrefix("GET ") && ["/peek/popup", "/peek/redirect", "/peek/redirected"].contains(path)) {
           let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
           self.peekRouteTraffic.append("\(line) \(host)")
         }
@@ -371,7 +374,7 @@ final class PromptFixtureServer {
             connection.send(content: Data(header.utf8) + Data(repeating: 65, count: count),
                             completion: .contentProcessed { _ in connection.cancel() })
           }
-          if target == "/complete-download?peek=1" { self.pendingPeekDownload = send } else { send() }
+          if peekAttachment { self.pendingPeekDownload = send } else { send() }
           return
         }
         if path == "/suggest" || path == "/search" {

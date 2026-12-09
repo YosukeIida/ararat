@@ -6,6 +6,7 @@ import ObjectiveC.runtime
 @MainActor
 final class PeekCheck {
     nonisolated static let mode = "peek"
+    private static let webAreaRole = NSAccessibility.Role(rawValue: "AXWebArea")
 
     private struct CheckError: Error {
         let description: String
@@ -15,6 +16,7 @@ final class PeekCheck {
     private var focusWaits: [[String: Any]] = []
     private var focusAtTimeout: [String: Any]?
     private var routeTraces: [[String: Any]] = []
+    private var printTrace: [String: Any] = [:]
     private var popupTraces: [[String: Any]] = []
     private var resizeTrace: [String: Any]?
     private var mouseDownTraces: [[String: Any]] = []
@@ -55,6 +57,8 @@ final class PeekCheck {
                                                 "same_site_route": routeTraces.first { $0["case"] as? String == "same" } as Any? ?? NSNull(),
                                                 "meeting_routes": routeTraces.filter { $0["case"] as? String == "meeting" },
                                                 "redirect_route": routeTraces.first { $0["case"] as? String == "redirect" } as Any? ?? NSNull(),
+                                                "download_route": routeTraces.first { $0["case"] as? String == "download" } as Any? ?? NSNull(),
+                                                "print_trace": printTrace,
                                                 "popup_traces": popupTraces,
                                                 "resize_trace": resizeTrace as Any? ?? NSNull(),
                                                 "mouse_down_traces": mouseDownTraces,
@@ -441,8 +445,9 @@ final class PeekCheck {
             try await wait("dismiss after route") { runtime.peek.checkPresented == nil }
         }
         func traceClick(_ name: String, from tab: any ARTabAPI, to destination: String, flags: NSEvent.ModifierFlags = [],
-                        milestone: String, until ready: () -> Bool) async throws {
+                        milestone: String, afterReady: () throws -> Void = {}, until ready: () -> Bool) async throws {
             let shifted = flags.contains(.shift)
+            let tracksPeek = name == "redirect" || name == "download"
             let step = name == "meeting" ? (shifted ? "Meet Shift-click" : "Meet click") : name
             let existing = Set(tabs(host).map(\.liveId))
             let childCount = runtime.children.count
@@ -453,7 +458,8 @@ final class PeekCheck {
             var peekStates: [[String: AnyHashable]] = []
             func recordPeekState() {
                 let preview = runtime.peek.checkPresented
-                var state: [String: AnyHashable] = ["presented": preview != nil]
+                var state: [String: AnyHashable] = ["presented": preview != nil, "hint": runtime.peek.checkShowsHint]
+                if name == "download" { state["attachment_held"] = fixtureServer.hasPendingPeekDownload }
                 if let preview {
                     state["live"] = preview.liveId
                     state["url"] = preview.url
@@ -488,7 +494,7 @@ final class PeekCheck {
                 result["click_point"] = clickPoint.map { ["x": $0.x, "y": $0.y] } as Any? ?? NSNull()
                 result["click_hit"] = clickHit
                 result["fixture_requests"] = Array(fixtureServer.peekRouteRequests().dropFirst(requestCount))
-                if name == "redirect" {
+                if tracksPeek {
                     recordPeekState()
                     result["peek_states"] = peekStates
                     result["source_presentation"] = host.checkPagePresentation(tab.liveId)
@@ -501,7 +507,7 @@ final class PeekCheck {
             }
             beforeClick = focusSnapshot(window: window, tab: tab)
             beforeClick["title"] = tab.title
-            if name == "redirect" {
+            if tracksPeek {
                 beforeClick["source_presentation"] = host.checkPagePresentation(tab.liveId)
                 recordPeekState()
             }
@@ -511,10 +517,12 @@ final class PeekCheck {
             }
             try click(tab.view, y: 70, flags: flags, trace: step)
             try await wait(milestone, onTimeout: snapshot) {
-                if name == "redirect" { recordPeekState() }
+                if tracksPeek { recordPeekState() }
                 return ready()
             }
-            if name == "same" || name == "meeting" {
+            if tracksPeek { recordPeekState() }
+            try afterReady()
+            if ["same", "meeting", "download"].contains(name) {
                 try await wait("\(step) trusted link click recorded", onTimeout: snapshot) {
                     fixtureServer.peekRouteRequests().dropFirst(requestCount).contains {
                         $0.hasPrefix("POST /peek/route-click?mode=\(name)&target=link&trusted=true&") &&
@@ -694,12 +702,18 @@ final class PeekCheck {
             throw CheckError(description: "Missing scratch download directory")
         }
         let attachment = base.replacingOccurrences(of: "/peek/", with: "/complete-download?peek=1")
-        try click(download.view, y: 70, flags: .shift)
-        try await wait("pending download in Peek") {
+        try await traceClick("download", from: download, to: attachment, flags: .shift,
+                             milestone: "pending download in Peek", afterReady: {
+            guard fixtureServer.releasePeekDownload() else { throw CheckError(description: "Missing held Peek attachment") }
+        }) {
             runtime.peek.checkPresented?.url == attachment && !runtime.peek.checkShowsHint &&
-                fixtureServer.releasePeekDownload()
+                fixtureServer.hasPendingPeekDownload
         }
-        try await wait("download and blank Peek dismissal") {
+        try await wait("download and blank Peek dismissal", onTimeout: {
+            let presented = runtime.peek.checkPresented
+            return ["attachment": attachment, "download_urls": host.downloads().compactMap { $0["url"] as? String },
+                    "peek_live": presented?.liveId as Any? ?? NSNull(), "peek_url": presented?.url as Any? ?? NSNull()]
+        }) {
             host.downloads().contains { $0["url"] as? String == attachment } &&
                 runtime.peek.checkPresented == nil
         }
@@ -810,15 +824,8 @@ final class PeekCheck {
         conditions["peek_request_target_blank"] = !runtime.peek.checkShowsHint
         try await dismiss()
 
-        let (_, printing) = try await openRequest("print")
-        try await wait("Peek print preview") {
-            runtime.peek.checkPresented?.liveId == printing.liveId && printing.hasModalDialog
-        }
-        try key("\u{1b}", code: 53, in: NSApp.keyWindow ?? window)
-        try await wait("Closing print preview leaves Peek open") {
-            runtime.peek.checkPresented?.liveId == printing.liveId && !printing.hasModalDialog &&
-                printing.title == "peek-request:print:finished" && window.isKeyWindow
-        }
+        let (_, printing) = try await requestFixture("print")
+        try await checkPrint(printing, in: runtime, conditions: &conditions)
         conditions["peek_request_print"] = !runtime.peek.checkShowsHint
         try await dismiss()
 
@@ -851,6 +858,172 @@ final class PeekCheck {
         try await dismiss()
         defaults.set(true, forKey: PeekLinkPreferences.automatic)
         defaults.set(true, forKey: PeekLinkPreferences.shiftClick)
+    }
+
+    private func checkPrint(_ printing: any ARPeekAPI, in runtime: Runtime, conditions: inout [String: Bool]) async throws {
+        let parent = host.window()
+        let liveID = printing.liveId
+        let existingWindows = Set(NSApp.windows.map(\.windowNumber))
+        weak var dialog: NSWindow?
+        var dialogNumber: Int?
+        var inputReady: Bool?
+        weak var renderer: NSView?
+        var activationPoint: NSPoint?
+        var activationClick: [String: Any] = [:]
+
+        func newChildren() -> [NSWindow] {
+            (parent.childWindows ?? []).filter { !existingWindows.contains($0.windowNumber) }
+        }
+        func outcomes() -> [String: Bool] {
+            ["peek_print_modal_gone": !printing.hasModalDialog && dialog?.isVisible != true,
+             "peek_print_afterprint": printing.title == "peek-request:print:finished",
+             "peek_print_same_peek": runtime.peek.checkPresented?.liveId == liveID,
+             "peek_print_parent_key": parent.isKeyWindow]
+        }
+        func snapshot() -> [String: Any] {
+            func responderClass(_ window: NSWindow?) -> Any {
+                window?.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull()
+            }
+            let presented = runtime.peek.checkPresented
+            let previewVisible = dialogNumber.map { _ in dialog?.isVisible == true }
+            return ["parent_window": parent.windowNumber, "dialog_window": dialogNumber as Any? ?? NSNull(),
+                    "key_window": NSApp.keyWindow?.windowNumber as Any? ?? NSNull(),
+                    "first_responder": responderClass(NSApp.keyWindow),
+                    "dialog_first_responder": responderClass(dialog), "parent_first_responder": responderClass(parent),
+                    "new_child_windows": newChildren().map(\.windowNumber),
+                    "preview_candidates": NSApp.windows.filter { !existingWindows.contains($0.windowNumber) }.map { candidate in
+                        ["window": candidate.windowNumber, "parent_window": candidate.parent?.windowNumber as Any? ?? NSNull(),
+                         "visible": candidate.isVisible, "renderers": printRenderers(in: candidate).map { view in
+                             let children = printAccessibilityChildren(of: view)
+                             return ["child_count": children.count, "children": children.map { child in
+                                 let element = child as? NSAccessibilityProtocol
+                                 return ["role": element?.accessibilityRole()?.rawValue as Any? ?? NSNull(),
+                                         "url": element?.accessibilityURL()?.absoluteString as Any? ?? NSNull()]
+                             }] as [String: Any]
+                         }] as [String: Any]
+                    },
+                    "preview_visible": previewVisible as Any? ?? NSNull(),
+                    "input_ready": inputReady as Any? ?? NSNull(), "app_is_active": NSApp.isActive,
+                    "modal": printing.hasModalDialog, "requesting_peek_live": liveID, "requesting_peek_title": printing.title,
+                    "presented_peek_live": presented?.liveId as Any? ?? NSNull(),
+                    "presented_peek_title": presented?.title as Any? ?? NSNull(), "outcomes": outcomes()]
+        }
+        func timeout() -> [String: Any] {
+            let state = snapshot()
+            printTrace["at_timeout"] = state
+            return state
+        }
+
+        try await wait("Fresh Peek request fixture for print", onTimeout: timeout) {
+            printing.title == "peek-request:ready" && !runtime.peek.checkShowsHint
+        }
+        // Why not an engine probe: querying the app role enables the WebContents accessibility tree in the running engine.
+        _ = NSApp.accessibilityRole()
+        try click(printing.view, y: 70, trace: "Peek request print")
+        try await wait("Peek print preview renders an activation target", onTimeout: timeout) {
+            guard runtime.peek.checkPresented?.liveId == liveID, printing.hasModalDialog else { return false }
+            for candidate in newChildren() {
+                guard let (view, webArea) = printPreview(in: candidate) else { continue }
+                dialog = candidate
+                dialogNumber = candidate.windowNumber
+                guard candidate.isVisible, let heading = Self.printPreviewHeading(in: webArea) else { continue }
+                let frame = heading.accessibilityFrame()
+                let point = NSPoint(x: frame.midX, y: frame.midY)
+                let hitWindow = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+                let hit = nativeHit(at: candidate.convertPoint(fromScreen: point), in: candidate)
+                activationClick = ["window": candidate.windowNumber, "hit_window": hitWindow,
+                                   "point": ["x": point.x, "y": point.y], "role": Self.printHeadingRole.rawValue,
+                                   "hit_chain": hitChain(from: hit), "posted": false]
+                printTrace["activation_click"] = activationClick
+                guard !frame.isEmpty, hitWindow == candidate.windowNumber,
+                      let hit, hit === view || hit.isDescendant(of: view) else { continue }
+                renderer = view
+                activationPoint = point
+                return true
+            }
+            return false
+        }
+        guard let dialog, let activationPoint, let screen = NSScreen.screens.first else {
+            throw CheckError(description: "Missing Peek print activation target")
+        }
+        let point = CGPoint(x: activationPoint.x, y: screen.frame.maxY - activationPoint.y)
+        printTrace["before_activation"] = snapshot()
+        guard runtime.peek.checkPresented?.liveId == liveID, printing.hasModalDialog, dialog.isVisible,
+              NSWindow.windowNumber(at: activationPoint, belowWindowWithWindowNumber: 0) == dialog.windowNumber,
+              CheckWindowWait.canPostHID(),
+              let down = WindowDragCheckState.mouseEvent(.leftMouseDown, at: point),
+              let up = WindowDragCheckState.mouseEvent(.leftMouseUp, at: point) else {
+            throw CheckError(description: "Could not post Peek print activation click")
+        }
+        CheckWindowWait.postHID(down)
+        CheckWindowWait.postHID(up)
+        activationClick["posted"] = true
+        printTrace["activation_click"] = activationClick
+        try await wait("Peek print preview accepts keyboard input", onTimeout: {
+            let state = timeout()
+            printTrace["after_activation"] = state
+            return state
+        }) {
+            inputReady = false
+            guard runtime.peek.checkPresented?.liveId == liveID, printing.hasModalDialog, dialog.isVisible,
+                  NSApp.keyWindow === dialog, dialog.isKeyWindow, let renderer, renderer.acceptsFirstResponder,
+                  let responder = dialog.firstResponder as? NSView,
+                  responder === renderer || responder.isDescendant(of: renderer) else { return false }
+            inputReady = true
+            return true
+        }
+        let ready = snapshot()
+        printTrace["after_activation"] = ready
+        printTrace["at_escape"] = ready
+        try key("\u{1b}", code: 53, in: dialog)
+        inputReady = nil
+        defer { conditions.merge(outcomes()) { _, new in new } }
+        try await wait("Closing Peek print preview", onTimeout: timeout) { outcomes().values.allSatisfy { $0 } }
+        printTrace["after_escape"] = snapshot()
+    }
+
+    private func printRenderers(in window: NSWindow) -> [NSView] {
+        var views = window.contentView.map { [$0] } ?? []
+        var renderers: [NSView] = []
+        while let view = views.popLast() {
+            views.append(contentsOf: view.subviews)
+            if NSStringFromClass(type(of: view)) == "RenderWidgetHostViewCocoa" { renderers.append(view) }
+        }
+        return renderers
+    }
+
+    private func printAccessibilityChildren(of view: NSView) -> [Any] {
+        _ = view.accessibilityRole()
+        return view.accessibilityChildren() ?? []
+    }
+
+    private func printPreview(in window: NSWindow) -> (NSView, any NSAccessibilityProtocol)? {
+        for view in printRenderers(in: window) {
+            for case let area as NSAccessibilityProtocol in printAccessibilityChildren(of: view) {
+                let url = area.accessibilityURL()
+                if area.accessibilityRole() == Self.webAreaRole, url?.scheme == "chrome", url?.host == "print" {
+                    return (view, area)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static let printHeadingRole = NSAccessibility.Role(rawValue: "AXHeading")
+
+    static func printPreviewHeading(in webArea: any NSAccessibilityProtocol) -> (any NSAccessibilityProtocol)? {
+        var heading: (any NSAccessibilityProtocol)?
+        var hasEnabledButton = false
+        var elements = webArea.accessibilityChildren() ?? []
+        while let element = elements.popLast() {
+            guard let element = element as? NSAccessibilityProtocol, let role = element.accessibilityRole(),
+                  role != Self.webAreaRole else { continue }
+            if role == Self.printHeadingRole, heading == nil { heading = element }
+            if role == .button, element.isAccessibilityEnabled() { hasEnabledButton = true }
+            if hasEnabledButton, let heading { return heading }
+            elements.append(contentsOf: element.accessibilityChildren() ?? [])
+        }
+        return nil
     }
 
     private func checkHandoffAndPresentation(_ runtime: Runtime, base: String,

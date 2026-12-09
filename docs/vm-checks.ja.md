@@ -45,7 +45,7 @@ LANへのアクセスを許可する場合は、Araratのスイッチを入れ�
 ローカルネットワーク設定から該当するアプリの項目を削除する。
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
-キーウィンドウ待ちがタイムアウトしたときは、macOSから取得できた別アプリのウィンドウ名と所有者を
+検査がキーウィンドウ待ちのタイムアウトを報告したときは、macOSから取得できた別アプリのウィンドウ名と所有者を
 `window_focus_at_failure` に記録する。Araratが前面にいればキーウィンドウの有無を記録する。
 `post_event_access` は、macOSがHIDイベントの送信を許可しているかを示す。
 HIDイベントを送信する直前に記録する。キーウィンドウ待ちが送信前にタイムアウトした場合も記録する。
@@ -104,13 +104,14 @@ C1とC2の両方で[Peekのページ要求](research/peek.ja.md#peek内のペー
 Returnで応答した後に同じPeekをEscで閉じられることを確認する．結果は `source_alert_reachable_during_peek` に記録する．
 
 `focus_waits` は各フォーカス待ちの開始時と終了時の状態を記録する．
-`focus_at_timeout` は待機がタイムアウトした時点の状態を記録する．いずれもキーウィンドウの有無を
+`focus_at_timeout` は待機がタイムアウトした時点の状態を記録する．既定のスナップショットはキーウィンドウの有無を
 `key_window`，AppKitのファーストレスポンダーのクラスを `first_responder`，対象タブの
 ネイティブページビューかその子孫がファーストレスポンダーかを `renderer_view_focused` に記録する．
 入力欄，Enter，`_blank`，同一サイト遷移の試験ページは，タイトルを介して `document_has_focus` と
 `active_element_is_source` を個別に返す．描画後の試験ページのタイトルを確認してからクリックする．
 `mouse_down_target` はDOMの `mousedown` を最後に受け取った要素を記録する．観測値を取得できない項目はJSONのnullとする．
-キーウィンドウ待ちのタイムアウトには，共通の `window_focus_at_failure` と `post_event_access` も含まれる．
+Peekの `waitForFocus` では，対象ウィンドウが存在しないかキーにならないままタイムアウトすると，
+共通の `window_focus_at_failure` と `post_event_access` を記録する．印刷検査は実際のキーウィンドウを `print_trace` に記録する．
 
 `blank_routes`，`same_site_route`，`meeting_routes` には，描画済みの元ページとクリックを受けたネイティブビュー，
 試験ページからのクリックと遷移先の通信，元タブとアクティブタブ，新しいタブやウィンドウ，PeekのURLと初回描画の状態を記録する．
@@ -122,6 +123,20 @@ Returnで応答した後に同じPeekをEscで閉じられることを確認す�
 可視URL，タイトル，初回描画の状態の変化を観測した時点で記録する．タイムアウトには，これらの観測に加え，
 元タブ，アクティブタブ，元ビューの表示状態を含める．成功条件は，Peekが最終URLに到達して初回描画を完了し，
 選択中の元タブとそのURLが維持され，タブ数が変わらないことである．302が即座に完了して中間URLが観測されない場合も判定できる．
+
+`download_route` は元ページの描画を待ち，Shiftクリックを1回送る．
+`fixture_requests` にはDOMでクリックを受けた要素，`isTrusted`，Shift，href，添付ファイルへのGETを記録する．
+`mouse_down_traces` にはAppKitの受信先を記録する．PeekのURLが添付ファイルを指し，案内が非表示で，GETが保留中になった時点で応答を解放する．
+添付ファイルへの遷移は初回描画の前にダウンロードへ転じることがあるため，解放条件に初回描画を含めない．
+`peek_states` にはlive ID，URL，案内とGETの保留状態を記録する．解放後はダウンロード一覧への追加，空カードの終了，元タブの選択とURLの維持を確認する．
+ダウンロードと空カードの終了を待つ間にタイムアウトした場合は，ダウンロード一覧のURLと表示中のPeekのlive ID・URLを記録する．
+
+`print_trace` は親ウィンドウの新規子ウィンドウから `chrome://print/` のWeb領域を持つ印刷プレビューを特定する．
+可視のプレビューに有効なボタンが現れたら，印刷の見出しにHIDクリックを1回送り，ダイアログをアクティブにする．
+ダイアログがキーになり，レンダラーがファーストレスポンダーになった時点でEscを1回送る．
+クリック先とクリック後のフォーカス，新規ウィンドウのレンダラーが公開するアクセシビリティ要素の件数・ロール・URLを記録する．
+Escの送出時とタイムアウト時には，親・ダイアログ・キーウィンドウの番号，ファーストレスポンダー，プレビューの可視性，モーダル状態，Peekのlive IDとタイトルを記録する．
+モーダルの終了，`afterprint`，同じPeekの維持，親へのキー復帰は個別に判定する．レンダラーのアクセシビリティはプロセス終了まで有効なため，以降の検査のタイミングに影響する場合がある．
 
 `popup_traces` には，通常タブとPeek内の `window.open` 検査を記録する．
 どちらもクリックハンドラ登録後の描画を待ってからクリックする．

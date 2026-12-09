@@ -85,7 +85,7 @@ decision or use a fresh guest user. On macOS 27.2 and newer, remove the app
 entry in Local Network settings.
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
-When a key-window wait times out, `window_focus_at_failure` reports the foreign
+For checks that report a key-window timeout, `window_focus_at_failure` gives the foreign
 foreground window and its owner if macOS provides them. If Ararat is in
 front, it reports whether Ararat has a key window. `post_event_access`
 records whether macOS permits HID event posting. Checks record it before
@@ -166,16 +166,17 @@ open, can be answered with Return, and still allows the same Peek to close
 with Esc. The result is `source_alert_reachable_during_peek`.
 
 `focus_waits` records the start and end of each focus wait.
-`focus_at_timeout` records the state when a wait times out. Both report
+`focus_at_timeout` records the state when a wait times out. The default snapshot reports
 `key_window`, the AppKit `first_responder` class, and
 `renderer_view_focused` (whether the target tab's native page view or a
 descendant is first responder). The input, Enter, `_blank` and same-site fixtures also report
 `document_has_focus` and `active_element_is_source` as separate values from
 the fixture title. The check waits for the rendered fixture title before
 clicking. `mouse_down_target` records the element that last received a
-DOM `mousedown`. Missing observations are JSON null. A key-window timeout
-also includes the shared `window_focus_at_failure` and `post_event_access`
-diagnostics.
+DOM `mousedown`. Missing observations are JSON null. In Peek, a `waitForFocus`
+timeout includes the shared `window_focus_at_failure` and `post_event_access`
+diagnostics when its target window is still missing or fails to become key.
+Print records the actual key window in `print_trace`.
 
 `blank_routes`, `same_site_route`, and `meeting_routes` record the rendered
 source and its native click target, the fixture's click and destination
@@ -192,6 +193,31 @@ tabs, and the source view's presentation state. The check requires the final
 URL and first paint in Peek, the original source tab to stay selected at its
 original URL, and the same tab count. It can pass when the 302 completes before
 the intermediate URL is observed.
+
+`download_route` waits for the source fixture to render and sends one Shift-click.
+`fixture_requests` records the DOM click target, `isTrusted`, Shift, href and the
+attachment GET. `mouse_down_traces` records the AppKit recipient. The check
+releases the held response once the expected Peek URL is visible, its hint is
+hidden, and the GET is pending. First paint is observational because the
+attachment can replace the initial navigation before it paints. `peek_states`
+records the live ID, URL, hint and held request state. After release the check
+requires a downloads-list entry, dismissal of the empty card, and the source
+tab still selected at its original URL. A timeout waiting for the download
+and card dismissal includes the downloads-list URLs and the current Peek's
+live ID and URL.
+
+`print_trace` identifies the print preview among the parent window's new
+children by its `chrome://print/` web area. When the visible preview exposes
+an enabled button, the check sends one HID click at the print heading to
+activate the dialog, then waits for it to become key with its renderer as
+first responder before sending Esc once. The trace records the click target,
+the resulting focus, and the renderer accessibility child counts, roles and
+URLs for new windows. It also records the parent, dialog and key window
+numbers, first responders, preview visibility, modal state, and Peek live IDs
+and titles at Esc and on timeout. The check reports modal dismissal,
+`afterprint`, retention of the same Peek, and the parent's return to key
+status as four independent outcomes. Renderer accessibility remains enabled
+for subsequent cases in the process and can affect their timing.
 
 `popup_traces` records the ordinary-tab and Peek `window.open` checks.
 Both wait for the fixture to render after installing its click handler.
