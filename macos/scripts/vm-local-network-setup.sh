@@ -34,17 +34,37 @@ prepare_console() {
   fi
 }
 
+helper_cli_version() {
+  local version
+  # shortcut: version 1 identifies the installed base helper, rebuild any phase-budget bundle stamped 1.
+  version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$1/Contents/Info.plist") || return 1
+  case "$version" in
+    1|2) printf '%s\n' "$version" ;;
+    *) printf 'Unsupported Local Network helper bundle version: %s\n' "$version" >&2; return 1 ;;
+  esac
+}
+
 run_helper() {
   local mode="$1" scratch="$2" timeout=$alert_timeout status=0
   shift 2
   if [[ "$mode" == --probe ]]; then
     timeout=$probe_timeout
-    set -- "$@" "$search_seconds" "$dismiss_seconds" "$quit_seconds" "$kill_seconds"
+    if [[ "$helper_cli" == 2 ]]; then
+      set -- "$mode" "$scratch" "$@" "$search_seconds" "$dismiss_seconds" "$quit_seconds" "$kill_seconds"
+    else
+      set -- "$1" "$scratch" "$2"
+    fi
+  elif [[ "$helper_cli" == 2 ]]; then
+    set -- "$mode" "$scratch"
+  else
+    set -- "$mode"
   fi
-  printf '%s mode=%s budget_seconds=%s gate_pid=%s\n' \
-    "$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.6f", time')" "$mode" "$timeout" "$$" > "$scratch/timeline"
+  printf '%s mode=%s budget_seconds=%s gate_pid=%s helper_cli=%s\n' \
+    "$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.6f", time')" "$mode" "$timeout" "$$" "$helper_cli" > "$scratch/timeline"
   ARARAT_CONSOLE_TRACE_DIR="$scratch" /bin/bash "$console_runner" "$timeout" /usr/bin/open -n -W -a "$helper" \
-    --stdout "$scratch/result" --stderr "$scratch/error" --args "$mode" "$scratch" "$@" || status=$?
+    --stdout "$scratch/result" --stderr "$scratch/error" --args "$@" || status=$?
+  printf '%s console-return status=%s\n' \
+    "$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.6f", time')" "$status" >> "$scratch/timeline"
   if [[ -f "$scratch/console-timeout" ]]; then
     /bin/cat "$scratch/timeline" "$scratch/error" >&2
     printf 'Local Network helper %s timed out after %s s. Diagnostics retained at %s\n' "$mode" "$timeout" "$scratch" >&2
@@ -305,33 +325,63 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   [[ ! -e "$scratch/probe-decided" ]]
 
   console_runner="$scratch/console-runner"
-  helper='test helper'
   cat > "$console_runner" <<'CONSOLE'
 #!/bin/bash
 set -eu
 timeout=$1
-while [[ "$1" != --args ]]; do
-  shift
-done
-shift
-[[ "$2" == "$ARARAT_CONSOLE_TRACE_DIR" ]]
-if [[ "$1" == --probe ]]; then
-  [[ "$timeout" == 60 && "$#" == 8 && "${*:5}" == '25 5 5 5' ]]
-  : > "$2/console-timeout"
+helper=$6
+directory=$ARARAT_CONSOLE_TRACE_DIR
+[[ $8 == "$directory/result" && ${10} == "$directory/error" && ${11} == --args ]]
+shift 11
+/bin/bash "$helper/stub" "$timeout" "$directory" "$@" > "$directory/result"
+if [[ -f "$directory/force-timeout" ]]; then
+  : > "$directory/console-timeout"
   exit 1
 fi
-[[ "$1" == --check-alerts && "$timeout" == 10 && "$#" == 2 ]]
 CONSOLE
-  run_helper --check-alerts "$scratch"
-  mkdir "$scratch/timed-out"
-  : > "$scratch/timed-out/error"
-  launch_status=0
-  run_helper --probe "$scratch/timed-out" Ararat.app http://gateway/ 2>"$scratch/timeout-error" || launch_status=$?
-  [[ $launch_status == 1 ]]
-  cleanup_helper_scratch "$scratch/timed-out"
-  [[ -d "$scratch/timed-out" ]]
-  /usr/bin/grep -Fq "Diagnostics retained at $scratch/timed-out" "$scratch/timeout-error"
-  /usr/bin/grep -Eq '^[0-9]+\.[0-9]{6} mode=--probe budget_seconds=60 gate_pid=[0-9]+$' "$scratch/timeout-error"
+  mkdir -p "$scratch/old helper/Contents" "$scratch/new helper/Contents"
+  cat > "$scratch/old helper/stub" <<'OLD'
+set -eu
+if [[ $1 == 10 && $# == 3 && $3 == --check-alerts ]]; then
+  echo 'No on-screen system alert'
+  exit 0
+fi
+[[ $1 == 60 && $# == 5 && $3 == 'Ararat Test.app' && $4 == "$2" && $5 == http://gateway/ ]]
+echo 'no-alert'
+OLD
+  cat > "$scratch/new helper/stub" <<'NEW'
+set -eu
+if [[ $1 == 10 && $# == 4 && $3 == --check-alerts && $4 == "$2" ]]; then
+  echo 'No on-screen system alert'
+  exit 0
+fi
+[[ $1 == 60 && $# == 10 && $3 == --probe && $4 == "$2" && $5 == 'Ararat Test.app' &&
+   $6 == http://gateway/ && "${*:7}" == '25 5 5 5' ]]
+echo 'no-alert'
+NEW
+  for version in 1 2; do
+    if [[ $version == 1 ]]; then helper="$scratch/old helper"; else helper="$scratch/new helper"; fi
+    printf '<plist version="1.0"><dict><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' \
+      "$version" > "$helper/Contents/Info.plist"
+    helper_cli=$(helper_cli_version "$helper")
+    [[ $helper_cli == "$version" ]]
+    run_helper --check-alerts "$scratch"
+    [[ $(<"$scratch/result") == 'No on-screen system alert' ]]
+    run_helper --probe "$scratch" 'Ararat Test.app' http://gateway/
+    [[ $(<"$scratch/result") == 'no-alert' ]]
+    timed_out="$scratch/timed-out-$version"
+    mkdir "$timed_out"
+    : > "$timed_out/error"
+    : > "$timed_out/force-timeout"
+    launch_status=0
+    run_helper --probe "$timed_out" 'Ararat Test.app' http://gateway/ 2>"$scratch/timeout-error" || launch_status=$?
+    [[ $launch_status == 1 && -f "$timed_out/console-timeout" ]]
+    cleanup_helper_scratch "$timed_out"
+    [[ -d "$timed_out" ]]
+    /usr/bin/grep -Fq "Diagnostics retained at $timed_out" "$scratch/timeout-error"
+    /usr/bin/grep -Eq "^[0-9]+\.[0-9]{6} mode=--probe budget_seconds=60 gate_pid=[0-9]+ helper_cli=$version$" "$scratch/timeout-error"
+    /usr/bin/grep -Eq '^[0-9]+\.[0-9]{6} console-return status=1$' "$scratch/timeout-error"
+  done
   mkdir -p "$scratch/probe/alert-check"
   : > "$scratch/probe/alert-check/console-timeout"
   cleanup_helper_scratch "$scratch/probe"
@@ -419,6 +469,7 @@ fi
 /usr/bin/codesign --verify --strict \
   -R='identifier "net.iodine2.ararat.vm-local-network-setup" and certificate leaf = H"630bc0802b06bae0a78f7394dc3c288aff552706"' \
   "$helper"
+helper_cli=$(helper_cli_version "$helper")
 check_guest_alerts
 case "$1" in
   --check-alerts) echo 'No on-screen system alert'; exit 0 ;;
@@ -529,12 +580,14 @@ else
   echo 'Could not capture packets: no guest default-route interface found.' > "$scratch/capture-error"
 fi
 
-(
-  until signal_probe_decision "$scratch" "$capture_ready" "$gateway" "$port" "$ready" "$uuid" "$app/Contents/MacOS/$executable"; do
-    /bin/sleep 0.25
-  done
-) &
-observer_pid=$!
+if [[ "$helper_cli" == 2 ]]; then
+  (
+    until signal_probe_decision "$scratch" "$capture_ready" "$gateway" "$port" "$ready" "$uuid" "$app/Contents/MacOS/$executable"; do
+      /bin/sleep 0.25
+    done
+  ) &
+  observer_pid=$!
+fi
 run_helper --probe "$scratch" "$app" "http://$gateway:$port/"
 stop_observer
 check_guest_alerts "$scratch"
