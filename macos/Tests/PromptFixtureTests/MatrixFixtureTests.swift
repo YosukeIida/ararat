@@ -444,7 +444,7 @@ private func matrixWait(polls: Int = 200, _ predicate: () -> Bool) async throws 
 }
 
 enum RecentTabInput: CaseIterable {
-    case hold, holdPrevious, quickRelease, quickTwice, rebound, menuClick, textField
+    case hold, holdPrevious, settingsHold, quickRelease, quickTwice, rebound, menuClick, textField
 }
 
 @MainActor
@@ -484,6 +484,8 @@ func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
     runtime.keyBindings = bindings
     runtime.installCoreMenu(in: menu)
     runtime.connectTabSwitcherShortcut(to: engine)
+    // With the default animation, WindowServer can keep the fixture onscreen after orderOut.
+    window.animationBehavior = .none
     window.keyForTest = true
     // With the default animation, WindowServer can keep the fixture onscreen after orderOut.
     window.animationBehavior = .none
@@ -514,7 +516,19 @@ func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
         #expect(runtime.tabSwitcher == nil)
         return
     }
-    let showsPanel = input == .hold || input == .holdPrevious
+    let settingsWindow: NSWindow?
+    if input == .settingsHold {
+        let settings = SettingsWindowController(model: SettingsModel(snapshot: runtime.snapshot, adapter: workspace,
+            publish: { _ in }, resetWidth: {}, keyBindings: bindings, airTraffic: AirTrafficModel(adapter: workspace)))
+        runtime.settings = settings
+        runtime.settingsOwner = runtime
+        settingsWindow = try #require(settings.window)
+        window.keyForTest = false
+    } else {
+        settingsWindow = nil
+    }
+    defer { settingsWindow?.contentViewController = nil }
+    let showsPanel = input == .hold || input == .holdPrevious || input == .settingsHold
     let release = try key(.flagsChanged, code: 59, char: "", flags: [])
     if input == .quickTwice {
         let current = try #require(runtime.snapshot.selectedId)
@@ -569,6 +583,11 @@ func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
         if input == .menuClick {
             let item = try #require(tabs.submenu?.items.first { $0.identifier?.rawValue == "cycle_tabs_next" })
             runtime.coreMenuCommand(item)
+        } else if let settingsWindow {
+            let settingsKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
+                timestamp: event.timestamp, windowNumber: settingsWindow.windowNumber, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+            try #require(settingsWindow.performKeyEquivalent(with: settingsKey))
         } else {
             try #require(engine.windowHost(host, performTabSwitcherKeyEquivalent: event))
         }
