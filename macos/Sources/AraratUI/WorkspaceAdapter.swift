@@ -395,6 +395,10 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         }, completion: completion)
     }
 
+    func webStoreExtensions(profile: String) -> [WebStoreExtension] {
+        queue.sync { store?.webStoreExtensions(profile: profile) ?? [] }
+    }
+
     public func shutdown(completion: @escaping Completion<Void>) {
         enqueue({
             defer { self.store = nil }

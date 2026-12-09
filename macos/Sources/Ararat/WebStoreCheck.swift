@@ -11,6 +11,7 @@ final class WebStoreCheck {
     private enum Phase: String {
         case start, proof, privateWindow, page, prompt, policyPrompt, result, closed, installed
         case corrupt, settings, otherProfile, pinned, idle, commit, update
+        case otherProfileCancelPrompt, otherProfileCancelled, otherProfileInstallPrompt, otherProfileInstalled
     }
 
     private let mode: String
@@ -266,6 +267,49 @@ final class WebStoreCheck {
                 return
             }
             conditions["profile_isolation"] = true
+            if scenario == "install" {
+                guard probe.otherProfilesWithExtension(Self.id) == [host.profileDirectory()],
+                      probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
+                phase = .otherProfileCancelPrompt
+                return
+            }
+            probe.selectExtensionProfile(host.profileDirectory())
+            phase = .pinned
+        case .otherProfileCancelPrompt, .otherProfileInstallPrompt:
+            let cancel = phase == .otherProfileCancelPrompt
+            let dialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
+                parent: settings?.window, action: cancel ? "cancel" : "accept")
+            guard !dialog.isEmpty else { return }
+            guard dialog == "ExtensionInstallDialogView" else {
+                finish(runtime, error: "Settings install prompt belongs to the wrong window")
+                return
+            }
+            phase = cancel ? .otherProfileCancelled : .otherProfileInstalled
+        case .otherProfileCancelled:
+            guard let probe = settings?.checkProbe(), let error = probe.extensionInstallError(Self.id) else { return }
+            guard error == "Installation cancelled.", probe.extensionRow(id: Self.id) == nil,
+                  probe.otherProfilesWithExtension(Self.id) == [host.profileDirectory()] else {
+                finish(runtime, error: "unexpected Settings cancel result: " + error)
+                return
+            }
+            guard probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
+            conditions["other_profile_cancelled"] = true
+            phase = .otherProfileInstallPrompt
+        case .otherProfileInstalled:
+            guard let probe = settings?.checkProbe() else { return }
+            if let error = probe.extensionInstallError(Self.id) {
+                finish(runtime, error: error)
+                return
+            }
+            let installedRows = probe.extensions.filter { $0.id == Self.id }
+            guard !installedRows.isEmpty else { return }
+            guard installedRows.count == 1, installedRows[0].fromWebStore, installedRows[0].enabled,
+                  !installedRows[0].pinned, probe.otherProfilesWithExtension(Self.id).isEmpty,
+                  registry["from_store"]?.boolValue == true, registry["enabled"]?.boolValue == true else {
+                finish(runtime, error: "Settings did not install one enabled Store extension independently")
+                return
+            }
+            conditions["other_profile_installed_once"] = true
             probe.selectExtensionProfile(host.profileDirectory())
             phase = .pinned
         case .pinned:

@@ -2,7 +2,7 @@
 // the core's internal representation.
 
 use ararat_core::import;
-use ararat_core::model::{Id, Item, ItemKind, Lifecycle, ProfileName, SidebarTree, Space, Workspace};
+use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, ProfileName, Record, SidebarTree, Space, Workspace};
 use ararat_core::storage::{Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -735,6 +735,43 @@ impl WorkspaceStore {
         self.workspace.lock().unwrap().settings.clone().into()
     }
 
+    pub fn web_store_extensions(&self, profile: String) -> Vec<WebStoreExtension> {
+        let workspace = self.workspace.lock().unwrap();
+        workspace.web_store_extensions.get(&profile).map_or_else(Vec::new, |extensions| {
+            extensions.iter().map(|row| WebStoreExtension {
+                id: row.id.clone(), name: row.name.clone(), icon: row.icon.clone(),
+            }).collect()
+        })
+    }
+
+    pub fn replace_web_store_extensions(&self, profile: String, observed: Vec<ObservedExtension>) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let extensions: Vec<_> = observed.into_iter().filter(|row| row.from_web_store).map(|row| {
+            let WebStoreExtension { id, name, icon } = row.metadata;
+            ararat_core::model::WebStoreExtension { id, name, icon }
+        }).collect();
+        if extensions.is_empty() { return self.drop_web_store_extensions(profile); }
+        let mut workspace = self.workspace.lock().unwrap();
+        if workspace.web_store_extensions.get(&profile).is_some_and(|rows| rows.as_ref() == extensions) {
+            return Ok(());
+        }
+        let op = Op::Put(Record::WebStoreExtensions { directory: profile, extensions: extensions.into() });
+        workspace.apply(&op);
+        self.store.write(vec![op]);
+        Ok(())
+    }
+
+    pub fn drop_web_store_extensions(&self, profile: String) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        if workspace.web_store_extensions.contains_key(&profile) {
+            let op = Op::Delete(Kind::WebStoreExtensions, profile);
+            workspace.apply(&op);
+            self.store.write(vec![op]);
+        }
+        Ok(())
+    }
+
     pub fn set_new_tab_row_shown(&self, window_id: String, shown: bool) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
@@ -1164,6 +1201,19 @@ pub struct HistoryPurge {
 pub struct HistoryAdmission {
     pub stamp: u64,
     pub purges: Vec<HistoryPurge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WebStoreExtension {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ObservedExtension {
+    pub metadata: WebStoreExtension,
+    pub from_web_store: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -2286,6 +2336,54 @@ mod tests {
         let core: ararat_core::live::Transaction = transaction.into();
         assert!(core.off_the_record);
         assert!(core.strips[0].tabs[0].off_the_record);
+    }
+
+    #[test]
+    fn web_store_extensions_resync_per_profile_and_stay_out_of_the_journal() {
+        let path = std::env::temp_dir().join(format!("ararat-ffi-extensions-{}.sqlite", std::process::id()));
+        let open = || WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = open();
+        let profile = || "Default".to_owned();
+        let other = || "Profile 1".to_owned();
+        let installed = |id: &str, from_web_store| ObservedExtension {
+            metadata: WebStoreExtension { id: id.into(), name: format!("Extension {id}"), icon: Some(vec![1, 2, 3]) },
+            from_web_store,
+        };
+        let first = installed("first", true);
+        let second = installed("second", true);
+        let external = installed("external", false);
+        store.replace_web_store_extensions(profile(), vec![first.clone(), external.clone()]).unwrap();
+        store.replace_web_store_extensions(other(), vec![first.clone()]).unwrap();
+        store.flush().unwrap();
+        drop(store);
+
+        let store = open();
+        assert_eq!(store.web_store_extensions(profile()), vec![first.metadata.clone()]);
+        store.replace_web_store_extensions(profile(), vec![second.clone()]).unwrap();
+        assert_eq!(store.web_store_extensions(profile()), vec![second.metadata]);
+        store.drop_web_store_extensions(profile()).unwrap();
+        assert_eq!(store.web_store_extensions(other()), vec![first.metadata]);
+        store.replace_web_store_extensions(other(), vec![external]).unwrap();
+        store.flush().unwrap();
+        drop(store);
+
+        let reopened = open();
+        assert!(reopened.web_store_extensions(profile()).is_empty());
+        assert!(reopened.web_store_extensions(other()).is_empty());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM journal", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+        drop(conn);
+        drop(reopened);
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+
+    #[test]
+    fn web_store_extensions_are_unavailable_in_private_workspaces() {
+        let store = WorkspaceStore::open_private(Profile::Default);
+        assert!(store.replace_web_store_extensions("Default".into(), vec![]).is_err());
+        assert!(store.drop_web_store_extensions("Default".into()).is_err());
+        assert!(store.web_store_extensions("Default".into()).is_empty());
     }
 
     #[test]

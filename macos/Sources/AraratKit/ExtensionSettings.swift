@@ -40,11 +40,12 @@ public struct SettingsExtension: Identifiable {
     public var canPin: Bool
     public var canDisable: Bool
     public var removable: Bool
+    public var fromWebStore: Bool
 
     public init(id: String, name: String, icon: NSImage? = nil, enabled: Bool = true,
                 needsReview: Bool = false, siteAccess: ExtensionSiteAccess = .onAllSites,
                 pinned: Bool = false, canPin: Bool = false, canDisable: Bool = true,
-                removable: Bool = true) {
+                removable: Bool = true, fromWebStore: Bool = false) {
         self.id = id
         self.name = name
         self.icon = icon
@@ -55,6 +56,7 @@ public struct SettingsExtension: Identifiable {
         self.canPin = canPin
         self.canDisable = canDisable
         self.removable = removable
+        self.fromWebStore = fromWebStore
     }
 
     /// The row's second line, in the board's words: the permissions state goes first ("Needs new
@@ -77,10 +79,12 @@ public struct SettingsExtension: Identifiable {
 public struct ExtensionProfileList {
     public var loading: Bool
     public var rows: [SettingsExtension]
+    public var hiddenInstalledIDs: Set<String>
 
-    public init(loading: Bool, rows: [SettingsExtension]) {
+    public init(loading: Bool, rows: [SettingsExtension], hiddenInstalledIDs: Set<String> = []) {
         self.loading = loading
         self.rows = rows
+        self.hiddenInstalledIDs = hiddenInstalledIDs
     }
 
     public static let empty = ExtensionProfileList(loading: false, rows: [])
@@ -104,6 +108,8 @@ public protocol ExtensionSettingsHost: AnyObject {
     func review(profile: String, identifier: String, window: NSWindow?,
                 completion: @escaping (Bool) -> Void)
     func checkForUpdates(profile: String, completion: @escaping (Int?) -> Void)
+    func installFromWebStore(profile: String, identifier: String, window: NSWindow?,
+                             completion: @escaping (String?) -> Void)
     /// The engine uninstalls through the registrar; "" on success, or "unknown", "forced" or an
     /// error text. The pane asks in its own AppKit sheet before calling it.
     func uninstall(profile: String, identifier: String) -> String

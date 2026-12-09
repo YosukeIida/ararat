@@ -437,6 +437,21 @@ public final class SettingsCheckProbe: NSObject {
               let point = windowPoint(topDown: rect) else { return false }
         return clickWindowPoint(point, enqueue: true)
     }
+    public func otherProfilesWithExtension(_ id: String) -> [String] {
+        model.otherProfileExtensions.first { $0.id == id }?.profiles ?? []
+    }
+    public func extensionInstallError(_ id: String) -> String? { model.extensionInstallError(id) }
+    public func pressInstallExtensionFromOtherProfile(_ id: String) -> Bool {
+        let markerID = "extensions-install-\(id)"
+        guard let scroll = detailScrollView, let content, let rect = marker(markerID) else { return false }
+        let visible = topDown(scroll.convert(scroll.bounds, to: content), in: content)
+        if !visible.contains(rect) {
+            scrollDetail(to: scroll.contentView.bounds.minY + rect.midY - visible.midY)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        guard let rect = marker(markerID), let point = windowPoint(topDown: rect) else { return false }
+        return clickWindowPoint(point, enqueue: true)
+    }
     public func reviewExtension(_ id: String) { model.reviewExtension(id) }
     public func requestRemoveExtension(_ id: String) { model.requestRemoveExtension(id) }
     public var pendingRemoval: SettingsExtension? { model.pendingRemoval }
