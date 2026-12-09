@@ -170,7 +170,7 @@ public final class SettingsCheckProbe: NSObject {
     public func searchKey(_ key: SettingsSearchKey) -> Bool { model.handleSearchKey(key) }
     public func clickSelectedSearchResult() -> Bool {
         guard let id = selectedResultMarker, let rect = marker(id), let point = windowPoint(topDown: rect) else { return false }
-        return clickWindowPoint(point, enqueue: true)
+        return Self.clickWindowPoint(point, enqueue: true, in: window)
     }
 
     // MARK: U27c, the Spaces pane's scroll direction
@@ -202,10 +202,10 @@ public final class SettingsCheckProbe: NSObject {
         return (topDown(view.convert(view.bounds, to: content), in: content), view.isEnabled, view.text)
     }
 
-    public func clickProfileControl(_ id: String, in sheet: NSWindow? = nil) -> Bool {
+    public func profileControlPoint(_ id: String, in sheet: NSWindow? = nil) -> NSPoint? {
         let target = sheet ?? window
         guard target.isKeyWindow, let content = target.contentView,
-              let view = profileMarkerView(id, in: content), view.isEnabled, !view.bounds.isEmpty else { return false }
+              let view = profileMarkerView(id, in: content), view.isEnabled, !view.bounds.isEmpty else { return nil }
         if sheet == nil, let scroll = detailScrollView, view.isDescendant(of: scroll.contentView) {
             let row = topDown(view.convert(view.bounds, to: content), in: content)
             let visible = topDown(scroll.contentView.convert(scroll.contentView.bounds, to: content), in: content)
@@ -214,10 +214,10 @@ public final class SettingsCheckProbe: NSObject {
                 layout()
             }
         }
-        guard let view = profileMarkerView(id, in: content), view.isEnabled else { return false }
+        guard let view = profileMarkerView(id, in: content), view.isEnabled else { return nil }
         let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
-        guard view.visibleRect.contains(center) else { return false }
-        return clickWindowPoint(view.convert(center, to: nil), enqueue: true, in: target)
+        guard view.visibleRect.contains(center) else { return nil }
+        return view.convert(center, to: nil)
     }
 
     public func searchEngines(profile: String) -> [SettingsSearchEngine]? { model.profileSearchEngines[profile] }
@@ -304,7 +304,7 @@ public final class SettingsCheckProbe: NSObject {
         }
         let hit = window.contentView.flatMap { $0.hitTest($0.convert(point, from: nil)) }
         tree.append("click marker=\(markerID) rect=\(rect) point=\(point) hit=\(hit.map { String(describing: type(of: $0)) } ?? "nil") key=\(window.isKeyWindow) visible=\(window.isVisible)")
-        guard clickWindowPoint(point) else { return (false, "none", tree) }
+        guard Self.clickWindowPoint(point, in: window) else { return (false, "none", tree) }
         return (true, "click-sent", tree)
     }
 
@@ -378,10 +378,10 @@ public final class SettingsCheckProbe: NSObject {
     }
 
     /// A real mouse down and up through the window, the SwiftUI click LookScreenCheck sends.
-    private func clickWindowPoint(_ point: NSPoint, enqueue: Bool = false, in target: NSWindow? = nil) -> Bool {
-        let window = target ?? self.window
+    public static func clickWindowPoint(_ point: NSPoint, enqueue: Bool = false, in window: NSWindow,
+                                        timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                                            timestamp: ProcessInfo.processInfo.systemUptime,
+                                            timestamp: timestamp,
                                             windowNumber: window.windowNumber, context: nil,
                                             eventNumber: 0, clickCount: 1, pressure: 1),
               let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [],
@@ -413,7 +413,7 @@ public final class SettingsCheckProbe: NSObject {
 
     public func pressArcImport() -> Bool {
         guard let rect = marker(OnboardingCommandStore.commandID), let point = windowPoint(topDown: rect) else { return false }
-        return clickWindowPoint(point, enqueue: true)
+        return Self.clickWindowPoint(point, enqueue: true, in: window)
     }
 
     // MARK: p4checks, the toolbar
@@ -456,6 +456,7 @@ public final class SettingsCheckProbe: NSObject {
     public var extensionProfile: String { model.extensionProfile }
     public var extensions: [SettingsExtension] { model.extensions }
     public var extensionsLoading: Bool { model.extensionsLoading }
+    public var installingExtension: (profile: String, id: String)? { model.installingExtension }
     public func readExtensions(shownSpaceID: String?) { model.readExtensions(shownSpaceID: shownSpaceID) }
     public func refreshExtensions() { model.refreshExtensions() }
     public func selectExtensionProfile(_ profile: String) { model.selectExtensionProfile(profile) }
@@ -472,9 +473,10 @@ public final class SettingsCheckProbe: NSObject {
         return (status.title, status != .failed)
     }
     public func pressCheckForExtensionUpdates() -> Bool {
-        guard model.canCheckExtensionUpdates, let rect = marker("extensions-check-for-updates"),
+        guard isVisible, pageID == "extensions", window.sheets.isEmpty, model.canCheckExtensionUpdates,
+              let rect = marker("extensions-check-for-updates"),
               let point = windowPoint(topDown: rect) else { return false }
-        return clickWindowPoint(point, enqueue: true)
+        return Self.clickWindowPoint(point, enqueue: true, in: window)
     }
     public func otherProfilesWithExtension(_ id: String) -> [String] {
         model.otherProfileExtensions.first { $0.id == id }?.profiles ?? []
@@ -482,14 +484,16 @@ public final class SettingsCheckProbe: NSObject {
     public func extensionInstallError(_ id: String) -> String? { model.extensionInstallError(id) }
     public func pressInstallExtensionFromOtherProfile(_ id: String) -> Bool {
         let markerID = "extensions-install-\(id)"
-        guard let scroll = detailScrollView, let content, let rect = marker(markerID) else { return false }
+        guard isVisible, pageID == "extensions", window.sheets.isEmpty, !extensionsLoading,
+              installingExtension == nil, !otherProfilesWithExtension(id).isEmpty,
+              let scroll = detailScrollView, let content, let rect = marker(markerID) else { return false }
         let visible = topDown(scroll.convert(scroll.bounds, to: content), in: content)
         if !visible.contains(rect) {
             scrollDetail(to: scroll.contentView.bounds.minY + rect.midY - visible.midY)
             window.contentView?.layoutSubtreeIfNeeded()
         }
         guard let rect = marker(markerID), let point = windowPoint(topDown: rect) else { return false }
-        return clickWindowPoint(point, enqueue: true)
+        return Self.clickWindowPoint(point, enqueue: true, in: window)
     }
     public func reviewExtension(_ id: String) { model.reviewExtension(id) }
     public func requestRemoveExtension(_ id: String) { model.requestRemoveExtension(id) }

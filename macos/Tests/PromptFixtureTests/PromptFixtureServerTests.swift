@@ -77,6 +77,9 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/permissions", "requestNotifications"),
         ("/dialogs", "runAlert"),
         ("/protocol", "Protocol fixture"),
+        ("/profiledelete-target", "<title>Target ready</title>"),
+        ("/profiledelete-little", "href=\"/profiledelete-download\" download"),
+        ("/profiledelete-cookie-read?external", "Profile deletion cookie missing"),
         ("/keyboard", "registerFixtureProtocol"),
         ("/search?q=example.com", "Search fixture"),
         ("/autofill", "address-submit"),
@@ -116,6 +119,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(http.statusCode == 200)
         #expect(body.contains(marker))
     }
+    #expect(server.profileDeleteRequests() == ["/profiledelete-target", "/profiledelete-little", "/profiledelete-cookie-read?external"])
 
     for (path, handler) in [
         ("/peek/route?case=popup", "trigger.onclick = event => openPopup(event, otherSite + 'popup')"),

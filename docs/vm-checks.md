@@ -376,6 +376,12 @@ beforeunload refusal, download hold and cancellation, and window closure.
 It verifies the deleted IDs stay absent after search, external routing,
 Arc data-only import, and restart. It reads the surviving profile's
 fixture cookie, password, and extension, and checks the saved download.
+The mixed-window fixture waits for the target page's loopback GET and
+matches its live tab ID in the regular Default browser. The live case
+clicks the download link and checks the page's trusted click and the
+download request. It enters the search in the command bar, delivers the
+external URL through Launch Services, and waits for the Arc import report
+after clicking Not Now.
 
 Four more launches stop with SIGKILL after the intent is saved, after
 Chromium windows and history writes have drained, after Chromium
@@ -390,6 +396,9 @@ and `snapshot.markers` for the Settings controls and attached sheet.
 Each marker has a frame, effective enabled state and optional text.
 A missing marker is `null`. The runner saves the case's screenshot and
 view tree alongside the output when capture succeeds.
+The trace records the mouse hit or key responder and names each wait
+condition as it is met. The snapshot includes loopback requests, browser and
+tab IDs, the last input, and the command bar and import states.
 
 ## Tab focus
 

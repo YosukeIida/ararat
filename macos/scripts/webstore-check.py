@@ -308,18 +308,32 @@ def run_browser(executable, scratch, mode, *flags):
     profile = scratch / "profile"
     profile.mkdir(exist_ok=True)
     env = dict(os.environ, TMPDIR=str(scratch.parent))
-    result = subprocess.run([
-        str(executable), f"--ararat-check={mode}", f"--user-data-dir={profile}",
-        f"--ararat-db={scratch / 'workspace.sqlite'}", "--use-mock-keychain", *flags,
-    ], env=env, capture_output=True, text=True, timeout=260 if mode == "webstore-live" else 55)
-    check = next((entry for entry in reversed(list(json_lines(result.stdout)))
-                  if entry.get("check") == mode), {})
-    summary = {key: check[key] for key in ("webstore_phase", "conditions", "error",
-                                         "post_install_dialog", "policy_dialog") if key in check}
-    print(json.dumps({"mode": mode, "exit": result.returncode, **summary}), flush=True)
+    try:
+        result = subprocess.run([
+            str(executable), f"--ararat-check={mode}", f"--user-data-dir={profile}",
+            f"--ararat-db={scratch / 'workspace.sqlite'}", "--use-mock-keychain", *flags,
+        ], env=env, capture_output=True, text=True, timeout=260 if mode == "webstore-live" else 55)
+    except subprocess.TimeoutExpired as error:
+        output = (error.stdout or b"").decode(errors="replace")
+        stderr = (error.stderr or b"").decode(errors="replace")
+        report_browser(mode, output, stderr, "timeout")
+        raise
+    check = report_browser(mode, result.stdout, result.stderr, result.returncode)
     if result.returncode or check.get("ok") is not True:
         raise ValueError(f"{mode} did not pass")
-    return result.stderr, summary["conditions"]
+    return result.stderr, check["conditions"]
+
+
+def report_browser(mode, stdout, stderr, status):
+    for entry in json_lines(stderr, "ararat-webstore-trace "):
+        print(json.dumps({"webstore_trace": entry}), flush=True)
+    check = next((entry for entry in reversed(list(json_lines(stdout)))
+                  if entry.get("check") == mode), {})
+    summary = {key: check[key] for key in ("webstore_phase", "conditions", "error",
+                                         "post_install_dialog", "policy_dialog",
+                                         "webstore_snapshot") if key in check}
+    print(json.dumps({"mode": mode, "exit": status, **summary}), flush=True)
+    return check
 
 
 def run_fixture(executable, metadata, crx, scenario, scratch):
@@ -344,6 +358,10 @@ def run_fixture(executable, metadata, crx, scenario, scratch):
         finally:
             server.shutdown()
             thread.join()
+            with server.download_lock:
+                print(json.dumps({"case": scenario, "crx_downloads": server.download_count,
+                                  "item_requests": server.snippet_count,
+                                  "update_requests": server.update_count}), flush=True)
         if scenario == "install":
             if server.download_count != 2 or server.snippet_count != 3:
                 raise ValueError(f"expected two profile installs and three Settings attempts, got "
@@ -355,8 +373,6 @@ def run_fixture(executable, metadata, crx, scenario, scratch):
             raise ValueError(f"expected {expected_updates} update requests, got {server.update_count}")
         check_update_requests(stderr, scenario == "reopen")
         require_conditions(conditions, FIXTURE_CONDITIONS[scenario] | {"automatic_updates_disabled"})
-        print(json.dumps({"case": scenario, "crx_downloads": server.download_count,
-                          "update_requests": server.update_count, "conditions": conditions}), flush=True)
 
 
 def check_update_requests(stderr, pressed):
@@ -416,7 +432,7 @@ def run_checks(executable, operation, fixture_path):
                     run_fixture(executable, metadata, crx, "reopen", scratch)
                     corrupt_worker(scratch, metadata)
                     run_fixture(executable, metadata, crx, "corrupt", scratch)
-            except ValueError as error:
+            except (ValueError, subprocess.TimeoutExpired) as error:
                 raise ValueError(f"{scenario}: {error}") from error
 
 

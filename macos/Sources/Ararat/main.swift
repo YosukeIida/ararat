@@ -2862,7 +2862,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       // and the command bar change together; System hands each window back to the Mac.
       NSApp.appearance = theme.appearance
     })
-    if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") && $0 != "--ararat-check=dock" }) {
+    if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") && $0 != "--ararat-check=dock" && $0 != ProfileDeleteFixture.modeArgument }) {
       owner.settings?.prepare(shownSpaceID: spaceID ?? snapshot.shownSpaceId, passwords: passwordsProfile != nil, spaces: spaces)
     } else {
       owner.settings?.open(shownSpaceID: spaceID ?? snapshot.shownSpaceId, passwords: passwordsProfile != nil, spaces: spaces)
@@ -3669,7 +3669,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let capturedSpace = snapshot.shownSpaceId
     let capturedItem = snapshot.selectedId
     let spec = CommandBarController.openSpec(mode: requested, selectedTabURL: target?["url"] as? String)
-    let hidden = CommandLine.arguments.contains { $0.hasPrefix("--ararat-check=") }
+    let hidden = CommandLine.arguments.contains { $0.hasPrefix("--ararat-check=") && $0 != ProfileDeleteFixture.modeArgument }
     let presenter = CommandBarPresenter(parent: host.window(), pageCard: container?.pageCard, visible: !hidden,
       bindings: keyBindings?.bindings ?? [], highlight: spaceAccent)
     commandPresenter = presenter

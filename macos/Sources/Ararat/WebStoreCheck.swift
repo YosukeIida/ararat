@@ -1,5 +1,6 @@
 import AppKit
 import AraratEngineAPI
+import AraratKit
 import AraratUI
 
 @MainActor
@@ -10,7 +11,7 @@ final class WebStoreCheck {
 
     private enum Phase: String {
         case start, proof, privateWindow, page, prompt, policyPrompt, result, closed, installed
-        case corrupt, settings, otherProfile, pinned, idle, commit, update
+        case corrupt, settings, sourcePinned, otherProfile, pinned, idle, commit, update
         case otherProfileClosePrompt, otherProfileClosed, otherProfileCancelPrompt, otherProfileCancelled
         case otherProfileInstallPrompt, otherProfileInstalled
     }
@@ -20,6 +21,9 @@ final class WebStoreCheck {
     private let pageURL: String
     private let deadline: Date
     private var phase = Phase.start
+    private var lastReportedPhase: Phase?
+    private var targetProfile: String?
+    private var installChecks: [String: Bool] = [:]
     private var conditions: [String: Bool] = [:]
     private var fixtureTabID: String?
     private weak var privateRuntime: Runtime?
@@ -42,7 +46,17 @@ final class WebStoreCheck {
     }
 
     func tick(_ runtime: Runtime) {
-        guard Date() < deadline else { finish(runtime, error: "check timed out"); return }
+        if phase != lastReportedPhase {
+            lastReportedPhase = phase
+            trace("waiting")
+        }
+        guard Date() < deadline else {
+            let failedChecks = installChecks.filter { !$0.value }
+                .map { "\($0.key)=\($0.value)" }.sorted().joined(separator: ", ")
+            let error = failedChecks.isEmpty ? "check timed out" : "check timed out: " + failedChecks
+            finish(runtime, error: error)
+            return
+        }
         guard let host = runtime.host, host.hasBrowser() else { return }
         let tabHost = privateRuntime?.host ?? host
         let tabs = tabHost.tabs() as? [any ARTabAPI] ?? []
@@ -58,6 +72,7 @@ final class WebStoreCheck {
                 if !requestedSeed,
                    let row = runtime.snapshot.spaces.first(where: { $0.id == runtime.snapshot.shownSpaceId })?.today.first {
                     requestedSeed = true
+                    trace("select seed", ["item": row.id])
                     runtime.selectCheckSeed(row)
                 }
                 return
@@ -69,13 +84,16 @@ final class WebStoreCheck {
             conditions["automatic_updates_disabled"] = true
             if scenario == "reopen" {
                 phase = .installed
+                trace("navigate to about:blank")
                 host.checkNavigate("about:blank", disposition: "current")
             } else if scenario == "corrupt" {
                 guard installed == true else { return }
                 phase = .corrupt
+                trace("read installed service worker")
                 host.checkReadWebStoreWorker(Self.id)
             } else if scenario == "install" {
                 phase = .proof
+                trace("verify fixture publisher proof")
                 host.checkWebStoreFixtureProof(Self.id) { [weak self, weak runtime] valid in
                     MainActor.assumeIsolated {
                         guard let self, let runtime, let host = runtime.host else { return }
@@ -86,6 +104,7 @@ final class WebStoreCheck {
                 }
             } else if scenario == "private" {
                 phase = .privateWindow
+                trace("open private window")
                 host.checkCreateIncognito()
             } else {
                 openPage(host)
@@ -104,6 +123,12 @@ final class WebStoreCheck {
             openPage(privateHost)
         case .page:
             if mode == Self.live {
+                guard let tab = tabs.first(where: { tab in
+                    guard !tab.isLoading, let url = URL(string: tab.url) else { return false }
+                    return url.host == "chromewebstore.google.com" && url.lastPathComponent == Self.id
+                }) else { return }
+                fixtureTabID = tab.liveId
+                trace("Store listing opened; waiting for Add")
                 phase = .prompt
                 return
             }
@@ -142,10 +167,12 @@ final class WebStoreCheck {
                 return
             }
             if scenario == "close" {
+                trace("close initiating tab")
                 settleUntil = ProcessInfo.processInfo.systemUptime + 0.5
                 phase = .closed
                 host.checkCloseWebStoreTab()
             } else {
+                trace(action + " browser permission prompt")
                 phase = mode == Self.live ? .installed : .result
             }
         case .policyPrompt:
@@ -161,6 +188,7 @@ final class WebStoreCheck {
                 return
             }
             conditions["policy_dialog_on_source_window"] = true
+            trace("close policy dialog", ["dialog": policyDialog])
             phase = .result
         case .result:
             if scenario == "private" {
@@ -182,7 +210,7 @@ final class WebStoreCheck {
             default: expected = "duplicate_and_retry_refused"
             }
             guard tab.title == "ararat/result/" + expected else {
-                finish(runtime, error: "unexpected Web Store API result")
+                finish(runtime, error: "expected ararat/result/" + expected + ", got " + tab.title)
                 return
             }
             if scenario == "install" {
@@ -225,12 +253,14 @@ final class WebStoreCheck {
                         return
                     }
                     conditions["post_install_on_source_window"] = true
+                    trace("close post-install dialog", ["dialog": postInstallDialog])
                 }
             }
             conditions["store_registry"] = true
             guard let menu = runtime.sidebar?.checkExtensionMenu(Self.id),
                   menu.items.contains(where: { $0.title == "Pin" || $0.title == "Unpin" }) else { return }
             conditions["extensions_menu"] = true
+            trace("open Extensions settings")
             runtime.openSettings()
             guard let settings = settingsOwner.settings else {
                 finish(runtime, error: "could not prepare Settings")
@@ -240,7 +270,7 @@ final class WebStoreCheck {
             phase = .settings
         case .settings:
             guard let probe = settings?.checkProbe(), probe.isVisible, probe.pageID == "extensions",
-                  probe.extensionProfile == host.profileDirectory(),
+                  !probe.extensionsLoading, probe.extensionProfile == host.profileDirectory(),
                   let row = probe.extensionRow(id: Self.id), row.enabled, row.canPin,
                   probe.marker(SettingsModel.rowMarker(SettingsModel.extensionRowID(Self.id))) != nil else { return }
             conditions["settings_row"] = true
@@ -249,17 +279,26 @@ final class WebStoreCheck {
                 phase = .pinned
                 return
             }
-            if !row.pinned && !probe.toggleExtensionPin(Self.id) { return }
+            if !row.pinned {
+                guard probe.toggleExtensionPin(Self.id) else { return }
+                trace("pin source extension")
+            }
+            phase = .sourcePinned
+        case .sourcePinned:
+            guard let probe = settings?.checkProbe(), probe.extensionProfile == host.profileDirectory(),
+                  probe.extensionRow(id: Self.id)?.pinned == true else { return }
             guard let other = probe.extensionProfiles.first(where: { $0 != probe.extensionProfile }) else {
                 finish(runtime, error: "second Settings profile is missing")
                 return
             }
+            targetProfile = other
+            trace("select target profile", ["profile": other])
             phase = .otherProfile
             host.prepareTransferProfile(other)
             probe.selectExtensionProfile(other)
         case .otherProfile:
-            guard let probe = settings?.checkProbe(), !probe.extensionsLoading,
-                  probe.extensionProfile != host.profileDirectory(),
+            guard let probe = settings?.checkProbe(), probe.isVisible, probe.pageID == "extensions",
+                  probe.extensionProfile == targetProfile, probe.extensionProfile != host.profileDirectory(),
                   host.hasBrowser(forProfile: probe.extensionProfile) else { return }
             probe.refreshExtensions()
             guard !probe.extensionsLoading else { return }
@@ -271,33 +310,44 @@ final class WebStoreCheck {
             if scenario == "install" {
                 guard probe.otherProfilesWithExtension(Self.id) == [host.profileDirectory()],
                       probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
+                trace("press target install switch", ["profile": probe.extensionProfile])
                 phase = conditions["settings_close_cancelled"] == true ? .otherProfileCancelPrompt : .otherProfileClosePrompt
                 return
             }
+            trace("return to source profile")
             probe.selectExtensionProfile(host.profileDirectory())
             phase = .pinned
         case .otherProfileClosePrompt, .otherProfileCancelPrompt, .otherProfileInstallPrompt:
+            guard let probe = settings?.checkProbe(), probe.isVisible, probe.extensionProfile == targetProfile,
+                  let window = settings?.window,
+                  let pending = probe.installingExtension, pending.profile == targetProfile,
+                  pending.id == Self.id else { return }
             let action: String
             switch phase {
             case .otherProfileClosePrompt: action = "probe"
             case .otherProfileCancelPrompt: action = "cancel"
             default: action = "accept"
             }
+            let sheetVisible = window.attachedSheet?.isVisible == true
             let dialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
-                parent: settings?.window, action: action)
+                parent: window, action: sheetVisible ? action : "probe")
             guard !dialog.isEmpty else { return }
             guard dialog == "ExtensionInstallDialogView" else {
                 finish(runtime, error: "Settings install prompt belongs to the wrong window: " + dialog)
                 return
             }
+            guard sheetVisible else { return }
             if phase == .otherProfileClosePrompt {
+                trace("close Settings with permission sheet open")
                 phase = .otherProfileClosed
                 settings?.close()
             } else {
+                trace(action + " Settings permission sheet")
                 phase = phase == .otherProfileCancelPrompt ? .otherProfileCancelled : .otherProfileInstalled
             }
         case .otherProfileClosed, .otherProfileCancelled:
-            guard let probe = settings?.checkProbe(), settings?.window?.sheets.isEmpty == true,
+            guard let probe = settings?.checkProbe(), probe.extensionProfile == targetProfile,
+                  !probe.extensionsLoading, probe.installingExtension == nil, settings?.window?.sheets.isEmpty == true,
                   let error = probe.extensionInstallError(Self.id) else { return }
             guard error == "Installation cancelled.", probe.extensionRow(id: Self.id) == nil,
                   probe.otherProfilesWithExtension(Self.id) == [host.profileDirectory()] else {
@@ -307,6 +357,7 @@ final class WebStoreCheck {
             if phase == .otherProfileClosed {
                 guard !probe.isVisible else { return }
                 let target = probe.extensionProfile
+                trace("reopen Settings and select target", ["profile": target])
                 settings?.checkOpen(paneID: "extensions", shownSpaceID: runtime.snapshot.shownSpaceId)
                 probe.selectExtensionProfile(target)
                 conditions["settings_close_cancelled"] = true
@@ -314,28 +365,41 @@ final class WebStoreCheck {
                 return
             }
             guard probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
+            trace("retry target install switch", ["profile": probe.extensionProfile])
             conditions["other_profile_cancelled"] = true
             phase = .otherProfileInstallPrompt
         case .otherProfileInstalled:
-            guard let probe = settings?.checkProbe() else { return }
+            guard let probe = settings?.checkProbe(), probe.isVisible, probe.extensionProfile == targetProfile,
+                  !probe.extensionsLoading, probe.installingExtension == nil, settings?.window?.sheets.isEmpty == true
+            else { return }
             if let error = probe.extensionInstallError(Self.id) {
                 finish(runtime, error: error)
                 return
             }
             let installedRows = probe.extensions.filter { $0.id == Self.id }
-            guard !installedRows.isEmpty else { return }
-            guard installedRows.count == 1, installedRows[0].fromWebStore, installedRows[0].enabled,
-                  !installedRows[0].pinned, probe.otherProfilesWithExtension(Self.id).isEmpty,
-                  registry["from_store"]?.boolValue == true, registry["enabled"]?.boolValue == true else {
-                finish(runtime, error: "Settings did not install one enabled Store extension independently")
-                return
-            }
+            let source = EngineExtensionSettingsHost.shared.extensions(profile: host.profileDirectory())
+            let sourceRows = source.rows.filter { $0.id == Self.id }
+            installChecks = [
+                "target_profile_distinct": probe.extensionProfile != host.profileDirectory(),
+                "target_one_row": installedRows.count == 1,
+                "target_from_store": installedRows.first?.fromWebStore == true,
+                "target_enabled": installedRows.first?.enabled == true,
+                "target_pinned": installedRows.first?.pinned == true,
+                "candidate_removed": probe.otherProfilesWithExtension(Self.id).isEmpty,
+                "source_one_row": !source.loading && sourceRows.count == 1,
+                "source_from_store": registry["from_store"]?.boolValue == true,
+                "source_enabled": registry["enabled"]?.boolValue == true,
+                "source_pinned": sourceRows.first?.pinned == true,
+            ]
+            guard installChecks.values.allSatisfy({ $0 }) else { return }
             conditions["other_profile_installed_once"] = true
+            trace("target install completed; return to source", snapshot(runtime))
             probe.selectExtensionProfile(host.profileDirectory())
             phase = .pinned
         case .pinned:
             guard let sidebar = runtime.sidebar, sidebar.bounds.width == sidebar.checkDefaultWidth,
-                  settings?.checkProbe()?.extensionRow(id: Self.id)?.pinned == true,
+                  let probe = settings?.checkProbe(), probe.extensionProfile == host.profileDirectory(),
+                  !probe.extensionsLoading, probe.extensionRow(id: Self.id)?.pinned == true,
                   sidebar.checkRowActionIDs.contains(Self.id), sidebar.checkInFieldActionIDs.isEmpty else { return }
             conditions[scenario == "reopen" ? "relaunch_kept_pin" : "pinned_url_tile"] = true
             settleUntil = ProcessInfo.processInfo.systemUptime + 3
@@ -345,11 +409,13 @@ final class WebStoreCheck {
             conditions["observed_idle"] = true
             if scenario == "install" {
                 phase = .commit
+                trace("commit source profile preferences")
                 commitProfile(host.profileDirectory(), runtime: runtime)
             } else {
                 guard let probe = settings?.checkProbe(), probe.isVisible,
                       probe.extensionProfile == host.profileDirectory(),
                       probe.pressCheckForExtensionUpdates() else { return }
+                trace("press Check for Updates")
                 phase = .update
             }
         case .update:
@@ -382,11 +448,13 @@ final class WebStoreCheck {
     }
 
     private func openPage(_ host: any ARWindowHostAPI) {
+        trace("open Store page", ["profile": host.profileDirectory(), "private": host.isPrivateWindow()])
         phase = .page
         host.checkNavigate(pageURL, disposition: "foreground")
     }
 
     private func startFixture(_ tab: any ARTabAPI, runtime: Runtime) {
+        trace(requestedDuplicate ? "begin duplicate fixture request" : "start fixture", ["tab": tab.liveId])
         tab.checkStartWebStoreFixture { [weak self, weak runtime] started in
             MainActor.assumeIsolated {
                 guard let self, let runtime, !started else { return }
@@ -395,11 +463,83 @@ final class WebStoreCheck {
         }
     }
 
+    private func trace(_ event: String, _ details: [String: Any] = [:]) {
+        var entry = details
+        entry["phase"] = phase.rawValue
+        entry["event"] = event
+        entry["time"] = Date().timeIntervalSince1970
+        if let data = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]) {
+            FileHandle.standardError.write(Data("ararat-webstore-trace ".utf8) + data + Data([10]))
+        }
+    }
+
+    private func snapshot(_ runtime: Runtime) -> [String: Any] {
+        func rows(_ extensions: [SettingsExtension]) -> [[String: Any]] {
+            extensions.map { ["id": $0.id, "enabled": $0.enabled, "from_store": $0.fromWebStore,
+                              "pinned": $0.pinned, "can_pin": $0.canPin] }
+        }
+        let host = runtime.host
+        var state: [String: Any] = ["has_browser": host?.hasBrowser() == true, "install_checks": installChecks]
+        state["active_item"] = host?.activeItemId()
+        state["source"] = host?.profileDirectory()
+        state["target"] = targetProfile
+        state["source_registry"] = host?.checkWebStoreRegistry(Self.id)
+        let tabs = (privateRuntime?.host ?? host)?.tabs() as? [any ARTabAPI] ?? []
+        state["tabs"] = tabs.map {
+            ["id": $0.liveId, "loading": $0.isLoading, "title": $0.title, "url": $0.url] as [String: Any]
+        }
+        var profiles: [String: [String: Any]] = [:]
+        for profile in runtime.snapshot.profiles.map(\.directory) {
+            let loaded = host?.hasBrowser(forProfile: profile) == true
+            var details: [String: Any] = ["has_browser": loaded]
+            if loaded {
+                let list = EngineExtensionSettingsHost.shared.extensions(profile: profile)
+                details["loading"] = list.loading
+                details["installed"] = rows(list.rows)
+                details["hidden_ids"] = list.hiddenInstalledIDs.sorted()
+            }
+            if let session = runtime.adapter?.session {
+                details["records"] = session.queue.sync {
+                    session.store?.webStoreExtensions(profile: profile).map {
+                        ["id": $0.id, "name": $0.name, "has_icon": $0.icon != nil] as [String: Any]
+                    }
+                }
+            }
+            profiles[profile] = details
+        }
+        state["profiles"] = profiles
+        let settings = (runtime.root ?? runtime).settings
+        if let probe = settings?.checkProbe() {
+            state["selected"] = probe.extensionProfile
+            state["pane"] = probe.pageID
+            state["settings_visible"] = probe.isVisible
+            state["settings_key"] = probe.isKey
+            state["sheets"] = settings?.window?.sheets.count
+            state["attached_sheet_visible"] = settings?.window?.attachedSheet?.isVisible == true
+            state["settings_loading"] = probe.extensionsLoading
+            state["settings_rows"] = rows(probe.extensions)
+            state["candidates"] = probe.otherProfilesWithExtension(Self.id)
+            state["installing_profile"] = probe.installingExtension?.profile
+            state["installing_id"] = probe.installingExtension?.id
+            state["install_error"] = probe.extensionInstallError(Self.id)
+            state["update_result"] = probe.extensionUpdateResult?.title
+        }
+        if let sidebar = runtime.sidebar {
+            state["sidebar_width"] = sidebar.bounds.width
+            state["sidebar_rows"] = sidebar.checkRowActionIDs
+            state["sidebar_in_field"] = sidebar.checkInFieldActionIDs
+        }
+        return state
+    }
+
     private func finish(_ runtime: Runtime, error: String? = nil) {
         var values: [String: Any] = ["webstore_phase": phase.rawValue, "conditions": conditions]
         if !postInstallDialog.isEmpty { values["post_install_dialog"] = postInstallDialog }
         if !policyDialog.isEmpty { values["policy_dialog"] = policyDialog }
-        if let error { values["error"] = error }
+        if let error {
+            values["error"] = error
+            values["webstore_snapshot"] = snapshot(runtime)
+        }
         runtime.finishBrowserCheck(ok: error == nil, values: values)
     }
 }

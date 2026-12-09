@@ -13,6 +13,9 @@ final class ProfileDeleteCheck {
     private var port: UInt16?
     private var serverError: String?
     private var conditions: [String: Bool] = [:]
+    private var lastInput: [String: Any] = [:]
+    private var observations: [String: Any] = [:]
+    private var onboarding: OnboardingWindowController?
     private var step = "setup"
     private let target = ProfileDeleteFixture.target
     private let survivor = ProfileDeleteFixture.survivor
@@ -55,6 +58,15 @@ final class ProfileDeleteCheck {
     private func run(workspace: WorkspaceAdapter) async {
         var error: String?
         var resumedFrom: String?
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+            if let self, event.timestamp == self.lastInput["timestamp"] as? Double,
+               event.windowNumber == self.lastInput["window"] as? Int {
+                self.lastInput["delivered"] = true
+                self.trace("delivered \(self.lastInput)")
+            }
+            return event
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         do {
             let source = fixture.scenario == .verify ? try fixture.sourceScenario() : nil
             resumedFrom = source?.rawValue
@@ -70,7 +82,8 @@ final class ProfileDeleteCheck {
             try await wait("browser window ready") { host.window().isKeyWindow && !snapshot.spaces.isEmpty }
             if let source {
                 try await verifyDeletion()
-                try record("relaunch_profile", host.profileDirectory() == survivor)
+                try await wait("survivor profile shown after restart") { host.profileDirectory() == survivor }
+                try record("relaunch_profile", true)
                 if source == .live { try await verifySurvivor() }
                 try record("restarted", true)
             } else {
@@ -90,6 +103,7 @@ final class ProfileDeleteCheck {
                 result["screenshot"] = path
             }
         }
+        onboarding?.close()
         server.stop()
         runtime.finishBrowserCheck(ok: error == nil, values: result)
     }
@@ -97,11 +111,10 @@ final class ProfileDeleteCheck {
     private func exercise(_ workspace: WorkspaceAdapter) async throws {
         let spaceID = try require(snapshot.spaces.first?.id, "initial space")
         let spaceTitle = "Profile deletion source Space"
-        let renamed: WorkspaceSnapshot = try await reply { workspace.renameSpace(id: spaceID, name: spaceTitle, completion: $0) }
+        let renamed = try await boundedReply("rename source Space") { workspace.renameSpace(id: spaceID, name: spaceTitle, completion: $0) }.get()
         runtime.showWorkspaceEdit(renamed)
         let originalSpace = try require(renamed.spaces.first { $0.id == spaceID }, "renamed initial space")
-        runtime.openSettings()
-        settings?.checkOpen(paneID: "profiles", shownSpaceID: originalSpace.id)
+        try await settingsPane("profiles")
         try await wait("last profile control") {
             probe?.profileDeleteEnabled(target) == false
                 && probe?.profileMarker("profile-delete-last-" + target)?.frame.isEmpty == false
@@ -114,7 +127,7 @@ final class ProfileDeleteCheck {
                 _ = try store.renameProfile(windowId: runtime.windowID, directory: directory, name: label)
             }
         }
-        try await wait("three profile cards") { probe?.profiles.count == 3 }
+        try await wait("three profile cards") { probe?.profiles.count == 3 && probe?.profileMarker("profile-delete-" + uncreated) != nil }
         try await wait("space refusal") {
             let reason = probe?.profileMarker("profile-delete-spaces-" + target)
             return probe?.profileDeleteEnabled(target) == false && reason?.frame.isEmpty == false
@@ -124,28 +137,30 @@ final class ProfileDeleteCheck {
         try record("duplicate_profile_cards", [survivor, uncreated].allSatisfy {
             probe?.profileDeleteLabel($0) == "\(label) (\($0))"
         })
-        settings?.checkOpen(paneID: "extensions", shownSpaceID: originalSpace.id)
+        try await settingsPane("extensions")
         try await wait("extension selector includes profiles without spaces") {
             Set(probe?.extensionProfiles ?? []) == Set([target, survivor, uncreated])
+                && probe?.marker(SettingsModel.extensionsProfileMenuMarker)?.isEmpty == false
         }
         try record("extensions_include_uncreated", !profileExists(uncreated))
 
-        settings?.checkOpen(paneID: "profiles", shownSpaceID: originalSpace.id)
-        try await press("New Space in profile…") { probe?.clickProfileControl("profile-new-space-" + target) == true }
+        try await settingsPane("profiles")
+        try await clickMarker("profile-new-space-" + target)
         let createSheet = try await sheet("new Space sheet")
-        try await press("Space name") { probe?.clickProfileControl("profile-space-name", in: createSheet) == true }
+        try await clickMarker("profile-space-name", in: createSheet)
         try await wait("Space name field focused") {
             createSheet.isKeyWindow && (createSheet.firstResponder as? NSTextView)?.isFieldEditor == true
         }
-        runtime.promptScreenKey(createSheet, code: 1, characters: survivorSpaceName)
-        try await press("Create Space") { probe?.clickProfileControl("profile-create-space", in: createSheet) == true }
+        try key(survivorSpaceName, code: 1, in: createSheet)
+        try await wait("Space name entered") { (createSheet.firstResponder as? NSTextView)?.string == survivorSpaceName }
+        try await clickMarker("profile-create-space", in: createSheet)
         try await wait("survivor Space created without switching") {
             snapshot.spaces.contains { $0.title == survivorSpaceName && $0.profileName == survivor }
                 && snapshot.shownSpaceId == originalSpace.id && window?.attachedSheet == nil
         }
         let keep = try require(snapshot.spaces.first { $0.profileName == survivor }, "survivor Space").id
         try record("space_created_in_survivor", true)
-        try await press("Manage Spaces") { probe?.clickProfileControl("profile-manage-spaces-" + target) == true }
+        try await clickMarker("profile-manage-spaces-" + target)
         try await wait("Manage Spaces opened") { probe?.pageID == "spaces" }
 
         try edit { store in
@@ -156,7 +171,7 @@ final class ProfileDeleteCheck {
         }
         runtime.switchWorkspaceSpace(keep)
         try await wait("survivor space selected") { runtime.snapshot.shownSpaceId == keep }
-        let edited: WorkspaceSnapshot = try await reply { workspace.deleteSpace(id: originalSpace.id, completion: $0) }
+        let edited = try await boundedReply("delete source Space") { workspace.deleteSpace(id: originalSpace.id, completion: $0) }.get()
         runtime.showWorkspaceEdit(edited)
         try await wait("Default has no spaces") { snapshot.spaces.map(\.id) == [keep] }
         try seedRules()
@@ -166,31 +181,38 @@ final class ProfileDeleteCheck {
         try await confirm(uncreated)
         try await outcome(.deleted(uncreated))
         try record("uncreated_deleted", !profileExists(uncreated) && !snapshot.profiles.contains { $0.directory == uncreated })
+        window?.close()
+        host.window().makeKeyAndOrderFront(nil)
 
         try await openSurvivorPage(url: "data:text/html;base64," + Data("<title>\(survivorTitle)</title>".utf8).base64EncodedString(), title: survivorTitle)
         let survivorTab = try require(tabs(host).first { $0.title == survivorTitle }, "survivor tab")
         let survivorItem = try require(survivorTab.itemId, "survivor split item")
         runtime.addSplitView(survivorItem)
-        try await wait("survivor split ready") { try store { $0.splitLayout(itemId: survivorItem) } != nil }
+        try await wait("survivor split ready") {
+            guard let layout = try store({ $0.splitLayout(itemId: survivorItem) }), layout.children.count == 2 else { return false }
+            let loaded = Set(tabs(host).filter { !$0.isLoading }.compactMap(\.itemId))
+            observations["split_children"] = layout.children.map(\.id)
+            return layout.children.allSatisfy { loaded.contains($0.id) }
+        }
         let split = try store { $0.splitLayout(itemId: survivorItem) }
-        try await openLittle(title: "Target Little ready")
-        try await openTab(in: target, title: targetTitle)
-        let targetTab = try require(tabs(host).first { $0.title == targetTitle }, "target tab")
-        let before = host.checkProfileState()["browsers"] as? [[String: Any]] ?? []
-        try record("mixed_window_seeded", Set(before.compactMap { $0["profile"] as? String }).isSuperset(of: [target, survivor]))
+        try await openLittle()
+        let targetTab = try await openTargetTab()
+        let state = host.checkProfileState()
+        try record("mixed_window_seeded", Self.profileContains(target, live: targetTab.liveId, in: state)
+            && Self.profileContains(survivor, live: survivorTab.liveId, in: state) && targetTab.liveId != survivorTab.liveId)
 
         if fixture.scenario == .live {
             try await exerciseLive(targetTab: targetTab)
             try record("split_preserved_on_refusal", try store { $0.splitLayout(itemId: survivorItem) } == split)
         }
         let stalePasswords = try require(runtime.passwordsHandle(profile: target), "target password store")
-        try await wait("target password store ready") { await passwordRows(stalePasswords) != nil }
+        try await wait("target password store ready") { try await passwordRows(stalePasswords) != nil }
         try await confirm(target, rules: 3)
         if fixture.scenario == .live {
             try await wait("download holds deletion again") { deletion.state == .running(target, .downloads) }
             server.finishProfileDeleteDownload()
             try await wait("beforeunload after download") { deletion.state == .running(target, .beforeUnload) }
-            try await press("Leave Page") { runtime.clickScreenDialog(stay: false) }
+            try await answerBeforeUnload(stay: false)
         }
         try await outcome(.deleted(target))
         try record("crash_checkpoint_not_requested", fixture.scenario == .live)
@@ -205,7 +227,7 @@ final class ProfileDeleteCheck {
             targetPrivate == nil && targetLittle == nil
         }
         try record("private_and_little_closed", true)
-        let staleState = await boundedReply("stale target password callback") { done in
+        let staleState = try await boundedReply("stale target password callback") { done in
             stalePasswords.snapshot { state, _ in done(state) }
         }
         try record("stale_passwords_invalidated", staleState == .failed && absent())
@@ -216,7 +238,11 @@ final class ProfileDeleteCheck {
 
     private func exerciseLive(targetTab: any ARTabAPI) async throws {
         let targetPopup = try require(runtime.popups.first { $0.littleWindow?.profileName == target }?.host, "target Little Window host")
+        targetPopup.window().makeKeyAndOrderFront(nil)
+        try await wait("target Little Window ready") { targetPopup.window().isKeyWindow && targetPopup.profileDirectory() == target }
         targetPopup.checkCreateIncognito()
+        try await wait("target private host created") { targetPrivate != nil }
+        targetPrivate?.makeKeyAndOrderFront(nil)
         try await wait("target private window ready") { targetPrivate?.isVisible == true }
         try record("target_windows_seeded", targetLittle?.isVisible == true && targetPrivate?.isVisible == true)
 
@@ -225,7 +251,7 @@ final class ProfileDeleteCheck {
         try await wait("beforeunload fixture armed") { targetTab.checkHasBeforeUnload() }
         try await confirm(target, rules: 3)
         try await wait("beforeunload awaiting answer") { deletion.state == .running(target, .beforeUnload) }
-        try await press("Stay on Page") { runtime.clickScreenDialog(stay: true) }
+        try await answerBeforeUnload(stay: true)
         try await outcome(.cancelled(target))
         try record("beforeunload_refused", deletion.pending == nil && profileExists(target)
             && runtime.isRegisteredProfile(target) && targetLittle?.isVisible == true && targetPrivate?.isVisible == true
@@ -240,18 +266,35 @@ final class ProfileDeleteCheck {
         let downloadFolder = fixture.root.appendingPathComponent("saved")
         try files.createDirectory(at: downloadFolder, withIntermediateDirectories: false)
         EngineDownloadSettingsHost.apply(DownloadDevice(directory: downloadFolder.path, askWhereToSave: false))
-        let little = try require(runtime.popups.first { $0.littleWindow?.profileName == target }?.host, "target Little Window host")
-        little.checkNavigate(try fixtureURL("/profiledelete-download"), disposition: "current")
-        try await wait("target download active") { little.checkInProgressDownloadCount() == 1 }
+        let download = "/profiledelete-download"
+        let source = try fixtureURL("/profiledelete-little")
+        let href = try fixtureURL(download)
+        let offset = server.profileDeleteRequests().count
+        let inputOffset = server.peekRouteRequests().count
+        targetPopup.window().makeKeyAndOrderFront(nil)
+        try await wait("click target download link") {
+            guard let tab = tabs(targetPopup).first(where: { $0.url == source && !$0.isLoading }),
+                  let view = tab.view, view.window === targetPopup.window(), !view.visibleRect.isEmpty else { return false }
+            let center = NSPoint(x: view.visibleRect.midX, y: view.visibleRect.midY)
+            return click("download", point: view.convert(center, to: nil), in: targetPopup.window(), control: view)
+        }
+        try await wait("download received trusted click") {
+            server.peekRouteRequests().dropFirst(inputOffset).contains {
+                PeekCheck.matchesInput($0, source: source, target: "download", event: "click", flags: [], href: href)
+            }
+        }
+        try await wait("target download active") {
+            server.profileDeleteRequests().dropFirst(offset).contains(download) && targetPopup.checkInProgressDownloadCount() == 1
+        }
         try await confirm(target, rules: 3)
         try await wait("downloads banner with Cancel") {
             deletion.state == .running(target, .downloads) && probe?.profileDeletionState == .running(target, .downloads, canCancel: true)
                 && probe?.profileMarker("profile-delete-cancel-" + target)?.frame.isEmpty == false
         }
-        try record("download_held", deletion.pending == nil && little.checkInProgressDownloadCount() == 1)
-        try await press("Cancel") { probe?.clickProfileControl("profile-delete-cancel-" + target) == true }
+        try record("download_held", deletion.pending == nil && targetPopup.checkInProgressDownloadCount() == 1)
+        try await clickMarker("profile-delete-cancel-" + target)
         try await outcome(.cancelled(target))
-        try record("download_wait_cancelled", little.checkInProgressDownloadCount() == 1 && runtime.isRegisteredProfile(target))
+        try record("download_wait_cancelled", targetPopup.checkInProgressDownloadCount() == 1 && runtime.isRegisteredProfile(target))
     }
 
     private func verifyDeletion() async throws {
@@ -261,16 +304,20 @@ final class ProfileDeleteCheck {
                 && chromiumDirectories()?.contains(target) == false
                 && snapshot.profiles.map(\.directory) == [survivor]
         }
-        try record("default_deleted", !profileExists(uncreated))
+        try record("default_deleted", absent())
         let routing = try store { $0.routing() }
         try record("routes_cleaned", routing.rules.map(\.id) == ["unrelated"]
             && routing.default == .littleWindow(.named(survivor)))
         try record("only_survivor_archive", snapshot.archive.map(\.title) == ["Survivor archive"])
-        runtime.openSettings()
-        settings?.checkOpen(paneID: "profiles", shownSpaceID: snapshot.shownSpaceId)
-        try await wait("Profiles removes both deleted IDs") { probe?.profiles.map(\.directory) == [survivor] }
-        settings?.checkOpen(paneID: "extensions", shownSpaceID: snapshot.shownSpaceId)
-        try await wait("Extensions removes both deleted IDs") { probe?.extensionProfiles == [survivor] }
+        try await settingsPane("profiles")
+        try await wait("Profiles removes both deleted IDs") {
+            probe?.profiles.map(\.directory) == [survivor] && probe?.profileDeleteEnabled(survivor) == false
+                && probe?.profileMarker("profile-delete-" + target) == nil && probe?.profileMarker("profile-delete-" + uncreated) == nil
+        }
+        try await settingsPane("extensions")
+        try await wait("Extensions removes both deleted IDs") {
+            probe?.extensionProfiles == [survivor] && probe?.marker(SettingsModel.extensionsProfileMenuMarker)?.isEmpty == false
+        }
         try record("settings_lists_cleaned", true)
         window?.close()
     }
@@ -278,7 +325,7 @@ final class ProfileDeleteCheck {
     private func verifyNoRecreation() async throws {
         let staleEngine = try require(staleSearchEngine, "stale search engine ID")
         let search = EngineSearchEngineSettingsHost.shared
-        let staleAccepted = await boundedReply("stale search choice") {
+        let staleAccepted = try await boundedReply("stale search choice") {
             search.setDefaultSearchEngine(profile: target, id: staleEngine, completion: $0)
         }
         try record("stale_search_blocked", staleAccepted == false && absent())
@@ -287,25 +334,46 @@ final class ProfileDeleteCheck {
         try await wait("survivor search fixture installed") {
             host.profileDirectory() == survivor && host.checkUseSearchSuggestionFixture(searchPort)
         }
-        runtime.openCommandBar(.newTab)
-        try await wait("search command bar ready") { runtime.commandPresenter?.controller.isOpen == true }
-        let command = try require(runtime.commandPresenter?.controller, "search command bar")
-        command.update(query: query)
-        try await wait("search command ready") { command.localRowCount > 0 }
-        command.commit(forceNewTab: false)
+        let browser = host.window()
+        browser.makeKeyAndOrderFront(nil)
+        try await wait("survivor browser focused") { browser.isKeyWindow }
+        try key("t", code: 17, in: browser, flags: .command)
+        try await wait("search command bar ready") {
+            guard let bar = runtime.commandPresenter, let editor = bar.view.field.currentEditor() else { return false }
+            return bar.controller.isOpen && bar.panel.isKeyWindow && bar.panel.firstResponder === editor
+        }
+        let bar = try require(runtime.commandPresenter, "search command bar")
+        try key(query, code: 35, in: bar.panel)
+        try await wait("search command ready") {
+            let command = bar.controller
+            return command.query == query && command.result.rows.indices.contains(command.selectedIndex)
+                && command.result.rows[command.selectedIndex].target == .searchTerms(terms: query)
+        }
+        try key("\r", code: 36, in: bar.panel)
         try await wait("search reached loopback") { server.suggestRequests().searches.contains(query) }
         try record("survivor_search_no_recreation", absent())
 
-        let external = try fixtureURL("/profiledelete-cookie-read?external")
-        runtime.openURLs([(external, true)])
+        let path = "/profiledelete-cookie-read?external"
+        let external = try fixtureURL(path)
+        let offset = server.profileDeleteRequests().count
+        let open = Process()
+        open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        open.arguments = ["-a", Bundle.main.bundlePath, external]
+        trace("Launch Services open path=\(path) bundle=\(Bundle.main.bundlePath)")
+        try open.run()
+        try await wait("Launch Services accepted external URL") { !open.isRunning }
+        try record("external_open_accepted", open.terminationReason == .exit && open.terminationStatus == 0)
         try await wait("external link routed to survivor") {
-            runtime.externalURLs.isEmpty && !runtime.openingExternalURL && runtime.popups.contains {
-                $0.littleWindow?.profileName == survivor && tabs($0.host).contains { $0.url == external }
+            server.profileDeleteRequests().dropFirst(offset).contains(path) && runtime.externalURLs.isEmpty
+                && !runtime.openingExternalURL && runtime.popups.contains {
+                $0.littleWindow?.profileName == survivor && tabs($0.host).contains { $0.url == external && !$0.isLoading && $0.title == cookieTitle }
             }
         }
         try record("external_link_no_recreation", absent())
-        runtime.popups.first { $0.littleWindow?.profileName == survivor && tabs($0.host).contains { $0.url == external } }?
-            .littleWindow?.close(archive: false)
+        let externalPopup = try require(runtime.popups.first { $0.littleWindow?.profileName == survivor
+            && tabs($0.host).contains { $0.url == external } }, "external Little Window")
+        externalPopup.littleWindow?.close(archive: false)
+        try await wait("external Little Window closed") { !runtime.popups.contains { $0 === externalPopup } }
 
         let arc = fixture.root.appendingPathComponent("arc")
         try ArcFaviconCheck.writeDatabase(arc, profile: target, pages: [website])
@@ -313,27 +381,43 @@ final class ProfileDeleteCheck {
         let json = #"{"sidebar":{"containers":[{},{"spaces":["deleted-arc-space",{"id":"deleted-arc-space","title":"Deleted Arc Space","profile":{"default":true},"containerIDs":["pinned","deleted-pinned","unpinned","deleted-today"]}],"items":[]}]}}"#
         try json.write(to: arc.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
         let model = try require(runtime.arcImportModel(directory: arc, detector: OnboardingFixtures.FixtureSourceDetector()), "data-only importer")
-        let onboarding = OnboardingWindowController(model: model)
-        onboarding.open()
-        defer { onboarding.close() }
-        try record("data_import_choices_opened", onboarding.checkClick("onboarding-next") && onboarding.checkClick("onboarding-next"))
-        try await wait("data-only choices ready") { model.canImport }
-        model.setImportChoice(.workspace, enabled: false)
-        model.setImportChoice(.passwords, enabled: false)
-        try record("data_only_submitted", model.importChoices == [.history] && onboarding.checkClick("onboarding-next"))
-        try await wait("data-only import finished") { model.stage == .defaultBrowser || model.stage == .done }
+        let controller = OnboardingWindowController(model: model)
+        onboarding = controller
+        controller.open()
+        let importWindow = try require(controller.window, "import window")
+        func click(_ id: String) async throws {
+            try await clickButton(id, in: importWindow) { $0.identifier?.rawValue == id }
+        }
+        try await wait("import welcome") { model.stage == .welcome && importWindow.isKeyWindow }
+        try await click("onboarding-next")
+        try await wait("import source") { model.stage == .source }
+        try await click("onboarding-next")
+        try await wait("data-only choices ready") { model.stage == .whatToImport && model.canImport }
+        try record("data_import_choices_opened", true)
+        for choice in [OnboardingImportChoice.workspace, .passwords] where model.importChoices.contains(choice) {
+            try await click("onboarding-choice-" + choice.rawValue)
+            try await wait("unchecked " + choice.rawValue) { !model.importChoices.contains(choice) }
+        }
+        try await wait("history alone selected") { model.importChoices == [.history] }
+        try await click("onboarding-next")
+        try await wait("data-only import prepared") { model.stage == .defaultBrowser }
+        try await click("onboarding-not-now")
+        try await wait("data-only import finished") { model.stage == .done }
+        try record("data_only_submitted", model.importChoices == [.history])
         try record("data_only_no_recreation", model.lines.contains { $0.id == "profile-skipped-" + target } && absent())
+        controller.close()
+        onboarding = nil
     }
 
     private var staleSearchEngine: String?
 
     private func seedSurvivorSecrets() async throws {
-        let engines = await boundedReply("target search candidates") { done in
+        let engines = try await boundedReply("target search candidates") { done in
             EngineSearchEngineSettingsHost.shared.searchEngines(profile: target, completion: done)
         }
-        staleSearchEngine = try require(engines?.first(where: { !$0.selected })?.id, "target search choice")
+        staleSearchEngine = try require(engines.first(where: { !$0.selected })?.id, "target search choice")
         let passwords = try require(runtime.passwordsHandle(profile: survivor), "survivor password store")
-        try await wait("password store ready") { await passwordRows(passwords) != nil }
+        try await wait("password store ready") { try await passwordRows(passwords) != nil }
         let buffer = Array(storedPassword.utf16)
         try record("password_fixture_written", buffer.withUnsafeBufferPointer {
             passwords.addWebsite(website, username: username, password: $0.baseAddress!, length: UInt($0.count))
@@ -342,7 +426,7 @@ final class ProfileDeleteCheck {
         try files.createDirectory(at: path, withIntermediateDirectories: false)
         let manifest = #"{"name":"Profile deletion fixture extension","version":"1.0","manifest_version":3,"action":{"default_title":"Fixture"}}"#
         try manifest.write(to: path.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
-        let status = await boundedReply("unpacked extension load") {
+        let status = try await boundedReply("unpacked extension load") {
             EngineExtensionSettingsHost.shared.checkLoadUnpacked(profile: survivor, path: path.path, completion: $0)
         }
         try record("extension_fixture_installed", status == "loaded")
@@ -354,33 +438,40 @@ final class ProfileDeleteCheck {
         try record("survivor_cookie_preserved", true)
         try await verifySecrets()
         let saved = fixture.root.appendingPathComponent("saved/profiledelete.bin")
-        try record("saved_file_preserved", (try? Data(contentsOf: saved)) == Data(repeating: 65, count: 8192))
+        try await wait("saved download completed") { (try? Data(contentsOf: saved)) == Data(repeating: 65, count: 8192) }
+        try record("saved_file_preserved", true)
     }
 
     private func verifySecrets() async throws {
         let passwords = try require(runtime.passwordsHandle(profile: survivor), "survivor password store")
         var row: (any ARPasswordRowAPI)?
         try await wait("survivor password still present") {
-            row = await passwordRows(passwords)?.first { $0.username == username && $0.website == website }
+            row = try await passwordRows(passwords)?.first { $0.username == username && $0.website == website }
             return row != nil
         }
         let rowID = try require(row?.rowID, "survivor password row")
-        let matches = await boundedReply("survivor fixture password bytes") { done in
+        let matches = try await boundedReply("survivor fixture password bytes") { done in
             passwords.revealRow(rowID) { buffer, length in
                 done(buffer.map { UnsafeBufferPointer(start: $0, count: Int(length)).elementsEqual(self.storedPassword.utf16) } ?? false)
             }
         }
         try record("survivor_password_preserved", matches == true)
         try await wait("survivor extension still enabled") {
-            EngineExtensionSettingsHost.shared.extensions(profile: survivor).rows.contains { $0.name == extensionName && $0.enabled }
+            let row = EngineExtensionSettingsHost.shared.extensions(profile: survivor).rows.first { $0.name == extensionName }
+            observations["fixture_extension_enabled"] = row?.enabled as Any? ?? NSNull()
+            return row?.enabled == true
         }
         try record("survivor_extension_preserved", true)
     }
 
-    private func passwordRows(_ handle: any ARPasswordsAPI) async -> [any ARPasswordRowAPI]? {
-        await boundedReply("read password store") { done in
-            handle.snapshot { state, rows in done(state == .ready ? rows : nil) }
-        } ?? nil
+    private func passwordRows(_ handle: any ARPasswordsAPI) async throws -> [any ARPasswordRowAPI]? {
+        try await boundedReply("read password store") { done in
+            handle.snapshot { state, rows in
+                self.observations["password_store_state"] = String(describing: state)
+                self.observations["password_row_count"] = rows.count
+                done(state == .ready ? rows : nil)
+            }
+        }
     }
 
     private func seedRules() throws {
@@ -400,12 +491,11 @@ final class ProfileDeleteCheck {
     }
 
     private func confirm(_ directory: String, rules: Int = 0, cancelWithReturn: Bool = false) async throws {
-        runtime.openSettings()
-        settings?.checkOpen(paneID: "profiles", shownSpaceID: snapshot.shownSpaceId)
+        try await settingsPane("profiles")
         try await wait("ready delete control \(directory)") {
             window?.isKeyWindow == true && probe?.profileDeleteEnabled(directory) == true
         }
-        try await press("Delete Profile… " + directory) { probe?.clickProfileControl("profile-delete-" + directory) == true }
+        try await clickMarker("profile-delete-" + directory)
         let alert = try await sheet("delete confirmation \(directory)")
         let text = alert.contentView.map(textValues) ?? []
         let profile = try require(snapshot.profiles.first { $0.directory == directory }, "confirmation profile")
@@ -414,16 +504,9 @@ final class ProfileDeleteCheck {
                 && (directory != uncreated || cancelWithReturn == false || $0.contains("Profile directory: " + directory)) }
             && alert.defaultButtonCell?.title == "Cancel")
         if cancelWithReturn {
-            try await press("Return defaults to Cancel") {
-                guard alert.isKeyWindow, let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: alert.windowNumber,
-                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
-                else { return false }
-                NSApp.postEvent(key, atStart: false)
-                return true
-            }
+            try key("\r", code: 36, in: alert)
         } else {
-            try await press("Delete Profile") { pressSheetButton(alert, title: "Delete Profile") }
+            try await clickButton("Delete Profile " + directory, in: alert) { $0.title == "Delete Profile" }
         }
         try await wait("confirmation dismissed") { window?.attachedSheet == nil }
     }
@@ -432,13 +515,83 @@ final class ProfileDeleteCheck {
         (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(textValues)
     }
 
-    private func press(_ label: String, action: () -> Bool) async throws {
-        try await wait("traceClick " + label) { action() }
-        trace("traceClick \(label)")
+    private func settingsPane(_ pane: String) async throws {
+        if window?.isKeyWindow != true {
+            let browser = host.window()
+            browser.makeKeyAndOrderFront(nil)
+            try await wait("browser ready for Settings") { browser.isKeyWindow }
+            try key(",", code: 43, in: browser, flags: .command)
+        }
+        try await wait("Settings window ready") { window?.isKeyWindow == true && window?.attachedSheet == nil }
+        if probe?.pageID != pane {
+            try await clickMarker(SettingsModel.railMarker(id: pane))
+            try await wait("Settings pane " + pane) { probe?.pageID == pane }
+        }
+    }
+
+    private func clickMarker(_ id: String, in sheet: NSWindow? = nil) async throws {
+        try await wait("click " + id) {
+            guard let target = sheet ?? window, let point = probe?.profileControlPoint(id, in: sheet) else { return false }
+            return click(id, point: point, in: target)
+        }
+    }
+
+    private func buttons(in window: NSWindow) -> [NSButton] {
+        func buttons(_ view: NSView) -> [NSButton] {
+            (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+        }
+        return window.contentView.map(buttons) ?? []
+    }
+
+    private func clickButton(_ label: String, in window: NSWindow, matching: (NSButton) -> Bool) async throws {
+        try await wait("click " + label) {
+            guard let button = buttons(in: window).first(where: { matching($0) && $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }) else { return false }
+            let center = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+            return button.visibleRect.contains(center) && click(label, point: button.convert(center, to: nil), in: window, control: button)
+        }
+    }
+
+    private func click(_ label: String, point: NSPoint, in window: NSWindow, control: NSView? = nil) -> Bool {
+        guard window.isVisible, window.isKeyWindow, let root = window.contentView,
+              let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point) else { return false }
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        lastInput = ["target": label, "source": "AppKit mouse", "window": window.windowNumber, "timestamp": timestamp,
+                     "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)), "delivered": false]
+        if let control, hit !== control && !hit.isDescendant(of: control) { return false }
+        trace("input \(lastInput)")
+        return SettingsCheckProbe.clickWindowPoint(point, enqueue: true, in: window, timestamp: timestamp)
+    }
+
+    private func key(_ characters: String, code: UInt16, in window: NSWindow, flags: NSEvent.ModifierFlags = []) throws {
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        guard window.isVisible, window.isKeyWindow, let responder = window.firstResponder,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code) else { throw ProfileDeleteFixture.Failure("Key target unavailable: \(code)") }
+        lastInput = ["target": NSStringFromClass(type(of: responder)), "source": "AppKit key", "window": window.windowNumber,
+                     "timestamp": timestamp, "key_code": code, "modifiers": flags.rawValue, "delivered": false]
+        trace("input \(lastInput)")
+        NSApp.postEvent(event, atStart: false)
+    }
+
+    private func answerBeforeUnload(stay: Bool) async throws {
+        var alert: NSWindow?
+        try await wait("target beforeunload dialog ready") {
+            guard deletion.state == .running(target, .beforeUnload), let key = NSApp.keyWindow,
+                  key !== window, key !== host.window(), key.isVisible else { return false }
+            let choices = buttons(in: key).filter { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
+            guard choices.contains(where: { $0.title == "Leave" }),
+                  choices.contains(where: { $0.keyEquivalent == "\u{1b}" }) else { return false }
+            alert = key
+            return true
+        }
+        try await clickButton(stay ? "Stay on Page" : "Leave Page", in: require(alert, "beforeunload dialog")) {
+            stay ? $0.keyEquivalent == "\u{1b}" : $0.title == "Leave"
+        }
     }
 
     private func sheet(_ name: String) async throws -> NSWindow {
-        try await wait(name) { window?.attachedSheet?.isVisible == true }
+        try await wait(name) { window?.attachedSheet?.isVisible == true && window?.attachedSheet?.isKeyWindow == true }
         return try require(window?.attachedSheet, name)
     }
 
@@ -449,36 +602,60 @@ final class ProfileDeleteCheck {
         }
     }
 
-    private func openTab(in directory: String, title: String) async throws {
-        let id = UUID().uuidString
-        let content = Data("<title>\(title)</title>".utf8).base64EncodedString()
-        let url = "data:text/html;base64," + content
-        try await wait(title + " request") {
-            host.openURL(url, commandId: id, itemId: id, profile: directory, external: false, untrusted: false, historyStamp: 0)
-        }
-        try await wait(title + " loaded") { tabs(host).contains { $0.title == title && !$0.isLoading } }
+    static func profileContains(_ directory: String, live: String, in state: [String: Any]) -> Bool {
+        let browsers = state["browsers"] as? [[String: Any]] ?? []
+        let browser = browsers.first { $0["profile"] as? String == directory && $0["off_the_record"] as? Bool == false }
+        return (browser?["tabs"] as? [[String: Any]])?.contains { $0["id"] as? String == live } == true
     }
 
-    private func openLittle(title: String) async throws {
-        let content = Data("<title>\(title)</title>".utf8).base64EncodedString()
-        runtime.openLittleWindow(url: "data:text/html;base64," + content, profile: target)
-        try await wait(title + " loaded") {
-            runtime.popups.contains { $0.littleWindow?.profileName == target && tabs($0.host).contains { $0.title == title && !$0.isLoading } }
+    private func openTargetTab() async throws -> any ARTabAPI {
+        let path = "/profiledelete-target"
+        let url = try fixtureURL(path)
+        host.prepareTransferProfile(target)
+        try await wait("target profile browser ready") { host.hasBrowser(forProfile: target) }
+        let offset = server.profileDeleteRequests().count
+        try record("target_browser_selected", host.setProfileDirectory(target))
+        host.checkNavigate(url, disposition: "foreground")
+        try record("survivor_browser_restored", host.setProfileDirectory(survivor))
+        try await wait("Target ready request") { server.profileDeleteRequests().dropFirst(offset).contains(path) }
+        var targetTab: (any ARTabAPI)?
+        try await wait("Target ready loaded") {
+            targetTab = tabs(host).first { $0.url == url && $0.title == targetTitle && !$0.isLoading
+                && Self.profileContains(target, live: $0.liveId, in: host.checkProfileState()) }
+            return targetTab != nil
+        }
+        let tab = try require(targetTab, "target tab")
+        trace("target ready GET \(path) profile=\(target) live=\(tab.liveId) title=\(tab.title)")
+        return tab
+    }
+
+    private func openLittle() async throws {
+        let path = "/profiledelete-little"
+        let url = try fixtureURL(path)
+        runtime.openLittleWindow(url: url, profile: target)
+        try await wait("target Little Window created") { targetLittle != nil }
+        targetLittle?.makeKeyAndOrderFront(nil)
+        try await wait("Target Little ready loaded") {
+            server.profileDeleteRequests().contains(path) && runtime.popups.contains {
+                $0.littleWindow?.profileName == target && tabs($0.host).contains { $0.url == url && $0.title == "Target Little ready" && !$0.isLoading }
+            }
         }
     }
 
     private func openSurvivorPage(path: String, title: String) async throws {
+        let offset = server.profileDeleteRequests().count
         try await openSurvivorPage(url: fixtureURL(path), title: title)
+        try await wait("survivor GET " + path) { server.profileDeleteRequests().dropFirst(offset).contains(path) }
     }
 
     private func openSurvivorPage(url: String, title: String) async throws {
         let workspace = try require(runtime.workspace, "survivor workspace")
-        let change: WorkspaceAdapter.Change = try await reply { workspace.createTab(url: url, completion: $0) }
+        let change = try await boundedReply("create survivor tab " + title) { workspace.createTab(url: url, completion: $0) }.get()
         let id = try require(change.id, "survivor tab id")
         runtime.showAndSelect(.success(change.snapshot), selectedItem: id)
         try await wait(title) {
             host.profileDirectory() == survivor && host.activeItemId() == id
-                && tabs(host).contains { $0.itemId == id && $0.title == title && !$0.isLoading }
+                && tabs(host).contains { $0.itemId == id && $0.title == title && $0.url == url && !$0.isLoading }
         }
     }
 
@@ -512,7 +689,8 @@ final class ProfileDeleteCheck {
     }
 
     private func absent() -> Bool {
-        [target, uncreated].allSatisfy { !profileExists($0) && !runtime.isRegisteredProfile($0) }
+        guard let registered = chromiumDirectories() else { return false }
+        return [target, uncreated].allSatisfy { !registered.contains($0) && !profileExists($0) && !runtime.isRegisteredProfile($0) }
     }
 
     private var snapshot: WorkspaceSnapshot {
@@ -546,14 +724,29 @@ final class ProfileDeleteCheck {
         for id in ["profile-space-name", "profile-create-space"] {
             markers[id] = markerSnapshot(attachedSheet.flatMap { settingsProbe?.profileMarker(id, in: $0) })
         }
+        let key = NSApp.keyWindow
+        let search = server.suggestRequests()
         return ["state": String(describing: deletion.state), "pending": String(describing: deletion.pending),
          "profiles": snapshot.profiles.map(\.directory), "chromium_profiles": chromiumDirectories()?.sorted() ?? [],
+         "profile_directories_on_disk": [target, survivor, uncreated].filter(profileExists),
+         "settings_profiles": settingsProbe?.profiles.map(\.directory) ?? [], "extension_profiles": settingsProbe?.extensionProfiles ?? [],
          "spaces": snapshot.spaces.map(\.profileName), "windows": NSApp.windows.filter(\.isVisible).map(\.title),
          "host": host.checkProfileState(), "settings": settingsProbe?.pageID ?? "", "markers": markers,
-         "key_window": NSApp.keyWindow?.title as Any? ?? NSNull(),
+         "key_window": key?.title as Any? ?? NSNull(), "key_buttons": key.map { buttons(in: $0).map(\.title) } ?? [],
+         "last_input": lastInput, "observations": observations,
+         "requests": server.profileDeleteRequests(), "page_events": server.peekRouteRequests(), "searches": search.searches,
+         "command_bar": runtime.commandBarCheckDiagnostics(), "onboarding": onboarding?.checkProbe()?.stageName ?? "",
+         "import_choices": onboarding?.model.importChoices.map(\.rawValue).sorted() ?? [],
+         "import_lines": onboarding?.model.lines.map(\.id) ?? [],
+         "popups": runtime.popups.compactMap { $0.host?.checkProfileState() },
+         "target_downloads": runtime.popups.first { $0.littleWindow?.profileName == target }?.host?.checkInProgressDownloadCount() ?? 0,
+         "private_visible": targetPrivate?.isVisible ?? false, "little_visible": targetLittle?.isVisible ?? false,
+         "archive": snapshot.archive.map(\.title), "routes": (try? store { $0.routing().rules.map(\.id) }) ?? [],
+         "shown_space": runtime.snapshot.shownSpaceId ?? "", "selected": runtime.snapshot.selectedId ?? "",
+         "saved_file_size": (try? fixture.root.appendingPathComponent("saved/profiledelete.bin").resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0,
          "sheet_text": attachedSheet?.contentView.map(textValues) ?? [],
          "sheet_first_responder": attachedSheet?.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
-         "tabs": tabs(host).map { ["title": $0.title, "url": $0.url, "loading": $0.isLoading] }]
+         "tabs": tabs(host).map { ["live": $0.liveId, "item": $0.itemId ?? "", "title": $0.title, "url": $0.url, "loading": $0.isLoading] }]
     }
 
     private func markerSnapshot(_ marker: (frame: NSRect, enabled: Bool, text: String?)?) -> Any {
@@ -570,11 +763,17 @@ final class ProfileDeleteCheck {
     private func record(_ name: String, _ result: Bool) throws {
         conditions[name] = result
         trace("\(name)=\(result)")
-        guard result else { throw ProfileDeleteFixture.Failure(name) }
+        guard result else {
+            step = name
+            throw ProfileDeleteFixture.Failure(name)
+        }
     }
 
     private func require<T>(_ value: T?, _ name: String) throws -> T {
-        guard let value else { throw ProfileDeleteFixture.Failure(name) }
+        guard let value else {
+            step = name
+            throw ProfileDeleteFixture.Failure(name)
+        }
         return value
     }
 
@@ -584,20 +783,18 @@ final class ProfileDeleteCheck {
         let deadline = ContinuousClock.now + .seconds(timeout)
         while !(try await ready()) {
             if let serverError { throw ProfileDeleteFixture.Failure(serverError) }
+            step = name
             guard ContinuousClock.now < deadline else { throw ProfileDeleteFixture.Failure("timed out: \(name)") }
             try await Task.sleep(for: .milliseconds(50))
         }
+        step = name
+        trace("ready \(name)")
     }
 
-    private func reply<T>(_ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
-        let result = await boundedReply("workspace reply", start)
-        return try require(result, "workspace reply").get()
-    }
-
-    private func boundedReply<T>(_ name: String, _ start: (@escaping (T) -> Void) -> Void) async -> T? {
+    private func boundedReply<T>(_ name: String, _ start: (@escaping @MainActor @Sendable (T) -> Void) -> Void) async throws -> T {
         var value: T?
         start { value = $0 }
-        try? await wait(name, timeout: 4) { value != nil }
-        return value
+        try await wait(name) { value != nil }
+        return try require(value, name)
     }
 }

@@ -12,6 +12,7 @@ final class PromptFixtureServer {
   private var pendingPeekDownload: (() -> Void)?
   private var peekRouteTraffic: [String] = []
   private var profileDeleteDownloads: [NWConnection] = []
+  private var profileDeletePaths: [String] = []
 
   init(tracePasswordPrompt: Bool = false) throws {
     self.tracePasswordPrompt = tracePasswordPrompt
@@ -339,6 +340,8 @@ final class PromptFixtureServer {
     }
   }
 
+  func profileDeleteRequests() -> [String] { queue.sync { profileDeletePaths } }
+
   private func receive(_ connection: NWConnection, data: Data) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { chunk, _, complete, error in
       var request = data
@@ -349,6 +352,7 @@ final class PromptFixtureServer {
         let line = headerLines.first ?? ""
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
+        if line.hasPrefix("GET "), path.hasPrefix("/profiledelete-") { self.profileDeletePaths.append(target) }
         let peekAttachment = line.hasPrefix("GET ") && target == "/complete-download?peek=1"
         if path.hasPrefix("/peek/") || target.hasPrefix("/complete-download?peek=") || target.hasPrefix("/switcher/slow?peek=") {
           let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
@@ -502,6 +506,18 @@ final class PromptFixtureServer {
             <script>
               \(Self.peekInputProbe)
               afterRender(() => { document.title = 'peek-close:ready' })
+            </script>
+            """
+        case "/profiledelete-target":
+          status = "200 OK"; headers = "Cache-Control: no-store\r\n"
+          body = "<title>Target ready</title>"
+        case "/profiledelete-little":
+          status = "200 OK"; headers = "Cache-Control: no-store\r\n"
+          body = """
+            <!doctype html><a id="download" href="/profiledelete-download" download style="position:fixed;inset:0">Download fixture</a>
+            <script>
+              \(Self.peekInputProbe)
+              afterRender(() => { document.title = 'Target Little ready' })
             </script>
             """
         case "/profiledelete-cookie-set":

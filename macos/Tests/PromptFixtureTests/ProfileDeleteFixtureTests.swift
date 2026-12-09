@@ -1,9 +1,33 @@
+import AppKit
 import AraratKit
 import Foundation
 import Testing
 @testable import Ararat
 
 struct ProfileDeleteFixtureTests {
+    @Test @MainActor func failureCaptureWritesTheProfileDeleteViewTree() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let tree = path.appendingPathExtension("json")
+        defer { try? FileManager.default.removeItem(at: tree) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 80, height: 60), styleMask: [.titled], backing: .buffered, defer: true)
+        #expect(ScreenViewTree.write(nextTo: path.appendingPathExtension("png").path, name: "timeout", windows: [window],
+                                     arguments: [ProfileDeleteFixture.modeArgument]))
+        let capture = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: tree)) as? [String: Any])
+        #expect(capture["screen"] as? String == "profiledelete")
+        #expect((capture["windows"] as? [[String: Any]])?.count == 1)
+    }
+
+    @Test @MainActor func mixedWindowRequiresTheLiveTabInItsRegularProfile() {
+        let state: [String: Any] = ["browsers": [
+            ["profile": "Default", "off_the_record": false, "tabs": []],
+            ["profile": "Profile 1", "off_the_record": false, "tabs": [["id": "survivor", "title": "Target ready"]]],
+            ["profile": "Default", "off_the_record": true, "tabs": [["id": "private"]]]
+        ]]
+        #expect(!ProfileDeleteCheck.profileContains("Default", live: "survivor", in: state))
+        #expect(!ProfileDeleteCheck.profileContains("Default", live: "private", in: state))
+        #expect(ProfileDeleteCheck.profileContains("Profile 1", live: "survivor", in: state))
+    }
+
     @Test func freshFixtureRejectsExistingDataAndForeignPaths() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("ararat-profiledelete.\(UUID())")
@@ -56,11 +80,25 @@ struct ProfileDeleteFixtureTests {
         try store.beginProfileDeletion(preview: intent)
         args[2] = "--ararat-profiledelete-case=verify"
         let restart = try ProfileDeleteFixture(arguments: args)
-        #expect(try restart.prepare() == .drained)
         #expect(try ProfileDeleteFixture.prepareLaunch(arguments: args) == .verify)
+        let pending: [ProfileDeleteFixture.Scenario] = [.intent, .drained, .unregistered]
+        let finished: [ProfileDeleteFixture.Scenario] = [.finished, .live]
+        for stage in pending {
+            try Data(stage.rawValue.utf8).write(to: initial.token)
+            #expect(try restart.prepare() == stage)
+        }
+        for stage in finished {
+            try Data(stage.rawValue.utf8).write(to: initial.token)
+            #expect(throws: ProfileDeleteFixture.Failure.self) { try restart.prepare() }
+        }
         try store.finishProfileDeletion(directory: ProfileDeleteFixture.target)
-        #expect(throws: ProfileDeleteFixture.Failure.self) { try restart.prepare() }
-        try Data("finished".utf8).write(to: initial.token)
-        #expect(try restart.prepare() == .finished)
+        for stage in pending {
+            try Data(stage.rawValue.utf8).write(to: initial.token)
+            #expect(throws: ProfileDeleteFixture.Failure.self) { try restart.prepare() }
+        }
+        for stage in finished {
+            try Data(stage.rawValue.utf8).write(to: initial.token)
+            #expect(try restart.prepare() == stage)
+        }
     }
 }
