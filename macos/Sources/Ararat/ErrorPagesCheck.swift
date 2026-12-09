@@ -27,13 +27,27 @@ extension Runtime {
     let state = errorPageItem.map { adapter.checkFailureState(item: $0) } ?? [:]
     func press(_ secondary: Bool) -> Bool {
       guard let id = errorPageItem else { return false }
-      return adapter.checkFailurePress(item: id, secondary: secondary, screen: screen)
+      errorPageCloseActions.removeAll()
+      errorPagePress = ["item_id": id, "posted": false]
+      let posted = adapter.checkFailurePress(item: id, secondary: secondary, screen: screen) { hit in
+        self.errorPagePress.merge(hit) { _, new in new }
+        trace("press item=\(id) \(hit)")
+      }
+      errorPagePress["posted"] = posted
+      return posted
     }
     switch browserCheckPhase {
     case 0:
       guard let row = sliceRows.first, let url = row.url else { return }
       errorPageItem = row.id
-      if screen { NSApp.activate(ignoringOtherApps: true); host.window().makeKeyAndOrderFront(nil) }
+      if screen {
+        adapter.onFailureCloseForCheck = { [weak self] id in
+          self?.errorPageCloseActions.append(id)
+          trace("secondary action item=\(id)")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        host.window().makeKeyAndOrderFront(nil)
+      }
       trace("select seed")
       adapter.select(id: row.id, url: url)
       browserCheckPhase = 1
@@ -143,9 +157,20 @@ extension Runtime {
       guard let tab, tab.crashed, state["secondary"] as? String == "Close Tab" else { return }
       trace("close crashed pin")
       guard press(true) else { return }
+      if screen {
+        errorPagePinWait = ("secondary_action", browserCheckAttempts + 50)
+        browserCheckPhase = 151
+        return
+      }
+      browserCheckPhase = 16
+    case 151:
+      guard let id = errorPageItem, errorPageCloseActions == [id] else { return }
+      errorPagePinWait = ("pin_unload", browserCheckAttempts + 100)
       browserCheckPhase = 16
     case 16:
       guard let id = errorPageItem, snapshot.spaces.flatMap(\.pinned).contains(where: { $0.id == id && $0.unloaded }) else { return }
+      errorPagePinWait = nil
+      adapter.onFailureCloseForCheck = nil
       errorPageConditions["pin_close"] = true
       trace("create download-check seed")
       browserCheckPhase = 17

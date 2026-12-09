@@ -51,6 +51,28 @@ import Testing
 }
 
 @MainActor
+@Test func failurePageScreenPressHitTestsTheLaidOutButtonAndItsCover() throws {
+    _ = NSApplication.shared
+    let window = OffscreenKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 380), styleMask: [.titled], backing: .buffered, defer: false)
+    let root = try #require(window.contentView)
+    let overlay = PageFailureView(frame: root.bounds.insetBy(dx: 20, dy: 15))
+    root.addSubview(overlay)
+    overlay.update(crashed: true, error: 0, host: "example.test", archive: false)
+    func buttons(_ view: NSView) -> [NSButton] { view.subviews.compactMap { $0 as? NSButton } + view.subviews.flatMap(buttons) }
+    let close = try #require(buttons(overlay).first { $0.title == "Close Tab" })
+    #expect(overlay.checkScreenTarget(for: close) == nil)
+    window.setKey(true)
+    let target = try #require(overlay.checkScreenTarget(for: close))
+    #expect(target.hit === close)
+    let cover = NSView(frame: NSRect(x: 0, y: 0, width: 4, height: 4))
+    let center = root.convert(target.point, from: nil)
+    cover.setFrameOrigin(NSPoint(x: center.x - 2, y: center.y - 2))
+    root.addSubview(cover, positioned: .above, relativeTo: overlay)
+    let covered = try #require(overlay.checkScreenTarget(for: close))
+    #expect(covered.hit === cover)
+}
+
+@MainActor
 @Test func failurePageHidesAndRestoresTheCoveredPage() throws {
     _ = NSApplication.shared
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)

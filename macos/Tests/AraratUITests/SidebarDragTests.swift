@@ -149,6 +149,15 @@ func organizeCheckDrivesSeedThroughCore() throws {
         do { completion(try store.moveItem(windowId: "organize", id: id, container: container, index: UInt32(index), openFolder: open)) }
         catch { Issue.record("move: \(error)"); completion(nil) }
     }
+    sidebar.onItemEdit = { edit, completion in
+        guard case let .collapse(id, collapsed) = edit else {
+            Issue.record("Expected a folder toggle")
+            completion(nil)
+            return
+        }
+        do { completion(try store.setFolderCollapsed(windowId: "organize", id: id, collapsed: collapsed)) }
+        catch { Issue.record("collapse: \(error)"); completion(nil) }
+    }
     sidebar.layoutSubtreeIfNeeded()
     func space() -> SpaceSnapshot { store.snapshot(windowId: "organize").spaces.first { $0.id == "organize-work" }! }
     func row(_ name: String) throws -> Row { try #require((space().pinned + space().today + space().favorites).first { $0.url == "about:blank?organize-\(name)" }) }
@@ -167,6 +176,17 @@ func organizeCheckDrivesSeedThroughCore() throws {
     let result = store.snapshot(windowId: "organize")
     #expect(result.shownSpaceId == "organize-work")
     #expect(result.spaces.first { $0.id == "organize-other" }?.pinned.contains { $0.url == "about:blank?organize-dock" } == true)
+    try #require(sidebar.organizeCheckBegin(id: "organize-refused", destination: "today"))
+    #expect(!sidebar.organizeCheckDragging)
+    try #require(sidebar.organizeCheckEnd())
+    #expect(space().pinned.contains { $0.id == "organize-refused" && $0.parentId == space().pinnedId && $0.collapsed })
+    #expect(sidebar.organizeCheckFolderOpen(id: "organize-outer"))
+    let cancel = try row("cancel")
+    try #require(sidebar.organizeCheckBegin(id: cancel.id, destination: "organize-inner"))
+    #expect(sidebar.organizeCheckDragging)
+    try #require(sidebar.organizeCheckEnd(cancel: true))
+    try #require(sidebar.organizeCheckEnd())
+    #expect(try row("cancel").parentId == space().pinnedId)
 }
 
 @MainActor
