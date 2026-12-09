@@ -290,6 +290,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     if index < 4 { _ = try opened.moveItem(windowId: windowID, id: id, container: "organize-work:pinned", index: UInt32(index + 1), openFolder: false) }
                     if index == 4 || index == 5 { _ = try opened.moveItem(windowId: windowID, id: id, container: "organize-work:favorites", index: UInt32(index - 4), openFolder: false) }
                 }
+                _ = try opened.createFolder(windowId: windowID, id: "organize-refused", name: "Refused", container: "organize-work:pinned", index: 5, wrapping: [])
                 try opened.showSpace(windowId: windowID, spaceId: "organize-other")
                 _ = try opened.createTab(windowId: windowID, url: "about:blank?organize-first")
                 try opened.showSpace(windowId: windowID, spaceId: "organize-work")
