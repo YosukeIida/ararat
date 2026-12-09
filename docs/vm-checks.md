@@ -255,11 +255,38 @@ timeout includes the shared `window_focus_at_failure` and `post_event_access`
 diagnostics when its target window is still missing or fails to become key.
 Print records the actual key window in `print_trace`.
 
+For a failure, start with the milestone in `timeouts`. Each entry includes
+`workspace` with the key window number, window visibility, selected items,
+tab live IDs and URLs, the presented Peek live ID and URL for each workspace,
+and both Peek settings. `request_count` is the end offset in the top-level
+`fixture_requests` at that timeout. The list retains earlier timeouts from
+overlay and presentation checks even when later cases run.
+
+`mouse_down_traces` records the AppKit hit and receiver for left and right
+clicks. `key_traces` records the key, modifiers and responder. `pointer_traces`
+records the window and screen point for HID input to the sidebar, source alert
+and print preview. Fixture documents install their handlers before publishing
+a rendered title. Their event POSTs identify the source URL, event, target,
+`isTrusted`, link href and target attribute, modifier keys and user activation.
+The server records these POSTs and loopback destination GETs with their Host
+headers in arrival order. Native controls use the AppKit or HID trace.
+
+`settings_trace` shows both stored switches and the effective values Chromium
+read from its delegate for the selected item. The automatic value also depends
+on whether the item is pinned. The disabled-switch cases wait for those reads
+before sending input. `route_traces` includes the event and request slice for
+each route click. For `off-shift`, compare the trusted Shift-click and GET with
+the destination tab in a newly identified workspace window. For the explicit
+menu command, `menu_trace` lists the menu items, highlighted item before each
+arrow or Return, and the title confirmed with Return. The check also requires
+the router to receive the source's explicit context-menu action, the destination
+GET and the resulting Peek.
+
 `blank_routes`, `same_site_route`, and `meeting_routes` record the rendered
-source and its native click target, the fixture's click and destination
-requests, the original and active strip tabs, any new tabs or windows, and
-the Peek URL and first paint. The meeting trace distinguishes plain and
-Shift-clicks.
+source and its native click target, the fixture's event POST, the original
+and active strip tabs, new tabs or windows, and the Peek URL and first paint.
+Local destinations also have a GET. The offline meeting trace checks the
+requested URL of the new foreground tab for both plain and Shift-clicks.
 
 `redirect_route` waits for the source fixture's rendered title before clicking.
 It records the native click target, the link's trust, href and user activation,
@@ -313,8 +340,9 @@ before and after resizing, and the DOM elements that received both probe clicks.
 source input, route, fullscreen and resize clicks, alongside the key window
 and fullscreen transition state. The fullscreen checks wait for the window's
 completion notifications before sending clicks in the new state.
-The pending-load promotion check invokes Open as Tab twice and verifies that
-there is one live tab and one persisted Today row for the destination.
+The pending-load promotion check clicks the Open as Tab button again while
+promotion is pending and requires one live tab and one persisted Today row
+for the destination.
 
 On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
