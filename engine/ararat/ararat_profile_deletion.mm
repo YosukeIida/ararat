@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cstdio>
 #include <fcntl.h>
+#include <optional>
 #include <signal.h>
+#include <sys/attr.h>
 #include <sys/stat.h>
+#include <uuid/uuid.h>
 #include <unistd.h>
 
 #include "ararat/core/ararat_profile_access.h"
@@ -13,6 +16,9 @@
 #include "base/auto_reset.h"
 #include "base/command_line.h"
 #include "base/files/scoped_file.h"
+#include "base/files/file_util.h"
+#include "base/json/json_reader.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -22,6 +28,7 @@
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -31,8 +38,10 @@
 #include "ui/base/base_window.h"
 #include "chrome/browser/ui/unload_controller.h"
 #include "chrome/common/chrome_switches.h"
+#include "chrome/common/chrome_constants.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "content/public/browser/download_manager.h"
 
 namespace {
@@ -63,13 +72,48 @@ bool BadName(NSString* name) {
 
 enum class Disk { kAbsent, kDirectory, kUnknown };
 
-Disk Identify(const base::FilePath& path) {
+Disk Identify(const base::FilePath& path, std::string* identity = nullptr) {
   // F_GETPATH gives the spelling on disk even on case-insensitive APFS.
   base::ScopedFD fd(open(path.value().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   if (!fd.is_valid()) return errno == ENOENT ? Disk::kAbsent : Disk::kUnknown;
   char resolved[MAXPATHLEN];
   if (fcntl(fd.get(), F_GETPATH, resolved) != 0) return Disk::kUnknown;
-  return base::FilePath(resolved).BaseName() == path.BaseName() ? Disk::kDirectory : Disk::kUnknown;
+  if (base::FilePath(resolved).BaseName() != path.BaseName()) return Disk::kUnknown;
+  if (identity) {
+    struct stat info;
+    struct attrlist attributes = {};
+    attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
+    attributes.volattr = ATTR_VOL_INFO | ATTR_VOL_UUID;
+    struct { uint32_t size; uuid_t uuid; } volume = {};
+    if (fstat(fd.get(), &info) != 0 ||
+        fgetattrlist(fd.get(), &attributes, &volume, sizeof(volume), 0) != 0 ||
+        volume.size != sizeof(volume) || uuid_is_null(volume.uuid)) return Disk::kUnknown;
+    uuid_string_t uuid;
+    uuid_unparse_lower(volume.uuid, uuid);
+    *identity = std::string(uuid) + ":" + std::to_string(info.st_ino) + ":" +
+                std::to_string(info.st_birthtimespec.tv_sec) + ":" + std::to_string(info.st_birthtimespec.tv_nsec);
+  }
+  return Disk::kDirectory;
+}
+
+bool MatchesIdentity(const base::DictValue* record, const std::string& identity) {
+  const auto* saved = record ? record->FindString("identity") : nullptr;
+  return saved && !identity.empty() && *saved == identity;
+}
+
+bool SavedDeletionRecord(const base::FilePath& target, const std::optional<std::string>& identity, bool marked) {
+  std::string data;
+  if (!base::ReadFileToString(target.DirName().Append(chrome::kLocalStateFilename), &data)) return false;
+  auto state = base::JSONReader::ReadDict(data, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+  if (!identity) {
+    const auto* deleted = state ? state->FindListByDottedPath(prefs::kProfilesDeleted) : nullptr;
+    auto disk = Identify(target);
+    return marked && (disk == Disk::kAbsent ||
+        (disk == Disk::kDirectory && deleted && deleted->contains(target.BaseName().value())));
+  }
+  const auto* records = state ? state->FindDictByDottedPath(prefs::kAraratProfileDeletions) : nullptr;
+  const auto* record = records ? records->FindDict(target.BaseName().value()) : nullptr;
+  return MatchesIdentity(record, *identity) && record->FindBool("marked") == marked;
 }
 
 bool RegularEntry(ProfileAttributesEntry* entry) {
@@ -140,6 +184,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   BOOL closing_;
   BOOL helper_started_;
   BOOL history_drained_;
+  BOOL registration_saved_;
   BOOL crash_after_drain_for_check_;
   NSUInteger generation_;
   ARProfileDeletionPhase phase_;
@@ -169,6 +214,24 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     CHECK(!BadName(fallback) && !Blocked(name));
     profiles::SetLastUsedProfile(name);
     if (!requested.empty()) cmd->AppendSwitchPath(switches::kProfileDirectory, name);
+  }
+  auto* local_state = g_browser_process->local_state();
+  const auto& records = local_state->GetDict(prefs::kAraratProfileDeletions);
+  for (NSString* directory in directories) {
+    if (BadName(directory)) continue;
+    auto name = base::SysNSStringToUTF8(directory);
+    auto* record = records.FindDict(name);
+    if (!record || !record->FindBool("marked").value_or(false)) continue;
+    auto* manager = g_browser_process->profile_manager();
+    const auto path = manager->user_data_dir().Append(name);
+    std::string identity;
+    if (Identify(path, &identity) != Disk::kDirectory ||
+        !MatchesIdentity(record, identity) ||
+        HasDirectoryAlias(manager, path) ||
+        manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(path) ||
+        local_state->GetList(prefs::kProfilesDeleted).contains(name)) continue;
+    ScopedListPrefUpdate deleted(local_state, prefs::kProfilesDeleted);
+    deleted->Append(name);
   }
 }
 
@@ -228,6 +291,47 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   });
 }
 
+- (void)persistRecordForIdentity:(std::optional<std::string>)identity marked:(bool)marked completion:(void (^)(void))done {
+  auto generation = generation_;
+  const auto target = target_;
+  g_browser_process->local_state()->CommitPendingWrite(base::BindOnce(^{
+    if (generation != self->generation_) return;
+    if (!base::ThreadPool::PostTaskAndReplyWithResult(
+            FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+            base::BindOnce(&SavedDeletionRecord, target, identity, marked), base::BindOnce(^(bool saved) {
+              if (generation != self->generation_) return;
+              if (saved) done();
+              else [self finish:@"The profile deletion record could not be saved." cancelled:NO];
+            }))) {
+      [self finish:@"The profile deletion record could not be checked." cancelled:NO];
+    }
+  }));
+}
+
+- (void)finishUnregistered {
+  const auto name = target_.BaseName().value();
+  auto* local_state = g_browser_process->local_state();
+  const auto& saved_records = local_state->GetDict(prefs::kAraratProfileDeletions);
+  const auto* record = saved_records.FindDict(name);
+  std::string identity;
+  auto disk = Identify(target_, &identity);
+  if (!record && disk == Disk::kAbsent) { [self finish:nil cancelled:NO]; return; }
+  if (!saved_records.contains(name) && disk == Disk::kDirectory && local_state->GetList(prefs::kProfilesDeleted).contains(name)) {
+    [self persistRecordForIdentity:std::nullopt marked:true completion:^{ [self finish:nil cancelled:NO]; }];
+    return;
+  }
+  const auto* saved = record ? record->FindString("identity") : nullptr;
+  if (!saved || (disk != Disk::kAbsent && !MatchesIdentity(record, identity))) {
+    [self finish:@"The unregistered profile directory changed." cancelled:NO]; return;
+  }
+  const auto expected = *saved;
+  if (!record->FindBool("marked").value_or(false)) {
+    ScopedDictPrefUpdate records(local_state, prefs::kAraratProfileDeletions);
+    records->FindDict(name)->Set("marked", true);
+  }
+  [self persistRecordForIdentity:expected marked:true completion:^{ [self finish:nil cancelled:NO]; }];
+}
+
 - (void)advance {
   auto* manager = g_browser_process->profile_manager();
   if (!manager || g_browser_process->IsShuttingDown()) {
@@ -235,15 +339,23 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     return;
   }
   auto* entry = manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(target_);
-  const bool chromium_marked = g_browser_process->local_state()->GetList(prefs::kProfilesDeleted)
-      .contains(target_.BaseName().value());
+  auto* local_state = g_browser_process->local_state();
+  const auto name = target_.BaseName().value();
+  auto* record = local_state->GetDict(prefs::kAraratProfileDeletions).FindDict(name);
+  std::string identity;
+  const auto disk = Identify(target_, &identity);
+  const bool same_directory = disk == Disk::kDirectory && MatchesIdentity(record, identity);
+  if ((committed_ || registration_saved_) && record && disk != Disk::kAbsent && !same_directory) {
+    [self finish:@"The profile directory changed." cancelled:NO]; return;
+  }
+  const bool chromium_marked = local_state->GetList(prefs::kProfilesDeleted).contains(name);
   if (!helper_started_ && committed_ && chromium_marked && entry && entry->IsEphemeral()) {
     // Chromium owns cleanup after marking. Rescheduling a marked path can trip its deletion checks.
     helper_started_ = YES;
     deadline_ = base::TimeTicks::Now() + base::Seconds(30);
   }
   if (helper_started_) {
-    if (!entry) { [self finish:nil cancelled:NO]; return; }
+    if (!entry) { [self finishUnregistered]; return; }
     if (base::TimeTicks::Now() >= deadline_) {
       [self finish:@"Chromium has not unregistered this profile. Retry to check again." cancelled:NO];
       return;
@@ -294,13 +406,37 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
       waiting_.reset();
     }
     if (!ValidDirectory(manager, fallback_) || !fallback_keep_alive_ ||
-        (entry && !RegularEntry(entry)) || Identify(target_) == Disk::kUnknown ||
+        (entry && !RegularEntry(entry)) || disk == Disk::kUnknown ||
         HasDirectoryAlias(manager, target_)) {
       [self finish:@"The profile directory could not be verified." cancelled:NO]; return;
     }
-    if (!entry && Identify(target_) != Disk::kAbsent &&
+    if (!entry && committed_ && same_directory && !chromium_marked &&
+        !IsProfileDirectoryMarkedForDeletion(target_) && !target_profile) {
+      auto generation = generation_;
+      base::AutoReset<base::FilePath*> permit(&helper_path, &target_);
+      manager->CreateProfileAsync(target_, base::BindOnce(^(Profile* loaded) {
+        if (generation != self->generation_) return;
+        if (!loaded || !RegularEntry(manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(self->target_))) {
+          [self finish:@"The registered profile could not be reopened for deletion." cancelled:NO]; return;
+        }
+        [self advance];
+      }));
+      return;
+    }
+    if (!entry && disk != Disk::kAbsent &&
         !(committed_ && chromium_marked)) {
       [self finish:@"Files remain in a directory Chromium does not recognize." cancelled:NO]; return;
+    }
+    if (entry && disk == Disk::kDirectory && !registration_saved_ && (!committed_ || !record)) {
+      {
+        ScopedDictPrefUpdate records(local_state, prefs::kAraratProfileDeletions);
+        records->Set(name, base::DictValue().Set("identity", identity).Set("marked", false));
+      }
+      [self persistRecordForIdentity:identity marked:false completion:^{
+        self->registration_saved_ = YES;
+        [self advance];
+      }];
+      return;
     }
     // Closing the last browser can otherwise unload the profile before the helper clears its keyed data.
     if (target_profile && !(target_keep_alive_ = ScopedProfileKeepAlive::TryAcquire(
@@ -331,8 +467,8 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     [self poll]; return;
   }
   if (!entry) {
-    [self finish:Identify(target_) == Disk::kAbsent || chromium_marked ? nil :
-        @"Files remain in a directory Chromium does not recognize." cancelled:NO];
+    if (disk == Disk::kAbsent || chromium_marked) [self finishUnregistered];
+    else [self finish:@"Files remain in a directory Chromium does not recognize." cancelled:NO];
     return;
   }
   if (!ValidDirectory(manager, target_)) { [self finish:@"The profile directory changed." cancelled:NO]; return; }
@@ -363,7 +499,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   fallback_ = manager->user_data_dir().Append(base::SysNSStringToUTF8(fallback));
   if (!ValidDirectory(manager, fallback_)) { completion(NO, @"The fallback profile directory could not be verified."); return; }
   committed_ = resume;
-  history_drained_ = closing_ = helper_started_ = NO;
+  registration_saved_ = history_drained_ = closing_ = helper_started_ = NO;
   checking = Key(directory);
   begin_ = [begin copy];
   progress_ = [progress copy];
