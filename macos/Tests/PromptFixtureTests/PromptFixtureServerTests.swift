@@ -81,6 +81,24 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(body.contains(marker))
     }
 
+    for (path, handler) in [
+        ("/peek/route?case=popup", "trigger.onclick = event => openPopup(event, otherSite + 'popup')"),
+        ("/peek/request?case=popup", "openPopup(event, '/peek/popup')"),
+    ] {
+        let (http, body) = try await response(path)
+        #expect(http.statusCode == 200)
+        #expect(body.contains("<button id=\"trigger\""))
+        #expect(body.contains("is_trusted: event.isTrusted"))
+        #expect(body.contains("user_activation: navigator.userActivation.isActive"))
+        #expect(body.contains("window.open(url, '_blank', 'popup,width=340,height=260') === null"))
+        #expect(body.contains("? 'null' : 'window_proxy'"))
+        #expect(body.contains("document.title = 'peek-popup-click:' + JSON.stringify(click)"))
+        #expect(body.contains("document.title = 'peek-popup:ready'"))
+        let handlerRange = try #require(body.range(of: handler))
+        let readyCall = try #require(body.range(of: "popupReady()", options: .backwards))
+        #expect(handlerRange.upperBound <= readyCall.lowerBound)
+    }
+
     let clickPath = "/peek/route-click?mode=meeting&target=link&trusted=true&shift=true"
     var click = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)\(clickPath)")))
     click.httpMethod = "POST"
@@ -90,10 +108,14 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
     #expect(destination.statusCode == 200)
     let (sameSite, _) = try await response("/peek/same")
     #expect(sameSite.statusCode == 200)
+    let (popup, popupBody) = try await response("/peek/popup", host: "localhost")
+    #expect(popup.statusCode == 200)
+    #expect(popupBody.contains("if (window.opener) document.title += ':opener'"))
     #expect(server.peekRouteRequests().map { $0.lowercased() } == [
         "post \(clickPath) http/1.1 host: 127.0.0.1:\(port)",
         "get /peek/blank http/1.1 host: localhost:\(port)",
         "get /peek/same http/1.1 host: 127.0.0.1:\(port)",
+        "get /peek/popup http/1.1 host: localhost:\(port)",
     ])
 
     let (query, queryBody) = try await response("/autofill?submitted=address")
@@ -128,6 +150,34 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
     let (missing, _) = try await response("/missing")
     #expect(missing.statusCode == 404)
     await #expect(throws: (any Error).self) { try await response("/permissions", host: "127.0.0.2") }
+}
+
+@MainActor
+@Test(arguments: [
+    ("button#trigger", true, true, false, true),
+    ("button#trigger", true, true, true, false),
+    ("button#trigger", true, false, false, false),
+    ("button#trigger", false, true, false, false),
+    ("a#link", true, true, false, false),
+])
+func peekPopupTimeoutDistinguishesMissingPopup(
+    target: String, trusted: Bool, activated: Bool, hasNewPopup: Bool, blocked: Bool
+) {
+    let title = #"peek-popup-click:{"target":"\#(target)","is_trusted":\#(trusted),"user_activation":\#(activated),"open_return":"null"}"#
+    #expect(PeekCheck.popupTimeoutIsBlocked(title, hasNewPopup: hasNewPopup) == blocked)
+}
+
+@MainActor
+@Test func peekPopupTitleReportsClickAndActivation() throws {
+    #expect(PeekCheck.popupClick("peek-popup:ready") == nil)
+    #expect(!PeekCheck.popupTimeoutIsBlocked("peek-popup:ready", hasNewPopup: false))
+    let click = try #require(PeekCheck.popupClick(
+        #"peek-popup-click:{"target":"button#trigger","is_trusted":true,"user_activation":false,"open_return":"null"}"#
+    ))
+    #expect(click["target"] as? String == "button#trigger")
+    #expect(click["is_trusted"] as? Bool == true)
+    #expect(click["user_activation"] as? Bool == false)
+    #expect(click["open_return"] as? String == "null")
 }
 
 @Test(.timeLimit(.minutes(1)))

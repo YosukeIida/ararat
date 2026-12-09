@@ -142,6 +142,17 @@ Returnで応答した後に同じPeekをEscで閉じられることを確認す�
 `blank_routes`，`same_site_route`，`meeting_routes` には，描画済みの元ページとクリックを受けたネイティブビュー，
 試験ページからのクリックと遷移先の通信，元タブとアクティブタブ，新しいタブやウィンドウ，PeekのURLと初回描画の状態を記録する．
 会議リンクでは通常クリックとShiftクリックを区別して記録する．
+
+`popup_traces` には，通常タブとPeek内の `window.open` 検査を記録する．
+どちらもクリックハンドラ登録後の描画を待ってからクリックする．
+試験ページのタイトルを介して，`button#trigger` へのクリック，`isTrusted`，
+ハンドラ開始時の `navigator.userActivation.isActive`，および `window.open` の戻り値が
+nullかWindowProxyかを記録する．呼び出し中と例外も区別する．サーバーが受信した `GET /peek/popup` と，新規タブや
+ポップアップのURL・タイトルも記録する．両検査とも，戻り値がWindowProxyであり，
+ポップアップにopenerがあることを確認する．`button#trigger` がアクティベーションのある
+信頼済みクリックを受けた後，新規ポップアップが生成されずにタイムアウトすると，
+結果に `BLOCKED` を記録する．
+
 `resize_trace` には，指定したウィンドウの矩形，リサイズ前後の各ビューの矩形とネイティブのヒット判定，
 前後それぞれのクリックを受けたDOM要素を記録する．`mouse_down_traces` には，元ページの入力欄，リンク，
 フルスクリーン，リサイズの各クリックについて，AppKitのヒット判定と実際の受信ビュー，

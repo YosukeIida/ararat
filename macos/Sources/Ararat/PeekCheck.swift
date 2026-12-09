@@ -15,6 +15,7 @@ final class PeekCheck {
     private var focusWaits: [[String: Any]] = []
     private var focusAtTimeout: [String: Any]?
     private var routeTraces: [[String: Any]] = []
+    private var popupTraces: [[String: Any]] = []
     private var resizeTrace: [String: Any]?
     private var mouseDownTraces: [[String: Any]] = []
     private var fullscreenTransitionTarget: Bool?
@@ -53,6 +54,7 @@ final class PeekCheck {
                                                 "blank_routes": routeTraces.filter { ["blank", "shift-blank"].contains($0["case"] as? String ?? "") },
                                                 "same_site_route": routeTraces.first { $0["case"] as? String == "same" } as Any? ?? NSNull(),
                                                 "meeting_routes": routeTraces.filter { $0["case"] as? String == "meeting" },
+                                                "popup_traces": popupTraces,
                                                 "resize_trace": resizeTrace as Any? ?? NSNull(),
                                                 "mouse_down_traces": mouseDownTraces,
                                                 "overlay_error": overlayError as Any? ?? NSNull(),
@@ -568,13 +570,61 @@ final class PeekCheck {
         conditions["command_click_background"] = runtime.peek.checkPresented == nil &&
             host.activeItemId() == command.itemId && command.url == base + "route?case=command"
 
+        func checkPopup(from source: any ARTabAPI, preview: (any ARPeekAPI)? = nil) async throws {
+            let step = preview == nil ? "ordinary tab popup" : "Peek popup"
+            func windowTabs() -> [any ARTabAPI] {
+                tabs(host) + runtime.children.flatMap { child in child.host.map(tabs) ?? [] }
+            }
+            let existingTabs = Set(windowTabs().map(\.liveId))
+            let existingPopups = Set(runtime.popups.map(ObjectIdentifier.init))
+            func newPopups() -> [PopupHost] {
+                runtime.popups.filter { !existingPopups.contains(ObjectIdentifier($0)) }
+            }
+            let requestCount = fixtureServer.peekRouteRequests().count
+            func title() -> String { preview?.title ?? source.title }
+            func view() -> NSView? {
+                if let preview { return preview.view }
+                return source.view
+            }
+            func snapshot() -> [String: Any] {
+                func page(_ tab: any ARTabAPI) -> [String: String] { ["url": tab.url, "title": tab.title] }
+                let requests = fixtureServer.peekRouteRequests().dropFirst(requestCount).filter { $0.hasPrefix("GET /peek/popup ") }
+                var result = focusSnapshot(window: window, tab: source)
+                result["case"] = step
+                result["source_title"] = title()
+                result["click"] = Self.popupClick(title()) as Any? ?? NSNull()
+                result["popup_get_requests"] = requests
+                result["new_tabs"] = windowTabs().filter { !existingTabs.contains($0.liveId) }.map(page)
+                result["new_popups"] = newPopups().map { popup in
+                    popup.host.map { tabs($0).map(page) } ?? []
+                }
+                return result
+            }
+            defer { popupTraces.append(snapshot()) }
+            try await wait("\(step) fixture rendered", onTimeout: snapshot) {
+                title() == "peek-popup:ready" && view()?.window?.isKeyWindow == true &&
+                    (preview == nil || !runtime.peek.checkShowsHint)
+            }
+            try click(view(), y: 70, trace: step)
+            let milestone = preview == nil ? "sized window.open popup with opener" : "Peek opens a sized window with its opener"
+            do {
+                try await wait(milestone, onTimeout: snapshot) {
+                    let result = Self.popupClick(title())?["open_return"] as? String
+                    return runtime.popups.count == existingPopups.count + 1 &&
+                        runtime.popups.last?.host.map { tabs($0).contains { $0.title == "peek-popup:opener" } } == true &&
+                        result == "window_proxy"
+                }
+            } catch let error as CheckError {
+                if Self.popupTimeoutIsBlocked(title(), hasNewPopup: !newPopups().isEmpty) {
+                    throw CheckError(description: "BLOCKED: no popup after a trusted button#trigger click with user activation")
+                }
+                throw error
+            }
+        }
+
         let popupSource = try await fixture("popup")
         let popupCount = runtime.popups.count
-        try click(popupSource.view, y: 70)
-        try await wait("sized window.open popup with opener") {
-            runtime.popups.count == popupCount + 1 &&
-                runtime.popups.last?.host.map { tabs($0).contains { $0.title == "peek-popup:opener" } } == true
-        }
+        try await checkPopup(from: popupSource)
         conditions["scripted_popup_with_opener"] = runtime.peek.checkPresented == nil && popupSource.url == base + "route?case=popup"
         runtime.popups.last?.host?.close()
         try await waitForFocus("popup closed and source window key", tab: { popupSource }) {
@@ -621,12 +671,17 @@ final class PeekCheck {
         conditions["download_dismisses_blank_peek"] = host.activeItemId() == download.itemId &&
             download.url == base + "route?case=download"
 
-        func openRequest(_ name: String) async throws -> (any ARTabAPI, any ARPeekAPI) {
+        func requestFixture(_ name: String) async throws -> (any ARTabAPI, any ARPeekAPI) {
             let tab = try await fixture("request-" + name, pin: false)
             try await open(base + "request?case=" + name, from: tab, flags: .shift)
             guard let preview = runtime.peek.checkPresented else {
                 throw CheckError(description: "Missing request fixture for \(name)")
             }
+            return (tab, preview)
+        }
+
+        func openRequest(_ name: String) async throws -> (any ARTabAPI, any ARPeekAPI) {
+            let (tab, preview) = try await requestFixture(name)
             try await wait("Fresh Peek request fixture for \(name)") {
                 preview.title == "peek-request:ready" && !runtime.peek.checkShowsHint
             }
@@ -697,12 +752,8 @@ final class PeekCheck {
         try await dismiss()
 
         let popupCountBeforePeek = runtime.popups.count
-        let (popupOpener, peekOpener) = try await openRequest("popup")
-        try await wait("Peek opens a sized window with its opener") {
-            runtime.popups.count == popupCountBeforePeek + 1 &&
-                runtime.popups.last?.host.map { tabs($0).contains { $0.title == "peek-popup:opener" } } == true &&
-                peekOpener.title == "peek-request:popup:opened"
-        }
+        let (popupOpener, peekOpener) = try await requestFixture("popup")
+        try await checkPopup(from: popupOpener, preview: peekOpener)
         runtime.popups.last?.host?.close()
         try await waitForFocus("Peek survives closing its popup", tab: { popupOpener }) {
             runtime.popups.count == popupCountBeforePeek && runtime.peek.checkPresented?.liveId == peekOpener.liveId
@@ -924,6 +975,18 @@ final class PeekCheck {
 
     private func tabs(_ host: any ARWindowHostAPI) -> [any ARTabAPI] {
         host.tabs() as? [any ARTabAPI] ?? []
+    }
+
+    static func popupClick(_ title: String) -> [String: Any]? {
+        let prefix = "peek-popup-click:"
+        guard title.hasPrefix(prefix) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: Data(title.dropFirst(prefix.count).utf8))) as? [String: Any]
+    }
+
+    static func popupTimeoutIsBlocked(_ title: String, hasNewPopup: Bool) -> Bool {
+        let click = popupClick(title)
+        return !hasNewPopup && click?["target"] as? String == "button#trigger" &&
+            click?["is_trusted"] as? Bool == true && click?["user_activation"] as? Bool == true
     }
 
     private func pinSource(_ id: String, in runtime: Runtime) async throws {

@@ -249,6 +249,18 @@ source and its native click target, the fixture's click and destination
 requests, the original and active strip tabs, any new tabs or windows, and
 the Peek URL and first paint. The meeting trace distinguishes plain and
 Shift-clicks.
+
+`popup_traces` records the ordinary-tab and Peek `window.open` checks.
+Both wait for the fixture to render after installing its click handler.
+The fixture title reports the `button#trigger` click, `isTrusted`,
+`navigator.userActivation.isActive` at handler entry, and whether
+`window.open` returned null or a WindowProxy, threw, or is still pending.
+The trace includes any fixture `GET /peek/popup` requests and the URLs and
+titles of new tabs and popups. Both checks require a WindowProxy return and
+a popup with its opener. If the wait times out with no new popup after a
+trusted `button#trigger` click with user activation, the result reports
+`BLOCKED`.
+
 `resize_trace` records the requested window frame, the geometry and native hit
 before and after resizing, and the DOM elements that received both probe clicks.
 `mouse_down_traces` records the expected and actual AppKit recipients for the
