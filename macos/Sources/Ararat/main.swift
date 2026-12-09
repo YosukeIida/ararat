@@ -1839,6 +1839,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     actions.onArchive = { [weak self] id in
       self?.adapter?.close(id: id, archive: true)
     }
+    actions.onArchiveTabsBelow = { [weak self] spaceID, itemID in
+      self?.archiveToday(spaceID: spaceID, belowItemID: itemID)
+    }
     actions.onRemoveFavorite = { [weak self] id in
       self?.adapter?.close(id: id, archive: true, animate: false)
     }
@@ -2484,18 +2487,22 @@ final class Runtime: NSObject, NSMenuItemValidation {
     sidebar?.libraryOpen == true ? nil : adapter?.addSplitViewTarget
   }
 
-  // D6: one core batch (live_clear_today) with a Close in flight for every mapped live row,
+  // D6: one core batch (live_archive_today) with a Close in flight for every mapped live row,
   // so the engine's replies are accepted; the pages it names are closed beside it.
   func clearToday() {
     if CommandLine.arguments.contains("--ararat-screen=today") {
       FileHandle.standardError.write(Data("ararat-trace: today clear=action space=\(snapshot.shownSpaceId ?? "nil") adapter=\(adapter != nil)\n".utf8))
     }
     guard let spaceID = snapshot.shownSpaceId else { return }
-    adapter?.clearToday(spaceID: spaceID) { [weak self] result in
+    archiveToday(spaceID: spaceID, belowItemID: nil)
+  }
+
+  func archiveToday(spaceID: String, belowItemID: String?) {
+    adapter?.archiveToday(spaceID: spaceID, belowItemID: belowItemID) { [weak self] result in
       guard let self, let result else { return }
       self.show(result.snapshot)
       guard result.hasItems, let batch = result.batch else { return }
-      self.clearUndo.offer { [weak self] in
+      self.clearUndo.offer(archived: belowItemID != nil) { [weak self] in
         guard let self else { return }
         self.container?.dismissTabsCleared()
         self.adapter?.undoClearToday(batch) { [weak self] snapshot in
@@ -2506,7 +2513,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           }
         }
       }
-      self.container?.showTabsCleared { [weak self] in self?.clearUndo.run() }
+      self.container?.showTabsCleared(archived: belowItemID != nil) { [weak self] in self?.clearUndo.run() }
     }
   }
 
@@ -3161,6 +3168,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
     }
     if item.action == #selector(undoClearTabs(_:)) {
+      item.title = target?.clearUndo.menuTitle ?? "Undo Clear Tabs"
       return Self.clearUndoMenuEnabled(target)
     }
     guard item.action == #selector(coreMenuCommand(_:)), let command = item.representedObject as? String else { return true }

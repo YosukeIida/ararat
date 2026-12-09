@@ -1057,16 +1057,18 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
 
-    // Clear Today: one core batch with a Close in flight for every mapped live row, so the
+    // Archive Today rows in one core batch with a Close in flight for every mapped live row, so the
     // engine's replies match commands; the caller closes the pages it returns (U25b D6).
-    public func clearToday(spaceID: String, completion: @escaping @MainActor (LiveClearToday?) -> Void) {
+    public func archiveToday(spaceID: String, belowItemID: String?, completion: @escaping @MainActor (LiveClearToday?) -> Void) {
         precondition(Thread.isMainThread)
-        traceToday("clear=request space=\(spaceID)")
+        traceToday("clear=request space=\(spaceID) below=\(belowItemID ?? "nil")")
         queue.async {
             defer { self.session.drainHistoryPurges() }
             do {
                 guard let store = self.store else { DispatchQueue.main.async { completion(nil) }; return }
-                let result = try store.liveClearToday(windowId: self.windowID, spaceId: spaceID)
+                let before = belowItemID.map { _ in store.snapshot(windowId: self.windowID) }
+                let result = try store.liveArchiveToday(windowId: self.windowID, spaceId: spaceID, belowItemId: belowItemID)
+                let successor = before.flatMap { self.unloadedSuccessor(before: $0, after: result.snapshot) }
                 self.traceToday("clear=prepared targets=\(result.targets.map { $0.command.id }) items=\(result.targets.map { $0.command.item })")
                 DispatchQueue.main.async {
                     self.traceToday("clear=dispatch")
@@ -1074,6 +1076,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     self.traceToday("clear=close-returned")
                     self.deliverIfCurrent(result.snapshot)
                     completion(result)
+                    if let successor { self.loadCloseSuccessor(successor) }
                 }
             } catch {
                 self.report(error)

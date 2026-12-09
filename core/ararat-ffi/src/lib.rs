@@ -1026,17 +1026,22 @@ impl WorkspaceStore {
         })
     }
 
-    // Clear Today in one batch, with a Close command in flight for every mapped live row it
+    // Archive Today rows in one batch, with a Close command in flight for every mapped live row it
     // archives, so the engine's replies match commands (U25b D6).
-    pub fn live_clear_today(&self, window_id: String, space_id: String) -> Result<LiveClearToday, CoreError> {
-        self.admit(false)?;
+    pub fn live_archive_today(&self, window_id: String, space_id: String, below_item_id: Option<String>) -> Result<LiveClearToday, CoreError> {
+        self.admit(below_item_id.is_some())?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut live = self.live.lock().unwrap();
         let selected = workspace.selected(&window_id).map(str::to_owned);
-        let (ops, targets, batch) = live.clear_today(&mut workspace, &space_id)?;
+        let mut next_workspace = workspace.clone();
+        let mut next_live = live.clone();
+        let (ops, targets, batch) = next_live.archive_today(&mut next_workspace, &space_id, below_item_id.as_deref())?;
         let has_items = if self.private { !ops.is_empty() } else { !batch.items.is_empty() };
-        self.store.write(ops);
-        self.store.flush()?;
+        if has_items {
+            self.store.write_confirmed(ops)?;
+            *workspace = next_workspace;
+            *live = next_live;
+        }
         Ok(LiveClearToday {
             snapshot: snapshot(workspace.clone(), &window_id),
             has_items,
@@ -1049,10 +1054,11 @@ impl WorkspaceStore {
     pub fn undo_clear_today(&self, window_id: String, undo: std::sync::Arc<ClearTodayUndo>) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.undo_clear_today(&window_id, &undo.batch, undo.selected.as_deref())?;
+        let mut next = workspace.clone();
+        let ops = next.undo_clear_today(&window_id, &undo.batch, undo.selected.as_deref())?;
         let restored_selection = undo.selected.as_ref().filter(|id| ops.iter().any(|op| matches!(op, ararat_core::model::Op::Put(ararat_core::model::Record::Item(item)) if &item.id == *id && item.lifecycle == Lifecycle::Unloaded))).cloned();
-        self.store.write(ops);
-        self.store.flush()?;
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
         let mut result = snapshot(workspace.clone(), &window_id);
         if restored_selection.is_some() { result.selected_id = restored_selection; }
         Ok(result)
@@ -2194,7 +2200,7 @@ mod tests {
         let suggestions = store.command_bar_session("w".into(), false).query("second".into(), vec![]);
         assert!(suggestions.private_window);
         assert!(suggestions.rows.iter().any(|row| matches!(row.target, SuggestionTarget::Tab { .. })));
-        let clear = store.live_clear_today("w".into(), "private".into()).unwrap();
+        let clear = store.live_archive_today("w".into(), "private".into(), None).unwrap();
         assert_eq!(clear.targets.len(), 2);
         assert!(clear.has_items);
         assert!(clear.batch.is_none());

@@ -69,6 +69,7 @@ public final class SidebarView: NSView {
     public var onClose: ((String) -> Void)?
     public var onCloseSelected: (() -> Void)?
     public var onArchive: ((String) -> Void)?
+    public var onArchiveTabsBelow: ((String, String) -> Void)?
     public var onRemoveFavorite: ((String) -> Void)?
     private var requestedCloses: Set<String> = []
 
@@ -3726,16 +3727,16 @@ extension SidebarView: NSMenuDelegate {
         }
         return itemMenu([copyItem(row), share, renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row, allowsNewSpace: true),
                          SidebarMenuItem("Archive Tab") { [weak self] in self?.onArchive?(row.id) },
-                         SidebarMenuItem("Archive Tabs Below", enabled: !todayTabsBelow(row.id).isEmpty) { [weak self] in
-                             guard let self else { return }
-                             for id in self.todayTabsBelow(row.id).reversed() { self.onArchive?(id) }
+                         SidebarMenuItem("Archive Tabs Below", enabled: hasTodayTabsBelow(row.id)) { [weak self] in
+                             guard let self, let space = self.snapshotSpace, self.hasTodayTabsBelow(row.id) else { return }
+                             self.onArchiveTabsBelow?(space.id, row.id)
                          }])
     }
 
-    private func todayTabsBelow(_ id: String) -> [String] {
+    private func hasTodayTabsBelow(_ id: String) -> Bool {
         guard let space = snapshotSpace,
-              let index = space.today.firstIndex(where: { $0.id == id && $0.parentId == space.todayId }) else { return [] }
-        return space.today.dropFirst(index + 1).filter { $0.parentId == space.todayId && ($0.kind == .tab || $0.kind == .split) }.map(\.id)
+              let index = space.today.firstIndex(where: { $0.id == id && $0.parentId == space.todayId }) else { return false }
+        return space.today.dropFirst(index + 1).contains { $0.parentId == space.todayId && ($0.kind == .tab || $0.kind == .split) }
     }
 
     private func editPinnedPage(_ row: Row, value: String, error: String? = nil) {

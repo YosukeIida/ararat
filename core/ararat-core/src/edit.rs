@@ -1231,10 +1231,22 @@ impl Workspace {
     // it as one step. Pins and favourites are other lists and keep their tabs.
     // Every archived row shares one instant, which is what makes the batch read as one action.
     pub fn clear_today(&mut self, space: &str) -> Result<(Vec<Op>, ClearTodayBatch), EditError> {
+        self.archive_today(space, None)
+    }
+
+    pub fn archive_today(&mut self, space: &str, below: Option<&str>) -> Result<(Vec<Op>, ClearTodayBatch), EditError> {
         self.check_tree().map_err(EditError)?;
         let today = self.spaces.iter().find(|entry| entry.id == space).map(|entry| entry.today.clone())
             .ok_or_else(|| EditError(format!("unknown space {space}")))?;
-        let ids: Vec<Id> = self.outline_entries(&today).into_iter().map(|(_, item, _)| item)
+        let outline = self.outline_entries(&today);
+        let start = if let Some(anchor) = below {
+            outline.iter().position(|(depth, item, visible)| *depth == 0 && *visible && item.id == anchor
+                && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))
+                .ok_or_else(|| EditError(format!("item {anchor} is not a row in Today for {space}")))? + 1
+        } else { 0 };
+        let mut ids: Vec<Id> = outline.into_iter().skip(start)
+            .filter(|(depth, _, visible)| below.is_none() || (*depth == 0 && *visible))
+            .map(|(_, item, _)| item)
             .filter(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
             .filter(|item| !item.membership.parent.as_ref().and_then(|id| self.items.get(id)).is_some_and(|parent| matches!(parent.kind, ItemKind::Split { .. })))
             .filter(|item| match item.kind {
@@ -1244,6 +1256,7 @@ impl Workspace {
                 _ => false,
             })
             .map(|item| item.id.clone()).collect();
+        if below.is_some() { ids.reverse(); }
         if ids.is_empty() { return Ok((Vec::new(), ClearTodayBatch { space: space.into(), items: Vec::new(), changed_at: 0 })); }
         let now = self.lifecycle_time();
         let mut next = self.clone();

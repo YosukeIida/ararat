@@ -514,8 +514,8 @@ public final class SidebarContainerView: NSView {
         showToast(message, seconds: 2, action: nil)
     }
 
-    public func showTabsCleared(undo: @escaping () -> Void) {
-        showToast("Tabs cleared", seconds: 5, action: undo)
+    public func showTabsCleared(archived: Bool = false, undo: @escaping () -> Void) {
+        showToast(archived ? "Tabs archived" : "Tabs cleared", seconds: 5, action: undo)
     }
 
     @objc private func undoToast() {

@@ -125,20 +125,40 @@ func menusExposeOnlySupportedItemsInMeasuredOrderAndUsePrivatePasteboard() throw
 }
 
 @Test @MainActor
-func todayMenuArchivesOnlyRowsBelowTheTarget() throws {
+func todayMenuArchivesOnlyRowsBelowTheTargetWithOneUndo() throws {
     let f = try MenuFixture(); defer { f.dispose() }
+    try f.store.showSpace(windowId: "menus", spaceId: "other")
+    let otherTab = try f.store.createTab(windowId: "menus", url: "https://other.example/")
+    let otherID = try #require(otherTab.selectedId)
+    try f.store.showSpace(windowId: "menus", spaceId: "space-work")
     var ids: [String] = []
-    for name in ["bottom", "target", "top"] {
+    for name in ["bottom", "middle", "target", "top"] {
         let snapshot = try f.store.createTab(windowId: "menus", url: "https://\(name).example/")
         ids.append(try #require(snapshot.selectedId))
     }
     f.sidebar.update(snapshot: f.snapshot)
+    let before = f.space.today.map(\.id)
     let bottom = try f.row(ids[0])
-    let target = try f.row(ids[1])
+    let target = try f.row(ids[2])
+    var requests = 0
+    var batch: ClearTodayUndo?
+    f.sidebar.onArchiveTabsBelow = { spaceID, anchor in
+        requests += 1
+        #expect(spaceID == "space-work" && anchor == target.id)
+        do {
+            let archived = try f.store.liveArchiveToday(windowId: "menus", spaceId: spaceID, belowItemId: anchor)
+            batch = archived.batch
+        } catch { Issue.record("archive below failed: \(error)") }
+    }
+    defer { f.sidebar.onArchiveTabsBelow = nil }
     #expect(f.sidebar.todayMenu(row: bottom).item(withTitle: "Archive Tabs Below")?.isEnabled == false)
     try invoke(f.sidebar.todayMenu(row: target), "Archive Tabs Below")
-    #expect(f.archives == [bottom.id])
-    #expect(Set(f.space.today.map(\.id)).isSuperset(of: ids.dropFirst()))
+    #expect(requests == 1 && f.archives.isEmpty)
+    #expect(f.space.today.map(\.id) == before.filter { !ids.prefix(2).contains($0) })
+    #expect(f.snapshot.spaces.first { $0.id == "other" }?.today.map(\.id) == [otherID])
+    let undo = try #require(batch)
+    let restored = try f.store.undoClearToday(windowId: "menus", undo: undo)
+    #expect(restored.spaces.first { $0.id == "space-work" }?.today.map(\.id) == before)
 }
 
 @Test @MainActor
