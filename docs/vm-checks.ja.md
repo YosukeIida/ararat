@@ -85,7 +85,6 @@ ScreenCaptureKitは報告専用であり，タイミングの計測時は `--ara
 ダウンロード先にはChromiumプロファイル内の一時ディレクトリを使う．
 
 C1と `--ararat-compositor=c2` でそれぞれ実行し，C1では分割ペイン，C2では単一ペインを確認する．
-ゲストで「視差効果を減らす」を有効にすると，開くときのアニメーションも検査する．
 結果には `_blank`，Shift＋`_blank`，Enter，会議リンク，コンテキストメニュー，通常タブのリンク，
 修飾キー付きのリンク，設定をオフにした状態での遷移を含む．リダイレクト，スクリプトによるクリックとポップアップ，
 ダウンロード，`window.close()`，ブラウザのフルスクリーン内でのPeek，
@@ -102,6 +101,17 @@ C1とC2の両方で[Peekのページ要求](research/peek.ja.md#peek内のペー
 カメラとマイクの要求には仮想デバイスを使う．
 どちらのコンポジターでも，Peekを開いたまま元タブにアラートが表示され，
 Returnで応答した後に同じPeekをEscで閉じられることを確認する．結果は `source_alert_reachable_during_peek` に記録する．
+
+リンクPeekの全項目を検査するには `--ararat-screen=peek` を使い，開くときのアニメーションだけを検査するには `--ararat-check=peek` を使う．
+
+`peek` と `all` のスイートでは，新規の一時パスと `--use-mock-keychain` を指定し，
+各コンポジターで `--ararat-check=peek` を2回実行する．対照の実行では，ゲストの
+「視差効果を減らす」をオフにする．結果には `reduce_motion_source` が `"system"`，
+`normal_motion_installs_open_animation` が `true` と記録される必要がある．
+`--ararat-peek-reduce-motion` を付けた実行では，`reduce_motion_source` が `"override"`，
+`reduce_motion_skips_open_animation` が `true` になる必要がある．このフラグを受け付けるのは，一時パスを検証する `--ararat-check=peek` のみである．
+どちらも実際にPeekを開き，`animateOpen` から戻った直後にカードのレイヤー上の `peek.open` の有無を記録する．
+レイヤーが接続されていない場合や，観測結果または必須の条件が欠けている場合は失敗とする．結果ファイルはコンポジターと実行条件ごとに分かれる．
 
 `focus_waits` は各フォーカス待ちの開始時と終了時の状態を記録する．
 `focus_at_timeout` は待機がタイムアウトした時点の状態を記録する．既定のスナップショットはキーウィンドウの有無を

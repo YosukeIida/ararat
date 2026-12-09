@@ -1,5 +1,37 @@
+import AppKit
 import Testing
 @testable import Ararat
+
+struct PeekOpeningMotionTests {
+    @Test func overrideRequiresTheFocusedPeekInvocation() {
+        let override = PeekCheck.reduceMotionArgument
+        #expect(PeekCheck.isFocused(["Ararat", "--ararat-check=peek", override]))
+        #expect(PeekCheck.isFocused(["Ararat", "--ararat-check=peek"]))
+        #expect(!PeekCheck.isFocused(["Ararat", override]))
+        #expect(!PeekCheck.isFocused(["Ararat", "--ararat-screen=peek", override]))
+        #expect(!PeekCheck.isFocused(["Ararat", "--ararat-check=peek", "--ararat-screen=peek", override]))
+        #expect(!PeekCheck.isFocused(["Ararat", "--ararat-check=peek", "--ararat-check=downloads", override]))
+        #expect(!PeekCheck.isFocused(["Ararat", "--", "--ararat-check=peek", override]))
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func samplesAnimationImmediatelyOnAnAttachedCard(reduceMotion: Bool) {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let window = NSWindow(contentRect: frame, styleMask: [], backing: .buffered, defer: false)
+        let card = PeekCard(frame: frame)
+        card.reduceOpeningMotion = { reduceMotion }
+        #expect(card.checkOpeningAnimation == nil)
+        window.contentView?.addSubview(card)
+        card.layoutSubtreeIfNeeded()
+
+        card.animateOpen(at: nil)
+        #expect(card.checkOpeningAnimation == !reduceMotion)
+
+        card.removeFromSuperview()
+        #expect(card.checkOpeningAnimation == nil)
+    }
+}
 
 struct PeekModelTests {
     private final class Preview {}

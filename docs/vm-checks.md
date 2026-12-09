@@ -142,8 +142,7 @@ fixture sites are `127.0.0.1` and `localhost`. The check uses a scratch
 download directory in the Chromium profile.
 
 Run once on C1 and once with `--ararat-compositor=c2` for the shared compositor's
-single-pane path. Enable Reduce Motion in the guest to include the opening
-animation assertion. Results include the `_blank`, Shift+`_blank`, Enter,
+single-pane path. The screen checks cover the `_blank`, Shift+`_blank`, Enter,
 meeting, context-menu, ordinary-tab, modifier, and disabled-switch routes.
 The check also exercises redirects, scripted clicks and popups, a download,
 `window.close()`, Peek in browser fullscreen, and Little Window Shift-click. The first Shift-click waits for the preview's
@@ -164,6 +163,20 @@ uses fake capture devices for the media request.
 Both compositors also check that a source-tab alert appears while Peek is
 open, can be answered with Return, and still allows the same Peek to close
 with Esc. The result is `source_alert_reachable_during_peek`.
+
+Use `--ararat-screen=peek` for the full Link Peek check and
+`--ararat-check=peek` to check only the opening animation.
+
+The `peek` and `all` suites also run `--ararat-check=peek` twice per compositor
+with fresh scratch paths and `--use-mock-keychain`. Leave the guest's Reduce
+Motion setting off for the normal-motion control. That run must report
+`reduce_motion_source: "system"` and `normal_motion_installs_open_animation: true`.
+The run with `--ararat-peek-reduce-motion` must report
+`reduce_motion_source: "override"` and `reduce_motion_skips_open_animation: true`.
+Only the scratch-guarded focused check accepts the override. Both runs open a
+real Peek and sample `peek.open` on its attached layer immediately after
+`animateOpen` returns. A missing sample or condition fails the check. Each
+compositor and motion setting has its own result file.
 
 `focus_waits` records the start and end of each focus wait.
 `focus_at_timeout` records the state when a wait times out. The default snapshot reports

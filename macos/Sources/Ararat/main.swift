@@ -65,11 +65,20 @@ if browserPerformance {
   MainActor.assumeIsolated { BrowserPerformanceCheck.hitches.start() }
 }
 
+if CommandLine.arguments.contains(PeekCheck.reduceMotionArgument), !PeekCheck.isFocused(CommandLine.arguments) {
+  fail("\(PeekCheck.reduceMotionArgument) requires --ararat-check=peek")
+}
+
 if CommandLine.arguments.contains(where: { ["--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=tab-switcher"].contains($0) }) {
   let args = CommandLine.arguments
+  let focusedPeek = PeekCheck.isFocused(args)
   let temporary = [NSTemporaryDirectory(), "/tmp"].map { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().path + "/" }
   func scratch(_ argument: String) -> Bool {
     guard let value = args.first(where: { $0.hasPrefix(argument) }).map({ String($0.dropFirst(argument.count)) }), !value.isEmpty else { return false }
+    if focusedPeek {
+      let name = String(argument.dropLast())
+      guard value.hasPrefix("/"), args.filter({ $0 == name || $0.hasPrefix(argument) }).count == 1 else { return false }
+    }
     let path = URL(fileURLWithPath: value).resolvingSymlinksInPath().path
     return temporary.contains { path.hasPrefix($0) }
   }
@@ -4798,7 +4807,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == PeekCheck.mode {
       if browserCheckPhase == 0 {
         browserCheckPhase = 1
-        Task { await PeekCheck.run(self, host: host) }
+        let args = CommandLine.arguments
+        let expectedReduceMotion = PeekCheck.isFocused(args) ? args.contains(PeekCheck.reduceMotionArgument) : nil
+        Task { await PeekCheck.run(self, host: host, expectedReduceMotion: expectedReduceMotion) }
       }
       return
     }
