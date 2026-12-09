@@ -9,7 +9,7 @@ import Testing
 func profileDeleteMarkersReportRenderedEnabledState() async throws {
     _ = NSApplication.shared
     let normal = WorkspaceProfile(directory: "Default", name: "Personal")
-    let other = WorkspaceProfile(directory: "Profile 1", name: "Work")
+    let other = WorkspaceProfile(directory: "Profile 1", name: "Personal")
     let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [normal])
     let adapter = WorkspaceAdapter(windowID: "profile-deletion-markers")
     let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
@@ -35,6 +35,9 @@ func profileDeleteMarkersReportRenderedEnabledState() async throws {
         return probe.profileDeleteEnabled(normal.directory) == true && probe.profileDeleteEnabled(other.directory) == true
     }
     #expect(probe.profileMarker("profile-delete-last-Default") == nil)
+    #expect(probe.renderedProfileLabel(normal.directory) == "Personal (Default)")
+    #expect(probe.renderedProfileLabel(other.directory) == "Personal (Profile 1)")
+    #expect(probe.renderedProfileLabel("missing") == nil)
     #expect(!window.isVisible)
 }
 

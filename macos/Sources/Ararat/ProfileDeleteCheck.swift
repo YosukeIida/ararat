@@ -14,7 +14,7 @@ final class ProfileDeleteCheck {
     private var serverError: String?
     private var conditions: [String: Bool] = [:]
     private var mouseEventNumber = 0
-    private var lastInput: [String: Any] = [:]
+    private var inputs: [[String: Any]] = []
     private var observations: [String: Any] = [:]
     private var onboarding: OnboardingWindowController?
     private var step = "setup"
@@ -60,15 +60,18 @@ final class ProfileDeleteCheck {
         var error: String?
         var resumedFrom: String?
         let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
-            guard let self, event.windowNumber == self.lastInput["window"] as? Int else { return event }
-            if event.type == .keyDown {
-                guard event.timestamp == self.lastInput["timestamp"] as? Double else { return event }
-                self.lastInput["delivered"] = true
-            } else {
-                guard event.eventNumber == self.lastInput["event_number"] as? Int else { return event }
-                self.lastInput[event.type == .leftMouseDown ? "down_observed" : "up_observed"] = true
-            }
-            self.trace("input observed \(self.lastInput)")
+            guard let self, let index = self.inputs.lastIndex(where: { record in
+                guard record["window"] as? Int == event.windowNumber else { return false }
+                if event.type == .keyDown {
+                    guard let time = record["timestamp"] as? Double else { return false }
+                    return record["key_code"] as? UInt16 == event.keyCode && abs(time - event.timestamp) < 0.000001
+                }
+                return record["event_number"] as? Int == event.eventNumber
+            }) else { return event }
+            let observed = event.type == .keyDown ? "key_observed" : (event.type == .leftMouseDown ? "down_observed" : "up_observed")
+            self.inputs[index][observed] = true
+            self.inputs[index]["observed_responder"] = event.window?.firstResponder.map { NSStringFromClass(type(of: $0)) }
+            self.trace("input observed \(self.inputs[index])")
             return event
         }
         defer { if let monitor { NSEvent.removeMonitor(monitor) } }
@@ -132,41 +135,41 @@ final class ProfileDeleteCheck {
                 _ = try store.renameProfile(windowId: runtime.windowID, directory: directory, name: label)
             }
         }
-        try await wait("three profile cards") { probe?.profiles.count == 3 && probe?.profileMarker("profile-delete-" + uncreated) != nil }
+        let targetName = try require(snapshot.profiles.first { $0.directory == target }?.name, "target profile name")
+        let expectedTitles = [targetName, "\(label) (\(survivor))", "\(label) (\(uncreated))"]
+        try await wait("three profile cards") {
+            probe?.profiles.count == 3 && [target, survivor, uncreated].map { probe?.renderedProfileLabel($0) } == expectedTitles
+        }
         try await wait("space refusal") {
             let reason = probe?.profileMarker("profile-delete-spaces-" + target)
             return probe?.profileDeleteEnabled(target) == false && reason?.frame.isEmpty == false
                 && reason?.text?.contains(originalSpace.title) == true
         }
         try record("spaces_refused", refuses(target))
-        try record("duplicate_profile_cards", [survivor, uncreated].allSatisfy {
-            probe?.profileDeleteLabel($0) == "\(label) (\($0))"
-        })
+        try record("duplicate_profile_cards", true)
         try await settingsPane("extensions")
-        try await wait("extension selector includes profiles without spaces") {
-            Set(probe?.extensionProfiles ?? []) == Set([target, survivor, uncreated])
-                && probe?.marker(SettingsModel.extensionsProfileMenuMarker)?.isEmpty == false
-        }
+        try await checkExtensionMenu("before deletion", directories: [target, survivor, uncreated], titles: expectedTitles)
         try record("extensions_include_uncreated", !profileExists(uncreated))
 
         try await settingsPane("profiles")
         try await clickMarker("profile-new-space-" + target)
         let createSheet = try await sheet("new Space sheet")
-        try await clickMarker("profile-space-name", in: createSheet)
-        try await wait("Space name field focused") {
-            createSheet.isKeyWindow && (createSheet.firstResponder as? NSTextView)?.isFieldEditor == true
+        let field = try await clickMarker("profile-space-name", in: createSheet, type: NSTextField.self)
+        try await Self.enterText(survivorSpaceName, field: field, in: createSheet, label: "Space name", send: key) { name, ready in
+            try await self.wait(name) { ready() }
         }
-        try key(survivorSpaceName, code: 1, in: createSheet)
-        try await wait("Space name entered") { (createSheet.firstResponder as? NSTextView)?.string == survivorSpaceName }
         try await clickMarker("profile-create-space", in: createSheet)
         try await wait("survivor Space created without switching") {
             snapshot.spaces.contains { $0.title == survivorSpaceName && $0.profileName == survivor }
                 && snapshot.shownSpaceId == originalSpace.id && window?.attachedSheet == nil
+                && probe?.profileMarker("profile-delete-spaces-" + survivor)?.text?.contains(survivorSpaceName) == true
         }
         let keep = try require(snapshot.spaces.first { $0.profileName == survivor }, "survivor Space").id
         try record("space_created_in_survivor", true)
         try await clickMarker("profile-manage-spaces-" + target)
-        try await wait("Manage Spaces opened") { probe?.pageID == "spaces" }
+        try await wait("Manage Spaces opened") {
+            probe?.pageID == "spaces" && probe?.profileMarker(SettingsModel.spaceIconMarker(keep))?.frame.isEmpty == false
+        }
 
         try edit { store in
             for (directory, title) in [(target, "Target archive"), (survivor, "Survivor archive")] {
@@ -182,7 +185,11 @@ final class ProfileDeleteCheck {
         try seedRules()
 
         try await confirm(uncreated, cancelWithReturn: true)
-        try record("return_cancels", snapshot.profiles.contains { $0.directory == uncreated } && deletion.state == .idle)
+        try await wait("Cancel keeps the uncreated profile card") {
+            snapshot.profiles.contains { $0.directory == uncreated } && deletion.state == .idle
+                && probe?.renderedProfileLabel(uncreated) == expectedTitles[2] && probe?.profileDeleteEnabled(uncreated) == true
+        }
+        try record("return_cancels", true)
         try await confirm(uncreated)
         try await outcome(.deleted(uncreated))
         try record("uncreated_deleted", !profileExists(uncreated) && !snapshot.profiles.contains { $0.directory == uncreated })
@@ -214,7 +221,9 @@ final class ProfileDeleteCheck {
         try await wait("target password store ready") { try await passwordRows(stalePasswords) != nil }
         try await confirm(target, rules: 3)
         if fixture.scenario == .live {
-            try await wait("download holds deletion again") { deletion.state == .running(target, .downloads) }
+            try await wait("download holds deletion again") {
+                deletion.state == .running(target, .downloads) && probe?.profileMarker("profile-delete-cancel-" + target)?.enabled == true
+            }
             server.finishProfileDeleteDownload()
             try await wait("beforeunload after download") { deletion.state == .running(target, .beforeUnload) }
             try await answerBeforeUnload(stay: false)
@@ -302,6 +311,58 @@ final class ProfileDeleteCheck {
         try record("download_wait_cancelled", targetPopup.checkInProgressDownloadCount() == 1 && runtime.isRegisteredProfile(target))
     }
 
+    private func checkExtensionMenu(_ stage: String, directories: [String], titles: [String]) async throws {
+        let id = SettingsModel.extensionsProfileMenuMarker
+        try await wait("Extensions selector ready " + stage) {
+            probe?.extensionProfiles.sorted() == directories.sorted() && probe?.profileControlPoint(id) != nil
+        }
+        let probe = try require(probe, "Extensions probe")
+        let document = try require(probe.detailScrollView?.documentView, "Extensions detail document")
+        try record("extension_menu_post_access", CheckWindowWait.canPostHID())
+        let targetWindow = try require(window, "Extensions window")
+        let selection = probe.extensionProfile
+        mouseEventNumber += 1
+        var observedTitles: [String]?
+        try await Self.readTrackingMenu(click: {
+            guard probe.pressMarker(id, within: document, eventNumber: mouseEventNumber, trace: { hit in
+                observations["extension_menu_hit_" + stage] = hit
+                trace("Extensions selector \(stage) hit \(hit)")
+            }) else { throw ProfileDeleteFixture.Failure("Extensions selector hit " + stage) }
+            inputs.append(["target": id, "source": "HID mouse", "event_number": mouseEventNumber,
+                           "window": targetWindow.windowNumber, "down_observed": false, "up_observed": false])
+        }, observed: { items in
+            observedTitles = items
+            self.observations["extension_menu_items_" + stage] = items
+            self.trace("Extensions menu \(stage) items \(items)")
+        }, waitForEnd: { ended in
+            try await self.wait("Extensions menu tracking ended " + stage) { ended() }
+        })
+        try record("Extensions menu " + stage, observedTitles?.sorted() == titles.sorted() && probe.extensionProfile == selection)
+    }
+
+    static func readTrackingMenu(click: () throws -> Void, observed: @escaping ([String]) -> Void,
+                                 waitForEnd: (() -> Bool) async throws -> Void) async throws {
+        let center = NotificationCenter.default
+        var tracking: ObjectIdentifier?
+        var ended = false
+        let begin = center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { notification in
+            MainActor.assumeIsolated {
+                guard tracking == nil, let menu = notification.object as? NSMenu else { return }
+                tracking = ObjectIdentifier(menu)
+                observed(menu.items.filter { !$0.isSeparatorItem && !$0.isHidden }.map(\.title))
+                RunLoop.main.perform(inModes: [.eventTracking]) { MainActor.assumeIsolated { menu.cancelTracking() } }
+            }
+        }
+        let end = center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { notification in
+            MainActor.assumeIsolated {
+                if let menu = notification.object as? NSMenu, ObjectIdentifier(menu) == tracking { ended = true }
+            }
+        }
+        defer { center.removeObserver(begin); center.removeObserver(end) }
+        try click()
+        try await waitForEnd { ended }
+    }
+
     private func verifyDeletion() async throws {
         try await wait("Default unregistered and disk directory removed", timeout: 38) {
             deletion.pending == nil && !profileExists(target)
@@ -320,9 +381,7 @@ final class ProfileDeleteCheck {
                 && probe?.profileMarker("profile-delete-" + target) == nil && probe?.profileMarker("profile-delete-" + uncreated) == nil
         }
         try await settingsPane("extensions")
-        try await wait("Extensions removes both deleted IDs") {
-            probe?.extensionProfiles == [survivor] && probe?.marker(SettingsModel.extensionsProfileMenuMarker)?.isEmpty == false
-        }
+        try await checkExtensionMenu("after deletion", directories: [survivor], titles: [label])
         try record("settings_lists_cleaned", true)
         window?.close()
     }
@@ -348,10 +407,14 @@ final class ProfileDeleteCheck {
             return bar.controller.isOpen && bar.panel.isKeyWindow && bar.panel.firstResponder === editor
         }
         let bar = try require(runtime.commandPresenter, "search command bar")
-        try key(query, code: 35, in: bar.panel)
+        try await Self.enterText(query, field: bar.view.field, in: bar.panel, label: "search query", send: key) { name, ready in
+            try await self.wait(name) { ready() }
+        }
         try await wait("search command ready") {
             let command = bar.controller
-            return command.query == query && command.result.rows.indices.contains(command.selectedIndex)
+            let selectedTitle = bar.view.renderedSelectedTitle
+            observations["rendered_search_selection"] = selectedTitle as Any? ?? NSNull()
+            return selectedTitle == query && command.query == query && command.result.rows.indices.contains(command.selectedIndex)
                 && command.result.rows[command.selectedIndex].target == .searchTerms(terms: query)
         }
         try key("\r", code: 36, in: bar.panel)
@@ -393,21 +456,30 @@ final class ProfileDeleteCheck {
         func click(_ id: String) async throws {
             try await clickButton(id, in: importWindow) { $0.identifier?.rawValue == id }
         }
-        try await wait("import welcome") { model.stage == .welcome && importWindow.isKeyWindow }
+        let rendered = try require(controller.checkProbe(), "rendered import window")
+        try await wait("import welcome") { model.stage == .welcome && importWindow.isKeyWindow && rendered.title == "Welcome to Ararat" }
         try await click("onboarding-next")
-        try await wait("import source") { model.stage == .source }
+        try await wait("import source") { model.stage == .source && rendered.frame("onboarding-source-arc")?.isEmpty == false }
         try await click("onboarding-next")
-        try await wait("data-only choices ready") { model.stage == .whatToImport && model.canImport }
+        try await wait("data-only choices ready") {
+            model.stage == .whatToImport && model.canImport && Set(rendered.importChoices) == Set(OnboardingImportChoice.allCases.map(\.rawValue))
+        }
         try record("data_import_choices_opened", true)
         for choice in [OnboardingImportChoice.workspace, .passwords] where model.importChoices.contains(choice) {
             try await click("onboarding-choice-" + choice.rawValue)
-            try await wait("unchecked " + choice.rawValue) { !model.importChoices.contains(choice) }
+            try await wait("unchecked " + choice.rawValue) {
+                !model.importChoices.contains(choice) && buttons(in: importWindow).contains {
+                    $0.identifier?.rawValue == "onboarding-choice-" + choice.rawValue && $0.state == .off
+                }
+            }
         }
         try await wait("history alone selected") { model.importChoices == [.history] }
         try await click("onboarding-next")
-        try await wait("data-only import prepared") { model.stage == .defaultBrowser }
+        try await wait("data-only import prepared") { model.stage == .defaultBrowser && rendered.frame("onboarding-not-now")?.isEmpty == false }
         try await click("onboarding-not-now")
-        try await wait("data-only import finished") { model.stage == .done }
+        try await wait("data-only import finished") {
+            model.stage == .done && rendered.frame("onboarding-line-profile-skipped-" + target)?.isEmpty == false
+        }
         try record("data_only_submitted", model.importChoices == [.history])
         try record("data_only_no_recreation", model.lines.contains { $0.id == "profile-skipped-" + target } && absent())
         controller.close()
@@ -502,6 +574,10 @@ final class ProfileDeleteCheck {
         }
         try await clickMarker("profile-delete-" + directory)
         let alert = try await sheet("delete confirmation \(directory)")
+        try await wait("default Cancel ready " + directory) {
+            alert.isKeyWindow && alert.defaultButtonCell?.title == "Cancel" && alert.defaultButtonCell?.isEnabled == true
+                && buttons(in: alert).contains { $0.title == "Delete Profile" && $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
+        }
         let text = alert.contentView.map(textValues) ?? []
         let profile = try require(snapshot.profiles.first { $0.directory == directory }, "confirmation profile")
         try record("confirmation_" + directory, text.contains { $0.contains("Delete profile ‘\(profile.name)’") }
@@ -513,7 +589,7 @@ final class ProfileDeleteCheck {
         } else {
             try await clickButton("Delete Profile " + directory, in: alert) { $0.title == "Delete Profile" }
         }
-        try await wait("confirmation dismissed") { window?.attachedSheet == nil }
+        try await wait("confirmation dismissed " + directory) { alert.isVisible == false && window?.attachedSheet !== alert }
     }
 
     private func textValues(_ view: NSView) -> [String] {
@@ -539,11 +615,34 @@ final class ProfileDeleteCheck {
         }
     }
 
-    private func clickMarker(_ id: String, in sheet: NSWindow? = nil) async throws {
+    @discardableResult
+    private func clickMarker<T: NSControl>(_ id: String, in sheet: NSWindow? = nil, type: T.Type = NSButton.self) async throws -> T {
+        var control: T?
         try await wait("click " + id) {
-            guard let target = sheet ?? window, let point = probe?.profileControlPoint(id, in: sheet) else { return false }
-            return click(id, point: point, in: target)
+            guard let target = sheet ?? window, let point = probe?.profileControlPoint(id, in: sheet),
+                  let marker = probe?.profileMarker(id, in: sheet), let root = target.contentView else { return false }
+            let actual = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
+            observations["marker_hit"] = ["id": id, "point": [point.x, point.y],
+                                           "hit": actual.map { NSStringFromClass(Swift.type(of: $0)) } ?? "none"]
+            guard let hit = Self.hitControl(type, at: point, markerSize: marker.frame.size, in: root) else { return false }
+            control = hit
+            return click(id, point: point, in: target, control: hit)
         }
+        return try require(control, id)
+    }
+
+    static func hitControl<T: NSControl>(_ type: T.Type, at point: NSPoint, markerSize: NSSize, in root: NSView) -> T? {
+        let marker = NSRect(x: point.x - markerSize.width / 2, y: point.y - markerSize.height / 2,
+                            width: markerSize.width, height: markerSize.height)
+        var view = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
+        while let current = view {
+            if let control = current as? T {
+                let center = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
+                return control.isEnabled && marker.contains(center) ? control : nil
+            }
+            view = current.superview
+        }
+        return nil
     }
 
     private func buttons(in window: NSWindow) -> [NSButton] {
@@ -561,18 +660,45 @@ final class ProfileDeleteCheck {
         }
     }
 
-    private func click(_ label: String, point: NSPoint, in window: NSWindow, control: NSView? = nil) -> Bool {
+    private func click(_ label: String, point: NSPoint, in window: NSWindow, control: NSView) -> Bool {
         guard window.isVisible, window.isKeyWindow, let root = window.contentView,
               let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point) else { return false }
         let timestamp = ProcessInfo.processInfo.systemUptime
         mouseEventNumber += 1
-        lastInput = ["target": label, "source": "AppKit mouse", "window": window.windowNumber, "timestamp": timestamp,
+        observations["hit_test"] = ["target": label, "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)),
+                                    "control": NSStringFromClass(type(of: control))]
+        guard hit === control || hit.isDescendant(of: control) else { return false }
+        inputs.append(["target": label, "source": "AppKit mouse", "window": window.windowNumber, "timestamp": timestamp,
                      "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)), "event_number": mouseEventNumber,
-                     "down_observed": false, "up_observed": false]
-        if let control, hit !== control && !hit.isDescendant(of: control) { return false }
-        trace("input \(lastInput)")
+                     "down_observed": false, "up_observed": false])
+        trace("input \(inputs[inputs.count - 1])")
         return SettingsCheckProbe.clickWindowPoint(point, enqueue: true, in: window, timestamp: timestamp, eventNumber: mouseEventNumber)
     }
+
+    static func enterText(_ text: String, field: NSTextField, in window: NSWindow, label: String,
+                          send: (String, UInt16, NSWindow, NSEvent.ModifierFlags) throws -> Void,
+                          wait: (String, () -> Bool) async throws -> Void) async throws {
+        var prefix = ""
+        for character in text {
+            try await wait("\(label) focused before character \(prefix.count + 1)") {
+                guard let editor = field.currentEditor() else { return false }
+                return window.isKeyWindow && field.window === window && window.firstResponder === editor && editor.string == prefix
+            }
+            guard let code = fixtureKeyCodes[character.lowercased()] else {
+                throw ProfileDeleteFixture.Failure("Unsupported fixture character: \(character)")
+            }
+            try send(String(character), code, window, character.isUppercase ? .shift : [])
+            prefix.append(character)
+            try await wait("\(label) rendered character \(prefix.count)") {
+                field.currentEditor()?.string == prefix && field.stringValue == prefix
+            }
+        }
+    }
+
+    private static let fixtureKeyCodes: [String: UInt16] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "x": 7, "c": 8, "v": 9, "e": 14, "r": 15,
+        "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, " ": 49
+    ]
 
     private func key(_ characters: String, code: UInt16, in window: NSWindow, flags: NSEvent.ModifierFlags = []) throws {
         let timestamp = ProcessInfo.processInfo.systemUptime
@@ -580,9 +706,9 @@ final class ProfileDeleteCheck {
               let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: timestamp,
                 windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
                 isARepeat: false, keyCode: code) else { throw ProfileDeleteFixture.Failure("Key target unavailable: \(code)") }
-        lastInput = ["target": NSStringFromClass(type(of: responder)), "source": "AppKit key", "window": window.windowNumber,
-                     "timestamp": timestamp, "key_code": code, "modifiers": flags.rawValue, "delivered": false]
-        trace("input \(lastInput)")
+        inputs.append(["target": NSStringFromClass(type(of: responder)), "source": "AppKit key", "window": window.windowNumber,
+                     "timestamp": event.timestamp, "key_code": code, "characters": characters, "modifiers": flags.rawValue, "key_observed": false])
+        trace("input \(inputs[inputs.count - 1])")
         NSApp.postEvent(event, atStart: false)
     }
 
@@ -593,13 +719,14 @@ final class ProfileDeleteCheck {
                   key !== window, key !== host.window(), key.isVisible else { return false }
             let choices = buttons(in: key).filter { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
             guard choices.contains(where: { $0.title == "Leave" }),
-                  choices.contains(where: { $0.keyEquivalent == "\u{1b}" }) else { return false }
+                  choices.contains(where: { $0.title == "Cancel" && $0.keyEquivalent == "\u{1b}" }) else { return false }
             alert = key
             return true
         }
         try await clickButton(stay ? "Stay on Page" : "Leave Page", in: require(alert, "beforeunload dialog")) {
-            stay ? $0.keyEquivalent == "\u{1b}" : $0.title == "Leave"
+            stay ? ($0.title == "Cancel" && $0.keyEquivalent == "\u{1b}") : $0.title == "Leave"
         }
+        try await wait(stay ? "Stay dismissed beforeunload" : "Leave dismissed beforeunload") { alert?.isVisible == false }
     }
 
     private func sheet(_ name: String) async throws -> NSWindow {
@@ -610,7 +737,14 @@ final class ProfileDeleteCheck {
     private func outcome(_ expected: ProfileDeletion.State) async throws {
         try await wait("deletion outcome \(expected)", timeout: 38) {
             if case .failed(_, let reason) = deletion.state { throw ProfileDeleteFixture.Failure(reason) }
-            return deletion.state == expected
+            guard deletion.state == expected else { return false }
+            switch expected {
+            case .cancelled(let directory), .deleted(let directory):
+                let marker = probe?.profileMarker("profile-deletion-status-" + directory)
+                return marker?.frame.isEmpty == false && marker?.text == (expected == .cancelled(directory)
+                    ? "Profile deletion was canceled. No profile data was deleted." : "Profile deleted.")
+            default: return true
+            }
         }
     }
 
@@ -725,7 +859,7 @@ final class ProfileDeleteCheck {
     private func diagnosticSnapshot() -> [String: Any] {
         let settingsProbe = probe
         let attachedSheet = window?.attachedSheet
-        let ids = ["profile-delete-", "profile-delete-last-", "profile-delete-spaces-", "profile-new-space-",
+        let ids = ["profile-deletion-status-", "profile-delete-", "profile-delete-last-", "profile-delete-spaces-", "profile-new-space-",
                    "profile-manage-spaces-", "profile-delete-cancel-"].flatMap { prefix in
             [target, survivor, uncreated].map { prefix + $0 }
         }
@@ -742,10 +876,12 @@ final class ProfileDeleteCheck {
          "profiles": snapshot.profiles.map(\.directory), "chromium_profiles": chromiumDirectories()?.sorted() ?? [],
          "profile_directories_on_disk": [target, survivor, uncreated].filter(profileExists),
          "settings_profiles": settingsProbe?.profiles.map(\.directory) ?? [], "extension_profiles": settingsProbe?.extensionProfiles ?? [],
-         "spaces": snapshot.spaces.map(\.profileName), "windows": NSApp.windows.filter(\.isVisible).map(\.title),
+         "card_headings": [target, survivor, uncreated].map { settingsProbe?.renderedProfileLabel($0) as Any? ?? NSNull() },
+         "space_titles": snapshot.spaces.map(\.title), "spaces": snapshot.spaces.map(\.profileName), "windows": NSApp.windows.filter(\.isVisible).map(\.title),
          "host": host.checkProfileState(), "settings": settingsProbe?.pageID ?? "", "markers": markers,
-         "key_window": key?.title as Any? ?? NSNull(), "key_buttons": key.map { buttons(in: $0).map(\.title) } ?? [],
-         "last_input": lastInput, "observations": observations,
+         "default_button": attachedSheet?.defaultButtonCell?.title ?? "", "import_title": onboarding?.checkProbe()?.title ?? "",
+         "import_report": onboarding?.checkProbe()?.reportLines ?? [], "key_window": key?.title as Any? ?? NSNull(), "key_buttons": key.map { buttons(in: $0).map(\.title) } ?? [],
+         "last_input": inputs.last ?? [:], "inputs": inputs, "observations": observations,
          "requests": server.profileDeleteRequests(), "page_events": server.peekRouteRequests(), "searches": search.searches,
          "command_bar": runtime.commandBarCheckDiagnostics(), "onboarding": onboarding?.checkProbe()?.stageName ?? "",
          "import_choices": onboarding?.model.importChoices.map(\.rawValue).sorted() ?? [],

@@ -142,6 +142,11 @@ public final class SettingsCheckProbe: NSObject {
         case (.popUpButton, "Default destination"): markerID = "atc-default-destination"
         default: return false
         }
+        return pressMarker(markerID, trace: trace)
+    }
+
+    public func pressMarker(_ markerID: String, within document: NSView? = nil, eventNumber: Int? = nil,
+                            trace: ([String: Any]) -> Void) -> Bool {
         // Why not AXPress: SwiftUI's in-process accessibility children are empty in the VM.
         guard let content, let markerView = views(content).first(where: { $0.identifier?.rawValue == markerID }),
               let rect = marker(markerID), rect.width > 0, rect.height > 0,
@@ -156,10 +161,19 @@ public final class SettingsCheckProbe: NSObject {
         diagnostics["posted_point"] = ["x": location.x, "y": location.y]
         diagnostics["detail_scroll_offset"] = detailScrollOffset as Any? ?? NSNull()
         trace(diagnostics)
+        if let document {
+            let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+            guard window.isKeyWindow, markerView.isDescendant(of: document),
+                  hit === document || hit?.isDescendant(of: document) == true else { return false }
+        }
         guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: location, mouseButton: .left),
               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: location, mouseButton: .left) else { return false }
         down.setIntegerValueField(.mouseEventClickState, value: 1)
         up.setIntegerValueField(.mouseEventClickState, value: 1)
+        if let eventNumber {
+            down.setIntegerValueField(.mouseEventNumber, value: Int64(eventNumber))
+            up.setIntegerValueField(.mouseEventNumber, value: Int64(eventNumber))
+        }
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
         return true
@@ -182,7 +196,10 @@ public final class SettingsCheckProbe: NSObject {
     public func openSpacesPane() { model.navigate(.spaces) }
     public func openProfilesPane() { model.navigate(.profiles) }
     public var profiles: [WorkspaceProfile] { model.snapshot.profiles }
-    public func profileDeleteLabel(_ directory: String) -> String { model.profileLabel(directory) }
+    public func renderedProfileLabel(_ directory: String) -> String? {
+        guard let heading = profileMarker("profile-card-" + directory + "-heading"), !heading.frame.isEmpty else { return nil }
+        return heading.text
+    }
     public var profileDeletionState: SettingsProfileDeletionState { model.profileDeletionState }
 
     public func profileDeleteEnabled(_ directory: String) -> Bool? {

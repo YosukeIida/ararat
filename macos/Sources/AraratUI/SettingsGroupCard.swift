@@ -41,7 +41,7 @@ struct SettingsGroupHeading: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, SettingsMetrics.groupHeadingInset)
-            .background { if let marker { SettingsMarker(id: marker) } }
+            .background { if let marker { SettingsMarker(id: marker, text: title) } }
     }
 }
 

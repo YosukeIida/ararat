@@ -4,7 +4,72 @@ import Foundation
 import Testing
 @testable import Ararat
 
+private final class ProfileDeleteTextWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
+private final class ProfileDeleteTrackingMenu: NSMenu {
+    override func cancelTracking() {
+        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: self)
+    }
+}
+
 struct ProfileDeleteFixtureTests {
+    @Test @MainActor func readsVisibleMenuItemsAndWaitsForThatMenuToClose() async throws {
+        let center = NotificationCenter.default
+        for titles in [["Default", "Work (Profile 1)", "Work (Profile 2)"], ["Work"]] {
+            let menu = ProfileDeleteTrackingMenu()
+            for title in titles { menu.addItem(withTitle: title, action: nil, keyEquivalent: "") }
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Hidden", action: nil, keyEquivalent: "").isHidden = true
+            var captured: [String]?
+            try await ProfileDeleteCheck.readTrackingMenu(click: {
+                center.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            }, observed: { captured = $0 }, waitForEnd: { ended in
+                center.post(name: NSMenu.didEndTrackingNotification, object: NSMenu())
+                #expect(!ended())
+                func processTrackingEvents() { _ = RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.02)) }
+                let deadline = Date(timeIntervalSinceNow: 1)
+                while !ended() && Date() < deadline {
+                    processTrackingEvents()
+                }
+                #expect(ended())
+            })
+            #expect(captured == titles)
+        }
+    }
+
+    @Test @MainActor func typesEachFixtureCharacterIntoTheFocusedRenderedField() async throws {
+        _ = NSApplication.shared
+        let window = ProfileDeleteTextWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 80),
+                                             styleMask: [.titled], backing: .buffered, defer: false)
+        let field = NSTextField(frame: NSRect(x: 8, y: 8, width: 290, height: 24))
+        let root = try #require(window.contentView)
+        root.addSubview(field)
+        let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+        #expect(ProfileDeleteCheck.hitControl(NSTextField.self, at: point, markerSize: field.bounds.size, in: root) === field)
+        #expect(ProfileDeleteCheck.hitControl(NSButton.self, at: point, markerSize: field.bounds.size, in: root) == nil)
+        let edge = field.convert(NSPoint(x: 12, y: 12), to: nil)
+        #expect(ProfileDeleteCheck.hitControl(NSTextField.self, at: edge, markerSize: NSSize(width: 6, height: 6), in: root) == nil)
+        field.isEnabled = false
+        #expect(ProfileDeleteCheck.hitControl(NSTextField.self, at: point, markerSize: field.bounds.size, in: root) == nil)
+        field.isEnabled = true
+        for text in ["Survivor Space", "profiledelete fixture"] {
+            window.makeFirstResponder(nil)
+            field.stringValue = ""
+            #expect(window.makeFirstResponder(field))
+            try await ProfileDeleteCheck.enterText(text, field: field, in: window, label: "fixture") { character, code, target, flags in
+                let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber, context: nil,
+                    characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code))
+                window.sendEvent(event)
+            } wait: { step, ready in
+                guard ready() else { throw ProfileDeleteFixture.Failure(step + " field=" + field.stringValue) }
+            }
+            #expect(field.stringValue == text)
+        }
+    }
+
     @Test @MainActor func failureCaptureWritesTheProfileDeleteViewTree() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let tree = path.appendingPathExtension("json")

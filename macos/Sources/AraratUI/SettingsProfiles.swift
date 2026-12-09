@@ -174,6 +174,7 @@ struct SettingsProfileDeletionBanner: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(model.profileLabel(directory))
                         Text(model.profileDeletionState.message)
+                            .background(SettingsMarker(id: "profile-deletion-status-" + directory, text: model.profileDeletionState.message))
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     switch model.profileDeletionState {
@@ -210,7 +211,7 @@ private struct SettingsProfileCard: View {
     }
 
     var body: some View {
-        SettingsGroupCard(heading: model.profileLabel(profile.directory)) {
+        SettingsGroupCard(heading: model.profileLabel(profile.directory), marker: "profile-card-" + profile.directory) {
             SettingsCardRow(first: true, hit: model.highlighted == nameRow,
                             marker: SettingsModel.rowMarker(nameRow)) {
                 Text("Profile name").frame(maxWidth: .infinity, alignment: .leading)
