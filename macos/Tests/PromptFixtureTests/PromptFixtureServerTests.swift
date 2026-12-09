@@ -59,6 +59,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/peek/route?case=blank", "'peek-blank' : 'peek-link'"),
         ("/peek/route?case=same", "navigator.sendBeacon('/peek/route-click?'"),
         ("/peek/route?case=meeting", "shift: event.shiftKey"),
+        ("/peek/route?case=redirect", "fields.set('user_activation', navigator.userActivation.isActive)"),
         ("/peek/shift", "mouseDownTarget, mouseDownCount"),
         ("/peek/beforeunload", "'peek-beforeunload:armed:' + mouseDownTarget"),
         ("/peek/layers", "id=\"resize\""),
@@ -111,11 +112,17 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
     let (popup, popupBody) = try await response("/peek/popup", host: "localhost")
     #expect(popup.statusCode == 200)
     #expect(popupBody.contains("if (window.opener) document.title += ':opener'"))
+    let (redirected, redirectedBody) = try await response("/peek/redirect", host: "localhost")
+    #expect(redirected.statusCode == 200)
+    #expect(redirected.url?.absoluteString == "http://127.0.0.1:\(port)/peek/redirected")
+    #expect(redirectedBody.contains("peek-preview"))
     #expect(server.peekRouteRequests().map { $0.lowercased() } == [
         "post \(clickPath) http/1.1 host: 127.0.0.1:\(port)",
         "get /peek/blank http/1.1 host: localhost:\(port)",
         "get /peek/same http/1.1 host: 127.0.0.1:\(port)",
         "get /peek/popup http/1.1 host: localhost:\(port)",
+        "get /peek/redirect http/1.1 host: localhost:\(port)",
+        "get /peek/redirected http/1.1 host: 127.0.0.1:\(port)",
     ])
 
     let (query, queryBody) = try await response("/autofill?submitted=address")

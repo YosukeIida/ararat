@@ -183,6 +183,16 @@ requests, the original and active strip tabs, any new tabs or windows, and
 the Peek URL and first paint. The meeting trace distinguishes plain and
 Shift-clicks.
 
+`redirect_route` waits for the source fixture's rendered title before clicking.
+It records the native click target, the link's trust, href and user activation,
+and any GETs for `/peek/redirect` and `/peek/redirected` with their Host headers.
+`peek_states` records observed changes in presentation, live ID, visible URL, title and
+first paint. The timeout includes these observations, the source and active
+tabs, and the source view's presentation state. The check requires the final
+URL and first paint in Peek, the original source tab to stay selected at its
+original URL, and the same tab count. It can pass when the 302 completes before
+the intermediate URL is observed.
+
 `popup_traces` records the ordinary-tab and Peek `window.open` checks.
 Both wait for the fixture to render after installing its click handler.
 The fixture title reports the `button#trigger` click, `isTrusted`,

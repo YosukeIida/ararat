@@ -54,6 +54,7 @@ final class PeekCheck {
                                                 "blank_routes": routeTraces.filter { ["blank", "shift-blank"].contains($0["case"] as? String ?? "") },
                                                 "same_site_route": routeTraces.first { $0["case"] as? String == "same" } as Any? ?? NSNull(),
                                                 "meeting_routes": routeTraces.filter { $0["case"] as? String == "meeting" },
+                                                "redirect_route": routeTraces.first { $0["case"] as? String == "redirect" } as Any? ?? NSNull(),
                                                 "popup_traces": popupTraces,
                                                 "resize_trace": resizeTrace as Any? ?? NSNull(),
                                                 "mouse_down_traces": mouseDownTraces,
@@ -449,6 +450,18 @@ final class PeekCheck {
             var beforeClick = focusSnapshot(window: window, tab: tab)
             var clickPoint: NSPoint?
             var clickHit: [String] = []
+            var peekStates: [[String: AnyHashable]] = []
+            func recordPeekState() {
+                let preview = runtime.peek.checkPresented
+                var state: [String: AnyHashable] = ["presented": preview != nil]
+                if let preview {
+                    state["live"] = preview.liveId
+                    state["url"] = preview.url
+                    state["title"] = preview.title
+                    state["painted"] = preview.readyForFocus
+                }
+                if peekStates.last != state { peekStates.append(state) }
+            }
             func snapshot() -> [String: Any] {
                 let strip = tabs(host)
                 let active = strip.first { $0.itemId != nil && $0.itemId == host.activeItemId() }
@@ -475,6 +488,11 @@ final class PeekCheck {
                 result["click_point"] = clickPoint.map { ["x": $0.x, "y": $0.y] } as Any? ?? NSNull()
                 result["click_hit"] = clickHit
                 result["fixture_requests"] = Array(fixtureServer.peekRouteRequests().dropFirst(requestCount))
+                if name == "redirect" {
+                    recordPeekState()
+                    result["peek_states"] = peekStates
+                    result["source_presentation"] = host.checkPagePresentation(tab.liveId)
+                }
                 return result
             }
             defer { routeTraces.append(snapshot()) }
@@ -483,12 +501,19 @@ final class PeekCheck {
             }
             beforeClick = focusSnapshot(window: window, tab: tab)
             beforeClick["title"] = tab.title
+            if name == "redirect" {
+                beforeClick["source_presentation"] = host.checkPagePresentation(tab.liveId)
+                recordPeekState()
+            }
             if let point = tab.view.map({ pagePoint($0, y: 70) }) {
                 clickPoint = point
                 clickHit = hitChain(from: nativeHit(at: point, in: window))
             }
             try click(tab.view, y: 70, flags: flags, trace: step)
-            try await wait(milestone, onTimeout: snapshot) { ready() }
+            try await wait(milestone, onTimeout: snapshot) {
+                if name == "redirect" { recordPeekState() }
+                return ready()
+            }
             if name == "same" || name == "meeting" {
                 try await wait("\(step) trusted link click recorded", onTimeout: snapshot) {
                     fixtureServer.peekRouteRequests().dropFirst(requestCount).contains {
@@ -631,7 +656,17 @@ final class PeekCheck {
             runtime.popups.count == popupCount
         }
 
-        try await open(base + "redirected", from: fixture("redirect"))
+        let redirect = try await fixture("redirect")
+        let redirectSource = redirect.url
+        let redirectTabCount = tabs(host).count
+        let redirectedURL = base + "redirected"
+        try await traceClick("redirect", from: redirect, to: redirectedURL,
+                             milestone: "redirect Peek shows \(redirectedURL) and reaches first paint") {
+            runtime.peek.checkPresented?.url == redirectedURL && runtime.peek.checkPresented?.readyForFocus == true
+        }
+        guard host.activeItemId() == redirect.itemId, redirect.url == redirectSource, tabs(host).count == redirectTabCount else {
+            throw CheckError(description: "Peek changed the source or strip for \(redirectedURL)")
+        }
         conditions["redirect_stays_in_peek"] = true
         try await dismiss()
 

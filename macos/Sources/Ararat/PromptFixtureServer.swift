@@ -181,11 +181,12 @@ final class PromptFixtureServer {
         link.href = '/peek/' + mode
         if (mode === 'layers') observeFocus('peek-link', link)
       }
-      if (mode === 'blank' || mode === 'shift-blank' || mode === 'same' || mode === 'meeting') {
+      if (mode === 'blank' || mode === 'shift-blank' || mode === 'same' || mode === 'meeting' || mode === 'redirect') {
         observeFocus(link.target === '_blank' ? 'peek-blank' : 'peek-link', link)
         document.addEventListener('click', event => {
           const fields = new URLSearchParams({mode, target: event.target.id || event.target.localName,
             trusted: event.isTrusted, href: link.href, disposition: link.target, shift: event.shiftKey})
+          if (mode === 'redirect') fields.set('user_activation', navigator.userActivation.isActive)
           navigator.sendBeacon('/peek/route-click?' + fields)
         }, true)
       }
@@ -312,7 +313,7 @@ final class PromptFixtureServer {
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
         if ["/peek/blank", "/peek/shift-blank", "/peek/same", "/peek/route-click"].contains(path) ||
-            (path == "/peek/popup" && line.hasPrefix("GET ")) {
+            (line.hasPrefix("GET ") && ["/peek/popup", "/peek/redirect", "/peek/redirected"].contains(path)) {
           let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
           self.peekRouteTraffic.append("\(line) \(host)")
         }
