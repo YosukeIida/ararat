@@ -9888,12 +9888,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard row("dock")?.parentId == other.pinnedId, sidebar.organizeCheckIdle else { return }
       organizeConditions["dock_no_switch"] = current.shownSpaceId == space.id && sidebar.spaceShown == current.spaces.firstIndex(where: { $0.id == space.id })
       FileHandle.standardError.write(Data("ararat-trace: organize phase 5 dock-no-switch shown=\(current.shownSpaceId ?? "nil") sidebar_index=\(sidebar.spaceShown) expected_index=\(current.spaces.firstIndex(where: { $0.id == space.id }) ?? -1) target_parent=\(row("dock")?.parentId ?? "nil")\n".utf8))
-      guard sidebar.organizeCheckBegin(id: "organize-outer", destination: "today") else { return }
+      guard sidebar.organizeCheckBegin(id: "organize-refused", destination: "today") else { return }
       organizeConditions["folder_drag_refused"] = !sidebar.organizeCheckDragging
       guard sidebar.organizeCheckEnd() else { return }
       browserCheckPhase = 6
     case 6:
-      organizeConditions["folder_drag_refused"] = organizeConditions["folder_drag_refused"] == true && space.pinned.contains { $0.id == "organize-outer" && $0.parentId == space.pinnedId }
+      organizeConditions["folder_drag_refused"] = organizeConditions["folder_drag_refused"] == true && space.pinned.contains { $0.id == "organize-refused" && $0.parentId == space.pinnedId }
       guard sidebar.organizeCheckIdle, begin("cancel", "organize-inner") else { return }
       organizeCancelStarted = sidebar.organizeCheckDragging
       guard sidebar.organizeCheckEnd(cancel: true) else { return }
