@@ -135,8 +135,9 @@ enum BrowserPerformanceCheck {
                 throw Failed(endpoint: "launch timestamp")
             }
             let launch = now - (Date().timeIntervalSince1970 - launched)
-            func observe(_ endpoint: String, from start: TimeInterval, _ fields: [String: Any] = [:]) async {
-                let end = now
+            func observe(_ endpoint: String, from start: TimeInterval, _ fields: [String: Any] = [:],
+                         through pageReady: TimeInterval? = nil) async {
+                let end = pageReady ?? now
                 var sample = fields
                 sample["endpoint"] = endpoint
                 sample["ms"] = (end - start) * 1_000
@@ -195,6 +196,8 @@ enum BrowserPerformanceCheck {
                     }
                     let keyboard = (index + pass) % 2 == 0
                     if keyboard { try await ensureKeyWindow() }
+                    let before = host.checkTabSyncCounts()
+                    runtime.keyboardSelectionMark = runtime.keyboardCommandTx
                     let start = now
                     if keyboard {
                         runtime.keyboardSend(host, command: "", key: String(slot + 1), code: digitCodes[slot],
@@ -204,8 +207,21 @@ enum BrowserPerformanceCheck {
                     }
                     guard let id = space.today.first?.id else { throw Failed(endpoint: "space tab") }
                     try await wait("space \(space.id)") { page(id) != nil }
-                    await observe(index == 0 && pass == 1 ? "return_320" : "space_switch", from: start,
-                                  ["pass": pass + 1, "input": keyboard ? "keyboard" : "dock", "rows": space.today.count])
+                    let pageReady = now
+                    try await wait("selection reply for \(id)") { runtime.keyboardSelectionSettled(id) }
+                    var fields: [String: Any] = ["pass": pass + 1, "input": keyboard ? "keyboard" : "dock",
+                                                 "space_slot": slot + 1, "rows": space.today.count]
+                    if keyboard {
+                        let after = host.checkTabSyncCounts()
+                        let calls = after.syncTabsCalls - before.syncTabsCalls
+                        let transitions = after.visibilityTransitions - before.visibilityTransitions
+                        fields["sync_tabs_calls"] = calls
+                        fields["visibility_transitions"] = transitions
+                        guard pass == 0 || (calls > 0 && transitions >= 2) else {
+                            throw Failed(endpoint: "loaded key switch to \(id): \(calls) syncTabs calls, \(transitions) visibility transitions")
+                        }
+                    }
+                    await observe(index == 0 && pass == 1 ? "return_320" : "space_switch", from: start, fields, through: pageReady)
                 }
             }
 
@@ -286,6 +302,10 @@ enum BrowserPerformanceCheck {
             guard status == 0 else { throw Failed(endpoint: "process memory") }
             measurements.append(["endpoint": "memory_50", "rss_mib": Double(usage.ri_resident_size) / 1_048_576,
                                  "footprint_mib": Double(usage.ri_phys_footprint) / 1_048_576])
+            let calls = host.checkTabSyncCounts().syncTabsCalls
+            guard host.setSplitFrames([:], frozen: false), host.checkTabSyncCounts().syncTabsCalls == calls else {
+                throw Failed(endpoint: "empty split frames resynced tabs")
+            }
         } catch {
             failure = (error as? Failed)?.endpoint ?? String(describing: error)
         }

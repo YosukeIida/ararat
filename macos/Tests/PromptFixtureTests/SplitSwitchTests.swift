@@ -47,7 +47,7 @@ func organizeSeedHasIndependentFavoriteRootsInTheSameProfile() throws {
     #expect(other.favoritesId == "organize-other:favorites" && work.favoritesId == "organize-work:favorites")
     #expect(other.favorites.isEmpty)
     #expect(other.today.count == 1 && other.today.first?.url == "about:blank?organize-first")
-    #expect(work.favorites.count == 2 && work.today.count == 1 && work.pinnedCount == 5)
+    #expect(work.favorites.count == 2 && work.today.count == 1 && work.pinnedCount == 6)
     #expect(work.pinned.first { $0.id == "organize-inner" }?.collapsed == true)
 }
 

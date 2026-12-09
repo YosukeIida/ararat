@@ -434,7 +434,7 @@ func neighborPreviewsContributeNothingToTheWindowAccessibilityTree() async throw
 }
 
 @MainActor
-private func scrollTestSnapshot(spaces: Int = 3) -> WorkspaceSnapshot {
+func scrollTestSnapshot(spaces: Int = 3) -> WorkspaceSnapshot {
     WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: (0..<spaces).map {
         SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "space-\($0)", title: "Space \($0)", icon: nil, look: nil,
                       favorites: [Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: "favorite-\($0)", title: "Favorite", url: nil, depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)],

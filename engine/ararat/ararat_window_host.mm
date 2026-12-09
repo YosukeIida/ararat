@@ -233,6 +233,34 @@
 - (Profile*)lastProfileIfLoaded;
 @end
 
+namespace {
+struct WorkspaceKeyDispatch {
+  ARWindowHost* host;
+  NSEvent* event;
+};
+
+// Chromium's synchronous bridge ExecuteCommand carries the ID but no event.
+const WorkspaceKeyDispatch* g_workspace_key_dispatch = nullptr;
+
+NSString* WorkspaceKeyCommandName(NSInteger command) {
+  switch (command) {
+    case IDC_SELECT_NEXT_TAB: return @"focus_next_pane";
+    case IDC_SELECT_PREVIOUS_TAB: return @"focus_previous_pane";
+    case IDC_RELOAD_BYPASSING_CACHE: return @"force_reload";
+    default: return nil;
+  }
+}
+
+bool MatchesWorkspaceKeyCommand(NSString* name, NSEvent* event) {
+  NSMenu* menu = NSApp.mainMenu;
+  NSInteger tag = [name isEqualToString:@"force_reload"] ? IDC_VIEW_MENU : IDC_TAB_MENU;
+  // Updating after the search would miss a stale disabled item entirely.
+  [[menu itemWithTag:tag].submenu update];
+  NSMenuItem* item = [menu cr_menuItemForKeyEquivalentEvent:event];
+  return item.enabled && [item.identifier isEqualToString:name];
+}
+}  // namespace
+
 @interface AraratCommandDispatcherDelegate : ChromeCommandDispatcherDelegate
 @property(nonatomic, weak) ARWindowHost* host;
 @end
@@ -246,6 +274,8 @@
   if ([delegate respondsToSelector:@selector(windowHost:performTabSwitcherKeyEquivalent:)] &&
       [delegate windowHost:host performTabSwitcherKeyEquivalent:event])
     return ui::PerformKeyEquivalentResult::kHandled;
+  const WorkspaceKeyDispatch dispatch{host, event};
+  base::AutoReset<const WorkspaceKeyDispatch*> scope(&g_workspace_key_dispatch, &dispatch);
   return [super prePerformKeyEquivalent:event window:window];
 }
 
@@ -253,12 +283,13 @@
                                                     window:(NSWindow*)window
                                               isRedispatch:(BOOL)isRedispatch {
   if (isRedispatch) {
-    NSMenu* core = [NSApp.mainMenu itemWithTag:0x4152434d].submenu;
     NSMenu* appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
     NSMenuItem* appItem = [appMenu cr_menuItemForKeyEquivalentEvent:event];
-    if ([core cr_menuItemForKeyEquivalentEvent:event] || [appItem.representedObject isEqual:@"settings"])
+    if ([appItem.representedObject isEqual:@"settings"])
       return ui::PerformKeyEquivalentResult::kPassToMainMenu;
   }
+  const WorkspaceKeyDispatch dispatch{self.host, event};
+  base::AutoReset<const WorkspaceKeyDispatch*> scope(&g_workspace_key_dispatch, &dispatch);
   return [super postPerformKeyEquivalent:event window:window isRedispatch:isRedispatch];
 }
 @end
@@ -269,11 +300,7 @@ bool AraratIsKeyboardShortcut(const input::NativeWebKeyboardEvent& event) {
   int command = CommandForKeyEvent(native).chrome_command;
   if (command == -1) command = DelayedWebContentsCommandForKeyEvent(native);
   if (command == IDC_SELECT_NEXT_TAB || command == IDC_SELECT_PREVIOUS_TAB) {
-    NSMenu* menu = [NSApp.mainMenu itemWithTag:0x4152434d].submenu;
-    [menu update];
-    NSMenuItem* item = [menu cr_menuItemForKeyEquivalentEvent:native];
-    NSString* name = command == IDC_SELECT_NEXT_TAB ? @"focus_next_pane" : @"focus_previous_pane";
-    if (!item.enabled || ![item.identifier isEqualToString:name]) return false;
+    return MatchesWorkspaceKeyCommand(WorkspaceKeyCommandName(command), native);
   }
   return command != -1;
 }
@@ -282,6 +309,8 @@ bool AraratRedispatchKeyboardEvent(AraratWindowHostCore* host, const input::Nati
   if (event.skip_if_unhandled || event.GetType() == input::NativeWebKeyboardEvent::Type::kChar ||
       !event.os_event || event.os_event.Get().type != NSEventTypeKeyDown) return false;
   auto* window_host = views::NativeWidgetMacNSWindowHost::GetFromNativeWindow(host->GetNativeWindow());
+  const WorkspaceKeyDispatch dispatch{(__bridge ARWindowHost*)host->owner(), event.os_event.Get()};
+  base::AutoReset<const WorkspaceKeyDispatch*> scope(&g_workspace_key_dispatch, &dispatch);
   return window_host && window_host->RedispatchKeyEvent(event.os_event.Get());
 }
 
@@ -1583,7 +1612,7 @@ NSDictionary* OrphanMoveSnapshot(NSString* window) {
 - (void)profileLoaded:(BOOL)loaded;
 - (void)historyLoaded:(std::optional<ararat::tab_history::Restore>)result command:(NSString*)command;
 - (void)positionPage;
-- (BOOL)dispatchWorkspaceCommand:(NSInteger)command;
+- (BOOL)dispatchWorkspaceCommand:(NSInteger)command keyEvent:(NSEvent*)event;
 - (NSString*)findLiveId;
 - (NSDictionary*)checkDialogPage:(content::WebContents*)contents;
 @end
@@ -1699,11 +1728,15 @@ void AraratCheckLeaveBeforeUnloadManager(uint64_t previous) {
 }
 
 void AraratWindowHostCore::ShowCommandBar(bool search) {
-  [(__bridge ARWindowHost*)owner_ dispatchWorkspaceCommand:search ? IDC_FOCUS_SEARCH : IDC_FOCUS_LOCATION];
+  [(__bridge ARWindowHost*)owner_ dispatchWorkspaceCommand:search ? IDC_FOCUS_SEARCH : IDC_FOCUS_LOCATION
+                                                 keyEvent:nil];
 }
 
 bool AraratWindowHostCore::DispatchWorkspaceCommand(int command) {
-  return [(__bridge ARWindowHost*)owner_ dispatchWorkspaceCommand:command];
+  ARWindowHost* host = (__bridge ARWindowHost*)owner_;
+  NSEvent* event = g_workspace_key_dispatch && g_workspace_key_dispatch->host == host
+                       ? g_workspace_key_dispatch->event : nil;
+  return [host dispatchWorkspaceCommand:command keyEvent:event];
 }
 
 bool AraratWindowHostCore::ValidateEmptyCommand(int command) {
@@ -1830,6 +1863,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSDictionary<NSString*, NSValue*>* split_frames_;
   NSMutableDictionary<NSString*, NSView*>* split_clips_;
   BOOL split_frozen_;
+  ARTabSyncCounts check_tab_sync_counts_;
   NSMutableDictionary<NSValue*, NSString*>* pending_closes_;
   NSMutableArray<NSDictionary*>* pending_opens_;
   NSString* window_id_;
@@ -1872,33 +1906,45 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSMutableDictionary<NSString*, id>* check_site_clear_results_;
 }
 
-- (BOOL)dispatchWorkspaceCommand:(NSInteger)command {
+- (BOOL)dispatchWorkspaceCommand:(NSInteger)command keyEvent:(NSEvent*)event {
   if (core_->popup()) return command == IDC_FOCUS_LOCATION || command == IDC_FOCUS_SEARCH;
   if (core_->closing() || core_->closed() || closing_all_ || closing_window_) return NO;
-  NSString* name = nil;
+  NSString* name = WorkspaceKeyCommandName(command);
+  if (name && event.type == NSEventTypeKeyDown && !MatchesWorkspaceKeyCommand(name, event)) return YES;
   if (command == IDC_NEW_TAB) name = @"new_tab";
   else if (command == IDC_FOCUS_LOCATION) name = @"edit_url";
   else if (command == IDC_FOCUS_SEARCH) name = @"search";
   else if (command == IDC_CLOSE_TAB) name = @"close_tab";
   else if (command == IDC_OPTIONS) name = @"settings";
-  else if (command == IDC_SELECT_NEXT_TAB) name = @"focus_next_pane";
-  else if (command == IDC_SELECT_PREVIOUS_TAB) name = @"focus_previous_pane";
-  else if (command == IDC_RELOAD_BYPASSING_CACHE) {
-    NSEvent* event = NSApp.currentEvent;
-    if (event.type == NSEventTypeKeyDown) {
-      NSMenu* menu = [NSApp.mainMenu itemWithTag:0x4152434d].submenu;
-      NSMenuItem* item = [menu cr_menuItemForKeyEquivalentEvent:event];
-      if (![item.identifier isEqualToString:@"force_reload"]) return YES;
-    }
-    name = @"force_reload";
-  }
   if (!name) return NO;
-  if ((command == IDC_SELECT_NEXT_TAB || command == IDC_SELECT_PREVIOUS_TAB) && NSApp.currentEvent.type == NSEventTypeKeyDown) {
-    NSMenu* menu = [NSApp.mainMenu itemWithTag:0x4152434d].submenu;
-    if (![[menu cr_menuItemForKeyEquivalentEvent:NSApp.currentEvent].identifier isEqualToString:name]) return YES;
-  }
   [self.delegate windowHost:self performWorkspaceCommand:name];
   return YES;
+}
+
+- (BOOL)checkPaneKeyEquivalent:(NSEvent*)event route:(ARPaneKeyCheckRoute)route {
+  NSWindow<CommandDispatchingWindow>* window = (NSWindow<CommandDispatchingWindow>*)self.window;
+  id<CommandDispatcherDelegate> delegate = window.commandDispatcher.delegate;
+  switch (route) {
+    case ARPaneKeyCheckRoutePre:
+      return [delegate prePerformKeyEquivalent:event window:window] ==
+             ui::PerformKeyEquivalentResult::kHandled;
+    case ARPaneKeyCheckRoutePost:
+      return [delegate postPerformKeyEquivalent:event window:window isRedispatch:YES] ==
+             ui::PerformKeyEquivalentResult::kHandled;
+    case ARPaneKeyCheckRouteRedispatch: {
+      // A nested postPerformKeyEquivalent: would mask a missing event in the outer redispatch.
+      __block BOOL reached = NO;
+      id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent*(NSEvent* key) {
+        if (key != event) return key;
+        reached = self->core_->DispatchWorkspaceCommand(IDC_SELECT_NEXT_TAB);
+        return nil;
+      }];
+      AraratRedispatchKeyboardEvent(core_.get(), input::NativeWebKeyboardEvent(gfx::NativeEvent(event)));
+      [NSEvent removeMonitor:monitor];
+      return reached;
+    }
+  }
+  return NO;
 }
 
 - (NSDictionary<NSString*, id>*)siteState { return [site_state_ snapshot]; }
@@ -3646,6 +3692,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (frames.count && AraratUsesSharedCompositor() && !core_->devtools()) return NO;
   NSView* card = [self.delegate pageCardForWindowHost:self];
   if (!card) return NO;
+  if (!frames.count && !split_frames_.count && !frozen && !split_frozen_ &&
+      !split_clips_.count && page_position_view_.superview == card) {
+    // The card can move within the window even when the split layout stays empty.
+    [self positionPage];
+    return YES;
+  }
   if (!split_clips_) split_clips_ = [NSMutableDictionary dictionary];
   if (frozen) {
     for (ARTab* tab in self.tabs) {
@@ -4515,7 +4567,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return YES;
 }
 
+- (ARTabSyncCounts)checkTabSyncCounts { return check_tab_sync_counts_; }
+
+- (void)recordVisibilityTransitionForCheck { ++check_tab_sync_counts_.visibilityTransitions; }
+
 - (void)syncTabs {
+  if (AraratCountsTabSyncForCheck()) ++check_tab_sync_counts_.syncTabsCalls;
   content::WebContents* active = [self presentedActiveContents];
   [self refreshWorkspaceWindowTitle];
   [site_state_ setContents:active];
