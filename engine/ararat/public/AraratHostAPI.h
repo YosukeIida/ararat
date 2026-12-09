@@ -17,6 +17,12 @@ typedef NS_ENUM(NSInteger, ARTouchIDCheckOutcome) {
   ARTouchIDCheckOutcomeUnresolved,
 };
 
+typedef NS_ENUM(NSInteger, ARPaneKeyCheckRoute) {
+  ARPaneKeyCheckRoutePre,
+  ARPaneKeyCheckRoutePost,
+  ARPaneKeyCheckRouteRedispatch,
+};
+
 typedef NS_ENUM(NSInteger, ARArcHistoryImportStatus) {
   ARArcHistoryImportStatusImported,
   ARArcHistoryImportStatusUnreadable,
@@ -45,6 +51,11 @@ typedef struct {
   NSUInteger undecryptable;
   NSUInteger invalid;
 } ARArcPasswordImportCounts;
+
+typedef struct {
+  NSUInteger syncTabsCalls;
+  NSUInteger visibilityTransitions;
+} ARTabSyncCounts;
 
 @protocol ARPasswordRowAPI <NSObject>
 @property(nonatomic, readonly, copy) NSString* rowID;
@@ -292,6 +303,7 @@ typedef struct {
 - (void)refreshWorkspaceWindowTitle;
 - (void)setWorkspaceRemote:(BOOL)remote;
 - (BOOL)setSplitFrames:(NSDictionary<NSString*, NSValue*>*)frames frozen:(BOOL)frozen;
+- (ARTabSyncCounts)checkTabSyncCounts;
 - (BOOL)transferTab:(id<ARTabAPI>)tab commandId:(NSString*)commandId;
 - (BOOL)handoffTab:(id<ARTabAPI>)tab activate:(BOOL)activate;
 // U27h: a page-only Little Window in this host's profile Browser, at an AppKit screen frame.
@@ -386,6 +398,7 @@ typedef struct {
 - (BOOL)checkUseSearchSuggestionFixture:(uint16_t)port;
 - (void)queryHistory:(NSString*)text completion:(void (^)(NSArray<NSDictionary<NSString*, id>*>*))completion;
 - (void)checkKeyboardCommand:(NSString*)command;
+- (BOOL)checkPaneKeyEquivalent:(NSEvent*)event route:(ARPaneKeyCheckRoute)route;
 - (void)checkSetFindPasteboard:(NSString*)text;
 - (BOOL)checkCloseFindEnabled;
 - (NSUInteger)checkPageOnlySaveCount;

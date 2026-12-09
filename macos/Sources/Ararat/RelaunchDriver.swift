@@ -32,7 +32,25 @@ private struct RelaunchChild {
   let output: Int32
 }
 
+func relaunchCheckExecutable(invokedAs path: String) throws -> String {
+  let executable = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+  let macOS = executable.deletingLastPathComponent()
+  let contents = macOS.deletingLastPathComponent()
+  guard path.hasPrefix("/"), macOS.lastPathComponent == "MacOS", contents.lastPathComponent == "Contents",
+        contents.deletingLastPathComponent().pathExtension == "app",
+        !executable.pathComponents.contains(where: { $0.hasSuffix(".code_sign_clone") }),
+        (try? executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+        FileManager.default.isExecutableFile(atPath: executable.path) else {
+    throw NSError(domain: "Ararat.relaunch", code: Int(ENOENT), userInfo: [
+      NSLocalizedDescriptionKey: "Cannot resolve a stable relaunch executable from argv[0] \(String(reflecting: path)). Run the check using the absolute executable path inside the original .app bundle."
+    ])
+  }
+  return executable.path
+}
+
 private func launchRelaunchChild(_ arguments: [String], processGroup: Bool = false, trace: RelaunchTrace? = nil) throws -> RelaunchChild {
+  // Why not Bundle.main.executablePath: Chromium's transient clone hard-links the executable.
+  let executable = try relaunchCheckExecutable(invokedAs: CommandLine.arguments[0])
   var descriptors: [Int32] = [0, 0]
   guard pipe(&descriptors) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
   var errors: [Int32] = [-1, -1]
@@ -52,10 +70,6 @@ private func launchRelaunchChild(_ arguments: [String], processGroup: Bool = fal
     posix_spawn_file_actions_adddup2(&actions, errors[1], STDERR_FILENO)
     posix_spawn_file_actions_addclose(&actions, errors[0])
     posix_spawn_file_actions_addclose(&actions, errors[1])
-  }
-  guard let executable = Bundle.main.executablePath else {
-    close(descriptors[0]); close(descriptors[1])
-    throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT))
   }
   var attributes: posix_spawnattr_t?
   let initResult = posix_spawnattr_init(&attributes)

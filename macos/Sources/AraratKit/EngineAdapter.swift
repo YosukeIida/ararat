@@ -67,6 +67,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     let splitFocusRing = SplitFocusRingView()
     private var splitPlaceholders: [String: RemotePlaceholderView] = [:]
     private var failureViews: [String: PageFailureView] = [:]
+    public var onFailureCloseForCheck: ((String) -> Void)?
     private var displayedSelection: String?
     private var switcherThumbnails = SwitcherThumbnailCache()
     public var onSwitcherThumbnailsChanged: (@MainActor (Set<String>) -> Void)?
@@ -82,13 +83,15 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         public let muted: Bool
         public let canGoBack: Bool
         public let canGoForward: Bool
+        public let currentURL: String?
 
-        public init(loading: Bool, audible: Bool, muted: Bool, canGoBack: Bool, canGoForward: Bool) {
+        public init(loading: Bool, audible: Bool, muted: Bool, canGoBack: Bool, canGoForward: Bool, currentURL: String? = nil) {
             self.loading = loading
             self.audible = audible
             self.muted = muted
             self.canGoBack = canGoBack
             self.canGoForward = canGoForward
+            self.currentURL = currentURL
         }
     }
     public private(set) var rowStates: [String: RowState] = [:]
@@ -288,6 +291,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     if index < 4 { _ = try opened.moveItem(windowId: windowID, id: id, container: "organize-work:pinned", index: UInt32(index + 1), openFolder: false) }
                     if index == 4 || index == 5 { _ = try opened.moveItem(windowId: windowID, id: id, container: "organize-work:favorites", index: UInt32(index - 4), openFolder: false) }
                 }
+                _ = try opened.createFolder(windowId: windowID, id: "organize-refused", name: "Refused", container: "organize-work:pinned", index: 5, wrapping: [])
                 try opened.showSpace(windowId: windowID, spaceId: "organize-other")
                 _ = try opened.createTab(windowId: windowID, url: "about:blank?organize-first")
                 try opened.showSpace(windowId: windowID, spaceId: "organize-work")
@@ -1291,7 +1295,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                                           opener: opener as? String, navigated: navigated, url: url as? String, title: title as? String))
                 if let item = item as? String {
                     if crashed { crashedItems.insert(item) }
-                    rowStates[item] = RowState(loading: tab["loading"] as? Bool ?? false, audible: tab["audible"] as? Bool ?? false, muted: tab["muted"] as? Bool ?? false, canGoBack: tab["canGoBack"] as? Bool ?? false, canGoForward: tab["canGoForward"] as? Bool ?? false)
+                    rowStates[item] = RowState(loading: tab["loading"] as? Bool ?? false, audible: tab["audible"] as? Bool ?? false, muted: tab["muted"] as? Bool ?? false, canGoBack: tab["canGoBack"] as? Bool ?? false, canGoForward: tab["canGoForward"] as? Bool ?? false, currentURL: url as? String)
                 }
                 if navigated { navigatedLives.insert(live) }
             }
@@ -1593,7 +1597,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             view.frame = frame
             view.update(crashed: tab.crashed, error: Int(tab.networkError), host: URL(string: tab.url)?.host ?? tab.url, archive: archive)
             view.onReload = { [weak tab] in tab?.reload() }
-            view.onClose = { [weak self] in self?.close(id: id, archive: archive) }
+            view.onClose = { [weak self] in
+                self?.onFailureCloseForCheck?(id)
+                self?.close(id: id, archive: archive)
+            }
             if view.superview !== card { card.addSubview(view, positioned: .above, relativeTo: nil) }
             view.cover(tab.view, focus: host.activeItemId() == id) { [weak tab] in tab?.focus() }
             failureViews[id] = view
@@ -1607,8 +1614,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         for view in failureViews.values { view.accent = accent }
     }
 
-    public func checkFailurePress(item: String, secondary: Bool, screen: Bool) -> Bool {
-        failureViews[item]?.checkPress(secondary: secondary, screen: screen) ?? false
+    public func checkFailurePress(item: String, secondary: Bool, screen: Bool, recordHit: ([String: Any]) -> Void) -> Bool {
+        failureViews[item]?.checkPress(secondary: secondary, screen: screen, recordHit: recordHit) ?? false
     }
 
     private func layoutSplit(skipNearSplitFrames: Bool = false) {

@@ -874,7 +874,14 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var workspace: WorkspaceAdapter?
   var autoArchive: AutoArchive?
   var keyBindings: KeyBindingsModel?
-  var settings: SettingsWindowController?
+  var settings: SettingsWindowController? {
+    didSet {
+      settings?.onWorkspaceKeyEquivalent = { [weak self, weak settings] event in
+        guard let window = settings?.window else { return false }
+        return self?.settingsOwner?.performTabSwitcherKeyEquivalent(event, in: window) == true
+      }
+    }
+  }
   var airTraffic: AirTrafficModel?
   // R7: the unread dot is app state from the live strip, never stored or synced.
   var unread = UnreadTracker()
@@ -1184,6 +1191,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var errorPageCapturing = false
   var errorPageItem: String?
   var errorPageNavigationCount: UInt = 0
+  var errorPagePress: [String: Any] = [:]
+  var errorPageCloseActions: [String] = []
+  var errorPagePinWait: (stage: String, deadline: Int)?
   var permissionResults: [String: String] = [:]
   var permissionWidgetState: [String: Any] = [:]
   var permissionNavigationCleared = false
@@ -3063,6 +3073,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   @objc func coreMenuCommand(_ item: NSMenuItem) {
+    coreMenuCommand(item, event: NSApp.currentEvent)
+  }
+
+  private func coreMenuCommand(_ item: NSMenuItem, event: NSEvent?) {
     let owner = root ?? self
     guard let command = item.representedObject as? String else { return }
     commandBarTrace("core-menu command=\(command) key=\(NSApp.keyWindow?.windowNumber ?? -1) responder=\(NSApp.keyWindow?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
@@ -3075,7 +3089,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     guard let target = workspaceMenuTarget
        ?? (command == "settings" ? ([owner] + owner.children).first(where: { $0.popups.contains { $0.host?.window().isKeyWindow == true } }) : nil) else { return }
-    if let event = NSApp.currentEvent, event.type == .keyDown, let window = NSApp.keyWindow,
+    if let event, event.type == .keyDown, let window = NSApp.keyWindow,
        WorkspaceCommands.yieldsToOwnField(target.keyBindings?.bindings ?? defaultKeyBindings(), event: event, in: window) {
       window.firstResponder?.keyDown(with: event)
       return
@@ -3093,16 +3107,19 @@ final class Runtime: NSObject, NSMenuItemValidation {
           item.keyEquivalent == (event.keyCode == 123 ? "\u{F702}" : "\u{F703}"),
           owner.validateMenuItem(item) else { return false }
     // Chromium's hidden tab accelerators take these chords before AppKit can dispatch the menu.
-    owner.coreMenuCommand(item)
+    owner.coreMenuCommand(item, event: event)
     return true
   }
 
   func connectTabSwitcherShortcut(to adapter: EngineAdapter) {
-    adapter.onTabSwitcherKeyEquivalent = { [weak self] event in self?.performTabSwitcherKeyEquivalent(event) == true }
+    adapter.onTabSwitcherKeyEquivalent = { [weak self] event in
+      guard let self, let window = host?.window(), window.isKeyWindow else { return false }
+      return performTabSwitcherKeyEquivalent(event, in: window)
+    }
   }
 
-  private func performTabSwitcherKeyEquivalent(_ event: NSEvent) -> Bool {
-    guard event.type == .keyDown, hasUsableHost, workspace != nil, let window = host?.window(), window.isKeyWindow else { return false }
+  private func performTabSwitcherKeyEquivalent(_ event: NSEvent, in window: NSWindow) -> Bool {
+    guard event.type == .keyDown, hasUsableHost, workspace != nil else { return false }
     let owner = root ?? self
     let bindings = (keyBindings ?? owner.keyBindings)?.bindings ?? defaultKeyBindings()
     guard let binding = bindings.first(where: {
@@ -4188,12 +4205,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
     browserCheckAttempts += 1
     var timeoutValues: [String: Any] = ["timeout": true]
-    if mode == "errorpages" || mode == "screen-errorpages" {
-      timeoutValues.merge(["phase": browserCheckPhase, "conditions": errorPageConditions,
-        "failed_conditions": errorPageConditionNames.filter { errorPageConditions[$0] != true },
-        "fixture_error": promptFixtureError as Any? ?? NSNull(),
-        "page": errorPageItem.flatMap { adapter?.checkFailureState(item: $0) } ?? [:]]) { _, new in new }
-    }
     if mode == "download-close" {
       let names = ["private_window", "download_pending", "close_blocked", "dialog_action", "window_closed", "regular_download_pending", "regular_window_closed", "regular_download_continues"]
       timeoutValues.merge(["phase": browserCheckPhase, "conditions": downloadCloseConditions,
@@ -4515,7 +4526,24 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       timeoutValues.merge(check.result()) { _, new in new }
     }
     let limit = ["screen-tab-switcher", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
-    if browserCheckAttempts > limit {
+    let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
+    if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
+      if mode == "errorpages" || mode == "screen-errorpages" {
+        timeoutValues.merge(["phase": browserCheckPhase, "conditions": errorPageConditions,
+          "failed_conditions": errorPageConditionNames.filter { errorPageConditions[$0] != true },
+          "fixture_error": promptFixtureError as Any? ?? NSNull(),
+          "page": errorPageItem.flatMap { adapter?.checkFailureState(item: $0) } ?? [:]]) { _, new in new }
+        if mode == "screen-errorpages" {
+          timeoutValues["press"] = errorPagePress
+          timeoutValues["wait_for"] = errorPagePinWait?.stage as Any? ?? NSNull()
+          timeoutValues["expected_item_id"] = errorPageItem as Any? ?? NSNull()
+          timeoutValues["secondary_action_count"] = errorPageCloseActions.count
+          timeoutValues["secondary_action_item_ids"] = errorPageCloseActions
+          timeoutValues["active_item_id"] = host?.activeItemId() as Any? ?? NSNull()
+          timeoutValues["live_item_ids"] = (host?.tabs() as? [any ARTabAPI])?.compactMap(\.itemId) ?? []
+          timeoutValues["card_subviews"] = promptPageCard?.subviews.map { NSStringFromClass(type(of: $0)) } ?? []
+        }
+      }
       if mode == "screen-keyboard", let condition = keyboardCaptureCondition {
         timeoutValues["capture_wait"] = condition
         timeoutValues["failed_conditions"] = [condition]
@@ -9874,12 +9902,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard row("dock")?.parentId == other.pinnedId, sidebar.organizeCheckIdle else { return }
       organizeConditions["dock_no_switch"] = current.shownSpaceId == space.id && sidebar.spaceShown == current.spaces.firstIndex(where: { $0.id == space.id })
       FileHandle.standardError.write(Data("ararat-trace: organize phase 5 dock-no-switch shown=\(current.shownSpaceId ?? "nil") sidebar_index=\(sidebar.spaceShown) expected_index=\(current.spaces.firstIndex(where: { $0.id == space.id }) ?? -1) target_parent=\(row("dock")?.parentId ?? "nil")\n".utf8))
-      guard sidebar.organizeCheckBegin(id: "organize-outer", destination: "today") else { return }
+      guard sidebar.organizeCheckBegin(id: "organize-refused", destination: "today") else { return }
       organizeConditions["folder_drag_refused"] = !sidebar.organizeCheckDragging
       guard sidebar.organizeCheckEnd() else { return }
       browserCheckPhase = 6
     case 6:
-      organizeConditions["folder_drag_refused"] = organizeConditions["folder_drag_refused"] == true && space.pinned.contains { $0.id == "organize-outer" && $0.parentId == space.pinnedId }
+      organizeConditions["folder_drag_refused"] = organizeConditions["folder_drag_refused"] == true && space.pinned.contains { $0.id == "organize-refused" && $0.parentId == space.pinnedId }
       guard sidebar.organizeCheckIdle, begin("cancel", "organize-inner") else { return }
       organizeCancelStarted = sidebar.organizeCheckDragging
       guard sidebar.organizeCheckEnd(cancel: true) else { return }

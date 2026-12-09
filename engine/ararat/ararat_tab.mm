@@ -91,6 +91,11 @@
 - (void)setSwitcherThumbnailNavigating:(BOOL)navigating;
 @end
 
+bool AraratCountsTabSyncForCheck() {
+  static const bool enabled = base::CommandLine::ForCurrentProcess()->HasSwitch("ararat-browser-perf");
+  return enabled;
+}
+
 namespace {
 NSDictionary* KeyboardIMEObservation(content::WebContents* contents, NSString* stage) {
   auto* render_view = contents->GetRenderWidgetHostView();
@@ -234,6 +239,10 @@ class TabContentsObserver : public content::WebContentsObserver,
   }
   void TitleWasSet(content::NavigationEntry*) override { [tab_ refresh]; }
   void OnWebContentsFocused(content::RenderWidgetHost*) override { [tab_ pageFocused]; }
+  void OnVisibilityWillChange(content::Visibility visibility) override {
+    if (AraratCountsTabSyncForCheck() && web_contents()->GetVisibility() != visibility)
+      [[tab_ ownerHost] recordVisibilityTransitionForCheck];
+  }
   void WebContentsDestroyed() override { [tab_ invalidate]; }
 
  private:
