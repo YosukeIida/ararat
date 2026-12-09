@@ -117,6 +117,17 @@ with either helper.
 The 10-second alert check budget and the 20-second launch allowance are
 unmeasured. Use the version 2 timeline to check both on the next clone run.
 
+For each Local Network gate invocation, `vm-u16matrix.sh` verifies that the
+guest's IPv4 gateway belongs to a host bridge. The host listener binds that
+address, selects an available port, and passes the port to the guest as
+`ARARAT_LOCAL_NETWORK_PROBE_PORT`. The listener accepts and closes TCP
+connections. It stops when the gate returns or the runner exits. The gate's
+console command has a 130-second limit, the SSH call has a 140-second limit,
+and the listener has a 150-second limit. The gate can use a SYN-ACK matching
+the captured SYN as evidence when there is no Local Network alert. With a listening port,
+the probe can complete without relying on a reset from a closed port. A
+manual run without a supplied port selects a random high port in the guest.
+
 On failure the gate keeps the guest attempt directory and prints its absolute
 path. It records each stage reached before the failure.
 
