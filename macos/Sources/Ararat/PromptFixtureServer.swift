@@ -104,6 +104,28 @@ final class PromptFixtureServer {
     </script>
     """
 
+  private static let peekPopupProbe = """
+    function openPopup(event, url) {
+      const target = event.currentTarget
+      const click = {target: target.localName + '#' + target.id, is_trusted: event.isTrusted,
+        user_activation: navigator.userActivation.isActive, open_return: 'pending'}
+      const report = () => { document.title = 'peek-popup-click:' + JSON.stringify(click) }
+      report()
+      try {
+        click.open_return = window.open(url, '_blank', 'popup,width=340,height=260') === null
+          ? 'null' : 'window_proxy'
+      } catch (error) {
+        click.open_return = 'exception'
+        throw error
+      } finally {
+        report()
+      }
+    }
+    function popupReady() {
+      requestAnimationFrame(() => requestAnimationFrame(() => { document.title = 'peek-popup:ready' }))
+    }
+    """
+
   private static let peekRoutePage = """
     <!doctype html><title>peek-route</title>
     <style>button, #link{position:absolute;left:12px;top:52px;padding:8px;width:140px;text-align:left}</style>
@@ -111,6 +133,7 @@ final class PromptFixtureServer {
     <button id="trigger" hidden>Test script</button>
     <script>
       \(peekFocusProbe)
+      \(peekPopupProbe)
       const mode = new URLSearchParams(location.search).get('case')
       const otherSite = 'http://localhost:' + location.port + '/peek/'
       const link = document.getElementById('link')
@@ -124,9 +147,11 @@ final class PromptFixtureServer {
         link.href = otherSite + 'synthetic'
         link.hidden = true
         trigger.hidden = false
-        trigger.onclick = () => {
-          if (mode === 'synthetic') link.click()
-          else window.open(otherSite + 'popup', '_blank', 'popup,width=340,height=260')
+        if (mode === 'synthetic') {
+          trigger.onclick = () => link.click()
+        } else {
+          trigger.onclick = event => openPopup(event, otherSite + 'popup')
+          popupReady()
         }
       } else if (mode === 'same' || mode === 'today' || mode === 'command' || mode === 'off-auto' || mode === 'keyboard') {
         link.href = (mode === 'same' ? '/peek/' : otherSite) + mode
@@ -168,14 +193,15 @@ final class PromptFixtureServer {
     """
 
   private static let peekRequestPage = """
-    <!doctype html><title>peek-request:ready</title>
-    <style>#request,#file,#link{position:absolute;top:52px;left:12px;width:145px;padding:8px}</style>
-    <button id="request">Request</button>
+    <!doctype html><title>peek-request</title>
+    <style>#trigger,#file,#link{position:absolute;top:52px;left:12px;width:145px;padding:8px}</style>
+    <button id="trigger">Request</button>
     <input id="file" type="file" hidden>
     <a id="link" href="/peek/popup" target="_blank" hidden>Open target blank</a>
     <script>
+      \(peekPopupProbe)
       const mode = new URLSearchParams(location.search).get('case')
-      const button = document.querySelector('#request')
+      const button = document.querySelector('#trigger')
       const input = document.querySelector('#file')
       const link = document.querySelector('#link')
       const report = value => { document.title = 'peek-request:' + mode + ':' + value }
@@ -198,7 +224,7 @@ final class PromptFixtureServer {
       }
       addEventListener('beforeprint', () => report('printing'))
       addEventListener('afterprint', () => report('finished'))
-      button.onclick = async () => {
+      button.onclick = async event => {
         switch (mode) {
           case 'alert': alert('Peek fixture'); report('dismissed'); break
           case 'source-alert': {
@@ -244,7 +270,7 @@ final class PromptFixtureServer {
             break
           case 'print': window.print(); break
           case 'popup':
-            report(window.open('/peek/popup', '_blank', 'popup,width=340,height=260') ? 'opened' : 'blocked')
+            openPopup(event, '/peek/popup')
             break
           case 'back':
             history.back()
@@ -252,6 +278,8 @@ final class PromptFixtureServer {
             break
         }
       }
+      if (mode === 'popup') popupReady()
+      else document.title = 'peek-request:ready'
     </script>
     """
 
@@ -283,7 +311,8 @@ final class PromptFixtureServer {
         let line = headerLines.first ?? ""
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
-        if ["/peek/blank", "/peek/shift-blank", "/peek/same", "/peek/route-click"].contains(path) {
+        if ["/peek/blank", "/peek/shift-blank", "/peek/same", "/peek/route-click"].contains(path) ||
+            (path == "/peek/popup" && line.hasPrefix("GET ")) {
           let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
           self.peekRouteTraffic.append("\(line) \(host)")
         }
