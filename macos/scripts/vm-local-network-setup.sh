@@ -190,6 +190,18 @@ save_evidence() (
     /bin/mv -f -- "$temporary" "$directory/$uuid"
 )
 
+probe_port() {
+  local port="${ARARAT_LOCAL_NETWORK_PROBE_PORT:-}"
+  if [[ -z "$port" ]]; then
+    /usr/bin/jot -r 1 49152 65535
+  elif [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )); then
+    printf '%s\n' "$port"
+  else
+    echo 'Local Network gate failed: invalid ARARAT_LOCAL_NETWORK_PROBE_PORT.' >&2
+    return 1
+  fi
+}
+
 probe_received_response() {
   LC_ALL=C /usr/bin/awk -v target="$1.$2:" '
     $1 ~ /^[0-9]+\.[0-9]+$/ && $2 == "IP" { sub(/^[^[:space:]]+[[:space:]]+/, "") }
@@ -258,6 +270,13 @@ signal_probe_decision() {
 
 if [[ $# == 1 && $1 == --self-test ]]; then
   /bin/bash "$(dirname -- "$0")/vm-run-in-console.sh" --self-test
+  [[ $(ARARAT_LOCAL_NETWORK_PROBE_PORT=65535 probe_port) == 65535 ]]
+  for invalid_port in 0 65536 08 '1+1'; do
+    if ARARAT_LOCAL_NETWORK_PROBE_PORT="$invalid_port" probe_port 2>/dev/null; then
+      echo 'Local Network gate self-test accepted an invalid probe port.' >&2
+      exit 1
+    fi
+  done
   require_test_console lume
   for other_console in root loginwindow ''; do
     if require_test_console "$other_console" 2>/dev/null; then
@@ -335,7 +354,7 @@ if [[ $# == 1 && $1 == --self-test ]]; then
     exit 1
   fi
   [[ ! -e "$scratch/probe-decided" ]]
-  printf '%s\n' "$syn" "$rst" > "$scratch/packets"
+  printf '%s\n' "$syn" "$syn_ack" > "$scratch/packets"
   : > "$scratch/log"
   if signal_probe_decision "$scratch" true "$gateway" "$port" "$ready" "$uuid" "$executable"; then
     echo 'Local Network gate self-test stopped searching without a ready marker.' >&2
@@ -581,8 +600,7 @@ interface=$(/usr/bin/awk '$1 == "interface:" { print $2 }' <<< "$route")
 printf 'interface=%s\ngateway=%s\n' "$interface" "$gateway" >> "$scratch/metadata"
 [[ "$gateway" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   { echo 'Local Network gate failed: no IPv4 guest gateway found.' >&2; exit 1; }
-# A port selected for this launch keeps unrelated gateway traffic out of the evidence.
-port=$(/usr/bin/jot -r 1 49152 65535)
+port=$(probe_port)
 printf 'port=%s\n' "$port" >> "$scratch/metadata"
 mkdir "$scratch/home"
 
