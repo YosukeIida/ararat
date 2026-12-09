@@ -38,6 +38,23 @@ final class PromptFixtureServer {
 
   func stop() { listener.cancel() }
 
+  private static let peekInputProbe = """
+    function afterRender(callback) { requestAnimationFrame(() => requestAnimationFrame(callback)) }
+    for (const type of ['mousedown', 'click', 'contextmenu', 'keydown']) {
+      document.addEventListener(type, event => {
+        const anchor = event.target.closest('a')
+        const fields = new URLSearchParams({
+          mode: new URLSearchParams(location.search).get('case') || location.pathname,
+          target: event.target.id || event.target.localName, trusted: event.isTrusted,
+          href: anchor?.href || '', disposition: anchor?.target || '', shift: event.shiftKey,
+          meta: event.metaKey, alt: event.altKey, ctrl: event.ctrlKey, event: type,
+          key: event.key || '', source: location.href, user_activation: navigator.userActivation.isActive
+        })
+        navigator.sendBeacon('/peek/route-click?' + fields)
+      }, true)
+    }
+    """
+
   private static let peekFocusProbe = """
     function observeFocus(label, source) {
       let rendered = false
@@ -67,6 +84,7 @@ final class PromptFixtureServer {
     <input id="source" value="source">
     <a id="shift" href="/peek/shift">Shift link</a><a id="auto">Cross-site link</a>
     <script>
+      \(peekInputProbe)
       const source = document.getElementById('source')
       const shift = document.getElementById('shift')
       const auto = document.getElementById('auto')
@@ -83,11 +101,13 @@ final class PromptFixtureServer {
     <style>body{min-height:2400px} input{position:fixed;top:16px;left:12px}</style>
     <input id="value" autofocus>
     <script>
+      \(peekInputProbe)
       const input = document.getElementById('value')
+      let rendered = false
       let mouseDownTarget = ''
       let mouseDownCount = 0
       function update() {
-        if (document.readyState !== 'complete') return
+        if (!rendered) return
         document.title = ['peek-preview', input.value, Math.round(scrollY), document.visibilityState,
           mouseDownTarget, mouseDownCount].join(':')
       }
@@ -100,7 +120,7 @@ final class PromptFixtureServer {
       input.oninput = () => { scrollTo(0, 420); update() }
       addEventListener('scroll', update)
       document.addEventListener('visibilitychange', update)
-      addEventListener('load', update)
+      addEventListener('load', () => afterRender(() => { rendered = true; update() }))
     </script>
     """
 
@@ -132,6 +152,7 @@ final class PromptFixtureServer {
     <a id="link" href="/peek/shift">Test link</a>
     <button id="trigger" hidden>Test script</button>
     <script>
+      \(peekInputProbe)
       \(peekFocusProbe)
       \(peekPopupProbe)
       const mode = new URLSearchParams(location.search).get('case')
@@ -160,7 +181,6 @@ final class PromptFixtureServer {
           trigger.style.top = '12px'
           trigger.textContent = 'Focus link'
           trigger.onclick = () => link.focus()
-          observeFocus('peek-link', link)
         }
       } else if (mode === 'download') {
         link.href = '/complete-download?peek=1'
@@ -179,16 +199,11 @@ final class PromptFixtureServer {
         }
       } else if (mode === 'beforeunload' || mode === 'close' || mode === 'layers') {
         link.href = '/peek/' + mode
-        if (mode === 'layers') observeFocus('peek-link', link)
       }
-      if (['blank', 'shift-blank', 'same', 'meeting', 'redirect', 'download'].includes(mode)) {
+      if (mode === 'request-source-alert') {
+        afterRender(() => { document.title = 'peek-route:ready' })
+      } else if (mode !== 'popup') {
         observeFocus(link.target === '_blank' ? 'peek-blank' : 'peek-link', link)
-        document.addEventListener('click', event => {
-          const fields = new URLSearchParams({mode, target: event.target.id || event.target.localName,
-            trusted: event.isTrusted, href: link.href, disposition: link.target, shift: event.shiftKey})
-          if (mode === 'redirect') fields.set('user_activation', navigator.userActivation.isActive)
-          navigator.sendBeacon('/peek/route-click?' + fields)
-        }, true)
       }
     </script>
     """
@@ -200,6 +215,7 @@ final class PromptFixtureServer {
     <input id="file" type="file" hidden>
     <a id="link" href="/peek/popup" target="_blank" hidden>Open target blank</a>
     <script>
+      \(peekInputProbe)
       \(peekPopupProbe)
       const mode = new URLSearchParams(location.search).get('case')
       const button = document.querySelector('#trigger')
@@ -275,12 +291,12 @@ final class PromptFixtureServer {
             break
           case 'back':
             history.back()
-            setTimeout(() => report('stayed'), 100)
+            afterRender(() => report(navigation.canGoBack ? 'has-history' : 'stayed'))
             break
         }
       }
       if (mode === 'popup') popupReady()
-      else document.title = 'peek-request:ready'
+      else afterRender(() => { document.title = 'peek-request:ready' })
     </script>
     """
 
@@ -289,6 +305,14 @@ final class PromptFixtureServer {
   }
 
   func peekRouteRequests() -> [String] { queue.sync { peekRouteTraffic } }
+  func receivedPeekGET(_ url: String, since offset: Int) -> Bool {
+    guard let parts = URLComponents(string: url), let host = parts.host, let port = parts.port else { return false }
+    let target = parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
+    let prefix = "GET \(target) HTTP/1.1 "
+    return peekRouteRequests().dropFirst(offset).contains {
+      $0.hasPrefix(prefix) && $0.dropFirst(prefix.count).lowercased() == "host: \(host.lowercased()):\(port)"
+    }
+  }
   var hasPendingPeekDownload: Bool { queue.sync { pendingPeekDownload != nil } }
 
   func allowDownloadResume(_ completion: @escaping () -> Void) {
@@ -315,8 +339,7 @@ final class PromptFixtureServer {
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
         let peekAttachment = line.hasPrefix("GET ") && target == "/complete-download?peek=1"
-        if ["/peek/blank", "/peek/shift-blank", "/peek/same", "/peek/route-click"].contains(path) ||
-            peekAttachment || (line.hasPrefix("GET ") && ["/peek/popup", "/peek/redirect", "/peek/redirected"].contains(path)) {
+        if path.hasPrefix("/peek/") || target.hasPrefix("/complete-download?peek=") || target.hasPrefix("/switcher/slow?peek=") {
           let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
           self.peekRouteTraffic.append("\(line) \(host)")
         }
@@ -408,7 +431,9 @@ final class PromptFixtureServer {
             <style>button{position:absolute;left:12px;width:140px} #resize{top:12px}</style>
             <button id="resize">Resize probe</button>
             <script>
+              \(Self.peekInputProbe)
               let mouseDownCount = 0
+              afterRender(() => { document.title = 'peek-layers:ready' })
               document.addEventListener('mousedown', event => {
                 const target = event.target
                 document.title = 'peek-layers:' + target.localName + (target.id ? '#' + target.id : '') + ':' + ++mouseDownCount
@@ -436,6 +461,7 @@ final class PromptFixtureServer {
             <style>button{position:absolute;top:52px;left:12px;width:140px;padding:8px}</style>
             <button id="edit">Edit page</button>
             <script>
+              \(Self.peekInputProbe)
               const edit = document.querySelector('#edit')
               let mouseDownTarget = ''
               document.addEventListener('mousedown', event => {
@@ -455,7 +481,11 @@ final class PromptFixtureServer {
           body = """
             <!doctype html><title>peek-close</title>
             <style>button{position:absolute;top:52px;left:12px;width:140px;padding:8px}</style>
-            <button onclick="window.close()">Close page</button>
+            <button id="close" onclick="window.close()">Close page</button>
+            <script>
+              \(Self.peekInputProbe)
+              afterRender(() => { document.title = 'peek-close:ready' })
+            </script>
             """
         case "/password-login":
           status = "200 OK"; headers = ""; body = Self.passwordLoginPage

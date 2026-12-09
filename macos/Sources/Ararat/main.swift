@@ -1255,6 +1255,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var emptyRestorePassed = false
   var emptyRowsBefore: Set<String> = []
   var linkMenuObserver: NSObjectProtocol?
+  private var linkMenuEndObserver: NSObjectProtocol?
+  private var linkMenuTimer: Timer?
   var linkMenuChosen = false
   var linkMenuTitle = ""
   var linkMenuItems: [String] = []
@@ -1262,6 +1264,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var linkMenuTargetEnabled = false
   var linkMenuTargetIndex = -1
   var linkMenuDownKeys = 0
+  var linkMenuConfirmedTitle: String?
+  var linkMenuKeys: [[String: Any]] = []
+  var linkMenuReadout: [String: Any] {
+    ["expected": linkMenuTitle, "tracking_began": linkMenuNotifications, "items": linkMenuItems,
+     "target_index": linkMenuTargetIndex, "target_enabled": linkMenuTargetEnabled,
+     "keys": linkMenuKeys, "confirmed_title": linkMenuConfirmedTitle as Any? ?? NSNull()]
+  }
   var linkMouseDiagnostics: [String: Any] = [:]
   var devtoolsFrontBefore: String?
   var devtoolsFirstLive = ""
@@ -3824,32 +3833,68 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
   }
 
+  static func linkMenuKey(highlighted index: Int?, target: Int) -> (code: UInt16, text: String) {
+    guard let index else { return (125, "\u{f701}") }
+    if index == target { return (36, "\r") }
+    return index < target ? (125, "\u{f701}") : (126, "\u{f700}")
+  }
+
   func watchLinkMenu(title requestedTitle: String? = nil) {
     guard let title = requestedTitle ?? host?.checkOpenLinkNewWindowTitle(), !title.isEmpty else { return }
+    stopWatchingLinkMenu()
     linkMenuTitle = title
+    linkMenuConfirmedTitle = nil
+    linkMenuKeys = []
     linkMenuObserver = NotificationCenter.default.addObserver(
       forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
     ) { [weak self] notification in
       guard let menu = notification.object as? NSMenu else { return }
       MainActor.assumeIsolated {
-        self?.linkMenuNotifications += 1
-        self?.linkMenuItems = menu.items.map { $0.title }
-      }
-      guard let target = menu.items.firstIndex(where: { $0.title == title }) else { return }
-      let count = menu.items[...target].filter { !$0.isHidden && $0.isEnabled && !$0.isSeparatorItem }.count
-      MainActor.assumeIsolated {
-        self?.linkMenuChosen = true
-        self?.linkMenuTargetEnabled = menu.items[target].isEnabled && !menu.items[target].isHidden
-        self?.linkMenuTargetIndex = target
-        self?.linkMenuDownKeys = count
-      }
-      for key in Array(repeating: UInt16(125), count: count) + [UInt16(36)] {
-        if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
-          characters: key == 36 ? "\r" : "\u{f701}", charactersIgnoringModifiers: key == 36 ? "\r" : "\u{f701}",
-          isARepeat: false, keyCode: key) { NSApp.postEvent(event, atStart: false) }
+        guard let self, self.linkMenuTimer == nil else { return }
+        self.linkMenuNotifications += 1
+        self.linkMenuItems = menu.items.map { $0.title }
+        let target = menu.item(withTitle: title)
+        self.linkMenuChosen = target != nil
+        self.linkMenuTargetEnabled = target.map { $0.isEnabled && !$0.isHidden } ?? false
+        self.linkMenuTargetIndex = target.map { menu.index(of: $0) } ?? -1
+        let deadline = ContinuousClock.now + .seconds(8)
+        var visited = Set<Int>()
+        let timer = Timer(timeInterval: 0.025, repeats: true) { [weak self, weak menu] timer in
+          MainActor.assumeIsolated {
+            guard let self, let menu else { timer.invalidate(); return }
+            guard ContinuousClock.now < deadline else { timer.invalidate(); menu.cancelTracking(); return }
+            guard self.linkMenuConfirmedTitle == nil, let target, target.isEnabled, !target.isHidden else { return }
+            let index = menu.highlightedItem.map { menu.index(of: $0) }
+            guard visited.insert(index ?? -1).inserted else { return }
+            let (key, text) = Self.linkMenuKey(highlighted: index, target: menu.index(of: target))
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+              characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: key) else { return }
+            self.linkMenuKeys.append(["highlighted": menu.highlightedItem?.title as Any? ?? NSNull(),
+                                      "index": index as Any? ?? NSNull(), "key_code": key, "modifiers": event.modifierFlags.rawValue])
+            if key == 36 { self.linkMenuConfirmedTitle = target.title }
+            else if key == 125 { self.linkMenuDownKeys += 1 }
+            NSApp.postEvent(event, atStart: false)
+          }
+        }
+        self.linkMenuTimer = timer
+        self.linkMenuEndObserver = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: menu, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.stopWatchingLinkMenu() }
+        }
+        RunLoop.main.add(timer, forMode: .eventTracking)
+        RunLoop.main.add(timer, forMode: .common)
       }
     }
+  }
+
+  func stopWatchingLinkMenu() {
+    linkMenuTimer?.invalidate()
+    linkMenuTimer = nil
+    for observer in [linkMenuObserver, linkMenuEndObserver].compactMap({ $0 }) {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    linkMenuObserver = nil
+    linkMenuEndObserver = nil
   }
 
 static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, regular: () -> Void) {
@@ -10227,8 +10272,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     fullscreenActivationObserver = nil
     for observer in fullscreenFocusObservers { NotificationCenter.default.removeObserver(observer) }
     fullscreenFocusObservers.removeAll()
-    if let linkMenuObserver { NotificationCenter.default.removeObserver(linkMenuObserver) }
-    linkMenuObserver = nil
+    stopWatchingLinkMenu()
     Launcher.startupWatchdog?.cancel()
     Launcher.browserCheckFinished = true
     var result = values.merging(focus) { earlier, _ in earlier }

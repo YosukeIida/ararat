@@ -26,6 +26,32 @@ import Testing
     #expect(unknown.mouseDownTarget == nil)
 }
 
+@MainActor
+@Test func peekLinkMenuConfirmsOnlyTheHighlightedItem() {
+    #expect(Runtime.linkMenuKey(highlighted: nil, target: 3).code == 125)
+    #expect(Runtime.linkMenuKey(highlighted: 1, target: 3).code == 125)
+    #expect(Runtime.linkMenuKey(highlighted: 4, target: 3).code == 126)
+    #expect(Runtime.linkMenuKey(highlighted: 3, target: 3).code == 36)
+}
+
+@MainActor
+@Test func peekInputIdentifiesSourceTargetEventModifiersAndHref() {
+    let source = "http://127.0.0.1:9000/peek/route?case=off-shift"
+    let href = "http://localhost:9000/peek/off-shift"
+    let path = "/peek/route-click?source=http%3A%2F%2F127.0.0.1%3A9000%2Fpeek%2Froute%3Fcase%3Doff-shift" +
+        "&event=click&target=link&trusted=true&shift=true&meta=false&alt=false&ctrl=false&href=http%3A%2F%2Flocalhost%3A9000%2Fpeek%2Foff-shift"
+    let request = "POST \(path) HTTP/1.1 Host: 127.0.0.1:9000"
+    func matches(_ line: String) -> Bool {
+        PeekCheck.matchesInput(line, source: source, target: "link", event: "click", flags: .shift, href: href)
+    }
+    #expect(matches(request))
+    for (old, new) in [("POST", "GET"), ("target=link", "target=trigger"), ("event=click", "event=mousedown"),
+                       ("trusted=true", "trusted=false"), ("shift=true", "shift=false"), ("meta=false", "meta=true"),
+                       ("source=http", "source=https"), ("href=http", "href=https")] {
+        #expect(!matches(request.replacingOccurrences(of: old, with: new)))
+    }
+}
+
 @Test(.timeLimit(.minutes(1)))
 func promptFixtureServesOnlyLoopbackPages() async throws {
     let server = try PromptFixtureServer()
@@ -56,14 +82,18 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/autofill", "address-submit"),
         ("/webauthn", "runCreate"),
         ("/peek/source", "observeFocus('peek-source', source)"),
-        ("/peek/route?case=keyboard", "observeFocus('peek-link', link)"),
+        ("/peek/route?case=keyboard", "trigger.onclick = () => link.focus()"),
         ("/peek/route?case=blank", "'peek-blank' : 'peek-link'"),
         ("/peek/route?case=same", "navigator.sendBeacon('/peek/route-click?'"),
         ("/peek/route?case=meeting", "shift: event.shiftKey"),
-        ("/peek/route?case=redirect", "fields.set('user_activation', navigator.userActivation.isActive)"),
+        ("/peek/route?case=redirect", "source: location.href, user_activation: navigator.userActivation.isActive"),
         ("/peek/route?case=download", "link.href = '/complete-download?peek=1'"),
-        ("/peek/route?case=download", "['blank', 'shift-blank', 'same', 'meeting', 'redirect', 'download'].includes(mode)"),
-        ("/peek/route?case=download", "trusted: event.isTrusted, href: link.href, disposition: link.target, shift: event.shiftKey"),
+        ("/peek/route?case=off-shift", "link.target = '_blank'"),
+        ("/peek/route?case=off-auto", "anchor?.href"),
+        ("/peek/route?case=menu", "'contextmenu', 'keydown'"),
+        ("/peek/close", "document.title = 'peek-close:ready'"),
+        ("/peek/request?case=back", "navigation.canGoBack"),
+        ("/peek/layers", "document.title = 'peek-layers:ready'"),
         ("/peek/shift", "mouseDownTarget, mouseDownCount"),
         ("/peek/beforeunload", "'peek-beforeunload:armed:' + mouseDownTarget"),
         ("/peek/layers", "id=\"resize\""),
@@ -105,6 +135,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(handlerRange.upperBound <= readyCall.lowerBound)
     }
 
+    let trafficBeforeClick = server.peekRouteRequests().count
     let clickPath = "/peek/route-click?mode=meeting&target=link&trusted=true&shift=true"
     var click = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)\(clickPath)")))
     click.httpMethod = "POST"
@@ -121,14 +152,26 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
     #expect(redirected.statusCode == 200)
     #expect(redirected.url?.absoluteString == "http://127.0.0.1:\(port)/peek/redirected")
     #expect(redirectedBody.contains("peek-preview"))
-    #expect(server.peekRouteRequests().map { $0.lowercased() } == [
+    _ = try await response("/peek/off-shift", host: "localhost")
+    _ = try await response("/peek/shift")
+    _ = try await response("/complete-download?peek=committed")
+    #expect(server.peekRouteRequests().dropFirst(trafficBeforeClick).map { $0.lowercased() } == [
         "post \(clickPath) http/1.1 host: 127.0.0.1:\(port)",
         "get /peek/blank http/1.1 host: localhost:\(port)",
         "get /peek/same http/1.1 host: 127.0.0.1:\(port)",
         "get /peek/popup http/1.1 host: localhost:\(port)",
         "get /peek/redirect http/1.1 host: localhost:\(port)",
         "get /peek/redirected http/1.1 host: 127.0.0.1:\(port)",
+        "get /peek/off-shift http/1.1 host: localhost:\(port)",
+        "get /peek/shift http/1.1 host: 127.0.0.1:\(port)",
+        "get /complete-download?peek=committed http/1.1 host: 127.0.0.1:\(port)",
     ])
+
+    #expect(server.receivedPeekGET("http://localhost:\(port)/peek/off-shift", since: trafficBeforeClick))
+    #expect(!server.receivedPeekGET("http://127.0.0.1:\(port)/peek/off-shift", since: trafficBeforeClick))
+    #expect(!server.receivedPeekGET("http://localhost:\(port)/peek/off-shift", since: server.peekRouteRequests().count))
+    #expect(server.receivedPeekGET("http://127.0.0.1:\(port)/complete-download?peek=committed", since: trafficBeforeClick))
+    #expect(!server.receivedPeekGET("http://127.0.0.1:\(port)/complete-download?peek=1", since: trafficBeforeClick))
 
     let (query, queryBody) = try await response("/autofill?submitted=address")
     #expect(query.statusCode == 200)

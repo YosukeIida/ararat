@@ -156,6 +156,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public var onWorkspaceChange: (@MainActor () -> Void)?
     public var onPeekRoute: (@MainActor (any ARTabAPI, ARPeekActivation, Bool, String) -> ARPeekRouting)?
     public var allowsAutomaticPeek: (@MainActor (any ARTabAPI) -> Bool)?
+    public var onCheckPeekPreferenceRead: ((String?, String, Bool) -> Void)?
     public var onRetainPeek: (@MainActor (any ARPeekAPI, any ARTabAPI) -> Bool)?
     public var onPeekStateChanged: (@MainActor () -> Void)?
     public var onQuitProfileSwitch: (@MainActor () -> Void)?
@@ -585,12 +586,16 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
 
     public func shiftClickPeekEnabled(forWindowHost host: any ARWindowHostAPI) -> Bool {
-        PeekLinkPreferences.enabled(PeekLinkPreferences.shiftClick)
+        let enabled = PeekLinkPreferences.enabled(PeekLinkPreferences.shiftClick)
+        if let observe = onCheckPeekPreferenceRead { observe(host.activeItemId(), PeekLinkPreferences.shiftClick, enabled) }
+        return enabled
     }
 
     public func windowHost(_ host: any ARWindowHostAPI, allowsAutomaticPeekFromTab tab: any ARTabAPI) -> Bool {
         MainActor.assumeIsolated {
-            PeekLinkPreferences.enabled(PeekLinkPreferences.automatic) && (allowsAutomaticPeek?(tab) == true)
+            let enabled = PeekLinkPreferences.enabled(PeekLinkPreferences.automatic) && (allowsAutomaticPeek?(tab) == true)
+            onCheckPeekPreferenceRead?(tab.itemId, PeekLinkPreferences.automatic, enabled)
+            return enabled
         }
     }
 

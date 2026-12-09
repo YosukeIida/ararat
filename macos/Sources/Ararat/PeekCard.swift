@@ -201,5 +201,5 @@ final class PeekCard: NSView {
     @objc private func dismiss() { onDismiss?() }
 
     var checkShowsHint: Bool { !hint.isHidden && hint.window != nil }
-    func checkOpenAsTab() { promote.performClick(nil) }
+    var checkOpenAsTabButton: NSButton { promote }
 }
