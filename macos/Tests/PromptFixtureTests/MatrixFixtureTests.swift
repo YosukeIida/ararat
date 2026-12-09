@@ -485,6 +485,8 @@ func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
     runtime.installCoreMenu(in: menu)
     runtime.connectTabSwitcherShortcut(to: engine)
     window.keyForTest = true
+    // With the default animation, WindowServer can keep the fixture onscreen after orderOut.
+    window.animationBehavior = .none
     window.orderFront(nil)
     defer {
         runtime.tabSwitcher?.cancel()
