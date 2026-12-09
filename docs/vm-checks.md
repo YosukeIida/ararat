@@ -117,16 +117,30 @@ with either helper.
 The 10-second alert check budget and the 20-second launch allowance are
 unmeasured. Use the version 2 timeline to check both on the next clone run.
 
-On a console timeout the gate prints the mode, timestamps and observed PIDs,
-and retains the guest diagnostics directory at the path in the error. The
-`timeline` records the CLI version, console launch and return, and timeout
-events. Version 2 adds helper entry and exit, browser launch and PID, and
-search, dismissal, and termination events as they occur. A probe directory
-also contains the helper output, live system log, and packet capture.
-Collect it before disposing of the clone.
+On failure the gate keeps the guest attempt directory and prints its absolute
+path. It records each stage reached before the failure.
+
+- `metadata` records the guest boot time, helper bundle version and executable
+  SHA-256, browser executable UUID, route and probe port, and pre-launch
+  gate-record and `nehelper` UUID-cache state. Gate-record statuses 0, 1, and 2
+  mean valid, missing, and invalid. A cache match reports a UUID string or key
+  in the plist. It does not establish a denial.
+- `timeline` records timestamped probe, console, log-marker, capture and
+  validation events. Version 2 also records browser PID and helper phase events.
+  `result`, `error` and `launch-error` record the helper and launcher output.
+- `pre-alert-check/` and `alert-check/` contain the before and after
+  screen-check results, errors and timelines. `log` and `log-error` contain the
+  live system log and its stderr. `packets` contains timestamped TCP packet lines
+  when capture started. `capture-error` contains capture diagnostics.
+
+Set `ARARAT_LOCAL_NETWORK_DIAGNOSTICS_DIR` in the guest to copy those files
+into a runner results directory. With diagnostic export configured, the host
+runner collects `local-network/` and `exit/local-network/` under its output
+directory, including on failure. For a manual run, collect the printed guest
+directory before disposing of the clone.
 Run `bash macos/scripts/vm-local-network-setup.sh --self-test` on the host to
 check both CLIs with stubs, early completion evidence, and timeout reporting
-and retention.
+and failure export.
 
 The host runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/`
 uses `~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
