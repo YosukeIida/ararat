@@ -45,6 +45,7 @@
 #include "base/version.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
+#include "chrome/browser/extensions/extension_install_prompt_show_params.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/shared_module_service_factory.h"
 #include "chrome/browser/extensions/webstore_install_with_prompt.h"
@@ -57,10 +58,13 @@
 #include "chrome/browser/search_engines/template_url_prepopulate_data_resolver_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+#include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/chrome_constants.h"
+#include "components/constrained_window/constrained_window_views.h"
 #include "components/crx_file/id_util.h"
 #include "components/prefs/pref_service.h"
+#include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_prepopulate_data_resolver.h"
 #include "components/search_engines/template_url_service.h"
@@ -90,6 +94,7 @@
 #include "extensions/common/permissions/permission_set.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/native_window_tracker/native_window_tracker.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/dialog_delegate.h"
@@ -572,6 +577,45 @@ class SettingsWebStoreInstall : public extensions::WebstoreInstallWithPrompt {
   }
 
  private:
+  ~SettingsWebStoreInstall() override {
+    if (close_observer_) [NSNotificationCenter.defaultCenter removeObserver:close_observer_];
+  }
+
+  ExtensionInstallPrompt::ShowDialogCallback GetShowDialogCallback() override {
+    return base::BindRepeating(&SettingsWebStoreInstall::ShowPermissionSheet, base::Unretained(this));
+  }
+
+  void ShowPermissionSheet(std::unique_ptr<ExtensionInstallPromptShowParams> params,
+                           ExtensionInstallPrompt::DoneCallback done,
+                           std::unique_ptr<extensions::InstallPromptData> prompt) {
+    gfx::NativeWindow parent = params->GetParentWindow();
+    NSWindow* settings = parent.GetNativeNSWindow();
+    if (!settings || !CheckRequestorAlive()) {
+      std::move(done).Run(ExtensionInstallPrompt::DoneCallbackPayload(
+          ExtensionInstallPrompt::Result::USER_CANCELED));
+      return;
+    }
+    auto dialog = std::make_unique<ExtensionInstallDialogView>(
+        std::move(params), std::move(done), std::move(prompt));
+    auto* widget = constrained_window::CreateBrowserModalDialogViews(std::move(dialog), parent);
+    auto* bridge = remote_cocoa::NativeWidgetNSWindowBridge::GetFromNSWindow(
+        widget->GetNativeWindow().GetNativeNSWindow());
+    if (!bridge) {
+      widget->Close();
+      return;
+    }
+    bridge->SetAppKitSheetParent(settings);
+    auto weak_widget = widget->GetWeakPtr();
+    close_observer_ = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSWindowWillCloseNotification object:settings queue:nil
+        usingBlock:^(NSNotification*) {
+          if (weak_widget && !weak_widget->IsClosed())
+            weak_widget->widget_delegate()->AsDialogDelegate()->CancelDialog();
+        }];
+    widget->Show();
+  }
+
+  ::id close_observer_ = nil;
   std::unique_ptr<ScopedProfileKeepAlive> keep_alive_;
 };
 
@@ -787,12 +831,16 @@ void AraratInstallExtensionFromWebStore(NSString* profile, NSString* identifier,
     return;
   }
   __weak NSWindow* parent = window;
-  auto start = base::BindOnce(^(Profile* target) {
+  auto start = base::BindOnce(^(std::unique_ptr<ui::NativeWindowTracker> tracker, Profile* target) {
+    if (tracker->WasNativeWindowDestroyed()) {
+      completion(@"Installation cancelled.");
+      return;
+    }
     NSWindow* settings = parent;
     auto* registry = IsRegularProfile(target) ? extensions::ExtensionRegistry::Get(target) : nullptr;
     auto keep_alive = registry ? ScopedProfileKeepAlive::TryAcquire(
         target, ProfileKeepAliveOrigin::kCrxInstaller) : nullptr;
-    if (!settings.isVisible || !keep_alive) {
+    if (!settings || !keep_alive) {
       completion(@"Could not open the selected profile for installation.");
       return;
     }
@@ -810,9 +858,10 @@ void AraratInstallExtensionFromWebStore(NSString* profile, NSString* identifier,
     }
     auto request = base::MakeRefCounted<SettingsWebStoreInstall>(
         id, target, settings, std::move(keep_alive),
-        base::BindOnce(^(bool success, const std::string& error,
-                         extensions::webstore_install::Result result) {
-          if (result == extensions::webstore_install::USER_CANCELLED) {
+        base::BindOnce(^(std::unique_ptr<ui::NativeWindowTracker> origin, bool success,
+                         const std::string& error, extensions::webstore_install::Result result) {
+          if (result == extensions::webstore_install::USER_CANCELLED ||
+              (result == extensions::webstore_install::ABORTED && origin->WasNativeWindowDestroyed())) {
             completion(@"Installation cancelled.");
           } else if (success) {
             completion(@"");
@@ -820,9 +869,9 @@ void AraratInstallExtensionFromWebStore(NSString* profile, NSString* identifier,
             completion(error.empty() ? @"Web Store installation failed."
                                      : base::SysUTF8ToNSString(error));
           }
-        }));
+        }, std::move(tracker)));
     request->BeginInstall();
-  });
+  }, ui::NativeWindowTracker::Create(gfx::NativeWindow(window)));
   if (Profile* loaded = manager->GetProfileByPath(path)) {
     std::move(start).Run(loaded);
   } else if (manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(path)) {
@@ -1058,7 +1107,7 @@ NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
   auto resolve = [&](NSWindow* window, const char* pass) -> NSString* {
     if (!window.isVisible) return nil;
     auto* dialog = DialogForWindow(window);
-    if (!dialog) return nil;
+    if (!dialog || dialog->GetWidget()->IsClosed()) return nil;
     std::string name = dialog->internal_name();
     if (!model_dialog) {
       auto* contents = dialog->GetContentsView();
@@ -1069,18 +1118,24 @@ NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
     std::fprintf(stderr, "ararat-trace: extension-dialog pass=%s action=%s name=%s\n", pass,
                  action.UTF8String, name.c_str());
     const bool attached = window.parentWindow == parent || window.sheetParent == parent;
-    if (model_dialog) {
-      if (attached && close_policy) dialog->AcceptDialog();
-      if (attached && post_install) dialog->GetWidget()->Close();
-      return base::SysUTF8ToNSString(name + (attached ? "/source" : "/detached"));
+    if (webstore && !attached) {
+      NSWindow* actual = window.sheetParent ?: window.parentWindow;
+      NSString* number = actual ? @(actual.windowNumber).stringValue : @"none";
+      return [NSString stringWithFormat:@"%s/detached (parent=%@, expected=%ld)",
+                       name.c_str(), number, (long)parent.windowNumber];
     }
-    if (webstore && !attached) return @"detached";
-    if ([action isEqual:@"accept"]) dialog->AcceptDialog();
+    if (model_dialog) {
+      if (close_policy) dialog->AcceptDialog();
+      if (post_install) dialog->GetWidget()->Close();
+      return base::SysUTF8ToNSString(name + "/source");
+    }
+    if ([action isEqual:@"accept"]) {
+      if (webstore && !dialog->IsDialogButtonEnabled(ui::mojom::DialogButton::kOk)) return nil;
+      dialog->AcceptDialog();
+    }
     if ([action isEqual:@"cancel"]) dialog->CancelDialog();
     return base::SysUTF8ToNSString(name);
   };
-  // The prompt is a free window when Chromium cannot host it under the Settings window, so the
-  // search covers the settings window's relations first and then the process's windows.
   if (parent.attachedSheet) {
     if (NSString* name = resolve(parent.attachedSheet, "sheet")) return name;
   }

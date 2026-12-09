@@ -11,7 +11,8 @@ final class WebStoreCheck {
     private enum Phase: String {
         case start, proof, privateWindow, page, prompt, policyPrompt, result, closed, installed
         case corrupt, settings, otherProfile, pinned, idle, commit, update
-        case otherProfileCancelPrompt, otherProfileCancelled, otherProfileInstallPrompt, otherProfileInstalled
+        case otherProfileClosePrompt, otherProfileClosed, otherProfileCancelPrompt, otherProfileCancelled
+        case otherProfileInstallPrompt, otherProfileInstalled
     }
 
     private let mode: String
@@ -129,7 +130,7 @@ final class WebStoreCheck {
             let dialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(parent: host.window(), action: action)
             guard !dialog.isEmpty else { return }
             guard dialog == "ExtensionInstallDialogView" else {
-                finish(runtime, error: "install prompt belongs to the wrong window")
+                finish(runtime, error: "install prompt belongs to the wrong window: " + dialog)
                 return
             }
             conditions["permission_prompt_on_source_window"] = true
@@ -156,7 +157,7 @@ final class WebStoreCheck {
                 parent: host.window(), action: "close-policy")
             guard !policyDialog.isEmpty else { return }
             guard policyDialog.hasSuffix("/source") else {
-                finish(runtime, error: "policy dialog belongs to the wrong window")
+                finish(runtime, error: "policy dialog belongs to the wrong window: " + policyDialog)
                 return
             }
             conditions["policy_dialog_on_source_window"] = true
@@ -220,7 +221,7 @@ final class WebStoreCheck {
                     guard mode == Self.live, now >= settleUntil else { return }
                 } else {
                     guard postInstallDialog.hasSuffix("/source") else {
-                        finish(runtime, error: "post-install dialog belongs to the wrong window")
+                        finish(runtime, error: "post-install dialog belongs to the wrong window: " + postInstallDialog)
                         return
                     }
                     conditions["post_install_on_source_window"] = true
@@ -270,26 +271,46 @@ final class WebStoreCheck {
             if scenario == "install" {
                 guard probe.otherProfilesWithExtension(Self.id) == [host.profileDirectory()],
                       probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
-                phase = .otherProfileCancelPrompt
+                phase = conditions["settings_close_cancelled"] == true ? .otherProfileCancelPrompt : .otherProfileClosePrompt
                 return
             }
             probe.selectExtensionProfile(host.profileDirectory())
             phase = .pinned
-        case .otherProfileCancelPrompt, .otherProfileInstallPrompt:
-            let cancel = phase == .otherProfileCancelPrompt
+        case .otherProfileClosePrompt, .otherProfileCancelPrompt, .otherProfileInstallPrompt:
+            let action: String
+            switch phase {
+            case .otherProfileClosePrompt: action = "probe"
+            case .otherProfileCancelPrompt: action = "cancel"
+            default: action = "accept"
+            }
             let dialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
-                parent: settings?.window, action: cancel ? "cancel" : "accept")
+                parent: settings?.window, action: action)
             guard !dialog.isEmpty else { return }
             guard dialog == "ExtensionInstallDialogView" else {
-                finish(runtime, error: "Settings install prompt belongs to the wrong window")
+                finish(runtime, error: "Settings install prompt belongs to the wrong window: " + dialog)
                 return
             }
-            phase = cancel ? .otherProfileCancelled : .otherProfileInstalled
-        case .otherProfileCancelled:
-            guard let probe = settings?.checkProbe(), let error = probe.extensionInstallError(Self.id) else { return }
+            if phase == .otherProfileClosePrompt {
+                phase = .otherProfileClosed
+                settings?.close()
+            } else {
+                phase = phase == .otherProfileCancelPrompt ? .otherProfileCancelled : .otherProfileInstalled
+            }
+        case .otherProfileClosed, .otherProfileCancelled:
+            guard let probe = settings?.checkProbe(), settings?.window?.sheets.isEmpty == true,
+                  let error = probe.extensionInstallError(Self.id) else { return }
             guard error == "Installation cancelled.", probe.extensionRow(id: Self.id) == nil,
                   probe.otherProfilesWithExtension(Self.id) == [host.profileDirectory()] else {
                 finish(runtime, error: "unexpected Settings cancel result: " + error)
+                return
+            }
+            if phase == .otherProfileClosed {
+                guard !probe.isVisible else { return }
+                let target = probe.extensionProfile
+                settings?.checkOpen(paneID: "extensions", shownSpaceID: runtime.snapshot.shownSpaceId)
+                probe.selectExtensionProfile(target)
+                conditions["settings_close_cancelled"] = true
+                phase = .otherProfile
                 return
             }
             guard probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }

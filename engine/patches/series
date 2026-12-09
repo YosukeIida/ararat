@@ -68,6 +68,7 @@ ararat/webstore-frame-protection.patch
 ararat/webstore-content-verification.patch
 ararat/webstore-private-install.patch
 ararat/webstore-install-prompt-lifetime.patch
+ararat/webstore-settings-sheet.patch
 ararat/webstore-dialog-identity.patch
 ararat/webstore-branding.patch
 ararat/webstore-branding-strings.patch

@@ -384,8 +384,12 @@ requires the expected checkpoint and signal status before relaunching
 the same fixture. It checks the resulting workspace, Chromium registry,
 and directory cleanup after every relaunch.
 
-The runner keeps the output and trace for each launch under `exit/`,
-with a screenshot and a UI snapshot when available on failure.
+The runner keeps the output and trace for each launch under `exit/`.
+On a check failure or step timeout, the result records the case, step,
+and `snapshot.markers` for the Settings controls and attached sheet.
+Each marker has a frame, effective enabled state and optional text.
+A missing marker is `null`. The runner saves the case's screenshot and
+view tree alongside the output when capture succeeds.
 
 ## Tab focus
 

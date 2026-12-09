@@ -1,0 +1,64 @@
+--- a/chrome/browser/extensions/webstore_standalone_installer.h
++++ b/chrome/browser/extensions/webstore_standalone_installer.h
+@@ -128,6 +128,10 @@
+   virtual std::unique_ptr<ExtensionInstallPrompt> CreateInstallUI(
+       std::unique_ptr<InstallPromptData> prompt);
+ 
++  virtual ExtensionInstallPrompt::ShowDialogCallback GetShowDialogCallback() {
++    return ExtensionInstallPrompt::GetDefaultShowDialogCallback();
++  }
++
+   // Create an approval to pass installation parameters to the CrxInstaller.
+   virtual std::unique_ptr<InstallApproval> CreateApproval() const;
+ 
+--- a/chrome/browser/extensions/webstore_standalone_installer.cc
++++ b/chrome/browser/extensions/webstore_standalone_installer.cc
+@@ -357,8 +357,7 @@
+   install_ui_->ShowDialog(
+       base::BindOnce(&WebstoreStandaloneInstaller::OnInstallPromptDone,
+                      weak_ptr_factory_.GetWeakPtr()),
+-      localized_extension.get(), &icon_,
+-      ExtensionInstallPrompt::GetDefaultShowDialogCallback());
++      localized_extension.get(), &icon_, GetShowDialogCallback());
+ }
+ 
+ void WebstoreStandaloneInstaller::OnWebStoreDataFetcherDone() {
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h
+@@ -115,6 +115,7 @@
+   // is allocated across a process boundary, it will not be possible to
+   // explicitly set an NSWindow in this way.
+   void SetWindow(NativeWidgetMacNSWindow* window);
++  void SetAppKitSheetParent(NSWindow* parent) { appkit_sheet_parent_ = parent; }
+ 
+   void OnWindowSetForTesting(
+       base::OnceCallback<void(NativeWidgetMacNSWindow*)> callback);
+@@ -482,6 +483,7 @@
+   bool is_translucent_window_ = false;
+   id __strong local_event_monitor_;
+ 
++  NSWindow* __weak appkit_sheet_parent_ = nil;
+   raw_ptr<NativeWidgetNSWindowBridge> parent_ =
+       nullptr;  // Weak. If non-null, owns this.
+   std::vector<raw_ptr<NativeWidgetNSWindowBridge>> child_windows_;
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+@@ -2350,7 +2350,8 @@
+ }
+ 
+ bool NativeWidgetNSWindowBridge::IsWindowModalSheet() const {
+-  return parent_ && modal_type_ == ui::mojom::ModalType::kWindow;
++  return (parent_ || appkit_sheet_parent_) &&
++         modal_type_ == ui::mojom::ModalType::kWindow;
+ }
+ 
+ void NativeWidgetNSWindowBridge::ShowAsModalSheet() {
+@@ -2361,7 +2362,7 @@
+   window_visible_ = true;
+   host_->OnVisibilityChanged(window_visible_);
+ 
+-  NSWindow* parent_window = parent_->ns_window();
++  NSWindow* parent_window = parent_ ? parent_->ns_window() : appkit_sheet_parent_;
+   if (NativeWidgetMacNSWindow* parent_widget_window =
+           base::apple::ObjCCast<NativeWidgetMacNSWindow>(parent_window)) {
+     parent_window = [parent_widget_window preferredSheetParent];

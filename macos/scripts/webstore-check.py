@@ -39,7 +39,7 @@ FIXTURE_CONDITIONS = {
     "interrupted": {"permission_prompt_on_source_window", "download_failed"},
     "invalid": {"permission_prompt_on_source_window", "download_failed"},
     "install": INSTALL_CONDITIONS | {"production_publisher_proof", "duplicate_and_retry_refused",
-                                     "post_install_on_source_window", "other_profile_cancelled",
+                                     "post_install_on_source_window", "settings_close_cancelled", "other_profile_cancelled",
                                      "other_profile_installed_once"},
     "reopen": {"store_registry", "settings_row", "extensions_menu", "relaunch_kept_pin",
                "observed_idle", "update_check_finished"},
@@ -345,8 +345,8 @@ def run_fixture(executable, metadata, crx, scenario, scratch):
             server.shutdown()
             thread.join()
         if scenario == "install":
-            if server.download_count != 2 or server.snippet_count != 2:
-                raise ValueError(f"expected two profile installs and two Settings attempts, got "
+            if server.download_count != 2 or server.snippet_count != 3:
+                raise ValueError(f"expected two profile installs and three Settings attempts, got "
                                  f"{server.download_count} CRX downloads and {server.snippet_count} item requests")
         elif bool(server.download_count) != (scenario in {"interrupted", "invalid"}):
             raise ValueError(f"unexpected CRX download behavior in {scenario}")
