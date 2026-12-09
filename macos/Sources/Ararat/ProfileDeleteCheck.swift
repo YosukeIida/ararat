@@ -580,9 +580,9 @@ final class ProfileDeleteCheck {
         }
         let text = alert.contentView.map(textValues) ?? []
         let profile = try require(snapshot.profiles.first { $0.directory == directory }, "confirmation profile")
-        try record("confirmation_" + directory, text.contains { $0.contains("Delete profile ‘\(profile.name)’") }
+        try record("confirmation_" + directory, text.contains("Delete profile ‘\(profile.name)’ from this Mac?")
             && text.contains { $0.contains("Air Traffic Control: \(rules)") && $0.contains("Saved files stay")
-                && (directory != uncreated || cancelWithReturn == false || $0.contains("Profile directory: " + directory)) }
+                && (directory != uncreated || $0.components(separatedBy: .newlines).contains("Profile directory: " + directory)) }
             && alert.defaultButtonCell?.title == "Cancel")
         if cancelWithReturn {
             try key("\r", code: 36, in: alert)
@@ -668,11 +668,13 @@ final class ProfileDeleteCheck {
         observations["hit_test"] = ["target": label, "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)),
                                     "control": NSStringFromClass(type(of: control))]
         guard hit === control || hit.isDescendant(of: control) else { return false }
-        inputs.append(["target": label, "source": "AppKit mouse", "window": window.windowNumber, "timestamp": timestamp,
+        let tracksButton = control is NSButton
+        inputs.append(["target": label, "source": "AppKit mouse", "delivery": tracksButton ? "window tracking" : "queued", "window": window.windowNumber, "timestamp": timestamp,
                      "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)), "event_number": mouseEventNumber,
                      "down_observed": false, "up_observed": false])
         trace("input \(inputs[inputs.count - 1])")
-        return SettingsCheckProbe.clickWindowPoint(point, enqueue: true, in: window, timestamp: timestamp, eventNumber: mouseEventNumber)
+        return SettingsCheckProbe.clickWindowPoint(point, delivery: tracksButton ? .tracking : .queued, in: window,
+                                                   timestamp: timestamp, eventNumber: mouseEventNumber)
     }
 
     static func enterText(_ text: String, field: NSTextField, in window: NSWindow, label: String,

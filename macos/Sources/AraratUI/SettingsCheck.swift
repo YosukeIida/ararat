@@ -184,7 +184,7 @@ public final class SettingsCheckProbe: NSObject {
     public func searchKey(_ key: SettingsSearchKey) -> Bool { model.handleSearchKey(key) }
     public func clickSelectedSearchResult() -> Bool {
         guard let id = selectedResultMarker, let rect = marker(id), let point = windowPoint(topDown: rect) else { return false }
-        return Self.clickWindowPoint(point, enqueue: true, in: window)
+        return Self.clickWindowPoint(point, delivery: .queued, in: window)
     }
 
     // MARK: U27c, the Spaces pane's scroll direction
@@ -233,12 +233,12 @@ public final class SettingsCheckProbe: NSObject {
         if sheet == nil, let scroll = detailScrollView, view.isDescendant(of: scroll.contentView) {
             let row = topDown(view.convert(view.bounds, to: content), in: content)
             let visible = topDown(scroll.contentView.convert(scroll.contentView.bounds, to: content), in: content)
-            if !visible.contains(row) {
+            if !visible.contains(NSPoint(x: row.midX, y: row.midY)) {
                 scrollDetail(to: scroll.contentView.bounds.minY + row.midY - visible.midY)
                 layout()
+                return nil
             }
         }
-        guard let view = profileMarkerView(id, in: content), view.isEnabled else { return nil }
         let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
         guard view.visibleRect.contains(center) else { return nil }
         return view.convert(center, to: nil)
@@ -401,8 +401,10 @@ public final class SettingsCheckProbe: NSObject {
         return content.convert(NSPoint(x: rect.midX, y: y), to: nil)
     }
 
+    public enum MouseDelivery { case queued, tracking, direct }
+
     /// A real mouse down and up through the window, the SwiftUI click LookScreenCheck sends.
-    public static func clickWindowPoint(_ point: NSPoint, enqueue: Bool = false, in window: NSWindow,
+    public static func clickWindowPoint(_ point: NSPoint, delivery: MouseDelivery = .direct, in window: NSWindow,
                                         timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime, eventNumber: Int = 0) -> Bool {
         guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
                                             timestamp: timestamp,
@@ -412,11 +414,15 @@ public final class SettingsCheckProbe: NSObject {
                                           timestamp: ProcessInfo.processInfo.systemUptime,
                                           windowNumber: window.windowNumber, context: nil,
                                           eventNumber: eventNumber, clickCount: 1, pressure: 0) else { return false }
-        if enqueue {
+        switch delivery {
+        case .queued:
             // Why not send the events synchronously: a button can track until mouse-up.
             NSApp.postEvent(down, atStart: false)
             NSApp.postEvent(up, atStart: false)
-        } else {
+        case .tracking:
+            NSApp.postEvent(up, atStart: true)
+            window.sendEvent(down)
+        case .direct:
             window.sendEvent(down)
             window.sendEvent(up)
         }
@@ -437,7 +443,7 @@ public final class SettingsCheckProbe: NSObject {
 
     public func pressArcImport() -> Bool {
         guard let rect = marker(OnboardingCommandStore.commandID), let point = windowPoint(topDown: rect) else { return false }
-        return Self.clickWindowPoint(point, enqueue: true, in: window)
+        return Self.clickWindowPoint(point, delivery: .queued, in: window)
     }
 
     // MARK: p4checks, the toolbar
@@ -500,7 +506,7 @@ public final class SettingsCheckProbe: NSObject {
         guard isVisible, pageID == "extensions", window.sheets.isEmpty, model.canCheckExtensionUpdates,
               let rect = marker("extensions-check-for-updates"),
               let point = windowPoint(topDown: rect) else { return false }
-        return Self.clickWindowPoint(point, enqueue: true, in: window)
+        return Self.clickWindowPoint(point, delivery: .queued, in: window)
     }
     public func otherProfilesWithExtension(_ id: String) -> [String] {
         model.otherProfileExtensions.first { $0.id == id }?.profiles ?? []
@@ -517,7 +523,7 @@ public final class SettingsCheckProbe: NSObject {
             window.contentView?.layoutSubtreeIfNeeded()
         }
         guard let rect = marker(markerID), let point = windowPoint(topDown: rect) else { return false }
-        return Self.clickWindowPoint(point, enqueue: true, in: window)
+        return Self.clickWindowPoint(point, delivery: .queued, in: window)
     }
     public func reviewExtension(_ id: String) { model.reviewExtension(id) }
     public func requestRemoveExtension(_ id: String) { model.requestRemoveExtension(id) }
