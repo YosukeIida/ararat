@@ -1,8 +1,42 @@
 import AppKit
 import AraratKit
 import Combine
+import SwiftUI
 import Testing
 @testable import AraratUI
+
+@Test @MainActor
+func profileDeleteMarkersReportRenderedEnabledState() async throws {
+    _ = NSApplication.shared
+    let normal = WorkspaceProfile(directory: "Default", name: "Personal")
+    let other = WorkspaceProfile(directory: "Profile 1", name: "Work")
+    let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [normal])
+    let adapter = WorkspaceAdapter(windowID: "profile-deletion-markers")
+    let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
+                              keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+    model.requestProfileDeletion = { _ in }
+    let controller = SettingsWindowController(model: model, orderWindowFront: { _ in })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 420),
+                          styleMask: [], backing: .buffered, defer: false)
+    let content = NSHostingView(rootView: SettingsProfilesSection(model: model))
+    window.contentView = content
+    defer { window.contentView = nil }
+    let probe = SettingsCheckProbe(controller: controller, window: window)
+
+    probe.layout()
+    #expect(probe.profileDeleteEnabled(normal.directory) == false)
+    #expect(probe.profileDeleteEnabled(other.directory) == nil)
+    #expect(probe.profileMarker("profile-delete-last-Default")?.frame.isEmpty == false)
+
+    model.update(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [],
+                                             profiles: [normal, other]))
+    try await waitUntil {
+        probe.layout()
+        return probe.profileDeleteEnabled(normal.directory) == true && probe.profileDeleteEnabled(other.directory) == true
+    }
+    #expect(probe.profileMarker("profile-delete-last-Default") == nil)
+    #expect(!window.isVisible)
+}
 
 @Test @MainActor
 func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() throws {

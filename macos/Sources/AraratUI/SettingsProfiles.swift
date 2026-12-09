@@ -179,6 +179,7 @@ struct SettingsProfileDeletionBanner: View {
                     switch model.profileDeletionState {
                     case .running(_, _, true):
                         Button("Cancel") { model.cancelProfileDeletion?() }
+                            .background(SettingsMarker(id: "profile-delete-cancel-" + directory))
                     case .failed(_, _, true):
                         Button("Retry") { model.retryProfileDeletion?(directory) }
                     default: EmptyView()
@@ -242,19 +243,22 @@ private struct SettingsProfileCard: View {
                         .background(SettingsMarker(id: "profile-delete-last-" + profile.directory))
                 }
                 if !spaces.isEmpty {
-                    Text("Spaces in this profile (\(spaces.count)): \(spaces.map(\.title).joined(separator: ", "))")
+                    let reason = "Spaces in this profile (\(spaces.count)): \(spaces.map(\.title).joined(separator: ", "))"
+                    Text(reason)
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        .background(SettingsMarker(id: "profile-delete-spaces-" + profile.directory))
+                        .background(SettingsMarker(id: "profile-delete-spaces-" + profile.directory, text: reason))
                     Button("Manage Spaces") { model.navigate(.spaces) }.buttonStyle(.link)
+                        .background(SettingsMarker(id: "profile-manage-spaces-" + profile.directory))
                     if !model.otherProfilesForNewSpace(profile.directory).isEmpty {
                         Button("New Space in profile…") { newSpaceShown = true }.buttonStyle(.link)
+                            .background(SettingsMarker(id: "profile-new-space-" + profile.directory))
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Button("Delete Profile…", role: .destructive) { model.requestProfileDeletion?(profile) }
+                .background(SettingsMarker(id: "profile-delete-" + profile.directory))
                 .disabled(!model.canDeleteProfile(profile.directory))
                 .accessibilityLabel("Delete Profile… \(model.profileLabel(profile.directory))")
-                .background(SettingsMarker(id: "profile-delete-" + profile.directory))
         }
     }
 
@@ -297,6 +301,7 @@ private struct SettingsCreateSpaceInProfile: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("New Space in profile").font(.headline)
             TextField("Space name", text: $name)
+                .background(SettingsMarker(id: "profile-space-name"))
             Picker("Profile", selection: $directory) {
                 ForEach(choices, id: \.directory) { profile in
                     Text(model.profileLabel(profile.directory)).tag(Optional(profile.directory))
@@ -318,6 +323,7 @@ private struct SettingsCreateSpaceInProfile: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
+                .background(SettingsMarker(id: "profile-create-space"))
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                           || !choices.contains { $0.directory == directory })
             }

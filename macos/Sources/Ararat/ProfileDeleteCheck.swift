@@ -56,6 +56,8 @@ final class ProfileDeleteCheck {
         var error: String?
         var resumedFrom: String?
         do {
+            let source = fixture.scenario == .verify ? try fixture.sourceScenario() : nil
+            resumedFrom = source?.rawValue
             server.start { result in
                 DispatchQueue.main.async {
                     switch result {
@@ -66,9 +68,7 @@ final class ProfileDeleteCheck {
             }
             try await wait("fixture server") { port != nil }
             try await wait("browser window ready") { host.window().isKeyWindow && !snapshot.spaces.isEmpty }
-            if fixture.scenario == .verify {
-                let source = try fixture.sourceScenario()
-                resumedFrom = source.rawValue
+            if let source {
                 try await verifyDeletion()
                 try record("relaunch_profile", host.profileDirectory() == survivor)
                 if source == .live { try await verifySurvivor() }
@@ -85,7 +85,8 @@ final class ProfileDeleteCheck {
         if let error {
             result["error"] = error
             result["snapshot"] = diagnosticSnapshot()
-            if let path = runtime.promptScreenScreenshot(NSApp.keyWindow ?? host.window(), name: "profiledelete-timeout") {
+            let name = [fixture.scenario.rawValue, resumedFrom].compactMap { $0 }.joined(separator: "-")
+            if let path = runtime.promptScreenScreenshot(NSApp.keyWindow ?? host.window(), name: "profiledelete-\(name)-timeout") {
                 result["screenshot"] = path
             }
         }
@@ -102,7 +103,8 @@ final class ProfileDeleteCheck {
         runtime.openSettings()
         settings?.checkOpen(paneID: "profiles", shownSpaceID: originalSpace.id)
         try await wait("last profile control") {
-            probe?.profileDeleteControl(target)?.enabled == false && probe?.marker("profile-delete-last-" + target) != nil
+            probe?.profileDeleteEnabled(target) == false
+                && probe?.profileMarker("profile-delete-last-" + target)?.frame.isEmpty == false
         }
         try record("last_profile_refused", refuses(target))
 
@@ -114,8 +116,9 @@ final class ProfileDeleteCheck {
         }
         try await wait("three profile cards") { probe?.profiles.count == 3 }
         try await wait("space refusal") {
-            probe?.profileDeleteControl(target)?.enabled == false && probe?.marker("profile-delete-spaces-" + target) != nil
-                && probe?.profileCheckHasText(originalSpace.title) == true
+            let reason = probe?.profileMarker("profile-delete-spaces-" + target)
+            return probe?.profileDeleteEnabled(target) == false && reason?.frame.isEmpty == false
+                && reason?.text?.contains(originalSpace.title) == true
         }
         try record("spaces_refused", refuses(target))
         try record("duplicate_profile_cards", [survivor, uncreated].allSatisfy {
@@ -128,17 +131,21 @@ final class ProfileDeleteCheck {
         try record("extensions_include_uncreated", !profileExists(uncreated))
 
         settings?.checkOpen(paneID: "profiles", shownSpaceID: originalSpace.id)
-        try await press("New Space in profile…")
+        try await press("New Space in profile…") { probe?.clickProfileControl("profile-new-space-" + target) == true }
         let createSheet = try await sheet("new Space sheet")
-        try await wait("fill new Space name") { probe?.profileCheckSpaceName(survivorSpaceName, in: createSheet) == true }
-        try await press("Create Space", in: createSheet)
+        try await press("Space name") { probe?.clickProfileControl("profile-space-name", in: createSheet) == true }
+        try await wait("Space name field focused") {
+            createSheet.isKeyWindow && (createSheet.firstResponder as? NSTextView)?.isFieldEditor == true
+        }
+        runtime.promptScreenKey(createSheet, code: 1, characters: survivorSpaceName)
+        try await press("Create Space") { probe?.clickProfileControl("profile-create-space", in: createSheet) == true }
         try await wait("survivor Space created without switching") {
             snapshot.spaces.contains { $0.title == survivorSpaceName && $0.profileName == survivor }
                 && snapshot.shownSpaceId == originalSpace.id && window?.attachedSheet == nil
         }
         let keep = try require(snapshot.spaces.first { $0.profileName == survivor }, "survivor Space").id
         try record("space_created_in_survivor", true)
-        try await press("Manage Spaces")
+        try await press("Manage Spaces") { probe?.clickProfileControl("profile-manage-spaces-" + target) == true }
         try await wait("Manage Spaces opened") { probe?.pageID == "spaces" }
 
         try edit { store in
@@ -166,7 +173,7 @@ final class ProfileDeleteCheck {
         runtime.addSplitView(survivorItem)
         try await wait("survivor split ready") { try store { $0.splitLayout(itemId: survivorItem) } != nil }
         let split = try store { $0.splitLayout(itemId: survivorItem) }
-                try await openLittle(title: "Target Little ready")
+        try await openLittle(title: "Target Little ready")
         try await openTab(in: target, title: targetTitle)
         let targetTab = try require(tabs(host).first { $0.title == targetTitle }, "target tab")
         let before = host.checkProfileState()["browsers"] as? [[String: Any]] ?? []
@@ -183,7 +190,7 @@ final class ProfileDeleteCheck {
             try await wait("download holds deletion again") { deletion.state == .running(target, .downloads) }
             server.finishProfileDeleteDownload()
             try await wait("beforeunload after download") { deletion.state == .running(target, .beforeUnload) }
-            try await wait("traceClick Leave Page") { runtime.clickScreenDialog(stay: false) }
+            try await press("Leave Page") { runtime.clickScreenDialog(stay: false) }
         }
         try await outcome(.deleted(target))
         try record("crash_checkpoint_not_requested", fixture.scenario == .live)
@@ -218,7 +225,7 @@ final class ProfileDeleteCheck {
         try await wait("beforeunload fixture armed") { targetTab.checkHasBeforeUnload() }
         try await confirm(target, rules: 3)
         try await wait("beforeunload awaiting answer") { deletion.state == .running(target, .beforeUnload) }
-        try await wait("traceClick Stay on Page") { runtime.clickScreenDialog(stay: true) }
+        try await press("Stay on Page") { runtime.clickScreenDialog(stay: true) }
         try await outcome(.cancelled(target))
         try record("beforeunload_refused", deletion.pending == nil && profileExists(target)
             && runtime.isRegisteredProfile(target) && targetLittle?.isVisible == true && targetPrivate?.isVisible == true
@@ -239,9 +246,10 @@ final class ProfileDeleteCheck {
         try await confirm(target, rules: 3)
         try await wait("downloads banner with Cancel") {
             deletion.state == .running(target, .downloads) && probe?.profileDeletionState == .running(target, .downloads, canCancel: true)
+                && probe?.profileMarker("profile-delete-cancel-" + target)?.frame.isEmpty == false
         }
         try record("download_held", deletion.pending == nil && little.checkInProgressDownloadCount() == 1)
-        try await press("Cancel")
+        try await press("Cancel") { probe?.clickProfileControl("profile-delete-cancel-" + target) == true }
         try await outcome(.cancelled(target))
         try record("download_wait_cancelled", little.checkInProgressDownloadCount() == 1 && runtime.isRegisteredProfile(target))
     }
@@ -395,9 +403,9 @@ final class ProfileDeleteCheck {
         runtime.openSettings()
         settings?.checkOpen(paneID: "profiles", shownSpaceID: snapshot.shownSpaceId)
         try await wait("ready delete control \(directory)") {
-            window?.isKeyWindow == true && probe?.profileDeleteControl(directory)?.enabled == true
+            window?.isKeyWindow == true && probe?.profileDeleteEnabled(directory) == true
         }
-        try traceClick("Delete Profile… " + directory) { probe?.clickProfileDeleteControl(directory) == true }
+        try await press("Delete Profile… " + directory) { probe?.clickProfileControl("profile-delete-" + directory) == true }
         let alert = try await sheet("delete confirmation \(directory)")
         let text = alert.contentView.map(textValues) ?? []
         let profile = try require(snapshot.profiles.first { $0.directory == directory }, "confirmation profile")
@@ -406,8 +414,8 @@ final class ProfileDeleteCheck {
                 && (directory != uncreated || cancelWithReturn == false || $0.contains("Profile directory: " + directory)) }
             && alert.defaultButtonCell?.title == "Cancel")
         if cancelWithReturn {
-            try traceClick("Return defaults to Cancel") {
-                guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            try await press("Return defaults to Cancel") {
+                guard alert.isKeyWindow, let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: alert.windowNumber,
                     context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
                 else { return false }
@@ -415,7 +423,7 @@ final class ProfileDeleteCheck {
                 return true
             }
         } else {
-            try await press("Delete Profile", in: alert)
+            try await press("Delete Profile") { pressSheetButton(alert, title: "Delete Profile") }
         }
         try await wait("confirmation dismissed") { window?.attachedSheet == nil }
     }
@@ -424,14 +432,9 @@ final class ProfileDeleteCheck {
         (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(textValues)
     }
 
-    private func press(_ label: String, in sheet: NSWindow? = nil) async throws {
-        try await wait("traceClick " + label) { probe?.pressProfileCheckButton(label, in: sheet) == true }
+    private func press(_ label: String, action: () -> Bool) async throws {
+        try await wait("traceClick " + label) { action() }
         trace("traceClick \(label)")
-    }
-
-    private func traceClick(_ label: String, action: () -> Bool) throws {
-        trace("traceClick \(label)")
-        guard action() else { throw ProfileDeleteFixture.Failure("could not click \(label)") }
     }
 
     private func sheet(_ name: String) async throws -> NSWindow {
@@ -530,11 +533,34 @@ final class ProfileDeleteCheck {
     }
 
     private func diagnosticSnapshot() -> [String: Any] {
-        ["state": String(describing: deletion.state), "pending": String(describing: deletion.pending),
+        let settingsProbe = probe
+        let attachedSheet = window?.attachedSheet
+        let ids = ["profile-delete-", "profile-delete-last-", "profile-delete-spaces-", "profile-new-space-",
+                   "profile-manage-spaces-", "profile-delete-cancel-"].flatMap { prefix in
+            [target, survivor, uncreated].map { prefix + $0 }
+        }
+        var markers: [String: Any] = [:]
+        for id in ids {
+            markers[id] = markerSnapshot(settingsProbe?.profileMarker(id))
+        }
+        for id in ["profile-space-name", "profile-create-space"] {
+            markers[id] = markerSnapshot(attachedSheet.flatMap { settingsProbe?.profileMarker(id, in: $0) })
+        }
+        return ["state": String(describing: deletion.state), "pending": String(describing: deletion.pending),
          "profiles": snapshot.profiles.map(\.directory), "chromium_profiles": chromiumDirectories()?.sorted() ?? [],
          "spaces": snapshot.spaces.map(\.profileName), "windows": NSApp.windows.filter(\.isVisible).map(\.title),
-         "host": host.checkProfileState(), "settings": probe?.pageID ?? "", "accessibility": probe?.profileCheckAccessibility ?? [],
+         "host": host.checkProfileState(), "settings": settingsProbe?.pageID ?? "", "markers": markers,
+         "key_window": NSApp.keyWindow?.title as Any? ?? NSNull(),
+         "sheet_text": attachedSheet?.contentView.map(textValues) ?? [],
+         "sheet_first_responder": attachedSheet?.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
          "tabs": tabs(host).map { ["title": $0.title, "url": $0.url, "loading": $0.isLoading] }]
+    }
+
+    private func markerSnapshot(_ marker: (frame: NSRect, enabled: Bool, text: String?)?) -> Any {
+        guard let marker else { return NSNull() }
+        let frame = marker.frame
+        return ["frame": ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height],
+                "enabled": marker.enabled, "text": marker.text as Any? ?? NSNull()] as [String: Any]
     }
 
     private func trace(_ message: String) {

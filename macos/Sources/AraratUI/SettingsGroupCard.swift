@@ -101,16 +101,23 @@ struct SettingsCardRow<Content: View>: View {
 /// these, as the Look popover and the Shortcuts rows do.
 struct SettingsMarker: NSViewRepresentable {
     let id: String
+    var text: String? = nil
+
     func makeNSView(context: Context) -> SettingsMarkerView {
         let view = SettingsMarkerView()
-        view.identifier = NSUserInterfaceItemIdentifier(id)
+        updateNSView(view, context: context)
         return view
     }
     func updateNSView(_ view: SettingsMarkerView, context: Context) {
         view.identifier = NSUserInterfaceItemIdentifier(id)
+        view.isEnabled = context.environment.isEnabled
+        view.text = text
     }
 }
 
 final class SettingsMarkerView: NSView {
+    var isEnabled = true
+    var text: String?
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
