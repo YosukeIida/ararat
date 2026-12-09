@@ -100,24 +100,6 @@ from step 1 when updating an existing guest. When the gate stops on a system
 alert, dismiss it in the guest console before retrying. An immediate rerun
 with the same build after the helper answers a live alert remains unverified.
 
-Each on-screen alert check has a 10-second budget because it only launches
-the helper and lists visible windows. The Local Network probe has 60 seconds:
-20 for the two launches and console overhead, 25 to look for Ararat's Local
-Network prompt, 5 for the prompt to close after **Don't Allow**, and 5 each
-for normal and forced browser termination. A matching saved denial or gateway
-TCP reply ends the search early. The gate still checks for alerts and
-validates the evidence before writing the executable UUID record.
-The 10-second alert check budget and the 20-second launch allowance are
-unmeasured. Check both against the timeline on the next clone run.
-
-On a console timeout the gate prints the mode, timestamps and observed PIDs,
-and retains the guest diagnostics directory at the path in the error. The
-`timeline` records launch, search, termination, and exit events that occurred
-before the timeout. A probe directory also contains the helper output, live
-system log, and packet capture. Collect it before disposing of the clone.
-Run `bash macos/scripts/vm-local-network-setup.sh --self-test` on the host to
-check budget selection, early completion, and timeout reporting and retention.
-
 The host runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/`
 uses `~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
 extracts results into the requested host output directory. Its `EXIT` trap

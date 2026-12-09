@@ -70,29 +70,16 @@ private func denyButtons() -> [AXUIElement] {
     }
 }
 
-private struct SetupFailure: Error {
-    let message: String
-
-    init(_ message: String) {
-        self.message = message
-    }
-}
-
-private func trace(_ event: String, in scratch: URL) {
-    let path = scratch.appendingPathComponent("timeline").path
-    let fd = open(path, O_WRONLY | O_APPEND)
-    guard fd >= 0 else { return }
-    defer { close(fd) }
-    let time = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Date().timeIntervalSince1970)
-    let line = Data("\(time) \(event) helper_pid=\(getpid())\n".utf8)
-    _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+private func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(1)
 }
 
 @main
 struct LocalNetworkSetup {
     @MainActor
     static func main() async {
-        let arguments = Array(CommandLine.arguments.dropFirst())
+        let arguments = CommandLine.arguments.dropFirst()
         if arguments.elementsEqual(["--self-test"]) {
             precondition(isAraratPrompt("Allow “Ararat” to find devices on\nlocal networks?"))
             precondition(!isAraratPrompt("Allow “sshd-session” to find devices on local networks?"))
@@ -108,59 +95,38 @@ struct LocalNetworkSetup {
             precondition(guestAlert(in: [[owner: "CoreServicesUIAgent"]]) != nil)
             return
         }
-        guard arguments.count >= 2 else {
-            FileHandle.standardError.write(Data("Expected the helper mode and diagnostics directory.\n".utf8))
-            exit(2)
-        }
-        let scratch = URL(fileURLWithPath: arguments[1], isDirectory: true)
-        trace("helper-main mode=\(arguments[0])", in: scratch)
-        do {
-            try await run(arguments, scratch: scratch)
-            trace("helper-exit status=0", in: scratch)
-        } catch {
-            let message = (error as? SetupFailure)?.message ?? error.localizedDescription
-            FileHandle.standardError.write(Data((message + "\n").utf8))
-            trace("helper-exit status=1", in: scratch)
-            exit(1)
-        }
-    }
 
-    @MainActor
-    private static func run(_ arguments: [String], scratch: URL) async throws {
         var inVM: Int32 = 0
         var size = MemoryLayout.size(ofValue: inVM)
         guard sysctlbyname("kern.hv_vmm_present", &inVM, &size, nil, 0) == 0, inVM == 1 else {
-            throw SetupFailure("Run Local Network setup in the test VM.")
+            fail("Run Local Network setup in the test VM.")
         }
-        if arguments[0] == "--check-alerts", arguments.count == 2 {
+        if arguments.elementsEqual(["--check-alerts"]) {
             guard let windows = CGWindowListCopyWindowInfo(
                 [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
             ) as? [[String: Any]] else {
-                throw SetupFailure("Could not inspect the guest’s on-screen windows.")
+                fail("Could not inspect the guest’s on-screen windows.")
             }
             if let alert = guestAlert(in: windows) {
-                throw SetupFailure("Local Network gate failed: on-screen alert owned by \(alert). Dismiss it in the guest console.")
+                fail("Local Network gate failed: on-screen alert owned by \(alert). Dismiss it in the guest console.")
             }
             print("No on-screen system alert")
             return
         }
-        guard arguments[0] == "--probe", arguments.count == 8,
-              let searchSeconds = Int(arguments[4]), searchSeconds > 0,
-              let dismissSeconds = Int(arguments[5]), dismissSeconds > 0,
-              let quitSeconds = Int(arguments[6]), quitSeconds > 0,
-              let killSeconds = Int(arguments[7]), killSeconds > 0 else {
-            throw SetupFailure("Expected the staged Ararat app, the guest gateway URL, and four positive phase budgets.")
-        }
         guard AXIsProcessTrusted() else {
-            throw SetupFailure("Enable Ararat VM Local Network Setup in System Settings → Privacy & Security → Accessibility.")
+            fail("Enable Ararat VM Local Network Setup in System Settings → Privacy & Security → Accessibility.")
+        }
+        guard arguments.count == 3 else {
+            fail("Expected the staged Ararat app, a scratch directory, and the guest gateway URL.")
         }
 
-        let app = URL(fileURLWithPath: arguments[2])
+        let app = URL(fileURLWithPath: arguments[1])
+        let scratch = URL(fileURLWithPath: arguments[2])
         guard Bundle(url: app)?.bundleIdentifier == araratID else {
-            throw SetupFailure("Expected the dev test bundle \(araratID).")
+            fail("Expected the dev test bundle \(araratID).")
         }
         guard NSRunningApplication.runningApplications(withBundleIdentifier: araratID).isEmpty else {
-            throw SetupFailure("Quit the existing Ararat instance before Local Network setup.")
+            fail("Quit the existing Ararat instance before Local Network setup.")
         }
 
         let configuration = NSWorkspace.OpenConfiguration()
@@ -176,21 +142,15 @@ struct LocalNetworkSetup {
         ]
 
         let browser: NSRunningApplication
-        trace("openApplication-start", in: scratch)
         do {
             browser = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         } catch {
-            trace("openApplication-return status=error", in: scratch)
-            throw SetupFailure("Could not launch the staged Ararat app: \(error)")
+            fail("Could not launch the staged Ararat app: \(error)")
         }
-        let browserPID = browser.processIdentifier
-        trace("openApplication-return browser_pid=\(browserPID)", in: scratch)
 
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(searchSeconds))
-        let decision = scratch.appendingPathComponent("probe-decided").path
+        let deadline = clock.now.advanced(by: .seconds(25))
         var pressed = false
-        var decided = false
         var problem: String?
         while clock.now < deadline, !browser.isTerminated {
             let buttons = denyButtons()
@@ -206,59 +166,38 @@ struct LocalNetworkSetup {
                 }
                 break
             }
-            if FileManager.default.fileExists(atPath: decision) {
-                decided = true
-                break
-            }
             try? await Task.sleep(for: .milliseconds(250))
         }
-        let searchResult = if problem != nil {
-            "error"
-        } else if pressed {
-            "denied"
-        } else if decided {
-            "probe-decided"
-        } else if browser.isTerminated {
-            "browser-exited"
-        } else {
-            "deadline"
-        }
-        trace("search-end reason=\(searchResult) browser_pid=\(browserPID)", in: scratch)
 
         if pressed {
-            let dismissDeadline = clock.now.advanced(by: .seconds(dismissSeconds))
+            let dismissDeadline = clock.now.advanced(by: .seconds(5))
             while !denyButtons().isEmpty, clock.now < dismissDeadline {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             pressed = denyButtons().isEmpty
-            trace("dismiss-end dismissed=\(pressed)", in: scratch)
             if !pressed {
                 problem = "The Ararat Local Network alert remained open after Don't Allow."
             }
         }
 
         if !browser.isTerminated {
-            trace("quit-start browser_pid=\(browserPID)", in: scratch)
             browser.terminate()
-            let quitDeadline = clock.now.advanced(by: .seconds(quitSeconds))
+            let quitDeadline = clock.now.advanced(by: .seconds(5))
             while !browser.isTerminated, clock.now < quitDeadline {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             if !browser.isTerminated {
-                trace("kill-start browser_pid=\(browserPID)", in: scratch)
                 browser.forceTerminate()
-                let forceDeadline = clock.now.advanced(by: .seconds(killSeconds))
+                let forceDeadline = clock.now.advanced(by: .seconds(5))
                 while !browser.isTerminated, clock.now < forceDeadline {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
             }
             guard browser.isTerminated else {
-                trace("quit-end browser_pid=\(browserPID) terminated=false", in: scratch)
-                throw SetupFailure("The setup instance of Ararat did not quit.")
+                fail("The setup instance of Ararat did not quit.")
             }
-            trace("quit-end browser_pid=\(browserPID) terminated=true", in: scratch)
         }
-        if let problem { throw SetupFailure(problem) }
+        if let problem { fail(problem) }
         print(pressed ? "denied" : "no-alert")
     }
 }
