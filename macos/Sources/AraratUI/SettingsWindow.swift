@@ -524,7 +524,12 @@ private struct SettingsRail: View {
     private var paneList: some View {
         ForEach(model.panes) { pane in
             Button { if let page = pane.page { model.navigate(page) } } label: {
-                Label(pane.title, systemImage: pane.icon).foregroundStyle(SettingsColor.foreground).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).frame(height: 26)
+                Label {
+                    Text(pane.title).background(SettingsMarker(id: SettingsModel.railTitleMarker(pane.id.rawValue)))
+                } icon: {
+                    Image(systemName: pane.icon)
+                }
+                .foregroundStyle(SettingsColor.foreground).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).frame(height: 26)
                     .background(selected(pane) ? SettingsColor.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
             }.buttonStyle(.plain).accessibilityLabel(pane.title)
                 .background(SettingsMarker(id: pane.railMarker))

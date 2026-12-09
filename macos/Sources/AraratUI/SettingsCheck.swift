@@ -202,6 +202,13 @@ public final class SettingsCheckProbe: NSObject {
         return (topDown(view.convert(view.bounds, to: content), in: content), view.isEnabled, view.text)
     }
 
+    public func railDocumentView(for titleMarker: String) -> NSView? {
+        guard let content, let title = profileMarkerView(titleMarker, in: content),
+              let document = title.enclosingScrollView?.documentView,
+              title.isDescendant(of: document) else { return nil }
+        return document
+    }
+
     public func profileControlPoint(_ id: String, in sheet: NSWindow? = nil) -> NSPoint? {
         let target = sheet ?? window
         guard target.isKeyWindow, let content = target.contentView,
@@ -379,15 +386,15 @@ public final class SettingsCheckProbe: NSObject {
 
     /// A real mouse down and up through the window, the SwiftUI click LookScreenCheck sends.
     public static func clickWindowPoint(_ point: NSPoint, enqueue: Bool = false, in window: NSWindow,
-                                        timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+                                        timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime, eventNumber: Int = 0) -> Bool {
         guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
                                             timestamp: timestamp,
                                             windowNumber: window.windowNumber, context: nil,
-                                            eventNumber: 0, clickCount: 1, pressure: 1),
+                                            eventNumber: eventNumber, clickCount: 1, pressure: 1),
               let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [],
                                           timestamp: ProcessInfo.processInfo.systemUptime,
                                           windowNumber: window.windowNumber, context: nil,
-                                          eventNumber: 0, clickCount: 1, pressure: 0) else { return false }
+                                          eventNumber: eventNumber, clickCount: 1, pressure: 0) else { return false }
         if enqueue {
             // Why not send the events synchronously: a button can track until mouse-up.
             NSApp.postEvent(down, atStart: false)

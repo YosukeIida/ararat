@@ -432,6 +432,7 @@ public final class SettingsModel: ObservableObject {
     /// The identifiers the rail, the detail and the screen check share. The check finds views
     /// by these in the window's view tree; nothing here is drawn.
     static func railMarker(_ pane: SettingsPaneID) -> String { railMarker(id: pane.rawValue) }
+    public static func railTitleMarker(_ id: String) -> String { "pane-title-\(id)" }
     public static func railMarker(id: String) -> String { "rail-\(id)" }
     static func groupMarker(_ pane: SettingsPaneID) -> String { groupMarker(id: pane.rawValue) }
     public static func groupMarker(id: String) -> String { "group-\(id)" }

@@ -13,6 +13,7 @@ final class ProfileDeleteCheck {
     private var port: UInt16?
     private var serverError: String?
     private var conditions: [String: Bool] = [:]
+    private var mouseEventNumber = 0
     private var lastInput: [String: Any] = [:]
     private var observations: [String: Any] = [:]
     private var onboarding: OnboardingWindowController?
@@ -58,12 +59,16 @@ final class ProfileDeleteCheck {
     private func run(workspace: WorkspaceAdapter) async {
         var error: String?
         var resumedFrom: String?
-        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
-            if let self, event.timestamp == self.lastInput["timestamp"] as? Double,
-               event.windowNumber == self.lastInput["window"] as? Int {
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
+            guard let self, event.windowNumber == self.lastInput["window"] as? Int else { return event }
+            if event.type == .keyDown {
+                guard event.timestamp == self.lastInput["timestamp"] as? Double else { return event }
                 self.lastInput["delivered"] = true
-                self.trace("delivered \(self.lastInput)")
+            } else {
+                guard event.eventNumber == self.lastInput["event_number"] as? Int else { return event }
+                self.lastInput[event.type == .leftMouseDown ? "down_observed" : "up_observed"] = true
             }
+            self.trace("input observed \(self.lastInput)")
             return event
         }
         defer { if let monitor { NSEvent.removeMonitor(monitor) } }
@@ -524,7 +529,12 @@ final class ProfileDeleteCheck {
         }
         try await wait("Settings window ready") { window?.isKeyWindow == true && window?.attachedSheet == nil }
         if probe?.pageID != pane {
-            try await clickMarker(SettingsModel.railMarker(id: pane))
+            let id = SettingsModel.railTitleMarker(pane)
+            try await wait("click " + id) {
+                guard let window, let probe, let point = probe.profileControlPoint(id),
+                      let document = probe.railDocumentView(for: id) else { return false }
+                return click(id, point: point, in: window, control: document)
+            }
             try await wait("Settings pane " + pane) { probe?.pageID == pane }
         }
     }
@@ -555,11 +565,13 @@ final class ProfileDeleteCheck {
         guard window.isVisible, window.isKeyWindow, let root = window.contentView,
               let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point) else { return false }
         let timestamp = ProcessInfo.processInfo.systemUptime
+        mouseEventNumber += 1
         lastInput = ["target": label, "source": "AppKit mouse", "window": window.windowNumber, "timestamp": timestamp,
-                     "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)), "delivered": false]
+                     "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)), "event_number": mouseEventNumber,
+                     "down_observed": false, "up_observed": false]
         if let control, hit !== control && !hit.isDescendant(of: control) { return false }
         trace("input \(lastInput)")
-        return SettingsCheckProbe.clickWindowPoint(point, enqueue: true, in: window, timestamp: timestamp)
+        return SettingsCheckProbe.clickWindowPoint(point, enqueue: true, in: window, timestamp: timestamp, eventNumber: mouseEventNumber)
     }
 
     private func key(_ characters: String, code: UInt16, in window: NSWindow, flags: NSEvent.ModifierFlags = []) throws {
