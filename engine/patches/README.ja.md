@@ -31,4 +31,6 @@ uv run --script engine/scripts/webstore-branding-strings.py "$CHROMIUM_SRC"
 uv run --script engine/scripts/product-branding-strings.py "$CHROMIUM_SRC"
 ```
 
+`ararat/link-peek.patch`は実入力のリンク操作を識別し，renderer preferencesに従って元ページが遷移する前にブラウザへ問い合わせる．対象となる`_blank`リンクにはChromiumが生成したWebContentsを使う．ネイティブのリンクメニューにPeekを開くコマンドを追加し，ページからの終了要求をホストに転送する．
+
 `ararat/viewless-bubble-anchor.patch`のもとで，chooserとファイルシステムの復元権限バブルが実行時にどこに出るかは未確認である．外部インストールのエラーダイアログは`BrowserView`を前提としているため，外部インストールをサポートするにはガードまたはパッチが必要である（我々の規則）．

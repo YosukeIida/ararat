@@ -708,10 +708,10 @@ func littleWindowHandoffAdoptsTheMovedTabWhenTheDestinationBecomesKey() async th
     adapter.onTransaction = { _, accepted in applied = accepted }
     adapter.windowHost(host, didReceiveTransaction: matrixTransaction(target, window: "destination", epoch: 1, rev: 0, command: nil))
     try await matrixWait { applied }
-    adapter.beginLittleWindowHandoff()
+    adapter.beginTabHandoff()
     let item = try session.queue.sync { try #require(session.store?.createTab(windowId: "destination", url: "https://example.test/").selectedId) }
     NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: target.window())
-    adapter.awaitLittleWindowHandoff(item: item, live: "chrome-moved")
+    adapter.awaitTabHandoff(item: item, live: "chrome-moved")
     try await Task.sleep(for: .milliseconds(100))
     #expect(target.opened.isEmpty)
     applied = false
@@ -743,10 +743,10 @@ func aFailedLittleWindowHandoffReplaysTheKeySelection() async throws {
         let store = try #require(session.store)
         return try #require(store.createTab(windowId: "destination", url: "https://example.test/").selectedId)
     }
-    adapter.beginLittleWindowHandoff()
+    adapter.beginTabHandoff()
     NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: target.window())
     #expect(target.opened.isEmpty)
-    adapter.endLittleWindowHandoff()
+    adapter.endTabHandoff()
     try await matrixWait { !target.opened.isEmpty }
     #expect(target.entries.first?.itemId == item)
 }
@@ -1359,6 +1359,88 @@ func aCloseLoadsOnlyAnUnloadedSuccessor(appClose: Bool, unloaded: Bool) async th
         #expect(session.queue.sync { session.store?.liveTab(item: neighbour) } == nil)
         #expect(fake.opened.isEmpty)
     }
+}
+
+@Test @MainActor
+func archiveTabsBelowOffersOneToastAndOneUndoThroughRuntime() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let runtime = Runtime(windowID: "archive-below")
+    let session = WorkspaceSession()
+    let page = NSView()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path,
+                                   windowID: runtime.windowID, card: page, session: session)
+    let (fake, host) = matrixFake()
+    fake.fakeWindow.keyForTest = true
+    runtime.host = host
+    runtime.adapter = engine
+    engine.attach(host)
+    defer { engine.shutdown() }
+
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources/AraratHarness/Fixtures/arc-sidebar-synthetic.json")
+    let spaceID = "space-work"
+    let anchor = "tab-spec"
+    let (before, selected, other) = try session.queue.sync {
+        let store = try #require(session.store)
+        let window = runtime.windowID
+        _ = try store.importArcSidebar(windowId: window, json: String(contentsOf: fixture, encoding: .utf8),
+                                       windowsJson: nil, keyBindingsJson: nil, linkRoutingJson: nil, ownerProfile: nil)
+        try store.showSpace(windowId: window, spaceId: spaceID)
+        let other = try #require(store.createTab(windowId: window, url: "about:blank?other").selectedId)
+        let selected = try #require(store.createTab(windowId: window, url: "about:blank?selected").selectedId)
+        _ = try store.moveItem(windowId: window, id: anchor, container: "today-work", index: 0, openFolder: false)
+        return (store.snapshot(windowId: window), selected, other)
+    }
+    runtime.snapshot = before
+    let container = SidebarContainerView(sidebar: SidebarView(snapshot: before), page: page)
+    runtime.container = container
+    let initialToast = container.checkToastState.generation
+    var offers = 0
+    runtime.clearUndo.schedule = { _, _ in offers += 1 }
+    let menu = NSMenu()
+    let edit = menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+    edit.tag = 57343
+    edit.submenu = NSMenu(title: "Edit")
+    runtime.installCoreMenu(in: menu)
+    let undo = try #require(edit.submenu?.item(withTitle: "Undo Clear Tabs"))
+
+    fake.entries = [MatrixFakeTab(item: selected, live: "archive-below-selected", profile: "Default", owner: fake)]
+    fake.active = selected
+    var lastApplied: UInt64?
+    engine.onTransaction = { if $1 { lastApplied = $0.rev } }
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: runtime.windowID, epoch: 1, rev: 0, command: nil))
+    try await matrixWait { lastApplied == 0 }
+
+    runtime.archiveToday(spaceID: spaceID, belowItemID: anchor)
+    try await matrixWait { !fake.opened.isEmpty }
+    #expect(fake.opened.count == 1)
+    #expect(fake.active == anchor)
+    #expect(offers == 1)
+    #expect(container.checkToastState.visible)
+    #expect(container.checkToastState.message == "Tabs archived")
+    #expect(container.checkToastState.generation == initialToast + 1)
+    #expect(runtime.snapshot.spaces.first { $0.id == spaceID }?.today.map(\.id) == [anchor])
+    #expect(runtime.validateMenuItem(undo))
+    #expect(undo.title == "Undo Archive Tabs")
+
+    let close = try #require(fake.closed.first)
+    #expect(fake.closed.count == 1)
+    fake.entries.removeAll { $0.itemId == selected }
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: runtime.windowID, epoch: 1, rev: 1, command: close))
+    try await matrixWait { lastApplied == 1 }
+    let open = try #require(fake.opened.first)
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: runtime.windowID, epoch: 1, rev: 2, command: open))
+    try await matrixWait { lastApplied == 2 }
+
+    runtime.undoClearTabs(undo)
+    try await matrixWait { runtime.snapshot.spaces.first { $0.id == spaceID }?.today.map(\.id) == [anchor, selected, other] }
+    #expect(runtime.snapshot.archive == before.archive)
+    #expect(!container.checkToastState.visible)
+    #expect(offers == 1)
+    #expect(!runtime.validateMenuItem(undo))
+    #expect(undo.title == "Undo Clear Tabs")
 }
 
 @Test @MainActor

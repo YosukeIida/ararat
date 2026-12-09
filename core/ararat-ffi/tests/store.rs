@@ -1232,7 +1232,7 @@ fn live_clear_undo_persists_the_selected_split_member() {
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     store.import_arc_sidebar("one".into(), split_today_fixture(), None, None, None, None, None).unwrap();
     store.select_item("one".into(), "tab-b".into()).unwrap();
-    let cleared = store.live_clear_today("one".into(), "space-work".into()).unwrap();
+    let cleared = store.live_archive_today("one".into(), "space-work".into(), None).unwrap();
     let restored = store.undo_clear_today("one".into(), cleared.batch.unwrap()).unwrap();
     assert_eq!(restored.selected_id.as_deref(), Some("tab-b"));
     drop(store);

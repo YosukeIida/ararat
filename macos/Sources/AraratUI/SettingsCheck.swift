@@ -417,6 +417,7 @@ public final class SettingsCheckProbe: NSObject {
     public var extensionProfile: String { model.extensionProfile }
     public var extensions: [SettingsExtension] { model.extensions }
     public var extensionsLoading: Bool { model.extensionsLoading }
+    public var installingExtension: (profile: String, id: String)? { model.installingExtension }
     public func readExtensions(shownSpaceID: String?) { model.readExtensions(shownSpaceID: shownSpaceID) }
     public func refreshExtensions() { model.refreshExtensions() }
     public func selectExtensionProfile(_ profile: String) { model.selectExtensionProfile(profile) }
@@ -433,8 +434,26 @@ public final class SettingsCheckProbe: NSObject {
         return (status.title, status != .failed)
     }
     public func pressCheckForExtensionUpdates() -> Bool {
-        guard model.canCheckExtensionUpdates, let rect = marker("extensions-check-for-updates"),
+        guard isVisible, pageID == "extensions", window.sheets.isEmpty, model.canCheckExtensionUpdates,
+              let rect = marker("extensions-check-for-updates"),
               let point = windowPoint(topDown: rect) else { return false }
+        return clickWindowPoint(point, enqueue: true)
+    }
+    public func otherProfilesWithExtension(_ id: String) -> [String] {
+        model.otherProfileExtensions.first { $0.id == id }?.profiles ?? []
+    }
+    public func extensionInstallError(_ id: String) -> String? { model.extensionInstallError(id) }
+    public func pressInstallExtensionFromOtherProfile(_ id: String) -> Bool {
+        let markerID = "extensions-install-\(id)"
+        guard isVisible, pageID == "extensions", window.sheets.isEmpty, !extensionsLoading,
+              installingExtension == nil, !otherProfilesWithExtension(id).isEmpty,
+              let scroll = detailScrollView, let content, let rect = marker(markerID) else { return false }
+        let visible = topDown(scroll.convert(scroll.bounds, to: content), in: content)
+        if !visible.contains(rect) {
+            scrollDetail(to: scroll.contentView.bounds.minY + rect.midY - visible.midY)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        guard let rect = marker(markerID), let point = windowPoint(topDown: rect) else { return false }
         return clickWindowPoint(point, enqueue: true)
     }
     public func reviewExtension(_ id: String) { model.reviewExtension(id) }

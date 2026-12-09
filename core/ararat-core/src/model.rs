@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,13 @@ pub struct ProfileName {
     pub name: String,
     #[serde(default)]
     pub user_renamed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebStoreExtension {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<Vec<u8>>,
 }
 
 // Spaces carry an order key for the same reason items do: a stored space list would be a second
@@ -274,6 +282,7 @@ pub struct Workspace {
     pub history_profiles: HashMap<Id, Profile>,
     pub spaces: Vec<Space>,
     pub profile_names: HashMap<Id, ProfileName>,
+    pub web_store_extensions: HashMap<Id, Arc<[WebStoreExtension]>>,
     pub items: HashMap<Id, Item>,
     // Where links from other apps go, synced with the workspace (architecture 8.4): one record
     // per rule (topic.8.3 merges per record), and the default destination when it differs from
@@ -302,6 +311,7 @@ pub enum Kind {
     HistoryPurge,
     HistoryProfile,
     ProfileName,
+    WebStoreExtensions,
 }
 
 impl Kind {
@@ -325,11 +335,12 @@ impl Kind {
             Kind::HistoryPurge => "history_purge",
             Kind::HistoryProfile => "history_profile",
             Kind::ProfileName => "profile_name",
+            Kind::WebStoreExtensions => "web_store_extensions",
         }
     }
 
     pub fn parse(s: &str) -> Option<Kind> {
-        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName].into_iter().find(|k| k.as_str() == s)
+        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
     }
 }
 
@@ -353,6 +364,7 @@ pub enum Record {
     HistoryPurge { id: Id, profile: Profile, item: Id, changed_at: u64 },
     HistoryProfile { item: Id, profile: Profile },
     ProfileName { directory: Id, value: ProfileName },
+    WebStoreExtensions { directory: Id, extensions: Arc<[WebStoreExtension]> },
 }
 
 impl Record {
@@ -376,6 +388,7 @@ impl Record {
             Record::HistoryPurge { .. } => Kind::HistoryPurge,
             Record::HistoryProfile { .. } => Kind::HistoryProfile,
             Record::ProfileName { .. } => Kind::ProfileName,
+            Record::WebStoreExtensions { .. } => Kind::WebStoreExtensions,
         }
     }
 
@@ -399,6 +412,7 @@ impl Record {
             Record::HistoryPurge { id, .. } => id.clone(),
             Record::HistoryProfile { item, .. } => item.clone(),
             Record::ProfileName { directory, .. } => directory.clone(),
+            Record::WebStoreExtensions { directory, .. } => directory.clone(),
         }
     }
 
@@ -424,6 +438,7 @@ impl Record {
             Record::HistoryPurge { profile, item, changed_at, .. } => serde_json::to_string(&(profile, item, changed_at)),
             Record::HistoryProfile { profile, .. } => serde_json::to_string(profile),
             Record::ProfileName { value, .. } => serde_json::to_string(value),
+            Record::WebStoreExtensions { extensions, .. } => serde_json::to_string(extensions.as_ref()),
         }
         .expect("model types serialise")
     }
@@ -460,6 +475,9 @@ impl Record {
             },
             Kind::HistoryProfile => Record::HistoryProfile { item: id.into(), profile: serde_json::from_str(body)? },
             Kind::ProfileName => Record::ProfileName { directory: id.into(), value: serde_json::from_str(body)? },
+            Kind::WebStoreExtensions => Record::WebStoreExtensions {
+                directory: id.into(), extensions: serde_json::from_str::<Vec<_>>(body)?.into(),
+            },
         })
     }
 }
@@ -708,6 +726,10 @@ impl Workspace {
             Op::Delete(Kind::HistoryProfile, id) => { self.history_profiles.remove(id); },
             Op::Put(Record::ProfileName { directory, value }) => { self.profile_names.insert(directory.clone(), value.clone()); },
             Op::Delete(Kind::ProfileName, id) => { self.profile_names.remove(id); },
+            Op::Put(Record::WebStoreExtensions { directory, extensions }) => {
+                self.web_store_extensions.insert(directory.clone(), extensions.clone());
+            },
+            Op::Delete(Kind::WebStoreExtensions, id) => { self.web_store_extensions.remove(id); },
         }
     }
 
@@ -724,6 +746,9 @@ impl Workspace {
         spaces.chain(items).chain(self.key_binding_overrides.iter().map(|(command, key)| Record::KeyBinding { command: command.clone(), key: key.clone() })).chain(self.folder_collapsed.iter().map(|(item, collapsed)| Record::FolderState { item: item.clone(), collapsed: *collapsed })).chain(self.section_collapsed.iter().map(|(space, collapsed)| Record::SectionState { space: space.clone(), collapsed: *collapsed })).chain((self.settings != Settings::default()).then(|| Record::Settings(self.settings.clone()))).chain(self.archive_after.iter().map(|(p, v)| Record::ArchiveAfter { profile: p.clone(), value: *v })).chain(self.last_selected.iter().map(|(item, at)| Record::LastSelected { item: item.clone(), at: *at })).chain(self.windows.values().cloned().map(Record::Window)).chain(self.last_closed_window_frame.map(Record::LastClosedWindow)).chain(self.little_window_frame.map(Record::LittleWindow)).chain((self.little_window_device != LittleWindowDevice::default()).then(|| Record::LittleWindowDevice(self.little_window_device.clone()))).chain((self.download_device != DownloadDevice::default()).then(|| Record::DownloadDevice(self.download_device.clone()))).chain(rules).chain(default.into_iter()).chain(purges).chain(history_profiles)
             .chain(self.profile_names.iter().map(|(directory, value)| Record::ProfileName {
                 directory: directory.clone(), value: value.clone(),
+            }))
+            .chain(self.web_store_extensions.iter().map(|(directory, extensions)| Record::WebStoreExtensions {
+                directory: directory.clone(), extensions: extensions.clone(),
             }))
             .map(Op::Put).collect()
     }

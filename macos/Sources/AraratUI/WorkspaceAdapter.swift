@@ -320,7 +320,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
                     } catch let error as CoreError {
                         // A failed flush leaves the new row selected in memory and its write queued.
                         if case .Store = error, let row = store.selectedItem(windowId: self.windowID), row != previous {
-                            _ = try? store.closeItem(windowId: self.windowID, id: row)
+                            _ = try? self.discardProvisionalTab(row, in: store)
                         }
                         throw error
                     }
@@ -336,6 +336,20 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         }
     }
 
+    public func discardProvisionalTab(id: String, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.discardProvisionalTab(id, in: self.opened()) }, completion: completion)
+    }
+
+    private func discardProvisionalTab(_ id: String, in store: WorkspaceStore) throws -> WorkspaceSnapshot {
+        if isPrivate { return try store.closeItem(windowId: windowID, id: id) }
+        do {
+            _ = try store.closeItem(windowId: windowID, id: id)
+        } catch CoreError.Store {
+            // Closing changes the in-memory lifecycle before the flush.
+        }
+        return try store.deleteArchiveItem(windowId: windowID, id: id)
+    }
+
     public func setTabURL(id: String, url: String, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({ try self.opened().setTabUrl(windowId: self.windowID, id: id, url: url) }, completion: completion)
     }
@@ -346,6 +360,17 @@ public final class WorkspaceAdapter: @unchecked Sendable {
 
     public func archive(id: String, completion: @escaping Completion<Change>) {
         enqueue({ (id, try self.opened().archiveItem(windowId: self.windowID, id: id)) }, completion: completion)
+    }
+
+    public func archiveToday(spaceID: String, belowItemID: String, completion: @escaping Completion<LiveClearToday>) {
+        enqueue({ try self.opened().liveArchiveToday(windowId: self.windowID, spaceId: spaceID, belowItemId: belowItemID) }) { result in
+            if case .success(let batch) = result { self.session.closeLiveTargets(batch.targets, report: self.report) }
+            completion(result)
+        }
+    }
+
+    public func undoClearToday(_ batch: ClearTodayUndo, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.opened().undoClearToday(windowId: self.windowID, undo: batch) }, completion: completion)
     }
 
     public func closeSelected(completion: @escaping Completion<Change>) {
@@ -368,6 +393,10 @@ public final class WorkspaceAdapter: @unchecked Sendable {
             try store.flush()
             return store.snapshot(windowId: self.windowID)
         }, completion: completion)
+    }
+
+    func webStoreExtensions(profile: String) -> [WebStoreExtension] {
+        queue.sync { store?.webStoreExtensions(profile: profile) ?? [] }
     }
 
     public func shutdown(completion: @escaping Completion<Void>) {

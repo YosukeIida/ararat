@@ -83,7 +83,7 @@ pub struct ApplyOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveError(pub String);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct CancelledClose {
     live: Id,
     window: Option<Id>,
@@ -111,7 +111,7 @@ impl From<crate::edit::EditError> for LiveError {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Live {
     map: HashMap<Id, Id>,
     reverse: HashMap<Id, Id>,
@@ -447,23 +447,14 @@ impl Live {
         self.finish(workspace, item, true)
     }
 
-    /// Clear Today (U25b D6) and, in the same step, register a Close for every mapped live row
+    /// Archive Today rows and, in the same step, register a Close for every mapped live row
     /// it archives — the way `close_split` does — so the engine's replies name commands that
     /// are in flight (apply drops a reply whose command is not pending). The caller closes the
     /// returned live tabs with the commands' ids.
-    pub fn clear_today(&mut self, workspace: &mut Workspace, space: &str) -> Result<(Vec<Op>, Vec<(Id, Command)>, crate::edit::ClearTodayBatch), LiveError> {
-        workspace.check_tree().map_err(LiveError)?;
-        let today = workspace.spaces.iter().find(|entry| entry.id == space).map(|entry| entry.today.clone())
-            .ok_or_else(|| LiveError(format!("unknown space {space}")))?;
-        // The rows the clear will archive, before their lifecycle changes: every mapped tab in
-        // Today, including the members of a split row.
-        let items: Vec<Id> = workspace.outline_entries(&today).into_iter()
-            .map(|(_, item, _)| item.id.clone())
-            .filter(|id| matches!(workspace.items[id].kind, ItemKind::Tab { .. }) && self.map.contains_key(id))
-            .collect();
+    pub fn archive_today(&mut self, workspace: &mut Workspace, space: &str, below: Option<&str>) -> Result<(Vec<Op>, Vec<(Id, Command)>, crate::edit::ClearTodayBatch), LiveError> {
         let before = workspace.clone();
-        let (ops, batch) = workspace.clear_today(space).map_err(|error| LiveError(error.0))?;
-        let targets = self.close_targets(workspace, &before, &ops, items);
+        let (ops, batch) = workspace.archive_today(space, below)?;
+        let targets = self.close_archived(workspace, &before, &ops);
         Ok((ops, targets, batch))
     }
 
@@ -486,6 +477,8 @@ impl Live {
     fn close_archived(&mut self, workspace: &Workspace, before: &Workspace, ops: &[Op]) -> Vec<(Id, Command)> {
         let items = ops.iter().filter_map(|op| match op {
             Op::Put(Record::Item(item)) if item.lifecycle == Lifecycle::Archived && matches!(item.kind, ItemKind::Tab { .. }) => Some(item.id.clone()),
+            Op::Delete(crate::model::Kind::Item, id) if workspace.is_private()
+                && before.items.get(id).is_some_and(|item| matches!(item.kind, ItemKind::Tab { .. })) => Some(id.clone()),
             _ => None,
         }).collect();
         self.close_targets(workspace, before, ops, items)
