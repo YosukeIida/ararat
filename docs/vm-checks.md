@@ -94,29 +94,39 @@ Host-side capture requires no Screen Recording permission. Run with
 The runners `guest-u16matrix.sh` and `guest-exitchecks.sh` are not in this
 repository; they live in `~/.config/herdr-agent-team/ararat/design/vm/`. Start
 each from SSH through `vm-run-in-console.sh`, staged beside
-`vm-local-network-setup.sh`: `osascript` and `open` under SSH can prompt for
-screen access on behalf of `sshd-session`. Rebuild and reinstall the helper
-from step 1 when updating an existing guest. When the gate stops on a system
-alert, dismiss it in the guest console before retrying. An immediate rerun
-with the same build after the helper answers a live alert remains unverified.
+`vm-local-network-setup.sh` because `osascript` and `open` under SSH can prompt
+for screen access on behalf of `sshd-session`. The gate selects the helper CLI
+from `CFBundleVersion` after verifying the bundle's signature.
+The existing base helper (version 1) can stay installed. Use step 1 to build
+and install version 2 for the features below. A helper built from `16672b2b`
+has the version 2 CLI in a bundle stamped version 1 and needs a rebuild.
+When the gate stops on a system alert, dismiss it in the guest console before
+retrying. An immediate rerun with the same build after the helper answers a
+live alert remains unverified.
 
-Each on-screen alert check has a 10-second budget because it only launches
-the helper and lists visible windows. The Local Network probe has 60 seconds:
-20 for the two launches and console overhead, 25 to look for Ararat's Local
-Network prompt, 5 for the prompt to close after **Don't Allow**, and 5 each
-for normal and forced browser termination. A matching saved denial or gateway
-TCP reply ends the search early. The gate still checks for alerts and
-validates the evidence before writing the executable UUID record.
+The console runner caps each on-screen alert check at 10 seconds and each
+Local Network probe at 60 seconds with either helper. The probe allowance
+includes 20 seconds for launch and console overhead, 25 for prompt search,
+5 for the prompt to close after **Don't Allow**, and 5 each for normal and
+forced browser termination. Version 1 uses its compiled-in phase durations
+and waits for the prompt, the search deadline, or browser exit. Version 2
+accepts the four phase budgets from the gate and can end the search when the
+gate finds a UUID-matched denial or a gateway TCP reply. The gate checks for
+alerts and validates the evidence before writing the executable UUID record
+with either helper.
 The 10-second alert check budget and the 20-second launch allowance are
-unmeasured. Check both against the timeline on the next clone run.
+unmeasured. Use the version 2 timeline to check both on the next clone run.
 
 On a console timeout the gate prints the mode, timestamps and observed PIDs,
 and retains the guest diagnostics directory at the path in the error. The
-`timeline` records launch, search, termination, and exit events that occurred
-before the timeout. A probe directory also contains the helper output, live
-system log, and packet capture. Collect it before disposing of the clone.
+`timeline` records the CLI version, console launch and return, and timeout
+events. Version 2 adds helper entry and exit, browser launch and PID, and
+search, dismissal, and termination events as they occur. A probe directory
+also contains the helper output, live system log, and packet capture.
+Collect it before disposing of the clone.
 Run `bash macos/scripts/vm-local-network-setup.sh --self-test` on the host to
-check budget selection, early completion, and timeout reporting and retention.
+check both CLIs with stubs, early completion evidence, and timeout reporting
+and retention.
 
 The host runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/`
 uses `~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
