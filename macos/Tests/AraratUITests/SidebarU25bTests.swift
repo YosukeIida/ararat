@@ -581,7 +581,7 @@ func clearTodayStayPublishesOnlyTheRefusedRowWithoutCloseMotion() async throws {
     _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
         strips: [LiveStrip(window: "stay", tabs: [LiveTab(offTheRecord: false, profile: .default, liveId: live.id,
             item: kept, opener: nil, navigated: false, url: nil, title: nil)], active: live.id)]))
-    let clear = try store.liveClearToday(windowId: "stay", spaceId: "work")
+    let clear = try store.liveArchiveToday(windowId: "stay", spaceId: "work", belowItemId: nil)
     let command = try #require(clear.targets.first { $0.command.item == kept }?.command)
     var delivered: WorkspaceSnapshot?
     var closed: [String] = []

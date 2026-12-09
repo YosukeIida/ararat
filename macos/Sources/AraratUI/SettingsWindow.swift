@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 public final class SettingsWindowController: NSWindowController {
     let model: SettingsModel
+    public var onWorkspaceKeyEquivalent: ((NSEvent) -> Bool)?
     private var hasOpened = false
     private let orderWindowFront: (NSWindow) -> Void
     var presentSheet: (NSAlert, NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { alert, window, completion in
@@ -1314,6 +1315,7 @@ final class SettingsWindow: NSWindow, MenuCommandHost {
             performClose(nil)
             return true
         }
+        if (windowController as? SettingsWindowController)?.onWorkspaceKeyEquivalent?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 }

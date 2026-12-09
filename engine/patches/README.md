@@ -72,6 +72,11 @@ uv run --script engine/scripts/webstore-branding-strings.py "$CHROMIUM_SRC"
 uv run --script engine/scripts/product-branding-strings.py "$CHROMIUM_SRC"
 ```
 
+`ararat/link-peek.patch` identifies trusted anchor activations and uses renderer
+preferences to ask the browser before eligible source navigations. It reuses
+Chromium's newly created contents for eligible `_blank` links, adds a native
+link-menu command, and forwards page-initiated closes to the host.
+
 The runtime placement of the chooser and file-system restore bubbles under
 `ararat/viewless-bubble-anchor.patch` remains to be verified. The
 external-install error dialog still assumes a `BrowserView`; supporting

@@ -4,6 +4,7 @@ import AraratKit
 @MainActor
 public final class SidebarActions {
     public var onItemEdit: ((SidebarItemEdit, @escaping (WorkspaceSnapshot?) -> Void) -> Void)?
+    var resolvePinnedPageURL: ((String, @escaping WorkspaceAdapter.Completion<String?>) -> Void)?
     public var confirmFolderDeletion: ((Row, @escaping (Bool) -> Void) -> Void)?
     public var onSelect: ((Row) -> Void)?
     public var onMove: ((String, String, Int, Bool, @escaping (WorkspaceSnapshot?) -> Void) -> Void)?
@@ -11,6 +12,7 @@ public final class SidebarActions {
     public var onClose: ((String) -> Void)?
     public var onCloseSelected: (() -> Void)?
     public var onArchive: ((String) -> Void)?
+    public var onArchiveTabsBelow: ((String, String) -> Void)?
     public var onRemoveFavorite: ((String) -> Void)?
     public var onNewTab: (() -> Void)?
     public var onClearToday: (() -> Void)?
@@ -43,6 +45,7 @@ public final class SidebarActions {
                 }
             }
         }
+        resolvePinnedPageURL = adapter.resolvePinnedPageURL
         confirmFolderDeletion = { row, completion in
             guard let window = window() else { completion(false); return }
             let alert = NSAlert()
@@ -77,6 +80,7 @@ public final class SidebarActions {
         sidebar.onSpaceSettings = onSpaceSettings
         sidebar.lookSettings = lookSettings
         sidebar.onItemEdit = onItemEdit
+        sidebar.resolvePinnedPageURL = resolvePinnedPageURL
         sidebar.confirmFolderDeletion = confirmFolderDeletion
         sidebar.onSelect = onSelect
         sidebar.onMove = onMove
@@ -84,6 +88,7 @@ public final class SidebarActions {
         sidebar.onClose = onClose
         sidebar.onCloseSelected = onCloseSelected
         sidebar.onArchive = onArchive
+        sidebar.onArchiveTabsBelow = onArchiveTabsBelow
         sidebar.onRemoveFavorite = onRemoveFavorite
         sidebar.onNewTab = onNewTab
         sidebar.onClearToday = onClearToday

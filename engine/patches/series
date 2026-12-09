@@ -68,6 +68,7 @@ ararat/webstore-frame-protection.patch
 ararat/webstore-content-verification.patch
 ararat/webstore-private-install.patch
 ararat/webstore-install-prompt-lifetime.patch
+ararat/webstore-settings-sheet.patch
 ararat/webstore-dialog-identity.patch
 ararat/webstore-branding.patch
 ararat/webstore-branding-strings.patch
@@ -78,3 +79,4 @@ ararat/stop-keyless-safe-browsing-updates.patch
 ararat/product-branding.patch
 ararat/product-branding-strings.patch
 ararat/macos-single-notification-identity.patch
+ararat/link-peek.patch

@@ -329,7 +329,7 @@ extension Runtime {
             browserCheckPhase = 7
         case 7:
             guard !window.isMainWindow else { return }
-            check.report("tint_inactive", container.spaceTintVisible)
+            check.report("tint_inactive", container.inactiveSidebarFlatForCheck)
             FileHandle.standardError.write(Data("ararat-trace: dock switch window active\n".utf8))
             window.makeKeyAndOrderFront(nil)
             browserCheckPhase += 1

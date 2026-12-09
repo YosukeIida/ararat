@@ -60,13 +60,14 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private var cardResizeObserver: NSObjectProtocol?
     private var keyWindowObserver: NSObjectProtocol?
     private var handoffGeneration = 0
-    private var littleWindowHandoffs = 0
-    private var littleWindowKeyTakePending = false
-    private var littleWindowAwaiting: [String: String] = [:]
+    private var tabHandoffs = 0
+    private var tabHandoffKeyTakePending = false
+    private var tabHandoffsAwaiting: [String: String] = [:]
     private var splitHandles: [String: SplitDividerView] = [:]
     let splitFocusRing = SplitFocusRingView()
     private var splitPlaceholders: [String: RemotePlaceholderView] = [:]
     private var failureViews: [String: PageFailureView] = [:]
+    public var onFailureCloseForCheck: ((String) -> Void)?
     private var displayedSelection: String?
     private var switcherThumbnails = SwitcherThumbnailCache()
     public var onSwitcherThumbnailsChanged: (@MainActor (Set<String>) -> Void)?
@@ -82,13 +83,15 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         public let muted: Bool
         public let canGoBack: Bool
         public let canGoForward: Bool
+        public let currentURL: String?
 
-        public init(loading: Bool, audible: Bool, muted: Bool, canGoBack: Bool, canGoForward: Bool) {
+        public init(loading: Bool, audible: Bool, muted: Bool, canGoBack: Bool, canGoForward: Bool, currentURL: String? = nil) {
             self.loading = loading
             self.audible = audible
             self.muted = muted
             self.canGoBack = canGoBack
             self.canGoForward = canGoForward
+            self.currentURL = currentURL
         }
     }
     public private(set) var rowStates: [String: RowState] = [:]
@@ -151,6 +154,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         publish()
     }
     public var onWorkspaceChange: (@MainActor () -> Void)?
+    public var onPeekRoute: (@MainActor (any ARTabAPI, ARPeekActivation, Bool, String) -> ARPeekRouting)?
+    public var allowsAutomaticPeek: (@MainActor (any ARTabAPI) -> Bool)?
+    public var onCheckPeekPreferenceRead: ((String?, String, Bool) -> Void)?
+    public var onRetainPeek: (@MainActor (any ARPeekAPI, any ARTabAPI) -> Bool)?
+    public var onPeekStateChanged: (@MainActor () -> Void)?
     public var onQuitProfileSwitch: (@MainActor () -> Void)?
     public var onCloseStarted: (@MainActor () -> Void)?
     public var onRowClose: (@MainActor (String) -> Void)?
@@ -288,6 +296,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     if index < 4 { _ = try opened.moveItem(windowId: windowID, id: id, container: "organize-work:pinned", index: UInt32(index + 1), openFolder: false) }
                     if index == 4 || index == 5 { _ = try opened.moveItem(windowId: windowID, id: id, container: "organize-work:favorites", index: UInt32(index - 4), openFolder: false) }
                 }
+                _ = try opened.createFolder(windowId: windowID, id: "organize-refused", name: "Refused", container: "organize-work:pinned", index: 5, wrapping: [])
                 try opened.showSpace(windowId: windowID, spaceId: "organize-other")
                 _ = try opened.createTab(windowId: windowID, url: "about:blank?organize-first")
                 try opened.showSpace(windowId: windowID, spaceId: "organize-work")
@@ -537,38 +546,65 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
 
-    public func beginLittleWindowHandoff() {
+    public func beginTabHandoff() {
         precondition(Thread.isMainThread)
-        littleWindowHandoffs += 1
-        traceLittleWindow("scope-begin count=\(littleWindowHandoffs)")
+        tabHandoffs += 1
+        traceLittleWindow("scope-begin count=\(tabHandoffs)")
     }
 
-    public func endLittleWindowHandoff(replayKeySelection: Bool = true) {
+    public func endTabHandoff(replayKeySelection: Bool = true) {
         precondition(Thread.isMainThread)
         queue.sync {}
-        precondition(littleWindowHandoffs > 0)
-        littleWindowHandoffs -= 1
-        traceLittleWindow("scope-end count=\(littleWindowHandoffs) deferred=\(littleWindowKeyTakePending) replay=\(littleWindowHandoffs == 0 && littleWindowKeyTakePending && replayKeySelection)")
-        if littleWindowHandoffs == 0 && littleWindowKeyTakePending {
-            littleWindowKeyTakePending = false
+        precondition(tabHandoffs > 0)
+        tabHandoffs -= 1
+        traceLittleWindow("scope-end count=\(tabHandoffs) deferred=\(tabHandoffKeyTakePending) replay=\(tabHandoffs == 0 && tabHandoffKeyTakePending && replayKeySelection)")
+        if tabHandoffs == 0 && tabHandoffKeyTakePending {
+            tabHandoffKeyTakePending = false
             if replayKeySelection { takeRemoteSelection() }
         }
     }
 
-    public func awaitLittleWindowHandoff(item: String, live: String) {
+    public func awaitTabHandoff(item: String, live: String) {
         precondition(Thread.isMainThread)
-        littleWindowAwaiting[live] = item
+        tabHandoffsAwaiting[live] = item
         traceLittleWindow("await item=\(item) live=\(live)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            guard let self, self.littleWindowAwaiting[live] == item else { return }
-            self.littleWindowAwaiting.removeValue(forKey: live)
+            guard let self, self.tabHandoffsAwaiting[live] == item else { return }
+            self.tabHandoffsAwaiting.removeValue(forKey: live)
             self.traceLittleWindow("await-timeout item=\(item) live=\(live)")
-            self.endLittleWindowHandoff()
+            self.endTabHandoff()
         }
     }
 
     public func windowHost(_ host: any ARWindowHostAPI, performWorkspaceCommand command: String) {
         MainActor.assumeIsolated { onWorkspaceCommand?(command) }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, routePeekFromTab tab: any ARTabAPI,
+                           activation: ARPeekActivation, crossSite: Bool, destination: String) -> ARPeekRouting {
+        MainActor.assumeIsolated { onPeekRoute?(tab, activation, crossSite, destination) ?? .unhandled }
+    }
+
+    public func shiftClickPeekEnabled(forWindowHost host: any ARWindowHostAPI) -> Bool {
+        let enabled = PeekLinkPreferences.enabled(PeekLinkPreferences.shiftClick)
+        if let observe = onCheckPeekPreferenceRead { observe(host.activeItemId(), PeekLinkPreferences.shiftClick, enabled) }
+        return enabled
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, allowsAutomaticPeekFromTab tab: any ARTabAPI) -> Bool {
+        MainActor.assumeIsolated {
+            let enabled = PeekLinkPreferences.enabled(PeekLinkPreferences.automatic) && (allowsAutomaticPeek?(tab) == true)
+            onCheckPeekPreferenceRead?(tab.itemId, PeekLinkPreferences.automatic, enabled)
+            return enabled
+        }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, retainPeek peek: any ARPeekAPI, source: any ARTabAPI) -> Bool {
+        MainActor.assumeIsolated { onRetainPeek?(peek, source) ?? false }
+    }
+
+    public func peekStateChanged(forWindowHost host: any ARWindowHostAPI) {
+        MainActor.assumeIsolated { onPeekStateChanged?() }
     }
 
     public func windowHost(_ host: any ARWindowHostAPI, performTabSwitcherKeyEquivalent event: NSEvent) -> Bool {
@@ -1026,16 +1062,18 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
 
-    // Clear Today: one core batch with a Close in flight for every mapped live row, so the
+    // Archive Today rows in one core batch with a Close in flight for every mapped live row, so the
     // engine's replies match commands; the caller closes the pages it returns (U25b D6).
-    public func clearToday(spaceID: String, completion: @escaping @MainActor (LiveClearToday?) -> Void) {
+    public func archiveToday(spaceID: String, belowItemID: String?, completion: @escaping @MainActor (LiveClearToday?) -> Void) {
         precondition(Thread.isMainThread)
-        traceToday("clear=request space=\(spaceID)")
+        traceToday("clear=request space=\(spaceID) below=\(belowItemID ?? "nil")")
         queue.async {
             defer { self.session.drainHistoryPurges() }
             do {
                 guard let store = self.store else { DispatchQueue.main.async { completion(nil) }; return }
-                let result = try store.liveClearToday(windowId: self.windowID, spaceId: spaceID)
+                let before = belowItemID.map { _ in store.snapshot(windowId: self.windowID) }
+                let result = try store.liveArchiveToday(windowId: self.windowID, spaceId: spaceID, belowItemId: belowItemID)
+                let successor = before.flatMap { self.unloadedSuccessor(before: $0, after: result.snapshot) }
                 self.traceToday("clear=prepared targets=\(result.targets.map { $0.command.id }) items=\(result.targets.map { $0.command.item })")
                 DispatchQueue.main.async {
                     self.traceToday("clear=dispatch")
@@ -1043,6 +1081,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     self.traceToday("clear=close-returned")
                     self.deliverIfCurrent(result.snapshot)
                     completion(result)
+                    if let successor { self.loadCloseSuccessor(successor) }
                 }
             } catch {
                 self.report(error)
@@ -1125,7 +1164,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
 
     private func loadCloseSuccessor(_ id: String) {
-        guard !restoringSelection, littleWindowHandoffs == 0,
+        guard !restoringSelection, tabHandoffs == 0,
               // A click already on its way keeps the row it names.
               (selectionRequest?.item ?? id) == id,
               let url = queue.sync(execute: { () -> String? in
@@ -1291,7 +1330,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                                           opener: opener as? String, navigated: navigated, url: url as? String, title: title as? String))
                 if let item = item as? String {
                     if crashed { crashedItems.insert(item) }
-                    rowStates[item] = RowState(loading: tab["loading"] as? Bool ?? false, audible: tab["audible"] as? Bool ?? false, muted: tab["muted"] as? Bool ?? false, canGoBack: tab["canGoBack"] as? Bool ?? false, canGoForward: tab["canGoForward"] as? Bool ?? false)
+                    rowStates[item] = RowState(loading: tab["loading"] as? Bool ?? false, audible: tab["audible"] as? Bool ?? false, muted: tab["muted"] as? Bool ?? false, canGoBack: tab["canGoBack"] as? Bool ?? false, canGoForward: tab["canGoForward"] as? Bool ?? false, currentURL: url as? String)
                 }
                 if navigated { navigatedLives.insert(live) }
             }
@@ -1370,10 +1409,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 }
                 let workspaceChanged = before != snapshot || mappingChanged || !outcome.adopted.isEmpty || !outcome.commands.isEmpty
                 DispatchQueue.main.async {
-                    for (item, live) in settled where self.littleWindowAwaiting[live] == item {
-                        self.littleWindowAwaiting.removeValue(forKey: live)
+                    for (item, live) in settled where self.tabHandoffsAwaiting[live] == item {
+                        self.tabHandoffsAwaiting.removeValue(forKey: live)
                         self.traceLittleWindow("settled item=\(item) live=\(live)")
-                        self.endLittleWindowHandoff()
+                        self.endTabHandoff()
                     }
                     for (command, target, generation) in reactivations {
                         // Replaying a close successor after the click would replace the user's selection.
@@ -1424,7 +1463,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     if case .command(let id) = transaction.cause { self.traceMatrix("selection transaction command=\(id) rev=\(transaction.rev) applied=\(outcome.applied)") }
                     for (adapter, generation, selectionID, _) in affectedSelections {
                         guard adapter.selectionGeneration == generation, adapter.deferredSelection == nil,
-                              adapter.littleWindowHandoffs == 0,
+                              adapter.tabHandoffs == 0,
                               let host = adapter.host, (host as AnyObject).responds(to: #selector(ARWindowHostAPI.window)),
                               host.window().isKeyWindow else { continue }
                         adapter.takeRemoteSelection(matching: selectionID)
@@ -1593,7 +1632,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             view.frame = frame
             view.update(crashed: tab.crashed, error: Int(tab.networkError), host: URL(string: tab.url)?.host ?? tab.url, archive: archive)
             view.onReload = { [weak tab] in tab?.reload() }
-            view.onClose = { [weak self] in self?.close(id: id, archive: archive) }
+            view.onClose = { [weak self] in
+                self?.onFailureCloseForCheck?(id)
+                self?.close(id: id, archive: archive)
+            }
             if view.superview !== card { card.addSubview(view, positioned: .above, relativeTo: nil) }
             view.cover(tab.view, focus: host.activeItemId() == id) { [weak tab] in tab?.focus() }
             failureViews[id] = view
@@ -1607,8 +1649,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         for view in failureViews.values { view.accent = accent }
     }
 
-    public func checkFailurePress(item: String, secondary: Bool, screen: Bool) -> Bool {
-        failureViews[item]?.checkPress(secondary: secondary, screen: screen) ?? false
+    public func checkFailurePress(item: String, secondary: Bool, screen: Bool, recordHit: ([String: Any]) -> Void) -> Bool {
+        failureViews[item]?.checkPress(secondary: secondary, screen: screen, recordHit: recordHit) ?? false
     }
 
     private func layoutSplit(skipNearSplitFrames: Bool = false) {
@@ -1920,7 +1962,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     private func takeRemoteSelection(matching expectedSelection: String? = nil) {
         precondition(Thread.isMainThread)
-        if littleWindowHandoffs > 0 { littleWindowKeyTakePending = true; traceLittleWindow("key-selection deferred=true count=\(littleWindowHandoffs)"); return }
+        if tabHandoffs > 0 { tabHandoffKeyTakePending = true; traceLittleWindow("key-selection deferred=true count=\(tabHandoffs)"); return }
         guard !selectionClosed, !restoringSelection, let host, !host.isClosing(), !host.isClosingAll() else { tracePrivate("key take skipped closed=\(selectionClosed) restoring=\(restoringSelection)"); return }
         tracePrivate("key take generation=\(selectionGeneration) displayed=\(displayedSelection ?? "nil") active=\(host.activeItemId() ?? "nil") lone=\(loneSplitPane ?? "nil")")
         let loneHere = loneSplitPane

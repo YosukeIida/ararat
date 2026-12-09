@@ -274,6 +274,8 @@ source_set("entry") {
     "//chrome/browser/download/bubble",
     "//chrome/browser/download/bubble:impl",
     "//chrome/browser/extensions",
+    "//chrome/browser/ui/views/extensions:extension_install_dialog_view",
+    "//ui/native_window_tracker",
     "//chrome/browser/favicon",
     "//chrome/browser/history",
     "//chrome/browser/content_settings:content_settings_factory",

@@ -21,7 +21,7 @@
      "//chrome/browser/accessibility",
 --- a/chrome/app/framework.order
 +++ b/chrome/app/framework.order
-@@ -29,5 +29,52 @@
+@@ -29,5 +29,54 @@
  # Entry point for the web app shortcut copier.
  _ChromeWebAppShortcutCopierMain
  
@@ -47,6 +47,7 @@
 +_AraratExtensions
 +_AraratFinishCrashRecovery
 +_AraratFinishSliceCheck
++_AraratInstallExtensionFromWebStore
 +_AraratMain
 +_AraratNonMenuShortcutHolder
 +_AraratPasswords
@@ -63,6 +64,7 @@
 +_AraratSetExtensionsChangedHandler
 +_AraratSetSearchSuggestionsEnabled
 +_AraratSetSiteException
++_AraratSetWebStoreExtensionsHandler
 +_AraratSiteExceptions
 +_AraratStartMeasure
 +_AraratUserDataDirectory

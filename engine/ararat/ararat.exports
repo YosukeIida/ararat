@@ -21,6 +21,7 @@ _AraratExclusiveInputCount
 _AraratExtensions
 _AraratFinishCrashRecovery
 _AraratFinishSliceCheck
+_AraratInstallExtensionFromWebStore
 _AraratMain
 _AraratNonMenuShortcutHolder
 _AraratPasswords
@@ -37,6 +38,7 @@ _AraratSetExtensionSiteAccess
 _AraratSetExtensionsChangedHandler
 _AraratSetSearchSuggestionsEnabled
 _AraratSetSiteException
+_AraratSetWebStoreExtensionsHandler
 _AraratSiteExceptions
 _AraratStartMeasure
 _AraratUserDataDirectory

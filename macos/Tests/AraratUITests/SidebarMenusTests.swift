@@ -38,6 +38,7 @@ private final class MenuFixture {
                 switch edit {
                 case let .createFolder(id, container, index): result = try self.store.createFolder(windowId: "menus", id: id, name: "Untitled", container: container, index: UInt32(index), wrapping: [])
                 case let .rename(id, title, folder): result = try folder ? self.store.renameFolder(windowId: "menus", id: id, name: title) : self.store.renameTab(windowId: "menus", id: id, title: title)
+                case let .setPinnedURL(id, url): result = try self.store.setTabUrl(windowId: "menus", id: id, url: url)
                 case let .collapse(id, collapsed): result = try self.store.setFolderCollapsed(windowId: "menus", id: id, collapsed: collapsed)
                 case let .duplicate(id): result = try self.store.duplicateItem(windowId: "menus", id: id)
                 case let .deleteFolder(id): result = try self.store.deleteFolder(windowId: "menus", id: id)
@@ -89,17 +90,17 @@ func menusExposeOnlySupportedItemsInMeasuredOrderAndUsePrivatePasteboard() throw
     let favorite = try f.row("tab-mail")
     let folder = try f.row("folder-docs")
     let menus = [f.sidebar.todayMenu(row: pin), f.sidebar.pinnedMenu(row: pin), f.sidebar.favoriteMenu(row: favorite), f.sidebar.folderMenu(row: folder)]
-    let titles = [["Copy Link", "Rename…", "Duplicate", "Add Split View", "Move to", "Archive Tab"], ["Copy Link", "Rename…", "Duplicate", "Add Split View", "Move to", "Close Tab", "Remove Pin"], ["Copy Link", "Rename…", "Move to", "Close Tab", "Remove Favorite"], ["New Nested Folder…", "Rename…", "Duplicate", "Move to", "Delete"]]
+    let titles = [["Copy Link", "Share", "Rename…", "Duplicate", "Add Split View", "Move to", "Archive Tab", "Archive Tabs Below"], ["Copy Link", "Rename…", "Duplicate", "Add Split View", "Edit Pinned Page", "Move to", "Close Tab", "Remove Pin"], ["Copy Link", "Rename…", "Move to", "Close Tab", "Remove Favorite"], ["New Nested Folder…", "Rename…", "Duplicate", "Move to", "Delete"]]
     for (menu, expected) in zip(menus, titles) {
         #expect(menu.items.map(\.title) == expected)
-        #expect(menu.items.allSatisfy { $0.isEnabled })
+        #expect(menu.items.filter { $0.title != "Archive Tabs Below" }.allSatisfy { $0.isEnabled })
         #expect(!menu.autoenablesItems)
         #expect(menu.items.allSatisfy { $0.title == "Move to" || ($0.target != nil && $0.action != nil) })
         #expect(menu.items.contains { $0.title == "Duplicate" } == (menu !== menus[2]))
     }
     #expect(menus[2].items[3].keyEquivalent == "w")
     #expect(menus[2].items[2].keyEquivalentModifierMask == .command)
-    #expect(menus[0].items[4].submenu?.items.map(\.title) == ["Other"])
+    #expect(menus[0].item(withTitle: "Move to")?.submenu?.items.map(\.title) == ["Other", "New Space…"])
     #expect(f.sidebar.emptyAreaMenu().items.map(\.title) == ["New Folder"])
     #expect(f.sidebar.newSpaceMenu.items.map(\.title) == ["New Space", "New Folder"])
     let pasteboard = NSPasteboard(name: NSPasteboard.Name("Ararat-menu-test-\(UUID().uuidString)"))
@@ -119,8 +120,103 @@ func menusExposeOnlySupportedItemsInMeasuredOrderAndUsePrivatePasteboard() throw
     #expect(f.sidebar.todayMenu(row: invalid).items[0].isEnabled == false)
     var noTargets = f.snapshot; noTargets.spaces.removeAll { $0.id == "other" }
     f.sidebar.update(snapshot: noTargets)
-    #expect(!f.sidebar.pinnedMenu(row: pin).items[4].isEnabled)
+    #expect(f.sidebar.pinnedMenu(row: pin).item(withTitle: "Move to")?.isEnabled == false)
     #expect(!f.window.isVisible && !f.window.isKeyWindow)
+}
+
+@Test @MainActor
+func todayMenuArchivesOnlyRowsBelowTheTargetWithOneUndo() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    try f.store.showSpace(windowId: "menus", spaceId: "other")
+    let otherTab = try f.store.createTab(windowId: "menus", url: "https://other.example/")
+    let otherID = try #require(otherTab.selectedId)
+    try f.store.showSpace(windowId: "menus", spaceId: "space-work")
+    var ids: [String] = []
+    for name in ["bottom", "middle", "target", "top"] {
+        let snapshot = try f.store.createTab(windowId: "menus", url: "https://\(name).example/")
+        ids.append(try #require(snapshot.selectedId))
+    }
+    f.sidebar.update(snapshot: f.snapshot)
+    let before = f.space.today.map(\.id)
+    let bottom = try f.row(ids[0])
+    let target = try f.row(ids[2])
+    var requests = 0
+    var batch: ClearTodayUndo?
+    f.sidebar.onArchiveTabsBelow = { spaceID, anchor in
+        requests += 1
+        #expect(spaceID == "space-work" && anchor == target.id)
+        do {
+            let archived = try f.store.liveArchiveToday(windowId: "menus", spaceId: spaceID, belowItemId: anchor)
+            batch = archived.batch
+        } catch { Issue.record("archive below failed: \(error)") }
+    }
+    defer { f.sidebar.onArchiveTabsBelow = nil }
+    #expect(f.sidebar.todayMenu(row: bottom).item(withTitle: "Archive Tabs Below")?.isEnabled == false)
+    try invoke(f.sidebar.todayMenu(row: target), "Archive Tabs Below")
+    #expect(requests == 1 && f.archives.isEmpty)
+    #expect(f.space.today.map(\.id) == before.filter { !ids.prefix(2).contains($0) })
+    #expect(f.snapshot.spaces.first { $0.id == "other" }?.today.map(\.id) == [otherID])
+    let undo = try #require(batch)
+    let restored = try f.store.undoClearToday(windowId: "menus", undo: undo)
+    #expect(restored.spaces.first { $0.id == "space-work" }?.today.map(\.id) == before)
+}
+
+@Test @MainActor
+func moveTodayTabToNewSpaceUsesTheCreatedTodayList() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    let initial = try f.store.createTab(windowId: "menus", url: "https://move.example/")
+    let id = try #require(initial.selectedId)
+    f.sidebar.update(snapshot: initial)
+    f.sidebar.onCreateSpace = { _ in }
+    let menu = try #require(f.sidebar.todayMenu(row: f.row(id)).item(withTitle: "Move to")?.submenu)
+    try invoke(menu, "New Space…")
+    #expect(f.sidebar.createSpaceOpen && f.moves.isEmpty)
+    f.sidebar.setCreateSpaceOpen(false)
+    #expect(f.moves.isEmpty)
+    try invoke(menu, "New Space…")
+    let created = try f.store.createSpace(windowId: "menus", name: "Moved", spaceId: "moved")
+    f.sidebar.applyCreatedSpace(snapshot: created)
+    let destination = try #require(f.snapshot.spaces.first { $0.id == "moved" })
+    #expect(destination.today.map(\.id) == [id])
+    #expect(!f.sidebar.createSpaceOpen)
+}
+
+@Test @MainActor
+func pinnedRowShowsTheLiveHostUntilItMatchesTheEditedPin() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    let view = try f.view("tab-spec")
+    f.sidebar.performEdit(.setPinnedURL(id: view.row.id, url: "https://github.com"))
+    let away = "https://away.example/article"
+    func show(_ url: String) {
+        let state = EngineAdapter.RowState(loading: false, audible: false, muted: false, canGoBack: true, canGoForward: false, currentURL: url)
+        f.sidebar.applyRowPresentation { $0.rowStates[view.row.id] = state }
+    }
+    func visibleHost() -> NSTextField? {
+        descendants(view).compactMap { $0 as? NSTextField }.first { $0.stringValue == "away.example" && !$0.isHidden }
+    }
+    for sameHost in ["https://github.com/", "https://github.com/#inbox", "https://github.com/redirected"] {
+        show(sameHost)
+        #expect(view.accessibilityLabel() == view.row.title)
+        #expect(!descendants(view).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "github.com" && !$0.isHidden })
+    }
+    show(away)
+    #expect(visibleHost()?.font?.pointSize == 11)
+    #expect(view.accessibilityLabel()?.contains("away.example") == true)
+    f.sidebar.performEdit(.setPinnedURL(id: view.row.id, url: away))
+    #expect(try f.row(view.row.id).url == away)
+    #expect(visibleHost() == nil)
+}
+
+@Test @MainActor
+func pinnedPageInputUsesTheCommandBarsAddressAndNormalizesItsRoot() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    let session = f.store.commandBarSession(windowId: "menus", privateWindow: false)
+    #expect(WorkspaceAdapter.pinnedPageURL("example.com", session: session) == "https://example.com/")
+    #expect(WorkspaceAdapter.pinnedPageURL("https://github.com", session: session) == "https://github.com/")
+    #expect(WorkspaceAdapter.pinnedPageURL("localhost:8080", session: session) == "http://localhost:8080/")
+    for input in ["javascript:alert(1)", "data:text/html,hello", "some search words"] {
+        #expect(WorkspaceAdapter.pinnedPageURL(input, session: session) == nil)
+    }
 }
 
 @Test @MainActor
@@ -522,26 +618,28 @@ func nestedFolderCreationOpensParentAndDoubleClickStartsRename() throws {
 }
 
 @Test @MainActor
-func folderClickAndAccessibilityTogglePersistButDraggingNeverToggles() throws {
+func folderTogglesOnPressAndAccessibilityAction() throws {
     let f = try MenuFixture(); defer { f.dispose() }
     let folder = try f.view("folder-docs")
     let point = folder.convert(NSPoint(x: 30, y: 20), to: nil)
     func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
         try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: f.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
     }
+    #expect(f.window.makeFirstResponder(folder))
     folder.mouseDown(with: try event(.leftMouseDown, point))
-    folder.mouseUp(with: try event(.leftMouseUp, point))
     #expect(try f.row("folder-docs").collapsed)
+    #expect(f.window.firstResponder === f.sidebar)
+    folder.mouseUp(with: try event(.leftMouseUp, point))
     #expect(f.edits.count == 1)
     let expanded = try #require(folder.accessibilityCustomActions()?.first)
     #expect(expanded.name == "Expand" && expanded.handler?() == true)
     #expect(try !f.row("folder-docs").collapsed && f.edits.count == 2)
     folder.mouseDown(with: try event(.leftMouseDown, point))
+    #expect(f.edits.count == 3)
     folder.mouseDragged(with: try event(.leftMouseDragged, NSPoint(x: point.x + 4, y: point.y)))
     folder.mouseUp(with: try event(.leftMouseUp, NSPoint(x: -20, y: -20)))
-    #expect(f.edits.count == 2 && f.sidebar.drag == nil)
-    #expect(try !f.row("folder-docs").collapsed)
-    _ = try f.store.setFolderCollapsed(windowId: "menus", id: "folder-docs", collapsed: true)
+    #expect(f.edits.count == 3 && f.sidebar.drag == nil)
+    #expect(try f.row("folder-docs").collapsed)
     try f.store.flush()
     let reopened = try WorkspaceStore.open(path: f.directory.appendingPathComponent("menus.sqlite").path)
     #expect(reopened.snapshot(windowId: "menus").spaces[0].pinned.first { $0.id == "folder-docs" }?.collapsed == true)
@@ -557,7 +655,7 @@ func rowMenusParticipateInTooltipTrackingWithoutShowingMenus() throws {
     #expect(!f.sidebar.tooltip.menuTracking)
     let row = try f.view("tab-spec")
     let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-    #expect(row.menu(for: event)?.items.map(\.title) == ["Copy Link", "Rename…", "Duplicate", "Add Split View", "Move to", "Close Tab", "Remove Pin"])
+    #expect(row.menu(for: event)?.items.map(\.title) == ["Copy Link", "Rename…", "Duplicate", "Add Split View", "Edit Pinned Page", "Move to", "Close Tab", "Remove Pin"])
 }
 
 @Test @MainActor

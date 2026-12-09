@@ -1,10 +1,11 @@
 {
   "profile": {
     "info_cache": {
-      "Default": {"name": "Personal"},
+      "Default": {"name": "Personal", "is_using_default_name": false},
       "Profile 1": {"name": "日本語"},
       "Profile 2": {"name": "   "},
       "Profile 3": {},
+      "Profile 4": {"name": "Your Arc", "is_using_default_name": true},
       "../not-a-profile": {"name": "Invalid directory"}
     }
   }

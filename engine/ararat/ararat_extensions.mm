@@ -3,8 +3,8 @@
 // through the ExtensionRegistrar, writes the profile's user site access through
 // ScriptingPermissionsModifier, pins an action in the profile's ToolbarActionsModel, shows
 // Chromium's re-enable prompt for an extension disabled by a permissions increase, removes one
-// through Chromium's uninstall dialog, and calls back when any profile's registry changes so the
-// pane follows installs, removals and enable switches made elsewhere.
+// through Chromium's registrar after the Settings confirmation, and follows registry changes in
+// any profile.
 //
 // The functions are exported C entry points (AraratHostAPI.h) rather than ARWindowHostAPI methods
 // because the pane acts on a profile, not on one window's Browser (X1, X2, X5).
@@ -17,11 +17,13 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/public/AraratHostAPI.h"
 
+#include "base/auto_reset.h"
 #include "base/command_line.h"
 #include "base/containers/flat_set.h"
 #include "base/files/file_path.h"
@@ -42,8 +44,10 @@
 #include "base/version.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
+#include "chrome/browser/extensions/extension_install_prompt_show_params.h"
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/shared_module_service_factory.h"
+#include "chrome/browser/extensions/webstore_install_with_prompt.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
@@ -53,9 +57,13 @@
 #include "chrome/browser/search_engines/template_url_prepopulate_data_resolver_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+#include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/chrome_constants.h"
+#include "components/constrained_window/constrained_window_views.h"
+#include "components/crx_file/id_util.h"
 #include "components/prefs/pref_service.h"
+#include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_prepopulate_data_resolver.h"
 #include "components/search_engines/template_url_service.h"
@@ -77,12 +85,15 @@
 #include "extensions/browser/unpacked_installer.h"
 #include "extensions/browser/updater/update_service.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/extension_urls.h"
 #include "extensions/common/icons/extension_icon_set.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/manifest_handlers/icons_handler.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 #include "extensions/common/permissions/permission_set.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/native_window_tracker/native_window_tracker.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/dialog_delegate.h"
@@ -199,7 +210,7 @@ NSArray<NSDictionary<NSString*, id>*>* NewProfileSearchEngines() {
   return result;
 }
 
-base::FilePath SearchProfilePath(NSString* directory, ProfileManager* manager) {
+base::FilePath RegularProfilePath(NSString* directory, ProfileManager* manager) {
   const auto path = PathForDirectory(directory, manager);
   const auto basename = path.BaseName();
   if (basename.value() == FILE_PATH_LITERAL(".") ||
@@ -248,6 +259,25 @@ NSImage* IconFor(const extensions::Extension& extension) {
   base::FilePath path = resource.GetFilePath();
   if (path.empty()) return nil;
   return [[NSImage alloc] initWithContentsOfFile:base::SysUTF8ToNSString(path.value())];
+}
+
+NSString* ExtensionDisplayName(const extensions::Extension& extension) {
+  return base::SysUTF16ToNSString(
+      extensions::ui_util::GetFixupExtensionNameForUIDisplay(extension.name()));
+}
+
+bool IsWebStoreExtension(const extensions::Extension& extension) {
+  return extension.from_webstore() &&
+         !extensions::Manifest::IsUnpackedLocation(extension.location()) &&
+         extensions::ManifestURL::GetUpdateURL(&extension) ==
+             extension_urls::GetDefaultWebstoreUpdateUrl();
+}
+
+NSData* CachedExtensionIcon(const extensions::Extension& extension) {
+  __attribute__((objc_precise_lifetime)) NSImage* icon = IconFor(extension);
+  CGImageRef image = [icon CGImageForProposedRect:nullptr context:nil hints:nil];
+  return image ? [[[NSBitmapImageRep alloc] initWithCGImage:image]
+      representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
 }
 
 // X2's summary, in the developer_private vocabulary: "all", "specific", "click", or "none" for an
@@ -316,6 +346,7 @@ bool CanDisable(Profile* profile, const extensions::Extension& extension) {
 // because they fire no registry event. A profile loaded on demand reaches the pane through
 // OnProfileAdded.
 class ExtensionWatcher;
+using WebStoreExtensionsHandler = void (^)(NSString*, NSArray<NSDictionary<NSString*, id>*>*);
 
 class ToolbarWatcher : public ToolbarActionsModel::Observer {
  public:
@@ -344,14 +375,19 @@ class ExtensionWatcher : public extensions::ExtensionRegistryObserver,
   }
 
   void Start() {
-    if (started_) return;
-    started_ = true;
-    if (auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr)
-      profiles_.Observe(manager);
+    if (profiles_.IsObserving()) return;
+    auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+    if (!manager) return;
+    profiles_.Observe(manager);
     for (Profile* profile : RegularProfiles()) Watch(profile);
   }
 
   void SetHandler(void (^handler)(void)) { handler_ = [handler copy]; }
+
+  void SetWebStoreHandler(WebStoreExtensionsHandler handler) {
+    web_store_handler_ = [handler copy];
+    for (Profile* profile : RegularProfiles()) SyncInstalledExtensions(profile);
+  }
 
   void NotifyChanged() {
     if (!handler_) return;
@@ -375,9 +411,15 @@ class ExtensionWatcher : public extensions::ExtensionRegistryObserver,
   void OnExtensionLoaded(content::BrowserContext*, const extensions::Extension*) override { NotifyChanged(); }
   void OnExtensionUnloaded(content::BrowserContext*, const extensions::Extension*,
                            extensions::UnloadedExtensionReason) override { NotifyChanged(); }
-  void OnExtensionInstalled(content::BrowserContext*, const extensions::Extension*, bool) override { NotifyChanged(); }
-  void OnExtensionUninstalled(content::BrowserContext*, const extensions::Extension*,
-                              extensions::UninstallReason) override { NotifyChanged(); }
+  void OnExtensionInstalled(content::BrowserContext* context, const extensions::Extension*, bool) override {
+    SyncInstalledExtensions(Profile::FromBrowserContext(context));
+    NotifyChanged();
+  }
+  void OnExtensionUninstalled(content::BrowserContext* context, const extensions::Extension*,
+                              extensions::UninstallReason) override {
+    SyncInstalledExtensions(Profile::FromBrowserContext(context));
+    NotifyChanged();
+  }
   void OnShutdown(extensions::ExtensionRegistry* registry) override {
     registries_.RemoveObservation(registry);
   }
@@ -386,6 +428,7 @@ class ExtensionWatcher : public extensions::ExtensionRegistryObserver,
   void OnProfileAdded(Profile* profile) override {
     if (IsRegularProfile(profile)) {
       Watch(profile);
+      SyncInstalledExtensions(profile);
       NotifyChanged();
     }
   }
@@ -395,6 +438,24 @@ class ExtensionWatcher : public extensions::ExtensionRegistryObserver,
   }
 
  private:
+  void SyncInstalledExtensions(Profile* profile) {
+    if (!web_store_handler_ || !IsRegularProfile(profile)) return;
+    auto* registry = extensions::ExtensionRegistry::Get(profile);
+    if (!registry) return;
+    NSMutableArray<NSDictionary<NSString*, id>*>* rows = [NSMutableArray array];
+    for (const auto& extension : registry->GenerateInstalledExtensionsSet()) {
+      if (!extensions::ui_util::ShouldDisplayInExtensionSettings(*extension)) continue;
+      const bool from_web_store = IsWebStoreExtension(*extension);
+      [rows addObject:@{
+        @"id": base::SysUTF8ToNSString(extension->id()),
+        @"name": ExtensionDisplayName(*extension),
+        @"icon": (from_web_store ? CachedExtensionIcon(*extension) : nil) ?: NSNull.null,
+        @"fromWebStore": @(from_web_store),
+      }];
+    }
+    web_store_handler_(base::SysUTF8ToNSString(profile->GetPath().BaseName().value()), rows);
+  }
+
   void Watch(Profile* profile) {
     if (auto* registry = extensions::ExtensionRegistry::Get(profile)) {
       if (!registries_.IsObservingSource(registry)) registries_.AddObservation(registry);
@@ -405,13 +466,13 @@ class ExtensionWatcher : public extensions::ExtensionRegistryObserver,
     }
   }
 
-  bool started_ = false;
   base::ScopedObservation<ProfileManager, ProfileManagerObserver> profiles_{this};
   base::ScopedMultiSourceObservation<extensions::ExtensionRegistry,
                                      extensions::ExtensionRegistryObserver>
       registries_{this};
   std::map<Profile*, std::unique_ptr<ToolbarWatcher>> toolbars_;
   void (^handler_)(void) = nil;
+  WebStoreExtensionsHandler web_store_handler_ = nil;
 };
 
 ToolbarWatcher::ToolbarWatcher(ToolbarActionsModel* model, ExtensionWatcher* owner)
@@ -503,6 +564,58 @@ std::vector<scoped_refptr<const extensions::Extension>> ListedExtensions(Profile
   return extensions;
 }
 
+class SettingsWebStoreInstall : public extensions::WebstoreInstallWithPrompt {
+ public:
+  SettingsWebStoreInstall(const std::string& id, Profile* profile, NSWindow* window,
+                          std::unique_ptr<ScopedProfileKeepAlive> keep_alive, Callback callback)
+      : WebstoreInstallWithPrompt(id, profile, gfx::NativeWindow(window), std::move(callback)),
+        keep_alive_(std::move(keep_alive)) {
+    set_show_post_install_ui(false);
+  }
+
+ private:
+  ~SettingsWebStoreInstall() override {
+    if (close_observer_) [NSNotificationCenter.defaultCenter removeObserver:close_observer_];
+  }
+
+  ExtensionInstallPrompt::ShowDialogCallback GetShowDialogCallback() override {
+    return base::BindRepeating(&SettingsWebStoreInstall::ShowPermissionSheet, base::Unretained(this));
+  }
+
+  void ShowPermissionSheet(std::unique_ptr<ExtensionInstallPromptShowParams> params,
+                           ExtensionInstallPrompt::DoneCallback done,
+                           std::unique_ptr<extensions::InstallPromptData> prompt) {
+    gfx::NativeWindow parent = params->GetParentWindow();
+    NSWindow* settings = parent.GetNativeNSWindow();
+    if (!settings || !CheckRequestorAlive()) {
+      std::move(done).Run(ExtensionInstallPrompt::DoneCallbackPayload(
+          ExtensionInstallPrompt::Result::USER_CANCELED));
+      return;
+    }
+    auto dialog = std::make_unique<ExtensionInstallDialogView>(
+        std::move(params), std::move(done), std::move(prompt));
+    auto* widget = constrained_window::CreateBrowserModalDialogViews(std::move(dialog), parent);
+    auto* bridge = remote_cocoa::NativeWidgetNSWindowBridge::GetFromNSWindow(
+        widget->GetNativeWindow().GetNativeNSWindow());
+    if (!bridge) {
+      widget->Close();
+      return;
+    }
+    bridge->SetAppKitSheetParent(settings);
+    auto weak_widget = widget->GetWeakPtr();
+    close_observer_ = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSWindowWillCloseNotification object:settings queue:nil
+        usingBlock:^(NSNotification*) {
+          if (weak_widget && !weak_widget->IsClosed())
+            weak_widget->widget_delegate()->AsDialogDelegate()->CancelDialog();
+        }];
+    widget->Show();
+  }
+
+  ::id close_observer_ = nil;
+  std::unique_ptr<ScopedProfileKeepAlive> keep_alive_;
+};
+
 // Chromium's re-enable prompt (X3), the dialog Chrome shows for an extension it disabled for a
 // permissions increase. This object owns the prompt until the dialog reports, then grants and
 // enables through the same registrar call the management API's enable path uses.
@@ -592,7 +705,7 @@ void InstallUnpacked(Profile* profile, const base::FilePath& directory, void (^r
 void AraratSearchEngines(NSString* directory,
                         void (^completion)(NSArray<NSDictionary<NSString*, id>*>*)) {
   auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
-  const auto path = SearchProfilePath(directory, manager);
+  const auto path = RegularProfilePath(directory, manager);
   if (path.empty()) {
     completion(@[]);
     return;
@@ -611,7 +724,7 @@ void AraratSearchEngines(NSString* directory,
 void AraratSetDefaultSearchEngine(NSString* directory, NSString* identifier,
                                  void (^completion)(BOOL)) {
   auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
-  const auto path = SearchProfilePath(directory, manager);
+  const auto path = RegularProfilePath(directory, manager);
   if (path.empty()) {
     completion(NO);
     return;
@@ -657,7 +770,9 @@ NSArray<NSDictionary<NSString*, id>*>* AraratExtensions(NSString* profile) {
   auto* prefs = extensions::ExtensionPrefs::Get(target);
   auto* toolbar = ToolbarActionsModel::Get(target);
   if (!registry || !prefs) return result;
+  auto installed = registry->GenerateInstalledExtensionsSet();
   for (const auto& extension : ListedExtensions(target)) {
+    installed.Remove(extension->id());
     const extensions::DisableReasonSet reasons = prefs->GetDisableReasons(extension->id());
     const bool enabled = registry->enabled_extensions().Contains(extension->id()) ||
                          registry->terminated_extensions().Contains(extension->id());
@@ -681,8 +796,7 @@ NSArray<NSDictionary<NSString*, id>*>* AraratExtensions(NSString* profile) {
     }
     [result addObject:@{
       @"id": base::SysUTF8ToNSString(extension->id()),
-      @"name": base::SysUTF16ToNSString(
-          extensions::ui_util::GetFixupExtensionNameForUIDisplay(extension->name())),
+      @"name": ExtensionDisplayName(*extension),
       @"icon": IconFor(*extension) ?: NSNull.null,
       @"enabled": @(enabled),
       @"needsReview": @(needs_review),
@@ -692,9 +806,72 @@ NSArray<NSDictionary<NSString*, id>*>* AraratExtensions(NSString* profile) {
       @"canPin": @(can_pin && !toolbar->IsActionForcePinned(extension->id())),
       @"canDisable": @(CanDisable(target, *extension)),
       @"removable": @(CanRemove(target, extension.get())),
+      @"fromWebStore": @(IsWebStoreExtension(*extension)),
     }];
   }
+  for (const auto& extension : installed)
+    [result addObject:@{@"hiddenInstalledID": base::SysUTF8ToNSString(extension->id())}];
   return result;
+}
+
+void AraratInstallExtensionFromWebStore(NSString* profile, NSString* identifier,
+                                      NSWindow* window, void (^completion)(NSString* error)) {
+  auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  const base::FilePath path = RegularProfilePath(profile, manager);
+  const std::string id = base::SysNSStringToUTF8(identifier);
+  if (path.empty() || !window.isVisible || !crx_file::id_util::IdIsValid(id)) {
+    completion(@"Could not start the Web Store installation.");
+    return;
+  }
+  __weak NSWindow* parent = window;
+  auto start = base::BindOnce(^(std::unique_ptr<ui::NativeWindowTracker> tracker, Profile* target) {
+    if (tracker->WasNativeWindowDestroyed()) {
+      completion(@"Installation cancelled.");
+      return;
+    }
+    NSWindow* settings = parent;
+    auto* registry = IsRegularProfile(target) ? extensions::ExtensionRegistry::Get(target) : nullptr;
+    auto keep_alive = registry ? ScopedProfileKeepAlive::TryAcquire(
+        target, ProfileKeepAliveOrigin::kCrxInstaller) : nullptr;
+    if (!settings || !keep_alive) {
+      completion(@"Could not open the selected profile for installation.");
+      return;
+    }
+    if (registry->GetExtensionById(id, extensions::ExtensionRegistry::EVERYTHING)) {
+      completion(@"This extension is already installed in the selected profile.");
+      return;
+    }
+    const auto* command = base::CommandLine::ForCurrentProcess();
+    if (command->GetSwitchValueASCII("ararat-check") == "webstore-fixture" &&
+        command->GetSwitchValueASCII("ararat-webstore-case") == "install") {
+      static const base::NoDestructor<GURL> fixture_url(
+          GURL(command->GetSwitchValueASCII("apps-gallery-url")).Resolve("item/"));
+      static const base::NoDestructor<base::AutoReset<const GURL*>> fixture_override(
+          extension_urls::SetItemSnippetURLForTesting(fixture_url.get()));
+    }
+    auto request = base::MakeRefCounted<SettingsWebStoreInstall>(
+        id, target, settings, std::move(keep_alive),
+        base::BindOnce(^(std::unique_ptr<ui::NativeWindowTracker> origin, bool success,
+                         const std::string& error, extensions::webstore_install::Result result) {
+          if (result == extensions::webstore_install::USER_CANCELLED ||
+              (result == extensions::webstore_install::ABORTED && origin->WasNativeWindowDestroyed())) {
+            completion(@"Installation cancelled.");
+          } else if (success) {
+            completion(@"");
+          } else {
+            completion(error.empty() ? @"Web Store installation failed."
+                                     : base::SysUTF8ToNSString(error));
+          }
+        }, std::move(tracker)));
+    request->BeginInstall();
+  }, ui::NativeWindowTracker::Create(gfx::NativeWindow(window)));
+  if (Profile* loaded = manager->GetProfileByPath(path)) {
+    std::move(start).Run(loaded);
+  } else if (manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(path)) {
+    manager->LoadProfileByPath(path, /*incognito=*/false, std::move(start));
+  } else {
+    manager->CreateProfileAsync(path, std::move(start));
+  }
 }
 
 NSString* AraratSetExtensionEnabled(NSString* profile, NSString* identifier, BOOL enabled) {
@@ -833,6 +1010,12 @@ void AraratSetExtensionsChangedHandler(void (^handler)(void)) {
   watcher.SetHandler(handler);
 }
 
+void AraratSetWebStoreExtensionsHandler(WebStoreExtensionsHandler handler) {
+  auto& watcher = ExtensionWatcher::Get();
+  watcher.Start();
+  watcher.SetWebStoreHandler(handler);
+}
+
 // Check-only: installs an unpacked fixture into one profile, so `settings-extensions` can show
 // two profiles with different extensions. The profile is loaded when it exists and created when it
 // does not (the check seeds the workspace's second profile, whose space was never shown). Unpacked
@@ -916,7 +1099,7 @@ NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
   auto resolve = [&](NSWindow* window, const char* pass) -> NSString* {
     if (!window.isVisible) return nil;
     auto* dialog = DialogForWindow(window);
-    if (!dialog) return nil;
+    if (!dialog || dialog->GetWidget()->IsClosed()) return nil;
     std::string name = dialog->internal_name();
     if (!model_dialog) {
       auto* contents = dialog->GetContentsView();
@@ -927,18 +1110,24 @@ NSString* AraratCheckExtensionDialog(NSWindow* parent, NSString* action) {
     std::fprintf(stderr, "ararat-trace: extension-dialog pass=%s action=%s name=%s\n", pass,
                  action.UTF8String, name.c_str());
     const bool attached = window.parentWindow == parent || window.sheetParent == parent;
-    if (model_dialog) {
-      if (attached && close_policy) dialog->AcceptDialog();
-      if (attached && post_install) dialog->GetWidget()->Close();
-      return base::SysUTF8ToNSString(name + (attached ? "/source" : "/detached"));
+    if (webstore && !attached) {
+      NSWindow* actual = window.sheetParent ?: window.parentWindow;
+      NSString* number = actual ? @(actual.windowNumber).stringValue : @"none";
+      return [NSString stringWithFormat:@"%s/detached (parent=%@, expected=%ld)",
+                       name.c_str(), number, (long)parent.windowNumber];
     }
-    if (webstore && !attached) return @"detached";
-    if ([action isEqual:@"accept"]) dialog->AcceptDialog();
+    if (model_dialog) {
+      if (close_policy) dialog->AcceptDialog();
+      if (post_install) dialog->GetWidget()->Close();
+      return base::SysUTF8ToNSString(name + "/source");
+    }
+    if ([action isEqual:@"accept"]) {
+      if (webstore && !dialog->IsDialogButtonEnabled(ui::mojom::DialogButton::kOk)) return nil;
+      dialog->AcceptDialog();
+    }
     if ([action isEqual:@"cancel"]) dialog->CancelDialog();
     return base::SysUTF8ToNSString(name);
   };
-  // The prompt is a free window when Chromium cannot host it under the Settings window, so the
-  // search covers the settings window's relations first and then the process's windows.
   if (parent.attachedSheet) {
     if (NSString* name = resolve(parent.attachedSheet, "sheet")) return name;
   }
