@@ -90,14 +90,15 @@ public final class CommandBarController {
     public private(set) var query = ""
     public private(set) var result = CommandBarResult(rows: [], privateWindow: false)
     public private(set) var selectedIndex = 0
+    private var arrowSelection: SuggestionTarget?
     /// Text pushed into the field from outside (prefill); bump version to apply.
     public var fieldText = ""
     public var fieldTextVersion = 0
     /// Pushed text arrives selected (a prefill); false puts the caret after it.
     public var fieldTextSelected = true
     /// Text shown in the field while arrowing through rows; nil shows what was typed.
-    public var previewText: String?
-    public var previewVersion = 0
+    public private(set) var previewText: String?
+    public private(set) var previewVersion = 0
     public var highlight = SpaceAccent.teal {
         didSet { if oldValue != highlight { onChange() } }
     }
@@ -110,7 +111,7 @@ public final class CommandBarController {
     public var passwordOfferTitle: String? {
         didSet {
             guard isOpen, passwordOfferTitle != oldValue else { return }
-            relist(preserving: result.rows.indices.contains(selectedIndex) ? result.rows[selectedIndex].target : nil)
+            relist()
         }
     }
     /// Fires on every state change; the view syncs in here.
@@ -171,7 +172,7 @@ public final class CommandBarController {
         fieldText = query
         fieldTextSelected = true
         fieldTextVersion += 1
-        selectedIndex = 0
+        arrowSelection = nil
         previewText = nil
         pendingCommitForceNewTab = nil
         searchPending = false
@@ -188,7 +189,6 @@ public final class CommandBarController {
     /// the typed text.
     public func applyStore(_ store: CommandBarStore) {
         self.store = store
-        selectedIndex = 0
         relist()
         if let forceNewTab = pendingCommitForceNewTab {
             commit(forceNewTab: forceNewTab)
@@ -200,7 +200,7 @@ public final class CommandBarController {
         searchUnavailable = false
         query = newQuery
         searchSuggestions = []
-        selectedIndex = 0
+        arrowSelection = nil
         previewText = nil
         relist()
         queryGeneration += 1
@@ -210,9 +210,8 @@ public final class CommandBarController {
 
     public func updateHistory(_ entries: [HistoryEntry], for text: String) {
         guard isOpen, query == text, !privateWindow else { return }
-        let selected = result.rows.indices.contains(selectedIndex) ? result.rows[selectedIndex].target : nil
         history = entries
-        relist(preserving: selected)
+        relist()
     }
 
     func refreshSearchSuggestionLayout() {
@@ -222,12 +221,11 @@ public final class CommandBarController {
 
     public func updateSearchSuggestions(_ suggestions: [Suggestion], generation: Int) {
         guard isOpen, !privateWindow, queryGeneration == generation else { return }
-        let selected = result.rows.indices.contains(selectedIndex) ? result.rows[selectedIndex].target : nil
         searchSuggestions = suggestions
-        relist(preserving: selected)
+        relist()
     }
 
-    private func relist(preserving selected: SuggestionTarget? = nil) {
+    private func relist() {
         var result: CommandBarResult
         if mode == .search, let store, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let terms = store.searchTerms(query)
@@ -254,9 +252,15 @@ public final class CommandBarController {
                 .prefix(searchSuggestionCapacity(localRowCount))
         }
         self.result = result
-        if let selected {
-            if let index = result.rows.firstIndex(where: { $0.target == selected }) { selectedIndex = index }
-            else { selectedIndex = 0; previewText = nil; previewVersion += 1 }
+        if let arrowSelection, let index = result.rows.firstIndex(where: { $0.target == arrowSelection }) {
+            selectedIndex = index
+        } else {
+            selectedIndex = 0
+            arrowSelection = nil
+            if previewText != nil {
+                previewText = nil
+                previewVersion += 1
+            }
         }
         onChange()
         onRowsChange()
@@ -266,9 +270,12 @@ public final class CommandBarController {
     public func moveSelection(by delta: Int) {
         guard !result.rows.isEmpty else { return }
         let count = result.rows.count
-        selectedIndex = ((selectedIndex + delta) % count + count) % count
+        let index = ((selectedIndex + delta) % count + count) % count
+        guard index != selectedIndex else { return }
+        selectedIndex = index
         // The top row is what was typed.
         let row = result.rows[selectedIndex]
+        arrowSelection = row.target
         previewText = selectedIndex >= localRowCount ? row.title : selectedIndex == 0 ? nil : fillText(for: row)
         previewVersion += 1
         onChange()
