@@ -2,6 +2,13 @@
 set -euo pipefail
 
 lan_evidence='probe received a TCP response from the guest gateway without a Local Network alert.'
+alert_timeout=10
+launch_seconds=20
+search_seconds=25
+dismiss_seconds=5
+quit_seconds=5
+kill_seconds=5
+probe_timeout=$((launch_seconds + search_seconds + dismiss_seconds + quit_seconds + kill_seconds))
 
 require_test_console() {
   if [[ $1 != lume ]]; then
@@ -28,19 +35,41 @@ prepare_console() {
 }
 
 run_helper() {
-  local scratch="$1"
-  shift
-  /bin/bash "$console_runner" 35 /usr/bin/open -n -W -a "$helper" \
-    --stdout "$scratch/result" --stderr "$scratch/error" --args "$@"
+  local mode="$1" scratch="$2" timeout=$alert_timeout status=0
+  shift 2
+  if [[ "$mode" == --probe ]]; then
+    timeout=$probe_timeout
+    set -- "$@" "$search_seconds" "$dismiss_seconds" "$quit_seconds" "$kill_seconds"
+  fi
+  printf '%s mode=%s budget_seconds=%s gate_pid=%s\n' \
+    "$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.6f", time')" "$mode" "$timeout" "$$" > "$scratch/timeline"
+  ARARAT_CONSOLE_TRACE_DIR="$scratch" /bin/bash "$console_runner" "$timeout" /usr/bin/open -n -W -a "$helper" \
+    --stdout "$scratch/result" --stderr "$scratch/error" --args "$mode" "$scratch" "$@" || status=$?
+  if [[ -f "$scratch/console-timeout" ]]; then
+    /bin/cat "$scratch/timeline" "$scratch/error" >&2
+    printf 'Local Network helper %s timed out after %s s. Diagnostics retained at %s\n' "$mode" "$timeout" "$scratch" >&2
+  fi
+  return "$status"
+}
+
+cleanup_helper_scratch() {
+  if [[ ! -f "$1/console-timeout" && ! -f "$1/alert-check/console-timeout" ]]; then
+    rm -rf -- "$1"
+  fi
 }
 
 check_guest_alerts() (
   local scratch
-  scratch=$(mktemp -d "${TMPDIR%/}/ararat-alert-check.XXXXXX")
-  trap 'rm -rf -- "$scratch"' EXIT
+  if [[ $# == 1 ]]; then
+    scratch="$1/alert-check"
+    mkdir "$scratch"
+  else
+    scratch=$(mktemp -d "${TMPDIR%/}/ararat-alert-check.XXXXXX")
+  fi
+  trap 'cleanup_helper_scratch "$scratch"' EXIT
   : > "$scratch/result"
   : > "$scratch/error"
-  if ! run_helper "$scratch" --check-alerts 2>"$scratch/launch-error" ||
+  if ! run_helper --check-alerts "$scratch" 2>"$scratch/launch-error" ||
      [[ $(<"$scratch/result") != 'No on-screen system alert' ]]; then
     /bin/cat "$scratch/launch-error" "$scratch/error" >&2
     echo 'Guest alert check did not confirm a clear screen.' >&2
@@ -138,7 +167,7 @@ check_evidence() {
       ;;
     no-alert)
       LC_ALL=C /usr/bin/awk -v ready="$2" -v uuid="$3" -v executable="$4" \
-        -v finished="${5:-}" -v probe_response="${6:-false}" -v lan_evidence="$lan_evidence" '
+        -v finished="${5:-}" -v probe_response="${6:-false}" -v early="${7:-false}" -v lan_evidence="$lan_evidence" '
         BEGIN { path = "Path " executable " for PID " }
         $4 ~ /^logger\[/ && $NF == ready { live = 1 }
         live && $4 ~ /^logger\[/ && $NF == finished { complete = 1 }
@@ -157,7 +186,7 @@ check_evidence() {
         END {
           if (alert) exit 1
           if (denial != "") print denial
-          else if (complete && probe_response == "true") print lan_evidence
+          else if (live && (complete || early == "true") && probe_response == "true") print lan_evidence
           else exit 1
         }
       '
@@ -166,7 +195,21 @@ check_evidence() {
   esac
 }
 
+signal_probe_decision() {
+  local directory="$1" capture_ready="$2" gateway="$3" port="$4" ready="$5" uuid="$6" executable="$7"
+  local probe_response=false
+  if [[ "$capture_ready" == true ]] && probe_received_response "$gateway" "$port" < "$directory/packets"; then
+    probe_response=true
+  fi
+  if check_evidence no-alert "$ready" "$uuid" "$executable" '' "$probe_response" true < "$directory/log" >/dev/null; then
+    : > "$directory/probe-decided"
+    return 0
+  fi
+  return 1
+}
+
 if [[ $# == 1 && $1 == --self-test ]]; then
+  /bin/bash "$(dirname -- "$0")/vm-run-in-console.sh" --self-test
   require_test_console lume
   for other_console in root loginwindow ''; do
     if require_test_console "$other_console" 2>/dev/null; then
@@ -232,13 +275,77 @@ if [[ $# == 1 && $1 == --self-test ]]; then
   fi
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
+  printf '%s\n' "$evidence_log" > "$scratch/log"
+  signal_probe_decision "$scratch" false "$gateway" "$port" "$ready" "$uuid" "$executable"
+  [[ -f "$scratch/probe-decided" ]]
+  rm -- "$scratch/probe-decided"
+  printf '%s\n' "$syn" > "$scratch/packets"
+  printf '%s\n' "$marker" > "$scratch/log"
+  if signal_probe_decision "$scratch" true "$gateway" "$port" "$ready" "$uuid" "$executable"; then
+    echo 'Local Network gate self-test stopped searching without a TCP reply.' >&2
+    exit 1
+  fi
+  [[ ! -e "$scratch/probe-decided" ]]
+  printf '%s\n' "$syn" "$rst" > "$scratch/packets"
+  : > "$scratch/log"
+  if signal_probe_decision "$scratch" true "$gateway" "$port" "$ready" "$uuid" "$executable"; then
+    echo 'Local Network gate self-test stopped searching without a ready marker.' >&2
+    exit 1
+  fi
+  [[ ! -e "$scratch/probe-decided" ]]
+  printf '%s\n' "$marker" > "$scratch/log"
+  signal_probe_decision "$scratch" true "$gateway" "$port" "$ready" "$uuid" "$executable"
+  [[ -f "$scratch/probe-decided" ]]
+  rm -- "$scratch/probe-decided"
+  printf '%s\n' "$marker" "$alert" > "$scratch/log"
+  if signal_probe_decision "$scratch" true "$gateway" "$port" "$ready" "$uuid" "$executable"; then
+    echo 'Local Network gate self-test stopped searching with an alert pending.' >&2
+    exit 1
+  fi
+  [[ ! -e "$scratch/probe-decided" ]]
+
+  console_runner="$scratch/console-runner"
+  helper='test helper'
+  cat > "$console_runner" <<'CONSOLE'
+#!/bin/bash
+set -eu
+timeout=$1
+while [[ "$1" != --args ]]; do
+  shift
+done
+shift
+[[ "$2" == "$ARARAT_CONSOLE_TRACE_DIR" ]]
+if [[ "$1" == --probe ]]; then
+  [[ "$timeout" == 60 && "$#" == 8 && "${*:5}" == '25 5 5 5' ]]
+  : > "$2/console-timeout"
+  exit 1
+fi
+[[ "$1" == --check-alerts && "$timeout" == 10 && "$#" == 2 ]]
+CONSOLE
+  run_helper --check-alerts "$scratch"
+  mkdir "$scratch/timed-out"
+  : > "$scratch/timed-out/error"
+  launch_status=0
+  run_helper --probe "$scratch/timed-out" Ararat.app http://gateway/ 2>"$scratch/timeout-error" || launch_status=$?
+  [[ $launch_status == 1 ]]
+  cleanup_helper_scratch "$scratch/timed-out"
+  [[ -d "$scratch/timed-out" ]]
+  /usr/bin/grep -Fq "Diagnostics retained at $scratch/timed-out" "$scratch/timeout-error"
+  /usr/bin/grep -Eq '^[0-9]+\.[0-9]{6} mode=--probe budget_seconds=60 gate_pid=[0-9]+$' "$scratch/timeout-error"
+  mkdir -p "$scratch/probe/alert-check"
+  : > "$scratch/probe/alert-check/console-timeout"
+  cleanup_helper_scratch "$scratch/probe"
+  [[ -d "$scratch/probe" ]]
+  mkdir "$scratch/completed"
+  cleanup_helper_scratch "$scratch/completed"
+  [[ ! -e "$scratch/completed" ]]
   (
     export TMPDIR="$scratch"
     warning='Unable to block on application (GetProcessPID() returned 18446744073709551016)'
     launch_status=0
     run_helper() {
       printf '%s\n' "$warning" 'Other launch diagnostic.' >&2
-      printf '%s\n' 'No on-screen system alert' > "$1/result"
+      printf '%s\n' 'No on-screen system alert' > "$2/result"
       return "$launch_status"
     }
     [[ $(check_guest_alerts 2>&1) == 'Other launch diagnostic.' ]]
@@ -344,6 +451,7 @@ port=$(/usr/bin/jot -r 1 49152 65535)
 scratch=$(mktemp -d "${TMPDIR%/}/ararat-local-network.XXXXXX")
 stream_pid=
 capture_pid=
+observer_pid=
 stop_stream() {
   if [[ -n "$stream_pid" ]]; then
     kill "$stream_pid" 2>/dev/null || true
@@ -358,7 +466,14 @@ stop_capture() {
     capture_pid=
   fi
 }
-trap 'stop_capture; stop_stream; rm -rf -- "$scratch"' EXIT
+stop_observer() {
+  if [[ -n "$observer_pid" ]]; then
+    kill "$observer_pid" 2>/dev/null || true
+    wait "$observer_pid" 2>/dev/null || true
+    observer_pid=
+  fi
+}
+trap 'stop_observer; stop_capture; stop_stream; cleanup_helper_scratch "$scratch"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir "$scratch/home"
@@ -414,8 +529,15 @@ else
   echo 'Could not capture packets: no guest default-route interface found.' > "$scratch/capture-error"
 fi
 
-run_helper "$scratch" "$app" "$scratch" "http://$gateway:$port/"
-check_guest_alerts
+(
+  until signal_probe_decision "$scratch" "$capture_ready" "$gateway" "$port" "$ready" "$uuid" "$app/Contents/MacOS/$executable"; do
+    /bin/sleep 0.25
+  done
+) &
+observer_pid=$!
+run_helper --probe "$scratch" "$app" "http://$gateway:$port/"
+stop_observer
+check_guest_alerts "$scratch"
 stop_capture
 probe_response=false
 if [[ "$capture_ready" == true ]] && wait_for_log_marker "$finished" &&

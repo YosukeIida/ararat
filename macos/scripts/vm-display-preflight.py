@@ -115,7 +115,7 @@ def check_display(vm_name, storage, env):
     )
     print(f"{vm_name} boot: {boot.decode().strip()}", flush=True)
     failures = []
-    # A shorter SSH timeout could cut off the two 35s alert checks and the 15s marker runner.
+    # Leave room for both alert checks, the marker runner, and staging over SSH.
     with subprocess.Popen([*ssh, "--timeout", "90", vm_name, guest_command()], env=env) as guest:
         try:
             with closing(vnc_colors(url, guest)) as colors:
