@@ -639,8 +639,9 @@ final class SidebarRowView: NSView {
 
     private var awayHost: String? {
         guard pinned, row.kind == .tab, !row.unloaded, let saved = row.url,
-              let current = status?.currentURL, current != saved else { return nil }
-        return URL(string: current)?.host
+              let current = status?.currentURL, let currentHost = URL(string: current)?.host, !currentHost.isEmpty,
+              currentHost.lowercased() != URL(string: saved)?.host?.lowercased() else { return nil }
+        return currentHost
     }
 
     private func updateSecondLine() {
@@ -707,7 +708,11 @@ final class SidebarRowView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard acceptsKeyboardFocus else { return }
         if event.modifierFlags.contains(.control) { super.mouseDown(with: event); return }
-        if row.kind == .folder { action(row); return }
+        if row.kind == .folder {
+            onDragPress?(row, event.locationInWindow)
+            action(row)
+            return
+        }
         if event.clickCount == 2 && pinned && row.kind == .tab { onRename?(row); return }
         trackingPress = true
         pressed = true

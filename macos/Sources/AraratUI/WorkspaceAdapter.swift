@@ -421,6 +421,21 @@ public enum SidebarItemEdit: Sendable {
 }
 
 extension WorkspaceAdapter {
+    func resolvePinnedPageURL(_ text: String, completion: @escaping Completion<String?>) {
+        enqueue({
+            let session = try self.opened().commandBarSession(windowId: self.windowID, privateWindow: false)
+            return Self.pinnedPageURL(text, session: session)
+        }, completion: completion)
+    }
+
+    static func pinnedPageURL(_ text: String, session: CommandBarSession) -> String? {
+        guard case let .openUrl(url)? = session.query(text: text, history: []).rows.first?.target,
+              var parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
+              scheme != "javascript", scheme != "data" else { return nil }
+        if (scheme == "http" || scheme == "https") && parts.path.isEmpty { parts.path = "/" }
+        return parts.string
+    }
+
     public func edit(_ edit: SidebarItemEdit, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueueEdit({
             let store = try self.opened()

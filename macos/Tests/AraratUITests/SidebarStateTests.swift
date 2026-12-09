@@ -272,6 +272,7 @@ private func windowedSidebar(selected: Bool = false, look: Look? = nil, windowWi
     let container = SidebarContainerView(sidebar: sidebar, page: NSView())
     container.applicationActive = { true }
     container.windowKey = { true }
+    container.windowMain = { true }
     container.pressedButtons = { 0 }
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: windowWidth, height: 720),
                           styleMask: [], backing: .buffered, defer: false)
@@ -349,15 +350,15 @@ func sidebarFlattensItsLookWhenTheWindowOrAppDeactivates() {
     #expect(panel.vibrancy.state == .active)
     let color = panel.checkDrawnColor
 
-    container.windowKey = { false }
-    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    container.windowMain = { false }
+    NotificationCenter.default.post(name: NSWindow.didResignMainNotification, object: window)
     #expect(!panel.coating.isHidden)
     #expect(panel.checkDrawnColor == color)
     #expect(container.inactiveSidebarFlatForCheck)
     #expect(sidebar.appearance == NSAppearance(named: .darkAqua))
 
-    container.windowKey = { true }
-    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    container.windowMain = { true }
+    NotificationCenter.default.post(name: NSWindow.didBecomeMainNotification, object: window)
     #expect(!panel.vibrancy.isHidden && panel.grain.opacity == 0.5)
 
     container.applicationActive = { false }
@@ -366,6 +367,23 @@ func sidebarFlattensItsLookWhenTheWindowOrAppDeactivates() {
     #expect(panel.checkDrawnColor == color)
     #expect(container.inactiveSidebarFlatForCheck)
     #expect(sidebar.appearance == NSAppearance(named: .darkAqua))
+}
+
+@Test @MainActor
+func commandBarChildTakingKeyKeepsItsMainWindowLook() {
+    let look = Look(colors: [LookColor(red: 0.1, green: 0.2, blue: 0.3, x: 0.5, y: 0.5)],
+                    opacity: 1, grain: 0.5, glass: false, appearance: .dark)
+    let (window, _, container, panel) = windowedSidebar(selected: true, look: look)
+    defer { window.contentView = nil }
+    let presenter = CommandBarPresenter(parent: window, visible: false, bindings: [], highlight: .clear)
+    defer { presenter.close(restoreFocus: false) }
+    presenter.open(mode: .newTab, prefill: nil)
+    window.addChildWindow(presenter.panel, ordered: .above)
+    #expect(presenter.controller.isOpen && presenter.panel.parent === window)
+    #expect(presenter.panel.canBecomeKey && !presenter.panel.canBecomeMain)
+    container.windowKey = { false }
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    #expect(!panel.vibrancy.isHidden && panel.grain.opacity == 0.5)
 }
 
 @Test @MainActor
@@ -382,14 +400,14 @@ func sidebarHidesGlassOnDeactivationAndRestoresIt() throws {
     #expect(glass.style == .regular)
     #expect(glass.appearance == NSAppearance(named: .darkAqua))
 
-    container.windowKey = { false }
-    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    container.windowMain = { false }
+    NotificationCenter.default.post(name: NSWindow.didResignMainNotification, object: window)
     #expect(glass.isHidden && container.inactiveSidebarFlatForCheck)
 
     container.applicationActive = { false }
     NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
-    container.windowKey = { true }
-    NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    container.windowMain = { true }
+    NotificationCenter.default.post(name: NSWindow.didBecomeMainNotification, object: window)
     #expect(glass.isHidden && container.inactiveSidebarFlatForCheck)
 
     container.applicationActive = { true }

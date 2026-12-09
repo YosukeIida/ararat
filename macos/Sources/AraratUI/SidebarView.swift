@@ -59,6 +59,7 @@ public final class SidebarView: NSView {
     let newSpaceMenu = NSMenu()
     private var scrollPageIndex: Int { libraryOpen ? -1 : createSpaceOpen ? snapshot.spaces.count : spaceIndex }
     public var onItemEdit: ((SidebarItemEdit, @escaping (WorkspaceSnapshot?) -> Void) -> Void)?
+    var resolvePinnedPageURL: ((String, @escaping WorkspaceAdapter.Completion<String?>) -> Void)?
     public var confirmFolderDeletion: ((Row, @escaping (Bool) -> Void) -> Void)?
     public var pasteboard: NSPasteboard = .general
     private(set) var renamingID: String?
@@ -1644,7 +1645,7 @@ public final class SidebarView: NSView {
             clearScrollPresentation(drainSnapshots: false)
             laidOutSidebarWidth = bounds.width
         }
-        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16)
+        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: 4)
         if columns != favoriteColumns {
             favoriteColumns = columns
             reloadFavorites()
@@ -1755,7 +1756,7 @@ public final class SidebarView: NSView {
     /// sidebar's current width.
     public var checkActionTileExpectedWidth: CGFloat {
         let width = bounds.width - 16
-        let columns = SidebarDragMetrics.favoriteColumns(width: width)
+        let columns = SidebarDragMetrics.favoriteColumns(width: width, slots: 4)
         return (width + 8) / CGFloat(columns) - 8
     }
     public var checkSiteControlsButton: SiteControlsButton { siteControlsButton }
@@ -2132,7 +2133,7 @@ public final class SidebarView: NSView {
         for id in Array(favoriteTiles.keys) where !ids.contains(id) {
             favoriteTiles.removeValue(forKey: id)?.removeFromSuperview()
         }
-        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: dragFavoriteIndex == nil ? 4 : models.count)
+        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: models.count)
         let lineCount = (models.count + columns - 1) / columns
         favoritesHeight.constant = CGFloat(lineCount * 47 + max(0, lineCount - 1) * 8)
         spaceColumn.setCustomSpacing(models.isEmpty ? 0 : 22, after: favorites)
@@ -3728,11 +3729,11 @@ extension SidebarView: NSMenuDelegate {
         return space.today.dropFirst(index + 1).filter { $0.parentId == space.todayId && ($0.kind == .tab || $0.kind == .split) }.map(\.id)
     }
 
-    private func editPinnedPage(_ row: Row, value: String, invalid: Bool = false) {
-        guard let window else { return }
+    private func editPinnedPage(_ row: Row, value: String, error: String? = nil) {
+        guard let window, let resolvePinnedPageURL else { return }
         let alert = NSAlert()
         alert.messageText = "Edit Pinned Page"
-        alert.informativeText = invalid ? "Enter a complete page URL." : "Change the URL this tab opens when loaded from its pin."
+        alert.informativeText = error ?? "Change the URL this tab opens when loaded from its pin."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
         field.stringValue = value
         field.setAccessibilityLabel("Pinned page URL")
@@ -3741,14 +3742,18 @@ extension SidebarView: NSMenuDelegate {
         alert.addButton(withTitle: "Save").keyEquivalent = "\r"
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         alert.beginSheetModal(for: window) { [weak self] result in
-            guard let self, result == .alertFirstButtonReturn else { return }
-            let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
-                  (scheme != "http" && scheme != "https") || url.host?.isEmpty == false else {
-                self.editPinnedPage(row, value: value, invalid: true)
-                return
+            guard result == .alertFirstButtonReturn else { return }
+            let value = field.stringValue
+            resolvePinnedPageURL(value) { [weak self] result in
+                switch result {
+                case .success(let url?):
+                    if url != row.url { self?.performEdit(.setPinnedURL(id: row.id, url: url)) }
+                case .success(nil):
+                    self?.editPinnedPage(row, value: value, error: "Enter a page address, such as example.com.")
+                case .failure:
+                    self?.editPinnedPage(row, value: value, error: "The page address couldn’t be checked. Try again.")
+                }
             }
-            if url.absoluteString != row.url { self.performEdit(.setPinnedURL(id: row.id, url: url.absoluteString)) }
         }
     }
 

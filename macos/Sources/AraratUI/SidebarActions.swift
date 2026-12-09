@@ -4,6 +4,7 @@ import AraratKit
 @MainActor
 public final class SidebarActions {
     public var onItemEdit: ((SidebarItemEdit, @escaping (WorkspaceSnapshot?) -> Void) -> Void)?
+    var resolvePinnedPageURL: ((String, @escaping WorkspaceAdapter.Completion<String?>) -> Void)?
     public var confirmFolderDeletion: ((Row, @escaping (Bool) -> Void) -> Void)?
     public var onSelect: ((Row) -> Void)?
     public var onMove: ((String, String, Int, Bool, @escaping (WorkspaceSnapshot?) -> Void) -> Void)?
@@ -43,6 +44,7 @@ public final class SidebarActions {
                 }
             }
         }
+        resolvePinnedPageURL = adapter.resolvePinnedPageURL
         confirmFolderDeletion = { row, completion in
             guard let window = window() else { completion(false); return }
             let alert = NSAlert()
@@ -77,6 +79,7 @@ public final class SidebarActions {
         sidebar.onSpaceSettings = onSpaceSettings
         sidebar.lookSettings = lookSettings
         sidebar.onItemEdit = onItemEdit
+        sidebar.resolvePinnedPageURL = resolvePinnedPageURL
         sidebar.confirmFolderDeletion = confirmFolderDeletion
         sidebar.onSelect = onSelect
         sidebar.onMove = onMove

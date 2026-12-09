@@ -165,7 +165,7 @@ func moveTodayTabToNewSpaceUsesTheCreatedTodayList() throws {
 func pinnedRowShowsTheLiveHostUntilItMatchesTheEditedPin() throws {
     let f = try MenuFixture(); defer { f.dispose() }
     let view = try f.view("tab-spec")
-    let home = try #require(view.row.url)
+    f.sidebar.performEdit(.setPinnedURL(id: view.row.id, url: "https://github.com"))
     let away = "https://away.example/article"
     func show(_ url: String) {
         let state = EngineAdapter.RowState(loading: false, audible: false, muted: false, canGoBack: true, canGoForward: false, currentURL: url)
@@ -174,14 +174,29 @@ func pinnedRowShowsTheLiveHostUntilItMatchesTheEditedPin() throws {
     func visibleHost() -> NSTextField? {
         descendants(view).compactMap { $0 as? NSTextField }.first { $0.stringValue == "away.example" && !$0.isHidden }
     }
-    show(home)
-    #expect(visibleHost() == nil)
+    for sameHost in ["https://github.com/", "https://github.com/#inbox", "https://github.com/redirected"] {
+        show(sameHost)
+        #expect(view.accessibilityLabel() == view.row.title)
+        #expect(!descendants(view).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "github.com" && !$0.isHidden })
+    }
     show(away)
     #expect(visibleHost()?.font?.pointSize == 11)
     #expect(view.accessibilityLabel()?.contains("away.example") == true)
     f.sidebar.performEdit(.setPinnedURL(id: view.row.id, url: away))
     #expect(try f.row(view.row.id).url == away)
     #expect(visibleHost() == nil)
+}
+
+@Test @MainActor
+func pinnedPageInputUsesTheCommandBarsAddressAndNormalizesItsRoot() throws {
+    let f = try MenuFixture(); defer { f.dispose() }
+    let session = f.store.commandBarSession(windowId: "menus", privateWindow: false)
+    #expect(WorkspaceAdapter.pinnedPageURL("example.com", session: session) == "https://example.com/")
+    #expect(WorkspaceAdapter.pinnedPageURL("https://github.com", session: session) == "https://github.com/")
+    #expect(WorkspaceAdapter.pinnedPageURL("localhost:8080", session: session) == "http://localhost:8080/")
+    for input in ["javascript:alert(1)", "data:text/html,hello", "some search words"] {
+        #expect(WorkspaceAdapter.pinnedPageURL(input, session: session) == nil)
+    }
 }
 
 @Test @MainActor
@@ -590,8 +605,10 @@ func folderTogglesOnPressAndAccessibilityAction() throws {
     func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
         try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: f.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
     }
+    #expect(f.window.makeFirstResponder(folder))
     folder.mouseDown(with: try event(.leftMouseDown, point))
     #expect(try f.row("folder-docs").collapsed)
+    #expect(f.window.firstResponder === f.sidebar)
     folder.mouseUp(with: try event(.leftMouseUp, point))
     #expect(f.edits.count == 1)
     let expanded = try #require(folder.accessibilityCustomActions()?.first)

@@ -133,6 +133,7 @@ public final class SidebarContainerView: NSView {
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var applicationActive: () -> Bool = { NSApp.isActive }
     var windowKey: (() -> Bool)?
+    var windowMain: (() -> Bool)?
     var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
 
     public func lookCheckRendering(reduced: Bool) -> (vibrancy: Bool, glass: Bool, grain: Float, alpha: CGFloat, color: NSColor?) {
@@ -798,7 +799,8 @@ public final class SidebarContainerView: NSView {
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: nil)
         }
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: window)
         }
         for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
@@ -835,9 +837,9 @@ public final class SidebarContainerView: NSView {
     override public func mouseExited(with event: NSEvent) { processPointer() }
 
     @objc private func contextChanged() {
-        let inactive = !(windowKey?() ?? (window?.isKeyWindow == true)) || !applicationActive()
-        panel.inactive = inactive
-        if inactive {
+        let active = applicationActive()
+        panel.inactive = !(windowMain?() ?? (window?.isMainWindow == true)) || !active
+        if !(windowKey?() ?? (window?.isKeyWindow == true)) || !active {
             shortcutKeys.removeAll()
             shortcutFlags = []
             header.clearKeys()
