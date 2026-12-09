@@ -178,18 +178,32 @@ public final class PageFailureView: NSView {
          "secondary": secondary.isHidden ? "" : secondary.title, "code": code.isHidden ? "" : code.stringValue]
     }
 
-    func checkPress(secondary: Bool, screen: Bool) -> Bool {
+    func checkScreenTarget(for button: NSButton) -> (window: NSWindow, point: NSPoint, hit: NSView?)? {
+        guard let window, window.isKeyWindow else { return nil }
+        window.layoutIfNeeded()
+        guard button.window === window, let root = window.contentView else { return nil }
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
+        return (window, point, hit)
+    }
+
+    func checkPress(secondary: Bool, screen: Bool, recordHit: ([String: Any]) -> Void) -> Bool {
         let button = secondary ? self.secondary : primary
         guard !button.isHidden else { return false }
         if !screen { button.performClick(nil); return true }
-        guard let window, window.isKeyWindow else { return false }
-        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return false }
-            NSApp.postEvent(event, atStart: false)
+        guard let target = checkScreenTarget(for: button) else { return false }
+        recordHit(["window_point": NSStringFromPoint(target.point), "button": button.title,
+                   "hit_view": target.hit.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
+                   "hit_button": target.hit?.isDescendant(of: button) == true,
+                   "card_subviews": superview?.subviews.map { NSStringFromClass(type(of: $0)) } ?? []])
+        func mouse(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: target.point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
         }
+        guard let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return false }
+        NSApp.postEvent(down, atStart: false)
+        NSApp.postEvent(up, atStart: false)
         return true
     }
 }
