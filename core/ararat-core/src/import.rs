@@ -148,7 +148,9 @@ pub fn arc_sidebar(json: &str, windows_json: Option<&str>, key_bindings_json: Op
                 && !directory.contains(['/', '\\', '\0'])
         })
         .map(|(directory, entry)| {
-            let name = entry["name"].as_str().map(str::trim).filter(|name| !name.is_empty())
+            let name = entry["name"].as_str()
+                .filter(|_| entry["is_using_default_name"].as_bool() != Some(true))
+                .map(str::trim).filter(|name| !name.is_empty())
                 .unwrap_or(&directory).to_owned();
             (directory, ProfileName { name, user_renamed: false })
         })

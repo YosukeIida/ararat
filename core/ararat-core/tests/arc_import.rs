@@ -10,11 +10,12 @@ const FIXTURE: &str = include_str!("fixtures/arc-sidebar-synthetic.json");
 fn local_state_names_profiles_without_changing_space_ownership() {
     let names = include_str!("fixtures/arc-local-state-synthetic.json");
     let (workspace, _) = arc_sidebar(FIXTURE, None, None, None, None, Some(names)).unwrap();
-    assert_eq!(workspace.profile_directories(), ["Default", "Profile 1", "Profile 2", "Profile 3"]);
+    assert_eq!(workspace.profile_directories(), ["Default", "Profile 1", "Profile 2", "Profile 3", "Profile 4"]);
     assert_eq!(workspace.profile_display_name("Default"), "Personal");
     assert_eq!(workspace.profile_display_name("Profile 1"), "日本語");
     assert_eq!(workspace.profile_display_name("Profile 2"), "Profile 2");
     assert_eq!(workspace.profile_display_name("Profile 3"), "Profile 3");
+    assert_eq!(workspace.profile_display_name("Profile 4"), "Profile 4");
     assert_eq!(workspace.spaces[1].profile, Profile::Named("Profile 1".into()));
 
     for local_state in [None, Some("invalid"), Some(r#"{"profile":[]} "#)] {
