@@ -987,11 +987,6 @@ impl Workspace {
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
     }
 
-    pub fn archived_members(&self, id: &str) -> Vec<&crate::model::Item> {
-        self.outline_entries(id).into_iter().map(|(_, item, _)| item)
-            .filter(|item| item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(id))).collect()
-    }
-
     pub fn archive_profile(&self, id: &str) -> Option<&Profile> {
         self.items.get(id)?.archive.as_ref().map(|info| &info.profile)
             .or_else(|| self.item_profile(id)).or_else(|| self.history_profiles.get(id))

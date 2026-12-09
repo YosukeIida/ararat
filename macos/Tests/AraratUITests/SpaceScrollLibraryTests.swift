@@ -210,6 +210,30 @@ func springDockUpdatesLibraryFillWhenTheLibraryEntersOrLeaves() throws {
 }
 
 @Test @MainActor
+func equalLookFollowColorsNewPreviewAndSkipsRepeatedRecolors() throws {
+    let fixture = try LibraryScrollFixture(space: 1, floating: false)
+    defer { fixture.window.contentView = nil }
+    let sidebar = fixture.sidebar
+    let panel = try #require(sidebar.superview as? SidebarPanelView)
+    var snapshot = scrollTestSnapshot()
+    snapshot.shownSpaceId = "space-1"
+    sidebar.update(snapshot: snapshot)
+    sidebar.layoutSubtreeIfNeeded()
+    sidebar.refreshLook()
+    sidebar.workCountsForCheck = .init()
+    var renders = 0
+    panel.reduceTransparency = { renders += 1; return false }
+    fixture.send(-40, phase: .began, time: 100)
+    let preview = try #require(libraryScrollDescendants(sidebar).compactMap { $0 as? SidebarView }.first { $0.spaceShown == 2 })
+    #expect(libraryScrollDescendants(preview).contains { $0 is SidebarRowView })
+    #expect(preview.workCountsForCheck?.rowColorPasses == 1)
+    for i in 1...4 { fixture.send(-10, phase: .changed, time: 100 + Double(i) * 0.01) }
+    #expect(renders == 0)
+    #expect(sidebar.workCountsForCheck?.rowColorPasses == 0)
+    #expect(preview.workCountsForCheck?.rowColorPasses == 1)
+}
+
+@Test @MainActor
 func sampledSwitchWorkCounts() throws {
     let first = Look(colors: [LookColor(red: 0.1, green: 0, blue: 0, x: 0.5, y: 0.5)],
                      opacity: 1, grain: 0, glass: false, appearance: .dark)

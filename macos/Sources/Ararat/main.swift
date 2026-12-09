@@ -2194,7 +2194,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     guard !awaitingInitialTabStrip else { return }
     let space = snapshot.spaces.first { $0.id == snapshot.shownSpaceId }
     let rows = space.map { $0.today + $0.pinned + $0.favorites } ?? []
-    let visible = snapshot.selectedId.map { id in rows.contains { $0.id == splitOwner(id, rows: rows) } } ?? false
+    let visible = snapshot.selectedId.map { id in
+      let owner = splitOwner(id, rows: rows)
+      return rows.contains { $0.id == owner }
+    } ?? false
     host?.setWorkspacePageHidden(!visible)
     host?.refreshWorkspaceWindowTitle()
   }

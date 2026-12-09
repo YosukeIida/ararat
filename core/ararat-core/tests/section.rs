@@ -1,5 +1,5 @@
 use ararat_core::import::arc_sidebar;
-use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Op, Record, Workspace};
+use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Op, Record, SidebarTree, Workspace};
 
 fn workspace() -> Workspace {
     arc_sidebar(include_str!("fixtures/arc-sidebar-synthetic.json"), None, None, None, None, None).unwrap().0
@@ -15,7 +15,7 @@ fn add_tab(ws: &mut Workspace, id: &str, parent: &str, order: &str) {
 
 // The visible rows of a container as (depth, id), the way the sidebar draws them.
 fn rows(ws: &Workspace, container: &str, current: Option<&str>) -> Vec<(usize, String)> {
-    ws.outline_keeping(container, current).into_iter().map(|(depth, item)| (depth, item.id.clone())).collect()
+    SidebarTree::new(ws).outline_keeping(container, current).into_iter().map(|(depth, _, item)| (depth, item.id.clone())).collect()
 }
 
 fn ids(ws: &Workspace, container: &str, current: Option<&str>) -> Vec<String> {
@@ -65,7 +65,7 @@ fn a_collapsed_folder_keeps_only_the_current_rows_path() {
 fn a_collapsed_pinned_section_keeps_the_current_pin_visible() {
     let mut ws = workspace();
     ws.set_section_collapsed("space-work", true).unwrap();
-    assert!(ws.outline_keeping("pin-work", None).is_empty());
+    assert!(SidebarTree::new(&ws).outline_keeping("pin-work", None).is_empty());
     assert_eq!(ids(&ws, "pin-work", Some("split-1")), ["split-1", "tab-a", "tab-b"]);
     // The folder holding the current tab keeps its own closed state: the path stays, the
     // folder's other children do not.
@@ -73,7 +73,7 @@ fn a_collapsed_pinned_section_keeps_the_current_pin_visible() {
     assert_eq!(ids(&ws, "pin-work", Some("tab-spec")), ["folder-docs", "tab-spec"]);
     // Favourites and the other space's pinned list are other containers.
     assert_eq!(ids(&ws, "space-work:favorites", None), ["tab-mail"]);
-    assert!(ws.outline_keeping("pin-home", Some("tab-spec")).is_empty());
+    assert!(SidebarTree::new(&ws).outline_keeping("pin-home", Some("tab-spec")).is_empty());
 }
 
 #[test]
@@ -106,5 +106,5 @@ fn a_collapsed_section_shows_only_the_path_to_the_current_pin() {
     assert_eq!(ids(&ws, "pin-work", Some("split-1")), ["split-1", "tab-a", "tab-b"]);
     // A member of that split as the current row keeps the split and its members too.
     assert_eq!(ids(&ws, "pin-work", Some("tab-a")), ["split-1", "tab-a", "tab-b"]);
-    assert!(ws.outline_keeping("pin-work", None).is_empty());
+    assert!(SidebarTree::new(&ws).outline_keeping("pin-work", None).is_empty());
 }
