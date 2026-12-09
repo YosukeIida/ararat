@@ -1191,6 +1191,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var errorPageCapturing = false
   var errorPageItem: String?
   var errorPageNavigationCount: UInt = 0
+  var errorPagePress: [String: Any] = [:]
+  var errorPageCloseActions: [String] = []
+  var errorPagePinWait: (stage: String, deadline: Int)?
   var permissionResults: [String: String] = [:]
   var permissionWidgetState: [String: Any] = [:]
   var permissionNavigationCleared = false
@@ -4202,12 +4205,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     }
     browserCheckAttempts += 1
     var timeoutValues: [String: Any] = ["timeout": true]
-    if mode == "errorpages" || mode == "screen-errorpages" {
-      timeoutValues.merge(["phase": browserCheckPhase, "conditions": errorPageConditions,
-        "failed_conditions": errorPageConditionNames.filter { errorPageConditions[$0] != true },
-        "fixture_error": promptFixtureError as Any? ?? NSNull(),
-        "page": errorPageItem.flatMap { adapter?.checkFailureState(item: $0) } ?? [:]]) { _, new in new }
-    }
     if mode == "download-close" {
       let names = ["private_window", "download_pending", "close_blocked", "dialog_action", "window_closed", "regular_download_pending", "regular_window_closed", "regular_download_continues"]
       timeoutValues.merge(["phase": browserCheckPhase, "conditions": downloadCloseConditions,
@@ -4529,7 +4526,24 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       timeoutValues.merge(check.result()) { _, new in new }
     }
     let limit = ["screen-tab-switcher", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
-    if browserCheckAttempts > limit {
+    let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
+    if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
+      if mode == "errorpages" || mode == "screen-errorpages" {
+        timeoutValues.merge(["phase": browserCheckPhase, "conditions": errorPageConditions,
+          "failed_conditions": errorPageConditionNames.filter { errorPageConditions[$0] != true },
+          "fixture_error": promptFixtureError as Any? ?? NSNull(),
+          "page": errorPageItem.flatMap { adapter?.checkFailureState(item: $0) } ?? [:]]) { _, new in new }
+        if mode == "screen-errorpages" {
+          timeoutValues["press"] = errorPagePress
+          timeoutValues["wait_for"] = errorPagePinWait?.stage as Any? ?? NSNull()
+          timeoutValues["expected_item_id"] = errorPageItem as Any? ?? NSNull()
+          timeoutValues["secondary_action_count"] = errorPageCloseActions.count
+          timeoutValues["secondary_action_item_ids"] = errorPageCloseActions
+          timeoutValues["active_item_id"] = host?.activeItemId() as Any? ?? NSNull()
+          timeoutValues["live_item_ids"] = (host?.tabs() as? [any ARTabAPI])?.compactMap(\.itemId) ?? []
+          timeoutValues["card_subviews"] = promptPageCard?.subviews.map { NSStringFromClass(type(of: $0)) } ?? []
+        }
+      }
       if mode == "screen-keyboard", let condition = keyboardCaptureCondition {
         timeoutValues["capture_wait"] = condition
         timeoutValues["failed_conditions"] = [condition]
