@@ -9,6 +9,8 @@ final class PromptFixtureServer {
   private var searches: [String] = []
   private var resumeAllowed = false
   private var pendingConnections: [NWConnection] = []
+  private var pendingPeekDownload: (() -> Void)?
+  private var peekRouteTraffic: [String] = []
 
   init(tracePasswordPrompt: Bool = false) throws {
     self.tracePasswordPrompt = tracePasswordPrompt
@@ -36,11 +38,239 @@ final class PromptFixtureServer {
 
   func stop() { listener.cancel() }
 
+  private static let peekFocusProbe = """
+    function observeFocus(label, source) {
+      let rendered = false
+      let mouseDownTarget = ''
+      function update() {
+        if (!rendered) return
+        document.title = [label, Number(document.hasFocus()), Number(document.activeElement === source), mouseDownTarget].join(':')
+      }
+      addEventListener('focus', () => setTimeout(update), true)
+      addEventListener('blur', () => setTimeout(update), true)
+      document.addEventListener('visibilitychange', update)
+      document.addEventListener('mousedown', event => {
+        const target = event.target
+        mouseDownTarget = target.localName + (target.id ? '#' + target.id : '')
+        setTimeout(update)
+      }, true)
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        rendered = true
+        update()
+      }))
+    }
+    """
+
+  private static let peekSourcePage = """
+    <!doctype html><title>peek-source</title>
+    <style>input,a{position:absolute;left:12px} input{top:12px} a{padding:8px} #shift{top:52px} #auto{top:92px}</style>
+    <input id="source" value="source">
+    <a id="shift" href="/peek/shift">Shift link</a><a id="auto">Cross-site link</a>
+    <script>
+      const source = document.getElementById('source')
+      const shift = document.getElementById('shift')
+      const auto = document.getElementById('auto')
+      auto.href = 'http://localhost:' + location.port + '/peek/automatic'
+      if (location.search) shift.href = '/peek/private'
+      for (const link of [shift, auto]) link.onmousedown = event => event.preventDefault()
+      \(peekFocusProbe)
+      observeFocus('peek-source', source)
+    </script>
+    """
+
+  private static let peekPreviewPage = """
+    <!doctype html><title>peek-preview</title>
+    <style>body{min-height:2400px} input{position:fixed;top:16px;left:12px}</style>
+    <input id="value" autofocus>
+    <script>
+      const input = document.getElementById('value')
+      let mouseDownTarget = ''
+      let mouseDownCount = 0
+      function update() {
+        if (document.readyState !== 'complete') return
+        document.title = ['peek-preview', input.value, Math.round(scrollY), document.visibilityState,
+          mouseDownTarget, mouseDownCount].join(':')
+      }
+      document.addEventListener('mousedown', event => {
+        const target = event.target
+        mouseDownTarget = target.localName + (target.id ? '#' + target.id : '')
+        ++mouseDownCount
+        update()
+      }, true)
+      input.oninput = () => { scrollTo(0, 420); update() }
+      addEventListener('scroll', update)
+      document.addEventListener('visibilitychange', update)
+      addEventListener('load', update)
+    </script>
+    """
+
+  private static let peekRoutePage = """
+    <!doctype html><title>peek-route</title>
+    <style>button, #link{position:absolute;left:12px;top:52px;padding:8px;width:140px;text-align:left}</style>
+    <a id="link" href="/peek/shift">Test link</a>
+    <button id="trigger" hidden>Test script</button>
+    <script>
+      \(peekFocusProbe)
+      const mode = new URLSearchParams(location.search).get('case')
+      const otherSite = 'http://localhost:' + location.port + '/peek/'
+      const link = document.getElementById('link')
+      const trigger = document.getElementById('trigger')
+      if (mode === 'blank' || mode === 'shift-blank' || mode === 'off-shift') {
+        link.href = mode === 'shift-blank' ? '/peek/shift-blank' : otherSite + mode
+        link.target = '_blank'
+      } else if (mode === 'meeting') {
+        link.href = 'https://meet.google.com/abc-defg-hij'
+      } else if (mode === 'synthetic' || mode === 'popup') {
+        link.href = otherSite + 'synthetic'
+        link.hidden = true
+        trigger.hidden = false
+        trigger.onclick = () => {
+          if (mode === 'synthetic') link.click()
+          else window.open(otherSite + 'popup', '_blank', 'popup,width=340,height=260')
+        }
+      } else if (mode === 'same' || mode === 'today' || mode === 'command' || mode === 'off-auto' || mode === 'keyboard') {
+        link.href = (mode === 'same' ? '/peek/' : otherSite) + mode
+        if (mode === 'keyboard') {
+          trigger.hidden = false
+          trigger.style.top = '12px'
+          trigger.textContent = 'Focus link'
+          trigger.onclick = () => link.focus()
+          observeFocus('peek-link', link)
+        }
+      } else if (mode === 'download') {
+        link.href = '/complete-download?peek=1'
+      } else if (mode === 'redirect') {
+        link.href = otherSite + 'redirect'
+      } else if (mode === 'loading' || mode === 'stale') {
+        link.href = '/switcher/slow?peek=' + mode
+      } else if (mode.startsWith('request-')) {
+        link.href = '/peek/request?case=' + mode.slice(8)
+        if (mode === 'request-source-alert') {
+          const channel = new BroadcastChannel('peek-source-alert')
+          channel.onmessage = () => {
+            alert('Peek source fixture')
+            document.title = 'peek-source-alert:answered'
+          }
+        }
+      } else if (mode === 'beforeunload' || mode === 'close' || mode === 'layers') {
+        link.href = '/peek/' + mode
+        if (mode === 'layers') observeFocus('peek-link', link)
+      }
+      if (mode === 'blank' || mode === 'shift-blank' || mode === 'same' || mode === 'meeting') {
+        observeFocus(link.target === '_blank' ? 'peek-blank' : 'peek-link', link)
+        document.addEventListener('click', event => {
+          const fields = new URLSearchParams({mode, target: event.target.id || event.target.localName,
+            trusted: event.isTrusted, href: link.href, disposition: link.target, shift: event.shiftKey})
+          navigator.sendBeacon('/peek/route-click?' + fields)
+        }, true)
+      }
+    </script>
+    """
+
+  private static let peekRequestPage = """
+    <!doctype html><title>peek-request:ready</title>
+    <style>#request,#file,#link{position:absolute;top:52px;left:12px;width:145px;padding:8px}</style>
+    <button id="request">Request</button>
+    <input id="file" type="file" hidden>
+    <a id="link" href="/peek/popup" target="_blank" hidden>Open target blank</a>
+    <script>
+      const mode = new URLSearchParams(location.search).get('case')
+      const button = document.querySelector('#request')
+      const input = document.querySelector('#file')
+      const link = document.querySelector('#link')
+      const report = value => { document.title = 'peek-request:' + mode + ':' + value }
+      if (mode === 'file') {
+        button.hidden = true
+        input.hidden = false
+        input.addEventListener('cancel', () => report('cancelled'))
+        input.addEventListener('change', () => report('selected'))
+      }
+      if (mode === 'blank' || mode === 'download') {
+        button.hidden = true
+        link.hidden = false
+        link.addEventListener('click', () => report('clicked'))
+        if (mode === 'download') {
+          link.removeAttribute('target')
+          link.href = '/complete-download?peek=committed'
+          link.textContent = 'Download fixture'
+          link.download = 'peek-fixture.bin'
+        }
+      }
+      addEventListener('beforeprint', () => report('printing'))
+      addEventListener('afterprint', () => report('finished'))
+      button.onclick = async () => {
+        switch (mode) {
+          case 'alert': alert('Peek fixture'); report('dismissed'); break
+          case 'source-alert': {
+            const channel = new BroadcastChannel('peek-source-alert')
+            channel.postMessage('alert')
+            channel.close()
+            break
+          }
+          case 'confirm': report(confirm('Peek fixture')); break
+          case 'prompt': report(prompt('Peek fixture') === null ? 'null' : 'accepted'); break
+          case 'picker':
+            try { await window.showOpenFilePicker(); report('selected') }
+            catch (error) { report(error.name) }
+            break
+          case 'media':
+            try {
+              const stream = await navigator.mediaDevices.getUserMedia({video: true, audio: true})
+              stream.getTracks().forEach(track => track.stop())
+              report('granted')
+            } catch (error) { report(error.name) }
+            break
+          case 'location': {
+            const status = await navigator.permissions.query({name: 'geolocation'})
+            const before = status.state
+            navigator.geolocation.getCurrentPosition(
+              () => report('granted'),
+              async error => {
+                const after = await navigator.permissions.query({name: 'geolocation'})
+                report(error.code === error.PERMISSION_DENIED && before === after.state ? 'denied' : 'unexpected')
+              })
+            break
+          }
+          case 'notification': {
+            const before = Notification.permission
+            const result = await Notification.requestPermission()
+            report(result === 'denied' && before === Notification.permission ? 'denied' : 'unexpected')
+            break
+          }
+          case 'auth': location.href = '/peek/auth'; break
+          case 'fullscreen':
+            try { await button.requestFullscreen(); report('entered') }
+            catch { report(document.fullscreenElement ? 'entered' : 'refused') }
+            break
+          case 'print': window.print(); break
+          case 'popup':
+            report(window.open('/peek/popup', '_blank', 'popup,width=340,height=260') ? 'opened' : 'blocked')
+            break
+          case 'back':
+            history.back()
+            setTimeout(() => report('stayed'), 100)
+            break
+        }
+      }
+    </script>
+    """
+
   func suggestRequests() -> (suggestions: [String], searches: [String]) {
     queue.sync { (suggestions, searches) }
   }
+
+  func peekRouteRequests() -> [String] { queue.sync { peekRouteTraffic } }
   func allowDownloadResume(_ completion: @escaping () -> Void) {
     queue.async { self.resumeAllowed = true; completion() }
+  }
+
+  func releasePeekDownload() -> Bool {
+    queue.sync {
+      guard let send = pendingPeekDownload else { return false }
+      pendingPeekDownload = nil
+      send()
+      return true
+    }
   }
 
   private func receive(_ connection: NWConnection, data: Data) {
@@ -53,6 +283,10 @@ final class PromptFixtureServer {
         let line = headerLines.first ?? ""
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
+        if ["/peek/blank", "/peek/shift-blank", "/peek/same", "/peek/route-click"].contains(path) {
+          let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
+          self.peekRouteTraffic.append("\(line) \(host)")
+        }
         if path == "/password-success", line.hasPrefix("POST ") {
           let length = headerLines.dropFirst().first {
             $0.lowercased().hasPrefix("content-length:")
@@ -103,7 +337,11 @@ final class PromptFixtureServer {
           let count = partial ? min(32768, max(0, total - offset - 1)) : total - offset
           let rangeHeader = start == nil ? "" : "Content-Range: bytes \(offset)-\(total - 1)/\(total)\r\n"
           let header = "HTTP/1.1 \(start == nil ? "200 OK" : "206 Partial Content")\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\(name)\r\nContent-Length: \(start == nil ? total : total - offset)\r\nAccept-Ranges: bytes\r\nETag: \"ararat-download-fixture\"\r\nCache-Control: no-store\r\nConnection: close\r\n\(rangeHeader)\r\n"
-          connection.send(content: Data(header.utf8) + Data(repeating: 65, count: count), completion: .contentProcessed { _ in connection.cancel() })
+          let send = {
+            connection.send(content: Data(header.utf8) + Data(repeating: 65, count: count),
+                            completion: .contentProcessed { _ in connection.cancel() })
+          }
+          if target == "/complete-download?peek=1" { self.pendingPeekDownload = send } else { send() }
           return
         }
         if path == "/suggest" || path == "/search" {
@@ -125,6 +363,67 @@ final class PromptFixtureServer {
         }
         let (status, headers, body): (String, String, String)
         switch path {
+        case "/peek/source":
+          status = "200 OK"; headers = ""; body = Self.peekSourcePage
+        case "/peek/route":
+          status = "200 OK"; headers = ""; body = Self.peekRoutePage
+        case "/peek/route-click":
+          status = "204 No Content"; headers = ""; body = ""
+        case "/peek/layers":
+          status = "200 OK"; headers = ""; body = """
+            <!doctype html><title>peek-layers</title>
+            <style>button{position:absolute;left:12px;width:140px} #resize{top:12px}</style>
+            <button id="resize">Resize probe</button>
+            <script>
+              let mouseDownCount = 0
+              document.addEventListener('mousedown', event => {
+                const target = event.target
+                document.title = 'peek-layers:' + target.localName + (target.id ? '#' + target.id : '') + ':' + ++mouseDownCount
+              }, true)
+            </script>
+            """
+        case "/peek/request":
+          status = "200 OK"; headers = ""; body = Self.peekRequestPage
+        case "/peek/auth":
+          status = "401 Unauthorized"; headers = "WWW-Authenticate: Basic realm=\"Ararat Peek fixture\"\r\n"
+          body = "<!doctype html><title>peek-auth-cancelled</title><p>Authentication required</p>"
+        case "/peek/shift", "/peek/automatic", "/peek/private", "/peek/blank", "/peek/shift-blank",
+             "/peek/off-shift", "/peek/same", "/peek/today", "/peek/command", "/peek/off-auto",
+             "/peek/keyboard", "/peek/synthetic", "/peek/redirected":
+          status = "200 OK"; headers = ""; body = Self.peekPreviewPage
+        case "/peek/redirect":
+          status = "302 Found"; headers = "Location: http://127.0.0.1:\(self.listener.port?.rawValue ?? 0)/peek/redirected\r\n"; body = ""
+        case "/peek/popup":
+          status = "200 OK"; headers = ""
+          body = "<!doctype html><title>peek-popup</title><script>if (window.opener) document.title += ':opener'</script>"
+        case "/peek/beforeunload":
+          status = "200 OK"; headers = ""
+          body = """
+            <!doctype html><title>peek-beforeunload</title>
+            <style>button{position:absolute;top:52px;left:12px;width:140px;padding:8px}</style>
+            <button id="edit">Edit page</button>
+            <script>
+              const edit = document.querySelector('#edit')
+              let mouseDownTarget = ''
+              document.addEventListener('mousedown', event => {
+                const target = event.target
+                mouseDownTarget = target.localName + (target.id ? '#' + target.id : '')
+                document.title = 'peek-beforeunload:mouse-down:' + mouseDownTarget
+              }, true)
+              edit.onclick = () => {
+                window.onbeforeunload = event => event.preventDefault()
+                document.title = 'peek-beforeunload:armed:' + mouseDownTarget
+              }
+              requestAnimationFrame(() => requestAnimationFrame(() => { document.title = 'peek-beforeunload:ready' }))
+            </script>
+            """
+        case "/peek/close":
+          status = "200 OK"; headers = ""
+          body = """
+            <!doctype html><title>peek-close</title>
+            <style>button{position:absolute;top:52px;left:12px;width:140px;padding:8px}</style>
+            <button onclick="window.close()">Close page</button>
+            """
         case "/password-login":
           status = "200 OK"; headers = ""; body = Self.passwordLoginPage
         case "/password-complete",

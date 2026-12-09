@@ -2,6 +2,29 @@ import Foundation
 import Testing
 @testable import Ararat
 
+@MainActor
+@Test func peekFixtureTitleReportsDocumentAndElementFocusIndependently() {
+    let inactiveDocument = PeekCheck.fixtureFocus("peek-source:0:1:input#source")
+    #expect(inactiveDocument.documentHasFocus == false)
+    #expect(inactiveDocument.activeElementIsSource == true)
+    #expect(inactiveDocument.mouseDownTarget == "input#source")
+
+    let unfocusedLink = PeekCheck.fixtureFocus("peek-link:1:0:")
+    #expect(unfocusedLink.documentHasFocus == true)
+    #expect(unfocusedLink.activeElementIsSource == false)
+    #expect(unfocusedLink.mouseDownTarget == nil)
+
+    let blankLink = PeekCheck.fixtureFocus("peek-blank:1:1:a#link")
+    #expect(blankLink.documentHasFocus == true)
+    #expect(blankLink.activeElementIsSource == true)
+    #expect(blankLink.mouseDownTarget == "a#link")
+
+    let unknown = PeekCheck.fixtureFocus("peek-source")
+    #expect(unknown.documentHasFocus == nil)
+    #expect(unknown.activeElementIsSource == nil)
+    #expect(unknown.mouseDownTarget == nil)
+}
+
 @Test(.timeLimit(.minutes(1)))
 func promptFixtureServesOnlyLoopbackPages() async throws {
     let server = try PromptFixtureServer()
@@ -31,11 +54,47 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/search?q=example.com", "Search fixture"),
         ("/autofill", "address-submit"),
         ("/webauthn", "runCreate"),
+        ("/peek/source", "observeFocus('peek-source', source)"),
+        ("/peek/route?case=keyboard", "observeFocus('peek-link', link)"),
+        ("/peek/route?case=blank", "'peek-blank' : 'peek-link'"),
+        ("/peek/route?case=same", "navigator.sendBeacon('/peek/route-click?'"),
+        ("/peek/route?case=meeting", "shift: event.shiftKey"),
+        ("/peek/shift", "mouseDownTarget, mouseDownCount"),
+        ("/peek/beforeunload", "'peek-beforeunload:armed:' + mouseDownTarget"),
+        ("/peek/layers", "id=\"resize\""),
+        ("/peek/layers", "++mouseDownCount"),
+        ("/peek/route?case=request-prompt", "'/peek/request?case=' + mode.slice(8)"),
+        ("/peek/route?case=request-source-alert", "mode === 'request-source-alert'"),
+        ("/peek/route?case=request-source-alert", "new BroadcastChannel('peek-source-alert')"),
+        ("/peek/route?case=request-source-alert", "alert('Peek source fixture')"),
+        ("/peek/route?case=request-source-alert", "document.title = 'peek-source-alert:answered'"),
+        ("/peek/request?case=source-alert", "case 'source-alert':"),
+        ("/peek/request?case=source-alert", "new BroadcastChannel('peek-source-alert')"),
+        ("/peek/request?case=source-alert", "channel.postMessage('alert')"),
+        ("/peek/request?case=prompt", "prompt('Peek fixture') === null"),
+        ("/peek/request?case=file", "addEventListener('cancel'"),
+        ("/peek/request?case=picker", "window.showOpenFilePicker()"),
+        ("/peek/request?case=notification", "Notification.requestPermission()"),
     ] {
         let (http, body) = try await response(path)
         #expect(http.statusCode == 200)
         #expect(body.contains(marker))
     }
+
+    let clickPath = "/peek/route-click?mode=meeting&target=link&trusted=true&shift=true"
+    var click = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)\(clickPath)")))
+    click.httpMethod = "POST"
+    let (_, receipt) = try await session.data(for: click)
+    #expect((receipt as? HTTPURLResponse)?.statusCode == 204)
+    let (destination, _) = try await response("/peek/blank", host: "localhost")
+    #expect(destination.statusCode == 200)
+    let (sameSite, _) = try await response("/peek/same")
+    #expect(sameSite.statusCode == 200)
+    #expect(server.peekRouteRequests().map { $0.lowercased() } == [
+        "post \(clickPath) http/1.1 host: 127.0.0.1:\(port)",
+        "get /peek/blank http/1.1 host: localhost:\(port)",
+        "get /peek/same http/1.1 host: 127.0.0.1:\(port)",
+    ])
 
     let (query, queryBody) = try await response("/autofill?submitted=address")
     #expect(query.statusCode == 200)
@@ -60,6 +119,11 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
     #expect(auth.value(forHTTPHeaderField: "WWW-Authenticate") == "Basic realm=\"Ararat fixture\"")
     #expect(authBody.contains("401 body"))
     #expect(authBody.contains("dataset.auth = 'body'"))
+
+    let (peekAuth, peekAuthBody) = try await response("/peek/auth")
+    #expect(peekAuth.statusCode == 401)
+    #expect(peekAuth.value(forHTTPHeaderField: "WWW-Authenticate") == "Basic realm=\"Ararat Peek fixture\"")
+    #expect(peekAuthBody.contains("peek-auth-cancelled"))
 
     let (missing, _) = try await response("/missing")
     #expect(missing.statusCode == 404)

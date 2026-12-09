@@ -201,6 +201,41 @@ typedef struct {
 - (BOOL)checkTouchIDPasswordSuggestion:(NSString*)url accept:(BOOL)accept;
 @end
 
+typedef NS_ENUM(NSInteger, ARPeekActivation) {
+  ARPeekActivationPrimaryClick,
+  ARPeekActivationShiftClick,
+  ARPeekActivationContextMenu,
+};
+
+typedef NS_ENUM(NSInteger, ARPeekRouting) {
+  ARPeekRoutingUnhandled,
+  ARPeekRoutingRegular,
+  ARPeekRoutingPrivateBrowsing,
+  ARPeekRoutingForegroundTab,
+};
+
+@protocol ARPeekAPI <NSObject>
+@property(nonatomic, readonly, copy) NSString* liveId;
+@property(nonatomic, readonly, copy) NSString* title;
+@property(nonatomic, readonly, copy) NSString* url;
+@property(nonatomic, readonly, nullable) NSView* view;
+@property(nonatomic, readonly) BOOL sourceValid;
+@property(nonatomic, readonly) BOOL canGoBack;
+@property(nonatomic, readonly) BOOL canGoForward;
+@property(nonatomic, readonly) BOOL failed;
+@property(nonatomic, readonly) BOOL readyForFocus;
+@property(nonatomic, readonly) BOOL hasModalDialog;
+@property(nonatomic, readonly) BOOL showsOpenAsTabHint;
+- (void)setPresented:(BOOL)presented;
+- (void)focus;
+- (void)restoreSourceFocus;
+- (void)goBack;
+- (void)goForward;
+- (void)reload;
+- (void)requestClose:(void (NS_SWIFT_MAIN_ACTOR ^)(BOOL accepted))completion NS_SWIFT_DISABLE_ASYNC;
+- (BOOL)promoteToItem:(NSString*)itemId NS_SWIFT_NAME(promote(toItem:));
+@end
+
 @protocol ARWindowHostAPI;
 @protocol ARWindowHostDelegate <NSObject>
 - (NSView*)pageCardForWindowHost:(id<ARWindowHostAPI>)host;
@@ -227,6 +262,12 @@ typedef struct {
 - (nullable NSString*)windowHost:(id<ARWindowHostAPI>)host windowTitleForPresentedPage:(nullable NSString*)pageTitle;
 - (void)tabCloseCancelled:(NSString*)itemId commandId:(NSString*)commandId;
 - (BOOL)isLittleWindowForWindowHost:(id<ARWindowHostAPI>)host;
+- (BOOL)shiftClickPeekEnabledForWindowHost:(id<ARWindowHostAPI>)host;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host allowsAutomaticPeekFromTab:(id<ARTabAPI>)tab;
+- (ARPeekRouting)windowHost:(id<ARWindowHostAPI>)host routePeekFromTab:(id<ARTabAPI>)tab
+                activation:(ARPeekActivation)activation crossSite:(BOOL)crossSite destination:(NSString*)destination;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host retainPeek:(id<ARPeekAPI>)peek source:(id<ARTabAPI>)source;
+- (void)peekStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)siteStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)extensionActionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host downloadsChanged:(NSArray<NSDictionary<NSString*, id>*>*)items newDownload:(nullable NSString*)identifier flight:(BOOL)flight;
@@ -300,6 +341,7 @@ typedef struct {
 - (void)setTabMuted:(BOOL)muted itemId:(NSString*)itemId;
 - (BOOL)hasActiveTab;
 - (void)setWorkspacePageHidden:(BOOL)hidden;
+- (void)refreshPeekPreferences;
 - (void)refreshWorkspaceWindowTitle;
 - (void)setWorkspaceRemote:(BOOL)remote;
 - (BOOL)setSplitFrames:(NSDictionary<NSString*, NSValue*>*)frames frozen:(BOOL)frozen;

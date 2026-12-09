@@ -132,6 +132,69 @@ Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`
 and exclude it from the failure count.
 
+## Link Peek
+
+Run `--ararat-screen=peek` from the guest console with a fresh scratch
+`--user-data-dir` and `--ararat-db`, `--use-mock-keychain`, and the setup above.
+Use `--host-resolver-rules="MAP meet.google.com ~NOTFOUND"` to keep the meeting
+case offline. It checks the foreground tab's requested URL. The two HTTP
+fixture sites are `127.0.0.1` and `localhost`. The check uses a scratch
+download directory in the Chromium profile.
+
+Run once on C1 and once with `--ararat-compositor=c2` for the shared compositor's
+single-pane path. Enable Reduce Motion in the guest to include the opening
+animation assertion. Results include the `_blank`, Shift+`_blank`, Enter,
+meeting, context-menu, ordinary-tab, modifier, and disabled-switch routes.
+The check also exercises redirects, scripted clicks and popups, a download,
+`window.close()`, Peek in browser fullscreen, and Little Window Shift-click. The first Shift-click waits for the preview's
+load to complete and verifies that its input receives a mouse-down before
+typing. It checks the same live page and strip identity after promotion, then
+verifies another mouse-down in the promoted tab. The check also covers promotion
+during a pending load, rollback after a source close, form
+and scroll retention, source focus, source archive, and normal and private
+history. Returning to the source tab must focus the retained Peek before the next click.
+It resizes the window with Peek open, verifies that the veil consumes
+a click outside the preview, and checks the floating sidebar, command bar,
+and Find above Peek. C1 also checks that the veil covers both panes of a split.
+
+Both compositors run the [Peek page request matrix](research/peek.md#requests-from-a-peek-page).
+Each case checks that the app responds, the card is present or dismissed as
+expected, and the hint is shown only for requests that require it. The fixture
+uses fake capture devices for the media request.
+Both compositors also check that a source-tab alert appears while Peek is
+open, can be answered with Return, and still allows the same Peek to close
+with Esc. The result is `source_alert_reachable_during_peek`.
+
+`focus_waits` records the start and end of each focus wait.
+`focus_at_timeout` records the state when a wait times out. Both report
+`key_window`, the AppKit `first_responder` class, and
+`renderer_view_focused` (whether the target tab's native page view or a
+descendant is first responder). The input, Enter, `_blank` and same-site fixtures also report
+`document_has_focus` and `active_element_is_source` as separate values from
+the fixture title. The check waits for the rendered fixture title before
+clicking. `mouse_down_target` records the element that last received a
+DOM `mousedown`. Missing observations are JSON null. A key-window timeout
+also includes the shared `window_focus_at_failure` and `post_event_access`
+diagnostics.
+
+`blank_routes`, `same_site_route`, and `meeting_routes` record the rendered
+source and its native click target, the fixture's click and destination
+requests, the original and active strip tabs, any new tabs or windows, and
+the Peek URL and first paint. The meeting trace distinguishes plain and
+Shift-clicks.
+`resize_trace` records the requested window frame, the geometry and native hit
+before and after resizing, and the DOM elements that received both probe clicks.
+`mouse_down_traces` records the expected and actual AppKit recipients for the
+source input, route, fullscreen and resize clicks, alongside the key window
+and fullscreen transition state. The fullscreen checks wait for the window's
+completion notifications before sending clicks in the new state.
+The pending-load promotion check invokes Open as Tab twice and verifies that
+there is one live tab and one persisted Today row for the destination.
+
+On C1, `inactive_pinned_split_click` reports whether the first cross-site
+link click in an inactive pane of a pinned split opens Peek or navigates that
+pane. This observation is informational.
+
 ## Tab focus
 
 `screen-keyboard` checks that the successor tab's renderer gains focus after

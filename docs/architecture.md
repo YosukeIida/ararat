@@ -84,6 +84,21 @@ The browser process's entry is `engine/ararat/ararat_main.mm`, loaded by the lau
 
 - Whether Arc exposes all of a profile's tabs or only the current space's tabs to extensions is unverified (ours).
 
+**Link Peek** follows the owner's 2026-12-06 decisions. [Design and verification plan](research/peek.md)
+
+| Area | First release | Rejected alternative |
+| --- | --- | --- |
+| Trigger | Trusted Shift-primary-click and unmodified cross-site link activation from pinned tabs and Favorites, including Enter on a focused link. | Shift-click alone omits the automatic trigger. |
+| Retention | Keep a live preview per source tab or pane and show only the focused source's preview. Release it when the source closes or is archived. | Closing on each switch loses the preview's scroll and form state. |
+| Promotion | **Open as Tab** moves the existing WebContents to the top of Today in the source space and selects it. | **Open in Split** requires placement rules for pins and existing splits and is deferred. |
+| Persistence | Eligible committed visits use regular Chromium History. Private visits leave no history. Workspace, sync and Archive inclusion starts with promotion. | Deferring history until promotion changes regular History and visited-link behavior. |
+
+Gesture routing applies to links activated in the outermost page. Child-frame
+gestures use Chromium's normal routing. **Open Link in Peek** is an explicit
+command and bypasses the two General › Links switches and the meeting exemption.
+A page-initiated close dismisses its Peek. When an initial navigation becomes a
+download, the empty Peek closes and Chromium continues the download.
+
 - Compositor: **C1** stays (ours). Only C1 met the tab-switch condition in the 2026-11-07 measurement; C2 costs about two refreshes per switch, which matches Ardia's finding for the shared path. C3 is not measured, because C1 meets the first condition. Neither candidate stops painting while covered: rAF drops to about 18 per second instead of 0 (an uncovered window runs 165), so occlusion is a gap of both, not a reason to choose; it goes to the unit that wires window occlusion. Background: the eight hidden tabs' counters were never written (`null`), which means their rAF never ran; the CPU samples read 0.0 %, but the `ps` pattern was not checked against the helper names, so CPU stays unverified. The first resize run under C1 dropped 24 frames and the other nine none; the cause is not known.
 
   Measured 2026-11-07 on the official build (out/Ararat, 157.0.8103.39), Mac Studio, one display at 3440×1440 and 165 Hz (one refresh 6.1 ms; the condition's 120 Hz refresh is 8.3 ms). Median / worst of each scenario's runs:
@@ -101,6 +116,7 @@ The browser process's entry is `engine/ararat/ararat_main.mm`, loaded by the lau
 
 | Duty | Owner |
 |---|---|
+| New tab, target blank, unfeatured window.open and modified link clicks | Workspace New Tab opens the command bar and creates a Today row on commit. The core adopts Chrome-created tabs. The `screen-links` check covers ⌘-click adoption, the context menu and popups. POST targets, blocked popups and other paths require separate checks. |
 | Picture-in-picture | Stock Browser, counted; future unit |
 | Download bubble controller | The window returns a null controller; our Downloads UI replaces the bubble. Whether a deep-scan prompt still crashes on the null controller is unverified. |
 | Pinned-tab close `BrowserView` CHECK (`browser_commands.cc:1521`) | Later unit; still unpatched |

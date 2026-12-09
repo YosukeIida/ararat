@@ -122,7 +122,9 @@ class AraratFindBar : public FindBar {
   }
   void AudibleAlert() override {}
   bool IsFindBarVisible() const override { return visible_; }
-  void RestoreSavedFocus() override { if (auto* contents = browser_->GetTabStripModel()->GetActiveWebContents()) contents->Focus(); }
+  void RestoreSavedFocus() override {
+    if (auto* contents = controller_ ? controller_->web_contents() : nullptr) contents->Focus();
+  }
   bool HasGlobalFindPasteboard() const override { return true; }
   void UpdateFindBarForChangedWebContents() override { Publish(false); }
   bool CanPopulateFromSelectedText() override { return true; }
@@ -132,7 +134,7 @@ class AraratFindBar : public FindBar {
   views::Widget* GetHostWidget() override { return host_->widget(); }
  private:
   void SetFocused(bool focused) {
-    if (auto* contents = browser_->GetTabStripModel()->GetActiveWebContents())
+    if (auto* contents = controller_ ? controller_->web_contents() : nullptr)
       if (auto* helper = find_in_page::FindTabHelper::FromWebContents(contents)) helper->set_find_ui_focused(focused);
   }
   void Publish(bool focus) { host_->UpdateFindBar(browser_, text_, range_.start(), range_.end(), matches_, ordinal_, request_id_, final_update_, visible_, focus); }

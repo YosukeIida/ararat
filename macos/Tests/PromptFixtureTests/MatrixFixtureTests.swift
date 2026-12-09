@@ -708,10 +708,10 @@ func littleWindowHandoffAdoptsTheMovedTabWhenTheDestinationBecomesKey() async th
     adapter.onTransaction = { _, accepted in applied = accepted }
     adapter.windowHost(host, didReceiveTransaction: matrixTransaction(target, window: "destination", epoch: 1, rev: 0, command: nil))
     try await matrixWait { applied }
-    adapter.beginLittleWindowHandoff()
+    adapter.beginTabHandoff()
     let item = try session.queue.sync { try #require(session.store?.createTab(windowId: "destination", url: "https://example.test/").selectedId) }
     NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: target.window())
-    adapter.awaitLittleWindowHandoff(item: item, live: "chrome-moved")
+    adapter.awaitTabHandoff(item: item, live: "chrome-moved")
     try await Task.sleep(for: .milliseconds(100))
     #expect(target.opened.isEmpty)
     applied = false
@@ -743,10 +743,10 @@ func aFailedLittleWindowHandoffReplaysTheKeySelection() async throws {
         let store = try #require(session.store)
         return try #require(store.createTab(windowId: "destination", url: "https://example.test/").selectedId)
     }
-    adapter.beginLittleWindowHandoff()
+    adapter.beginTabHandoff()
     NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: target.window())
     #expect(target.opened.isEmpty)
-    adapter.endLittleWindowHandoff()
+    adapter.endTabHandoff()
     try await matrixWait { !target.opened.isEmpty }
     #expect(target.entries.first?.itemId == item)
 }
