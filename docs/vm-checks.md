@@ -1,6 +1,6 @@
 # Local Network permission for VM checks
 
-In `ararat-test`, the VM runner answers new Ararat Local Network prompts
+In the test VM, the VM runner answers new Ararat Local Network prompts
 with **Don't Allow**. The browser fixtures use loopback and data URLs. A
 different executable can prompt again even with the same bundle ID and
 signing certificate.
@@ -22,22 +22,68 @@ signing certificate.
    turn it on. Screen capture by runners started with `vm-run-in-console.sh`
    relies on this grant. Preserve the configured guest disk and both signing
    identities across test runs.
-4. Turn off screen lock for the test user. In `ararat-test`, run
+4. Turn off screen lock for the test user. In the base guest, run
    `bash vm-local-network-setup.sh --prepare-console` as `lume` after staging it
    beside `vm-run-in-console.sh`. The command disables the screen saver and
    verifies that the screen saver and screen lock are both off.
+5. Let `lume` set the clock without a password: install
+   `/etc/sudoers.d/ararat-date` with mode 0440 containing
+   `lume ALL=(root) NOPASSWD: /bin/date`. A clone boots with the clock the
+   base had at shutdown, and `vm-unit.sh start` sets it to the host's time
+   before the suite runs.
+
+## Update `ararat-base`
+
+Keep `ararat-base` stopped between maintenance sessions. Run at most one
+Ararat VM at a time, including the base and the legacy `ararat-test`.
+Every clone uses the base `machineIdentifier` to prevent macOS from opening
+the Apple Account setup screen again. Finish the active test run before
+booting the base.
+
+1. Set `ARARAT_VM_STORAGE` to the absolute path of the Lume store on the
+   external APFS volume, such as `/Volumes/PRO-G40/lume`. As `vm-unit.sh start`
+   does, run `lsof -t` on each existing config matched by
+   `"$ARARAT_VM_STORAGE"/ararat-*/config.json` or `"$HOME"/.lume/ararat-*/config.json`.
+   A PID indicates a VM holding a Lume run lock, including during boot.
+   Proceed only when every check exits with status 1 and produces no output.
+   Then run
+   `lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`.
+2. Update macOS or the test prerequisites in the guest. Before the first clone
+   and after maintenance, remove old Ararat test scratch directories under
+   `/private/var/folders`, `~/ararat-favicons-*`, and old test results in `~/results`
+   from the guest. Preserve system data under `/private/var/folders`.
+3. Stop the base from another host shell with
+   `lume stop ararat-base --storage "$ARARAT_VM_STORAGE"`. After it stops, record its
+   `machineIdentifier` in the host design directory.
+
+   ```sh
+   identity="$HOME/.config/herdr-agent-team/ararat/design/ararat-base-machine-identifier.json"
+   mkdir -p "${identity%/*}"
+   jq -e '.machineIdentifier | select(type == "string" and length > 0)' \
+     "$ARARAT_VM_STORAGE/ararat-base/config.json" > "$identity.new" &&
+     mv -- "$identity.new" "$identity"
+   ```
 
 ## Run the checks
 
-Run the display preflight on the host before starting the VM suite.
-Pass the host runner and its arguments after `--` so it starts only when
-the preflight passes.
+With `ARARAT_VM_STORAGE` exported in the host shell, run
+`macos/scripts/vm-unit.sh start <unit>`. It clones `ararat-base` on the same
+volume and restores the recorded identity before booting `ararat-<unit>`
+with `~/ararat-vm-share` mounted. After `lume` logs in, it runs the display
+preflight. Before cloning, `start` creates the lease
+`$ARARAT_VM_STORAGE/.ararat-<unit>.vm-unit`. Run the suite after `start`
+succeeds, passing the clone name to the runner as `ARARAT_TEST_VM=ararat-<unit>`.
+The clone's first boot serves as the fresh boot for the suite.
+
+For a separate preflight, pass the VM name and storage. The optional host
+command after `--` runs only when the preflight passes.
 
 ```sh
-uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS...]
+uv run --script macos/scripts/vm-display-preflight.py \
+  --vm ararat-example --storage "$ARARAT_VM_STORAGE" -- /bin/zsh RUNNER [ARGS...]
 ```
 
-The preflight logs the `ararat-test` boot time and checks that `lume` is
+The preflight logs the specified VM's boot time and checks that `lume` is
 logged in on the active console. The signed helper checks for alerts before
 console setup and again after the temporary marker changes from red to blue.
 The host opens a VNC connection for each frame capture and must see both
@@ -57,11 +103,14 @@ with the same build after the helper answers a live alert remains unverified.
 The host runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/`
 uses `~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
 extracts results into the requested host output directory. Its `EXIT` trap
-removes `stage-<run>.tar`, `res-<run>.tar`, and the temporary
+removes `<unit>.stage-<run>.tar`, `<unit>.res-<run>.tar`, and the temporary
 `.scratch/ararat-bundle.*` bundle, including when transfer or extraction fails.
 Archives can remain in the share if the runner stops before the trap runs.
-Under plan B, `vm-unit.sh stop <unit>` will remove the unit's leftover files
-from the share. Guest staging and temporary files stay on the guest disk.
+After collecting results, run `macos/scripts/vm-unit.sh stop <unit>` to stop
+and delete the clone and remove its `<unit>.` files from the share. Use the
+same command after a failed clone, start, or run. The lease occupies the test
+slot until `stop` removes it after cleanup. Guest staging and temporary files
+stay on the guest disk.
 
 The gate keeps one record per verified executable UUID in the guest user's
 `~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`, on the same
@@ -152,7 +201,7 @@ Dismiss the panel and verify that subsequent typing reaches the selected page.
 
 ## Safe Storage startup
 
-With the candidate app staged in the disposable `ararat-test` VM, run this in
+With the candidate app staged in the disposable VM, run this in
 the unlocked GUI session. Use the executable inside the candidate bundle.
 
 ```sh
@@ -177,4 +226,4 @@ unattended check.
 
 Run `uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>` on the built bundle. This checks display names, icon bytes, localized usage descriptions, and the branded resource IDs in the English and Japanese locale packs.
 
-For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in `ararat-test`. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.
+For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in the disposable VM. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.
