@@ -46,6 +46,11 @@ typedef struct {
   NSUInteger invalid;
 } ARArcPasswordImportCounts;
 
+typedef struct {
+  NSUInteger syncTabsCalls;
+  NSUInteger visibilityTransitions;
+} ARTabSyncCounts;
+
 @protocol ARPasswordRowAPI <NSObject>
 @property(nonatomic, readonly, copy) NSString* rowID;
 @property(nonatomic, readonly, copy) NSString* website;
@@ -292,6 +297,7 @@ typedef struct {
 - (void)refreshWorkspaceWindowTitle;
 - (void)setWorkspaceRemote:(BOOL)remote;
 - (BOOL)setSplitFrames:(NSDictionary<NSString*, NSValue*>*)frames frozen:(BOOL)frozen;
+- (ARTabSyncCounts)checkTabSyncCounts;
 - (BOOL)transferTab:(id<ARTabAPI>)tab commandId:(NSString*)commandId;
 - (BOOL)handoffTab:(id<ARTabAPI>)tab activate:(BOOL)activate;
 // U27h: a page-only Little Window in this host's profile Browser, at an AppKit screen frame.

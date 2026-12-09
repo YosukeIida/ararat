@@ -1830,6 +1830,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   NSDictionary<NSString*, NSValue*>* split_frames_;
   NSMutableDictionary<NSString*, NSView*>* split_clips_;
   BOOL split_frozen_;
+  ARTabSyncCounts check_tab_sync_counts_;
   NSMutableDictionary<NSValue*, NSString*>* pending_closes_;
   NSMutableArray<NSDictionary*>* pending_opens_;
   NSString* window_id_;
@@ -3646,6 +3647,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (frames.count && AraratUsesSharedCompositor() && !core_->devtools()) return NO;
   NSView* card = [self.delegate pageCardForWindowHost:self];
   if (!card) return NO;
+  if (!frames.count && !split_frames_.count && !frozen && !split_frozen_ &&
+      !split_clips_.count && page_position_view_.superview == card) {
+    // The card can move within the window even when the split layout stays empty.
+    [self positionPage];
+    return YES;
+  }
   if (!split_clips_) split_clips_ = [NSMutableDictionary dictionary];
   if (frozen) {
     for (ARTab* tab in self.tabs) {
@@ -4515,7 +4522,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return YES;
 }
 
+- (ARTabSyncCounts)checkTabSyncCounts { return check_tab_sync_counts_; }
+
+- (void)recordVisibilityTransitionForCheck { ++check_tab_sync_counts_.visibilityTransitions; }
+
 - (void)syncTabs {
+  if (AraratCountsTabSyncForCheck()) ++check_tab_sync_counts_.syncTabsCalls;
   content::WebContents* active = [self presentedActiveContents];
   [self refreshWorkspaceWindowTitle];
   [site_state_ setContents:active];
