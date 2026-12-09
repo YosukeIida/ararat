@@ -417,6 +417,109 @@ func arrowKeysWrapAndTheFieldShowsTheSelectedRow() throws {
 }
 
 @Test @MainActor
+func searchSuggestionAppearingUnderThePointerDoesNotChangeTheFieldOrSelection() throws {
+    let store = FakeCommandBarStore()
+    let typed = barRow("b", target: .searchTerms(terms: "b"))
+    let suggestion = barRow("booth", target: .search(url: "https://search.example/?q=booth"))
+    store.results["b"] = CommandBarResult(rows: [typed], privateWindow: false)
+    let (controller, view, window) = try mountedBar(store)
+    defer { _ = window }
+    let editor = try #require(view.field.currentEditor())
+    editor.insertText("b")
+    controller.updateSearchSuggestions([suggestion], generation: controller.queryGeneration)
+    view.layoutSubtreeIfNeeded()
+    let row = try #require(view.subviews.compactMap { $0 as? CommandBarRowView }.last)
+    let location = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+
+    // AppKit can deliver mouseEntered when a row appears under a stationary pointer.
+    let entered = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: location,
+        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+        eventNumber: 1, trackingNumber: 0, userData: nil))
+    let background = row.layer?.backgroundColor
+    row.mouseEntered(with: entered)
+    #expect(row.layer?.backgroundColor == background)
+    #expect(view.field.stringValue == "b")
+    #expect(controller.selectedIndex == 0)
+
+    let moved = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: location,
+        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+        eventNumber: 2, clickCount: 0, pressure: 0))
+    row.mouseMoved(with: moved)
+    #expect(row.layer?.backgroundColor != background)
+    #expect(view.field.stringValue == "b")
+    #expect(controller.selectedIndex == 0)
+
+    editor.keyDown(with: try barKeyEvent("\u{F701}", keyCode: 125))
+    #expect(view.field.stringValue == "booth")
+    #expect(controller.result.rows[controller.selectedIndex].target == suggestion.target)
+}
+
+@Test @MainActor
+func matchingHistoryURLDoesNotReplaceTheTypedQueryOrStartAnotherSearch() async throws {
+    let store = FakeCommandBarStore()
+    let typed = barRow("ba", target: .searchTerms(terms: "ba"))
+    let url = "https://www.google.com/search?q=batch+normalized+mse&sclient=gws-wiz-serp"
+    let history = barRow("batch normalized mse", target: .history(url: url), url: url)
+    store.results["ba"] = CommandBarResult(rows: [typed], privateWindow: false)
+    store.resultsWithHistory = CommandBarResult(rows: [typed, history], privateWindow: false)
+    let (controller, view, window) = try mountedBar(store)
+    defer { _ = window }
+    let editor = try #require(view.field.currentEditor() as? NSTextView)
+    var queries: [String] = []
+    controller.onQuery = { text, _ in queries.append(text) }
+    editor.insertText("b")
+    editor.insertText("a")
+    controller.updateHistory([HistoryEntry(title: history.title, url: url, lastVisit: 1)], for: "ba")
+    view.layoutSubtreeIfNeeded()
+    let row = try #require(view.subviews.compactMap { $0 as? CommandBarRowView }.last)
+    let location = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+    let moved = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: location,
+        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+        eventNumber: 1, clickCount: 0, pressure: 0))
+    row.mouseMoved(with: moved)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+
+    #expect(view.field.stringValue == "ba")
+    #expect(editor.string == "ba")
+    #expect(controller.query == "ba")
+    #expect(queries == ["b", "ba"])
+    #expect(controller.result.rows == [typed, history])
+    #expect(controller.selectedIndex == 0)
+}
+
+@Test @MainActor
+func refreshedRowsDefaultToTheFirstUntilTheUserSelectsByArrow() {
+    let store = FakeCommandBarStore()
+    let first = barRow("Recent A", target: .tab(id: "a", spaceId: nil))
+    let second = barRow("Recent B", target: .tab(id: "b", spaceId: nil))
+    let third = barRow("Recent C", target: .tab(id: "c", spaceId: nil))
+    let reply = [HistoryEntry(title: "Recent C", url: "https://example.test", lastVisit: 1)]
+    store.results[""] = CommandBarResult(rows: [first, second], privateWindow: false)
+    store.resultsWithHistory = CommandBarResult(rows: [third, first, second], privateWindow: false)
+    let controller = CommandBarController()
+    controller.open(mode: .newTab, prefill: nil, store: store)
+    controller.updateHistory(reply, for: "")
+    #expect(controller.result.rows[controller.selectedIndex].target == third.target)
+    #expect(controller.previewText == nil)
+
+    controller.moveSelection(by: 1)
+    #expect(controller.result.rows[controller.selectedIndex].target == first.target)
+    #expect(controller.previewText == first.title)
+    store.resultsWithHistory = CommandBarResult(rows: [third, second, first], privateWindow: false)
+    controller.updateHistory(reply, for: "")
+    #expect(controller.selectedIndex == 2)
+    #expect(controller.result.rows[controller.selectedIndex].target == first.target)
+    #expect(controller.previewText == first.title)
+
+    store.resultsWithHistory = CommandBarResult(rows: [third, second], privateWindow: false)
+    controller.updateHistory(reply, for: "")
+    #expect(controller.result.rows[controller.selectedIndex].target == third.target)
+    #expect(controller.previewText == nil)
+}
+
+@Test @MainActor
 func returnCommitsTheSelectedRowCommandReturnForcesANewTabAndEscapeCloses() throws {
     let store = FakeCommandBarStore()
     let rows = [barRow("GitHub", target: .tab(id: "t1", spaceId: nil), url: "https://github.test/"),
@@ -953,8 +1056,13 @@ func historyReplyKeepsTheSelectedCommand() {
     let controller = CommandBarController()
     controller.open(mode: .newTab, prefill: nil, store: store)
     controller.update(query: "set")
+    let reply = [HistoryEntry(title: "Setting page", url: "https://example.test", lastVisit: 1)]
+    controller.updateHistory(reply, for: "set")
+    #expect(controller.result.rows[controller.selectedIndex].target == typed.target)
+    #expect(controller.previewText == nil)
+    controller.updateHistory([], for: "set")
     controller.moveSelection(by: 1)
-    controller.updateHistory([HistoryEntry(title: "Setting page", url: "https://example.test", lastVisit: 1)], for: "set")
+    controller.updateHistory(reply, for: "set")
     #expect(controller.result.rows[controller.selectedIndex].target == command.target)
     var committed: SuggestionTarget?
     controller.onCommit = { row, _, _ in committed = row?.target }
