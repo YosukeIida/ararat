@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ararat
@@ -60,6 +61,9 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/peek/route?case=same", "navigator.sendBeacon('/peek/route-click?'"),
         ("/peek/route?case=meeting", "shift: event.shiftKey"),
         ("/peek/route?case=redirect", "fields.set('user_activation', navigator.userActivation.isActive)"),
+        ("/peek/route?case=download", "link.href = '/complete-download?peek=1'"),
+        ("/peek/route?case=download", "['blank', 'shift-blank', 'same', 'meeting', 'redirect', 'download'].includes(mode)"),
+        ("/peek/route?case=download", "trusted: event.isTrusted, href: link.href, disposition: link.target, shift: event.shiftKey"),
         ("/peek/shift", "mouseDownTarget, mouseDownCount"),
         ("/peek/beforeunload", "'peek-beforeunload:armed:' + mouseDownTarget"),
         ("/peek/layers", "id=\"resize\""),
@@ -76,6 +80,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/peek/request?case=file", "addEventListener('cancel'"),
         ("/peek/request?case=picker", "window.showOpenFilePicker()"),
         ("/peek/request?case=notification", "Notification.requestPermission()"),
+        ("/peek/request?case=print", "addEventListener('afterprint', () => report('finished'))"),
     ] {
         let (http, body) = try await response(path)
         #expect(http.statusCode == 200)
@@ -209,4 +214,55 @@ func downloadsFixtureCompletesAndSupportsRangeResume() async throws {
     #expect(http.statusCode == 206)
     #expect(http.value(forHTTPHeaderField: "Content-Range") == "bytes 32768-262143/262144")
     #expect(tail.count == 262144 - 32768)
+}
+
+@Test(.timeLimit(.minutes(1)))
+func peekDownloadFixtureHoldsAttachmentUntilReleased() async throws {
+    let server = try PromptFixtureServer()
+    defer { server.stop() }
+    let port: UInt16 = try await withCheckedThrowingContinuation { continuation in server.start { continuation.resume(with: $0) } }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 5
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let url = try #require(URL(string: "http://127.0.0.1:\(port)/complete-download?peek=1"))
+
+    #expect(!server.hasPendingPeekDownload)
+    #expect(!server.releasePeekDownload())
+    async let attachment = session.data(from: url)
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !server.hasPendingPeekDownload && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(server.hasPendingPeekDownload)
+    #expect(server.peekRouteRequests().map { $0.lowercased() } == ["get /complete-download?peek=1 http/1.1 host: 127.0.0.1:\(port)"])
+    #expect(server.releasePeekDownload())
+    #expect(!server.hasPendingPeekDownload)
+    #expect(!server.releasePeekDownload())
+    let (data, response) = try await attachment
+    let http = try #require(response as? HTTPURLResponse)
+    #expect(http.statusCode == 200)
+    #expect(http.value(forHTTPHeaderField: "Content-Disposition") == "attachment; filename=complete-check.txt")
+    #expect(data == Data(repeating: 65, count: 8192))
+}
+
+@MainActor
+@Test func peekPrintActivationTargetsHeadingWhenPreviewControlsAreReady() {
+    let area = NSAccessibilityElement()
+    let heading = NSAccessibilityElement()
+    heading.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXHeading"))
+    let button = NSAccessibilityElement()
+    button.setAccessibilityRole(.button)
+    button.setAccessibilityEnabled(false)
+    let pdfArea = NSAccessibilityElement()
+    pdfArea.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXWebArea"))
+    let pdfButton = NSAccessibilityElement()
+    pdfButton.setAccessibilityRole(.button)
+    pdfButton.setAccessibilityEnabled(true)
+    pdfArea.setAccessibilityChildren([pdfButton])
+    area.setAccessibilityChildren([heading, button, pdfArea])
+
+    #expect(PeekCheck.printPreviewHeading(in: area) == nil)
+    button.setAccessibilityEnabled(true)
+    #expect(PeekCheck.printPreviewHeading(in: area) === heading)
 }
