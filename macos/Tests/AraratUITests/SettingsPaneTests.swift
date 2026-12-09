@@ -61,15 +61,6 @@ func theProbeSeesTheFrameTheRailAndTheHitTheScreenCheckReads() async throws {
     #expect(probe.railRows.map(\.id) == builtSettingsPaneIDs.map { "rail-\($0)" })
     #expect(abs((probe.railWidth ?? 0) - 180) <= 1)
     #expect(probe.railRows.allSatisfy { abs($0.frame.height - 26) <= 2 })
-    for pane in ["profiles", "extensions"] {
-        let row = try #require(probe.marker(SettingsModel.railMarker(id: pane)))
-        let id = SettingsModel.railTitleMarker(pane)
-        let title = try #require(probe.marker(id))
-        let document = try #require(probe.railDocumentView(for: id))
-        let clip = try #require(document.enclosingScrollView?.contentView)
-        #expect(clip.documentView === document && !clip.isDescendant(of: document))
-        #expect(!title.isEmpty && row.contains(title) && title.width < row.width)
-    }
     let pitches = zip(probe.railRows, probe.railRows.dropFirst()).map { $1.frame.minY - $0.frame.minY }
     #expect(zip(pitches, probe.railRows.dropFirst()).allSatisfy { pitch, row in
         let startsGroup = ["rail-tabs", "rail-passwords", "rail-about"].contains(row.id)

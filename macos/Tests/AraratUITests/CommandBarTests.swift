@@ -429,7 +429,6 @@ func searchSuggestionAppearingUnderThePointerDoesNotChangeTheFieldOrSelection() 
     controller.updateSearchSuggestions([suggestion], generation: controller.queryGeneration)
     view.layoutSubtreeIfNeeded()
     let row = try #require(view.subviews.compactMap { $0 as? CommandBarRowView }.last)
-    #expect(view.renderedSelectedTitle == "b")
     let location = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
 
     // AppKit can deliver mouseEntered when a row appears under a stationary pointer.
@@ -451,7 +450,6 @@ func searchSuggestionAppearingUnderThePointerDoesNotChangeTheFieldOrSelection() 
     #expect(controller.selectedIndex == 0)
 
     editor.keyDown(with: try barKeyEvent("\u{F701}", keyCode: 125))
-    #expect(view.renderedSelectedTitle == "booth")
     #expect(view.field.stringValue == "booth")
     #expect(controller.result.rows[controller.selectedIndex].target == suggestion.target)
 }

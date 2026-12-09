@@ -52,14 +52,6 @@ public final class CommandBarView: NSView {
     /// The query field, for tests and focus handling.
     public var field: NSTextField { text.field }
 
-    public var renderedSelectedTitle: String? {
-        guard let row = rows.first(where: { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
-            && $0.layer?.backgroundColor == controller.highlight.cgColor }) else { return nil }
-        return row.subviews.compactMap { $0 as? NSTextField }.first {
-            $0.identifier?.rawValue == "command-result-title" && !$0.isHiddenOrHasHiddenAncestor
-        }?.stringValue
-    }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 

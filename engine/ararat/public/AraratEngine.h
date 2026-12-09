@@ -19,7 +19,6 @@ typedef void* AraratContinueQuit;
 
 // The callbacks the engine calls on its own stages; any function may be null.
 typedef struct AraratCallbacks {
-  void (*prepare_profiles)(void* ctx, void* engine, const char* user_data);
   void (*started)(void* ctx);
   void (*will_shut_down)(void* ctx);
   bool (*reopen)(void* ctx, bool has_visible_windows);

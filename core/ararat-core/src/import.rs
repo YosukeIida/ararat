@@ -48,25 +48,7 @@ pub struct ImportReport {
 
 type Result<T> = std::result::Result<T, ImportError>;
 
-pub fn arc_profile_names(local_state_json: Option<&str>) -> HashMap<Id, ProfileName> {
-    local_state_json.and_then(|json| serde_json::from_str::<Value>(json).ok())
-        .and_then(|state| state.pointer("/profile/info_cache")?.as_object().cloned())
-        .into_iter().flatten()
-        .filter(|(directory, entry)| entry.is_object() && Profile::regular_directory(directory))
-        .map(|(directory, entry)| {
-            let name = entry["name"].as_str()
-                .filter(|_| entry["is_using_default_name"].as_bool() != Some(true))
-                .map(str::trim).filter(|name| !name.is_empty())
-                .unwrap_or(&directory).to_owned();
-            (directory, ProfileName { name, user_renamed: false })
-        }).collect()
-}
-
 pub fn arc_sidebar(json: &str, windows_json: Option<&str>, key_bindings_json: Option<&str>, link_routing_json: Option<&str>, owner: Option<Profile>, local_state_json: Option<&str>) -> Result<(Workspace, ImportReport)> {
-    arc_sidebar_with_profiles(json, windows_json, key_bindings_json, link_routing_json, owner, arc_profile_names(local_state_json))
-}
-
-pub fn arc_sidebar_with_profiles(json: &str, windows_json: Option<&str>, key_bindings_json: Option<&str>, link_routing_json: Option<&str>, owner: Option<Profile>, profile_names: HashMap<Id, ProfileName>) -> Result<(Workspace, ImportReport)> {
     let root: Value = serde_json::from_str(json).map_err(|e| ImportError(e.to_string()))?;
     let container = root["sidebar"]["containers"]
         .as_array()
@@ -78,7 +60,6 @@ pub fn arc_sidebar_with_profiles(json: &str, windows_json: Option<&str>, key_bin
     for (id, obj) in pairs(&container["spaces"])? {
         let order = key_between(spaces.last().map(|s: &Space| s.order.as_str()), None);
         let space = space(id, obj, order)?;
-        if !Profile::regular_directory(space.profile.directory()) { return Err(err("invalid space profile directory")); }
         if !obj["customInfo"]["windowTheme"].is_null() && space.look.is_none() { report.unknown_space_looks += 1; }
         spaces.push(space);
     }
@@ -157,10 +138,24 @@ pub fn arc_sidebar_with_profiles(json: &str, windows_json: Option<&str>, key_bin
             }
         }
     }
+    let profile_names = local_state_json
+        .and_then(|json| serde_json::from_str::<Value>(json).ok())
+        .and_then(|state| state.pointer("/profile/info_cache")?.as_object().cloned())
+        .into_iter().flatten()
+        .filter(|(directory, entry)| {
+            entry.is_object()
+                && !matches!(directory.as_str(), "" | "." | ".." | "Guest Profile" | "System Profile")
+                && !directory.contains(['/', '\\', '\0'])
+        })
+        .map(|(directory, entry)| {
+            let name = entry["name"].as_str()
+                .filter(|_| entry["is_using_default_name"].as_bool() != Some(true))
+                .map(str::trim).filter(|name| !name.is_empty())
+                .unwrap_or(&directory).to_owned();
+            (directory, ProfileName { name, user_renamed: false })
+        })
+        .collect();
     let mut workspace = Workspace { spaces, items, profile_names, ..Workspace::default() };
-    for op in workspace.register_profiles(workspace.spaces.iter().map(|s| s.profile.directory().into())) {
-        workspace.apply(&op);
-    }
     // Arc's file is not trusted to be a tree; a cycle would make every later walk loop.
     workspace.repair_tree();
     workspace.check_tree().map_err(|e| err(&format!("sidebar is not a tree after repair: {e}")))?;

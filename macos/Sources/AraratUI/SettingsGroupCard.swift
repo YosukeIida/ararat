@@ -41,7 +41,7 @@ struct SettingsGroupHeading: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, SettingsMetrics.groupHeadingInset)
-            .background { if let marker { SettingsMarker(id: marker, text: title) } }
+            .background { if let marker { SettingsMarker(id: marker) } }
     }
 }
 
@@ -101,23 +101,16 @@ struct SettingsCardRow<Content: View>: View {
 /// these, as the Look popover and the Shortcuts rows do.
 struct SettingsMarker: NSViewRepresentable {
     let id: String
-    var text: String? = nil
-
     func makeNSView(context: Context) -> SettingsMarkerView {
         let view = SettingsMarkerView()
-        updateNSView(view, context: context)
+        view.identifier = NSUserInterfaceItemIdentifier(id)
         return view
     }
     func updateNSView(_ view: SettingsMarkerView, context: Context) {
         view.identifier = NSUserInterfaceItemIdentifier(id)
-        view.isEnabled = context.environment.isEnabled
-        view.text = text
     }
 }
 
 final class SettingsMarkerView: NSView {
-    var isEnabled = true
-    var text: String?
-
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

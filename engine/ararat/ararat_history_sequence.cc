@@ -2,9 +2,7 @@
 
 #include <utility>
 
-#include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 
 namespace ararat::tab_history {
@@ -12,12 +10,6 @@ FileSequence::FileSequence(base::FilePath user_data)
     : files_(base::ThreadPool::CreateSequencedTaskRunner(
           {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
            base::TaskShutdownBehavior::BLOCK_SHUTDOWN}), std::move(user_data)) {}
-
-void FileSequence::Barrier(base::OnceClosure reply) {
-  files_.PostTaskWithThisObject(base::BindOnce(
-      [](base::OnceClosure done, const Files&) { std::move(done).Run(); },
-      base::BindPostTaskToCurrentDefault(std::move(reply))));
-}
 
 void FileSequence::Ensure(std::string profile, base::OnceCallback<void(std::optional<std::string>)> reply) {
   files_.AsyncCall(&Files::Ensure).WithArgs(std::move(profile)).Then(std::move(reply));

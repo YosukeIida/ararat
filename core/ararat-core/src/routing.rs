@@ -42,12 +42,6 @@ pub enum Destination {
     LittleWindow(Profile),
 }
 
-impl Destination {
-    pub fn little_window_profile(&self) -> Option<&Profile> {
-        match self { Self::LittleWindow(p) => Some(p), Self::Space(_) => None }
-    }
-}
-
 // A rule between records carries its fractional order key the way item memberships do:
 // the record body stores `{order, conditions, destination}` and the rule id is the record's
 // key, so this form exists to move the three fields around with `Rule`.
@@ -68,12 +62,6 @@ pub struct Rule {
     pub conditions: Vec<UrlCondition>,
     pub destination: Destination,
     pub profile: Profile,
-}
-
-impl Rule {
-    pub fn removed_with_profile(&self, directory: &str) -> bool {
-        self.profile.directory() == directory || self.destination.little_window_profile().is_some_and(|p| p.directory() == directory)
-    }
 }
 
 // A rule as the workspace carries it in memory: the order key beside the rule it positions.

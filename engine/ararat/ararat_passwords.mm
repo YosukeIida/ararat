@@ -1,5 +1,4 @@
 #import "ararat/core/ararat_passwords.h"
-#include "ararat/core/ararat_profile_access.h"
 #if defined(ARARAT_TOUCH_ID_CHECK)
 #include "ararat/core/ararat_touch_id_check.h"
 #endif
@@ -733,7 +732,7 @@ id<ARPasswordsAPI> AraratPasswords(
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   auto* manager = g_browser_process ? g_browser_process->profile_manager() : nullptr;
   base::FilePath name(base::SysNSStringToUTF8(directory));
-  if (!manager || AraratProfileBlocked(name) || name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
+  if (!manager || name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
       name.BaseName() != name || name.value() == ".") {
     if (loaded)
       loaded(nil);
@@ -756,8 +755,7 @@ id<ARPasswordsAPI> AraratPasswords(
 
 id<ARPasswordsAPI> AraratPasswordsForProfile(Profile* profile) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord() ||
-      AraratProfileBlocked(profile->GetPath()))
+  if (!profile || !profile->IsRegularProfile() || profile->IsOffTheRecord())
     return nil;
   NSString* key = base::SysUTF8ToNSString(profile->GetPath().value());
   if (ARPasswords* handle = [Handles() objectForKey:key])
@@ -765,8 +763,4 @@ id<ARPasswordsAPI> AraratPasswordsForProfile(Profile* profile) {
   ARPasswords* handle = [[ARPasswords alloc] initWithProfile:profile];
   [Handles() setObject:handle forKey:key];
   return handle;
-}
-
-void AraratInvalidateProfilePasswords(const base::FilePath& path) {
-  [[Handles() objectForKey:base::SysUTF8ToNSString(path.value())] profileDestroyed];
 }

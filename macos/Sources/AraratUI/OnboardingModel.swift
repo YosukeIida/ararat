@@ -513,6 +513,8 @@ public final class OnboardingModel: NSObject, ObservableObject {
             skipped = []
         } else {
             let known = Set(prepared.snapshot.profiles.map(\.directory))
+                .union(prepared.existingProfiles.map(\.directory))
+                .union(["Default"])
             let candidates = prepared.preview.faviconProfiles
             profiles = candidates.filter { known.contains($0.directory) }
             let kinds = selectedBrowserDataNames

@@ -19,16 +19,6 @@ pub enum Profile {
 }
 
 impl Profile {
-    pub fn from_directory(directory: &str) -> Self {
-        if directory == "Default" { Self::Default } else { Self::Named(directory.into()) }
-    }
-
-    pub fn regular_directory(directory: &str) -> bool {
-        !matches!(directory, "" | "." | "..")
-            && !directory.eq_ignore_ascii_case("Guest Profile") && !directory.eq_ignore_ascii_case("System Profile")
-            && !directory.contains(['/', '\\', '\0'])
-    }
-
     pub fn directory(&self) -> &str {
         match self { Self::Default => "Default", Self::Named(directory) => directory }
     }
@@ -293,8 +283,6 @@ pub struct Workspace {
     pub spaces: Vec<Space>,
     pub profile_names: HashMap<Id, ProfileName>,
     pub web_store_extensions: HashMap<Id, Arc<[WebStoreExtension]>>,
-    // A completed deletion retains the ID so imports and late engine callbacks cannot register it again.
-    pub profile_deletions: HashMap<Id, Option<Id>>,
     pub items: HashMap<Id, Item>,
     // Where links from other apps go, synced with the workspace (architecture 8.4): one record
     // per rule (topic.8.3 merges per record), and the default destination when it differs from
@@ -305,7 +293,6 @@ pub struct Workspace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    ProfileDeletion,
     KeyBinding,
     Space,
     Item,
@@ -330,7 +317,6 @@ pub enum Kind {
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Kind::ProfileDeletion => "profile_deletion",
             Kind::KeyBinding => "key_binding",
             Kind::Space => "space",
             Kind::Item => "item",
@@ -354,13 +340,12 @@ impl Kind {
     }
 
     pub fn parse(s: &str) -> Option<Kind> {
-        [Kind::ProfileDeletion, Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
+        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
-    ProfileDeletion { directory: Id, fallback: Option<Id> },
     KeyBinding { command: String, key: Option<crate::key_bindings::KeyCombination> },
     FolderState { item: Id, collapsed: bool },
     SectionState { space: Id, collapsed: bool },
@@ -385,7 +370,6 @@ pub enum Record {
 impl Record {
     pub fn kind(&self) -> Kind {
         match self {
-            Record::ProfileDeletion { .. } => Kind::ProfileDeletion,
             Record::KeyBinding { .. } => Kind::KeyBinding,
             Record::ArchiveAfter { .. } => Kind::ArchiveAfter,
             Record::LastSelected { .. } => Kind::LastSelected,
@@ -410,7 +394,6 @@ impl Record {
 
     pub fn id(&self) -> Id {
         match self {
-            Record::ProfileDeletion { directory, .. } => directory.clone(),
             Record::KeyBinding { command, .. } => command.clone(),
             Record::ArchiveAfter { profile, .. } => profile_id(profile),
             Record::LastSelected { item, .. } => item.clone(),
@@ -435,7 +418,6 @@ impl Record {
 
     pub fn body(&self) -> String {
         match self {
-            Record::ProfileDeletion { fallback, .. } => serde_json::to_string(fallback),
             Record::KeyBinding { key, .. } => serde_json::to_string(key),
             Record::ArchiveAfter { value, .. } => serde_json::to_string(value),
             Record::LastSelected { at, .. } => serde_json::to_string(at),
@@ -463,7 +445,6 @@ impl Record {
 
     pub fn parse(kind: Kind, id: &str, body: &str) -> serde_json::Result<Record> {
         Ok(match kind {
-            Kind::ProfileDeletion => Record::ProfileDeletion { directory: id.into(), fallback: serde_json::from_str(body)? },
             Kind::KeyBinding => Record::KeyBinding { command: id.into(), key: serde_json::from_str(body)? },
             Kind::FolderState => Record::FolderState { item: id.into(), collapsed: serde_json::from_str(body)? },
             Kind::SectionState => Record::SectionState { space: id.into(), collapsed: serde_json::from_str(body)? },
@@ -575,15 +556,15 @@ fn has_open_tab<'a, C: IntoIterator<Item = &'a Item>>(parent: &str, children: im
 }
 
 impl Workspace {
-    pub fn is_regular_profile(&self, directory: &str) -> bool {
-        Profile::regular_directory(directory) && self.profile_names.contains_key(directory)
-            && !self.profile_deletions.contains_key(directory)
-    }
-
     pub fn profile_directories(&self) -> Vec<&str> {
-        let mut directories: Vec<_> = self.profile_names.keys().map(String::as_str)
-            .filter(|directory| self.is_regular_profile(directory)).collect();
-        directories.sort_by_key(|&id| (id != "Default", self.spaces.iter().position(|s| s.profile.directory() == id).unwrap_or(usize::MAX), id));
+        let mut directories = vec!["Default"];
+        for directory in self.spaces.iter().map(|space| space.profile.directory()) {
+            if !directories.contains(&directory) { directories.push(directory); }
+        }
+        let mut without_spaces: Vec<_> = self.profile_names.keys().map(String::as_str)
+            .filter(|directory| !directories.contains(directory)).collect();
+        without_spaces.sort_unstable();
+        directories.extend(without_spaces);
         directories
     }
 
@@ -593,7 +574,7 @@ impl Workspace {
 
     pub fn rename_profile(&mut self, directory: Id, name: &str) -> Result<Op, crate::edit::EditError> {
         let name = name.trim();
-        if name.is_empty() || !self.is_regular_profile(&directory) {
+        if name.is_empty() || !self.profile_directories().contains(&directory.as_str()) {
             return Err(crate::edit::EditError("a known profile and a non-empty name are required".into()));
         }
         let op = Op::Put(Record::ProfileName {
@@ -610,7 +591,6 @@ impl Workspace {
         workspace.create_space("", "Private", "private").expect("private space");
         workspace.windows.clear();
         workspace.spaces[0].profile = profile;
-        for op in workspace.register_profiles([workspace.spaces[0].profile.directory().into()]) { workspace.apply(&op); }
         workspace
     }
 
@@ -745,8 +725,6 @@ impl Workspace {
             Op::Put(Record::HistoryProfile { item, profile }) => { self.history_profiles.insert(item.clone(), profile.clone()); },
             Op::Delete(Kind::HistoryProfile, id) => { self.history_profiles.remove(id); },
             Op::Put(Record::ProfileName { directory, value }) => { self.profile_names.insert(directory.clone(), value.clone()); },
-            Op::Put(Record::ProfileDeletion { directory, fallback }) => { self.profile_deletions.insert(directory.clone(), fallback.clone()); },
-            Op::Delete(Kind::ProfileDeletion, id) => { self.profile_deletions.remove(id); },
             Op::Delete(Kind::ProfileName, id) => { self.profile_names.remove(id); },
             Op::Put(Record::WebStoreExtensions { directory, extensions }) => {
                 self.web_store_extensions.insert(directory.clone(), extensions.clone());
@@ -772,27 +750,17 @@ impl Workspace {
             .chain(self.web_store_extensions.iter().map(|(directory, extensions)| Record::WebStoreExtensions {
                 directory: directory.clone(), extensions: extensions.clone(),
             }))
-            .chain(self.profile_deletions.iter().map(|(directory, fallback)| Record::ProfileDeletion {
-                directory: directory.clone(), fallback: fallback.clone(),
-            }))
             .map(Op::Put).collect()
     }
 
     // Rules in the order matching reads them: by order key, ties by id, the same derived order
     // children() gives items, so the same records give every device the same rule order.
     pub fn routing(&self) -> crate::routing::Routing {
-        use crate::routing::Destination;
-        let blocked = |d: &Destination| matches!(d, Destination::LittleWindow(p) if self.profile_deletions.contains_key(p.directory()));
-        let mut rules: Vec<_> = self.routing_rules.values().filter(|s|
-            !self.profile_deletions.contains_key(s.rule.profile.directory()) && !blocked(&s.rule.destination)).collect();
+        let mut rules: Vec<&crate::routing::StoredRule> = self.routing_rules.values().collect();
         rules.sort_by(|a, b| (&a.order, &a.rule.id).cmp(&(&b.order, &b.rule.id)));
-        let default = if blocked(&self.routing_default) {
-            self.profile_deletions.values().flatten().next().map(|id| Destination::LittleWindow(Profile::from_directory(id)))
-                .unwrap_or(Destination::Space(crate::routing::SpaceTarget::MostRecent))
-        } else { self.routing_default.clone() };
         crate::routing::Routing {
             rules: rules.into_iter().map(|s| s.rule.clone()).collect(),
-            default,
+            default: self.routing_default.clone(),
         }
     }
 

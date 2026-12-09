@@ -232,12 +232,6 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ try self.opened().createSpace(windowId: self.windowID, name: name, spaceId: UUID().uuidString) }, completion: completion)
     }
 
-    func createSpace(name: String, inProfile directory: String, completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({
-            try self.opened().createSpaceInProfile(windowId: self.windowID, name: name, spaceId: UUID().uuidString, directory: directory)
-        }, completion: completion)
-    }
-
     public func deleteArchive(id: String, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({ try self.opened().deleteArchiveItem(windowId: self.windowID, id: id) }, completion: completion)
     }

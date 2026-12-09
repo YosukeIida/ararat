@@ -40,8 +40,6 @@
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
-#include "ararat/core/ararat_profile_deletion.h"
-#include "ararat/core/ararat_profile_access.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/startup/startup_tab_provider.h"
@@ -95,8 +93,7 @@ class PasswordsNavigationThrottle final : public content::NavigationThrottle {
           contents->GetTopLevelNativeWindow().GetNativeNSWindow();
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(^{
-            if (g_ararat_callbacks.open_passwords &&
-                !AraratProfileBlocked(base::FilePath(directory)))
+            if (g_ararat_callbacks.open_passwords)
               g_ararat_callbacks.open_passwords(
                   g_ararat_callbacks.ctx, (__bridge void*)window,
                   directory.c_str());
@@ -142,7 +139,7 @@ void TraceAttemptExit() {
 
 void DispatchCommandLineURLs(const base::CommandLine& command_line,
                              const base::FilePath& directory, Profile* profile) {
-  if (!profile || !g_ararat_open_urls || AraratProfileBlocked(profile->GetOriginalProfile()->GetPath())) return;
+  if (!profile || !g_ararat_open_urls) return;
   StartupTabProviderImpl provider;
   auto tabs = provider.GetCommandLineTabs(command_line, directory, profile);
   NSMutableArray* urls = [NSMutableArray array];
@@ -171,17 +168,7 @@ class StockBrowserObserver : public BrowserCollectionObserver {
 // engine's own stages, and the check run prints its one JSON line and quits.
 class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
  public:
-  void PreProfileInit() override {
-    ChromeBrowserMainExtraParts::PreProfileInit();
-    if (g_ararat_callbacks.prepare_profiles) {
-      base::FilePath path;
-      CHECK(base::PathService::Get(chrome::DIR_USER_DATA, &path));
-      g_ararat_callbacks.prepare_profiles(g_ararat_callbacks.ctx,
-          (__bridge void*)AraratProfileDeletionEngine(), path.value().c_str());
-    }
-  }
   void PreBrowserStart() override {
-
     ChromeBrowserMainExtraParts::PreBrowserStart();
     observation_.Observe(GlobalBrowserCollection::GetInstance());
   }
@@ -520,7 +507,6 @@ void CheckGuards(int argc, const char** argv) {
       browser_check = browser_check || name == "safe-storage-seed" ||
                       name == "safe-storage-denied" || name == "safe-storage-verify";
       browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
-      browser_check = browser_check || name == "profiledelete";
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -696,7 +682,6 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   };
   g_ararat_dock_menu = []() -> NSMenu* { return nil; };
   g_ararat_open_urls = [](NSArray* urls, Profile* profile) {
-    if (!profile || AraratProfileBlocked(profile->GetOriginalProfile()->GetPath())) return;
     if (base::CommandLine::ForCurrentProcess()->HasSwitch("ararat-check"))
       std::fprintf(stderr, "ararat-trace: engine-external-open count=%lu otr=%d\n",
                    static_cast<unsigned long>(urls.count), profile && profile->IsOffTheRecord());

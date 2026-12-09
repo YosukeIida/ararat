@@ -48,10 +48,6 @@ extension Runtime {
             var keychainDenied = false
             for profile in profiles {
                 let name = snapshot.profileDisplayName(profile.directory)
-                guard self.isRegisteredProfile(profile.directory) else {
-                    lines.append(.init(id: "profile-skipped-" + profile.directory, text: "\(name): the destination profile is unavailable."))
-                    continue
-                }
                 if choices.contains(.history) {
                     lines.append(await self.importArcHistory(directory: directory, profile: profile.directory,
                                                              name: name, host: host))
