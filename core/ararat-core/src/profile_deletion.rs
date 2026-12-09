@@ -64,17 +64,6 @@ impl Workspace {
     }
 }
 
-fn drop_profile_extension_records(tx: &Transaction<'_>, directory: &str, ops: &mut Vec<Op>) -> Result<(), StoreError> {
-    let kind = "web_store_extensions";
-    if let Some(kind) = Kind::parse(kind) {
-        ops.push(Op::Delete(kind, directory.into()));
-    } else {
-        // A workspace written by the extensions build can already contain this device-local row.
-        tx.execute("DELETE FROM records WHERE kind=?1 AND id=?2", params![kind, directory])?;
-    }
-    Ok(())
-}
-
 // The latest records cannot identify the roots of a space already deleted. Its journal
 // versions also distinguish items moved between profiles from items owned by just one.
 #[derive(Default)]
@@ -255,7 +244,7 @@ pub(crate) fn purge(tx: &Transaction<'_>, ws: &Workspace, target: &str) -> Resul
     for p in ws.archive_after.keys().filter(|p| p.directory() == target) {
         ops.push(Op::Delete(Kind::ArchiveAfter, profile_id(p)));
     }
-    drop_profile_extension_records(tx, target, &mut ops)?;
+    ops.push(Op::Delete(Kind::WebStoreExtensions, target.into()));
     ops.push(Op::Delete(Kind::ProfileName, target.into()));
 
     scrub_journal(tx, &ownership, target)?;

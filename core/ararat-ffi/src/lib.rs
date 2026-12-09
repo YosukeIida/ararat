@@ -826,26 +826,23 @@ impl WorkspaceStore {
             let WebStoreExtension { id, name, icon } = row.metadata;
             ararat_core::model::WebStoreExtension { id, name, icon }
         }).collect();
-        if extensions.is_empty() { return self.drop_web_store_extensions(profile); }
         let mut workspace = self.workspace.lock().unwrap();
-        if workspace.web_store_extensions.get(&profile).is_some_and(|rows| rows.as_ref() == extensions) {
-            return Ok(());
-        }
-        let op = Op::Put(Record::WebStoreExtensions { directory: profile, extensions: extensions.into() });
+        if !workspace.is_regular_profile(&profile) { return Ok(()); }
+        let current = workspace.web_store_extensions.get(&profile);
+        let op = if extensions.is_empty() {
+            if current.is_none() { return Ok(()); }
+            Op::Delete(Kind::WebStoreExtensions, profile)
+        } else {
+            if current.is_some_and(|rows| rows.as_ref() == extensions) { return Ok(()); }
+            Op::Put(Record::WebStoreExtensions { directory: profile, extensions: extensions.into() })
+        };
+        self.store.write_confirmed(vec![op.clone()])?;
         workspace.apply(&op);
-        self.store.write(vec![op]);
         Ok(())
     }
 
     pub fn drop_web_store_extensions(&self, profile: String) -> Result<(), CoreError> {
-        self.admit(true)?;
-        let mut workspace = self.workspace.lock().unwrap();
-        if workspace.web_store_extensions.contains_key(&profile) {
-            let op = Op::Delete(Kind::WebStoreExtensions, profile);
-            workspace.apply(&op);
-            self.store.write(vec![op]);
-        }
-        Ok(())
+        self.replace_web_store_extensions(profile, Vec::new())
     }
 
     pub fn set_new_tab_row_shown(&self, window_id: String, shown: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -2434,6 +2431,7 @@ mod tests {
         let store = open();
         let profile = || "Default".to_owned();
         let other = || "Profile 1".to_owned();
+        store.register_regular_profiles(vec![other()]).unwrap();
         let installed = |id: &str, from_web_store| ObservedExtension {
             metadata: WebStoreExtension { id: id.into(), name: format!("Extension {id}"), icon: Some(vec![1, 2, 3]) },
             from_web_store,

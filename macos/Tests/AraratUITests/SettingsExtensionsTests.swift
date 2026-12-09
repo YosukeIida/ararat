@@ -159,6 +159,7 @@ func otherProfileStoreInstallsDeduplicateAndKeepErrorsInTheTargetProfile() throw
         try? FileManager.default.removeItem(at: directory)
     }
     session.store = try WorkspaceStore.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+    try session.store?.registerRegularProfiles(directories: snapshot.profiles.map(\.directory))
     let model = extensionModel(snapshot, session: session)
     let stored = WebStoreExtension(id: "store", name: "Cached extension name", icon: nil)
     let blocked = WebStoreExtension(id: "blocked", name: "Blocked extension", icon: nil)

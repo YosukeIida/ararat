@@ -8,6 +8,43 @@ use rusqlite::Connection;
 const FIXTURE: &str = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
 
 #[test]
+fn web_store_extension_observations_cannot_recreate_a_deleted_or_forbidden_profile_record() {
+    use ararat_ffi::{ObservedExtension, WebStoreExtension};
+    let path = fresh_db("extension-profile-deletion");
+    let open = || WorkspaceStore::open(path.display().to_string()).unwrap();
+    let db = open();
+    db.create_space("w".into(), "Work".into(), "work".into()).unwrap();
+    db.register_regular_profiles(vec!["Unused".into()]).unwrap();
+    let installed = |id: &str| ObservedExtension {
+        metadata: WebStoreExtension { id: id.into(), name: id.into(), icon: None }, from_web_store: true,
+    };
+    let first = installed("first");
+    let late = installed("late");
+    for profile in ["Default", "Unused"] {
+        db.replace_web_store_extensions(profile.into(), vec![first.clone()]).unwrap();
+    }
+    let stale = open();
+    db.begin_profile_deletion(db.preview_profile_deletion("Unused".into()).unwrap()).unwrap();
+    db.replace_web_store_extensions("Unused".into(), vec![late.clone()]).unwrap();
+    db.drop_web_store_extensions("Unused".into()).unwrap();
+    assert_eq!(db.web_store_extensions("Unused".into()), [first.metadata.clone()]);
+    db.finish_profile_deletion("Unused".into()).unwrap();
+    for profile in ["Unused", "Unregistered", "System Profile", "Guest Profile", "../elsewhere"] {
+        db.replace_web_store_extensions(profile.into(), vec![late.clone()]).unwrap();
+        assert!(db.web_store_extensions(profile.into()).is_empty());
+    }
+    assert!(stale.replace_web_store_extensions("Unused".into(), vec![late]).is_err());
+    drop(stale);
+    drop(db);
+    let reopened = open();
+    assert_eq!(reopened.web_store_extensions("Default".into()), [first.metadata]);
+    let conn = Connection::open(&path).unwrap();
+    let mut records = conn.prepare("SELECT id FROM records WHERE kind='web_store_extensions'").unwrap();
+    let profiles = records.query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(profiles, ["Default"]);
+}
+
+#[test]
 fn profile_deletion_accepts_the_preview_fallback_after_another_profile_becomes_most_recent() {
     let path = fresh_db("profile-deletion-fallback-recency");
     let db = WorkspaceStore::open(path.display().to_string()).unwrap();
