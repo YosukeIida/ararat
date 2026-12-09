@@ -9,10 +9,10 @@ private struct LibraryScrollFixture {
     let sidebar: SidebarView
     let scroll: NSScrollView
 
-    init(space: Int, floating: Bool) throws {
+    init(space: Int, floating: Bool, looks: [Look?] = Array(repeating: nil, count: 4)) throws {
         _ = NSApplication.shared
-        let spaces = (0..<4).map {
-            SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "space-\($0)", title: "Space \($0)", icon: nil, look: nil, favorites: [], pinned: [], today: [])
+        let spaces = looks.enumerated().map { index, look in
+            SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "space-\(index)", title: "Space \(index)", icon: nil, look: look, favorites: [], pinned: [], today: [])
         }
         sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "space-\(space)", selectedId: nil, spaces: spaces))
         let container = SidebarContainerView(sidebar: sidebar, page: NSView())
@@ -160,4 +160,133 @@ func dockCheckSampleLookStaysOffOutsideTheScreenCheck() throws {
     let before = dock.cellStates.map(\.openFraction)
     #expect(fixture.sidebar.dockCheckSampleLook() == 0)
     #expect(dock.cellStates.map(\.openFraction) == before)
+}
+
+@Test @MainActor
+func springDockRefreshesOnlyCellsWithChangedFill() throws {
+    let fixture = try LibraryScrollFixture(space: 0, floating: false)
+    defer { fixture.window.contentView = nil }
+    let dock = try #require(libraryScrollDescendants(fixture.sidebar).compactMap { $0 as? SpaceDockView }.first)
+    let cells = dock.subviews.compactMap { $0 as? SpaceDockButton }
+    try #require(cells.count >= 2)
+    func markGlyphs() {
+        for cell in cells {
+            cell.attributedTitle = NSAttributedString(string: cell.title,
+                attributes: [.foregroundColor: NSColor.magenta])
+        }
+    }
+
+    dock.updateSelection(at: -0.5, sampling: false)
+    markGlyphs()
+    dock.updateSelection(at: -0.5, sampling: true)
+    #expect(cells.allSatisfy { $0.checkGlyphColor == .magenta })
+
+    dock.updateSelection(at: -0.25, sampling: true)
+    #expect(cells[0].openFraction == 0.75)
+    #expect(cells[0].checkGlyphColor != .magenta)
+    #expect(cells.dropFirst().allSatisfy { $0.checkGlyphColor == .magenta })
+
+    markGlyphs()
+    dock.updateSelection(at: -0.25, sampling: true)
+    #expect(cells.allSatisfy { $0.checkGlyphColor == .magenta })
+}
+
+@Test @MainActor
+func springDockUpdatesLibraryFillWhenTheLibraryEntersOrLeaves() throws {
+    let fixture = try LibraryScrollFixture(space: 0, floating: false)
+    defer { fixture.window.contentView = nil }
+    let library = try #require(libraryScrollDescendants(fixture.sidebar).compactMap { $0 as? DownloadsButton }.first)
+    let marker = NSColor.magenta.cgColor
+    library.libraryFill.backgroundColor = marker
+
+    fixture.sidebar.updateDockSelection(sampling: true)
+    #expect(library.libraryFill.backgroundColor == marker)
+
+    fixture.sidebar.updateDockSelection(offset: Double(fixture.sidebar.bounds.width) / 2, sampling: true)
+    #expect(fixture.sidebar.libraryOpenFraction == 0.5)
+    #expect(library.libraryFill.backgroundColor != marker)
+    fixture.sidebar.updateDockSelection(sampling: true)
+    #expect(library.libraryFill.backgroundColor?.alpha == 0)
+}
+
+@Test @MainActor
+func equalLookFollowColorsNewPreviewAndSkipsRepeatedRecolors() throws {
+    let fixture = try LibraryScrollFixture(space: 1, floating: false)
+    defer { fixture.window.contentView = nil }
+    let sidebar = fixture.sidebar
+    let panel = try #require(sidebar.superview as? SidebarPanelView)
+    var snapshot = scrollTestSnapshot()
+    snapshot.shownSpaceId = "space-1"
+    sidebar.update(snapshot: snapshot)
+    sidebar.layoutSubtreeIfNeeded()
+    sidebar.refreshLook()
+    sidebar.workCountsForCheck = .init()
+    var renders = 0
+    panel.reduceTransparency = { renders += 1; return false }
+    fixture.send(-40, phase: .began, time: 100)
+    let preview = try #require(libraryScrollDescendants(sidebar).compactMap { $0 as? SidebarView }.first { $0.spaceShown == 2 })
+    #expect(libraryScrollDescendants(preview).contains { $0 is SidebarRowView })
+    #expect(preview.workCountsForCheck?.rowColorPasses == 1)
+    for i in 1...4 { fixture.send(-10, phase: .changed, time: 100 + Double(i) * 0.01) }
+    #expect(renders == 0)
+    #expect(sidebar.workCountsForCheck?.rowColorPasses == 0)
+    #expect(preview.workCountsForCheck?.rowColorPasses == 1)
+}
+
+@Test @MainActor
+func sampledSwitchWorkCounts() throws {
+    let first = Look(colors: [LookColor(red: 0.1, green: 0, blue: 0, x: 0.5, y: 0.5)],
+                     opacity: 1, grain: 0, glass: false, appearance: .dark)
+    let second = Look(colors: [LookColor(red: 0, green: 0, blue: 0.1, x: 0.5, y: 0.5)],
+                      opacity: 1, grain: 0, glass: false, appearance: .dark)
+    let spaceFrames: [CGFloat] = [0.25, 0.5, 0.75, 1]
+    let libraryFrames: [CGFloat] = [0, -0.25, -0.5, 0]
+    for (name, nextLook, positions, expected) in [
+        ("equal Looks", first, spaceFrames, [0, 8, 0]),
+        ("different Looks", second, spaceFrames, [4, 16, 0]),
+        ("Library edge", first, libraryFrames, [0, 3, 3]),
+    ] {
+        let fixture = try LibraryScrollFixture(space: 0, floating: false, looks: [first, nextLook, nil, nil])
+        let container = try #require(fixture.window.contentView)
+        fixture.window.contentView = nil
+        let sidebar = fixture.sidebar
+        container.layoutSubtreeIfNeeded()
+        let panel = try #require(sidebar.superview as? SidebarPanelView)
+        let column = try #require(fixture.scroll.superview as? NSStackView)
+        let layer = try #require(column.layer)
+        let descendants = libraryScrollDescendants(sidebar)
+        let dock = try #require(descendants.compactMap { $0 as? SpaceDockView }.first)
+        let cells = dock.subviews.compactMap { $0 as? SpaceDockButton }
+        let library = try #require(descendants.compactMap { $0 as? DownloadsButton }.first)
+        try #require(cells.count == 4 && cells.allSatisfy { $0.glyph != .dot && $0.attributedTitle.length > 0 })
+        try #require(sidebar.bounds.width > 0)
+        sidebar.refreshLook()
+        sidebar.updateDockSelection()
+
+        var renders = 0
+        var refreshedCells = 0
+        var fillUpdates = 0
+        panel.reduceTransparency = { renders += 1; return false }
+        let marker = NSColor.magenta
+        for position in positions {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = CATransform3DMakeTranslation(-position * sidebar.bounds.width, 0, 0)
+            for cell in cells {
+                let title = NSMutableAttributedString(attributedString: cell.attributedTitle)
+                title.addAttribute(.foregroundColor, value: marker, range: NSRange(location: 0, length: title.length))
+                cell.attributedTitle = title
+            }
+            library.libraryFill.backgroundColor = marker.cgColor
+            CATransaction.commit()
+
+            // Why not wait for the display link? A model transform gives the sampler fixed positions.
+            #expect(NSApp.sendAction(NSSelectorFromString("sampleLook"), to: sidebar, from: nil))
+            #expect(dock.selectionPosition == position)
+            refreshedCells += cells.filter { $0.checkGlyphColor != marker }.count
+            if library.libraryFill.backgroundColor != marker.cgColor { fillUpdates += 1 }
+        }
+        let counts = [renders, refreshedCells, fillUpdates]
+        #expect(counts == expected, "\(name): panel renders, dock cells recolored per frame, Library fill updates")
+    }
 }

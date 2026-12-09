@@ -17,6 +17,12 @@ typedef NS_ENUM(NSInteger, ARTouchIDCheckOutcome) {
   ARTouchIDCheckOutcomeUnresolved,
 };
 
+typedef NS_ENUM(NSInteger, ARPaneKeyCheckRoute) {
+  ARPaneKeyCheckRoutePre,
+  ARPaneKeyCheckRoutePost,
+  ARPaneKeyCheckRouteRedispatch,
+};
+
 typedef NS_ENUM(NSInteger, ARArcHistoryImportStatus) {
   ARArcHistoryImportStatusImported,
   ARArcHistoryImportStatusUnreadable,
@@ -45,6 +51,11 @@ typedef struct {
   NSUInteger undecryptable;
   NSUInteger invalid;
 } ARArcPasswordImportCounts;
+
+typedef struct {
+  NSUInteger syncTabsCalls;
+  NSUInteger visibilityTransitions;
+} ARTabSyncCounts;
 
 @protocol ARPasswordRowAPI <NSObject>
 @property(nonatomic, readonly, copy) NSString* rowID;
@@ -240,6 +251,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host performTabSwitcherKeyEquivalent:(NSEvent*)event;
 - (void)windowHost:(id<ARWindowHostAPI>)host
     savedFaviconsChangedForProfile:(NSString*)directory
                      changedHosts:(NSSet<NSString*>*)hosts;
@@ -333,6 +345,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (void)refreshWorkspaceWindowTitle;
 - (void)setWorkspaceRemote:(BOOL)remote;
 - (BOOL)setSplitFrames:(NSDictionary<NSString*, NSValue*>*)frames frozen:(BOOL)frozen;
+- (ARTabSyncCounts)checkTabSyncCounts;
 - (BOOL)transferTab:(id<ARTabAPI>)tab commandId:(NSString*)commandId;
 - (BOOL)handoffTab:(id<ARTabAPI>)tab activate:(BOOL)activate;
 // U27h: a page-only Little Window in this host's profile Browser, at an AppKit screen frame.
@@ -427,6 +440,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (BOOL)checkUseSearchSuggestionFixture:(uint16_t)port;
 - (void)queryHistory:(NSString*)text completion:(void (^)(NSArray<NSDictionary<NSString*, id>*>*))completion;
 - (void)checkKeyboardCommand:(NSString*)command;
+- (BOOL)checkPaneKeyEquivalent:(NSEvent*)event route:(ARPaneKeyCheckRoute)route;
 - (void)checkSetFindPasteboard:(NSString*)text;
 - (BOOL)checkCloseFindEnabled;
 - (NSUInteger)checkPageOnlySaveCount;

@@ -4,11 +4,9 @@ The source is the owner's U20 project under `~/.config/herdr-agent-team/ararat/r
 
 ## Token and structure checks
 
-The [reviewed token table](research/mock-values.json) has 135 entries. The Swift suite compares 128 entries, including the selected shadow's offset, blur and opacity. The other 7 carry reasons in the table, including owner spacing decisions. The suite also checks the Library Downloads row pitch against the Arc measurement recorded in the table. One CSS declaration can map to several tokens or resolve differently in each appearance.
+The Swift suite compares the [reviewed token table](research/mock-values.json) with the app; entries it does not compare carry reasons in the table, such as owner spacing decisions. One CSS declaration can map to several tokens or resolve differently in each appearance.
 
-The CSS census found 27,870 candidate declarations across the 76 pages. Of these, 124 have a reviewed disposition and 27,746 still need triage. The census counts each combination of source file and line, selector, property and CSS value once, and verifies it against the source. Candidates include stylesheet rules shared by many boards, board annotations, inline variants, and unbuilt surfaces. The count gives an upper bound on the remaining declarations, and the number that needs a Swift mapping is still unknown.
-
-The ledger below has 113 element rows. Counting each row once by status gives 39 matches, 26 open differences, 28 fixes awaiting a VM recheck, 2 other rows awaiting a VM recheck, 7 accepted differences, 3 that cannot be judged, 7 unbuilt, and 1 design decision with no board.
+`census.py` below counts the CSS declarations across the pages that still need triage. Its count is an upper bound: candidates include stylesheet rules shared by many boards, board annotations, inline variants and unbuilt surfaces, and the number that needs a Swift mapping is still unknown.
 
 ```sh
 MOCK_PROJECT="$HOME/.config/herdr-agent-team/ararat/reports/design-u20/u20mock/project"
@@ -33,7 +31,7 @@ uv run --no-project python macos/scripts/mock-values/check_structure.py /path/to
 
 ## Comparison PNGs
 
-On the host, pass a copied VM PNG to the mock renderer. It reads the PNG's pixel dimensions and runs headless Chrome with a fresh temporary profile. The renderer fits the board into those dimensions at its original aspect ratio. For a board containing several specimens, pass `--selector` with the CSS selector of the matching specimen. Both commands print their output paths under `$TMPDIR`. The sheet labels the mock on the left and the VM capture on the right.
+On the host, pass a copied VM PNG to the mock renderer. It reads the PNG's pixel dimensions and runs headless Chrome with a fresh temporary profile. The renderer fits the board into those dimensions at its original aspect ratio. For a board containing several specimens, pass `--selector` with the CSS selector of the matching specimen. Both commands print their output paths under the worktree's `.scratch/`. The sheet labels the mock on the left and the VM capture on the right.
 
 ```sh
 VM_PNG=/path/to/copied/captures/split-focus-a.png

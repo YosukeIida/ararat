@@ -53,11 +53,13 @@ public final class SidebarView: NSView {
     public var onCreateSpace: ((String) -> Void)?
     public var onCreatePageChanged: (() -> Void)?
     private(set) public var createSpaceOpen = false
+    private var tabForNewSpace: String?
     private let creation = CreateSpaceView(frame: .zero)
     private let plusButton = SidebarDockButton()
     let newSpaceMenu = NSMenu()
     private var scrollPageIndex: Int { libraryOpen ? -1 : createSpaceOpen ? snapshot.spaces.count : spaceIndex }
     public var onItemEdit: ((SidebarItemEdit, @escaping (WorkspaceSnapshot?) -> Void) -> Void)?
+    var resolvePinnedPageURL: ((String, @escaping WorkspaceAdapter.Completion<String?>) -> Void)?
     public var confirmFolderDeletion: ((Row, @escaping (Bool) -> Void) -> Void)?
     public var pasteboard: NSPasteboard = .general
     private(set) var renamingID: String?
@@ -119,10 +121,11 @@ public final class SidebarView: NSView {
     var libraryPage: String { library.page.rawValue }
     public var onShowSpace: ((String) -> Void)?
 
-    var onLookChanged: ((Look?, Look?, Double) -> Void)?
+    var onLookChanged: ((Look?, Look?, Double, Bool) -> Void)?
     var onSpaceAccentChanged: ((NSColor) -> Void)?
     private(set) var spaceAccent = SpaceAccent.teal
     func refreshRowColors() {
+        workCountsForCheck?.rowColorPasses += 1
         for row in rowViews.values {
             row.refreshForeground()
             row.refreshUnreadAccent()
@@ -521,6 +524,7 @@ public final class SidebarView: NSView {
         if !scrolling { clearScrollPresentation(); spaceScroll = SpaceScrollState() }
         if open { creationLookSpaceID = snapshotSpace?.id }
         createSpaceOpen = open
+        if !open { tabForNewSpace = nil }
         if open { downloadsPopover?.close() }
         libraryButton.isHidden = open
         dock.isHidden = open || privateWindow
@@ -547,10 +551,15 @@ public final class SidebarView: NSView {
 
     public func applyCreatedSpace(snapshot: WorkspaceSnapshot) {
         if deferScrollSnapshot({ $0.applyCreatedSpace(snapshot: snapshot) }) { return }
+        let tab = tabForNewSpace
         creation.finish(error: nil)
         applySelection(snapshot: snapshot)
         if let index = snapshot.spaces.firstIndex(where: { $0.id == snapshot.shownSpaceId }) { showSpace(at: index) }
         setCreateSpaceOpen(false)
+        if let tab, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
+           snapshot.spaces.contains(where: { source in source.id != space.id && source.today.contains { $0.id == tab && $0.parentId == source.todayId } }) {
+            menuMove(tab, container: space.todayId, index: Int(space.todayCount))
+        }
     }
 
     public func creationFailed(_ message: String) { creation.finish(error: message) }
@@ -1835,6 +1844,7 @@ public final class SidebarView: NSView {
     private var renderedURL: URLFieldContent?
 
     public struct WorkCountsForCheck: Equatable {
+        public fileprivate(set) var rowColorPasses = 0
         public fileprivate(set) var reloads = 0
         public fileprivate(set) var statusSweeps = 0
         public fileprivate(set) var rowOrderChanges = 0
@@ -2358,6 +2368,7 @@ public final class SidebarView: NSView {
     private func select(_ row: Row) {
         if row.kind == .noTabs { return }
         if row.kind == .folder {
+            tooltip.dismiss()
             performEdit(.collapse(id: row.id, collapsed: !row.collapsed))
             return
         }
@@ -2543,7 +2554,8 @@ public final class SidebarView: NSView {
                                         direction: spaceScrollDirection, wheelPausedUntil: &wheelPausedUntil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
+        var diagnosesCommit = false
+        defer { commitSpaceScrollTransaction(diagnosesSpring: diagnosesCommit) }
         switch action {
         case .vertical: return (false, "vertical")
         case .ignored: return (true, "ignored")
@@ -2561,9 +2573,8 @@ public final class SidebarView: NSView {
             stopPullAnimation()
             scrollGeneration += 1
             for (view, _) in scrollPages { removeSpaceScrollAnimation(view) }
-            prepareScrollPages(offset: followed)
-            refreshLook(offset: followed)
-            updateDockSelection(offset: followed)
+            prepareScrollPages(offset: followed, following: true)
+            updateDockSelection(offset: followed, sampling: true)
             for (view, origin) in scrollPages {
                 let translation = origin + followed
                 view.layer?.transform = CATransform3DMakeTranslation(translation, 0, 0)
@@ -2596,35 +2607,23 @@ public final class SidebarView: NSView {
                 else { setLibraryOpen(false, scrolling: true); setCreateSpaceOpen(false, scrolling: true); scrollToSpace(at: index) }
             }
             prepareScrollPages(offset: from, departingIndex: logicalIndex)
-            if input.kind == .wheel {
-                // Why not share the gesture transaction: page preparation must commit before the wheel spring starts.
-                refreshLook(offset: from)
-                updateDockSelection(offset: from)
-                for (view, origin) in scrollPages { view.layer?.transform = CATransform3DMakeTranslation(origin + from, 0, 0) }
-                // Why not start after flush: it does not wait for an enclosing transaction's completion.
-                let generation = scrollGeneration
-                CATransaction.setCompletionBlock { [weak self] in
-                    DispatchQueue.main.async {
-                        guard let self, self.scrollGeneration == generation else { return }
-                        self.traceSpaceWheelMotion("wheel-preparation-completed")
-                        self.sampleWheelMotion(source: "preparation-completed")
-                        CATransaction.begin()
-                        CATransaction.setDisableActions(true)
-                        self.settleScroll(from: from, switched: switched, wheel: true)
-                        CATransaction.commit()
-                    }
-                }
-                traceSpaceWheelMotion("wheel-preparation-commit")
-                CATransaction.commit()
-                CATransaction.flush()
-                traceSpaceWheelMotion("wheel-preparation-committed")
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-            } else {
-                settleScroll(from: from, switched: switched)
-            }
+            diagnosesCommit = input.kind == .wheel && SpaceWheelMotionTrace.diagnosesLayers
+            settleScroll(from: from, switched: switched, wheel: input.kind == .wheel)
             if excess > 0 { returnPullIndicator(excess: excess) }
             return (true, "settle \(logicalIndex)->\(index)\(switched ? " switched" : "")")
+        }
+    }
+
+    private func commitSpaceScrollTransaction(diagnosesSpring: Bool) {
+        let trace = diagnosesSpring ? wheelMotionTrace : nil
+        if let trace {
+            trace.transaction(stage: "before-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
+                              disableActions: CATransaction.disableActions())
+        }
+        CATransaction.commit()
+        if let trace {
+            trace.transaction(stage: "after-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
+                              disableActions: CATransaction.disableActions())
         }
     }
 
@@ -2641,29 +2640,38 @@ public final class SidebarView: NSView {
             guard let trace, trace.switches == switchNumber else { return }
             trace.finish("trace-deadline")
         }
-        if window != nil {
-            trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay))
+        if SpaceWheelMotionTrace.samplesMotion, window != nil {
+            trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay(_:)))
             trace.displayLink?.add(to: .main, forMode: .common)
         }
     }
 
-    @objc private func sampleWheelMotionDisplay() { sampleWheelMotion(source: "display-link") }
+    @objc private func sampleWheelMotionDisplay(_ link: CADisplayLink) {
+        sampleWheelMotion(source: "display-link", displayLink: link)
+    }
 
-    private func sampleWheelMotion(source: String) {
-        guard let trace = wheelMotionTrace, trace.start != nil else { return }
+    private func sampleWheelMotion(source: String, displayLink: CADisplayLink? = nil) {
+        guard SpaceWheelMotionTrace.samplesMotion, let trace = wheelMotionTrace, trace.start != nil else { return }
+        var probe: (layer: CALayer?, presentation: CALayer?, time: CFTimeInterval)?
+        let activeView = pageView
         let pages: [[String: Any]] = scrollPages.enumerated().map { index, page in
             let (view, origin) = page
+            let layer = view.layer
+            let active = view === activeView
+            let readTime = active && displayLink != nil && SpaceWheelMotionTrace.diagnosesLayers ? CACurrentMediaTime() : nil
+            let presentation = layer?.presentation()
+            if let readTime { probe = (layer, presentation, readTime) }
             let name = index == 0 ? "space-column" : index == 1 ? "library" : index == 2 ? "creation" : "preview"
             return ["page": name, "id": ObjectIdentifier(view).debugDescription, "origin": origin,
-                    "model": Double(view.layer?.transform.m41 ?? 0),
-                    "offset": view.layer?.presentation().map { Double($0.transform.m41) } as Any? ?? NSNull(),
-                    "animation": view.layer?.animation(forKey: "space.scroll") != nil,
-                    "has_presentation": view.layer?.presentation() != nil,
-                    "layer_attached": view.layer?.superlayer != nil,
-                    "active": view === pageView,
-                    "hidden": view.isHidden]
+                    "model": Double(layer?.transform.m41 ?? 0),
+                    "offset": presentation.map { Double($0.transform.m41) } as Any? ?? NSNull(),
+                    "animation": layer?.animation(forKey: "space.scroll") != nil,
+                    "has_presentation": presentation != nil, "layer_attached": layer?.superlayer != nil,
+                    "active": active, "hidden": view.isHidden]
         }
-        trace.sample(pages, source: source)
+        let sampleTime = probe == nil ? nil : CACurrentMediaTime()
+        let layerRead = probe.map { SpaceWheelMotionTrace.layerRead($0.layer, presentation: $0.presentation, at: $0.time) }
+        trace.sample(pages, source: source, displayLink: displayLink, layerRead: layerRead, at: sampleTime)
     }
 
     private func removeSpaceScrollAnimation(_ view: NSView) {
@@ -2711,9 +2719,11 @@ public final class SidebarView: NSView {
                 "draw_count": row.drawCount, "last_drawn_space": row.lastDrawnSpace as Any? ?? NSNull()]
     }
 
-    public var checkSpaceWheelMotionConditions: [String: Bool] {
-        guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion"), let trace = wheelMotionTrace else { return [:] }
-        return trace.conditions
+    public var checkSpaceWheelMotionResult: (conditions: [String: Bool], inconclusive: Set<String>) {
+        guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion"), let trace = wheelMotionTrace else {
+            return ([:], [])
+        }
+        return (trace.conditions, trace.inconclusive)
     }
 
     private var libraryPageOrigin: Double { Double(-1 - scrollPageIndex) * spacePagePitch }
@@ -2785,6 +2795,7 @@ public final class SidebarView: NSView {
                 ?? attachScrollPreview(at: index)
             preview.superview?.frame = scrollPreviewFrame(at: index)
             layoutScrollPreview(preview, reveal: true)
+            preview.refreshRowColors()
             traceSpaceWheelMotion("idle-preview-end", detail: "index=\(index)")
         }
         return false
@@ -2823,10 +2834,13 @@ public final class SidebarView: NSView {
         return preview
     }
 
-    private func prepareScrollPages(offset: Double, departingIndex: Int? = nil) {
+    private func prepareScrollPages(offset: Double, departingIndex: Int? = nil, following: Bool = false) {
         traceSpaceWheelMotion("prepareScrollPages")
         defer { traceSpaceWheelMotion("prepareScrollPages-end") }
-        guard !spaceViewport.bounds.isEmpty, spacePagePitch > 0 else { return }
+        guard !spaceViewport.bounds.isEmpty, spacePagePitch > 0 else {
+            if following { refreshLook(offset: offset, sampling: true) }
+            return
+        }
         let libraryX = libraryPageOrigin + offset
         if !libraryOpen && libraryX > -spacePagePitch && libraryX < spacePagePitch {
             if library.isHidden || library.superview == nil { libraryLookSpaceID = snapshotSpace?.id }
@@ -2841,9 +2855,12 @@ public final class SidebarView: NSView {
         let visible = Int(floor(position))...Int(ceil(position))
         let neighbours = (scrollPageIndex - 1)...(scrollPageIndex + 1)
         removeScrollPreviews(except: Set(visible).union(neighbours))
+        if following { refreshLook(offset: offset, sampling: true) }
         for index in visible where snapshot.spaces.indices.contains(index) && index != spaceIndex {
             guard !scrollPreviews.contains(where: { $0.spaceIndex == index }) else { continue }
-            layoutScrollPreview(attachScrollPreview(at: index), reveal: index != departingIndex)
+            let preview = attachScrollPreview(at: index)
+            layoutScrollPreview(preview, reveal: index != departingIndex)
+            if following { preview.refreshRowColors() }
         }
     }
 
@@ -2858,6 +2875,7 @@ public final class SidebarView: NSView {
         traceSpaceWheelMotion("preview-source", detail: prepared == nil ? "cold" : "prepared")
         let preview = scrollPreview(prepared, index: index, focused: previewFocus(in: space),
                                     frame: spaceViewport.convert(bounds, from: self))
+        if workCountsForCheck != nil { preview.workCountsForCheck = .init() }
         preview.wantsLayer = true
         preview.setAccessibilityHidden(true)
         // Why not park with a layer transform: AppKit can resynchronize the backing layer to the view's frame.
@@ -2884,7 +2902,7 @@ public final class SidebarView: NSView {
         traceSpaceWheelMotion("preview-ready", detail: "index=\(preview.spaceIndex)")
     }
 
-    func refreshLook(offset: Double = 0) {
+    func refreshLook(offset: Double = 0, sampling: Bool = false) {
         traceSpaceWheelMotion("refreshLook")
         defer { traceSpaceWheelMotion("refreshLook-end") }
         let accent = SpaceAccent.resolve(snapshotSpace?.look, privateWindow: privateWindow)
@@ -2903,7 +2921,7 @@ public final class SidebarView: NSView {
         guard let onLookChanged else { return }
         // U26f: a private window is always dark, whatever its space's look (it has none).
         if privateWindow {
-            onLookChanged(Self.privateLook, Self.privateLook, 0)
+            onLookChanged(Self.privateLook, Self.privateLook, 0, sampling)
             return
         }
         let position = Double(scrollPageIndex) - (spacePagePitch > 0 ? offset / spacePagePitch : 0)
@@ -2914,13 +2932,14 @@ public final class SidebarView: NSView {
             return (snapshot.spaces.first { $0.id == id } ?? snapshotSpace)?.look
         }
         let fraction = position - Double(lower)
-        onLookChanged(look(at: lower), look(at: fraction == 0 ? lower : lower + 1), fraction)
+        onLookChanged(look(at: lower), look(at: fraction == 0 ? lower : lower + 1), fraction, sampling)
     }
 
-    func updateDockSelection(offset: Double = 0) {
+    func updateDockSelection(offset: Double = 0, sampling: Bool = false) {
         let position = CGFloat(scrollPageIndex) - (spacePagePitch > 0 ? CGFloat(offset / spacePagePitch) : 0)
-        dock.selectionPosition = position
+        dock.updateSelection(at: position, sampling: sampling)
         let fraction = max(0, 1 - abs(position + 1))
+        if sampling, fraction == 0, libraryOpenFraction == 0 { return }
         libraryOpenFraction = fraction
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2957,8 +2976,8 @@ public final class SidebarView: NSView {
 
     @objc private func sampleLook() {
         let offset = pagePresentationOffset
-        refreshLook(offset: offset)
-        updateDockSelection(offset: offset)
+        refreshLook(offset: offset, sampling: true)
+        updateDockSelection(offset: offset, sampling: true)
     }
 
     // Check hook: the sampler above runs from a display link, which delivers no callbacks on a VM
@@ -2986,10 +3005,8 @@ public final class SidebarView: NSView {
 
     private func settleScroll(from offset: Double, switched: Bool, wheel: Bool = false) {
         traceSpaceWheelMotion("settleScroll", detail: "from=\(offset) to=0 switched=\(switched)")
-        if !wheel {
-            refreshLook(offset: offset)
-            updateDockSelection(offset: offset)
-        }
+        refreshLook(offset: offset)
+        updateDockSelection(offset: offset)
         lookSampling?.invalidate()
         if window != nil {
             lookSampling = displayLink(target: self, selector: #selector(sampleLook))
@@ -3009,20 +3026,27 @@ public final class SidebarView: NSView {
             }
         }
         let start = CACurrentMediaTime()
-        if wheel { wheelMotionTrace?.animationStarted(from: offset, pitch: spacePagePitch, at: start) }
-        for (view, origin) in scrollPages {
+        for (index, (view, origin)) in scrollPages.enumerated() {
+            guard let layer = view.layer else { continue }
             let spring = CASpringAnimation(keyPath: "transform.translation.x")
             spring.mass = 1
             spring.stiffness = omega * omega
             spring.damping = 2 * damping * omega
             spring.duration = spring.settlingDuration
+            if wheel, index == 0 {
+                wheelMotionTrace?.animationStarted(from: offset, response: response, damping: Double(damping),
+                                                   duration: spring.duration,
+                                                   scale: Double(window?.backingScaleFactor ?? 1), at: start)
+            }
             spring.fillMode = .both
             spring.isRemovedOnCompletion = false
             spring.fromValue = origin + offset
             spring.toValue = origin
+            // Why not use the default wheel start: Core Animation would start on its next update.
+            if wheel { spring.beginTime = layer.convertTime(start, from: nil) }
             // Why not use the wheel's landing transform: a model read could jump ahead of the spring.
-            view.layer?.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
-            view.layer?.add(spring, forKey: "space.scroll")
+            layer.transform = CATransform3DMakeTranslation(origin + (wheel ? offset : 0), 0, 0)
+            layer.add(spring, forKey: "space.scroll")
         }
         CATransaction.commit()
         traceSpaceWheelMotion("spring-committed")
@@ -3657,7 +3681,7 @@ extension SidebarView: NSMenuDelegate {
         return item
     }
 
-    private func moveItem(_ row: Row) -> NSMenuItem {
+    private func moveItem(_ row: Row, allowsNewSpace: Bool = false) -> NSMenuItem {
         let item = NSMenuItem(title: "Move to", action: nil, keyEquivalent: "")
         let targets = snapshot.spaces.filter { $0.profileKey == snapshotSpace?.profileKey && $0.id != snapshotSpace?.id }
         let menu = NSMenu()
@@ -3671,8 +3695,17 @@ extension SidebarView: NSMenuDelegate {
                 self.menuMove(row.id, container: container, index: index)
             })
         }
+        if allowsNewSpace {
+            menu.addItem(SidebarMenuItem("New Space…", enabled: onCreateSpace != nil && onMove != nil) { [weak self] in
+                guard let self, self.onCreateSpace != nil, self.onMove != nil,
+                      let space = self.snapshotSpace,
+                      space.today.contains(where: { $0.id == row.id && $0.parentId == space.todayId }) else { return }
+                self.tabForNewSpace = row.id
+                self.setCreateSpaceOpen(true)
+            })
+        }
         item.submenu = menu
-        item.isEnabled = !targets.isEmpty
+        item.isEnabled = !menu.items.isEmpty
         return item
     }
 
@@ -3684,8 +3717,53 @@ extension SidebarView: NSMenuDelegate {
             return itemMenu([copyItem(row), renameItem(row), addSplitViewItem(row),
                              SidebarMenuItem("Close Tab") { [weak self] in self?.onClose?(row.id) }])
         }
-        return itemMenu([copyItem(row), renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row),
-                  SidebarMenuItem("Archive Tab") { [weak self] in self?.onArchive?(row.id) }])
+        let url = row.url.flatMap { URL(string: $0) }.flatMap { $0.scheme == nil ? nil : $0 }
+        let share = SidebarMenuItem("Share", enabled: url != nil) { [weak self] in
+            guard let self, let url else { return }
+            let anchor = self.rowViews[row.id] as NSView? ?? self
+            let link: Any = url.isFileURL ? url.absoluteString as Any : url
+            NSSharingServicePicker(items: [link]).show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxX)
+        }
+        return itemMenu([copyItem(row), share, renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row, allowsNewSpace: true),
+                         SidebarMenuItem("Archive Tab") { [weak self] in self?.onArchive?(row.id) },
+                         SidebarMenuItem("Archive Tabs Below", enabled: !todayTabsBelow(row.id).isEmpty) { [weak self] in
+                             guard let self else { return }
+                             for id in self.todayTabsBelow(row.id).reversed() { self.onArchive?(id) }
+                         }])
+    }
+
+    private func todayTabsBelow(_ id: String) -> [String] {
+        guard let space = snapshotSpace,
+              let index = space.today.firstIndex(where: { $0.id == id && $0.parentId == space.todayId }) else { return [] }
+        return space.today.dropFirst(index + 1).filter { $0.parentId == space.todayId && ($0.kind == .tab || $0.kind == .split) }.map(\.id)
+    }
+
+    private func editPinnedPage(_ row: Row, value: String, error: String? = nil) {
+        guard let window, let resolvePinnedPageURL else { return }
+        let alert = NSAlert()
+        alert.messageText = "Edit Pinned Page"
+        alert.informativeText = error ?? "Change the URL this tab opens when loaded from its pin."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = value
+        field.setAccessibilityLabel("Pinned page URL")
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Save").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { [weak self] result in
+            guard result == .alertFirstButtonReturn else { return }
+            let value = field.stringValue
+            resolvePinnedPageURL(value) { [weak self] result in
+                switch result {
+                case .success(let url?):
+                    if url != row.url { self?.performEdit(.setPinnedURL(id: row.id, url: url)) }
+                case .success(nil):
+                    self?.editPinnedPage(row, value: value, error: "Enter a page address, such as example.com.")
+                case .failure:
+                    self?.editPinnedPage(row, value: value, error: "The page address couldn’t be checked. Try again.")
+                }
+            }
+        }
     }
 
     func pinnedMenu(row: Row) -> NSMenu {
@@ -3698,7 +3776,11 @@ extension SidebarView: NSMenuDelegate {
             if archives { self.onArchive?(id) } else { self.onClose?(id) }
         }
         close.identifier = NSUserInterfaceItemIdentifier("close_tab")
-        return itemMenu([copyItem(row), renameItem(row), duplicateItem(row), addSplitViewItem(row), moveItem(row), close,
+        let editPage = SidebarMenuItem("Edit Pinned Page", enabled: row.url != nil) { [weak self] in
+            guard let value = row.url else { return }
+            self?.editPinnedPage(row, value: value)
+        }
+        return itemMenu([copyItem(row), renameItem(row), duplicateItem(row), addSplitViewItem(row), editPage, moveItem(row), close,
                          SidebarMenuItem("Remove Pin") { [weak self] in
                              guard let self, let container = self.snapshotSpace?.todayId else { return }
                              self.menuMove(row.id, container: container, index: 0)

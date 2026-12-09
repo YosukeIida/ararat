@@ -82,13 +82,15 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         public let muted: Bool
         public let canGoBack: Bool
         public let canGoForward: Bool
+        public let currentURL: String?
 
-        public init(loading: Bool, audible: Bool, muted: Bool, canGoBack: Bool, canGoForward: Bool) {
+        public init(loading: Bool, audible: Bool, muted: Bool, canGoBack: Bool, canGoForward: Bool, currentURL: String? = nil) {
             self.loading = loading
             self.audible = audible
             self.muted = muted
             self.canGoBack = canGoBack
             self.canGoForward = canGoForward
+            self.currentURL = currentURL
         }
     }
     public private(set) var rowStates: [String: RowState] = [:]
@@ -163,6 +165,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public var onPageFullscreenChanged: (@MainActor (Bool) -> Void)?
     public var onWindowFullscreenChanged: (@MainActor (Bool) -> Void)?
     public var onWorkspaceCommand: (@MainActor (String) -> Void)?
+    public var onTabSwitcherKeyEquivalent: (@MainActor (NSEvent) -> Bool)?
     public var onFindBar: (@MainActor ([String: Any]) -> Void)?
     public var findBarHasFocus: (@MainActor () -> Bool)?
     public var onFindPageRect: (@MainActor (NSRect) -> Void)?
@@ -597,6 +600,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         MainActor.assumeIsolated { onPeekStateChanged?() }
     }
 
+    public func windowHost(_ host: any ARWindowHostAPI, performTabSwitcherKeyEquivalent event: NSEvent) -> Bool {
+        MainActor.assumeIsolated { onTabSwitcherKeyEquivalent?(event) == true }
+    }
+
     public func windowHost(_ host: any ARWindowHostAPI, updateFindBar state: [String: Any]) {
         MainActor.assumeIsolated { onFindBar?(state) }
     }
@@ -648,7 +655,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         // U25d S4/SF1: the split this window is drawing right now, read before anything clears it.
         // A member of *that* split is never taken alone here: the window already lays the split out.
         let drawing = displayedSplit?.id
-        let space = queue.sync { store?.snapshot(windowId: windowID).shownSpaceId }
+        let space = queue.sync { store?.shownSpace(windowId: windowID) }
         if restoring == nil, let request = selectionRequest, request.item == id, request.space == space, request.url == url, !request.restoring {
             if CommandLine.arguments.contains(where: { $0 == "--ararat-check=split-commands" || $0 == "--ararat-screen=split-commands" }) {
                 FileHandle.standardError.write(Data("ararat-trace: selection-request item=\(id) pending_whole_split=\(request.wholeSplit) whole_split=\(wholeSplit) action=\(request.wholeSplit == wholeSplit ? "coalesced" : "deferred")\n".utf8))
@@ -658,7 +665,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 tracePrivate("select coalesced item=\(id) pending_whole_split=\(request.wholeSplit) whole_split=\(wholeSplit) generation=\(request.generation) command=\(request.command ?? "nil") resolved=\(request.resolved) activated=\(request.activated)")
             } else {
                 deferredSelection = { [weak self] in
-                    guard let self, self.queue.sync(execute: { self.store?.snapshot(windowId: self.windowID).shownSpaceId == space }) else { return }
+                    guard let self, self.queue.sync(execute: { self.store?.shownSpace(windowId: self.windowID) == space }) else { return }
                     self.select(id: id, url: url, wholeSplit: wholeSplit, source: source, line: line)
                 }
             }
@@ -742,7 +749,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                         guard !self.selectionClosed, let host = self.host, !host.isClosing(), !host.isClosingAll(),
                               self.selectionGeneration == generation,
                               self.queue.sync(execute: {
-                                  self.store?.snapshot(windowId: self.windowID).shownSpaceId == selectedSpace &&
+                                  self.store?.shownSpace(windowId: self.windowID) == selectedSpace &&
                                   (restoring == nil || self.store?.restorationCandidate(windowId: self.windowID) == restoring)
                               }) else {
                             self.tracePrivate("select cancel registered item=\(id) generation=\(generation) currentGeneration=\(self.selectionGeneration) command=\(command.id)")
@@ -1313,7 +1320,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                                           opener: opener as? String, navigated: navigated, url: url as? String, title: title as? String))
                 if let item = item as? String {
                     if crashed { crashedItems.insert(item) }
-                    rowStates[item] = RowState(loading: tab["loading"] as? Bool ?? false, audible: tab["audible"] as? Bool ?? false, muted: tab["muted"] as? Bool ?? false, canGoBack: tab["canGoBack"] as? Bool ?? false, canGoForward: tab["canGoForward"] as? Bool ?? false)
+                    rowStates[item] = RowState(loading: tab["loading"] as? Bool ?? false, audible: tab["audible"] as? Bool ?? false, muted: tab["muted"] as? Bool ?? false, canGoBack: tab["canGoBack"] as? Bool ?? false, canGoForward: tab["canGoForward"] as? Bool ?? false, currentURL: url as? String)
                 }
                 if navigated { navigatedLives.insert(live) }
             }
@@ -1896,7 +1903,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         tracePrivate("background attempt item=\(item) live=\(live) generation=\(selectionGeneration) expected=\(context.generation) active=\(host?.activeItemId() ?? "nil")")
         guard selectionGeneration == context.generation, let host, !host.isClosing(), !host.isClosingAll(),
               host.profileDirectory() == context.profile,
-              queue.sync(execute: { store?.liveTab(item: item) == live && store?.snapshot(windowId: windowID).shownSpaceId == context.space }) else {
+              queue.sync(execute: { store?.liveTab(item: item) == live && store?.shownSpace(windowId: windowID) == context.space }) else {
             tracePrivate("background guard failed item=\(item) live=\(live)"); session.cancelTransfer(live, destination: windowID); restoringSplitMoves.remove(live); maybeFinishCrashRecovery(); return
         }
         if tab(live) != nil { restoringSplitMoves.remove(live); maybeFinishCrashRecovery(); return }
@@ -2053,7 +2060,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
               !current.isClosing(), !current.isClosingAll(),
               selection.map({ context in
                   self.selectionGeneration == context.generation && current.profileDirectory() == context.profile &&
-                  self.queue.sync { self.store?.snapshot(windowId: self.windowID).shownSpaceId == context.space }
+                  self.queue.sync { self.store?.shownSpace(windowId: self.windowID) == context.space }
               }) ?? true,
               queue.sync(execute: {
                   guard let store = self.store, store.liveTab(item: command.item) == live,

@@ -109,6 +109,11 @@ final class PeekCheck {
                 runtime.peek.checkPresented?.liveId == live && runtime.peek.checkPresented?.title == formAndScroll + ":1"
             }
             conditions["retained_form_and_scroll"] = true
+            try await waitForFocus("retained Peek focused before click", tab: { sourceTab }) {
+                guard let view = runtime.peek.checkPresented?.view,
+                      let responder = window.firstResponder as? NSView else { return false }
+                return responder === view || responder.isDescendant(of: view)
+            }
             try click(runtime.peek.checkPresented?.view, y: 25, trace: "retained Peek input")
             try await wait("retained Peek input received mouse-down") { runtime.peek.checkPresented?.title == formAndScroll + ":2" }
             conditions["retained_peek_input_mouse_down"] = true

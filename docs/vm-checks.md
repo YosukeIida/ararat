@@ -45,70 +45,28 @@ colors in order. A frozen display stops the suite even if SSH works.
 Host-side capture requires no Screen Recording permission. Run with
 `--self-test` to verify frame detection and failure reporting without a guest.
 
-`guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
-with `ararat-test-sign`. Stage `vm-run-in-console.sh` beside
-`vm-local-network-setup.sh`. From SSH, start each guest runner with
-`bash vm-run-in-console.sh TIMEOUT_SECONDS /bin/zsh RUNNER [ARGS...]`. The
-temporary LaunchAgent starts the runner in the console session and
-returns its output and exit status. This keeps screen capture initiated by
-the runner out of the SSH process tree.
+The runners `guest-u16matrix.sh` and `guest-exitchecks.sh` are not in this
+repository; they live in `~/.config/herdr-agent-team/ararat/design/vm/`. Start
+each from SSH through `vm-run-in-console.sh`, staged beside
+`vm-local-network-setup.sh`: `osascript` and `open` under SSH can prompt for
+screen access on behalf of `sshd-session`. Rebuild and reinstall the helper
+from step 1 when updating an existing guest. When the gate stops on a system
+alert, dismiss it in the guest console before retrying. An immediate rerun
+with the same build after the helper answers a live alert remains unverified.
 
-Each runner invokes the staged `vm-local-network-setup.sh` before starting
-checks. The helper launches the staged app with a scratch profile,
-workspace and mock keychain, opens a URL on the guest's gateway and quits
-the setup instance when done.
+The host runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/`
+uses `~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
+extracts results into the requested host output directory. Its `EXIT` trap
+removes `stage-<run>.tar`, `res-<run>.tar`, and the temporary
+`.scratch/ararat-bundle.*` bundle, including when transfer or extraction fails.
+Archives can remain in the share if the runner stops before the trap runs.
+Under plan B, `vm-unit.sh stop <unit>` will remove the unit's leftover files
+from the share. Guest staging and temporary files stay on the guest disk.
 
-The signed helper inspects the on-screen windows at the start of the gate
-and again after a probe. The gate uses the same console wrapper to launch
-the helper through LaunchServices. Both `osascript` and `open` under SSH
-can prompt for screen access on behalf of `sshd-session`. Rebuild and
-reinstall the helper from step 1 when updating an existing guest.
-
-The gate requires `lume` on the active console. It stops the suite when it finds a window owned by
-`UserNotificationCenter`, `CoreServicesUIAgent` or the Command Line Tools
-installer. It reports the owner and title, using `unavailable` when macOS
-withholds the title. Dismiss the alert in the guest console before retrying.
-For an additional check before or after a case, run
-`bash vm-local-network-setup.sh --check-alerts` as `lume`, from the guest
-console or over SSH.
-
-The setup probe and VM check launches pass
-`--disable-features=SystemNotifications` to keep Chromium's native
-notification setup out of the guest checks.
-
-After checking the screen, the gate reads the Mach-O UUID of the staged
-bundle's main executable. A UUID with a valid record needs no new probe. For
-an unrecorded UUID, the gate requires one of these observations from the
-current run.
-
-1. The helper presses **Don't Allow** and sees the English Ararat alert close.
-2. The live log shows `nehelper` receiving the UUID for `net.iodine2.ararat`
-   and applying the saved denial on the same thread.
-3. The guest gateway returns a TCP SYN-ACK or RST-ACK that matches the probe's
-   SYN to the port chosen for this launch. The helper reports no alert, and the
-   live log contains no Ararat alert between the run's start and finish markers.
-
-The third condition uses `tcpdump` on the guest's IPv4 default-route interface.
-The default Lume test account uses the same `sudo -S` convention as the VM
-runner. If capture is unavailable, the first two conditions still apply.
-An observed alert without a confirmed response fails the gate. The gate also
-fails if it lacks fresh evidence for an unrecorded UUID or if the record is
-unreadable, malformed, or owned by another user. The console user must also own
-the record directory, which must lack group and other write permissions.
-
-On December 4, 2026, the Chromium 158 `out/Dev` probe received TCP resets
-from the gateway in `ararat-test`. Local Network privacy did not mediate that
-probe. The capture showed neither an Ararat `nehelper` event nor an alert.
-The reason remains unexplained.
-
-In `ararat-test` on macOS 26.4, the same build passed on a saved-denial message
-once. Later runs hit the UUID cache without another denial message, and the
-first run after a guest reboot also produced no new evidence. The gate saves
-one record per verified UUID in the guest user's
-`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`. This keeps the
-records on the same guest disk as `nehelper`'s system UUID cache under
-`/Library/Preferences/` and lets the console user write them without elevation.
-Recreating the guest from a clean image discards both.
+The gate keeps one record per verified executable UUID in the guest user's
+`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`, on the same
+guest disk as `nehelper`'s UUID cache; recreating the guest from a clean image
+discards both.
 
 Each record contains the UUID on its first line and the evidence on
 its second line. A manual recovery record has a third line, `Source: /absolute/guest/path`,
@@ -134,6 +92,46 @@ records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
 
+### Full VM gate criteria
+
+A full VM gate requires `0 missing` and a pass for every applicable check.
+
+The wheel checks report a **presentation-layer approximation** of the spring.
+They corroborate the intended refresh cadence with the window's
+`CADisplayLink` timestamps and sample Core Animation presentation offsets.
+Jump limits use the spring's expected displacement over each observed
+interval, allowing one refresh period of timing uncertainty at each endpoint.
+At onset, an observed slot that exactly matches the presentation value
+sampled before the spring transaction was submitted is treated as pre-start.
+The check assumes this slot still shows the old frame. A one-slot flash of
+the destination space at rest would produce the same sample. The check accepts
+this ambiguity because content, geometry, and the spring share a single
+Core Animation commit (`0ec11afd`).
+At most one onset slot can use that value. The next slot must be observed
+and show movement. The pre-start observation is excluded from the jump and
+monotone-approach checks. A missing required slot makes the outcome inconclusive
+when no other condition fails. Repeat an inconclusive check once per case per
+full gate. A second inconclusive result counts as a failure.
+
+The wheel trace reports `first_moving_slot_ms`, the time from spring start to
+the first refresh slot that satisfies the onset movement check. The value is
+`null` when that check does not pass. The timing is report-only.
+
+The check reports suspected hitches as `report_only_conditions.no_hitch`.
+The candidate flagged 2 of 68 switches and develop flagged 0 of 60.
+In each flagged switch, two consecutive callbacks 126–153 ms into the spring
+showed about 0.35 pt of movement against at least 6 pt expected, followed by
+a larger step. These samples measure the presentation layer. Open a
+follow-up unit if `no_hitch` is false in more than 1 of 10 full-gate runs
+of either wheel case.
+
+ScreenCaptureKit is an optional report-only diagnostic. Pass
+`--ararat-wheel-skip-drawn-capture` to omit it from timing runs.
+
+Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
+engine. For a release engine, report this case as `engine-inapplicable`
+and exclude it from the failure count.
+
 ## Link Peek
 
 Run `--ararat-screen=peek` from the guest console with a fresh scratch
@@ -154,7 +152,8 @@ typing. It checks the same live page and strip identity after promotion, then
 verifies another mouse-down in the promoted tab. The check also covers promotion
 during a pending load, rollback after a source close, form
 and scroll retention, source focus, source archive, and normal and private
-history. It resizes the window with Peek open, verifies that the veil consumes
+history. Returning to the source tab must focus the retained Peek before the next click.
+It resizes the window with Peek open, verifies that the veil consumes
 a click outside the preview, and checks the floating sidebar, command bar,
 and Find above Peek. C1 also checks that the veil covers both panes of a split.
 
@@ -196,23 +195,23 @@ On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
 
-## Live-alert verification
+## Tab focus
 
-On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),
-`nehelper` displayed a Local Network alert for the signed dev bundle. The
-helper chose **Don't Allow**, the alert closed, and the gate exited 0.
-This run is the verification of the helper's response to a live alert.
-The log timestamp is in UTC.
+`screen-keyboard` checks that the successor tab's renderer gains focus after
+closing the active tab. The check waits for focus before requesting fullscreen.
+`screen-split-focus` checks that typing reaches the newly selected pane after a
+sidebar selection and after closing a command panel that stayed key during the switch.
 
-```text
-2026-12-03 04:55:41.564 I  nehelper[227:5a1e] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground
-Local Network gate passed: helper chose Don’t Allow.
-```
+For the interactive check, open two pages with autofocus inputs. Switch tabs
+and type without clicking the page. Return to the first tab and verify that
+typing resumes in its input. Repeat in a private window. In Little Window,
+open a page with an autofocus input and verify that it accepts typing on arrival.
 
-The current guest has applied a saved denial for some new UUIDs and displayed
-an alert for another. Design accepted the recorded alert response as verification
-and skipped the fresh-guest test. An immediate rerun with the same build after
-the helper answers remains unverified.
+Switch the selected tab while the Find bar owns the keyboard and verify that
+typing still edits the Find query. Repeat with the command bar and with the
+sidebar URL button's Edit URL mode. While each editor is open, keep it open
+across the switch and verify that the next keystroke reaches that editor.
+Dismiss the panel and verify that subsequent typing reaches the selected page.
 
 ## Safe Storage startup
 
@@ -236,3 +235,9 @@ Press **Retry** and confirm the alert returns after a fresh startup attempt.
 Press **Esc** to activate **Quit** and confirm a clean exit without a browser
 window. The mock denies every attempt in this run. Omit `--alert` for the
 unattended check.
+
+## Preview notification branding
+
+Run `uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>` on the built bundle. This checks display names, icon bytes, localized usage descriptions, and the branded resource IDs in the English and Japanese locale packs.
+
+For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in `ararat-test`. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.

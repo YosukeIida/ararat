@@ -550,21 +550,18 @@ public final class SettingsCheckProbe: NSObject {
 
     // MARK: pixels
 
-    /// Reads the greys the content view's cached bitmap holds at `points`, top-down in the
-    /// content's coordinates. `nil` entries mean the read failed, so the caller decides whether
-    /// to retry.
-    public func greys(at points: [NSPoint]) -> [Int?] {
-        guard let content, !content.bounds.isEmpty,
-              let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
-            return points.map { _ in nil }
-        }
-        content.cacheDisplay(in: content.bounds, to: bitmap)
-        let scale = CGFloat(bitmap.pixelsWide) / max(1, content.bounds.width)
+    /// Samples a shadowless window capture at points in the markers' top-down content coordinates.
+    public func greys(at points: [NSPoint], in bitmap: NSBitmapImageRep) -> [Int?] {
+        guard let content, !window.frame.isEmpty else { return points.map { _ in nil } }
+        let frame = window.frame
+        let contentFrame = window.convertToScreen(content.convert(content.bounds, to: nil))
+        let scaleX = CGFloat(bitmap.pixelsWide) / frame.width
+        let scaleY = CGFloat(bitmap.pixelsHigh) / frame.height
         return points.map { point in
-            let px = Int(point.x * scale)
-            let py = Int(point.y * scale)
-            guard px >= 0, py >= 0, px < bitmap.pixelsWide, py < bitmap.pixelsHigh else { return nil }
-            return bitmap.colorAt(x: px, y: py)?.usingColorSpace(.deviceGray).map { Int(($0.whiteComponent * 255).rounded()) }
+            let x = (contentFrame.minX - frame.minX + point.x) * scaleX
+            let y = (frame.maxY - contentFrame.maxY + point.y) * scaleY
+            guard x >= 0, y >= 0, x < CGFloat(bitmap.pixelsWide), y < CGFloat(bitmap.pixelsHigh) else { return nil }
+            return bitmap.colorAt(x: Int(x), y: Int(y))?.usingColorSpace(.deviceGray).map { Int(($0.whiteComponent * 255).rounded()) }
         }
     }
 

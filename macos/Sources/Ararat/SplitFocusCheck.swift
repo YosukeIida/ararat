@@ -2,6 +2,7 @@ import AppKit
 import AraratEngineAPI
 import AraratKit
 import AraratUI
+import ObjectiveC.runtime
 
 @MainActor
 final class SplitFocusCheck {
@@ -18,6 +19,7 @@ final class SplitFocusCheck {
   var observations: [[String: String]] = []
   static let nextKey = KeyCombination(key: "\u{F703}", command: true, control: false, option: true, shift: true)
   static let previousKey = KeyCombination(key: "\u{F702}", command: true, control: false, option: true, shift: true)
+  static let routes: [(String, ARPaneKeyCheckRoute)] = [("pre", .pre), ("post", .post), ("redispatch", .redispatch)]
   func mark(_ name: String, _ value: Bool = true) {
     conditions[name] = value
     FileHandle.standardError.write(Data("ararat-trace: split-focus \(name)=\(value)\n".utf8))
@@ -28,9 +30,49 @@ final class SplitFocusCheck {
     waitCount += 1
   }
   func diagnostics(screen: Bool) -> [String: Any] {
-    let required = Self.names + (screen ? ["capture_a", "capture_b", "capture_frozen", "capture_release"] : [])
+    let required = Self.names + (screen ? ["sidebar_pane_input", "command_panel_pane_input", "capture_a", "capture_b", "capture_frozen", "capture_release"]
+      : Self.routes.flatMap { ["single_\($0.0)", "split_\($0.0)"] })
     return ["conditions": Dictionary(uniqueKeysWithValues: required.map { ($0, conditions[$0] == true) }),
             "failed_conditions": required.filter { conditions[$0] != true }, "wait": waitName, "images": images, "presses": presses, "observations": observations]
+  }
+
+  func checkPaneKeyRoutes(_ host: any ARWindowHostAPI, adapter: EngineAdapter, split: Bool) {
+    let name = "focus_next_pane"
+    let window = host.window()
+    // Control–Page Down produces Chromium's next-tab command even when the pane shortcut is unbound from it.
+    let probe = KeyCombination(key: "\u{F72D}", command: false, control: true, option: false, shift: false)
+    guard let item = NSApp.mainMenu?.item(withTag: 57323)?.submenu?.items.first(where: { $0.identifier?.rawValue == name }),
+          let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .function],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: probe.key, charactersIgnoringModifiers: probe.key, isARepeat: false, keyCode: 121),
+          let unrelated = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: event.timestamp, windowNumber: window.windowNumber, context: nil,
+            characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38),
+          let method = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.currentEvent)) else { return }
+    let getter: @convention(block) (NSApplication) -> NSEvent = { _ in unrelated }
+    let implementation = imp_implementationWithBlock(getter)
+    let previous = method_setImplementation(method, implementation)
+    let handler = adapter.onWorkspaceCommand
+    var commands: [String] = []
+    adapter.onWorkspaceCommand = { commands.append($0) }
+    defer {
+      adapter.onWorkspaceCommand = handler
+      method_setImplementation(method, previous)
+      imp_removeBlock(implementation)
+      KeyBindingsModel.setCoreMenuShortcut(Self.nextKey, on: item)
+      item.menu?.update()
+    }
+    guard NSApp.currentEvent === unrelated else { return }
+    for (label, route) in Self.routes {
+      commands.removeAll()
+      KeyBindingsModel.setCoreMenuShortcut(Self.nextKey, on: item)
+      let unmatched = host.checkPaneKeyEquivalent(event, route: route) && commands.isEmpty
+      commands.removeAll()
+      KeyBindingsModel.setCoreMenuShortcut(probe, on: item)
+      item.isEnabled = !split
+      let handled = host.checkPaneKeyEquivalent(event, route: route)
+      mark("\(split ? "split" : "single")_\(label)", unmatched && handled && item.isEnabled == split && commands == (split ? [name] : []))
+    }
   }
 }
 
@@ -103,6 +145,7 @@ extension Runtime {
       guard let id = browserCheckSeedID, snapshot.selectedId == id, host.activeItemId() == id,
             tabs.contains(where: { $0.itemId == id && !$0.isLoading }) else { wait("single active"); return }
       check.mark("single_no_ring", state.ring == nil)
+      if !screen { check.checkPaneKeyRoutes(host, adapter: adapter, split: false) }
       select("close-split-a", next: 2)
     case 2:
       guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a",
@@ -112,7 +155,7 @@ extension Runtime {
       capture("a")
       check.mark("gap", state.dividers.count == 1 && abs(state.dividers[0].width - 10) < 0.01)
       check.mark("divider_edges", state.dividerEdgesHit)
-      host.checkNavigate("http://127.0.0.1:\(port)/search", disposition: "current")
+      host.checkNavigate("http://127.0.0.1:\(port)/\(screen ? "split-keyboard" : "search")", disposition: "current")
       browserCheckPhase = 3
     case 3:
       guard let tab = tabs.first(where: { $0.itemId == "close-split-a" }), tab.url.hasPrefix("http://127.0.0.1:"), !tab.isLoading else { wait("navigate a"); return }
@@ -141,7 +184,57 @@ extension Runtime {
       capture("b")
       guard let page = tabs.first(where: { $0.itemId == "close-split-b" })?.view,
             let responder = window.firstResponder as? NSView, responder === page || responder.isDescendant(of: page) else { wait("page first responder"); return }
+      if screen {
+        guard let target = tabs.first(where: { $0.itemId == "close-split-a" }) else { fail("missing pane A"); return }
+        adapter.select(id: "close-split-a", url: target.url, wholeSplit: false)
+        browserCheckPhase = 70
+        return
+      }
+      check.checkPaneKeyRoutes(host, adapter: adapter, split: true)
       key(true); browserCheckPhase = 8
+    case 70:
+      guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a",
+            CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("sidebar select a"); return }
+      keyboardSend(host, command: "", key: "j", code: 38, flags: [], screen: true)
+      browserCheckPhase = 71
+    case 71:
+      guard tabs.first(where: { $0.itemId == "close-split-a" })?.title == "Split input: j" else { wait("typing in pane a"); return }
+      check.mark("sidebar_pane_input")
+      guard let target = tabs.first(where: { $0.itemId == "close-split-b" }) else { fail("missing pane B"); return }
+      adapter.select(id: "close-split-b", url: target.url, wholeSplit: false)
+      browserCheckPhase = 72
+    case 72:
+      guard snapshot.selectedId == "close-split-b", host.activeItemId() == "close-split-b" else { wait("sidebar select b"); return }
+      if check.conditions["command_panel_pane_input"] != true {
+        guard let page = tabs.first(where: { $0.itemId == "close-split-b" })?.view,
+              let responder = window.firstResponder as? NSView, responder === page || responder.isDescendant(of: page) else { wait("pane b first responder"); return }
+        openCommandBar(.newTab)
+        browserCheckPhase = 73
+        return
+      }
+      key(true); browserCheckPhase = 8
+    case 73:
+      guard let presenter = commandPresenter, let target = tabs.first(where: { $0.itemId == "close-split-a" }) else { fail("open command panel for pane A"); return }
+      guard presenter.panel.isKeyWindow else { wait("command panel key"); return }
+      // The controller normally closes the panel before dispatching a suggestion.
+      presenter.onCommit(Suggestion(title: target.title, subtitle: "", url: target.url, key: nil,
+                                    target: .tab(id: "close-split-a", spaceId: nil), score: 0), .newTab, false)
+      browserCheckPhase = 74
+    case 74:
+      guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a" else { wait("command panel select a"); return }
+      guard commandPresenter?.panel.isKeyWindow == true else { fail("command panel lost key during pane switch"); return }
+      keyboardSend(host, command: "", key: "\u{1b}", code: 53, flags: [], screen: true)
+      browserCheckPhase = 75
+    case 75:
+      guard commandPresenter == nil, CheckWindowWait.keyWindowReady(window.isKeyWindow) else { wait("close command panel"); return }
+      keyboardSend(host, command: "", key: "k", code: 40, flags: [], screen: true)
+      browserCheckPhase = 76
+    case 76:
+      guard tabs.first(where: { $0.itemId == "close-split-a" })?.title == "Split input: jk" else { wait("typing in pane a after command panel"); return }
+      check.mark("command_panel_pane_input")
+      guard let target = tabs.first(where: { $0.itemId == "close-split-b" }) else { fail("missing pane B"); return }
+      adapter.select(id: "close-split-b", url: target.url, wholeSplit: false)
+      browserCheckPhase = 72
     case 8:
       guard snapshot.selectedId == "close-split-a", host.activeItemId() == "close-split-a" else {
         wait("next wraps")

@@ -156,6 +156,7 @@ public final class SidebarContainerView: NSView {
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var applicationActive: () -> Bool = { NSApp.isActive }
     var windowKey: (() -> Bool)?
+    var windowMain: (() -> Bool)?
     var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
 
     public func lookCheckRendering(reduced: Bool) -> (vibrancy: Bool, glass: Bool, grain: Float, alpha: CGFloat, color: NSColor?) {
@@ -206,6 +207,9 @@ public final class SidebarContainerView: NSView {
         return page.convert(page.bounds, to: nil)
     }
     public var spaceTintVisible: Bool { !panel.coating.isHidden }
+    public var inactiveSidebarFlatForCheck: Bool {
+        panel.vibrancy.isHidden && panel.gradient.colors == nil && panel.gradient.backgroundColor?.alpha == 1 && panel.grain.opacity == 0
+    }
     /// The look the sidebar is previewing while an editor drags, for the look check.
     public var lookPreviewForCheck: Look? { sidebar.lookPreviewForCheck }
     /// The sidebar panel's rect in screen coordinates, for the grain check's capture band.
@@ -362,8 +366,8 @@ public final class SidebarContainerView: NSView {
                 self.resizeHandle.libraryWidth = open ? SidebarMetrics.libraryWidth : nil
             }
         }
-        sidebar.onLookChanged = { [weak self] from, to, fraction in
-            self?.panel.updateLook(from, to, fraction: fraction)
+        sidebar.onLookChanged = { [weak self] from, to, fraction, sampling in
+            self?.panel.updateLook(from, to, fraction: fraction, sampling: sampling)
         }
         sidebar.onLinkCopied = { [weak self] in self?.showLinkCopied() }
         paneDrop.accent = sidebar.spaceAccent
@@ -826,7 +830,8 @@ public final class SidebarContainerView: NSView {
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: nil)
         }
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: window)
         }
         for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
@@ -837,7 +842,7 @@ public final class SidebarContainerView: NSView {
             NotificationCenter.default.addObserver(self, selector: #selector(menuChanged(_:)), name: name, object: nil)
         }
         updateWindowMinimumWidth()
-        processPointer()
+        contextChanged()
     }
 
     @objc private func chromeChanged() {
@@ -863,7 +868,9 @@ public final class SidebarContainerView: NSView {
     override public func mouseExited(with event: NSEvent) { processPointer() }
 
     @objc private func contextChanged() {
-        if window?.isKeyWindow != true || !NSApp.isActive {
+        let active = applicationActive()
+        panel.inactive = !(windowMain?() ?? (window?.isMainWindow == true)) || !active
+        if !(windowKey?() ?? (window?.isKeyWindow == true)) || !active {
             shortcutKeys.removeAll()
             shortcutFlags = []
             header.clearKeys()

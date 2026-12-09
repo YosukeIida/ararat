@@ -4,7 +4,9 @@
 set -euo pipefail
 
 resources="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../Resources" && pwd)"
-work="$(mktemp -d)"
+repo="$(cd -- "$resources/../.." && pwd)"
+mkdir -p -- "$repo/.scratch"
+work="$(mktemp -d "$repo/.scratch/ararat-icon.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 
 for icon in AppIcon AppIconPreview; do

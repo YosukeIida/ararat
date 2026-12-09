@@ -33,6 +33,22 @@ func unthemedDarkSidebarDrawsTheMeasuredBackdrop() throws {
 }
 
 @Test @MainActor
+func inactiveSidebarFlattensTheLookAndRestoresMaterialOnActivation() throws {
+    let panel = lookPanel()
+    let look = Look(colors: [LookColor(red: 0, green: 0, blue: 0, x: 0, y: 0),
+                             LookColor(red: 1, green: 0, blue: 0, x: 1, y: 1)],
+                    opacity: 0.5, grain: 0.4, glass: true, appearance: .light)
+    panel.updateLook(look, look, fraction: 0)
+    #expect(panel.gradient.colors?.count == 3 && panel.grain.opacity == 0.4)
+    panel.inactive = true
+    #expect(panel.vibrancy.isHidden && panel.grain.opacity == 0)
+    #expect(panel.gradient.colors == nil && panel.gradient.backgroundColor?.alpha == 1)
+    panel.inactive = false
+    #expect(panel.gradient.colors?.count == 3 && panel.grain.opacity == 0.4)
+    #expect(panel.gradient.backgroundColor == nil)
+}
+
+@Test @MainActor
 func autoLookUpdatesSidebarControlsAndSelectionOffscreen() throws {
     let panel = lookPanel()
     let row = Row(folderHasTabs: false, parentId: "today", siblingIndex: 0, collapsed: false, id: "tab",
@@ -116,6 +132,29 @@ func lookCrossfadeUsesPremultipliedColorAtHalfPage() throws {
     expectRGB(try pixel(panel.gradient), 0.5, 0, 0.5)
     panel.updateLook(solidLook(1, 0, 0, opacity: 0.2), solidLook(0, 0, 1, opacity: 0.8), fraction: 0.5)
     expectRGB(try pixel(panel.gradient), 0.6, 0.5, 0.9)
+}
+
+@Test @MainActor
+func springLookRendersOnlyWhenTheBlendChanges() throws {
+    let panel = lookPanel()
+    let red = solidLook(1, 0, 0)
+    let blue = solidLook(0, 0, 1)
+    var draws = 0
+    panel.reduceTransparency = { draws += 1; return false }
+
+    panel.updateLook(red, red, fraction: 0)
+    panel.updateLook(red, red, fraction: 0.25, sampling: true)
+    #expect(draws == 1)
+    expectRGB(try pixel(panel.gradient), 1, 0, 0)
+
+    panel.updateLook(red, blue, fraction: 0.25, sampling: true)
+    panel.updateLook(red, blue, fraction: 0.25, sampling: true)
+    #expect(draws == 2)
+    expectRGB(try pixel(panel.gradient), 0.75, 0, 0.25)
+
+    panel.updateLook(red, blue, fraction: 0.5, sampling: true)
+    #expect(draws == 3)
+    expectRGB(try pixel(panel.gradient), 0.5, 0, 0.5)
 }
 
 @Test @MainActor
@@ -247,7 +286,11 @@ func sidebarLookTracksPagesAndVirtualNeighbors() {
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "s0", selectedId: nil, spaces: spaces))
     sidebar.frame = NSRect(x: 0, y: 0, width: 240, height: 720)
     var from: Look?, to: Look?, fraction = -1.0
-    sidebar.onLookChanged = { from = $0; to = $1; fraction = $2 }
+    sidebar.onLookChanged = { source, destination, blend, _ in
+        from = source
+        to = destination
+        fraction = blend
+    }
     sidebar.refreshLook(offset: -120)
     #expect(from == first && to == last && fraction == 0.5)
     sidebar.refreshLook()
@@ -302,7 +345,7 @@ func lookSamplingStopsWhenTrackpadInterruptsSettle() async throws {
                       look: solidLook(Double(index), 0, 0), favorites: [], pinned: [], today: [])
     }
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "s0", selectedId: nil, spaces: spaces))
-    sidebar.onLookChanged = { _, _, _ in }
+    sidebar.onLookChanged = { _, _, _, _ in }
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 720), styleMask: [], backing: .buffered, defer: false)
     defer { sidebar.finishScrollPresentation(); window.contentView = nil }
     window.contentView = sidebar

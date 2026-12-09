@@ -443,6 +443,173 @@ private func matrixWait(polls: Int = 200, _ predicate: () -> Bool) async throws 
     throw NSError(domain: "matrix-fixture-timeout", code: 1)
 }
 
+enum RecentTabInput: CaseIterable {
+    case hold, holdPrevious, settingsHold, quickRelease, quickTwice, rebound, menuClick, textField
+}
+
+@MainActor
+private final class SwitcherTextField: NSTextView {
+    private(set) var receivedKeys: [NSEvent] = []
+
+    override func keyDown(with event: NSEvent) { receivedKeys.append(event) }
+}
+
+@Test(arguments: RecentTabInput.allCases) @MainActor
+func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let windowID = "tab-switcher-shortcut"
+    let (fake, host) = matrixFake()
+    let window = fake.fakeWindow
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: windowID, card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let runtime = Runtime(windowID: windowID)
+    runtime.host = host
+    let workspace = WorkspaceAdapter(windowID: windowID, session: session)
+    runtime.workspace = workspace
+    runtime.snapshot = try session.queue.sync {
+        let store = try #require(session.store)
+        _ = try store.createTab(windowId: windowID, url: "https://previous.test")
+        return try store.createTab(windowId: windowID, url: "https://current.test")
+    }
+    let menu = NSMenu()
+    let tabs = NSMenuItem(title: "Tabs", action: nil, keyEquivalent: "")
+    tabs.tag = 57323
+    tabs.submenu = NSMenu()
+    menu.addItem(tabs)
+    let bindings = KeyBindingsModel(adapter: workspace, mainMenu: { menu })
+    runtime.keyBindings = bindings
+    runtime.installCoreMenu(in: menu)
+    runtime.connectTabSwitcherShortcut(to: engine)
+    // With the default animation, WindowServer can keep the fixture onscreen after orderOut.
+    window.animationBehavior = .none
+    window.keyForTest = true
+    // With the default animation, WindowServer can keep the fixture onscreen after orderOut.
+    window.animationBehavior = .none
+    window.orderFront(nil)
+    defer {
+        runtime.tabSwitcher?.cancel()
+        window.orderOut(nil)
+    }
+    let marker = try #require(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+        subtype: 0, data1: 0, data2: 0))
+
+    func key(_ type: NSEvent.EventType, code: UInt16, char: String, flags: NSEvent.ModifierFlags) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code))
+    }
+
+    let controlTab = try key(.keyDown, code: 48, char: "\t", flags: .control)
+    if input == .textField {
+        let field = SwitcherTextField(frame: NSRect(x: 10, y: 10, width: 80, height: 24))
+        window.contentView?.addSubview(field)
+        try #require(window.makeFirstResponder(field))
+        try #require(window.firstResponder === field)
+        #expect(engine.windowHost(host, performTabSwitcherKeyEquivalent: controlTab))
+        #expect(field.receivedKeys.count == 1)
+        #expect(field.receivedKeys.first === controlTab)
+        #expect(runtime.tabSwitcher == nil)
+        return
+    }
+    let settingsWindow: NSWindow?
+    if input == .settingsHold {
+        let settings = SettingsWindowController(model: SettingsModel(snapshot: runtime.snapshot, adapter: workspace,
+            publish: { _ in }, resetWidth: {}, keyBindings: bindings, airTraffic: AirTrafficModel(adapter: workspace)))
+        runtime.settings = settings
+        runtime.settingsOwner = runtime
+        settingsWindow = try #require(settings.window)
+        window.keyForTest = false
+    } else {
+        settingsWindow = nil
+    }
+    defer { settingsWindow?.contentViewController = nil }
+    let showsPanel = input == .hold || input == .holdPrevious || input == .settingsHold
+    let release = try key(.flagsChanged, code: 59, char: "", flags: [])
+    if input == .quickTwice {
+        let current = try #require(runtime.snapshot.selectedId)
+        let previous = try #require(runtime.snapshot.spaces.flatMap(\.today).first { $0.url == "https://previous.test" }?.id)
+        runtime.adapter = engine
+        engine.attach(host)
+        fake.entries = [current, previous].map { MatrixFakeTab(item: $0, live: "live-\($0)", profile: "Default", owner: fake) }
+        fake.active = current
+        var ready = false
+        engine.onTransaction = { _, applied in ready = applied }
+        engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: windowID, epoch: 1, rev: 0, command: nil))
+        try await matrixWait { ready }
+
+        var presentations: [Bool] = []
+        for (index, target) in [previous, current].enumerated() {
+            #expect(session.queue.sync { session.store?.selectedItem(windowId: windowID) } == current)
+            try #require(engine.windowHost(host, performTabSwitcherKeyEquivalent: controlTab))
+            let switcher = try #require(runtime.tabSwitcher)
+            switcher.onPresentationForCheck = { visible, _, _ in presentations.append(visible) }
+            NSApp.sendEvent(release)
+            try await matrixWait { runtime.tabSwitcher == nil && fake.active == target && fake.activated.count == index + 1 }
+        }
+        #expect(presentations.isEmpty)
+        return
+    }
+    let event: NSEvent
+    if input == .rebound {
+        try await withCheckedThrowingContinuation { continuation in
+            bindings.set(command: "cycle_tabs_next", key: KeyCombination(key: "j", command: true, control: false, option: false, shift: false)) { result in
+                continuation.resume(with: result)
+            }
+        }
+        #expect(!engine.windowHost(host, performTabSwitcherKeyEquivalent: controlTab))
+        event = try key(.keyDown, code: 38, char: "j", flags: .command)
+    } else if input == .holdPrevious {
+        event = try key(.keyDown, code: 48, char: "\u{19}", flags: [.control, .shift])
+    } else {
+        event = controlTab
+    }
+    do {
+        // Why not dequeue the marker: pumping the AppKit event queue can end the test runner before it resumes the test.
+        let method = try #require(class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.currentEvent)))
+        let getter: @convention(block) (NSApplication) -> NSEvent = { _ in marker }
+        let implementation = imp_implementationWithBlock(getter)
+        let previous = method_setImplementation(method, implementation)
+        defer {
+            method_setImplementation(method, previous)
+            imp_removeBlock(implementation)
+        }
+        try #require(NSApp.currentEvent?.type == .applicationDefined)
+        try #require(NSApp.currentEvent?.modifierFlags.contains(.control) == false)
+        if input == .menuClick {
+            let item = try #require(tabs.submenu?.items.first { $0.identifier?.rawValue == "cycle_tabs_next" })
+            runtime.coreMenuCommand(item)
+        } else if let settingsWindow {
+            let settingsKey = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
+                timestamp: event.timestamp, windowNumber: settingsWindow.windowNumber, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+            try #require(settingsWindow.performKeyEquivalent(with: settingsKey))
+        } else {
+            try #require(engine.windowHost(host, performTabSwitcherKeyEquivalent: event))
+        }
+    }
+    let switcher = try #require(runtime.tabSwitcher)
+    var selected: [String] = []
+    var presentations: [Bool] = []
+    switcher.onSelect = { selected.append($0.url ?? "") }
+    switcher.onPresentationForCheck = { visible, _, _ in presentations.append(visible) }
+    if showsPanel {
+        try await matrixWait { switcher.visibleWindow != nil }
+        #expect(selected.isEmpty)
+        #expect(presentations == [true])
+    }
+    if showsPanel || input == .quickRelease { NSApp.sendEvent(release) }
+    try await matrixWait { runtime.tabSwitcher == nil }
+    if !showsPanel { try await Task.sleep(for: .milliseconds(170)) }
+    NSApp.sendEvent(release)
+    #expect(selected == ["https://previous.test"])
+    #expect(presentations == (showsPanel ? [true, false] : []))
+}
+
 @MainActor
 private func matrixTransaction(_ fake: MatrixFakeHost, window: String, epoch: UInt64, rev: UInt64, command: String?, crashedItem: String? = nil) -> [String: Any] {
     let tabs: [[String: Any]] = fake.entries.map { tab in
@@ -453,6 +620,78 @@ private func matrixTransaction(_ fake: MatrixFakeHost, window: String, epoch: UI
             "cause": command.map { ["Command": $0] } as Any? ?? "Engine",
             "strips": [["window": window, "tabs": tabs,
                          "active": fake.entries.first(where: { $0.itemId == fake.active })?.liveId as Any? ?? NSNull()]]]
+}
+
+enum InitialTabStrip: CaseIterable {
+    case snapshotFirst, stripFirst, command, rejected
+}
+
+@Test(arguments: InitialTabStrip.allCases) @MainActor
+func newChromeWindowReleasesVisibilityAfterItsFirstTabStrip(_ scenario: InitialTabStrip) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("workspace.sqlite").path
+    let runtime = Runtime(windowID: "child", awaitingInitialTabStrip: true)
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: path, windowID: runtime.windowID, card: NSView(), session: session)
+    let (fake, host) = matrixFake()
+    runtime.host = host
+    runtime.adapter = engine
+    runtime.quitPath = path
+    defer { engine.shutdown() }
+    let initial = try session.queue.sync {
+        let store = try #require(session.store)
+        _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine, strips: []))
+        return store.snapshot(windowId: runtime.windowID)
+    }
+    try #require(initial.selectedId == nil)
+    var sawInitial = false
+    var applied: Bool?
+    engine.onSnapshot = { snapshot in
+        sawInitial = sawInitial || snapshot.selectedId == nil
+        runtime.snapshot = snapshot
+        runtime.updatePageVisibility(snapshot)
+    }
+    engine.onTransaction = { transaction, accepted in
+        runtime.finishInitialTabStrip(transaction)
+        applied = accepted
+    }
+    engine.attach(host)
+    if scenario != .stripFirst { try await matrixWait { sawInitial } }
+    let command: LiveCommand? = try session.queue.sync {
+        guard scenario == .command else { return nil }
+        let store = try #require(session.store)
+        let item = try #require(try store.createTab(windowId: "source", url: "about:blank").selectedId)
+        return try store.liveOpen(windowId: runtime.windowID, item: item, url: "about:blank")
+    }
+    let tab = MatrixFakeTab(item: command?.item ?? "", live: command?.id ?? "new-tab", profile: "Default", owner: fake)
+    tab.itemId = command?.item
+    fake.entries = [tab]
+    var transaction = matrixTransaction(fake, window: runtime.windowID, epoch: 1,
+                                        rev: scenario == .rejected ? 0 : 1, command: command?.id)
+    var strip = try #require((transaction["strips"] as? [[String: Any]])?.first)
+    strip["active"] = fake.hidden ? NSNull() : tab.liveId as Any
+    if command == nil { transaction["cause"] = "Chrome" }
+    transaction["strips"] = [strip]
+    engine.windowHost(host, didReceiveTransaction: transaction)
+    try await matrixWait { applied != nil }
+    if scenario == .stripFirst { #expect(!sawInitial) }
+    if scenario == .rejected {
+        #expect(applied == false)
+        #expect(runtime.snapshot.selectedId == nil)
+        #expect(fake.hidden)
+        return
+    }
+    try #require(applied == true)
+
+    let item = try #require(tab.itemId)
+    #expect(runtime.snapshot.selectedId == item)
+    #expect(!fake.hidden)
+    let rows = try #require(runtime.captureCheckRows())
+    #expect(rows.contains { $0.count == 3 && $0[0] == "last_selected" && $0[1] == item })
+    runtime.updatePageVisibility(initial)
+    #expect(fake.hidden)
 }
 
 @Test @MainActor
@@ -2322,4 +2561,89 @@ func backgroundSpaceDeletionLeavesSelectionAndProfileAlone() throws {
     #expect(runtime.snapshot.shownSpaceId == "default")
     #expect(fake.shownProfile == "untouched")
     #expect(fake.activated.isEmpty && fake.opened.isEmpty)
+}
+
+private final class SpaceSwitchCountingStore: WorkspaceStore, @unchecked Sendable {
+    var snapshotCalls: [String: Int] = [:]
+    var layoutCalls = 0
+    var selectionCalls = 0
+
+    override func snapshot(windowId: String) -> WorkspaceSnapshot {
+        snapshotCalls[Thread.callStackSymbols[1], default: 0] += 1
+        return super.snapshot(windowId: windowId)
+    }
+
+    override func splitLayout(itemId: String) -> SplitPane? {
+        layoutCalls += 1
+        return super.splitLayout(itemId: itemId)
+    }
+
+    override func showSpaceSelecting(windowId: String, spaceId: String) throws -> WorkspaceSnapshot {
+        selectionCalls += 1
+        return try super.showSpaceSelecting(windowId: windowId, spaceId: spaceId)
+    }
+}
+
+@Test @MainActor
+func keySpaceSwitchCountsWorkspaceReadsThroughActivationReply() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("db").path
+    let window = "switch-work"
+    let store = SpaceSwitchCountingStore(unsafeFromHandle: try WorkspaceStore.open(path: path).uniffiCloneHandle())
+    let session = WorkspaceSession()
+    session.store = store
+    let engine = try EngineAdapter(path: path, windowID: window, card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (fake, host) = matrixFake()
+    let runtime = Runtime(windowID: window)
+    runtime.host = host
+    runtime.adapter = engine
+    runtime.workspace = WorkspaceAdapter(windowID: window, session: session)
+    let (first, second) = try session.queue.sync {
+        let home = try #require(store.snapshot(windowId: window).spaces.first?.id)
+        let first = try #require(try store.createTab(windowId: window, url: "https://one.example").selectedId)
+        _ = try store.createSpace(windowId: window, name: "Work", spaceId: "work")
+        let second = try #require(try store.createTab(windowId: window, url: "https://two.example").selectedId)
+        _ = try store.showSpaceSelecting(windowId: window, spaceId: home)
+        let tabs = [first, second].map { LiveTab(offTheRecord: false, profile: .default, liveId: "live-" + $0, item: $0,
+                                                  opener: nil, navigated: false, url: nil, title: nil) }
+        let tx = LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
+                                 strips: [LiveStrip(window: window, tabs: tabs, active: tabs[0].liveId)])
+        try #require(try store.liveApply(transaction: tx).applied)
+        return (first, second)
+    }
+    fake.entries = [first, second].map { MatrixFakeTab(item: $0, live: "live-" + $0, profile: "Default", owner: fake) }
+    fake.active = first
+    var attached = false
+    engine.onSnapshot = { snapshot in runtime.show(snapshot); attached = true }
+    engine.attach(host)
+    try await matrixWait { attached }
+    let sidebar = SidebarView(snapshot: runtime.snapshot)
+    sidebar.workCountsForCheck = .init()
+    runtime.sidebar = sidebar
+    sidebar.onShowSpace = { runtime.switchWorkspaceSpace($0) }
+    defer { sidebar.onShowSpace = nil }
+    var accepted = false
+    engine.onTransaction = { _, applied in accepted = applied }
+    session.queue.sync {
+        store.snapshotCalls = [:]
+        store.layoutCalls = 0
+        store.selectionCalls = 0
+    }
+    runtime.performWorkspaceCommand("show_space_2")
+    try await matrixWait { fake.activated.count == 1 }
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: window, epoch: 1, rev: 1, command: fake.activated[0]))
+    try await matrixWait { accepted }
+    #expect(runtime.snapshot.selectedId == second && fake.active == second)
+    let (calls, selects, layouts) = session.queue.sync { (store.snapshotCalls, store.selectionCalls, store.layoutCalls) }
+    // showSpaceSelecting builds a selection view and its return value (space_switch_snapshot_work in Rust).
+    let snapshots = calls.values.reduce(0, +) + 2 * selects
+    print("space-switch snapshots=\(snapshots) splitLayouts=\(layouts) showSpaceSelecting=\(selects) snapshot callers=\(calls)")
+    #expect(selects == 1)
+    #expect(snapshots == 7)
+    #expect(layouts == 3)
+    let work = try #require(sidebar.workCountsForCheck)
+    #expect(work.reloads <= 1 && work.rowOrderChanges <= 1 && work.statusSweeps == 0)
 }

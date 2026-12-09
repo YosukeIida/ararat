@@ -288,11 +288,11 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ try self.opened().commandBarSession(windowId: self.windowID, privateWindow: privateWindow) }, completion: completion)
     }
 
-    /// The shown space's most recently selected tabs, newest first: the ⌃Tab switcher's list.
-    public func recentTabs(completion: @escaping Completion<(rows: [Suggestion], unloaded: [String: String])>) {
+    /// The ⌃Tab switcher's list of recent tabs relative to the window's shown item.
+    public func recentTabs(shownItem: String?, completion: @escaping Completion<(rows: [Suggestion], unloaded: [String: String])>) {
         enqueue({
             let store = try self.opened()
-            let rows = store.recentTabs(windowId: self.windowID)
+            let rows = store.recentTabs(windowId: self.windowID, shownItem: shownItem)
             var unloaded: [String: String] = [:]
             if !self.isPrivate {
                 for row in rows {
@@ -428,12 +428,28 @@ public enum SidebarItemEdit: Sendable {
     case duplicate(id: String)
     case createFolder(id: String, container: String, index: Int)
     case rename(id: String, title: String, folder: Bool)
+    case setPinnedURL(id: String, url: String)
     case collapse(id: String, collapsed: Bool)
     case deleteFolder(id: String)
     case collapseSection(spaceID: String, collapsed: Bool)
 }
 
 extension WorkspaceAdapter {
+    func resolvePinnedPageURL(_ text: String, completion: @escaping Completion<String?>) {
+        enqueue({
+            let session = try self.opened().commandBarSession(windowId: self.windowID, privateWindow: false)
+            return Self.pinnedPageURL(text, session: session)
+        }, completion: completion)
+    }
+
+    static func pinnedPageURL(_ text: String, session: CommandBarSession) -> String? {
+        guard case let .openUrl(url)? = session.query(text: text, history: []).rows.first?.target,
+              var parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
+              scheme != "javascript", scheme != "data" else { return nil }
+        if (scheme == "http" || scheme == "https") && parts.path.isEmpty { parts.path = "/" }
+        return parts.string
+    }
+
     public func edit(_ edit: SidebarItemEdit, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueueEdit({
             let store = try self.opened()
@@ -445,6 +461,8 @@ extension WorkspaceAdapter {
             case let .rename(id, title, folder):
                 if folder { return try store.renameFolder(windowId: self.windowID, id: id, name: title) }
                 return try store.renameTab(windowId: self.windowID, id: id, title: title)
+            case let .setPinnedURL(id, url):
+                return try store.setTabUrl(windowId: self.windowID, id: id, url: url)
             case let .collapse(id, collapsed):
                 return try store.setFolderCollapsed(windowId: self.windowID, id: id, collapsed: collapsed)
             case let .deleteFolder(id):
