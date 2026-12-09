@@ -1,8 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-[[ $# == 1 && "${ARARAT_TEST_VM:-}" == ararat-test ]] || {
-  printf 'On the disposable ararat-test VM, run ARARAT_TEST_VM=ararat-test %s <engine-app>\n' "${0##*/}" >&2
+vm=${ARARAT_TEST_VM:-}
+[[ $# == 1 && $vm =~ ^ararat-[a-z0-9]+(-[a-z0-9]+)*$ && $vm != ararat-base && $vm != ararat-secretary &&
+  $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 ]] || {
+  printf 'In the disposable guest, run ARARAT_TEST_VM=ararat-<unit> %s <engine-app>\n' "${0##*/}" >&2
   exit 2
 }
 command -v uv >/dev/null
