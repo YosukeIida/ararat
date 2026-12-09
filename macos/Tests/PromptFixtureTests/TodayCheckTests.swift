@@ -43,7 +43,7 @@ func todayCheckWaitsForTheRestoredSidebarBeforePressingClearAgain(inSplit: Bool)
     _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
         strips: [LiveStrip(window: runtime.windowID, tabs: [LiveTab(offTheRecord: false, profile: .default,
             liveId: live.id, item: kept, opener: nil, navigated: false, url: nil, title: nil)], active: live.id)]))
-    let clear = try store.liveClearToday(windowId: runtime.windowID, spaceId: "work")
+    let clear = try store.liveArchiveToday(windowId: runtime.windowID, spaceId: "work", belowItemId: nil)
     let command = try #require(clear.targets.first { $0.command.item == kept }?.command)
     runtime.snapshot = clear.snapshot
     let sidebar = SidebarView(snapshot: clear.snapshot)
@@ -138,10 +138,10 @@ func todayCheckCountsTheRetainedPaneAsOneSplitArchiveEntry(screen: Bool) throws 
     _ = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
         strips: [LiveStrip(window: runtime.windowID, tabs: [LiveTab(offTheRecord: false, profile: .default,
             liveId: live.id, item: kept, opener: nil, navigated: false, url: nil, title: nil)], active: live.id)]))
-    let first = try store.liveClearToday(windowId: runtime.windowID, spaceId: "work")
+    let first = try store.liveArchiveToday(windowId: runtime.windowID, spaceId: "work", belowItemId: nil)
     let close = try #require(first.targets.first { $0.liveId == live.id }?.command)
     #expect(try store.liveCancelClose(commandId: close.id))
-    _ = try store.liveClearToday(windowId: runtime.windowID, spaceId: "work")
+    _ = try store.liveArchiveToday(windowId: runtime.windowID, spaceId: "work", belowItemId: nil)
     runtime.snapshot = store.snapshot(windowId: runtime.windowID)
     #expect(Set(runtime.snapshot.archive.map(\.id)) == [split])
     #expect(!runtime.snapshot.archive.contains { $0.id == kept })

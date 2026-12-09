@@ -348,6 +348,17 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ (id, try self.opened().archiveItem(windowId: self.windowID, id: id)) }, completion: completion)
     }
 
+    public func archiveToday(spaceID: String, belowItemID: String, completion: @escaping Completion<LiveClearToday>) {
+        enqueue({ try self.opened().liveArchiveToday(windowId: self.windowID, spaceId: spaceID, belowItemId: belowItemID) }) { result in
+            if case .success(let batch) = result { self.session.closeLiveTargets(batch.targets, report: self.report) }
+            completion(result)
+        }
+    }
+
+    public func undoClearToday(_ batch: ClearTodayUndo, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.opened().undoClearToday(windowId: self.windowID, undo: batch) }, completion: completion)
+    }
+
     public func closeSelected(completion: @escaping Completion<Change>) {
         enqueue({
             let store = try self.opened()

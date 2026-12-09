@@ -1838,7 +1838,7 @@ fn clearing_today_puts_a_close_in_flight_for_each_live_row() {
         item.lifecycle = Lifecycle::Unloaded;
         item.lifecycle_changed_at = 1;
     }
-    let (ops, targets, _) = live.clear_today(&mut ws, "space-work").unwrap();
+    let (ops, targets, _) = live.archive_today(&mut ws, "space-work", None).unwrap();
     assert_eq!(targets.len(), 2);
     assert_eq!(targets.iter().map(|(_, command)| command.item.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     // One batch archives the loaded and the unloaded row alike.
@@ -1859,6 +1859,26 @@ fn clearing_today_puts_a_close_in_flight_for_each_live_row() {
         strips: vec![strip_empty("one")] });
     assert!(second.applied);
     for item in ["a", "b"] { assert_eq!(live.live_tab(item), None, "{item}"); }
+}
+
+#[test]
+fn archive_tabs_below_closes_only_the_live_targets() {
+    let mut ws = workspace();
+    let mut live = Live::new();
+    for item in ["a", "b", "c", "pinned"] {
+        let (_, command) = live.open(&mut ws, item, "https://example.test/").unwrap();
+        live.command_sent(&command);
+    }
+    let (_, opened) = live.apply(&mut ws, snapshot_tx(vec![strip(&live, &["a", "b", "c", "pinned"], Some("b"))]));
+    assert!(opened.applied);
+    let (_, targets, _) = live.archive_today(&mut ws, "space-work", Some("a")).unwrap();
+    assert_eq!(targets.iter().map(|(_, command)| command.item.as_str()).collect::<Vec<_>>(), ["c", "b"]);
+    for (rev, (_, command)) in targets.into_iter().enumerate() {
+        let (_, outcome) = live.apply(&mut ws, Transaction { off_the_record: false, epoch: 1, rev: rev as u64 + 1,
+            cause: Cause::Command(command.id), strips: vec![strip(&live, &["a", "pinned"], Some("a"))] });
+        assert!(outcome.applied);
+    }
+    for id in ["a", "pinned"] { assert!(live.live_tab(id).is_some(), "{id}"); }
 }
 
 #[test]
@@ -1956,7 +1976,7 @@ fn bulk_close_stay_restores_only_the_refused_row_and_keeps_its_live_identity() {
             let history_profile = ws.history_profiles.get(refused).cloned();
             let targets = match operation {
                 "split" => live.close_split(&mut ws, split.as_ref().unwrap()).unwrap().1,
-                "clear" | "clear-split" => live.clear_today(&mut ws, "space-work").unwrap().1,
+                "clear" | "clear-split" => live.archive_today(&mut ws, "space-work", None).unwrap().1,
                 "auto" => live.auto_archive(&mut ws, ArchiveAfter::Hours12.millis() + 1).unwrap().1,
                 "delete" => live.delete_space(&mut ws, "space-work").unwrap().1,
                 _ => unreachable!(),

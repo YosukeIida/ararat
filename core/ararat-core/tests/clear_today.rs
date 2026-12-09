@@ -85,6 +85,41 @@ fn clearing_today_archives_a_splits_members_once() {
 }
 
 #[test]
+fn archive_tabs_below_undo_restores_the_batch_in_place() {
+    let mut ws = workspace();
+    add(&mut ws, "top", "today-work", "00", ItemKind::Tab { url: "https://top.example".into(), saved_title: None });
+    add(&mut ws, "other", "today-home", "z0", ItemKind::Tab { url: "https://other.example".into(), saved_title: None });
+    add(&mut ws, "folder", "today-work", "z0", ItemKind::Folder);
+    add(&mut ws, "nested", "folder", "a0", ItemKind::Tab { url: "https://nested.example".into(), saved_title: None });
+    ws.move_item("split-1", "today-work", 3, false).unwrap();
+
+    let before = ws.clone();
+    for anchor in ["other", "tab-a"] {
+        assert!(ws.archive_today("space-work", Some(anchor)).is_err());
+        assert_eq!(ws, before);
+    }
+    let (ops, batch) = ws.archive_today("space-work", Some("a")).unwrap();
+    let mut ids = archived(&ops);
+    ids.sort();
+    assert_eq!(ids, ["b", "split-1", "tab-a", "tab-b"]);
+    for id in &ids {
+        assert_eq!(ws.items[*id].lifecycle_changed_at, batch.changed_at);
+    }
+    for (id, item) in &before.items {
+        if !ids.contains(&id.as_str()) { assert_eq!(&ws.items[id], item, "{id}"); }
+    }
+
+    ws.undo_clear_today("one", &batch, Some("b")).unwrap();
+    for id in ids {
+        assert_eq!(ws.items[id].membership, before.items[id].membership, "{id}");
+        assert_eq!(ws.items[id].lifecycle, Lifecycle::Unloaded, "{id}");
+    }
+    assert_eq!(ws.selected("one"), Some("b"));
+    assert!(ws.undo_clear_today("one", &batch, Some("b")).unwrap().is_empty());
+    ws.check_tree().unwrap();
+}
+
+#[test]
 fn undo_keeps_order_folder_and_split_and_skips_changed_rows() {
     let mut ws = workspace();
     add(&mut ws, "folder", "today-work", "c0", ItemKind::Folder);

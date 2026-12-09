@@ -12,6 +12,7 @@ public final class SidebarActions {
     public var onClose: ((String) -> Void)?
     public var onCloseSelected: (() -> Void)?
     public var onArchive: ((String) -> Void)?
+    public var onArchiveTabsBelow: ((String, String) -> Void)?
     public var onRemoveFavorite: ((String) -> Void)?
     public var onNewTab: (() -> Void)?
     public var onClearToday: (() -> Void)?
@@ -87,6 +88,7 @@ public final class SidebarActions {
         sidebar.onClose = onClose
         sidebar.onCloseSelected = onCloseSelected
         sidebar.onArchive = onArchive
+        sidebar.onArchiveTabsBelow = onArchiveTabsBelow
         sidebar.onRemoveFavorite = onRemoveFavorite
         sidebar.onNewTab = onNewTab
         sidebar.onClearToday = onClearToday
