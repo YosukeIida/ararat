@@ -2541,3 +2541,88 @@ func backgroundSpaceDeletionLeavesSelectionAndProfileAlone() throws {
     #expect(fake.shownProfile == "untouched")
     #expect(fake.activated.isEmpty && fake.opened.isEmpty)
 }
+
+private final class SpaceSwitchCountingStore: WorkspaceStore, @unchecked Sendable {
+    var snapshotCalls: [String: Int] = [:]
+    var layoutCalls = 0
+    var selectionCalls = 0
+
+    override func snapshot(windowId: String) -> WorkspaceSnapshot {
+        snapshotCalls[Thread.callStackSymbols[1], default: 0] += 1
+        return super.snapshot(windowId: windowId)
+    }
+
+    override func splitLayout(itemId: String) -> SplitPane? {
+        layoutCalls += 1
+        return super.splitLayout(itemId: itemId)
+    }
+
+    override func showSpaceSelecting(windowId: String, spaceId: String) throws -> WorkspaceSnapshot {
+        selectionCalls += 1
+        return try super.showSpaceSelecting(windowId: windowId, spaceId: spaceId)
+    }
+}
+
+@Test @MainActor
+func keySpaceSwitchCountsWorkspaceReadsThroughActivationReply() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("db").path
+    let window = "switch-work"
+    let store = SpaceSwitchCountingStore(unsafeFromHandle: try WorkspaceStore.open(path: path).uniffiCloneHandle())
+    let session = WorkspaceSession()
+    session.store = store
+    let engine = try EngineAdapter(path: path, windowID: window, card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (fake, host) = matrixFake()
+    let runtime = Runtime(windowID: window)
+    runtime.host = host
+    runtime.adapter = engine
+    runtime.workspace = WorkspaceAdapter(windowID: window, session: session)
+    let (first, second) = try session.queue.sync {
+        let home = try #require(store.snapshot(windowId: window).spaces.first?.id)
+        let first = try #require(try store.createTab(windowId: window, url: "https://one.example").selectedId)
+        _ = try store.createSpace(windowId: window, name: "Work", spaceId: "work")
+        let second = try #require(try store.createTab(windowId: window, url: "https://two.example").selectedId)
+        _ = try store.showSpaceSelecting(windowId: window, spaceId: home)
+        let tabs = [first, second].map { LiveTab(offTheRecord: false, profile: .default, liveId: "live-" + $0, item: $0,
+                                                  opener: nil, navigated: false, url: nil, title: nil) }
+        let tx = LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine,
+                                 strips: [LiveStrip(window: window, tabs: tabs, active: tabs[0].liveId)])
+        try #require(try store.liveApply(transaction: tx).applied)
+        return (first, second)
+    }
+    fake.entries = [first, second].map { MatrixFakeTab(item: $0, live: "live-" + $0, profile: "Default", owner: fake) }
+    fake.active = first
+    var attached = false
+    engine.onSnapshot = { snapshot in runtime.show(snapshot); attached = true }
+    engine.attach(host)
+    try await matrixWait { attached }
+    let sidebar = SidebarView(snapshot: runtime.snapshot)
+    sidebar.workCountsForCheck = .init()
+    runtime.sidebar = sidebar
+    sidebar.onShowSpace = { runtime.switchWorkspaceSpace($0) }
+    defer { sidebar.onShowSpace = nil }
+    var accepted = false
+    engine.onTransaction = { _, applied in accepted = applied }
+    session.queue.sync {
+        store.snapshotCalls = [:]
+        store.layoutCalls = 0
+        store.selectionCalls = 0
+    }
+    runtime.performWorkspaceCommand("show_space_2")
+    try await matrixWait { fake.activated.count == 1 }
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: window, epoch: 1, rev: 1, command: fake.activated[0]))
+    try await matrixWait { accepted }
+    #expect(runtime.snapshot.selectedId == second && fake.active == second)
+    let (calls, selects, layouts) = session.queue.sync { (store.snapshotCalls, store.selectionCalls, store.layoutCalls) }
+    // showSpaceSelecting builds a selection view and its return value (space_switch_snapshot_work in Rust).
+    let snapshots = calls.values.reduce(0, +) + 2 * selects
+    print("space-switch snapshots=\(snapshots) splitLayouts=\(layouts) showSpaceSelecting=\(selects) snapshot callers=\(calls)")
+    #expect(selects == 1)
+    #expect(snapshots == 7)
+    #expect(layouts == 3)
+    let work = try #require(sidebar.workCountsForCheck)
+    #expect(work.reloads <= 1 && work.rowOrderChanges <= 1 && work.statusSweeps == 0)
+}

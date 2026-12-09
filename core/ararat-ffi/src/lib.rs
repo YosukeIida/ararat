@@ -2,7 +2,7 @@
 // the core's internal representation.
 
 use ararat_core::import;
-use ararat_core::model::{Id, Item, ItemKind, Lifecycle, ProfileName, Space, Workspace};
+use ararat_core::model::{Id, Item, ItemKind, Lifecycle, ProfileName, SidebarTree, Space, Workspace};
 use ararat_core::storage::{Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -154,7 +154,11 @@ impl WorkspaceStore {
         if !workspace.items.get(&folder_id).is_some_and(|item| matches!(item.kind, ItemKind::Folder)) {
             return Vec::new();
         }
-        rows(&workspace, &folder_id, workspace.selected(&window_id))
+        rows(&workspace, &SidebarTree::new(&workspace), &folder_id, workspace.selected(&window_id))
+    }
+
+    pub fn shown_space(&self, window_id: String) -> Option<String> {
+        self.workspace.lock().unwrap().shown_space(&window_id).map(str::to_owned)
     }
 
     pub fn selected_item(&self, window_id: String) -> Option<String> {
@@ -2028,8 +2032,16 @@ fn selection_view(workspace: &Workspace, window_id: &str) -> WorkspaceSnapshot {
     snapshot(view, window_id)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
+    #[cfg(test)]
+    SNAPSHOTS.set(SNAPSHOTS.get() + 1);
     view.repair_tree();
+    let tree = SidebarTree::new(&view);
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
     let mut grouped_tabs = HashMap::<&str, u32>::new();
     for item in view.items.values().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
@@ -2038,7 +2050,7 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
         }
     }
     let archive = view.archive().into_iter().filter(|item| view.archive_profile(&item.id) == profile).map(|item| {
-        let members: Vec<_> = view.archived_members(&item.id).into_iter()
+        let members: Vec<_> = tree.archived_members(&item.id).into_iter()
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
         let (title, url) = match &item.kind {
             ItemKind::Tab { url, .. } => (item.display_title().to_string(), url.clone()),
@@ -2053,13 +2065,13 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     let profiles = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
         directory: directory.into(), name: view.profile_display_name(directory).into(),
     }).collect();
-    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
-fn space(ws: &Workspace, s: &Space, current: Option<&str>) -> SpaceSnapshot {
+fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {
     SpaceSnapshot {
-        pinned_count: ws.children(&s.pinned).into_iter().filter(|i| matches!(i.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).count() as u32,
-        today_count: ws.children(&s.today).into_iter().filter(|i| matches!(i.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).count() as u32,
+        pinned_count: tree.live_children(&s.pinned).count() as u32,
+        today_count: tree.live_children(&s.today).count() as u32,
         profile_key: format!("{:?}", s.profile),
         pinned_id: s.pinned.clone(),
         today_id: s.today.clone(),
@@ -2074,21 +2086,21 @@ fn space(ws: &Workspace, s: &Space, current: Option<&str>) -> SpaceSnapshot {
         pinned_collapsed: ws.is_section_collapsed(&s.id),
         // The pinned list is the one container a collapse record governs, and the one that
         // keeps the current row visible when it is collapsed; Today holds no folders.
-        favorites: s.favorites.as_ref().map_or_else(Vec::new, |container| rows(ws, container, None)),
-        pinned: rows(ws, &s.pinned, current),
-        today: rows(ws, &s.today, None),
+        favorites: s.favorites.as_ref().map_or_else(Vec::new, |container| rows(ws, tree, container, None)),
+        pinned: rows(ws, tree, &s.pinned, current),
+        today: rows(ws, tree, &s.today, None),
     }
 }
 
 // One container's rows for the sidebar, with the "No tabs" marker an open, empty folder
 // shows under itself (its 24 pt line is the UI's).
-fn rows(ws: &Workspace, container: &str, current: Option<&str>) -> Vec<Row> {
-    let entries = ws.outline_keeping(container, current);
+fn rows(ws: &Workspace, tree: &SidebarTree, container: &str, current: Option<&str>) -> Vec<Row> {
+    let entries = tree.outline_keeping(container, current);
     let mut rows: Vec<Row> = Vec::with_capacity(entries.len());
-    for (index, (depth, item)) in entries.iter().enumerate() {
-        let Some(row) = row(ws, *depth, item) else { continue };
+    for (index, (depth, sibling_index, item)) in entries.iter().enumerate() {
+        let Some(row) = row(ws, tree, *depth, *sibling_index, item) else { continue };
         let marker = row.kind == RowKind::Folder && !row.collapsed && !row.folder_has_tabs
-            && !entries.get(index + 1).is_some_and(|(next, _)| next > depth);
+            && !entries.get(index + 1).is_some_and(|(next, _, _)| next > depth);
         let id = row.id.clone();
         rows.push(row);
         if marker {
@@ -2110,26 +2122,17 @@ fn rows(ws: &Workspace, container: &str, current: Option<&str>) -> Vec<Row> {
     rows
 }
 
-fn row(ws: &Workspace, depth: usize, item: &Item) -> Option<Row> {
+fn row(ws: &Workspace, tree: &SidebarTree, depth: usize, sibling_index: usize, item: &Item) -> Option<Row> {
     let (kind, url) = match &item.kind {
         ItemKind::Tab { url, .. } => (RowKind::Tab, Some(url.clone())),
         ItemKind::Folder => (RowKind::Folder, None),
         ItemKind::Split { .. } => (RowKind::Split, None),
         ItemKind::Container => return None,
     };
-    let mut children = if kind == RowKind::Folder { ws.children(&item.id) } else { Vec::new() };
-    let mut folder_has_tabs = false;
-    while let Some(child) = children.pop() {
-        if !matches!(child.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) { continue; }
-        if matches!(child.kind, ItemKind::Tab { .. }) { folder_has_tabs = true; break; }
-        children.extend(ws.children(&child.id));
-    }
     Some(Row {
-        folder_has_tabs,
+        folder_has_tabs: kind == RowKind::Folder && tree.has_open_tab(&item.id),
         parent_id: item.membership.parent.clone().unwrap_or_default(),
-        sibling_index: item.membership.parent.as_deref().map_or(0, |p| ws.children(p).into_iter()
-            .filter(|i| matches!(i.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
-            .position(|i| i.id == item.id).unwrap_or(0)) as u32,
+        sibling_index: sibling_index as u32,
         collapsed: ws.folder_collapsed.get(&item.id).copied().unwrap_or(false),
         id: item.id.clone(),
         title: item.display_title().to_string(),
@@ -2403,6 +2406,29 @@ mod tests {
             };
         }
         assert_eq!(store.restoration_candidate("one".into()), None);
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+
+    #[test]
+    fn space_switch_snapshot_work() {
+        use ararat_core::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
+        let path = std::env::temp_dir().join(format!("ararat-ffi-switch-work-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        for space in ["home", "work"] {
+            store.create_space("w".into(), space.into(), space.into()).unwrap();
+            store.create_tab("w".into(), format!("https://{space}.example")).unwrap();
+        }
+        SNAPSHOTS.set(0);
+        let selected = store.show_space_selecting("w".into(), "home".into()).unwrap();
+        assert!(selected.selected_id.is_some());
+        assert_eq!(SNAPSHOTS.get(), 2);
+        CHILDREN_SCANS.set(0);
+        CHILDREN_BY_PARENT_SCANS.set(0);
+        store.snapshot("w".into());
+        let scans = (CHILDREN_SCANS.get(), CHILDREN_BY_PARENT_SCANS.get());
+        eprintln!("space-switch snapshot child scans (individual, indexed) = {scans:?}");
+        assert_eq!(scans, (0, 1));
         drop(store);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }

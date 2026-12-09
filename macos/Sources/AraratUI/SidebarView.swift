@@ -123,6 +123,7 @@ public final class SidebarView: NSView {
     var onSpaceAccentChanged: ((NSColor) -> Void)?
     private(set) var spaceAccent = SpaceAccent.teal
     func refreshRowColors() {
+        workCountsForCheck?.rowColorPasses += 1
         for row in rowViews.values {
             row.refreshForeground()
             row.refreshUnreadAccent()
@@ -1835,6 +1836,7 @@ public final class SidebarView: NSView {
     private var renderedURL: URLFieldContent?
 
     public struct WorkCountsForCheck: Equatable {
+        public fileprivate(set) var rowColorPasses = 0
         public fileprivate(set) var reloads = 0
         public fileprivate(set) var statusSweeps = 0
         public fileprivate(set) var rowOrderChanges = 0
@@ -2562,9 +2564,8 @@ public final class SidebarView: NSView {
             stopPullAnimation()
             scrollGeneration += 1
             for (view, _) in scrollPages { removeSpaceScrollAnimation(view) }
-            prepareScrollPages(offset: followed)
-            refreshLook(offset: followed)
-            updateDockSelection(offset: followed)
+            prepareScrollPages(offset: followed, following: true)
+            updateDockSelection(offset: followed, sampling: true)
             for (view, origin) in scrollPages {
                 let translation = origin + followed
                 view.layer?.transform = CATransform3DMakeTranslation(translation, 0, 0)
@@ -2785,6 +2786,7 @@ public final class SidebarView: NSView {
                 ?? attachScrollPreview(at: index)
             preview.superview?.frame = scrollPreviewFrame(at: index)
             layoutScrollPreview(preview, reveal: true)
+            preview.refreshRowColors()
             traceSpaceWheelMotion("idle-preview-end", detail: "index=\(index)")
         }
         return false
@@ -2823,10 +2825,13 @@ public final class SidebarView: NSView {
         return preview
     }
 
-    private func prepareScrollPages(offset: Double, departingIndex: Int? = nil) {
+    private func prepareScrollPages(offset: Double, departingIndex: Int? = nil, following: Bool = false) {
         traceSpaceWheelMotion("prepareScrollPages")
         defer { traceSpaceWheelMotion("prepareScrollPages-end") }
-        guard !spaceViewport.bounds.isEmpty, spacePagePitch > 0 else { return }
+        guard !spaceViewport.bounds.isEmpty, spacePagePitch > 0 else {
+            if following { refreshLook(offset: offset, sampling: true) }
+            return
+        }
         let libraryX = libraryPageOrigin + offset
         if !libraryOpen && libraryX > -spacePagePitch && libraryX < spacePagePitch {
             if library.isHidden || library.superview == nil { libraryLookSpaceID = snapshotSpace?.id }
@@ -2841,9 +2846,12 @@ public final class SidebarView: NSView {
         let visible = Int(floor(position))...Int(ceil(position))
         let neighbours = (scrollPageIndex - 1)...(scrollPageIndex + 1)
         removeScrollPreviews(except: Set(visible).union(neighbours))
+        if following { refreshLook(offset: offset, sampling: true) }
         for index in visible where snapshot.spaces.indices.contains(index) && index != spaceIndex {
             guard !scrollPreviews.contains(where: { $0.spaceIndex == index }) else { continue }
-            layoutScrollPreview(attachScrollPreview(at: index), reveal: index != departingIndex)
+            let preview = attachScrollPreview(at: index)
+            layoutScrollPreview(preview, reveal: index != departingIndex)
+            if following { preview.refreshRowColors() }
         }
     }
 
@@ -2858,6 +2866,7 @@ public final class SidebarView: NSView {
         traceSpaceWheelMotion("preview-source", detail: prepared == nil ? "cold" : "prepared")
         let preview = scrollPreview(prepared, index: index, focused: previewFocus(in: space),
                                     frame: spaceViewport.convert(bounds, from: self))
+        if workCountsForCheck != nil { preview.workCountsForCheck = .init() }
         preview.wantsLayer = true
         preview.setAccessibilityHidden(true)
         // Why not park with a layer transform: AppKit can resynchronize the backing layer to the view's frame.
