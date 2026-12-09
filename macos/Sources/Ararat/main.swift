@@ -874,7 +874,14 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var workspace: WorkspaceAdapter?
   var autoArchive: AutoArchive?
   var keyBindings: KeyBindingsModel?
-  var settings: SettingsWindowController?
+  var settings: SettingsWindowController? {
+    didSet {
+      settings?.onWorkspaceKeyEquivalent = { [weak self, weak settings] event in
+        guard let window = settings?.window else { return false }
+        return self?.settingsOwner?.performTabSwitcherKeyEquivalent(event, in: window) == true
+      }
+    }
+  }
   var airTraffic: AirTrafficModel?
   // R7: the unread dot is app state from the live strip, never stored or synced.
   var unread = UnreadTracker()
@@ -3060,6 +3067,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   @objc func coreMenuCommand(_ item: NSMenuItem) {
+    coreMenuCommand(item, event: NSApp.currentEvent)
+  }
+
+  private func coreMenuCommand(_ item: NSMenuItem, event: NSEvent?) {
     let owner = root ?? self
     guard let command = item.representedObject as? String else { return }
     commandBarTrace("core-menu command=\(command) key=\(NSApp.keyWindow?.windowNumber ?? -1) responder=\(NSApp.keyWindow?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
@@ -3072,7 +3083,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     guard let target = workspaceMenuTarget
        ?? (command == "settings" ? ([owner] + owner.children).first(where: { $0.popups.contains { $0.host?.window().isKeyWindow == true } }) : nil) else { return }
-    if let event = NSApp.currentEvent, event.type == .keyDown, let window = NSApp.keyWindow,
+    if let event, event.type == .keyDown, let window = NSApp.keyWindow,
        WorkspaceCommands.yieldsToOwnField(target.keyBindings?.bindings ?? defaultKeyBindings(), event: event, in: window) {
       window.firstResponder?.keyDown(with: event)
       return
@@ -3090,16 +3101,19 @@ final class Runtime: NSObject, NSMenuItemValidation {
           item.keyEquivalent == (event.keyCode == 123 ? "\u{F702}" : "\u{F703}"),
           owner.validateMenuItem(item) else { return false }
     // Chromium's hidden tab accelerators take these chords before AppKit can dispatch the menu.
-    owner.coreMenuCommand(item)
+    owner.coreMenuCommand(item, event: event)
     return true
   }
 
   func connectTabSwitcherShortcut(to adapter: EngineAdapter) {
-    adapter.onTabSwitcherKeyEquivalent = { [weak self] event in self?.performTabSwitcherKeyEquivalent(event) == true }
+    adapter.onTabSwitcherKeyEquivalent = { [weak self] event in
+      guard let self, let window = host?.window(), window.isKeyWindow else { return false }
+      return performTabSwitcherKeyEquivalent(event, in: window)
+    }
   }
 
-  private func performTabSwitcherKeyEquivalent(_ event: NSEvent) -> Bool {
-    guard event.type == .keyDown, hasUsableHost, workspace != nil, let window = host?.window(), window.isKeyWindow else { return false }
+  private func performTabSwitcherKeyEquivalent(_ event: NSEvent, in window: NSWindow) -> Bool {
+    guard event.type == .keyDown, hasUsableHost, workspace != nil else { return false }
     let owner = root ?? self
     let bindings = (keyBindings ?? owner.keyBindings)?.bindings ?? defaultKeyBindings()
     guard let binding = bindings.first(where: {

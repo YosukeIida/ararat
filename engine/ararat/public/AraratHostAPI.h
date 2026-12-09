@@ -17,6 +17,12 @@ typedef NS_ENUM(NSInteger, ARTouchIDCheckOutcome) {
   ARTouchIDCheckOutcomeUnresolved,
 };
 
+typedef NS_ENUM(NSInteger, ARPaneKeyCheckRoute) {
+  ARPaneKeyCheckRoutePre,
+  ARPaneKeyCheckRoutePost,
+  ARPaneKeyCheckRouteRedispatch,
+};
+
 typedef NS_ENUM(NSInteger, ARArcHistoryImportStatus) {
   ARArcHistoryImportStatusImported,
   ARArcHistoryImportStatusUnreadable,
@@ -386,6 +392,7 @@ typedef struct {
 - (BOOL)checkUseSearchSuggestionFixture:(uint16_t)port;
 - (void)queryHistory:(NSString*)text completion:(void (^)(NSArray<NSDictionary<NSString*, id>*>*))completion;
 - (void)checkKeyboardCommand:(NSString*)command;
+- (BOOL)checkPaneKeyEquivalent:(NSEvent*)event route:(ARPaneKeyCheckRoute)route;
 - (void)checkSetFindPasteboard:(NSString*)text;
 - (BOOL)checkCloseFindEnabled;
 - (NSUInteger)checkPageOnlySaveCount;
