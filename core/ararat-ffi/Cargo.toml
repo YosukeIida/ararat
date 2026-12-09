@@ -16,4 +16,5 @@ ararat-core = { path = "../ararat-core" }
 uniffi = { version = "0.32", features = ["cli"] }
 
 [dev-dependencies]
+ararat-core = { path = "../ararat-core", features = ["test-counts"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }

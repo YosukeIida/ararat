@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-counts"))]
 thread_local! {
-    pub(crate) static CHILDREN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static CHILDREN_BY_PARENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static CHILDREN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static CHILDREN_BY_PARENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub type Id = String;
@@ -475,6 +475,68 @@ pub enum Op {
     Delete(Kind, Id),
 }
 
+pub struct SidebarTree<'a> {
+    workspace: &'a Workspace,
+    children: HashMap<&'a str, Vec<&'a Item>>,
+}
+
+impl<'a> SidebarTree<'a> {
+    pub fn new(workspace: &'a Workspace) -> Self {
+        Self { workspace, children: workspace.children_by_parent() }
+    }
+
+    fn children(&self, parent: &str) -> &[&'a Item] {
+        self.children.get(parent).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn live_children(&self, parent: &str) -> impl Iterator<Item = &'a Item> + '_ {
+        self.children(parent).iter().copied().filter(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
+    }
+
+    pub fn has_open_tab(&self, parent: &str) -> bool {
+        has_open_tab(parent, |id| self.children(id).iter().copied())
+    }
+
+    pub fn archived_members(&self, root: &str) -> Vec<&'a Item> {
+        let mut members = Vec::new();
+        let mut stack: Vec<_> = self.children(root).iter().rev().copied().collect();
+        while let Some(item) = stack.pop() {
+            if item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(root)) {
+                members.push(item);
+            }
+            stack.extend(self.children(&item.id).iter().rev().copied());
+        }
+        members
+    }
+
+    pub fn outline_keeping(&self, container: &str, current: Option<&str>) -> Vec<(usize, usize, &'a Item)> {
+        let keep = self.workspace.holder_path(container, current);
+        let mut rows = Vec::new();
+        let mut stack = vec![(0, self.live_children(container).enumerate(), self.workspace.section_hidden(container))];
+        while let Some((depth, siblings, held)) = stack.last_mut() {
+            let Some((index, item)) = siblings.next() else { stack.pop(); continue };
+            let split = matches!(item.kind, ItemKind::Split { .. });
+            if (*held && !keep.contains(&item.id)) || (split && !self.has_open_tab(&item.id)) { continue }
+            rows.push((*depth, index, item));
+            // A split kept by a collapsed holder still draws all its panes.
+            let children_held = (*held && !split) || self.workspace.folder_collapsed.get(&item.id).copied().unwrap_or(false);
+            let next_depth = *depth + 1;
+            stack.push((next_depth, self.live_children(&item.id).enumerate(), children_held));
+        }
+        rows
+    }
+}
+
+fn has_open_tab<'a, C: IntoIterator<Item = &'a Item>>(parent: &str, children: impl Fn(&str) -> C) -> bool {
+    let mut stack: Vec<_> = children(parent).into_iter().collect();
+    while let Some(item) = stack.pop() {
+        if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) { continue }
+        if matches!(item.kind, ItemKind::Tab { .. }) { return true }
+        stack.extend(children(&item.id));
+    }
+    false
+}
+
 impl Workspace {
     pub fn profile_directories(&self) -> Vec<&str> {
         let mut directories = vec!["Default"];
@@ -515,7 +577,7 @@ impl Workspace {
     }
 
     pub fn children(&self, parent: &str) -> Vec<&Item> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-counts"))]
         CHILDREN_SCANS.with(|scans| scans.set(scans.get() + 1));
         let mut children: Vec<_> = self
             .items
@@ -527,7 +589,7 @@ impl Workspace {
     }
 
     pub(crate) fn children_by_parent(&self) -> HashMap<&str, Vec<&Item>> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-counts"))]
         CHILDREN_BY_PARENT_SCANS.with(|scans| scans.set(scans.get() + 1));
         let mut by_parent: HashMap<_, Vec<_>> = HashMap::new();
         for item in self.items.values() {
@@ -551,37 +613,6 @@ impl Workspace {
     pub fn outline(&self, container: &str) -> Vec<(usize, &Item)> {
         self.outline_entries(container).into_iter().filter(|(_, _, visible)| *visible)
             .map(|(depth, item, _)| (depth, item)).collect()
-    }
-
-    // The rows a sidebar draws for a container, with the window's current row kept in view:
-    // a collapsed folder and a collapsed pinned section both hold their children back, but
-    // the row the window is on stays (the one holder rule, D1). A row kept only by that path
-    // holds its own children back too, so an open folder on the path shows the pin it holds
-    // and nothing else; a split shows all its members, since the current row may be one of
-    // them. Editing reads outline_entries instead — a collapse is a display state and never
-    // hides an item from an edit.
-    pub fn outline_keeping(&self, container: &str, current: Option<&str>) -> Vec<(usize, &Item)> {
-        self.outline_entries_keeping(container, current).into_iter().filter(|(_, _, visible)| *visible)
-            .map(|(depth, item, _)| (depth, item)).collect()
-    }
-
-    fn outline_entries_keeping(&self, container: &str, current: Option<&str>) -> Vec<(usize, &Item, bool)> {
-        let keep = self.holder_path(container, current);
-        let section_hidden = self.section_hidden(container);
-        let mut rows = Vec::new();
-        let mut stack: Vec<_> = self.children(container).into_iter().rev()
-            .map(|item| (0, item, !section_hidden || keep.contains(&item.id), section_hidden)).collect();
-        while let Some((depth, item, parent_visible, held)) = stack.pop() {
-            let visible = parent_visible && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
-                && (!matches!(item.kind, ItemKind::Split { .. }) || self.has_open_tab(&item.id));
-            rows.push((depth, item, visible));
-            let collapsed = self.folder_collapsed.get(&item.id).copied().unwrap_or(false);
-            let held = held && !matches!(item.kind, ItemKind::Split { .. });
-            let children_held = collapsed || held;
-            stack.extend(self.children(&item.id).into_iter().rev()
-                .map(|child| (depth + 1, child, visible && (!children_held || keep.contains(&child.id)), children_held)));
-        }
-        rows
     }
 
     // The ids from the current row up to the container it sits in; empty when the row is in
@@ -622,13 +653,7 @@ impl Workspace {
     }
 
     pub(crate) fn has_open_tab(&self, parent: &str) -> bool {
-        let mut stack = self.children(parent);
-        while let Some(item) = stack.pop() {
-            if !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) { continue }
-            if matches!(item.kind, ItemKind::Tab { .. }) { return true }
-            stack.extend(self.children(&item.id));
-        }
-        false
+        has_open_tab(parent, |id| self.children(id))
     }
 
     pub fn apply(&mut self, op: &Op) {
