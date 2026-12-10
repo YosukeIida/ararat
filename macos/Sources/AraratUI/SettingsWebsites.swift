@@ -43,9 +43,25 @@ struct SettingsWebsitesSection: View {
                     }.id(SettingsModel.websiteRowID(kind))
                 }
             }
+            if !model.translationRules.isEmpty {
+                SettingsGroupCard(heading: "Never offer translation") {
+                    ForEach(Array(model.translationRules.enumerated()), id: \.element) { index, rule in
+                        SettingsCardRow(first: index == 0) {
+                            VStack(alignment: .leading) {
+                                Text(rule.host)
+                                Text(model.profileDisplayName(rule.profile)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Offer again") {
+                                model.setTranslationSuppressed(false, origin: "https://" + rule.host, profile: rule.profile)
+                            }.accessibilityLabel("Offer translation again for " + rule.host)
+                        }
+                    }
+                }
+            }
             SettingsGroupCard(heading: "Sites with their own settings", marker: SettingsModel.rowMarker(SettingsModel.websitesSitesCardID)) {
                 if model.siteRows.isEmpty {
-                    Text("No site has its own settings yet.")
+                    Text(model.translationRules.isEmpty ? "No site has its own settings yet." : "No site has custom permissions.")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 22)
@@ -150,6 +166,13 @@ struct SettingsSitePage: View {
                                                current: row.settings[kind])
                         }.id(SettingsModel.sitePermissionRowID(kind))
                     }
+                }
+            }
+            SettingsGroupCard {
+                SettingsCardRow(first: true) {
+                    Toggle("Never offer translation for this site", isOn: Binding(
+                        get: { model.translationRules.contains(TranslationSiteRule(profile: profile, host: SiteOrigin.display(origin).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")))) },
+                        set: { model.setTranslationSuppressed($0, origin: origin, profile: profile) }))
                 }
             }
             SettingsGroupCard {

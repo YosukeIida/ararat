@@ -223,6 +223,36 @@ public final class SidebarView: NSView {
     private var textLeadingAfterGear: [NSLayoutConstraint] = []
     private var copiedGeneration = 0
     private let siteControlsButton = SiteControlsButton()
+    public let translationButton = URLFieldButton(role: .translation)
+    private var translationWidth: NSLayoutConstraint!
+    private var translationSpacing: NSLayoutConstraint!
+    private var translationActions: [(String, () -> Void)] = []
+    public private(set) var translationMenu: NSMenu?
+
+    public func showTranslation(_ actions: [(String, () -> Void)], status: String?) {
+        if translationActions.isEmpty && actions.isEmpty && translationButton.isHidden { return }
+        translationActions = actions
+        translationButton.setAccessibilityValue(status)
+        translationButton.toolTip = status ?? "Translate Page"
+        updateTranslationButton()
+        updateExtensionLayout()
+    }
+
+    private func updateTranslationButton() {
+        let hidden = translationActions.isEmpty || copyLinkButton.isHidden
+        translationButton.isHidden = hidden
+        translationWidth.constant = hidden ? 0 : 24
+        translationSpacing.constant = hidden ? 0 : -4
+    }
+
+    @objc private func openTranslationMenu() {
+        guard !translationButton.isHidden else { return }
+        let menu = itemMenu(translationActions.map { SidebarMenuItem($0.0, perform: $0.1) })
+        translationMenu = menu
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: translationButton.bounds.maxY), in: translationButton)
+        translationMenu = nil
+    }
+
     private let passwordOfferButton = URLFieldButton(role: .passwordOffer)
     private var passwordOfferWidth: NSLayoutConstraint!
     private var passwordOfferSpacing: NSLayoutConstraint!
@@ -1281,6 +1311,12 @@ public final class SidebarView: NSView {
         siteControlsButton.translatesAutoresizingMaskIntoConstraints = false
         urlField.addSubview(siteControlsButton)
 
+        translationButton.target = self
+        translationButton.action = #selector(openTranslationMenu)
+        translationButton.setAccessibilityLabel("Translate Page")
+        translationButton.translatesAutoresizingMaskIntoConstraints = false
+        translationButton.isHidden = true
+        urlField.addSubview(translationButton)
         passwordOfferButton.target = self
         passwordOfferButton.action = #selector(passwordOfferClicked)
         passwordOfferButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1438,7 +1474,9 @@ public final class SidebarView: NSView {
             $0.trailingAnchor.constraint(equalTo: urlField.trailingAnchor, constant: -SidebarView.fieldTextInset)
         }
         passwordOfferWidth = passwordOfferButton.widthAnchor.constraint(equalToConstant: 0)
-        passwordOfferSpacing = passwordOfferButton.trailingAnchor.constraint(equalTo: copyLinkButton.leadingAnchor)
+        passwordOfferSpacing = passwordOfferButton.trailingAnchor.constraint(equalTo: translationButton.leadingAnchor)
+        translationWidth = translationButton.widthAnchor.constraint(equalToConstant: 0)
+        translationSpacing = translationButton.trailingAnchor.constraint(equalTo: copyLinkButton.leadingAnchor)
         NSLayoutConstraint.activate([
             column.leadingAnchor.constraint(equalTo: leadingAnchor),
             column.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1468,6 +1506,10 @@ public final class SidebarView: NSView {
             copyLinkButton.centerYAnchor.constraint(equalTo: urlField.centerYAnchor),
             copyLinkButton.widthAnchor.constraint(equalToConstant: 24),
             copyLinkButton.heightAnchor.constraint(equalToConstant: 24),
+            translationWidth,
+            translationSpacing,
+            translationButton.centerYAnchor.constraint(equalTo: urlField.centerYAnchor),
+            translationButton.heightAnchor.constraint(equalToConstant: 24),
             passwordOfferWidth,
             passwordOfferSpacing,
             passwordOfferButton.centerYAnchor.constraint(equalTo: urlField.centerYAnchor),
@@ -1713,7 +1755,7 @@ public final class SidebarView: NSView {
         let trailing = copyLinkButton.isHidden && siteControlsButton.isHidden
             ? Self.fieldTextInset : Self.fieldButtonCluster
         let passwordOffer: CGFloat = passwordOfferButton.isHidden ? 0 : 28
-        return urlField.bounds.width - Self.fieldTextInset - trailing - prefix - passwordOffer
+        return urlField.bounds.width - Self.fieldTextInset - trailing - prefix - passwordOffer - (translationButton.isHidden ? 0 : 28)
     }
 
     private func updateExtensionActions() {
@@ -1930,6 +1972,7 @@ public final class SidebarView: NSView {
         copyLinkButton.isEnabled = content.canCopy
         copyLinkButton.isHidden = content.hidesButtons
         siteControlsButton.isHidden = content.hidesButtons
+        updateTranslationButton()
         updatePasswordOffer()
         host.stringValue = content.text
         host.isHidden = content.showsPlaceholder
@@ -2914,6 +2957,7 @@ public final class SidebarView: NSView {
             urlField.accent = accent
             copyLinkButton.accent = accent
             siteControlsButton.accent = accent
+            translationButton.accent = accent
             passwordOfferButton.accent = accent
             pullIndicator.accent = accent
             libraryButton.accent = accent

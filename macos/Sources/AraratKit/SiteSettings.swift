@@ -101,6 +101,15 @@ public enum SitePermissionKind: String, CaseIterable, Sendable {
 /// One stored site exception as the engine lists it (W2): the profile directory (the same name a
 /// space's `profileName` carries), the serialized origin, the kind and its value. Policy,
 /// extension, one-time and embargo entries never reach this type.
+public struct TranslationSiteRule: Hashable, Sendable {
+    public let profile: String
+    public let host: String
+    public init(profile: String, host: String) {
+        self.profile = profile
+        self.host = host
+    }
+}
+
 public struct SiteException: Equatable, Sendable {
     public var profile: String
     public var origin: String
@@ -120,6 +129,7 @@ public struct SiteException: Equatable, Sendable {
 /// main-thread, like the rest of the host API.
 @MainActor
 public protocol SiteSettingsHost: AnyObject {
+    func translationSiteRules() -> [TranslationSiteRule]
     /// Every stored user exception of the eight kinds, across regular profiles.
     func siteExceptions() -> [SiteException]
     /// Writes one origin's exception of one kind in one profile; nil resets that kind there.

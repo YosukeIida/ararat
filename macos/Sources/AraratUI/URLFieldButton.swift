@@ -122,7 +122,7 @@ public final class URLFieldBackgroundButton: NSButton {
 /// One of the field's two 24 pt buttons: Copy Link and the site controls.
 @MainActor
 public class URLFieldButton: NSButton {
-    public enum Role { case copyLink, siteControls, passwordOffer }
+    public enum Role { case copyLink, siteControls, passwordOffer, translation }
 
     public let role: Role
     public var isHovered = false { didSet { updateBackground() } }
@@ -244,6 +244,7 @@ public class URLFieldButton: NSButton {
             case .copyLink: currentSymbol = "doc.on.doc"
             case .siteControls: currentSymbol = "slider.horizontal.3"
             case .passwordOffer: currentSymbol = "key"
+            case .translation: currentSymbol = "translate"
             }
             image = NSImage(systemSymbolName: currentSymbol, accessibilityDescription: nil)
             contentTintColor = .labelColor

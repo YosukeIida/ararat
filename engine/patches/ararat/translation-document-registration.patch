@@ -1,0 +1,212 @@
+--- a/chrome/browser/translate/translate_frame_binder.cc
++++ b/chrome/browser/translate/translate_frame_binder.cc
+@@ -10,6 +10,7 @@
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/read_anything/read_anything_controller.h"
+ #endif
++#include "content/public/browser/document_service.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/web_contents.h"
+@@ -30,31 +31,49 @@
+ }
+ #endif
+ 
++namespace {
++
++class DocumentTranslateDriver final
++    : public content::DocumentService<mojom::ContentTranslateDriver> {
++ public:
++  DocumentTranslateDriver(
++      content::RenderFrameHost& frame,
++      mojo::PendingReceiver<mojom::ContentTranslateDriver> receiver,
++      base::SelfDeletingPassKey key)
++      : DocumentService(frame, std::move(receiver), key) {}
++
++  void RegisterPage(mojo::PendingRemote<mojom::TranslateAgent> agent,
++                    const LanguageDetectionDetails& details,
++                    bool meets_criteria) override {
++    if (!render_frame_host().IsInPrimaryMainFrame()) {
++      return;
++    }
++    auto* contents =
++        content::WebContents::FromRenderFrameHost(&render_frame_host());
++    if (!contents) {
++      return;
++    }
++#if !BUILDFLAG(IS_ANDROID)
++    contents = GetTargetContents(contents);
++#endif
++    if (auto* client = ChromeTranslateClient::FromWebContents(contents)) {
++      client->translate_driver()->RegisterPage(std::move(agent), details,
++                                               meets_criteria);
++    }
++  }
++
++ private:
++  ~DocumentTranslateDriver() override = default;
++};
++
++}  // namespace
++
+ void BindContentTranslateDriver(
+     content::RenderFrameHost* render_frame_host,
+     mojo::PendingReceiver<translate::mojom::ContentTranslateDriver> receiver) {
+-  // Only valid for the primary main frame.
+-  if (!render_frame_host->IsInPrimaryMainFrame()) {
+-    return;
++  if (render_frame_host->IsInPrimaryMainFrame()) {
++    base::MakeSelfDeleting<DocumentTranslateDriver>(*render_frame_host,
++                                                    std::move(receiver));
+   }
+-
+-  content::WebContents* const web_contents =
+-      content::WebContents::FromRenderFrameHost(render_frame_host);
+-  if (!web_contents) {
+-    return;
+-  }
+-
+-  content::WebContents* target_contents = web_contents;
+-#if !BUILDFLAG(IS_ANDROID)
+-  target_contents = GetTargetContents(web_contents);
+-#endif
+-
+-  ChromeTranslateClient* const translate_client =
+-      ChromeTranslateClient::FromWebContents(target_contents);
+-  if (!translate_client) {
+-    return;
+-  }
+-
+-  translate_client->translate_driver()->AddReceiver(std::move(receiver));
+ }
+ }  // namespace translate
+--- a/components/translate/content/renderer/translate_agent.cc
++++ b/components/translate/content/renderer/translate_agent.cc
+@@ -135,6 +135,7 @@
+ }
+ 
+ void TranslateAgent::PrepareForNewDocument() {
++  translate_handler_.reset();
+   // Navigated to a new document, reset current page translation.
+   ResetPage();
+ }
+--- a/chrome/browser/translate/translate_frame_binder_browsertest.cc
++++ b/chrome/browser/translate/translate_frame_binder_browsertest.cc
+@@ -2,20 +2,27 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-#include "chrome/browser/translate/translate_frame_binder.h"
+-
+ #include "base/functional/bind.h"
+ #include "base/run_loop.h"
++#include "base/scoped_observation.h"
++#include "base/test/test_future.h"
+ #include "build/chromeos_buildflags.h"
+ #include "chrome/browser/chrome_content_browser_client.h"
++#include "chrome/browser/translate/chrome_translate_client.h"
++#include "chrome/browser/translate/translate_frame_binder.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/ui_test_utils.h"
+ #include "components/translate/content/common/translate.mojom.h"
++#include "components/translate/core/browser/language_state.h"
++#include "components/translate/core/common/language_detection_details.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
+ #include "content/public/test/prerender_test_util.h"
++#include "content/public/test/test_navigation_observer.h"
+ #include "mojo/public/cpp/bindings/binder_map.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+@@ -101,6 +108,87 @@
+   net::test_server::EmbeddedTestServerHandle test_server_handle_;
+ };
+ 
++IN_PROC_BROWSER_TEST_F(TranslateFrameBinderBrowserTest,
++                       DelayedLanguageAcrossDocuments) {
++  const GURL url =
++      embedded_test_server()->GetURL("/translate/basic_fr_test.html");
++  auto* client = ChromeTranslateClient::FromWebContents(web_contents());
++  struct RegistrationObserver : TranslateDriver::LanguageDetectionObserver {
++    explicit RegistrationObserver(const GURL& url) : url(url) {}
++    void OnLanguageDetermined(
++        const LanguageDetectionDetails& details) override {
++      if (details.url == url && !details.time.is_null()) {
++        registration.SetValue(details);
++      }
++    }
++    const GURL url;
++    base::test::TestFuture<LanguageDetectionDetails> registration;
++  };
++  RegistrationObserver observer(url);
++  base::ScopedObservation<TranslateDriver,
++                          TranslateDriver::LanguageDetectionObserver>
++      observation(&observer);
++  observation.Observe(client->translate_driver());
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
++  ASSERT_TRUE(observer.registration.Wait());
++  EXPECT_EQ(observer.registration.Take().adopted_language, "fr");
++  auto bind = [&] {
++    mojo::Remote<mojom::ContentTranslateDriver> remote;
++    BindContentTranslateDriver(web_contents()->GetPrimaryMainFrame(),
++                               remote.BindNewPipeAndPassReceiver());
++    return remote;
++  };
++  auto publish = [&](auto& driver, const std::string& language) {
++    LanguageDetectionDetails details;
++    details.url = url;
++    details.adopted_language = language;
++    mojo::PendingRemote<mojom::TranslateAgent> agent;
++    auto receiver = agent.InitWithNewPipeAndPassReceiver();
++    driver->RegisterPage(std::move(agent), details, false);
++    driver.FlushForTesting();
++  };
++  ASSERT_TRUE(content::ExecJs(web_contents(),
++                              "document.documentElement.lang = 'fr'; "
++                              "document.body.textContent = 'Bonjour';"));
++  auto previous = bind();
++  publish(previous, "fr");
++  ASSERT_EQ(client->GetLanguageState().source_language(), "fr");
++  content::TestNavigationObserver reload(web_contents());
++  web_contents()->GetController().Reload(content::ReloadType::NORMAL, false);
++  reload.Wait();
++  ASSERT_TRUE(reload.last_navigation_succeeded());
++  ASSERT_TRUE(observer.registration.Wait());
++  const auto original = observer.registration.Take();
++  ASSERT_EQ(original.adopted_language, "fr");
++  ASSERT_TRUE(content::ExecJs(web_contents(),
++                              "document.documentElement.lang = 'de'; "
++                              "document.body.textContent = 'Guten Tag';"));
++  auto current = bind();
++  publish(current, "de");
++  publish(previous, "fr");
++  ASSERT_EQ(client->GetLanguageState().source_language(), "de");
++
++  auto document = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
++  ASSERT_TRUE(ui_test_utils::NavigateToURL(
++      browser(), embedded_test_server()->GetURL("/title2.html")));
++  auto* cached = document.AsRenderFrameHostIfValid();
++  ASSERT_TRUE(cached);
++  ASSERT_EQ(cached->GetLifecycleState(),
++            content::RenderFrameHost::LifecycleState::kInBackForwardCache);
++  publish(current, "ja");
++  EXPECT_NE(client->GetLanguageState().source_language(), "ja");
++  ASSERT_FALSE(observer.registration.IsReady());
++  ASSERT_TRUE(content::HistoryGoBack(web_contents()));
++  ASSERT_EQ(document.AsRenderFrameHostIfValid(),
++            web_contents()->GetPrimaryMainFrame());
++  ASSERT_TRUE(observer.registration.Wait());
++  const auto restored = observer.registration.Take();
++  EXPECT_EQ(restored.time, original.time);
++  EXPECT_EQ(restored.adopted_language, original.adopted_language);
++  EXPECT_EQ(client->GetLanguageState().source_language(),
++            original.adopted_language);
++}
++
+ class TranslateFrameBinderPrerenderBrowserTest
+     : public TranslateFrameBinderBrowserTest {
+  public:

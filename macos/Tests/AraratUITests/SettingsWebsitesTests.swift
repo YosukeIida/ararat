@@ -30,6 +30,8 @@ private final class FakeSiteSettingsHost: SiteSettingsHost {
 
     init(exceptions: [SiteException] = []) { self.exceptions = exceptions }
 
+    var translationRules: [TranslationSiteRule] = []
+    func translationSiteRules() -> [TranslationSiteRule] { translationRules }
     func siteExceptions() -> [SiteException] { exceptions }
 
     func setSiteException(profile: String, origin: String, kind: String,
@@ -293,4 +295,19 @@ func theDefaultsWriteTheCoreRecordAndThePaneDrawsTheEightRows() async throws {
 
     _ = try await websitesValue { adapter.shutdown(completion: $0) }
     try FileManager.default.removeItem(at: directory)
+}
+
+@Test @MainActor
+func translationRulesKeepTheirHostAndProfileWhenCleared() {
+    _ = NSApplication.shared
+    let model = websitesModel(websitesSnapshot(), WorkspaceAdapter(windowID: "translation-sites"))
+    let host = FakeSiteSettingsHost()
+    host.translationRules = [.init(profile: "Profile 1", host: "example.com"), .init(profile: "Default", host: "a.example.com")]
+    model.siteHost = host
+    model.refreshSiteExceptions()
+    #expect(model.translationRules.first?.host == "a.example.com")
+    model.setTranslationSuppressed(false, origin: "https://a.example.com", profile: "Default")
+    #expect(host.writes == [.init(profile: "Default", origin: "https://a.example.com", kind: "translation", setting: nil)])
+    model.setTranslationSuppressed(true, origin: "http://example.com:8080", profile: "Profile 1")
+    #expect(host.writes.last == .init(profile: "Profile 1", origin: "http://example.com:8080", kind: "translation", setting: .content("block")))
 }

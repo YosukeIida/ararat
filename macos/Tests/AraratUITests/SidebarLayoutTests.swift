@@ -739,3 +739,20 @@ func hostLabelsDrawTheirFullTextAtBothSidebarWidths() throws {
         }
     }
 }
+
+@Test @MainActor
+func translationButtonReflectsTheAvailableActionAndAccessibleState() {
+    let sidebar = urlFieldSidebar(live: "https://example.com")
+    let button = sidebar.translationButton
+    #expect(button.isHidden)
+    let previous = URLFieldButton.fullKeyboardAccess
+    defer { URLFieldButton.fullKeyboardAccess = previous }
+    URLFieldButton.fullKeyboardAccess = { true }
+    sidebar.showTranslation([("Show Original", {})], status: "Page translated")
+    #expect(!button.isHidden && button.acceptsFirstResponder)
+    #expect(button.accessibilityLabel() == "Translate Page")
+    #expect(button.accessibilityValue() as? String == "Page translated")
+    #expect(button.image != nil)
+    sidebar.showTranslation([], status: nil)
+    #expect(button.isHidden)
+}

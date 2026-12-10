@@ -500,3 +500,12 @@ Check these cases separately in the VM:
 - **R5** Dismiss the card with ×, then start playback again in the same source and verify that the card reappears.
 
 The 56 pt card height, 6 pt gap above the dock and immediate presentation are Ararat's initial design choices. Arc measurements are pending. The manual PiP check requires an eligible video, two changing frames in the same overlay window, a retained card, rejection of repeat and competing requests, and a re-enabled button after exit.
+
+## Page translation
+
+Disconnect the guest's network adapter and run
+`macos/scripts/check-translation-screen.sh /path/to/Ararat.app/Contents/MacOS/Ararat`
+from its logged-in GUI session. The guest serves its own HTTP fixture over loopback.
+The JSON result names the installed Apple language pair or the fixture translator,
+lists the screenshots, and reports whether the private URL marker appeared in
+the scratch Chromium profile or workspace database.

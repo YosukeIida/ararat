@@ -16,6 +16,7 @@ private final class MatrixFakeTab: NSObject {
     @objc dynamic var networkError = 0
     @objc dynamic var url = "about:blank"
     @objc dynamic var title = ""
+    @objc var translationDocument: String? { nil }
     @objc var favicon: NSImage? { nil }
     @objc dynamic var navigationCount: UInt = 0
     @objc var passwordOffer: ARPasswordOfferState { ARPasswordOfferState() }
