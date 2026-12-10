@@ -815,7 +815,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn space_of(&self, id: &str) -> Option<&Space> {
+    pub fn space_of(&self, id: &str) -> Option<&Space> {
         let (root, _) = self.list_for(id)?;
         self.spaces.iter().find(|space| space.owns_root(root))
     }
@@ -880,7 +880,7 @@ pub enum SpaceScrollDirection { #[default] Natural, Reversed }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Theme { #[default] System, Light, Dark }
 
-// U27w W1: the seven per-permission defaults, one value each. Ask, Allow and Block are
+// U27w W1: the eight per-permission defaults, one value each. Ask, Allow and Block are
 // Chromium's three uniform values. Which of them a kind takes as a *default* differs, so
 // `SiteDefaults::invalid` enforces the per-kind set at parse and at the FFI write: pop-ups and
 // sound take no Ask (`content_settings_registry.cc:138,265` in Chromium 157) and the camera and
@@ -909,16 +909,17 @@ pub struct SiteDefaults {
     pub popups: SitePermissionValue,
     pub automatic_downloads: SitePermissionValue,
     pub sound: SitePermissionValue,
+    pub auto_picture_in_picture: SitePermissionValue,
 }
 
 impl SiteDefaults {
-    /// The seven kinds with the values Chromium accepts as a *default* for each: Camera and
+    /// The eight kinds with the values Chromium accepts as a *default* for each: Camera and
     /// Microphone Ask/Block (Allow is refused for a media default), Pop-up windows and Sound
-    /// Allow/Block (no Ask), and the other three all three.
-    pub fn entries(&self) -> [(&'static str, SitePermissionValue); 7] {
+    /// Allow/Block (no Ask), and the rest all three.
+    pub fn entries(&self) -> [(&'static str, SitePermissionValue); 8] {
         [("camera", self.camera), ("microphone", self.microphone), ("location", self.location),
             ("notifications", self.notifications), ("popups", self.popups),
-            ("automatic_downloads", self.automatic_downloads), ("sound", self.sound)]
+            ("automatic_downloads", self.automatic_downloads), ("sound", self.sound), ("auto_picture_in_picture", self.auto_picture_in_picture)]
     }
 
     /// The first kind whose stored value Chromium would refuse as a default, with the value.
@@ -940,7 +941,7 @@ impl Default for SiteDefaults {
         Self { camera: SitePermissionValue::Ask, microphone: SitePermissionValue::Ask,
             location: SitePermissionValue::Ask, notifications: SitePermissionValue::Ask,
             popups: SitePermissionValue::Block, automatic_downloads: SitePermissionValue::Ask,
-            sound: SitePermissionValue::Allow }
+            sound: SitePermissionValue::Allow, auto_picture_in_picture: SitePermissionValue::Ask }
     }
 }
 
@@ -957,19 +958,20 @@ impl<'de> Deserialize<'de> for SiteDefaults {
             popups: SitePermissionValue,
             automatic_downloads: SitePermissionValue,
             sound: SitePermissionValue,
+            auto_picture_in_picture: SitePermissionValue,
         }
         impl Default for Fields {
             fn default() -> Self {
                 let value = SiteDefaults::default();
                 Self { camera: value.camera, microphone: value.microphone, location: value.location,
                     notifications: value.notifications, popups: value.popups,
-                    automatic_downloads: value.automatic_downloads, sound: value.sound }
+                    automatic_downloads: value.automatic_downloads, sound: value.sound, auto_picture_in_picture: value.auto_picture_in_picture }
             }
         }
         let fields = Fields::deserialize(deserializer)?;
         let settings = SiteDefaults { camera: fields.camera, microphone: fields.microphone,
             location: fields.location, notifications: fields.notifications, popups: fields.popups,
-            automatic_downloads: fields.automatic_downloads, sound: fields.sound };
+            automatic_downloads: fields.automatic_downloads, sound: fields.sound, auto_picture_in_picture: fields.auto_picture_in_picture };
         if let Some((kind, value)) = settings.invalid() {
             return Err(serde::de::Error::custom(format!("{kind} cannot take {value} as a default")));
         }
@@ -1045,8 +1047,8 @@ impl DownloadDevice {
 // the way the New Tab row does. U27i's Little Window pair (D8) rides here as well: the Open-in
 // destination and close-after are workspace preferences, while the frame and the global
 // shortcut stay on the device (LittleWindowDevice). U27k's Theme is synced on purpose, so a
-// second Mac shows the same theme. U27w's seven site defaults (W1) ride here too: one record,
-// so a second Mac asks, allows and blocks the same seven kinds. U27p's privacy record (P2, P3)
+// second Mac shows the same theme. U27w's eight site defaults (W1) ride here too: one record,
+// so a second Mac asks, allows and blocks the same eight kinds. U27p's privacy record (P2, P3)
 // rides here as well: the cookie choice, the GPC signal and the history retention travel with
 // the workspace. P5b's When Ararat opens rides here too: the choice is a preference of the
 // person, not of the Mac the windows were kept on. P5b's downloads pair does not: it is a device

@@ -87,3 +87,4 @@ ararat/profile-deletion-recovery.patch
 ararat/profile-deletion-writers.patch
 ararat/profile-deletion-cancel.patch
 ararat/peek-check-input-router.patch
+ararat/video-pip.patch

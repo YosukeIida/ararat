@@ -1616,7 +1616,7 @@ fn the_theme_reads_through_the_ffi_and_survives_reopen() {
     for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
 
-// U27w W1: the Websites pane's seven defaults are the same synced workspace record, at the
+// U27w W1: the Websites pane's eight defaults are the same synced workspace record, at the
 // board's values until changed, and a change survives a reopen as one row.
 #[test]
 fn the_site_defaults_read_through_the_ffi_and_survive_reopen() {
@@ -1652,7 +1652,7 @@ fn the_site_defaults_read_through_the_ffi_and_survive_reopen() {
     store.set_site_defaults("one".into(), ararat_ffi::SiteDefaults {
         camera: SitePermissionValue::Ask, microphone: SitePermissionValue::Ask, location: SitePermissionValue::Ask,
         notifications: SitePermissionValue::Ask, popups: SitePermissionValue::Block,
-        automatic_downloads: SitePermissionValue::Ask, sound: SitePermissionValue::Allow,
+        automatic_downloads: SitePermissionValue::Ask, sound: SitePermissionValue::Allow, auto_picture_in_picture: SitePermissionValue::Ask,
     }).unwrap();
     drop(store);
     // Back at the built-in values, no row restates them; both writes reached the synced journal.
@@ -1703,6 +1703,7 @@ fn choosing_a_row_ignores_the_sections_collapse() {
     store.select_item("one".into(), "tab-mail".into()).unwrap();
     store.set_section_collapsed("one".into(), "space-work".into(), true).unwrap();
     // A link routed to a pin under the collapsed section selects it and the pin shows.
+    assert_eq!(store.item_space("tab-spec".into()).as_deref(), Some("space-work"));
     let routed = store.show_space_selecting_tab("one".into(), "space-work".into(), "tab-spec".into()).unwrap();
     assert_eq!(routed.selected_id.as_deref(), Some("tab-spec"));
     assert_eq!(routed.spaces[0].pinned.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
