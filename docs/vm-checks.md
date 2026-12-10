@@ -35,7 +35,7 @@ signing certificate.
 ## Update `ararat-base`
 
 Keep `ararat-base` stopped between maintenance sessions. Run at most one
-Ararat VM at a time, including the base and the legacy `ararat-test`.
+Ararat VM at a time, including the base.
 Every clone uses the base `machineIdentifier` to prevent macOS from opening
 the Apple Account setup screen again. Finish the active test run before
 booting the base.
@@ -236,6 +236,12 @@ Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`
 and exclude it from the failure count.
 
+Audio output hangs in the lume 0.6.0 guest itself. Creating a Core Audio
+output unit blocks in a call to the guest's `coreaudiod`, and a plain process
+outside Chromium blocks the same way (diagnosis closed 2026-12-11). Checks
+that play sound, such as the sidebar media card and automatic PiP with sound,
+cannot pass in the VM until the owner changes lume or the host.
+
 ## Link Peek
 
 Run `--ararat-screen=peek` from the guest console with a fresh scratch
@@ -291,8 +297,10 @@ descendant is first responder). The input, Enter, `_blank` and same-site fixture
 the fixture title. The check waits for the rendered fixture title before
 clicking. `mouse_down_target` records the element that last received a
 DOM `mousedown`. Missing observations are JSON null. In Peek, a `waitForFocus`
-timeout includes the shared `window_focus_at_failure` and `post_event_access`
-diagnostics when its target window is still missing or fails to become key.
+timeout adds the shared `window_focus_at_failure` diagnostic when its target
+window is still missing or fails to become key. That timeout also adds
+`post_event_access`. The result also reports `post_event_access` after the check
+has posted a HID event, whichever step fails.
 Print records the actual key window in `print_trace`.
 
 For a failure, start with the milestone in `timeouts`. Each entry includes

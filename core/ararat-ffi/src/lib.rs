@@ -87,12 +87,13 @@ impl WorkspaceStore {
 impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
-        Self::open_with_global_shortcut(path, true)
+        let (store, workspace) = Store::open(Path::new(&path))?;
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
     }
 
     #[uniffi::constructor]
-    pub fn open_with_global_shortcut(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
-        let (store, workspace) = Store::open_with_global_shortcut(Path::new(&path), enable_initial_shortcut)?;
+    pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
+        let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
         Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
     }
 
@@ -274,10 +275,14 @@ impl WorkspaceStore {
             }
         }
         drop(live);
-        // The routing rides the same batch through to_ops(): an import without the sibling
-        // file keeps the workspace's default routing state (it emits no routing records), so
-        // the Air Traffic Control rules survive.
-        let ops = imported.to_ops();
+        let mut ops = imported.to_ops();
+        let initial_rule_id = ararat_core::storage::INITIAL_MEET_RULE_ID;
+        if !report.missing_link_routing && report.link_routing_error.is_none()
+            && workspace.routing_rules.contains_key(initial_rule_id)
+            && !imported.routing_rules.contains_key(initial_rule_id)
+        {
+            ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
+        }
         for op in &ops {
             workspace.apply(op);
         }
@@ -2801,20 +2806,19 @@ mod tests {
     fn a_sidebar_import_leaves_the_routing_alone() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-import-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         store.add_rule("one".into(), Rule {
             id: "meet".into(),
             conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "meet.google.com".to_string() }],
             destination: Destination::Space(SpaceTarget::MostRecent),
             profile: Profile::Default,
         }).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
-        // The rules survive an Arc import that carried no link-routing file.
         let routing = store.routing();
-        assert_eq!(routing.rules.len(), 1);
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        assert_eq!(store.routing(), routing);
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(store.routing().rules.len(), 1);
+        assert_eq!(store.routing(), routing);
         drop(store);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
@@ -2837,10 +2841,13 @@ mod tests {
     fn a_routing_file_imports_beside_the_sidebar_into_the_store_batch() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-sibling-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
+        assert_eq!(store.routing().rules.len(), 1);
+        let routing_json = include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json")
+            .replace("\"id\": \"meet\"", "\"id\": \"MEET\"");
         let result = store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None, None).unwrap();
+            Some(routing_json.clone()), None, None).unwrap();
         let report = result.report;
         assert!(!report.missing_link_routing);
         assert_eq!(report.link_routing_error, None);
@@ -2850,49 +2857,52 @@ mod tests {
         assert_eq!(report.skipped_unknown_styles, 1);
         assert_eq!(report.malformed_rules, 1);
         let routing = store.routing();
-        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["meet", "github-prs", "docs-little", "double-condition"]);
+        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["MEET", "github-prs", "docs-little", "double-condition"]);
         // The default equals the built-in one on this fixture, so no default record was written.
         assert_eq!(routing.default, Destination::LittleWindow(Profile::Default));
         // A second import of the same file overwrites its own rows and changes nothing else.
         store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None, None).unwrap();
+            Some(routing_json), None, None).unwrap();
         assert_eq!(store.routing(), routing);
-        // The rules reached the journal: one row per rule, all in the import's one batch.
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(store.routing(), routing);
         drop(store);
         let conn = rusqlite::Connection::open(&path).unwrap();
         let rules: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_rule'", [], |r| r.get(0)).unwrap();
+        let deletions: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_rule' AND body IS NULL", [], |r| r.get(0)).unwrap();
         let defaults: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_default'", [], |r| r.get(0)).unwrap();
-        assert_eq!(rules, 8); // 4 rules × 2 imports
+        assert_eq!(rules, 10);
+        assert_eq!(deletions, 1);
         assert_eq!(defaults, 0);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
-    // An unreadable routing sibling never blocks the sidebar (as key_bindings_error
-    // does not); the report notes it and the saved routing is untouched.
     #[test]
-    fn a_broken_routing_file_imports_the_sidebar_and_sets_the_report_field() {
+    fn an_empty_routing_file_removes_the_seed_but_a_broken_file_preserves_it() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-broken-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         store.add_rule("one".into(), Rule {
             id: "saved".into(),
             conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "saved.example.com".into() }],
             destination: Destination::Space(SpaceTarget::MostRecent),
             profile: Profile::Default,
         }).unwrap();
-        let result = store.import_arc_sidebar("one".into(),
-            include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some("{\"version\":1,\"rules\":}".into()), None, None).unwrap();
+        let routing = store.routing();
+        let sidebar = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
+        let result = store.import_arc_sidebar("one".into(), sidebar.into(), None, None,
+            Some(r#"{"version":1,"rules":}"#.into()), None, None).unwrap();
         assert_eq!(result.snapshot.spaces.len(), 2);
         assert!(result.report.link_routing_error.is_some());
         assert!(!result.report.missing_link_routing);
         assert_eq!(result.report.imported_rules, 0);
-        let routing = store.routing();
-        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);
+        assert_eq!(store.routing(), routing);
+        let result = store.import_arc_sidebar("one".into(), sidebar.into(), None, None,
+            Some(r#"{"version":1,"rules":[]}"#.into()), None, None).unwrap();
+        assert_eq!(result.report.link_routing_error, None);
+        assert_eq!(store.routing().rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(store.routing().rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);

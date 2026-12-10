@@ -133,18 +133,6 @@ public final class SettingsCheckProbe: NSObject {
         ]
     }
 
-    public func pressAirTrafficElement(role: NSAccessibility.Role, label: String,
-                                      trace: ([String: Any]) -> Void) -> Bool {
-        let markerID: String
-        switch (role, label) {
-        case (.button, "New Route"): markerID = "atc-new-route"
-        case (.popUpButton, "Route 1 destination"): markerID = "atc-route-1-destination"
-        case (.popUpButton, "Default destination"): markerID = "atc-default-destination"
-        default: return false
-        }
-        return pressMarker(markerID, trace: trace)
-    }
-
     public func pressMarker(_ markerID: String, within document: NSView? = nil, eventNumber: Int? = nil,
                             trace: ([String: Any]) -> Void) -> Bool {
         // Why not AXPress: SwiftUI's in-process accessibility children are empty in the VM.

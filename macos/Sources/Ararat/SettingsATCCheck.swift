@@ -143,16 +143,16 @@ extension Runtime {
             for event in events { CheckWindowWait.postHID(event) }
             return true
         }
-        func press(_ role: NSAccessibility.Role, _ label: String) -> Bool {
+        func press(_ marker: String) -> Bool {
             check.details["atc_control_input"] = "window-server clicks at NSView markers; NSMenu action during tracking"
-            let pressed = probe.pressAirTrafficElement(role: role, label: label) { values in
+            let pressed = probe.pressMarker(marker) { values in
                 var values = values
                 values["row_menu_tracking"] = check.airTrafficRowMenuTracking as Any? ?? NSNull()
                 check.traceAirTrafficMenu("control press geometry", values: values)
             }
             if !pressed {
                 check.details["atc_ax_tree"] = probe.airTrafficAccessibilityTree
-                note("control input missing role=\(role.rawValue) label=\(label)")
+                note("control input missing marker=\(marker)")
             }
             return pressed
         }
@@ -165,13 +165,15 @@ extension Runtime {
             guard CheckWindowWait.canPostHID() else { end("post_permission", false); return }
             check.report("post_permission", true)
             guard capture("settings-air-traffic") else { end("capture", false); return }
-            guard routing?.rules.isEmpty == true else { end("draft_not_stored", false); return }
-            guard press(.button, "New Route") else { return }
+            guard let routing else { note("ATC routes"); return }
+            check.details["atc_initial_route_count"] = routing.rules.count
+            guard press("atc-new-route") else { return }
             step(3)
         case 3:
-            guard probe.airTrafficRules.count == 1 else { note("new route row"); return }
+            guard let initialCount = check.details["atc_initial_route_count"] as? Int,
+                  probe.airTrafficRules.count == initialCount + 1 else { note("new route row"); return }
             check.report("new_route", true)
-            check.report("draft_not_stored", routing?.rules.isEmpty == true)
+            check.report("draft_not_stored", routing?.rules.count == initialCount)
             guard probe.focusAirTrafficURL() else { note("URL focus"); return }
             step(4)
         case 4:
@@ -186,12 +188,12 @@ extension Runtime {
             guard post(36) else { end("rule_clean", false); return }
             step(6)
         case 6:
-            guard probe.airTrafficRules.first?.conditions.first?.text == "example.com" else {
+            guard probe.airTrafficRules.last?.conditions.first?.text == "example.com" else {
                 note("Return commits the URL"); return
             }
             step(7)
             check.watchAirTrafficMenu(title: "Most Recent Space")
-            if !press(.popUpButton, "Route 1 destination") {
+            if !press("atc-route-\(probe.airTrafficRules.count)-destination") {
                 check.stopWatchingAirTrafficMenu()
                 step(6)
             }
@@ -200,13 +202,13 @@ extension Runtime {
         case 8:
             check.startAirTrafficMenuTrace()
             guard check.airTrafficRowMenuTracking == false else { note("row menu tracking ended"); return }
-            guard let rule = routing?.rules.first, rule.destination == .space(.mostRecent) else { note("row destination stored"); return }
+            guard let rule = routing?.rules.last, rule.destination == .space(.mostRecent) else { note("row destination stored"); return }
             check.report("rule_clean", rule.conditions.first?.text == "example.com")
             check.report("row_destination", true)
             step(9)
             guard capture("settings-air-traffic-default-before-press") else { end("capture", false); return }
             check.watchAirTrafficMenu(title: "Most Recent Space")
-            let pressed = press(.popUpButton, "Default destination")
+            let pressed = press("atc-default-destination")
             check.traceAirTrafficMenu("default popup press", values: ["pressed": pressed])
             if !pressed {
                 check.stopWatchingAirTrafficMenu()
