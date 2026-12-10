@@ -220,7 +220,7 @@ final class ProfileDeleteCheck {
         }
         let stalePasswords = try require(runtime.passwordsHandle(profile: target), "target password store")
         try await wait("target password store ready") { try await passwordRows(stalePasswords) != nil }
-        try await confirm(target, rules: 3)
+        try await confirm(target, rules: 4)
         if fixture.scenario == .live {
             try await wait("download holds deletion again") {
                 deletion.state == .running(target, .downloads) && probe?.profileMarker("profile-delete-cancel-" + target)?.enabled == true
@@ -264,7 +264,7 @@ final class ProfileDeleteCheck {
         let prior = (runtime.snapshot.shownSpaceId, runtime.snapshot.selectedId)
         targetTab.prepareCheckBeforeUnload()
         try await wait("beforeunload fixture armed") { targetTab.checkHasBeforeUnload() }
-        try await confirm(target, rules: 3)
+        try await confirm(target, rules: 4)
         try await wait("beforeunload awaiting answer") { deletion.state == .running(target, .beforeUnload) }
         try await answerBeforeUnload(stay: true)
         try await outcome(.cancelled(target))
@@ -301,7 +301,7 @@ final class ProfileDeleteCheck {
         try await wait("target download active") {
             server.profileDeleteRequests().dropFirst(offset).contains(download) && targetPopup.checkInProgressDownloadCount() == 1
         }
-        try await confirm(target, rules: 3)
+        try await confirm(target, rules: 4)
         try await wait("downloads banner with Cancel") {
             deletion.state == .running(target, .downloads) && probe?.profileDeletionState == .running(target, .downloads, canCancel: true)
                 && probe?.profileMarker("profile-delete-cancel-" + target)?.frame.isEmpty == false

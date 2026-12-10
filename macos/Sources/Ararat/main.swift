@@ -1492,7 +1492,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let enableInitialShortcut = Bundle.main.bundleIdentifier != "net.iodine2.ararat.preview"
       try running.queue.sync {
         // Without the persisted workspace, restoration would lose its spaces and the registry that protects deleted profiles.
-        running.store = try running.store ?? WorkspaceStore.openWithGlobalShortcut(
+        running.store = try running.store ?? WorkspaceStore.openBrowser(
           path: path, enableInitialShortcut: enableInitialShortcut)
       }
       if session == nil { deletion.reconcileAtStartup(reportRegistryError: report) }

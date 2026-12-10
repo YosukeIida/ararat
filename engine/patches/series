@@ -21,6 +21,7 @@ ungoogled/generic/core/ungoogled-chromium/remove-navigation-source-param.patch
 ungoogled/generic/core/bromite/disable-fetching-field-trials.patch
 ungoogled/generic/extra/ungoogled-chromium/disable-intranet-redirect-detector.patch
 ungoogled/generic/extra/ungoogled-chromium/fix-building-without-mdns-and-service-discovery.patch
+ararat/media-router-tests-without-mdns.patch
 ungoogled/generic/extra/ungoogled-chromium/disable-dial-repeating-discovery.patch
 ungoogled/generic/extra/ungoogled-chromium/add-credits.patch
 ungoogled/generic/extra/ungoogled-chromium/disable-ai-search-shortcuts.patch
