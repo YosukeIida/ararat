@@ -107,3 +107,26 @@ func pictureInPictureFindsTheNavigatedSeedWhileAnotherTabIsActive() throws {
     #expect(!PictureInPictureCheck.hasEnabledControl(at: center, probe: ["controls": [side, disabled]]))
     #expect(PictureInPictureCheck.hasEnabledControl(at: center, probe: ["controls": [side, playback]]))
 }
+
+@Test func pictureInPictureRevealsHiddenControlsWhileWaitingForCaptionClose() {
+    let disabled: [String: Any] = ["name": "Next track", "enabled": false]
+    let enabled: [String: Any] = ["name": "Next track", "enabled": true]
+    guard case .revealControls = PictureInPictureCheck.captionTransition(controls: [], opening: false),
+          case .wait = PictureInPictureCheck.captionTransition(controls: [disabled], opening: false),
+          case .confirmed(let closed) = PictureInPictureCheck.captionTransition(controls: [enabled], opening: false),
+          case .confirmed(let opened) = PictureInPictureCheck.captionTransition(controls: [disabled], opening: true) else {
+        Issue.record("Hidden controls must be revealed before checking the caption transition")
+        return
+    }
+    #expect(closed["enabled"] as? Bool == true)
+    #expect(opened["enabled"] as? Bool == false)
+}
+
+@Test func pictureInPictureClosesTheCaptionDialogWithTheOriginalButton() throws {
+    let button: [String: Any] = ["name": "Live Caption", "x": 1861, "y": 562, "width": 28, "height": 28]
+    let toggle = button.merging(["x": 1842, "y": 444]) { _, new in new }
+    let bounds = PictureInPictureCheck.rect(button)
+    let selected = try #require(PictureInPictureCheck.control(named: "Live Caption", in: [toggle, button], matching: bounds))
+    #expect(PictureInPictureCheck.rect(selected) == bounds)
+    #expect(PictureInPictureCheck.control(named: "Live Caption", in: [toggle], matching: bounds) == nil)
+}

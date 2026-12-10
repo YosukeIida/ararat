@@ -51,6 +51,26 @@ enum PictureInPictureCheck {
         return controls.contains { $0["enabled"] as? Bool == true && rect($0).contains(point) }
     }
 
+    static func control(named name: String, in controls: [[String: Any]], matching bounds: CGRect? = nil) -> [String: Any]? {
+        controls.first { $0["name"] as? String == name && (bounds == nil || rect($0) == bounds) }
+    }
+
+    enum CaptionTransition {
+        case revealControls
+        case wait
+        case confirmed([String: Any])
+    }
+
+    static func captionTransition(controls: [[String: Any]], opening: Bool) -> CaptionTransition {
+        guard let next = controls.first(where: { $0["name"] as? String == "Next track" }) else { return .revealControls }
+        return next["enabled"] as? Bool == !opening ? .confirmed(next) : .wait
+    }
+
+    static func trace(_ detail: String) {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        FileHandle.standardError.write(Data("ararat-trace: pip overlay uptime=\(uptime) \(detail)\n".utf8))
+    }
+
     static func differentPixels(_ first: [UInt32], _ second: [UInt32]) -> Int {
         zip(first, second).lazy.filter { $0.0 != $0.1 }.count
     }
@@ -86,6 +106,15 @@ extension Runtime {
         if browserCheckPhase == 0 {
             step("waiting for seed row")
             guard let row = sliceRows.first(where: { $0.url != nil }) else { return }
+            pipMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDown, .leftMouseUp]) { [weak self] event in
+                guard let self, let probe = self.pipResults["probe"] as? [String: Any],
+                      let number = probe["window_number"] as? Int else { return event }
+                let target = event.cgEvent?.getIntegerValueField(.eventSourceUserData)
+                if event.windowNumber == number || target == Int64(number) {
+                    PictureInPictureCheck.trace("received type=\(event.type.rawValue) window=\(event.windowNumber) target=\(target ?? 0) location=\(event.locationInWindow)")
+                }
+                return event
+            }
             browserCheckSeedID = row.id
             advance()
             selectCheckSeed(row)
@@ -226,6 +255,13 @@ extension Runtime {
             let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
             let controlStep = pipResults["controls_step"] as? String
             step("waiting for PiP controls step: \(controlStep ?? "pause")")
+            let controls = probe["controls"] as? [[String: Any]] ?? []
+            let nextTrack = controls.first { $0["name"] as? String == "Next track" }?["enabled"] as? Bool
+            let state = "step=\(controlStep ?? "pause") window=\(number) drawn=\(controls.count) nextTrack=\(nextTrack.map(String.init) ?? "missing")"
+            if state != pipControlsTrace {
+                pipControlsTrace = state
+                PictureInPictureCheck.trace(state)
+            }
             switch controlStep {
             case nil, "resume":
                 let point = CGPoint(x: center.x, y: top - center.y)
@@ -265,7 +301,16 @@ extension Runtime {
             case "click-nexttrack", "click-skipad", "click-caption-open", "click-caption-close":
                 let target = pipResults["controls_step"] as? String ?? ""
                 let name = target == "click-nexttrack" ? "Next track" : target == "click-skipad" ? "Skip Ad" : "Live Caption"
-                guard let control = (probe["controls"] as? [[String: Any]])?.first(where: { $0["name"] as? String == name }) else {
+                let originalBounds: CGRect?
+                if target == "click-caption-close" {
+                    let layout = pipResults["controls_layout"] as? [[String: Any]] ?? []
+                    guard let button = PictureInPictureCheck.control(named: name, in: layout) else { return false }
+                    originalBounds = PictureInPictureCheck.rect(button)
+                } else {
+                    originalBounds = nil
+                }
+                guard let control = PictureInPictureCheck.control(named: name, in: controls, matching: originalBounds),
+                      control["enabled"] as? Bool == true else {
                     _ = overlayInput(center, in: window, hover: true)
                     return false
                 }
@@ -284,10 +329,16 @@ extension Runtime {
                 }
             case "wait-caption-open", "wait-caption-close":
                 let open = pipResults["controls_step"] as? String == "wait-caption-open"
-                guard let next = (probe["controls"] as? [[String: Any]])?.first(where: { $0["name"] as? String == "Next track" }),
-                      next["enabled"] as? Bool == !open else { return false }
-                pipResults[open ? "caption_open_next_track" : "caption_closed_next_track"] = next
-                pipResults["controls_step"] = open ? "click-caption-close" : "done"
+                switch PictureInPictureCheck.captionTransition(controls: controls, opening: open) {
+                case .revealControls:
+                    _ = overlayInput(center, in: window, hover: true)
+                    return false
+                case .wait:
+                    return false
+                case .confirmed(let next):
+                    pipResults[open ? "caption_open_next_track" : "caption_closed_next_track"] = next
+                    pipResults["controls_step"] = open ? "click-caption-close" : "done"
+                }
             case "done": return true
             default: return false
             }
@@ -305,13 +356,23 @@ extension Runtime {
             if hover && abs(target.x - pointer.x) < 1 && abs(target.y - pointer.y) < 1 {
                 target.x += 4
             }
-            guard NSWindow.windowNumber(at: target, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
+            let hit = NSWindow.windowNumber(at: target, belowWindowWithWindowNumber: 0)
+            guard hit == window.windowNumber else {
+                if attempt.isMultiple(of: 5) {
+                    PictureInPictureCheck.trace("input blocked hover=\(hover) window=\(window.windowNumber) hit=\(hit) target=\(target)")
+                }
+                return false
+            }
             let point = CGPoint(x: target.x, y: top - target.y)
             let previous = hover ? CGPoint(x: pointer.x, y: top - pointer.y) : nil
             let types: [CGEventType] = hover ? [.mouseMoved] : [.leftMouseDown, .leftMouseUp]
             let events = types.compactMap { WindowDragCheckState.mouseEvent($0, at: point, from: previous) }
             guard events.count == types.count else { return false }
-            events.forEach(CheckWindowWait.postHID)
+            PictureInPictureCheck.trace("posting hover=\(hover) window=\(window.windowNumber) target=\(target)")
+            for event in events {
+                event.setIntegerValueField(.eventSourceUserData, value: Int64(window.windowNumber))
+                CheckWindowWait.postHID(event)
+            }
             return true
         }
         func typeKey(_ code: CGKeyCode, text: String? = nil) -> Bool {
