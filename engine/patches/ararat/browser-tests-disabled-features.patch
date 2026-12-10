@@ -1,0 +1,58 @@
+# disable-ai and disable-google-host-detection remove these suites' providers.
+--- a/chrome/browser/accessibility/BUILD.gn
++++ b/chrome/browser/accessibility/BUILD.gn
+@@ -212,13 +212,16 @@
+     data_deps = []
+     sources = [
+       "accessibility_labels_service_browsertest.cc",
+-      "ax_main_node_annotator_controller_browsertest.cc",
+       "canvas_accessibility_browsertest.cc",
+       "image_annotation_browsertest.cc",
+       "interstitial_accessibility_browsertest.cc",
+       "page_colors_controller_browsertest.cc",
+     ]
+ 
++    if (enable_screen_ai_service) {
++      sources += [ "ax_main_node_annotator_controller_browsertest.cc" ]
++    }
++
+     if (enable_extensions) {
+       sources += [ "embedded_a11y_extension_loader_browsertest.cc" ]
+     }
+--- a/chrome/browser/loader/BUILD.gn
++++ b/chrome/browser/loader/BUILD.gn
+@@ -63,10 +63,8 @@
+     defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+     sources = [
+       "keep_alive_browser_process_alive_browsertest.cc",
+-      "keep_alive_category_request_browsertest.cc",
+       "keep_alive_request_browsertest_util.cc",
+       "keep_alive_request_browsertest_util.h",
+-      "keep_alive_url_browsertest.cc",
+       "signed_exchange_policy_browsertest.cc",
+     ]
+     deps = [
+--- a/chrome/browser/permissions/BUILD.gn
++++ b/chrome/browser/permissions/BUILD.gn
+@@ -367,7 +367,6 @@
+       "permission_request_manager_browsertest.cc",
+       "permission_settings_page_browsertest.cc",
+       "permission_ukm_browsertest.cc",
+-      "prediction_service/prediction_service_browsertest.cc",
+     ]
+ 
+     deps = [
+--- a/chrome/renderer/BUILD.gn
++++ b/chrome/renderer/BUILD.gn
+@@ -426,11 +426,6 @@
+     testonly = true
+     defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+     sources = [
+-      "accessibility/ax_tree_distiller_browsertest.cc",
+-      "accessibility/read_anything/read_anything_app_controller_browsertest.cc",
+-      "accessibility/read_anything/read_anything_distiller_factory_browsertest.cc",
+-      "accessibility/read_anything/read_anything_readability_distiller_browsertest.cc",
+-      "accessibility/read_anything/read_anything_screen2x_distiller_browsertest.cc",
+       "accessibility/read_anything/read_anything_test_utils.cc",
+       "accessibility/read_anything/read_anything_test_utils.h",
+       "autofill/autofill_renderer_browsertest.cc",
