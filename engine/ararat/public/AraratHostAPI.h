@@ -251,8 +251,11 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 };
 
 @protocol ARProfileDeletionAPI <NSObject>
-- (void)configureBlocked:(NSArray<NSString*>*)directories fallback:(nullable NSString*)fallback
+- (void)configureBlocked:(NSArray<NSString*>*)directories pending:(nullable NSString*)pending fallback:(nullable NSString*)fallback
   crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck;
+- (void)cancelBlockedDirectory:(NSString*)directory
+                     keepState:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(BOOL registered))keepState
+                    completion:(void (NS_SWIFT_MAIN_ACTOR ^)(NSString* _Nullable error))completion;
 - (NSArray<NSString*>*)regularDirectories;
 - (void)deleteDirectory:(NSString*)directory fallback:(NSString*)fallback
                  resume:(BOOL)resume begin:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(void))begin

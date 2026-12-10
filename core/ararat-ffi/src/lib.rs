@@ -353,6 +353,13 @@ impl WorkspaceStore {
         directories
     }
 
+    pub fn cancel_profile_deletion(&self, directory: String, registered: bool) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        for op in self.store.delete_profile(directory, ProfileDeletionStep::Cancel { registered })? { workspace.apply(&op); }
+        Ok(())
+    }
+
     pub fn finish_profile_deletion(&self, directory: String) -> Result<(), CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();

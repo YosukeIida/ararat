@@ -7,7 +7,7 @@ import Foundation
 @MainActor
 final class ProfileDeletion: ObservableObject {
     enum State: Equatable {
-        case idle, running(String, ARProfileDeletionPhase), cancelled(String), deleted(String), failed(String, String), blocked(String, String)
+        case idle, running(String, ARProfileDeletionPhase), cancelled(String), cancelling(String), cancellationCompleted(String, registered: Bool), deleted(String), failed(String, String), blocked(String, String)
     }
 
     @Published private(set) var state = State.idle
@@ -50,7 +50,7 @@ final class ProfileDeletion: ObservableObject {
                 try Self.verifyNames([fallback], store: store)
             }
         }
-        engine.configureBlocked(blocked, fallback: fallback, crashAfterDrainForCheck: checkScenario == .drained)
+        engine.configureBlocked(blocked, pending: pending?.directory, fallback: fallback, crashAfterDrainForCheck: checkScenario == .drained)
     }
 
     private static func verifyNames(_ names: [String], store: WorkspaceStore) throws {
@@ -80,10 +80,12 @@ final class ProfileDeletion: ObservableObject {
     }
 
     func confirm(_ preview: ProfileDeletionPreview) throws {
+        guard pending == nil else { throw CoreError.Store(message: "Another profile deletion is pending.") }
         try run(PendingProfileDeletion(directory: preview.directory, fallback: preview.fallback), preview: preview)
     }
 
     func retry() throws {
+        if case .cancelling = state { throw CoreError.Store(message: "Cancellation is in progress.") }
         if case .blocked(_, let message) = state { throw CoreError.Store(message: message) }
         guard let pending else { throw CoreError.Store(message: "There is no pending profile deletion.") }
         try run(pending, preview: nil)
@@ -106,7 +108,30 @@ final class ProfileDeletion: ObservableObject {
         }
     }
 
-    func cancel() { engine.cancel() }
+    func cancel() {
+        guard case .blocked(let directory, _) = state else { engine.cancel(); return }
+        guard pending?.directory == directory else { return }
+        state = .cancelling(directory)
+        var storeError: Error?
+        var keptRegistration: Bool?
+        engine.cancelBlockedDirectory(directory) { [self] registered in
+            do {
+                try withStore { try $0.cancelProfileDeletion(directory: directory, registered: registered) }
+                keptRegistration = registered
+                return true
+            } catch {
+                storeError = error
+                return false
+            }
+        } completion: { [self] error in
+            guard error == nil, let registered = keptRegistration else {
+                state = .blocked(directory, storeError?.localizedDescription ?? error ?? "The profile deletion could not be canceled.")
+                return
+            }
+            for runtime in Launcher.runtime?.windowTree ?? [] where !runtime.isPrivateWindow { runtime.adapter?.refresh() }
+            state = .cancellationCompleted(directory, registered: registered)
+        }
+    }
 
     private func run(_ intent: PendingProfileDeletion, preview: ProfileDeletionPreview?) throws {
         if case .running = state { throw CoreError.Store(message: "A profile deletion is already running.") }
