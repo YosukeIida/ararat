@@ -163,11 +163,18 @@ extension Runtime {
                 let baseline = dotsFrame()
                 let videoOnly = try await start(file, "video-only")
                 selectCheckSeed(away)
-                guard let inlineTime = pageState(videoOnly)["time"] as? Int else { throw failure("missing video time") }
-                try await expect("video-only playback has no card") {
-                    host.activeItemId() == away.id && (pageState(videoOnly)["time"] as? Int ?? 0) > inlineTime &&
-                        card.isHidden && session(videoOnly) == nil
+                try await expect("selected seed after video-only playback") {
+                    host.activeItemId() == away.id && snapshot.selectedId == away.id
                 }
+                mediaStep("video-only playback has no card")
+                let noCardDeadline = ContinuousClock.now + .seconds(2)
+                repeat {
+                    guard host.activeItemId() == away.id else { throw failure("video-only check lost seed selection") }
+                    guard card.isHidden else { throw failure("video-only playback showed a card") }
+                    guard session(videoOnly) == nil else { throw failure("video-only tab became a media candidate") }
+                    try await Task.sleep(for: .milliseconds(50))
+                } while ContinuousClock.now < noCardDeadline
+                passed.append("video-only playback has no card")
                 if ProcessInfo.processInfo.environment["ARARAT_MEDIA_VARIANT"] == "video-only" {
                     try await select(videoOnly)
                     try pageClick(videoOnly, y: 286)

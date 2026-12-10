@@ -42,6 +42,16 @@ struct MediaCardSelectionTests {
 }
 
 extension MediaCardSelectionTests {
+    @Test @MainActor func backgroundTabWithoutEligibleSessionHasNoCard() throws {
+        let card = SidebarMediaCard()
+        class_addProtocol(CardTab.self, objc_getProtocol("ARTabAPI")!)
+        let tab = try #require(CardTab() as? any ARTabAPI)
+        card.update([source("live", 1)], tabs: [tab])
+        #expect(!card.isHidden)
+        card.update([], tabs: [tab])
+        #expect(card.isHidden && card.source == nil)
+    }
+
     @Test @MainActor func retainedPausedSourceOffersUnmuteAndDisablesUnavailablePlayback() throws {
         let card = SidebarMediaCard()
         class_addProtocol(CardTab.self, objc_getProtocol("ARTabAPI")!)
