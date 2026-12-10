@@ -84,9 +84,16 @@ enum PictureInPictureCheck {
 }
 
 extension Runtime {
+    private var pipFixtureRows: [Row] {
+        snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.today ?? []
+    }
+
     var pipSeedRow: Row? {
-        snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?
-            .today.first { $0.id == browserCheckSeedID }
+        pipFixtureRows.first { $0.id == browserCheckSeedID }
+    }
+
+    func pipAwayRow(_ fixtureURL: String) -> Row? {
+        pipFixtureRows.first { $0.url == fixtureURL + "#pip-away" }
     }
 
     func pictureInPictureCheckTick(_ host: any ARWindowHostAPI) {
@@ -434,7 +441,15 @@ extension Runtime {
                     self.pipResults["\(prefix)_latest"] = sample
                 }
             }
-            guard !inline, variant == nil || pipResults["playback_first"] != nil, tab.title == "video-playing", capture("video", document: false), checkVideoControls(), clickButton(y: 120) else { return }
+            guard !inline, variant == nil || pipResults["playback_first"] != nil, tab.title == "video-playing",
+                  capture("video", document: false), checkVideoControls() else { return }
+            if variant == nil {
+                host.checkNavigate(url + "#pip-away", disposition: "foreground")
+            } else {
+                step("looking up the existing #pip-away row")
+                guard let row = pipAwayRow(url) else { return }
+                selectCheckSeed(row)
+            }
             browserCheckPhase = 11
             return
         case 4:
@@ -505,7 +520,13 @@ extension Runtime {
             }
             return
         case 11...16:
-            guard away, let video = pipResults["video"] as? [String: Any],
+            guard away else {
+                let active = tabs.first { $0.itemId != nil && $0.itemId == host.activeItemId() }
+                step("waiting for foreground #pip-away tab: active=\(active?.url ?? "-") selection=\(checkSeedSelectionStage)")
+                return
+            }
+            step("waiting for the original video PiP window: probe=\(probe)")
+            guard let video = pipResults["video"] as? [String: Any],
                   let number = video["window_number"] as? Int, probe["window_number"] as? Int == number,
                   probe["opener"] as? String == tab.liveId,
                   let window = NSApp.windows.first(where: { $0.windowNumber == number }),

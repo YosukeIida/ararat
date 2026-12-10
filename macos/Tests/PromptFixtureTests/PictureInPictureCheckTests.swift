@@ -130,3 +130,31 @@ func pictureInPictureFindsTheNavigatedSeedWhileAnotherTabIsActive() throws {
     #expect(PictureInPictureCheck.rect(selected) == bounds)
     #expect(PictureInPictureCheck.control(named: "Live Caption", in: [toggle], matching: bounds) == nil)
 }
+
+@Test @MainActor
+func pictureInPictureReusesTheExistingAwayTabAfterReturningToTheOpener() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let runtime = Runtime(windowID: "pip-away")
+    let session = WorkspaceSession()
+    let window = runtime.windowID
+    _ = try EngineAdapter(path: directory.appendingPathComponent("workspace.sqlite").path, windowID: window,
+                          card: NSView(), seedSingleCheck: true, session: session)
+    let url = "file:///tmp/pip-fixture/index.html?variant=video-only"
+    let (opener, away, snapshot) = try session.queue.sync {
+        let store = try #require(session.store)
+        let opener = try #require(store.createTab(windowId: window, url: url).selectedId)
+        let away = try #require(store.createTab(windowId: window, url: url + "#pip-away").selectedId)
+        _ = try store.createTab(windowId: window, url: url + "#other")
+        return (opener, away, try store.selectItem(windowId: window, id: opener))
+    }
+    runtime.snapshot = snapshot
+    #expect(snapshot.selectedId == opener)
+    let row = try #require(runtime.pipAwayRow(url))
+    #expect(row.id == away)
+    #expect(runtime.pipAwayRow(url + "&wrong") == nil)
+    let selected = try session.queue.sync { try #require(session.store).selectItem(windowId: window, id: row.id) }
+    #expect(selected.selectedId == away)
+    #expect(Set(selected.spaces.flatMap(\.today).map(\.id)) == Set(snapshot.spaces.flatMap(\.today).map(\.id)))
+}
