@@ -107,7 +107,12 @@ typedef struct {
   BOOL isUpdate;
 } ARPasswordOfferState;
 
-@protocol ARTabAPI <NSObject>
+@protocol ARCheckPageAPI <NSObject>
+@property(nonatomic, readonly, nullable) NSView* view;
+- (NSDictionary<NSString*, id>*)checkMouseInputRouter;
+@end
+
+@protocol ARTabAPI <ARCheckPageAPI>
 @property(nonatomic, readonly, copy) NSString* liveId;
 @property(nonatomic, copy, nullable) NSString* itemId;
 @property(nonatomic, readonly, copy) NSString* title;
@@ -128,7 +133,6 @@ typedef struct {
                                     retry:(BOOL)retry
                                completion:(BOOL (^)(NSImage* _Nullable image, NSNumber* _Nullable retryDelay))completion;
 - (void)checkStopSwitcherNavigation;
-@property(nonatomic, readonly, nullable) NSView* view;
 - (void)activateWithCommandId:(NSString*)commandId;
 - (void)closeWithCommandId:(NSString*)commandId;
 - (BOOL)sendCheckMouseMoved:(NSEvent*)event;
@@ -214,11 +218,10 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
   ARPeekRoutingForegroundTab,
 };
 
-@protocol ARPeekAPI <NSObject>
+@protocol ARPeekAPI <ARCheckPageAPI>
 @property(nonatomic, readonly, copy) NSString* liveId;
 @property(nonatomic, readonly, copy) NSString* title;
 @property(nonatomic, readonly, copy) NSString* url;
-@property(nonatomic, readonly, nullable) NSView* view;
 @property(nonatomic, readonly) BOOL sourceValid;
 @property(nonatomic, readonly) BOOL canGoBack;
 @property(nonatomic, readonly) BOOL canGoForward;
@@ -251,8 +254,11 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 };
 
 @protocol ARProfileDeletionAPI <NSObject>
-- (void)configureBlocked:(NSArray<NSString*>*)directories fallback:(nullable NSString*)fallback
+- (void)configureBlocked:(NSArray<NSString*>*)directories pending:(nullable NSString*)pending fallback:(nullable NSString*)fallback
   crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck;
+- (void)cancelBlockedDirectory:(NSString*)directory
+                     keepState:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(BOOL registered))keepState
+                    completion:(void (NS_SWIFT_MAIN_ACTOR ^)(NSString* _Nullable error))completion;
 - (NSArray<NSString*>*)regularDirectories;
 - (void)deleteDirectory:(NSString*)directory fallback:(NSString*)fallback
                  resume:(BOOL)resume begin:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(void))begin

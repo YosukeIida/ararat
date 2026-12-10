@@ -45,6 +45,31 @@ fn web_store_extension_observations_cannot_recreate_a_deleted_or_forbidden_profi
 }
 
 #[test]
+fn profile_deletion_cancellation_keeps_data_and_releases_the_pending_slot() {
+    let path = fresh_db("profile-cancel");
+    let open = || WorkspaceStore::open(path.display().to_string()).unwrap();
+    let db = open();
+    db.create_space("w".into(), "Work".into(), "work".into()).unwrap();
+    db.register_regular_profiles(vec!["First".into(), "Second".into()]).unwrap();
+    db.rename_profile("w".into(), "First".into(), "Personal".into()).unwrap();
+    let stale = open();
+    for registered in [true, false] {
+        db.begin_profile_deletion(db.preview_profile_deletion("First".into()).unwrap()).unwrap();
+        assert!(db.cancel_profile_deletion("Second".into(), registered).is_err());
+        db.cancel_profile_deletion("First".into(), registered).unwrap();
+        let reopened = open();
+        assert!(reopened.pending_profile_deletion().is_none());
+        assert_eq!(reopened.is_regular_profile_registered("First".into()), registered);
+        assert!(stale.begin_profile_deletion(stale.preview_profile_deletion("First".into()).unwrap()).is_err());
+        let conn = Connection::open(&path).unwrap();
+        let body: String = conn.query_row("SELECT body FROM records WHERE kind = 'profile_name' AND id = 'First'", [], |row| row.get(0)).unwrap();
+        assert!(body.contains("Personal"));
+    }
+    db.begin_profile_deletion(db.preview_profile_deletion("Second".into()).unwrap()).unwrap();
+    db.finish_profile_deletion("Second".into()).unwrap();
+}
+
+#[test]
 fn profile_deletion_accepts_the_preview_fallback_after_another_profile_becomes_most_recent() {
     let path = fresh_db("profile-deletion-fallback-recency");
     let db = WorkspaceStore::open(path.display().to_string()).unwrap();

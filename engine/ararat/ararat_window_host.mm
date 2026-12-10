@@ -1955,6 +1955,7 @@ class PeekObserver : public content::WebContentsObserver {
 - (BOOL)canGoBack { return self.contents && self.contents->GetController().CanGoBack(); }
 - (BOOL)canGoForward { return self.contents && self.contents->GetController().CanGoForward(); }
 - (BOOL)failed { return self.contents && self.contents->IsCrashed(); }
+- (NSDictionary*)checkMouseInputRouter { return AraratCheckMouseInputRouter(self.contents); }
 - (BOOL)readyForFocus { return self.contents && self.contents->CompletedFirstVisuallyNonEmptyPaint(); }
 - (BOOL)hasModalDialog {
   auto* contents = self.contents;

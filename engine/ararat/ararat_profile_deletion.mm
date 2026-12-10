@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fcntl.h>
+#include <optional>
 #include <signal.h>
 #include <sys/attr.h>
 #include <sys/stat.h>
@@ -113,10 +114,23 @@ void TrackRemoval(const base::FilePath& path, const std::string& expected) {
   TrackAraratProfileRemoval(path, base::BindRepeating(&base::DeleteVerifiedDirectory, path, verify));
 }
 
-bool SavedDeletionRecord(const base::FilePath& target, const std::string& identity, bool marked) {
+std::optional<base::DictValue> SavedLocalState(const base::FilePath& target) {
   std::string data;
-  if (!base::ReadFileToString(target.DirName().Append(chrome::kLocalStateFilename), &data)) return false;
-  auto state = base::JSONReader::ReadDict(data, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+  if (!base::ReadFileToString(target.DirName().Append(chrome::kLocalStateFilename), &data)) return std::nullopt;
+  return base::JSONReader::ReadDict(data, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+}
+
+bool SavedCancellation(const base::FilePath& target) {
+  const auto name = target.BaseName().value();
+  const auto state = SavedLocalState(target);
+  const auto* records = state ? state->FindDictByDottedPath(prefs::kAraratProfileDeletions) : nullptr;
+  const auto* record = records ? records->FindDict(name) : nullptr;
+  const auto* deleted = state ? state->FindListByDottedPath(prefs::kProfilesDeleted) : nullptr;
+  return record && record->FindBool("cancelled").value_or(false) && (!deleted || !deleted->contains(name));
+}
+
+bool SavedDeletionRecord(const base::FilePath& target, const std::string& identity, bool marked) {
+  auto state = SavedLocalState(target);
   const auto* records = state ? state->FindDictByDottedPath(prefs::kAraratProfileDeletions) : nullptr;
   const auto* record = records ? records->FindDict(target.BaseName().value()) : nullptr;
   return MatchesIdentity(record, identity) && record->FindBool("marked") == marked;
@@ -186,6 +200,8 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   BOOL (^begin_)(void);
   void (^progress_)(ARProfileDeletionPhase);
   void (^completion_)(ARProfileDeletionResult, NSString*);
+  NSString* blocked_directory_;
+  BOOL cancelling_;
   BOOL committed_;
   BOOL resuming_;
   BOOL closing_;
@@ -201,7 +217,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   base::TimeTicks deadline_;
 }
 
-- (void)configureBlocked:(NSArray<NSString*>*)directories fallback:(NSString*)fallback
+- (void)configureBlocked:(NSArray<NSString*>*)directories pending:(NSString*)pending fallback:(NSString*)fallback
   crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck {
   crash_after_drain_for_check_ = crashAfterDrainForCheck;
   forbidden = [NSMutableSet set];
@@ -223,6 +239,16 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     if (!requested.empty()) cmd->AppendSwitchPath(switches::kProfileDirectory, name);
   }
   auto* local_state = g_browser_process->local_state();
+  {
+    ScopedDictPrefUpdate records(local_state, prefs::kAraratProfileDeletions);
+    std::vector<std::string> finished;
+    for (const auto [name, value] : *records) {
+      const auto* record = value.GetIfDict();
+      if (record && record->FindBool("cancelled").value_or(false) &&
+          name != base::SysNSStringToUTF8(pending ?: @"")) finished.push_back(name);
+    }
+    for (const auto& name : finished) records->Remove(name);
+  }
   const auto& records = local_state->GetDict(prefs::kAraratProfileDeletions);
   for (NSString* directory in directories) {
     if (BadName(directory)) continue;
@@ -230,9 +256,13 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
     auto* record = records.FindDict(name);
     auto* manager = g_browser_process->profile_manager();
     const auto path = manager->user_data_dir().Append(name);
+    if ((!record && ![directory isEqual:pending]) ||
+        (record && record->FindBool("cancelled").value_or(false))) {
+      CancelAraratProfileRemoval(path, true);
+      continue;
+    }
     if (!record) {
-      if (records.contains(name) || local_state->GetList(prefs::kProfilesDeleted).contains(name))
-        TrackRemoval(path, {});
+      TrackRemoval(path, {});
       continue;
     }
     auto* saved = record->FindString("identity");
@@ -263,6 +293,8 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
 }
 
 - (void)finish:(NSString*)error result:(ARProfileDeletionResult)result {
+  if (result == ARProfileDeletionResultBlocked)
+    blocked_directory_ = base::SysUTF8ToNSString(target_.BaseName().value());
   auto completion = completion_;
   ++generation_;
   completion_ = nil;
@@ -290,6 +322,56 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
 
 - (void)cancel {
   if (completion_ && !committed_) [self finish:nil result:ARProfileDeletionResultCancelled];
+}
+
+- (void)cancelBlockedDirectory:(NSString*)directory keepState:(BOOL (^)(BOOL))keepState
+                    completion:(void (^)(NSString*))completion {
+  if (completion_ || cancelling_ || ![blocked_directory_ isEqual:directory] ||
+      target_.BaseName().value() != base::SysNSStringToUTF8(directory)) {
+    completion(@"The blocked profile deletion has changed.");
+    return;
+  }
+  cancelling_ = YES;
+  const auto path = target_;
+  const auto name = path.BaseName().value();
+  CancelAraratProfileRemoval(path, true);
+  auto* local_state = g_browser_process->local_state();
+  {
+    ScopedListPrefUpdate deleted(local_state, prefs::kProfilesDeleted);
+    deleted->EraseValue(base::Value(name));
+    ScopedDictPrefUpdate records(local_state, prefs::kAraratProfileDeletions);
+    records->Set(name, base::DictValue().Set("cancelled", true));
+  }
+  auto finish = ^(bool saved) {
+    self->cancelling_ = NO;
+    if (!saved) {
+      completion(@"The cancellation could not be saved.");
+      return;
+    }
+    auto* manager = g_browser_process->profile_manager();
+    if (!manager || g_browser_process->IsShuttingDown()) {
+      completion(@"Chromium is shutting down.");
+      return;
+    }
+    bool registered = RegularEntry(manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(path));
+    if (!keepState(registered)) {
+      completion(@"The profile deletion could not be canceled.");
+      return;
+    }
+    if (registered) {
+      CancelAraratProfileRemoval(path, false);
+      [forbidden removeObject:Key(directory)];
+    }
+    ScopedDictPrefUpdate records(local_state, prefs::kAraratProfileDeletions);
+    records->Remove(name);
+    self->blocked_directory_ = nil;
+    completion(nil);
+  };
+  local_state->CommitPendingWrite(base::BindOnce(^{
+    if (!base::ThreadPool::PostTaskAndReplyWithResult(
+            FROM_HERE, {base::MayBlock()}, base::BindOnce(&SavedCancellation, path),
+            base::BindOnce(finish))) finish(false);
+  }));
 }
 
 - (void)setPhase:(ARProfileDeletionPhase)phase {
@@ -323,7 +405,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
 }
 
 - (void)finishUnverifiedDirectory {
-  [self finish:@"Ararat cannot verify this profile directory. Retrying cannot delete it."
+  [self finish:@"Ararat cannot verify this profile directory."
         result:ARProfileDeletionResultBlocked];
 }
 
@@ -523,7 +605,7 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
                   begin:(BOOL (^)(void))begin progress:(void (^)(ARProfileDeletionPhase))progress
              completion:(void (^)(ARProfileDeletionResult, NSString*))completion {
   auto* manager = g_browser_process->profile_manager();
-  if (completion_ || !manager || BadName(directory) || BadName(fallback) ||
+  if (cancelling_ || completion_ || !manager || BadName(directory) || BadName(fallback) ||
       [Key(directory) isEqual:Key(fallback)] || [forbidden containsObject:Key(fallback)] ||
       (!resume && [forbidden containsObject:Key(directory)])) {
     completion(ARProfileDeletionResultFailed, @"The profile is unavailable."); return;
@@ -531,6 +613,14 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   target_ = manager->user_data_dir().Append(base::SysNSStringToUTF8(directory));
   fallback_ = manager->user_data_dir().Append(base::SysNSStringToUTF8(fallback));
   if (!ValidDirectory(manager, fallback_)) { completion(ARProfileDeletionResultFailed, @"The fallback profile directory could not be verified."); return; }
+  blocked_directory_ = nil;
+  auto* record = g_browser_process->local_state()->GetDict(prefs::kAraratProfileDeletions)
+                     .FindDict(target_.BaseName().value());
+  if (resume && record && record->FindBool("cancelled").value_or(false)) {
+    blocked_directory_ = directory;
+    completion(ARProfileDeletionResultBlocked, @"Cancellation was interrupted.");
+    return;
+  }
   committed_ = resume;
   resuming_ = resume;
   registration_saved_ = history_drained_ = closing_ = helper_started_ = NO;

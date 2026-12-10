@@ -20,6 +20,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
 const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
     kind TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -63,6 +64,7 @@ enum Msg {
 
 pub enum ProfileDeletionStep {
     Begin { fallback: String, rule_count: u64 },
+    Cancel { registered: bool },
     Finish,
 }
 
@@ -116,14 +118,15 @@ impl Store {
         } else {
             conn.execute_batch(SCHEMA)?;
         }
-        let workspace = load(&conn)?;
+        let read = conn.transaction()?;
+        let workspace = load(&read)?;
+        let deletion_revision = deletion_revision(&read)?;
+        read.commit()?;
 
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let writer = {
             let error = error.clone();
-            let deletion_revision = workspace.profile_deletions.len()
-                + workspace.profile_deletions.values().filter(|fallback| fallback.is_none()).count();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, deletion_revision))?
         };
         Ok((Store { tx: Some(tx), error, writer: Some(writer) }, workspace))
@@ -200,7 +203,7 @@ fn load(conn: &Connection) -> Result<Workspace, StoreError> {
 
 // The deadline counts from the first unflushed op and later writes do not move it, so steady
 // editing still commits every BATCH_WINDOW.
-fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: usize) {
+fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64) {
     let mut pending = Vec::new();
     let mut due: Option<Instant> = None;
     let mut backoff = BATCH_WINDOW;
@@ -226,9 +229,17 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                             }
                             vec![Op::Put(Record::ProfileDeletion { directory: target, fallback: Some(fallback) })]
                         }
+                        ProfileDeletionStep::Cancel { registered } => {
+                            if !matches!(ws.profile_deletions.get(&target), Some(Some(_))) {
+                                return Err(StoreError("No pending profile deletion.".into()));
+                            }
+                            vec![if registered { Op::Delete(Kind::ProfileDeletion, target) }
+                                else { Op::Put(Record::ProfileDeletion { directory: target, fallback: None }) }]
+                        }
                         ProfileDeletionStep::Finish => crate::profile_deletion::purge(&tx, &ws, &target)?,
                     };
                     write_ops(&tx, &ops)?;
+                    tx.execute("INSERT OR REPLACE INTO profile_deletion_revision VALUES (1, ?1)", [deletion_revision + 1])?;
                     tx.commit()?;
                     deletion_revision += 1;
                     Ok(ops)
@@ -268,7 +279,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
     }
 }
 
-fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: usize) -> Result<(), StoreError> {
+fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: i64) -> Result<(), StoreError> {
     if pending.is_empty() {
         return Ok(());
     }
@@ -280,15 +291,16 @@ fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<Str
     result
 }
 
-fn check_deletion_revision(tx: &rusqlite::Transaction<'_>, expected: usize) -> Result<(), StoreError> {
-    // A second store can hold old items, or a late callback, across another writer's deletion.
-    let revision: i64 = tx.query_row("SELECT count(*) + count(CASE WHEN body = 'null' THEN 1 END)
-        FROM records WHERE kind = 'profile_deletion'", [], |r| r.get(0))?;
-    if revision != expected as i64 { return Err(StoreError("A profile was deleted in another session. Reopen this workspace.".into())); }
+fn deletion_revision(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row("SELECT COALESCE(MAX(revision), 0) FROM profile_deletion_revision", [], |r| r.get(0))?)
+}
+
+fn check_deletion_revision(tx: &rusqlite::Transaction<'_>, expected: i64) -> Result<(), StoreError> {
+    if deletion_revision(tx)? != expected { return Err(StoreError("A profile was deleted in another session. Reopen this workspace.".into())); }
     Ok(())
 }
 
-fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: usize) -> Result<(), StoreError> {
+fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_deletion_revision(&tx, deletion_revision)?;
     write_ops(&tx, ops)?;

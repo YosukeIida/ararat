@@ -13,7 +13,7 @@ private final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     var begin: (@MainActor () -> Bool)?
     var progress: (@MainActor (ARProfileDeletionPhase) -> Void)?
     var finish: (@MainActor (ARProfileDeletionResult, String?) -> Void)?
-    func configureBlocked(_ directories: [String], fallback: String?, crashAfterDrainForCheck: Bool) {
+    func configureBlocked(_ directories: [String], pending: String?, fallback: String?, crashAfterDrainForCheck: Bool) {
         blocked = directories
         self.fallback = fallback
     }
@@ -26,6 +26,15 @@ private final class StartupProfiles: NSObject, ARProfileDeletionAPI {
         self.begin = begin
         self.progress = progress
         self.finish = completion
+    }
+    var keptDirectory: String?
+    var registered = true
+    func cancelBlockedDirectory(_ directory: String, keepState: @escaping @MainActor (Bool) -> Bool,
+                                completion: @escaping @MainActor (String?) -> Void) {
+        MainActor.assumeIsolated {
+            keptDirectory = directory
+            completion(keepState(registered) ? nil : "Could not cancel deletion.")
+        }
     }
     func cancel() { MainActor.assumeIsolated { finish?(.cancelled, nil) } }
 }
@@ -160,24 +169,38 @@ func profileDeletionCancelsBeforeBeginAndRetriesAfterFinishFailure() throws {
     #expect(store?.blockedProfileDirectories() == ["Unused"])
 }
 
-@Test @MainActor
-func profileDeletionWithUnverifiedDirectoryBlocksRetry() throws {
+@Test(arguments: [true, false]) @MainActor
+func profileDeletionWithUnverifiedDirectoryCanBeCanceled(registered: Bool) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("workspace.sqlite").path
     let store = try WorkspaceStore.open(path: path)
     _ = try store.createSpace(windowId: "window", name: "Work", spaceId: "work")
-    try store.registerRegularProfiles(directories: ["Unused"])
+    try store.registerRegularProfiles(directories: ["Unused", "Another"])
     try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: "Unused"))
     let engine = StartupProfiles()
+    engine.registered = registered
     let deletion = try ProfileDeletion(engine: engine, userData: directory.path,
                                        arguments: ["--ararat-db=" + path], checkScenario: nil)
     deletion.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
-    engine.finish?(.blocked, "Retrying cannot delete it.")
-    #expect(deletion.state == .blocked("Unused", "Retrying cannot delete it."))
+    engine.finish?(.blocked, "Ararat cannot verify this profile directory.")
+    #expect(deletion.state == .blocked("Unused", "Ararat cannot verify this profile directory."))
     #expect(deletion.pending?.directory == "Unused")
     engine.requested = nil
     #expect(throws: CoreError.self) { try deletion.retry() }
     #expect(engine.requested == nil)
+    deletion.cancel()
+    #expect(engine.keptDirectory == "Unused")
+    #expect(deletion.pending == nil)
+    #expect(deletion.state == .cancellationCompleted("Unused", registered: registered))
+    let reopened = try WorkspaceStore.open(path: path)
+    #expect(reopened.pendingProfileDeletion() == nil)
+    #expect(reopened.isRegularProfileRegistered(directory: "Unused") == registered)
+    let target = registered ? "Unused" : "Another"
+    let next = try deletion.preview(directory: target)
+    try deletion.confirm(next)
+    #expect(engine.begin?() == true)
+    engine.finish?(.completed, nil)
+    #expect(deletion.state == .deleted(target))
 }

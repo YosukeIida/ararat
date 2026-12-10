@@ -24,12 +24,15 @@ public enum SettingsProfileDeletionState: Equatable {
     case idle
     case running(String, ARProfileDeletionPhase, canCancel: Bool)
     case cancelled(String)
+    case cancelling(String)
+    case cancellationCompleted(String, registered: Bool)
+    case blocked(String, String)
     case deleted(String)
     case failed(String, String, canRetry: Bool)
 
     var blocksDeletion: Bool {
         switch self {
-        case .running, .failed(_, _, true): true
+        case .cancelling, .blocked, .running, .failed(_, _, true): true
         default: false
         }
     }
@@ -43,6 +46,10 @@ public enum SettingsProfileDeletionState: Equatable {
         case .running(_, .beforeUnload, false): "Waiting for pages to close…"
         case .running: "Deleting the profile…"
         case .cancelled: "Profile deletion was canceled. No profile data was deleted."
+        case .blocked(_, let reason): "\(reason) Choose Cancel Deletion to clear this pending deletion."
+        case .cancelling: "Canceling profile deletion…"
+        case .cancellationCompleted(_, true): "Profile deletion was canceled. The profile and its remaining data were kept."
+        case .cancellationCompleted(_, false): "Profile deletion was canceled. The remaining profile data was kept. This profile is still unavailable."
         case .deleted: "Profile deleted."
         case .failed(_, let message, _): "Could not delete the profile. \(message)"
         }
@@ -52,7 +59,7 @@ public enum SettingsProfileDeletionState: Equatable {
         switch self {
         case .idle: nil
         case .running(let directory, _, _), .cancelled(let directory),
-             .deleted(let directory), .failed(let directory, _, _): directory
+             .blocked(let directory, _), .cancelling(let directory), .cancellationCompleted(let directory, _), .deleted(let directory), .failed(let directory, _, _): directory
         }
     }
 }
@@ -180,6 +187,9 @@ struct SettingsProfileDeletionBanner: View {
                     switch model.profileDeletionState {
                     case .running(_, _, true):
                         Button("Cancel") { model.cancelProfileDeletion?() }
+                            .background(SettingsMarker(id: "profile-delete-cancel-" + directory))
+                    case .blocked:
+                        Button("Cancel Deletion") { model.cancelProfileDeletion?() }
                             .background(SettingsMarker(id: "profile-delete-cancel-" + directory))
                     case .failed(_, _, true):
                         Button("Retry") { model.retryProfileDeletion?(directory) }

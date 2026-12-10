@@ -101,7 +101,7 @@ public final class SettingsWindowController: NSWindowController {
                 alert.addButton(withTitle: "Cancel")
                 alert.addButton(withTitle: "Delete Profile").hasDestructiveAction = true
                 presentConfirmation(alert, kind: .profileDeletion, on: window) { [weak self] response in
-                    guard response == .alertSecondButtonReturn else { return }
+                    guard response == .alertSecondButtonReturn, self?.model.canDeleteProfile(profile.directory) == true else { return }
                     do { try confirm(pending) }
                     catch { self?.model.profileDeletionState = .failed(profile.directory, error.localizedDescription, canRetry: false) }
                 }

@@ -91,6 +91,17 @@
 - (void)setSwitcherThumbnailNavigating:(BOOL)navigating;
 @end
 
+NSDictionary* AraratCheckMouseInputRouter(content::WebContents* contents) {
+  auto* view = contents ? contents->GetRenderWidgetHostView() : nullptr;
+  auto* widget = view ? view->GetRenderWidgetHost() : nullptr;
+  bool active, blocked, ignoring;
+  if (!widget || !widget->GetMouseInputRouterStateForAraratCheck(active, blocked, ignoring))
+    return @{@"widget_present": @NO};
+  return @{@"widget_present": @YES, @"routing_id": @(widget->GetRoutingID()),
+           @"process_id": @(widget->GetProcess()->GetDeprecatedID()),
+           @"active": @(active), @"blocked": @(blocked), @"ignoring": @(ignoring)};
+}
+
 bool AraratCountsTabSyncForCheck() {
   static const bool enabled = base::CommandLine::ForCurrentProcess()->HasSwitch("ararat-browser-perf");
   return enabled;
@@ -922,6 +933,8 @@ static bool IsTouchIDLoginFixture(content::WebContents* contents,
   NSView* view = contents_->GetNativeView().GetNativeNSView();
   return view.superview ? view : nil;
 }
+
+- (NSDictionary*)checkMouseInputRouter { return AraratCheckMouseInputRouter(contents_); }
 
 - (BOOL)sendCheckMouseMoved:(NSEvent*)event {
   DCHECK([NSThread isMainThread]);
