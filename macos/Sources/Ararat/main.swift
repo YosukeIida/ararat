@@ -2768,6 +2768,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
               .running(directory, phase, canCancel: phase != .deleting && deletion.pending == nil)
             case .cancelled(let directory): .cancelled(directory)
             case .deleted(let directory): .deleted(directory)
+            case .blocked(let directory, let message): .failed(directory, message, canRetry: false)
             case .failed(let directory, let message): .failed(directory, message, canRetry: deletion.pending != nil)
             }
           }.eraseToAnyPublisher())

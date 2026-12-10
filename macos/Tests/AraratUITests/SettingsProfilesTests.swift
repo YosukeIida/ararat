@@ -5,6 +5,46 @@ import SwiftUI
 import Testing
 @testable import AraratUI
 
+private final class ProfileDeleteProbeWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
+@Test @MainActor
+func profileDeleteProbeReacquiresTheOffscreenMarkerAfterAPaneScrollReset() async throws {
+    _ = NSApplication.shared
+    let profiles = ["Default", "Profile 1", "Profile 2"].map { WorkspaceProfile(directory: $0, name: "Work") }
+    let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: profiles)
+    let adapter = WorkspaceAdapter(windowID: "profile-delete-scroll")
+    let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
+                              keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+    model.requestProfileDeletion = { _ in }
+    let controller = SettingsWindowController(model: model, orderWindowFront: { _ in })
+    let window = ProfileDeleteProbeWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 540),
+                                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentViewController = controller.window?.contentViewController
+    defer { window.contentViewController = nil }
+    let probe = SettingsCheckProbe(controller: controller, window: window)
+    let id = "profile-delete-Profile 2"
+    model.navigate(.profiles)
+    try await waitUntil {
+        probe.layout()
+        return probe.profileDeleteEnabled("Profile 2") == true
+    }
+    for _ in 0..<2 {
+        #expect(probe.scrollDetail(to: 0))
+        #expect(probe.profileControlPoint(id) == nil)
+        try await waitUntil { probe.profileControlPoint(id) != nil }
+    }
+    let point = try #require(probe.profileControlPoint(id))
+    let root = try #require(window.contentView)
+    let clip = try #require(probe.detailScrollView?.contentView)
+    #expect(clip.bounds.contains(clip.convert(point, from: nil)))
+    let marker = try #require(probe.profileMarker(id))
+    let local = root.convert(point, from: nil)
+    #expect(marker.frame.midX == local.x)
+    #expect(marker.frame.midY == (root.isFlipped ? local.y : root.bounds.height - local.y))
+}
+
 @Test @MainActor
 func profileDeleteMarkersReportRenderedEnabledState() async throws {
     _ = NSApplication.shared

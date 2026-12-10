@@ -15,6 +15,35 @@ private final class ProfileDeleteTrackingMenu: NSMenu {
 }
 
 struct ProfileDeleteFixtureTests {
+    @Test func arcPreviewContainsOnlyTheDeletedProfile() throws {
+        let result = try importArcSidebar(json: ProfileDeleteFixture.arcSidebar, windowsJson: nil, keyBindingsJson: nil,
+                                          linkRoutingJson: nil, ownerProfile: nil, localStateJson: nil)
+        #expect(result.snapshot.spaces.map(\.id) == ["deleted-arc-space"])
+        #expect(result.faviconProfiles.map(\.directory) == [ProfileDeleteFixture.target])
+    }
+
+    @Test @MainActor func targetsTheImportCheckboxIndicatorInWideRows() throws {
+        _ = NSApplication.shared
+        let window = ProfileDeleteTextWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 80),
+                                             styleMask: [.titled], backing: .buffered, defer: false)
+        let root = try #require(window.contentView)
+        for title in ["Workspace", "Passwords"] {
+            let button = NSButton(checkboxWithTitle: title, target: nil, action: nil)
+            button.frame = NSRect(x: 10, y: 10, width: 240, height: 28)
+            button.identifier = NSUserInterfaceItemIdentifier("onboarding-choice-" + title)
+            button.state = .on
+            root.addSubview(button)
+            root.layoutSubtreeIfNeeded()
+            let rect = ProfileDeleteCheck.buttonClickRect(button)
+            try #require(!rect.isEmpty)
+            #expect(button.bounds.contains(rect))
+            let titleRect = try #require(button.cell).titleRect(forBounds: button.bounds)
+            #expect(rect.midX < titleRect.minX)
+            #expect(!rect.contains(NSPoint(x: button.bounds.midX, y: button.bounds.midY)))
+            button.removeFromSuperview()
+        }
+    }
+
     @Test @MainActor func readsVisibleMenuItemsAndWaitsForThatMenuToClose() async throws {
         let center = NotificationCenter.default
         for titles in [["Default", "Work (Profile 1)", "Work (Profile 2)"], ["Work"]] {

@@ -7,7 +7,7 @@ import Foundation
 @MainActor
 final class ProfileDeletion: ObservableObject {
     enum State: Equatable {
-        case idle, running(String, ARProfileDeletionPhase), cancelled(String), deleted(String), failed(String, String)
+        case idle, running(String, ARProfileDeletionPhase), cancelled(String), deleted(String), failed(String, String), blocked(String, String)
     }
 
     @Published private(set) var state = State.idle
@@ -84,6 +84,7 @@ final class ProfileDeletion: ObservableObject {
     }
 
     func retry() throws {
+        if case .blocked(_, let message) = state { throw CoreError.Store(message: message) }
         guard let pending else { throw CoreError.Store(message: "There is no pending profile deletion.") }
         try run(pending, preview: nil)
     }
@@ -140,11 +141,16 @@ final class ProfileDeletion: ObservableObject {
                 }
             }
             state = .running(directory, phase)
-        } completion: { [self] cancelled, message in
+        } completion: { [self] result, message in
             do {
                 if let beginError { throw beginError }
+                if result == .blocked {
+                    state = .blocked(directory, message ?? "Ararat cannot verify this profile directory.")
+                    return
+                }
                 if let message { throw CoreError.Store(message: message) }
-                if cancelled { state = .cancelled(directory); return }
+                if result == .cancelled { state = .cancelled(directory); return }
+                guard result == .completed else { throw CoreError.Store(message: "Profile deletion failed.") }
                 ProfileDeleteFixture.crashIfSelected(.unregistered, scenario: checkScenario, directory: directory)
                 try withStore { store in
                     guard store.pendingProfileDeletion() == intent else {

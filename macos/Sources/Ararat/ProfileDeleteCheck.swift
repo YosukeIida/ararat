@@ -192,7 +192,8 @@ final class ProfileDeleteCheck {
         try record("return_cancels", true)
         try await confirm(uncreated)
         try await outcome(.deleted(uncreated))
-        try record("uncreated_deleted", !profileExists(uncreated) && !snapshot.profiles.contains { $0.directory == uncreated })
+        try await wait("uncreated profile directory removed", timeout: 38) { !profileExists(uncreated) }
+        try record("uncreated_deleted", !snapshot.profiles.contains { $0.directory == uncreated })
         window?.close()
         host.window().makeKeyAndOrderFront(nil)
 
@@ -446,8 +447,7 @@ final class ProfileDeleteCheck {
         let arc = fixture.root.appendingPathComponent("arc")
         try ArcFaviconCheck.writeDatabase(arc, profile: target, pages: [website])
         try ArcDataImportCheck.writeHistoryFixture(arc.appendingPathComponent("User Data/Default"))
-        let json = #"{"sidebar":{"containers":[{},{"spaces":["deleted-arc-space",{"id":"deleted-arc-space","title":"Deleted Arc Space","profile":{"default":true},"containerIDs":["pinned","deleted-pinned","unpinned","deleted-today"]}],"items":[]}]}}"#
-        try json.write(to: arc.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
+        try ProfileDeleteFixture.arcSidebar.write(to: arc.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
         let model = try require(runtime.arcImportModel(directory: arc, detector: OnboardingFixtures.FixtureSourceDetector()), "data-only importer")
         let controller = OnboardingWindowController(model: model)
         onboarding = controller
@@ -462,7 +462,8 @@ final class ProfileDeleteCheck {
         try await wait("import source") { model.stage == .source && rendered.frame("onboarding-source-arc")?.isEmpty == false }
         try await click("onboarding-next")
         try await wait("data-only choices ready") {
-            model.stage == .whatToImport && model.canImport && Set(rendered.importChoices) == Set(OnboardingImportChoice.allCases.map(\.rawValue))
+            model.stage == .whatToImport && model.canImport && rendered.frame("onboarding-space-deleted-arc-space")?.isEmpty == false
+                && Set(rendered.importChoices) == Set(OnboardingImportChoice.allCases.map(\.rawValue))
         }
         try record("data_import_choices_opened", true)
         for choice in [OnboardingImportChoice.workspace, .passwords] where model.importChoices.contains(choice) {
@@ -580,9 +581,9 @@ final class ProfileDeleteCheck {
         }
         let text = alert.contentView.map(textValues) ?? []
         let profile = try require(snapshot.profiles.first { $0.directory == directory }, "confirmation profile")
-        try record("confirmation_" + directory, text.contains { $0.contains("Delete profile ‘\(profile.name)’") }
+        try record("confirmation_" + directory, text.contains("Delete profile ‘\(profile.name)’ from this Mac?")
             && text.contains { $0.contains("Air Traffic Control: \(rules)") && $0.contains("Saved files stay")
-                && (directory != uncreated || cancelWithReturn == false || $0.contains("Profile directory: " + directory)) }
+                && (directory != uncreated || $0.components(separatedBy: .newlines).contains("Profile directory: " + directory)) }
             && alert.defaultButtonCell?.title == "Cancel")
         if cancelWithReturn {
             try key("\r", code: 36, in: alert)
@@ -655,9 +656,18 @@ final class ProfileDeleteCheck {
     private func clickButton(_ label: String, in window: NSWindow, matching: (NSButton) -> Bool) async throws {
         try await wait("click " + label) {
             guard let button = buttons(in: window).first(where: { matching($0) && $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }) else { return false }
-            let center = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+            let rect = Self.buttonClickRect(button)
+            guard !rect.isEmpty else { return false }
+            let center = NSPoint(x: rect.midX, y: rect.midY)
             return button.visibleRect.contains(center) && click(label, point: button.convert(center, to: nil), in: window, control: button)
         }
+    }
+
+    static func buttonClickRect(_ button: NSButton) -> NSRect {
+        if button.identifier?.rawValue.hasPrefix("onboarding-choice-") == true {
+            return button.cell?.imageRect(forBounds: button.bounds) ?? .zero
+        }
+        return button.bounds
     }
 
     private func click(_ label: String, point: NSPoint, in window: NSWindow, control: NSView) -> Bool {
@@ -668,11 +678,24 @@ final class ProfileDeleteCheck {
         observations["hit_test"] = ["target": label, "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)),
                                     "control": NSStringFromClass(type(of: control))]
         guard hit === control || hit.isDescendant(of: control) else { return false }
-        inputs.append(["target": label, "source": "AppKit mouse", "window": window.windowNumber, "timestamp": timestamp,
+        if label.hasPrefix("onboarding-choice-") {
+            let screenPoint = window.convertPoint(toScreen: point)
+            guard NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber,
+                  let top = NSScreen.screens.first?.frame.maxY, CheckWindowWait.canPostHID() else { return false }
+            let location = CGPoint(x: screenPoint.x, y: top - screenPoint.y)
+            guard SettingsCheckProbe.postMouseClick(at: location, eventNumber: mouseEventNumber) else { return false }
+            inputs.append(["target": label, "source": "HID mouse", "event_number": mouseEventNumber, "window": window.windowNumber,
+                           "point": [point.x, point.y], "down_observed": false, "up_observed": false])
+            trace("input \(inputs[inputs.count - 1])")
+            return true
+        }
+        let tracksButton = control is NSButton
+        inputs.append(["target": label, "source": "AppKit mouse", "delivery": tracksButton ? "window tracking" : "queued", "window": window.windowNumber, "timestamp": timestamp,
                      "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)), "event_number": mouseEventNumber,
                      "down_observed": false, "up_observed": false])
         trace("input \(inputs[inputs.count - 1])")
-        return SettingsCheckProbe.clickWindowPoint(point, enqueue: true, in: window, timestamp: timestamp, eventNumber: mouseEventNumber)
+        return SettingsCheckProbe.clickWindowPoint(point, delivery: tracksButton ? .tracking : .queued, in: window,
+                                                   timestamp: timestamp, eventNumber: mouseEventNumber)
     }
 
     static func enterText(_ text: String, field: NSTextField, in window: NSWindow, label: String,
@@ -736,7 +759,10 @@ final class ProfileDeleteCheck {
 
     private func outcome(_ expected: ProfileDeletion.State) async throws {
         try await wait("deletion outcome \(expected)", timeout: 38) {
-            if case .failed(_, let reason) = deletion.state { throw ProfileDeleteFixture.Failure(reason) }
+            switch deletion.state {
+            case .failed(_, let reason), .blocked(_, let reason): throw ProfileDeleteFixture.Failure(reason)
+            default: break
+            }
             guard deletion.state == expected else { return false }
             switch expected {
             case .cancelled(let directory), .deleted(let directory):
@@ -872,6 +898,12 @@ final class ProfileDeleteCheck {
         }
         let key = NSApp.keyWindow
         let search = server.suggestRequests()
+        let saved = fixture.root.appendingPathComponent("saved")
+        let entries = try? files.contentsOfDirectory(at: saved, includingPropertiesForKeys: [.fileSizeKey])
+        let savedFiles = entries?.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { url -> [String: Any] in
+            let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            return ["name": url.lastPathComponent, "size": size as Any? ?? NSNull()]
+        }
         return ["state": String(describing: deletion.state), "pending": String(describing: deletion.pending),
          "profiles": snapshot.profiles.map(\.directory), "chromium_profiles": chromiumDirectories()?.sorted() ?? [],
          "profile_directories_on_disk": [target, survivor, uncreated].filter(profileExists),
@@ -891,7 +923,8 @@ final class ProfileDeleteCheck {
          "private_visible": targetPrivate?.isVisible ?? false, "little_visible": targetLittle?.isVisible ?? false,
          "archive": snapshot.archive.map(\.title), "routes": (try? store { $0.routing().rules.map(\.id) }) ?? [],
          "shown_space": runtime.snapshot.shownSpaceId ?? "", "selected": runtime.snapshot.selectedId ?? "",
-         "saved_file_size": (try? fixture.root.appendingPathComponent("saved/profiledelete.bin").resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0,
+         "saved_files": savedFiles as Any? ?? NSNull(),
+         "saved_file_size": (try? saved.appendingPathComponent("profiledelete.bin").resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0,
          "sheet_text": attachedSheet?.contentView.map(textValues) ?? [],
          "sheet_first_responder": attachedSheet?.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
          "tabs": tabs(host).map { ["live": $0.liveId, "item": $0.itemId ?? "", "title": $0.title, "url": $0.url, "loading": $0.isLoading] }]

@@ -15,6 +15,14 @@ struct ProfileDeleteFixture {
     static let uncreated = "Profile 2"
     static let target = "Default"
     static let displayName = "Deletion fixture"
+    static let arcSidebar = """
+    {"sidebar":{"containers":[{"spaces":[
+      "deleted-arc-space",{"title":"Deleted Arc Space","profile":{"default":true},"containerIDs":["pinned","deleted-pinned","unpinned","deleted-today"]}
+    ],"items":[
+      "deleted-pinned",{"data":{"itemContainer":{}}},
+      "deleted-today",{"data":{"itemContainer":{}}}
+    ]}]}}
+    """
 
     let root: URL
     let scenario: Scenario

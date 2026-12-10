@@ -12,7 +12,7 @@ private final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     var resuming = false
     var begin: (@MainActor () -> Bool)?
     var progress: (@MainActor (ARProfileDeletionPhase) -> Void)?
-    var finish: (@MainActor (Bool, String?) -> Void)?
+    var finish: (@MainActor (ARProfileDeletionResult, String?) -> Void)?
     func configureBlocked(_ directories: [String], fallback: String?, crashAfterDrainForCheck: Bool) {
         blocked = directories
         self.fallback = fallback
@@ -20,14 +20,14 @@ private final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     func regularDirectories() -> [String] { directories }
     func deleteDirectory(_ directory: String, fallback: String, resume: Bool, begin: @escaping @MainActor () -> Bool,
                          progress: @escaping @MainActor (ARProfileDeletionPhase) -> Void,
-                         completion: @escaping @MainActor (Bool, String?) -> Void) {
+                         completion: @escaping @MainActor (ARProfileDeletionResult, String?) -> Void) {
         requested = PendingProfileDeletion(directory: directory, fallback: fallback)
         resuming = resume
         self.begin = begin
         self.progress = progress
         self.finish = completion
     }
-    func cancel() { MainActor.assumeIsolated { finish?(true, nil) } }
+    func cancel() { MainActor.assumeIsolated { finish?(.cancelled, nil) } }
 }
 
 @Test @MainActor
@@ -53,7 +53,7 @@ func profileDeletionResumesThePersistedIntentAtStartup() throws {
     #expect(startup.session.queue.sync { startup.session.store?.isRegularProfileRegistered(directory: "Chromium only") } == true)
     #expect(engine.resuming && engine.requested == startup.pending)
     #expect(engine.begin?() == true)
-    engine.finish?(false, nil)
+    engine.finish?(.completed, nil)
     #expect(startup.state == .deleted("Unused"))
     let reopened = try ProfileDeletion(engine: engine, userData: directory.path, arguments: ["--ararat-db=" + path], checkScenario: nil)
     #expect(reopened.pending == nil)
@@ -121,18 +121,27 @@ func profileDeletionCancelsBeforeBeginAndRetriesAfterFinishFailure() throws {
     #expect(throws: CoreError.self) { try deletion.preview(directory: "Café") }
     let preview = try deletion.preview(directory: "Unused")
     try deletion.confirm(preview)
+    engine.finish?(.failed, "The profile directory could not be verified.")
+    guard case .failed("Unused", let message) = deletion.state else {
+        Issue.record("Expected verification to fail before the deletion began")
+        return
+    }
+    #expect(message.contains("could not be verified"))
+    #expect(deletion.pending == nil)
+    #expect(try deletion.preview(directory: "Unused") == preview)
+    try deletion.confirm(preview)
     engine.progress?(.downloads)
     #expect(deletion.state == .running("Unused", .downloads))
     deletion.cancel()
     #expect(deletion.pending == nil && deletion.state == .cancelled("Unused"))
     try deletion.confirm(preview)
-    engine.finish?(true, nil)
+    engine.finish?(.cancelled, nil)
     #expect(deletion.pending == nil && deletion.state == .cancelled("Unused"))
 
     try deletion.confirm(preview)
     #expect(engine.begin?() == true)
     let intent = try #require(deletion.pending)
-    engine.finish?(false, "Chromium is still closing the profile.")
+    engine.finish?(.failed, "Chromium is still closing the profile.")
     #expect(deletion.pending == intent)
     try deletion.retry()
     #expect(engine.resuming && engine.requested == intent && engine.begin?() == true)
@@ -140,13 +149,35 @@ func profileDeletionCancelsBeforeBeginAndRetriesAfterFinishFailure() throws {
         defer { deletion.session.store = nil }
         return deletion.session.store
     }
-    engine.finish?(false, nil)
+    engine.finish?(.completed, nil)
     guard case .failed("Unused", _) = deletion.state else { Issue.record("Expected a store failure"); return }
     deletion.session.queue.sync { deletion.session.store = store }
     #expect(deletion.pending == intent)
     try deletion.retry()
     #expect(engine.begin?() == true)
-    engine.finish?(false, nil)
+    engine.finish?(.completed, nil)
     #expect(deletion.state == .deleted("Unused") && deletion.pending == nil)
     #expect(store?.blockedProfileDirectories() == ["Unused"])
+}
+
+@Test @MainActor
+func profileDeletionWithUnverifiedDirectoryBlocksRetry() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let store = try WorkspaceStore.open(path: path)
+    _ = try store.createSpace(windowId: "window", name: "Work", spaceId: "work")
+    try store.registerRegularProfiles(directories: ["Unused"])
+    try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: "Unused"))
+    let engine = StartupProfiles()
+    let deletion = try ProfileDeletion(engine: engine, userData: directory.path,
+                                       arguments: ["--ararat-db=" + path], checkScenario: nil)
+    deletion.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    engine.finish?(.blocked, "Retrying cannot delete it.")
+    #expect(deletion.state == .blocked("Unused", "Retrying cannot delete it."))
+    #expect(deletion.pending?.directory == "Unused")
+    engine.requested = nil
+    #expect(throws: CoreError.self) { try deletion.retry() }
+    #expect(engine.requested == nil)
 }
