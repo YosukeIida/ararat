@@ -114,7 +114,7 @@ func mediaScreenCheckFindsNewFixtureTabsInTheShownSpace() async throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     let runtime = Runtime(windowID: "media-fixture-rows")
     let session = WorkspaceSession()
-    _ = try EngineAdapter(path: directory.appendingPathComponent("workspace.sqlite").path, windowID: runtime.windowID, card: NSView(), seedProfiles: true, session: session)
+    runtime.adapter = try EngineAdapter(path: directory.appendingPathComponent("workspace.sqlite").path, windowID: runtime.windowID, card: NSView(), seedProfiles: true, session: session)
     let workspace = WorkspaceAdapter(windowID: runtime.windowID, session: session)
     let initial = try await splitValue { workspace.snapshot(completion: $0) }
     let seed = try #require(initial.spaces.first { $0.id == initial.shownSpaceId }?.today.first)
@@ -125,6 +125,13 @@ func mediaScreenCheckFindsNewFixtureTabsInTheShownSpace() async throws {
         let item = try #require(opened.selectedId)
         runtime.snapshot = try await splitValue { workspace.select(id: seed.id, completion: $0) }
         #expect(runtime.mediaFixtureRow(item)?.url == url)
+        runtime.keyboardSelectionMark = runtime.keyboardCommandTx
+        #expect(!runtime.mediaSelectionSettled(seed.id, active: seed.id))
+        runtime.keyboardCommandTx += 1
+        runtime.keyboardCommandActive = item
+        #expect(!runtime.mediaSelectionSettled(seed.id, active: seed.id))
+        runtime.keyboardCommandActive = seed.id
+        #expect(runtime.mediaSelectionSettled(seed.id, active: seed.id))
     }
 }
 

@@ -14,6 +14,10 @@ extension Runtime {
         snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.today.first { $0.id == item }
     }
 
+    func mediaSelectionSettled(_ item: String, active: String?) -> Bool {
+        active == item && snapshot.selectedId == item && keyboardSelectionSettled(item)
+    }
+
     func mediaScreenTick(_ host: (any ARWindowHostAPI)?) {
         guard browserCheckPhase == 0 else { return }
         guard let host else { mediaStep("waiting for window host"); return }
@@ -98,12 +102,15 @@ extension Runtime {
             @MainActor func session(_ tab: any ARTabAPI) -> TabMediaSession? {
                 adapter.mediaSessions.first { $0.live == tab.liveId }
             }
+            @MainActor func selectRow(_ row: Row, _ step: String) async throws {
+                keyboardSelectionMark = keyboardCommandTx
+                selectCheckSeed(row)
+                try await expect(step) { mediaSelectionSettled(row.id, active: host.activeItemId()) }
+            }
             @MainActor func select(_ tab: any ARTabAPI) async throws {
                 guard let item = tab.itemId, let row = mediaFixtureRow(item) else { throw failure("missing fixture row") }
-                selectCheckSeed(row)
-                try await expect("selected " + tab.url) {
-                    host.activeItemId() == item && snapshot.selectedId == item && keyWindowReady()
-                }
+                try await selectRow(row, "selected " + tab.url)
+                try await expect("key window for " + tab.url) { keyWindowReady() }
             }
             @MainActor func checkMute(_ tab: any ARTabAPI, playing: Bool) async throws {
                 guard let original = session(tab) else { throw failure("missing session before mute") }
@@ -162,10 +169,7 @@ extension Runtime {
                 @MainActor func dotsFrame() -> NSRect { dock.convert(dock.bounds, to: nil) }
                 let baseline = dotsFrame()
                 let videoOnly = try await start(file, "video-only")
-                selectCheckSeed(away)
-                try await expect("selected seed after video-only playback") {
-                    host.activeItemId() == away.id && snapshot.selectedId == away.id
-                }
+                try await selectRow(away, "selected seed after video-only playback")
                 mediaStep("video-only playback has no card")
                 let noCardDeadline = ContinuousClock.now + .seconds(2)
                 repeat {
@@ -182,7 +186,7 @@ extension Runtime {
                         host.checkPictureInPictureWindow()["opener"] as? String == videoOnly.liveId && pageState(videoOnly)["entries"] as? Int == 1
                     }
                     guard let number = host.checkPictureInPictureWindow()["window_number"] as? Int else { throw failure("missing video-only window") }
-                    selectCheckSeed(away)
+                    try await selectRow(away, "selected seed")
                     try await expect("manual video-only PiP persists away") { host.activeItemId() == away.id && host.checkPictureInPictureWindow()["window_number"] as? Int == number }
                     try await select(videoOnly)
                     try await expect("return preserves manual video-only PiP") {
@@ -190,24 +194,24 @@ extension Runtime {
                     }
                     try pageClick(videoOnly, y: 286)
                     try await expect("site button closes video-only PiP") { host.checkPictureInPictureWindow().isEmpty && pageState(videoOnly)["exits"] as? Int == 1 }
-                    selectCheckSeed(away)
+                    try await selectRow(away, "selected seed")
                     try await expect("no video-only card after closing PiP") { host.activeItemId() == away.id && card.isHidden }
                     try capture("video-only")
                     finishBrowserCheck(ok: true, values: ["variant": "video-only", "conditions": passed, "screenshots": images])
                     return
                 }
                 let unsupported = try await start(file, "unsupported")
-                selectCheckSeed(away)
+                try await selectRow(away, "selected seed")
                 try await expect("unsupported video card") { card.source?.live == unsupported.liveId }
                 let popOut = try button("Picture in Picture")
                 guard !popOut.isEnabled, let unsupportedSession = session(unsupported),
                       !adapter.performMediaAction(.enterPiP, session: unsupportedSession) else { throw failure("unsupported PiP") }
                 let competitor = try await start(file, "av&other")
-                selectCheckSeed(away)
+                try await selectRow(away, "selected seed")
                 try await expect("other opener available") { card.source?.live == competitor.liveId && popOut.isEnabled }
                 guard let other = session(competitor) else { throw failure("missing other opener") }
                 let video = try await start(file, "av")
-                selectCheckSeed(away)
+                try await selectRow(away, "selected seed")
                 try await expect("video card can enter PiP") { card.source?.live == video.liveId && popOut.isEnabled }
                 guard let opener = session(video) else { throw failure("missing opener") }
                 try press("Picture in Picture")
@@ -261,7 +265,7 @@ extension Runtime {
                 try await expect("return to opener preserves manual card PiP") {
                     host.checkPictureInPictureWindow()["window_number"] as? Int == number && pageState(video)["exits"] as? Int == 0
                 }
-                selectCheckSeed(away)
+                try await selectRow(away, "selected seed")
                 try await expect("background opener card restored") { host.activeItemId() == away.id && card.source?.live == video.liveId && keyWindowReady() }
                 try press("Next track")
                 try await expect("closing PiP enables the same card") {
@@ -309,7 +313,7 @@ extension Runtime {
                 try await expect("closed handler fixture") { session(handler) == nil }
                 for variant in ["silent", "muted"] {
                     let excluded = try await start(file, variant)
-                    selectCheckSeed(away)
+                    try await selectRow(away, "selected seed")
                     guard let time = pageState(excluded)["time"] as? Int else { throw failure("missing playback time") }
                     try await expect(variant + " playback excluded in background") {
                         host.activeItemId() == away.id && pageState(excluded)["paused"] as? Bool == false &&
@@ -318,7 +322,7 @@ extension Runtime {
                 }
                 let first = try await start(file, "tracks")
                 try await expect("visible source excluded") { card.isHidden && adapter.mediaSessions.contains { $0.live == first.liveId && $0.visible } }
-                selectCheckSeed(away)
+                try await selectRow(away, "selected seed")
                 try await expect("background source") { card.source?.live == first.liveId && !card.isHidden && dotsFrame() == baseline }
                 try capture("playing")
                 guard try !button("Picture in Picture").isEnabled else { throw failure("PiP enabled") }
@@ -340,7 +344,7 @@ extension Runtime {
                 try await expect("resumed") { card.source?.playing == true && pageState(first)["paused"] as? Bool == false }
                 try await checkMute(first, playing: true)
                 let second = try await start(file, "noTracks")
-                selectCheckSeed(away)
+                try await selectRow(away, "selected seed")
                 try await expect("newer source selected") { card.source?.live == second.liveId }
                 guard let older = session(first), let newer = session(second),
                       adapter.performMediaAction(.next, session: older),
