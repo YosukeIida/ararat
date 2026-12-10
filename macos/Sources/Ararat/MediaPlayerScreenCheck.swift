@@ -4,22 +4,37 @@ import AraratKit
 import AraratUI
 
 extension Runtime {
-    func mediaScreenTick(_ host: any ARWindowHostAPI) {
-        guard browserCheckPhase == 0, let sidebar, let adapter, let workspace,
-              let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
-              let away = space.today.first, CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
+    nonisolated static let mediaProgress = ScreenCheckProgress("waiting for first media player tick")
+
+    func mediaStep(_ step: String) {
+        Self.mediaProgress.record(phase: browserCheckPhase, attempts: browserCheckAttempts, step: step)
+    }
+
+    func mediaScreenTick(_ host: (any ARWindowHostAPI)?) {
+        guard browserCheckPhase == 0 else { return }
+        guard let host else { mediaStep("waiting for window host"); return }
+        guard let sidebar else { mediaStep("waiting for sidebar"); return }
+        guard let adapter else { mediaStep("waiting for engine adapter"); return }
+        guard let workspace else { mediaStep("waiting for workspace adapter"); return }
+        guard let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }) else {
+            mediaStep("waiting for shown space (shown=\(snapshot.shownSpaceId ?? "nil"), spaces=\(snapshot.spaces.count))")
+            return
+        }
+        guard let away = space.today.first else { mediaStep("waiting for Today seed in \(space.id)"); return }
+        mediaStep("waiting for key window")
+        guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
         browserCheckPhase = 1
+        mediaStep("waiting for media fixture task")
         Task { @MainActor in
             var passed: [String] = []
             var images: [String: String] = [:]
-            var step = "fixture"
             let card = sidebar.mediaCard
             let window = host.window()
             @MainActor func failure(_ message: String) -> NSError {
                 NSError(domain: "Ararat.MediaPlayerCheck", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
             }
             @MainActor func expect(_ name: String, _ condition: () -> Bool) async throws {
-                step = name
+                mediaStep(name)
                 let deadline = ContinuousClock.now + .seconds(8)
                 while !condition() {
                     guard ContinuousClock.now < deadline else { throw failure(name) }
@@ -90,24 +105,31 @@ extension Runtime {
             }
             @MainActor func start(_ base: URL, _ variant: String) async throws -> any ARTabAPI {
                 let url = base.absoluteString + "?screen&" + variant
+                mediaStep("requesting fixture tab: \(url)")
                 adapter.openCommandURL(url, expectedSpace: snapshot.shownSpaceId, profile: host.profileDirectory())
                 @MainActor func tab() -> (any ARTabAPI)? {
-                    (host.tabs() as? [any ARTabAPI])?.first { $0.url == url && $0.itemId == host.activeItemId() && !pageState($0).isEmpty }
+                    (host.tabs() as? [any ARTabAPI])?.first { $0.url == url && $0.itemId == host.activeItemId() }
                 }
-                try await expect("open " + variant) { tab()?.view?.window === window }
+                try await expect("active fixture tab: \(url)") { tab() != nil }
+                try await expect("open " + variant) { tab().map { !pageState($0).isEmpty && $0.view?.window === window } == true }
                 guard let source = tab() else { throw failure("missing fixture") }
                 try pageClick(source, y: 28)
                 try await expect("playing " + variant) { pageState(source)["paused"] as? Bool == false && (pageState(source)["time"] as? Int ?? 0) > 0 }
                 return source
             }
             do {
+                mediaStep("validating --ararat-media-fixture")
                 guard let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-media-fixture=") }) else {
                     throw failure("missing --ararat-media-fixture")
                 }
                 let file = URL(fileURLWithPath: String(argument.dropFirst("--ararat-media-fixture=".count)))
-                guard FileManager.default.isReadableFile(atPath: file.path) else { throw failure(file.path) }
+                guard FileManager.default.isReadableFile(atPath: file.path) else { throw failure("unreadable fixture: \(file.path)") }
+                mediaStep("selecting seed tab")
                 selectCheckSeed(away)
-                try await expect("seed selected") { host.activeItemId() == away.id }
+                try await expect("seed selected") {
+                    mediaStep("waiting for active seed tab: \(checkSeedSelectionStage)")
+                    return host.activeItemId() == away.id
+                }
                 let dock = sidebar.dockCheckView
                 @MainActor func dotsFrame() -> NSRect { dock.convert(dock.bounds, to: nil) }
                 let baseline = dotsFrame()
@@ -161,6 +183,7 @@ extension Runtime {
                 try await expect("returned to exact source") { host.activeItemId() == first.itemId && card.isHidden && dotsFrame() == baseline }
                 try capture("returned")
                 guard let item = first.itemId else { throw failure("unmapped media tab") }
+                mediaStep("creating split")
                 let split = await withCheckedContinuation { reply in
                     adapter.makeSplit(dragged: away.id, target: item, side: .right) { reply.resume(returning: $0) }
                 }
@@ -168,6 +191,7 @@ extension Runtime {
                 try await expect("visible sibling excluded") {
                     host.activeItemId() == away.id && adapter.mediaSessions.contains { $0.live == first.liveId && $0.visible } && card.isHidden
                 }
+                mediaStep("creating media check space")
                 let created: WorkspaceSnapshot = try await withCheckedThrowingContinuation { reply in
                     workspace.createSpace(name: "Media check") { reply.resume(with: $0) }
                 }
@@ -220,7 +244,7 @@ extension Runtime {
                       !adapter.performMediaAction(.pause, session: beforeClose) else { throw failure("closed source accepted command") }
                 finishBrowserCheck(ok: true, values: ["conditions": passed, "screenshots": images])
             } catch {
-                finishBrowserCheck(ok: false, values: ["conditions": passed, "screenshots": images, "step": step,
+                finishBrowserCheck(ok: false, values: ["conditions": passed, "screenshots": images,
                                                        "error": error.localizedDescription])
             }
         }

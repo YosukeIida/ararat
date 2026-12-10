@@ -12,6 +12,14 @@ import AraratKit
 import AraratUI
 
 func fail(_ message: String) -> Never {
+  if CommandLine.arguments.contains("--ararat-screen=mediaplayer") {
+    var result = Runtime.mediaProgress.failure(message)
+    result.merge(["check": "mediaplayer", "screen": "mediaplayer", "ok": false, "exit": 1]) { _, new in new }
+    if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
+      FileHandle.standardOutput.write(data)
+      FileHandle.standardOutput.write(Data([0x0a]))
+    }
+  }
   FileHandle.standardError.write(Data("engine: \(message)\n".utf8))
   exit(1)
 }
@@ -4290,6 +4298,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       FileHandle.standardError.write(Data("ararat-trace: browser-check=\(mode) phase=\(browserCheckPhase) tabs=\(host?.tabs().count ?? 0) children=\(children.count) popups=\(popups.count)\n".utf8))
     }
     browserCheckAttempts += 1
+    if mode == "screen-mediaplayer" {
+      Self.mediaProgress.record(phase: browserCheckPhase, attempts: browserCheckAttempts)
+    }
     var timeoutValues: [String: Any] = ["timeout": true]
     if mode == "download-close" {
       let names = ["private_window", "download_pending", "close_blocked", "dialog_action", "window_closed", "regular_download_pending", "regular_window_closed", "regular_download_continues"]
@@ -4772,6 +4783,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         finishBrowserCheck(ok: popup.checkStockBrowsers() == 0 && frontUnchanged && popupWindowsHidden, values: devtoolsResults)
       }
     } regular: {
+    if mode == "screen-mediaplayer" { mediaScreenTick(host); return }
     guard let host else { return }
     if mode == "history-clear" {
       if historyClearCheck == nil { historyClearCheck = HistoryClearCheck(runtime: self) }
@@ -4797,7 +4809,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if sidebarCheckMode(mode) != nil { sidebarCheckTick(host, screen: mode.hasPrefix("screen-"), mode: mode); return }
     if mode == "organize" || mode == "screen-organize" { organizeCheckTick(host, screen: mode == "screen-organize"); return }
     if mode == "commandbar" || mode == "screen-commandbar" { commandBarCheckTick(host, screen: mode == "screen-commandbar"); return }
-    if mode == "screen-mediaplayer" { mediaScreenTick(host); return }
     if mode == "screen-tab-switcher" { tabSwitcherScreenCheckTick(host); return }
     if mode == "keyboard" || mode == "screen-keyboard" { keyboardCheckTick(host, screen: mode == "screen-keyboard"); return }
     if mode == "screen-prompts" { promptScreenTick(host); return }
@@ -10363,7 +10374,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       result["failed_conditions"] = check.failed
     }
     if browserCheckMode == "screen-commandbar" { result["check"] = "commandbar"; result["screen"] = "commandbar" }
-    if browserCheckMode == "screen-mediaplayer" { result["check"] = "mediaplayer"; result["screen"] = "mediaplayer" }
+    if browserCheckMode == "screen-mediaplayer" {
+      if !ok { result.merge(Self.mediaProgress.failure()) { existing, _ in existing } }
+      result["check"] = "mediaplayer"
+      result["screen"] = "mediaplayer"
+    }
     if browserCheckMode == "screen-tab-switcher" { result["check"] = "tab-switcher"; result["screen"] = "tab-switcher" }
     if let mode = sidebarCheckMode(browserCheckMode ?? ""), let check = sidebarCheck {
       let names = SidebarCheck.conditionNames(mode: mode, screen: browserCheckMode?.hasPrefix("screen-") == true)
@@ -11342,6 +11357,8 @@ var callbacks = AraratCallbacks(
           if let symbol = dlsym(Launcher.handle, "AraratQuit") {
             unsafeBitCast(symbol, to: (@convention(c) (AraratQuitReason) -> Void).self)(AraratQuitStartupFailure)
           }
+        } else if value.browserCheckMode == "screen-mediaplayer" {
+          fail("media player check startup failed: \(error)")
         } else if value.quitMode != nil {
           value.quitTimedOut = true
           value.finishQuitCheck(exitCode: 1)
@@ -11426,7 +11443,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && name == "mediaplayer" ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {
@@ -11434,6 +11451,11 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
       "phase": -1, "attempts": 0, "style_mask": 0, "phase_is_placeholder": true,
       "attempts_are_placeholder": true, "watchdog_seconds": watchdogSeconds]
     result.merge(CheckWindowWait.watchdogContext()) { earlier, _ in earlier }
+    if screen && name == "mediaplayer" {
+      result.merge(Runtime.mediaProgress.failure()) { _, observed in observed }
+      result.removeValue(forKey: "phase_is_placeholder")
+      result.removeValue(forKey: "attempts_are_placeholder")
+    }
     if name == "toasts" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the toasts check" }
     if name == "split-focus" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-focus check" }
     if name == "split-commands" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-commands check" }
@@ -11460,6 +11482,7 @@ let result = withUnsafePointer(to: &callbacks) {
 }
 if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
   Launcher.startupWatchdog?.cancel()
+  if CommandLine.arguments.contains("--ararat-screen=mediaplayer") { fail("Safe Storage unavailable") }
   if safeStorageCheck != nil && !showSafeStorageAlert { exit(result) }
   MainActor.assumeIsolated {
     NSApp.delegate = nil
@@ -11480,6 +11503,9 @@ if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
 }
 let checksPassed = MainActor.assumeIsolated {
   if Launcher.browserCheckFinished { return true }
+  if CommandLine.arguments.contains("--ararat-screen=mediaplayer") {
+    fail("engine exited before media player check completed (code \(result))")
+  }
   if let runtime = Launcher.runtime {
     if runtime.browserCheckMode == "incognito" {
       var failure: [String: Any] = ["check": "incognito", "ok": false, "error": "engine exited before check completed", "exit": 1]
