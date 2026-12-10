@@ -875,6 +875,12 @@ final class ProfileDeleteCheck {
         }
         let key = NSApp.keyWindow
         let search = server.suggestRequests()
+        let saved = fixture.root.appendingPathComponent("saved")
+        let entries = try? files.contentsOfDirectory(at: saved, includingPropertiesForKeys: [.fileSizeKey])
+        let savedFiles = entries?.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { url -> [String: Any] in
+            let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            return ["name": url.lastPathComponent, "size": size as Any? ?? NSNull()]
+        }
         return ["state": String(describing: deletion.state), "pending": String(describing: deletion.pending),
          "profiles": snapshot.profiles.map(\.directory), "chromium_profiles": chromiumDirectories()?.sorted() ?? [],
          "profile_directories_on_disk": [target, survivor, uncreated].filter(profileExists),
@@ -894,7 +900,8 @@ final class ProfileDeleteCheck {
          "private_visible": targetPrivate?.isVisible ?? false, "little_visible": targetLittle?.isVisible ?? false,
          "archive": snapshot.archive.map(\.title), "routes": (try? store { $0.routing().rules.map(\.id) }) ?? [],
          "shown_space": runtime.snapshot.shownSpaceId ?? "", "selected": runtime.snapshot.selectedId ?? "",
-         "saved_file_size": (try? fixture.root.appendingPathComponent("saved/profiledelete.bin").resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0,
+         "saved_files": savedFiles as Any? ?? NSNull(),
+         "saved_file_size": (try? saved.appendingPathComponent("profiledelete.bin").resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0,
          "sheet_text": attachedSheet?.contentView.map(textValues) ?? [],
          "sheet_first_responder": attachedSheet?.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
          "tabs": tabs(host).map { ["live": $0.liveId, "item": $0.itemId ?? "", "title": $0.title, "url": $0.url, "loading": $0.isLoading] }]

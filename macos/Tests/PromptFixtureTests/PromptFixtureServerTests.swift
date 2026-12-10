@@ -263,6 +263,36 @@ func downloadsFixtureCompletesAndSupportsRangeResume() async throws {
     #expect(tail.count == 262144 - 32768)
 }
 
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func profileDeleteDownloadStreamsBeforeRelease() async throws {
+    let server = try PromptFixtureServer()
+    defer { server.stop() }
+    let port: UInt16 = try await withCheckedThrowingContinuation { continuation in server.start { continuation.resume(with: $0) } }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 5
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let url = try #require(URL(string: "http://127.0.0.1:\(port)/profiledelete-download"))
+    let (bytes, response) = try await session.bytes(from: url)
+    #expect(response.expectedContentLength == 8192)
+    var body = Data()
+    var release: Task<Void, Error>?
+    defer { release?.cancel() }
+    for try await byte in bytes {
+        body.append(byte)
+        if body.count == 4096 {
+            release = Task {
+                try await Task.sleep(for: .milliseconds(200))
+                #expect(body.count == 4096)
+                server.finishProfileDeleteDownload()
+            }
+        }
+    }
+    try await release?.value
+    #expect(body == Data(repeating: 65, count: 8192))
+}
+
 @Test(.timeLimit(.minutes(1)))
 func peekDownloadFixtureHoldsAttachmentUntilReleased() async throws {
     let server = try PromptFixtureServer()

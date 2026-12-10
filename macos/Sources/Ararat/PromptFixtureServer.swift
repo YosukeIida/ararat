@@ -333,7 +333,7 @@ final class PromptFixtureServer {
   func finishProfileDeleteDownload() {
     queue.async {
       for connection in self.profileDeleteDownloads {
-        connection.send(content: Data(repeating: 65, count: 8191),
+        connection.send(content: Data(repeating: 65, count: 4096),
                         completion: .contentProcessed { _ in connection.cancel() })
       }
       self.profileDeleteDownloads.removeAll()
@@ -390,8 +390,8 @@ final class PromptFixtureServer {
         }
         if path == "/profiledelete-download" {
           self.profileDeleteDownloads.append(connection)
-          let response = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=profiledelete.bin\r\nContent-Length: 8192\r\nCache-Control: no-store\r\n\r\nA"
-          connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
+          let response = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=profiledelete.bin\r\nContent-Length: 8192\r\nCache-Control: no-store\r\n\r\n"
+          connection.send(content: Data(response.utf8) + Data(repeating: 65, count: 4096), completion: .contentProcessed { _ in })
           return
         }
         if path == "/slow-download" || path == "/pausable-download" {
