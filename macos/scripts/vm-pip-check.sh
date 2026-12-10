@@ -23,11 +23,13 @@ jq -Rse --arg variant "$variant" 'split("\n") | map(fromjson? | select(.screen =
     .ok == true and .stock_browsers == 0 and .variant == $variant and
     (.video.opener | type == "string") and .back_to_tab == .video.opener and
     (.tucked | type == "string") and .tucked != .restored and .restored == .before_minimize and
-    .restored_second.frames > .restored_first.frames and
+    (.video.window_number | type == "number") and .restored_video.window_number == .video.window_number and
+    (.restored_video.different_pixels | type == "number" and . > 0) and
     ([.controls_layout[].name] | contains(["Next track", "Skip Ad", "Live Caption"])) and
     .controls_nexttrack.nexttrack == 1 and .controls_skipad.skipad == 1 and
     .caption_open_next_track.enabled == false and .caption_closed_next_track.enabled == true and
-    ($variant != "av" or (.occluded.entries == 0 and .occluded.visibility == "hidden" and
+    ($variant != "av" or (.occlusion_audible == true and .private_departure_audible == true and
+      .normal_departure_audible == true and .occluded.entries == 0 and .occluded.visibility == "hidden" and
       .private_ask.entries == 0 and .private_ask.visibility == "hidden")) and
     (.auto_checked | .entries == (if $variant == "av" then 1 else 0 end) and .exits == .entries) and
     ($variant != "av" or .automatic.opener == .video.opener))' "$run/stdout"

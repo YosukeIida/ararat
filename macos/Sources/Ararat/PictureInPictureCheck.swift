@@ -117,6 +117,10 @@ extension Runtime {
         step("reading on-screen windows")
         guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return }
         let pid = ProcessInfo.processInfo.processIdentifier
+        func isAudible(_ target: any ARTabAPI, in runtime: Runtime) -> Bool {
+            guard let item = target.itemId, let state = runtime.adapter?.rowStates[item] else { return false }
+            return state.audible && !state.muted
+        }
         func clickButton(y: CGFloat, on target: (any ARTabAPI)? = nil) -> Bool {
             step("locating active fixture window for click at y=\(y)")
             guard let view = (target ?? tab).view, let window = view.window, let top = NSScreen.screens.first?.frame.maxY,
@@ -300,8 +304,11 @@ extension Runtime {
                     return
                 }
                 if pipResults["auto_checked"] == nil {
+                    step("waiting for audible playback before leaving the normal tab")
+                    guard variant != "av" || isAudible(tab, in: self) else { return }
                     if variant != "av" { EngineSiteSettingsHost.apply(.board.replacing(.autoPictureInPicture, with: .allow)) }
                     guard clickButton(y: 120) else { return }
+                    if variant == "av" { pipResults["normal_departure_audible"] = true }
                     browserCheckPhase = 9
                     return
                 }
@@ -411,25 +418,21 @@ extension Runtime {
                 guard edge.width > 0, edge.width <= 51,
                       overlayInput(CGPoint(x: edge.midX, y: edge.midY), in: window) else { return }
                 pipResults["tucked"] = NSStringFromRect(frame)
+                pipFirstVideoFrame = nil
             case 14:
                 guard NSStringFromRect(frame) == pipResults["before_minimize"] as? String else { return }
-                guard browserCheckAttempts.isMultiple(of: 5) else { return }
-                tab.checkPipPlayback { [weak self] json in
-                    guard let self, self.browserCheckPhase == 14,
-                          let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
-                          sample["in_pip"] as? Bool == true, sample["paused"] as? Bool == false,
-                          let frames = sample["frames"] as? Int else { return }
-                    guard let first = self.pipResults["restored_first"] as? [String: Any],
-                          let previous = first["frames"] as? Int else {
-                        self.pipResults["restored_first"] = sample
-                        return
-                    }
-                    guard frames > previous else { return }
-                    self.pipResults["restored_second"] = sample
-                    self.pipResults["restored"] = NSStringFromRect(frame)
-                    self.browserCheckPhase = 15
+                step("waiting for restored video without playback controls")
+                if frame.contains(NSEvent.mouseLocation) {
+                    guard let top = NSScreen.screens.first?.frame.maxY else { return }
+                    let x = frame.midX < screen.frame.midX ? screen.frame.maxX - 1 : screen.frame.minX + 1
+                    guard let event = WindowDragCheckState.mouseEvent(.mouseMoved, at: CGPoint(x: x, y: top - frame.midY)) else { return }
+                    CheckWindowWait.postHID(event)
+                    return
                 }
-                return
+                guard let controls = probe["controls"] as? [[String: Any]],
+                      !controls.contains(where: { $0["name"] as? String == "Next track" }),
+                      capture("restored_video", document: false) else { return }
+                pipResults["restored"] = NSStringFromRect(frame)
             default:
                 guard overlayInput(CGPoint(x: frame.minX + 56, y: frame.maxY - 20), in: window,
                                    hover: browserCheckPhase == 15) else { return }
@@ -445,8 +448,9 @@ extension Runtime {
             return
         case 19, 20:
             guard let window = tab.view?.window, host.activeItemId() == browserCheckSeedID else { return }
-            let now = ProcessInfo.processInfo.systemUptime
             if browserCheckPhase == 19 {
+                step("waiting for audible playback before covering the normal window")
+                guard isAudible(tab, in: self) else { return }
                 let cover = NSWindow(contentRect: window.frame, styleMask: .borderless, backing: .buffered, defer: false)
                 cover.isReleasedWhenClosed = false
                 cover.isOpaque = true
@@ -454,19 +458,33 @@ extension Runtime {
                 cover.level = window.level
                 cover.order(.above, relativeTo: window.windowNumber)
                 pipCover = cover
-                pipResults["occluded_at"] = now
+                pipResults["occlusion_audible"] = true
             } else {
-                guard !window.occlusionState.contains(.visible) else { return }
+                step("waiting for six seconds of page occlusion without PiP")
                 guard probe.isEmpty else {
                     finishBrowserCheck(ok: false, values: pipResults.merging(["error": "occluded window entered automatic PiP"]) { _, new in new })
                     return
                 }
-                guard now - (pipResults["occluded_at"] as? Double ?? now) >= 6, browserCheckAttempts.isMultiple(of: 5) else { return }
+                guard !window.occlusionState.contains(.visible) else {
+                    pipResults.removeValue(forKey: "occluded_at")
+                    return
+                }
+                guard browserCheckAttempts.isMultiple(of: 5) else { return }
                 tab.checkPipPlayback { [weak self] json in
-                    guard let self, self.browserCheckPhase == 20,
+                    guard let self, self.browserCheckPhase == 20, self.pipCover != nil,
+                          !window.occlusionState.contains(.visible), host.activeItemId() == self.browserCheckSeedID,
                           let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
-                          sample["visibility"] as? String == "hidden", sample["in_pip"] as? Bool == false,
-                          sample["entries"] as? Int == 0 else { return }
+                          sample["in_pip"] as? Bool == false, sample["entries"] as? Int == 0 else { return }
+                    guard sample["visibility"] as? String == "hidden" else {
+                        self.pipResults.removeValue(forKey: "occluded_at")
+                        return
+                    }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    guard let started = self.pipResults["occluded_at"] as? TimeInterval else {
+                        self.pipResults["occluded_at"] = now
+                        return
+                    }
+                    guard now - started >= 6 else { return }
                     self.pipResults["occluded"] = sample
                     self.pipCover?.orderOut(nil)
                     self.pipCover = nil
@@ -477,7 +495,8 @@ extension Runtime {
         case 21:
             host.checkCreateIncognito()
         case 22...25:
-            guard let privateHost = children.first(where: { $0.isPrivateWindow && $0.host != nil })?.host,
+            guard let privateRuntime = children.first(where: { $0.isPrivateWindow && $0.host != nil }),
+                  let privateHost = privateRuntime.host,
                   privateHost.isPrivateWindow(), privateHost.hasBrowser() else { return }
             let privateTabs = privateHost.tabs() as? [any ARTabAPI] ?? []
             let privateTab = privateTabs.first { $0.url == url }
@@ -492,7 +511,11 @@ extension Runtime {
             case 24:
                 guard let privateTab, privateTab.title == "video-inline-playing" else { return }
                 if pipResults["private_inline_at"] == nil { pipResults["private_inline_at"] = now }
-                guard now - (pipResults["private_inline_at"] as? Double ?? now) >= 2, clickButton(y: 120, on: privateTab) else { return }
+                step("waiting for audible playback before leaving the private tab")
+                guard now - (pipResults["private_inline_at"] as? Double ?? now) >= 2,
+                      let item = privateTab.itemId, privateHost.activeItemId() == item,
+                      isAudible(privateTab, in: privateRuntime), clickButton(y: 120, on: privateTab) else { return }
+                pipResults["private_departure_audible"] = true
             default:
                 guard let privateTab, privateTabs.contains(where: { $0.itemId != nil && $0.itemId == privateHost.activeItemId() && $0.url == url + "#pip-away" }) else { return }
                 if pipResults["private_away_at"] == nil { pipResults["private_away_at"] = now }
