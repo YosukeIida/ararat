@@ -1,0 +1,20 @@
+--- a/chrome/browser/accessibility/BUILD.gn
++++ b/chrome/browser/accessibility/BUILD.gn
+@@ -212,13 +212,16 @@
+     data_deps = []
+     sources = [
+       "accessibility_labels_service_browsertest.cc",
+-      "ax_main_node_annotator_controller_browsertest.cc",
+       "canvas_accessibility_browsertest.cc",
+       "image_annotation_browsertest.cc",
+       "interstitial_accessibility_browsertest.cc",
+       "page_colors_controller_browsertest.cc",
+     ]
+ 
++    if (enable_screen_ai_service) {
++      sources += [ "ax_main_node_annotator_controller_browsertest.cc" ]
++    }
++
+     if (enable_extensions) {
+       sources += [ "embedded_a11y_extension_loader_browsertest.cc" ]
+     }
