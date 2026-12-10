@@ -97,3 +97,13 @@ func pictureInPictureFindsTheNavigatedSeedWhileAnotherTabIsActive() throws {
     #expect(runtime.pipSeedRow?.id == seed.id)
     #expect(runtime.pipSeedRow?.url == url)
 }
+
+@Test func pictureInPictureRequiresTheDrawnPlaybackButtonBeforeClicking() {
+    let center = CGPoint(x: 311, y: 175)
+    let playback: [String: Any] = ["x": 281, "y": 145, "width": 60, "height": 60, "enabled": true]
+    let side = playback.merging(["x": 200]) { _, new in new }
+    let disabled = playback.merging(["enabled": false]) { _, new in new }
+    #expect(!PictureInPictureCheck.hasEnabledControl(at: center, probe: ["controls": []]))
+    #expect(!PictureInPictureCheck.hasEnabledControl(at: center, probe: ["controls": [side, disabled]]))
+    #expect(PictureInPictureCheck.hasEnabledControl(at: center, probe: ["controls": [side, playback]]))
+}

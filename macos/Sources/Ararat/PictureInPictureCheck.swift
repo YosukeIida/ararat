@@ -46,6 +46,11 @@ enum PictureInPictureCheck {
                width: control["width"] as? Int ?? 0, height: control["height"] as? Int ?? 0)
     }
 
+    static func hasEnabledControl(at point: CGPoint, probe: [String: Any]) -> Bool {
+        let controls = probe["controls"] as? [[String: Any]] ?? []
+        return controls.contains { $0["enabled"] as? Bool == true && rect($0).contains(point) }
+    }
+
     static func differentPixels(_ first: [UInt32], _ second: [UInt32]) -> Int {
         zip(first, second).lazy.filter { $0.0 != $0.1 }.count
     }
@@ -219,19 +224,17 @@ extension Runtime {
                   let window = NSApp.windows.first(where: { $0.windowNumber == number }),
                   let top = NSScreen.screens.first?.frame.maxY else { return false }
             let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
-            let point = CGPoint(x: center.x, y: top - center.y)
-            guard NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == number else { return false }
-            switch pipResults["controls_step"] as? String {
-            case nil:
-                guard let move = WindowDragCheckState.mouseEvent(.mouseMoved, at: point) else { return false }
-                CheckWindowWait.postHID(move)
-                pipResults["controls_step"] = "pause"
-            case "pause", "resume":
-                guard let down = WindowDragCheckState.mouseEvent(.leftMouseDown, at: point),
-                      let up = WindowDragCheckState.mouseEvent(.leftMouseUp, at: point) else { return false }
-                CheckWindowWait.postHID(down)
-                CheckWindowWait.postHID(up)
-                pipResults["controls_step"] = pipResults["controls_step"] as? String == "pause" ? "wait-paused" : "wait-playing"
+            let controlStep = pipResults["controls_step"] as? String
+            step("waiting for PiP controls step: \(controlStep ?? "pause")")
+            switch controlStep {
+            case nil, "resume":
+                let point = CGPoint(x: center.x, y: top - center.y)
+                guard PictureInPictureCheck.hasEnabledControl(at: point, probe: probe) else {
+                    _ = overlayInput(center, in: window, hover: true)
+                    return false
+                }
+                guard overlayInput(center, in: window) else { return false }
+                pipResults["controls_step"] = controlStep == nil ? "wait-paused" : "wait-playing"
             case "wait-paused", "wait-playing":
                 let paused = pipResults["controls_step"] as? String == "wait-paused"
                 guard browserCheckAttempts.isMultiple(of: 5) else { return false }
@@ -296,11 +299,17 @@ extension Runtime {
         }
         let away = tabs.contains { $0.itemId != nil && $0.itemId == host.activeItemId() && $0.url == url + "#pip-away" }
         func overlayInput(_ screenPoint: CGPoint, in window: NSWindow, hover: Bool = false) -> Bool {
-            guard let top = NSScreen.screens.first?.frame.maxY,
-                  NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
-            let point = CGPoint(x: screenPoint.x, y: top - screenPoint.y)
+            guard let top = NSScreen.screens.first?.frame.maxY else { return false }
+            let pointer = NSEvent.mouseLocation
+            var target = screenPoint
+            if hover && abs(target.x - pointer.x) < 1 && abs(target.y - pointer.y) < 1 {
+                target.x += 4
+            }
+            guard NSWindow.windowNumber(at: target, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
+            let point = CGPoint(x: target.x, y: top - target.y)
+            let previous = hover ? CGPoint(x: pointer.x, y: top - pointer.y) : nil
             let types: [CGEventType] = hover ? [.mouseMoved] : [.leftMouseDown, .leftMouseUp]
-            let events = types.compactMap { WindowDragCheckState.mouseEvent($0, at: point) }
+            let events = types.compactMap { WindowDragCheckState.mouseEvent($0, at: point, from: previous) }
             guard events.count == types.count else { return false }
             events.forEach(CheckWindowWait.postHID)
             return true
