@@ -618,7 +618,7 @@ func nestedFolderCreationOpensParentAndDoubleClickStartsRename() throws {
 }
 
 @Test @MainActor
-func folderTogglesOnPressAndAccessibilityAction() throws {
+func folderTogglesOnReleaseInsideAndAccessibilityAction() throws {
     let f = try MenuFixture(); defer { f.dispose() }
     let folder = try f.view("folder-docs")
     let point = folder.convert(NSPoint(x: 30, y: 20), to: nil)
@@ -627,22 +627,34 @@ func folderTogglesOnPressAndAccessibilityAction() throws {
     }
     #expect(f.window.makeFirstResponder(folder))
     folder.mouseDown(with: try event(.leftMouseDown, point))
-    #expect(try f.row("folder-docs").collapsed)
+    #expect(try !f.row("folder-docs").collapsed && f.edits.isEmpty)
     #expect(f.window.firstResponder === f.sidebar)
-    folder.mouseUp(with: try event(.leftMouseUp, point))
-    #expect(f.edits.count == 1)
-    let expanded = try #require(folder.accessibilityCustomActions()?.first)
-    #expect(expanded.name == "Expand" && expanded.handler?() == true)
-    #expect(try !f.row("folder-docs").collapsed && f.edits.count == 2)
+    folder.mouseUp(with: try event(.leftMouseUp, folder.convert(NSPoint(x: -20, y: 20), to: nil)))
+    #expect(try !f.row("folder-docs").collapsed && f.edits.isEmpty)
+
     folder.mouseDown(with: try event(.leftMouseDown, point))
-    #expect(f.edits.count == 3)
     folder.mouseDragged(with: try event(.leftMouseDragged, NSPoint(x: point.x + 4, y: point.y)))
-    folder.mouseUp(with: try event(.leftMouseUp, NSPoint(x: -20, y: -20)))
-    #expect(f.edits.count == 3 && f.sidebar.drag == nil)
-    #expect(try f.row("folder-docs").collapsed)
+    folder.mouseUp(with: try event(.leftMouseUp, point))
+    #expect(try !f.row("folder-docs").collapsed && f.edits.isEmpty)
+    #expect(f.moves.isEmpty && f.sidebar.drag == nil)
+
+    folder.mouseDown(with: try event(.leftMouseDown, point))
+    folder.mouseUp(with: try event(.leftMouseUp, point))
+    #expect(try f.row("folder-docs").collapsed && f.edits.count == 1)
     try f.store.flush()
     let reopened = try WorkspaceStore.open(path: f.directory.appendingPathComponent("menus.sqlite").path)
     #expect(reopened.snapshot(windowId: "menus").spaces[0].pinned.first { $0.id == "folder-docs" }?.collapsed == true)
+
+    let expanded = try #require(folder.accessibilityCustomActions()?.first)
+    #expect(expanded.name == "Expand" && expanded.handler?() == true)
+    #expect(try !f.row("folder-docs").collapsed && f.edits.count == 2)
+
+    let movedPoint = NSPoint(x: point.x + 2, y: point.y)
+    folder.mouseDown(with: try event(.leftMouseDown, point))
+    folder.mouseDragged(with: try event(.leftMouseDragged, movedPoint))
+    #expect(try !f.row("folder-docs").collapsed && f.edits.count == 2)
+    folder.mouseUp(with: try event(.leftMouseUp, movedPoint))
+    #expect(try f.row("folder-docs").collapsed && f.edits.count == 3)
 }
 
 @Test @MainActor

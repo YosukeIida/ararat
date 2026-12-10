@@ -338,6 +338,7 @@ final class SidebarRowView: NSView {
         }
     }
     private var trackingPress = false
+    private var folderPressOrigin: NSPoint?
     private(set) var pressed = false { didSet { updateFill() } }
     private let titleMask = CAGradientLayer()
     private(set) var selected: Bool
@@ -708,27 +709,32 @@ final class SidebarRowView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard acceptsKeyboardFocus else { return }
         if event.modifierFlags.contains(.control) { super.mouseDown(with: event); return }
-        if row.kind == .folder {
-            onDragPress?(row, event.locationInWindow)
-            action(row)
-            return
-        }
         if event.clickCount == 2 && pinned && row.kind == .tab { onRename?(row); return }
         trackingPress = true
         pressed = true
+        folderPressOrigin = row.kind == .folder ? event.locationInWindow : nil
         let point = segments.convert(event.locationInWindow, from: nil)
         let index = segments.isHidden ? nil : segments.arrangedSubviews.firstIndex { $0.frame.contains(point) }
         onDragPress?(index.flatMap { segmentRows.indices.contains($0) ? segmentRows[$0] : nil } ?? row, event.locationInWindow)
     }
     override func mouseDragged(with event: NSEvent) {
         guard trackingPress else { return }
-        onDragMove?(event.locationInWindow)
-        pressed = trackingPress && bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil))
+        let point = event.locationInWindow
+        if let origin = folderPressOrigin {
+            if hypot(point.x - origin.x, point.y - origin.y) >= SidebarDragMetrics.threshold {
+                trackingPress = false
+                folderPressOrigin = nil
+            }
+        } else {
+            onDragMove?(point)
+        }
+        pressed = trackingPress && bounds.intersection(visibleRect).contains(convert(point, from: nil))
     }
     override func mouseUp(with event: NSEvent) {
         guard trackingPress else { return }
         let activate = acceptsKeyboardFocus && trackingPress && bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil))
         trackingPress = false
+        folderPressOrigin = nil
         pressed = false
         let handled = onDragRelease?(event.locationInWindow) ?? false
         if activate && !handled {
