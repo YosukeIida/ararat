@@ -219,7 +219,14 @@ class TabContentsObserver : public content::WebContentsObserver,
     language_observation_.Reset();
   }
   void OnLanguageDetermined(const translate::LanguageDetectionDetails& details) override {
-    if (details.url != web_contents()->GetLastCommittedURL()) return;
+    const bool current = details.url == web_contents()->GetLastCommittedURL();
+    if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") == "translation" &&
+        details.url.host() == "127.0.0.1" && details.url.path() == "/translation") {
+      std::fprintf(stderr, "ararat-trace: translation-report live=%s current=%d html_lang=%s adopted=%s notranslate=%d\n",
+                   tab_.liveId.UTF8String ?: "-", current, details.html_root_language.c_str(),
+                   details.adopted_language.c_str(), details.has_notranslate);
+    }
+    if (!current) return;
     language_document_ = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
     language_ = details.has_notranslate ? nil : base::SysUTF8ToNSString(details.adopted_language);
     [[tab_ ownerHost] tabMetadataChanged:@"translation-language" tab:tab_];

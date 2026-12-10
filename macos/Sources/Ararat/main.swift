@@ -4649,6 +4649,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let limit = ["screen-translation", PeekCheck.mode, "screen-tab-switcher", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
+      if mode == "screen-translation", let check = translationScreen {
+        timeoutValues.merge(check.waitEvidence) { _, new in new }
+      }
       if mode == "errorpages" || mode == "screen-errorpages" {
         timeoutValues.merge(["phase": browserCheckPhase, "conditions": errorPageConditions,
           "failed_conditions": errorPageConditionNames.filter { errorPageConditions[$0] != true },

@@ -12,6 +12,8 @@ final class TranslationScreenCheck {
     var busy = false
     var images: [String: String] = [:]
     var rules: [TranslationSiteRule] = []
+    var observedConditions = Set<String>()
+    var waitEvidence: [String: Any] = [:]
     let privateMarker = ProcessInfo.processInfo.environment["ARARAT_TRANSLATION_PRIVATE_MARKER"] ?? UUID().uuidString
 
     func choosePair() async {
@@ -88,8 +90,18 @@ extension Runtime {
             host.checkNavigate(url, disposition: "current")
             browserCheckPhase = 2
         case 2, 7:
-            guard tab?.title == "translation-ready", let sidebar = current?.sidebar,
-                  !sidebar.translationButton.isHidden, pageHost?.window().isKeyWindow == true else { return }
+            let sidebar = current?.sidebar
+            let conditions = ["title_ready": tab?.title == "translation-ready",
+                              "button_visible": sidebar?.translationButton.isHidden == false,
+                              "window_key": pageHost?.window().isKeyWindow == true]
+            check.observedConditions.formUnion(conditions.compactMap { $0.value ? $0.key : nil })
+            check.waitEvidence = ["conditions": conditions, "ever_true": check.observedConditions.sorted(),
+                                  "title": tab?.title as Any? ?? NSNull(), "live": tab?.liveId as Any? ?? NSNull(),
+                                  "expected_language": check.source,
+                                  "source_language": tab?.translationSourceLanguage as Any? ?? NSNull()]
+            guard conditions.values.allSatisfy({ $0 }), let sidebar else { return }
+            check.observedConditions.removeAll()
+            check.waitEvidence = [:]
             check.busy = true
             let selected = check.select("Translate to ", sidebar: sidebar, privateWindow: browserCheckPhase == 7)
             check.busy = false
