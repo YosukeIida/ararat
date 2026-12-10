@@ -4,7 +4,13 @@ if [[ $# != 1 || ! -x "$1" ]]; then
   echo "Usage: $0 /path/to/Ararat.app/Contents/MacOS/Ararat" >&2
   exit 2
 fi
-if /sbin/route -n get -inet default >/dev/null 2>&1 || /sbin/route -n get -inet6 default >/dev/null 2>&1; then
+routable_default() {
+  /sbin/route -n get "$1" default 2>/dev/null | awk '
+    $1 == "gateway:" { gateway = $2 }
+    $1 == "interface:" { interface = $2 }
+    END { exit !(interface != "" && (interface !~ /^utun/ || (gateway != "" && gateway !~ /^fe80:/))) }'
+}
+if routable_default -inet || routable_default -inet6; then
   echo "Disconnect the guest network before running the translation screen check." >&2
   exit 2
 fi
