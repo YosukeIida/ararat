@@ -25,6 +25,7 @@ if (params.has('live')) {
   video.removeAttribute('src')
   video.srcObject = canvas.captureStream(10)
 }
+for (const action of ['nexttrack', 'skipad']) navigator.mediaSession.setActionHandler(action, () => video.dataset[action] = Number(video.dataset[action] || 0) + 1)
 if (params.has('handler')) navigator.mediaSession.setActionHandler('enterpictureinpicture', () => video.requestPictureInPicture())
 video.onloadedmetadata = () => document.title = 'pip-ready'
 openTab.onclick = () => window.open(location.href.split('#')[0] + '#pip-away', '_blank', 'noopener')
