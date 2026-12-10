@@ -2,6 +2,18 @@ import AppKit
 import Testing
 @testable import Ararat
 
+@Test func pictureInPictureDepartureAcceptsBackgroundPauseOnlyForSilentVideo() {
+    var silent: [String: Any] = ["visibility": "hidden", "paused": true, "in_pip": false, "entries": 0, "exits": 0]
+    #expect(PictureInPictureCheck.matchesAwayPlayback(silent, expectsPiP: false))
+    silent["entries"] = 1
+    #expect(!PictureInPictureCheck.matchesAwayPlayback(silent, expectsPiP: false))
+
+    var audible: [String: Any] = ["paused": true, "in_pip": true, "entries": 1, "exits": 0]
+    #expect(!PictureInPictureCheck.matchesAwayPlayback(audible, expectsPiP: true))
+    audible["paused"] = false
+    #expect(PictureInPictureCheck.matchesAwayPlayback(audible, expectsPiP: true))
+}
+
 @Test func pictureInPictureProbeRequiresMatchingWindowAndOpener() {
     let row: [String: Any] = [kCGWindowOwnerPID as String: Int32(123), kCGWindowNumber as String: 4,
                               kCGWindowBounds as String: ["X": 20, "Y": 40, "Width": 420, "Height": 280], kCGWindowLayer as String: 3]

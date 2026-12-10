@@ -49,6 +49,13 @@ enum PictureInPictureCheck {
     static func differentPixels(_ first: [UInt32], _ second: [UInt32]) -> Int {
         zip(first, second).lazy.filter { $0.0 != $0.1 }.count
     }
+
+    static func matchesAwayPlayback(_ sample: [String: Any], expectsPiP: Bool) -> Bool {
+        guard sample["in_pip"] as? Bool == expectsPiP,
+              sample["entries"] as? Int == (expectsPiP ? 1 : 0),
+              sample["exits"] as? Int == 0 else { return false }
+        return expectsPiP ? sample["paused"] as? Bool == false : sample["visibility"] as? String == "hidden"
+    }
 }
 
 extension Runtime {
@@ -365,7 +372,11 @@ extension Runtime {
             finishBrowserCheck(ok: true, values: pipResults)
             return
         case 9:
-            guard away else { return }
+            guard away else {
+                let active = tabs.first { $0.itemId == host.activeItemId() }
+                step("waiting for foreground #pip-away tab: seed=\(tab.liveId) active=\(active?.liveId ?? "-") url=\(active?.url ?? "-")")
+                return
+            }
             let now = ProcessInfo.processInfo.systemUptime
             if pipResults["away_at"] == nil { pipResults["away_at"] = now }
             if variant == "av" {
@@ -381,12 +392,12 @@ extension Runtime {
             }
             guard browserCheckAttempts.isMultiple(of: 5),
                   let seed = sliceRows.first(where: { $0.id == browserCheckSeedID }) else { return }
+            step("reading background playback from seed \(tab.liveId)")
             tab.checkPipPlayback { [weak self] json in
-                guard let self, self.browserCheckPhase == 9,
-                      let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
-                      sample["paused"] as? Bool == false, sample["in_pip"] as? Bool == (variant == "av"),
-                      sample["entries"] as? Int == (variant == "av" ? 1 : 0), sample["exits"] as? Int == 0,
-                      variant == "av" || sample["visibility"] as? String == "hidden" else { return }
+                guard let self, self.browserCheckPhase == 9 else { return }
+                FileHandle.standardError.write(Data("ararat-trace: pip away seed=\(tab.liveId) \(json)\n".utf8))
+                guard let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                      PictureInPictureCheck.matchesAwayPlayback(sample, expectsPiP: variant == "av") else { return }
                 self.pipResults["away_playback"] = sample
                 self.browserCheckPhase = 10
                 self.selectCheckSeed(seed)
