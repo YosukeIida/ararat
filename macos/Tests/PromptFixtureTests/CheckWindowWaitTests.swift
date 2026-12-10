@@ -1,6 +1,24 @@
 import Testing
 @testable import Ararat
 
+@MainActor @Test func windowWaitRetriesFocusAndRequiresANewObservation() {
+    var hostIsKey = false
+    var requests = 0
+    func tick() -> Bool {
+        CheckWindowWait.keyWindowReady(hostIsKey) {
+            requests += 1
+            hostIsKey = true
+        }
+    }
+    CheckWindowWait.beginTick()
+    #expect(!tick())
+    #expect(CheckWindowWait.isWaitingForKeyWindow)
+    CheckWindowWait.beginTick()
+    #expect(tick())
+    #expect(!CheckWindowWait.isWaitingForKeyWindow)
+    #expect(requests == 1)
+}
+
 @Test func windowWaitNamesForeignTitleAndOwner() {
     #expect(CheckWindowWait.describe(owner: "UserNotificationCenter", title: "Local Network dialog",
                                     key: nil, active: false) ==

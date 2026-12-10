@@ -45,30 +45,38 @@ private func send(_ window: NSWindow, sidebar: SidebarView, x: CGFloat, dx: Int3
 func librarySwipeFadesTheStaticColumnAndStopsItTakingPresses() throws {
     let (window, sidebar, container) = fixture(populated: false)
     defer { window.contentView = nil }
+    sidebar.mediaCard.isHidden = false
+    container.layoutSubtreeIfNeeded()
     let parts = sidebar.libraryFadedColumnParts
-    #expect(parts.count == 4 && parts.allSatisfy { $0.alphaValue == 1 })
+    #expect(parts.count == 5)
+    #expect(parts.contains { $0 === sidebar.mediaCard })
+    #expect(parts.allSatisfy { $0.alphaValue == 1 })
+    let mediaButton = try #require(descendants(sidebar.mediaCard).compactMap { $0 as? NSButton }
+        .first { $0.accessibilityLabel() == "Hide media player" })
+    let parent = try #require(sidebar.superview)
+    func hitsCenter(of view: NSView) -> Bool {
+        let center = parent.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), from: view)
+        guard let hit = sidebar.hitTest(center) else { return false }
+        return hit === view || hit.isDescendant(of: view)
+    }
+    #expect(hitsCenter(of: mediaButton))
     let pitch = sidebar.bounds.width
     #expect(pitch > 0)
     // Half a page towards the Library: the follow offset is half the gesture's delta.
     try send(window, sidebar: sidebar, x: 310, dx: Int32(pitch.rounded()), phase: .began, time: 100)
     #expect(abs(sidebar.libraryOpenFraction - 0.5) < 0.01)
     for part in parts { #expect(abs(part.alphaValue - 0.5) < 0.01) }
-    // The URL field (the first part) must not take that press.
     let urlField = parts[0]
-    let parent = try #require(sidebar.superview)
-    func hitURLFieldCenter() -> NSView? {
-        sidebar.hitTest(parent.convert(NSPoint(x: urlField.bounds.midX, y: urlField.bounds.midY), from: urlField))
-    }
-    let duringSwipe = hitURLFieldCenter()
-    #expect(duringSwipe == nil || !(duringSwipe === urlField || duringSwipe!.isDescendant(of: urlField)))
+    #expect(!hitsCenter(of: urlField))
+    #expect(!hitsCenter(of: mediaButton))
     // A release with no velocity past the gesture window sends the page back.
     try send(window, sidebar: sidebar, x: 310, phase: .ended, time: 101)
     sidebar.finishScrollPresentation()
     container.layoutSubtreeIfNeeded()
     #expect(!sidebar.libraryOpen && sidebar.libraryOpenFraction == 0)
     #expect(parts.allSatisfy { $0.alphaValue == 1 })
-    let restored = try #require(hitURLFieldCenter())
-    #expect(restored === urlField || restored.isDescendant(of: urlField))
+    #expect(hitsCenter(of: urlField))
+    #expect(hitsCenter(of: mediaButton))
     // Library fully open: the column parts are hidden behind it; fully closed: back to full alpha.
     sidebar.setLibraryOpen(true)
     #expect(sidebar.libraryFadedColumnParts.allSatisfy { $0.alphaValue == 0 })

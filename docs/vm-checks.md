@@ -482,6 +482,25 @@ Run `uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromi
 
 For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in the disposable VM. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.
 
+## Sidebar media player
+
+When switching between the seed and fixture tabs, the check waits for a new, applied selection command identifying the destination tab. Chromium can report the new active tab before the workspace processes that command. The check verifies window focus separately before sending input to the fixture.
+
+In the guest, copy `macos/Tests/AraratUITests/Fixtures/media-session.html` and the directory `macos/scripts/pip-fixture` side by side into the scratch directory. For the video-only negative case set `ARARAT_MEDIA_VARIANT=video-only`; the full check also needs guest audio for the audible video PiP and audio card cases. Pass the HTML file’s absolute guest path as `--ararat-media-fixture=/tmp/.../media-session.html`. Run `--ararat-screen=mediaplayer` in the guest console with the usual temporary `--user-data-dir`, `--ararat-db` and `--use-mock-keychain`. Grant the signed test app Accessibility and Screen Recording access for both variants. The video-only run also opens manual PiP from the page and returns to the opener. The full run checks that another page can replace the card’s Document PiP only after the pending request completes.
+
+The check starts playback with HID clicks, compares the card with the fixture's playback and track counters, and checks the space dock's frame before and after presenting the card. It also exercises a silent source, two same-title sources, dismissal, and returning to a split in another space. Playing and paused sources must survive tab mute and unmute with the same generation and playback order. Stream end while muted, reload, renderer crash and close must invalidate stale commands. A same-document URL change must retain the session. The result contains the passed conditions and the paths of window captures and their accompanying view trees.
+
+The screen check also starts element-muted playback and verifies that the card stays hidden while playback advances. It uses Tab to focus Pause and Space to pause the source. Enable Keyboard navigation in the guest if Tab skips buttons.
+
+Check these cases separately in the VM:
+
+- **R1** Start playback in a background tab. Also start playback with the tab already muted and verify that it produces no card.
+- **R3** Verify isolation across windows, profiles, and normal and private windows. Verify the Little Window hand-over.
+- **R4** Verify truncation of a long title and the fallback icon for a missing favicon.
+- **R5** Dismiss the card with ×, then start playback again in the same source and verify that the card reappears.
+
+The 56 pt card height, 6 pt gap above the dock and immediate presentation are Ararat's initial design choices. Arc measurements are pending. The manual PiP check requires an eligible video, two changing frames in the same overlay window, a retained card, rejection of repeat and competing requests, and a re-enabled button after exit.
+
 ## Page translation
 
 Disconnect the guest's network adapter and run

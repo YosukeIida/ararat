@@ -1,15 +1,9 @@
 import AppKit
 import AraratEngineAPI
 import AraratKit
-import os
 
 enum PictureInPictureCheck {
-    static let progress = OSAllocatedUnfairLock(initialState: (phase: 0, attempts: 0, step: "waiting for first PiP tick"))
-
-    static func failure() -> [String: Any] {
-        let last = progress.withLock { $0 }
-        return ["phase": last.phase, "attempts": last.attempts, "error": last.step]
-    }
+    static let progress = ScreenCheckProgress("waiting for first PiP tick")
 
     static func window(probe: [String: Any], opener: String, document: Bool,
                        windows: [[String: Any]], pid: Int32, screen: CGRect) -> [String: Any]? {
@@ -106,8 +100,7 @@ extension Runtime {
 
     func pictureInPictureCheckTick(_ host: any ARWindowHostAPI) {
         func step(_ description: String) {
-            let state = (browserCheckPhase, browserCheckAttempts, description)
-            PictureInPictureCheck.progress.withLock { $0 = state }
+            PictureInPictureCheck.progress.record(phase: browserCheckPhase, attempts: browserCheckAttempts, step: description)
         }
         func advance() {
             browserCheckPhase += 1
@@ -136,7 +129,7 @@ extension Runtime {
             return
         }
         if browserCheckPhase == 14 && ProcessInfo.processInfo.systemUptime >= pipRestoreDeadline {
-            let wait = PictureInPictureCheck.failure()["error"] as? String ?? "unknown"
+            let wait = PictureInPictureCheck.progress.failure()["step"] as? String ?? "unknown"
             finishBrowserCheck(ok: false, values: pipResults.merging([
                 "error": "Restored PiP video did not show changing pixels within 10 seconds",
                 "restore_wait": wait

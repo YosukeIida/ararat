@@ -1,0 +1,82 @@
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
+@@ -472,6 +472,11 @@
+   return departed;
+ }
+ 
++void AutoPictureInPictureTabHelper::BeginAraratMediaCardRequest() {
++  ararat_departed_ = false;
++  auto_picture_in_picture_activation_time_ = base::TimeTicks();
++}
++
+ bool AutoPictureInPictureTabHelper::ShouldRejectAraratAutoEntry() {
+   return ararat_pane_visible_.has_value() &&
+          AreAutoPictureInPicturePreconditionsMet() &&
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
+@@ -178,6 +178,7 @@
+   void OnTabBecameActive();
+   bool SetAraratPaneVisibility(bool visible, bool selected);
+   void OnAraratPaneDeparture();
++  void BeginAraratMediaCardRequest();
+   bool ShouldRejectAraratAutoEntry();
+   void DidGetUserInteraction(const blink::WebInputEvent& event) override;
+ 
+--- a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
++++ b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
+@@ -193,6 +193,8 @@
+ content::PictureInPictureResult
+ PictureInPictureWindowManager::EnterVideoPictureInPicture(
+     content::WebContents* web_contents) {
++  if (ShouldRejectAraratMediaCardEntry(web_contents))
++    return content::PictureInPictureResult::kNotSupported;
+   if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(web_contents);
+       helper && helper->ShouldRejectAraratAutoEntry())
+     return content::PictureInPictureResult::kNotSupported;
+@@ -980,6 +982,13 @@
+ 
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
++bool PictureInPictureWindowManager::ShouldRejectAraratMediaCardEntry(content::WebContents* opener) {
++  for (auto& observer : observers_) {
++    if (observer.RejectAraratMediaCardEntry(opener)) return true;
++  }
++  return false;
++}
++
+ void PictureInPictureWindowManager::NotifyObserversOnEnterPictureInPicture() {
+   for (Observer& observer : observers_) {
+     observer.OnEnterPictureInPicture();
+--- a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.h
++++ b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.h
+@@ -59,6 +59,7 @@
+   // Observer for PictureInPictureWindowManager events.
+   class Observer : public base::CheckedObserver {
+    public:
++    virtual bool RejectAraratMediaCardEntry(content::WebContents*) const { return false; }
+     virtual void OnEnterPictureInPicture() {}
+     virtual void OnExitPictureInPicture() {}
+   };
+@@ -211,6 +212,7 @@
+   // Properly sets the `window_action` on `params`.
+   static void SetWindowParams(NavigateParams& params);
+ 
++  bool ShouldRejectAraratMediaCardEntry(content::WebContents* opener);
+   void AddObserver(Observer* observer) { observers_.AddObserver(observer); }
+   void RemoveObserver(Observer* observer) {
+     observers_.RemoveObserver(observer);
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -837,6 +837,12 @@
+       return nullptr;
+     }
+ 
++    if (PictureInPictureWindowManager::GetInstance()->ShouldRejectAraratMediaCardEntry(
++            params->source_contents)) {
++      params->browser = nullptr;
++      return nullptr;
++    }
++
+     // When the standalone Document PiP window is enabled, route to the
+     // DocumentPipHost-backed path instead of creating a Browser. The manager
+     // takes ownership of the child WebContents and shows the window itself, so

@@ -23,8 +23,11 @@ enum CheckWindowWait {
     }
 
     @MainActor
-    static func keyWindowReady(_ ready: Bool) -> Bool {
-        if !ready { waitingForKeyWindow.withLock { $0 = true } }
+    static func keyWindowReady(_ ready: Bool, retry: () -> Void = {}) -> Bool {
+        if !ready {
+            waitingForKeyWindow.withLock { $0 = true }
+            retry()
+        }
         return ready
     }
 

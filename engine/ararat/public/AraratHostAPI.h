@@ -5,6 +5,16 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef NS_ENUM(NSInteger, ARTabMediaAction) {
+  ARTabMediaActionPlay,
+  ARTabMediaActionPause,
+  ARTabMediaActionPrevious,
+  ARTabMediaActionNext,
+  ARTabMediaActionMute,
+  ARTabMediaActionUnmute,
+  ARTabMediaActionEnterPiP,
+};
+
 typedef NS_ENUM(NSInteger, ARPasswordsState) {
   ARPasswordsStateLoading,
   ARPasswordsStateReady,
@@ -314,6 +324,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (void)windowHost:(id<ARWindowHostAPI>)host revealPictureInPictureTab:(id<ARTabAPI>)tab;
 - (void)peekStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)siteStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
+- (void)mediaSessionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)extensionActionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host downloadsChanged:(NSArray<NSDictionary<NSString*, id>*>*)items newDownload:(nullable NSString*)identifier flight:(BOOL)flight;
 - (void)windowHost:(id<ARWindowHostAPI>)host pageDialogDim:(NSString*)identifier
@@ -383,6 +394,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)openBackgroundURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId profile:(NSString*)profile historyStamp:(uint64_t)stamp;
 - (BOOL)cancelPendingOpen:(NSString*)commandId;
 - (NSArray*)tabs;
+- (NSArray<NSDictionary<NSString*, id>*>*)mediaSessions;
+- (BOOL)performMediaAction:(ARTabMediaAction)action liveId:(NSString*)liveId generation:(uint64_t)generation;
 - (void)setTabMuted:(BOOL)muted itemId:(NSString*)itemId;
 - (BOOL)hasActiveTab;
 - (void)setWorkspacePageHidden:(BOOL)hidden;

@@ -13,6 +13,14 @@ import AraratKit
 import AraratUI
 
 func fail(_ message: String) -> Never {
+  if CommandLine.arguments.contains("--ararat-screen=mediaplayer") {
+    var result = Runtime.mediaProgress.failure(message)
+    result.merge(["check": "mediaplayer", "screen": "mediaplayer", "ok": false, "exit": 1]) { _, new in new }
+    if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
+      FileHandle.standardOutput.write(data)
+      FileHandle.standardOutput.write(Data([0x0a]))
+    }
+  }
   FileHandle.standardError.write(Data("engine: \(message)\n".utf8))
   exit(1)
 }
@@ -70,7 +78,7 @@ if CommandLine.arguments.contains(PeekCheck.reduceMotionArgument), !PeekCheck.is
   fail("\(PeekCheck.reduceMotionArgument) requires --ararat-check=peek")
 }
 
-if CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-check=peek", "--ararat-screen=translation", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=tab-switcher"].contains($0) }) {
+if CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-screen=translation", "--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=mediaplayer", "--ararat-screen=tab-switcher"].contains($0) }) {
   let args = CommandLine.arguments
   let focusedPeek = PeekCheck.isFocused(args)
   let temporary = [NSTemporaryDirectory(), "/tmp"].map { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().path + "/" }
@@ -86,7 +94,7 @@ if CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-che
   let downloads = args.contains(where: { $0.hasSuffix("=downloads") || $0.hasSuffix("=toasts") })
   // A settings screen check refused here names itself by its argument (`settings-tabs`), which is
   // the mode's raw value, so the refusal's `check` is the same name the run would have reported.
-  let settingsScreen = args.first { $0 == "--ararat-screen=pip" || $0.hasPrefix("--ararat-screen=settings-") || $0 == "--ararat-screen=space-wheel-motion" || $0 == "--ararat-screen=tab-switcher" || $0 == "--ararat-screen=peek" }.map { String($0.dropFirst("--ararat-screen=".count)) }
+  let settingsScreen = args.first { $0 == "--ararat-screen=pip" || $0.hasPrefix("--ararat-screen=settings-") || $0 == "--ararat-screen=space-wheel-motion" || $0 == "--ararat-screen=mediaplayer" || $0 == "--ararat-screen=tab-switcher" || $0 == "--ararat-screen=peek" }.map { String($0.dropFirst("--ararat-screen=".count)) }
   guard args.contains("--use-mock-keychain"), scratch("--user-data-dir="), scratch("--ararat-db="), !downloads || args.contains("--disable-features=SystemNotifications") else {
     if args.contains("--ararat-close-empty-new-window-check") {
       fail("close-empty-new-window requires scratch profile, database and mock keychain")
@@ -1401,6 +1409,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       if screenName == "space-wheel-motion" { browserCheckMode = "screen-space-wheel-motion" }
       if screenName == "dock" { browserCheckMode = "screen-dock" }
       if screenName == "commandbar" { browserCheckMode = "screen-commandbar" }
+      if screenName == "mediaplayer" { browserCheckMode = "screen-mediaplayer" }
       if screenName == "tab-switcher" { browserCheckMode = "screen-tab-switcher" }
       if screenName == "sidebar-rows" { browserCheckMode = "screen-sidebar-rows" }
       if screenName == "folder-empty" { browserCheckMode = "screen-folder-empty" }
@@ -1746,6 +1755,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
     adapter.onSwitcherThumbnailsChanged = { [weak self] items in
       self?.tabSwitcher?.refreshImages(items)
     }
+    adapter.onMediaSessionsChanged = { [weak self] in self?.refreshMediaCard() }
+    sidebar.mediaCard.onDismiss = { [weak self] in self?.refreshMediaCard() }
+    sidebar.mediaCard.onAction = { [weak adapter] action, source in
+      _ = adapter?.performMediaAction(action, session: source)
+    }
+    sidebar.mediaCard.onReveal = { [weak self] source in self?.revealMediaSource(source) }
     adapter.onExtensionActionsChanged = { [weak self] in self?.refreshExtensionActions() }
     adapter.onWindowTitle = { [weak self] pageTitle in
       self.flatMap { Self.workspaceWindowTitle(pageTitle: pageTitle, snapshot: $0.snapshot) }
@@ -1769,6 +1784,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
         _ = self?.host?.setProfileDirectory(space.profileName)
       }
       self?.updateSidebar(snapshot)
+      self?.refreshMediaCard()
       for controller in self?.littleWindows ?? [] { controller.originSnapshotChanged(snapshot) }
       self?.refreshSidebarSettings(snapshot)
       container?.selectionChanged()
@@ -1975,6 +1991,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     sidebar.pageHalfAt = { [weak container] point, axis in container?.paneDropHalf(at: point, axis: axis) }
     sidebar.showPaneDrop = { [weak container] half in container?.showPaneDrop(half) }
     adapter.attach(host)
+    refreshMediaCard()
     if session == nil && deletion.usesDefaultPath && !check && !Runtime.onboardingCheckMode {
       backfillArcFavicons(directory: Self.arcDirectory)
     }
@@ -2018,7 +2035,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if reopening {
       if quitMode == nil || quitMode == "screen-quit" { host.window().makeKeyAndOrderFront(nil) }
     } else if browserCheckMode != nil && !passwordPromptScreen {
-      if isWebStoreCheck || browserCheckMode == "screen-pip" || browserCheckMode == PeekCheck.mode || browserCheckMode == ArcDataImportCheck.mode || browserCheckMode == ArcFaviconCheck.mode || browserCheckMode == "atc-routing" || browserCheckMode == "sidebar-rows" || browserCheckMode == "folder-empty" || browserCheckMode == "today" || browserCheckMode == "space-name" || browserCheckMode == "screen-links" || browserCheckMode == "screen-profiles" || browserCheckMode == "screen-prompts" || browserCheckMode == "screen-dialogs" || browserCheckMode == "screen-devtools" || browserCheckMode == "screen-extensions" || browserCheckMode == "screen-fullscreen" || browserCheckMode == "screen-keyboard" || browserCheckMode == "screen-organize" || browserCheckMode == "screen-look" || browserCheckMode == "look" || browserCheckMode == "screen-space-wheel-motion" || browserCheckMode == "screen-dock" || browserCheckMode == "screen-commandbar" || browserCheckMode == "screen-tab-switcher" || browserCheckMode == "screen-sidebar-rows" || browserCheckMode == "screen-folder-empty" || browserCheckMode == "screen-today" || browserCheckMode == "screen-space-name" || browserCheckMode == "screen-errorpages" || browserCheckMode == "downloads" || browserCheckMode == "screen-downloads" || browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "private-window" || browserCheckMode == "screen-private-window" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus" || browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands" || browserCheckMode == "header" || browserCheckMode == "screen-header" || browserCheckMode == "urlfield" || browserCheckMode == "screen-translation" || browserCheckMode == "screen-urlfield" || browserCheckMode == "site-controls" || browserCheckMode == "screen-site-controls" || browserCheckMode == "ext-actions" || browserCheckMode == "screen-ext-actions" || browserCheckMode == "little-window" || browserCheckMode == "screen-little-window" || browserCheckMode == "window-drag" || browserCheckMode == "screen-window-drag" || browserCheckMode == "create-space" || browserCheckMode == "screen-create-space" || browserCheckMode == "folder-upload" || browserCheckMode == "screen-folder-upload" || liveBatchCheckActive || browserCheckMode == "private-isolation" || browserCheckMode == "private-downloads" || SettingsScreenCheck.Mode.mode(browserCheckMode ?? "") != nil {
+      if browserCheckMode == "screen-mediaplayer" || browserCheckMode == "screen-translation" || browserCheckMode == "screen-pip" || isWebStoreCheck || browserCheckMode == PeekCheck.mode || browserCheckMode == ArcDataImportCheck.mode || browserCheckMode == ArcFaviconCheck.mode || browserCheckMode == "atc-routing" || browserCheckMode == "sidebar-rows" || browserCheckMode == "folder-empty" || browserCheckMode == "today" || browserCheckMode == "space-name" || browserCheckMode == "screen-links" || browserCheckMode == "screen-profiles" || browserCheckMode == "screen-prompts" || browserCheckMode == "screen-dialogs" || browserCheckMode == "screen-devtools" || browserCheckMode == "screen-extensions" || browserCheckMode == "screen-fullscreen" || browserCheckMode == "screen-keyboard" || browserCheckMode == "screen-organize" || browserCheckMode == "screen-look" || browserCheckMode == "look" || browserCheckMode == "screen-space-wheel-motion" || browserCheckMode == "screen-dock" || browserCheckMode == "screen-commandbar" || browserCheckMode == "screen-tab-switcher" || browserCheckMode == "screen-sidebar-rows" || browserCheckMode == "screen-folder-empty" || browserCheckMode == "screen-today" || browserCheckMode == "screen-space-name" || browserCheckMode == "screen-errorpages" || browserCheckMode == "downloads" || browserCheckMode == "screen-downloads" || browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "private-window" || browserCheckMode == "screen-private-window" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus" || browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands" || browserCheckMode == "header" || browserCheckMode == "screen-header" || browserCheckMode == "urlfield" || browserCheckMode == "screen-urlfield" || browserCheckMode == "site-controls" || browserCheckMode == "screen-site-controls" || browserCheckMode == "ext-actions" || browserCheckMode == "screen-ext-actions" || browserCheckMode == "little-window" || browserCheckMode == "screen-little-window" || browserCheckMode == "window-drag" || browserCheckMode == "screen-window-drag" || browserCheckMode == "create-space" || browserCheckMode == "screen-create-space" || browserCheckMode == "folder-upload" || browserCheckMode == "screen-folder-upload" || liveBatchCheckActive || browserCheckMode == "private-isolation" || browserCheckMode == "private-downloads" || SettingsScreenCheck.Mode.mode(browserCheckMode ?? "") != nil {
         if browserCheckMode == "screen-fullscreen" {
           let window = host.window()
           for (name, object) in [(NSApplication.didBecomeActiveNotification, NSApp as AnyObject), (NSApplication.didResignActiveNotification, NSApp as AnyObject), (NSWindow.didBecomeKeyNotification, window as AnyObject), (NSWindow.didResignKeyNotification, window as AnyObject), (NSWindow.willEnterFullScreenNotification, window as AnyObject), (NSWindow.willExitFullScreenNotification, window as AnyObject), (NSWindow.didExitFullScreenNotification, window as AnyObject)] {
@@ -4334,6 +4351,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       FileHandle.standardError.write(Data("ararat-trace: browser-check=\(mode) phase=\(browserCheckPhase) tabs=\(host?.tabs().count ?? 0) children=\(children.count) popups=\(popups.count)\n".utf8))
     }
     browserCheckAttempts += 1
+    if mode == "screen-mediaplayer" {
+      Self.mediaProgress.record(phase: browserCheckPhase, attempts: browserCheckAttempts)
+    }
     var timeoutValues: [String: Any] = ["timeout": true]
     if mode == "download-close" {
       let names = ["private_window", "download_pending", "close_blocked", "dialog_action", "window_closed", "regular_download_pending", "regular_window_closed", "regular_download_continues"]
@@ -4655,7 +4675,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "screen-tab-switcher", let check = tabSwitcherScreenCheck {
       timeoutValues.merge(check.result()) { _, new in new }
     }
-    let limit = mode == "screen-pip" ? 1500 : ["screen-translation", PeekCheck.mode, "screen-tab-switcher", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
+    let limit = mode == "screen-pip" ? 1500 : ["screen-mediaplayer", "screen-translation", PeekCheck.mode, "screen-tab-switcher", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
       if mode == "screen-translation", let check = translationScreen {
@@ -4819,6 +4839,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         finishBrowserCheck(ok: popup.checkStockBrowsers() == 0 && frontUnchanged && popupWindowsHidden, values: devtoolsResults)
       }
     } regular: {
+    if mode == "screen-mediaplayer" { mediaScreenTick(host); return }
     guard let host else { return }
     if mode == "history-clear" {
       if historyClearCheck == nil { historyClearCheck = HistoryClearCheck(runtime: self) }
@@ -7947,7 +7968,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     task.arguments = ["-x"] + (withoutShadow ? ["-o"] : []) + ["-l\(window.windowNumber)", path]
     if includeOverlays || overlay != nil {
       guard let screen = window.screen, let top = NSScreen.screens.first?.frame.maxY else { return nil }
-      let frame = window.frame.intersection(screen.frame).integral
+      let bounds = overlay.map { window.frame.union($0.frame) } ?? window.frame
+      let frame = bounds.intersection(screen.frame).integral
       guard !frame.isEmpty else { return nil }
       task.arguments = ScreenViewTree.regionArguments(frame: frame, screenTop: top, path: path)
     }
@@ -10393,7 +10415,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if browserCheckMode == "screen-profiles" { result["screen"] = "profiles" }
     if browserCheckMode == "screen-pip" {
       result.merge(pipResults) { previous, _ in previous }
-      if !ok { result.merge(PictureInPictureCheck.failure()) { previous, _ in previous } }
+      if !ok { result.merge(PictureInPictureCheck.progress.failure()) { previous, _ in previous } }
       result["check"] = "pip"
       result["screen"] = "pip"
     }
@@ -10421,6 +10443,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       result["failed_conditions"] = check.failed
     }
     if browserCheckMode == "screen-commandbar" { result["check"] = "commandbar"; result["screen"] = "commandbar" }
+    if browserCheckMode == "screen-mediaplayer" {
+      if !ok { result.merge(Self.mediaProgress.failure()) { existing, _ in existing } }
+      result["check"] = "mediaplayer"
+      result["screen"] = "mediaplayer"
+    }
     if browserCheckMode == "screen-tab-switcher" { result["check"] = "tab-switcher"; result["screen"] = "tab-switcher" }
     if let mode = sidebarCheckMode(browserCheckMode ?? ""), let check = sidebarCheck {
       let names = SidebarCheck.conditionNames(mode: mode, screen: browserCheckMode?.hasPrefix("screen-") == true)
@@ -11414,6 +11441,8 @@ var callbacks = AraratCallbacks(
           if let symbol = dlsym(Launcher.handle, "AraratQuit") {
             unsafeBitCast(symbol, to: (@convention(c) (AraratQuitReason) -> Void).self)(AraratQuitStartupFailure)
           }
+        } else if value.browserCheckMode == "screen-mediaplayer" {
+          fail("media player check startup failed: \(error)")
         } else if value.quitMode != nil {
           value.quitTimedOut = true
           value.finishQuitCheck(exitCode: 1)
@@ -11498,7 +11527,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = name == "translation" ? 240 : name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : name == "pip" ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {
@@ -11506,8 +11535,9 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
       "phase": -1, "attempts": 0, "style_mask": 0, "phase_is_placeholder": true,
       "attempts_are_placeholder": true, "watchdog_seconds": watchdogSeconds]
     result.merge(CheckWindowWait.watchdogContext()) { earlier, _ in earlier }
-    if name == "pip" {
-      result.merge(PictureInPictureCheck.failure()) { _, observed in observed }
+    if screen && ["mediaplayer", "pip"].contains(name) {
+      let progress = name == "pip" ? PictureInPictureCheck.progress : Runtime.mediaProgress
+      result.merge(progress.failure()) { _, observed in observed }
       result.removeValue(forKey: "phase_is_placeholder")
       result.removeValue(forKey: "attempts_are_placeholder")
     }
@@ -11537,6 +11567,7 @@ let result = withUnsafePointer(to: &callbacks) {
 }
 if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
   Launcher.startupWatchdog?.cancel()
+  if CommandLine.arguments.contains("--ararat-screen=mediaplayer") { fail("Safe Storage unavailable") }
   if safeStorageCheck != nil && !showSafeStorageAlert { exit(result) }
   MainActor.assumeIsolated {
     NSApp.delegate = nil
@@ -11559,6 +11590,9 @@ if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
 }
 let checksPassed = MainActor.assumeIsolated {
   if Launcher.browserCheckFinished { return true }
+  if CommandLine.arguments.contains("--ararat-screen=mediaplayer") {
+    fail("engine exited before media player check completed (code \(result))")
+  }
   if let runtime = Launcher.runtime {
     if runtime.browserCheckMode == "incognito" {
       var failure: [String: Any] = ["check": "incognito", "ok": false, "error": "engine exited before check completed", "exit": 1]

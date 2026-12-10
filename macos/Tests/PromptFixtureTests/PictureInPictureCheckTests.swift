@@ -63,8 +63,8 @@ import Testing
 }
 
 @Test func pictureInPictureFailureReportsReachedPhaseAndWait() throws {
-    PictureInPictureCheck.progress.withLock { $0 = (3, 97, "waiting for video-playing") }
-    let failure = PictureInPictureCheck.failure()
+    PictureInPictureCheck.progress.record(phase: 3, attempts: 97, step: "waiting for video-playing")
+    let failure = PictureInPictureCheck.progress.failure()
     #expect(failure["phase"] as? Int == 3)
     #expect(failure["attempts"] as? Int == 97)
     #expect(failure["error"] as? String == "waiting for video-playing")

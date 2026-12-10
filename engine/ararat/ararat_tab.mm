@@ -29,6 +29,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "ui/base/page_transition_types.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
@@ -38,6 +39,8 @@
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
@@ -77,6 +80,12 @@
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/media_session.h"
+#include "content/public/browser/media_player_id.h"
+#include "content/public/browser/document_user_data.h"
+#include "base/containers/flat_map.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "net/base/net_errors.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -189,14 +198,115 @@ class SwitcherReserveStamp : public content::PageUserData<SwitcherReserveStamp> 
 };
 PAGE_USER_DATA_KEY_IMPL(SwitcherReserveStamp);
 
+class DocumentAudioPlayers : public content::DocumentUserData<DocumentAudioPlayers> {
+ public:
+  base::flat_map<int, bool> playing;
+
+ private:
+  explicit DocumentAudioPlayers(content::RenderFrameHost* frame) : DocumentUserData(frame) {}
+  friend DocumentUserData;
+  DOCUMENT_USER_DATA_KEY_DECL();
+};
+DOCUMENT_USER_DATA_KEY_IMPL(DocumentAudioPlayers);
+
+class AudibleMediaSession : public content::PageUserData<AudibleMediaSession> {
+ public:
+  uint64_t order = 0;
+  bool playing = false;
+  bool held_for_mute = false;
+  NSString* title = @"";
+  NSArray<NSString*>* artwork = @[];
+  content::WeakDocumentPtr document;
+
+  static void Clear(content::Page& page) {
+    if (GetForPage(page)) DeleteForPage(page);
+  }
+
+ private:
+  explicit AudibleMediaSession(content::Page& page) : PageUserData(page) {}
+  friend PageUserData;
+  PAGE_USER_DATA_KEY_DECL();
+};
+PAGE_USER_DATA_KEY_IMPL(AudibleMediaSession);
+
+class MediaCardPiP : public PictureInPictureWindowManager::Observer,
+                     public content::WebContentsObserver {
+ public:
+  static MediaCardPiP& Get() {
+    static base::NoDestructor<MediaCardPiP> instance;
+    return *instance;
+  }
+
+  bool Available() const {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    return !pending_ && !manager->IsInPictureInPicture() && !manager->IsPictureInPictureDisabled();
+  }
+
+  bool RejectAraratMediaCardEntry(content::WebContents* opener) const override {
+    return pending_ && pending_opener_.get() != opener;
+  }
+
+  void Request(content::WebContents* opener, content::MediaSession* session, uint64_t generation) {
+    pending_opener_ = opener->GetWeakPtr();
+    pending_ = generation;
+    request_timeout_.Start(FROM_HERE, base::Seconds(10), base::BindOnce(
+        &MediaCardPiP::Release, base::Unretained(this), generation));
+    AraratRefreshMediaSessions();
+    session->EnterPictureInPicture();
+  }
+
+  void Release(uint64_t generation) {
+    if (!pending_ || pending_ != generation) return;
+    request_timeout_.Stop();
+    pending_ = 0;
+    pending_opener_.reset();
+    AraratRefreshMediaSessions();
+  }
+
+  void OnEnterPictureInPicture() override {
+    Observe(PictureInPictureWindowManager::GetInstance()->GetWebContents());
+    if (pending_ && web_contents() == pending_opener_.get()) {
+      Release(pending_);
+    } else {
+      AraratRefreshMediaSessions();
+    }
+  }
+  void OnExitPictureInPicture() override {
+    Observe(nullptr);
+    AraratRefreshMediaSessions();
+  }
+  void WebContentsDestroyed() override { OnExitPictureInPicture(); }
+
+ private:
+  friend class base::NoDestructor<MediaCardPiP>;
+  MediaCardPiP() {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    manager->AddObserver(this);
+    Observe(manager->GetWebContents());
+  }
+
+  base::WeakPtr<content::WebContents> pending_opener_;
+  uint64_t pending_ = 0;
+  base::OneShotTimer request_timeout_;
+};
+
+uint64_t g_media_sequence = 0;
+
 class TabContentsObserver : public content::WebContentsObserver,
                             public favicon::FaviconDriverObserver,
+                            public media_session::mojom::MediaSessionObserver,
                             public translate::TranslateDriver::LanguageDetectionObserver {
  public:
   TabContentsObserver(content::WebContents* contents, ARTab* tab)
       : content::WebContentsObserver(contents), tab_(tab) {
     if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(contents))
       favicon_observation_.Observe(driver);
+    if (auto* audible = AudibleMediaSession::GetForPage(contents->GetPrimaryPage())) {
+      eligible_ = true;
+      order_ = audible->order;
+      playing_ = audible->playing;
+    }
+    BindMedia(content::MediaSession::GetIfExists(contents));
     if (auto* client = ChromeTranslateClient::FromWebContents(contents)) {
       language_observation_.Observe(client->translate_driver());
       const auto& language = client->GetLanguageState();
@@ -211,9 +321,192 @@ class TabContentsObserver : public content::WebContentsObserver,
     }));
   }
   void Stop() {
+    ResetMedia();
     language_observation_.Reset();
     favicon_observation_.Reset();
     Observe(nullptr);
+  }
+  using Action = media_session::mojom::MediaSessionAction;
+  using Info = media_session::mojom::MediaSessionInfo;
+  using Playback = media_session::mojom::MediaPlaybackState;
+  using ImageType = media_session::mojom::MediaSessionImageType;
+
+  void BindMedia(content::MediaSession* session) {
+    if (!session) return;
+    session->AddObserver(media_receiver_.BindNewPipeAndPassRemote());
+  }
+  void ResetMedia() {
+    MediaCardPiP::Get().Release(generation_);
+    media_receiver_.reset();
+    eligible_ = false;
+    playing_ = false;
+    initial_info_ = true;
+    generation_ = ++g_media_sequence;
+    order_ = 0;
+    artwork_ = @[];
+    [[tab_ ownerHost] queueMediaSessionsChanged];
+  }
+  void MediaSessionCreated(content::MediaSession* session) override { BindMedia(session); }
+  void PrimaryPageChanged(content::Page& page) override {
+    AudibleMediaSession::Clear(page);
+    ResetMedia();
+    BindMedia(content::MediaSession::GetIfExists(web_contents()));
+  }
+  content::MediaSession* CurrentMedia() const {
+    if (!web_contents() || web_contents()->IsCrashed()) return nullptr;
+    auto* session = content::MediaSession::GetIfExists(web_contents());
+    auto* frame = session ? session->GetRoutedFrame() : nullptr;
+    return frame && &frame->GetPage() == &web_contents()->GetPrimaryPage() ? session : nullptr;
+  }
+  static bool Controllable(const Info& info) {
+    return info.is_controllable && info.state != Info::SessionState::kInactive;
+  }
+  void UpdateEligibility() {
+    if (!eligible_ && (!playing_ || !web_contents()->IsCurrentlyAudible() || web_contents()->IsAudioMuted()))
+      return;
+    auto* session = CurrentMedia();
+    if (!session || !Controllable(*session->GetMediaSessionInfoSync())) return;
+    eligible_ = true;
+    if (auto* audible = AudibleMediaSession::GetOrCreateForPage(web_contents()->GetPrimaryPage())) {
+      audible->order = order_;
+      audible->playing = playing_;
+      audible->document = session->GetRoutedFrame()->GetWeakDocumentPtr();
+      audible->title = base::SysUTF16ToNSString(session->GetMediaSessionMetadata().title);
+      audible->artwork = artwork_;
+    }
+  }
+  AudibleMediaSession* MutedSession() const {
+    if (!eligible_ || !web_contents() || web_contents()->IsBeingDestroyed() ||
+        web_contents()->IsCrashed() || !web_contents()->IsAudioMuted())
+      return nullptr;
+    auto* audible = AudibleMediaSession::GetForPage(web_contents()->GetPrimaryPage());
+    auto* frame = audible ? audible->document.AsRenderFrameHostIfValid() : nullptr;
+    return audible && audible->held_for_mute && frame && frame->IsActive() &&
+        &frame->GetPage() == &web_contents()->GetPrimaryPage() ? audible : nullptr;
+  }
+  void ForgetCandidate() {
+    if (eligible_) {
+      MediaCardPiP::Get().Release(generation_);
+      AudibleMediaSession::Clear(web_contents()->GetPrimaryPage());
+      generation_ = ++g_media_sequence;
+    }
+    eligible_ = false;
+    playing_ = false;
+  }
+  void MediaSessionInfoChanged(media_session::mojom::MediaSessionInfoPtr info) override {
+    if (!Controllable(*info)) {
+      if (info->state == Info::SessionState::kInactive && MutedSession()) {
+        [[tab_ ownerHost] queueMediaSessionsChanged];
+        return;
+      }
+      ForgetCandidate();
+    } else {
+      bool playing = info->playback_state == Playback::kPlaying;
+      if (playing && !playing_ && !initial_info_) order_ = ++g_media_sequence;
+      playing_ = playing;
+      UpdateEligibility();
+    }
+    initial_info_ = false;
+    [[tab_ ownerHost] queueMediaSessionsChanged];
+  }
+  void MediaSessionMetadataChanged(const std::optional<media_session::MediaMetadata>&) override {
+    if (eligible_) {
+      UpdateEligibility();
+      [[tab_ ownerHost] queueMediaSessionsChanged];
+    }
+  }
+  void MediaSessionActionsChanged(const std::vector<Action>&) override {
+    if (eligible_) [[tab_ ownerHost] queueMediaSessionsChanged];
+  }
+  void MediaSessionImagesChanged(const base::flat_map<ImageType, std::vector<media_session::MediaImage>>& images) override {
+    NSMutableArray* urls = [NSMutableArray array];
+    if (auto it = images.find(ImageType::kArtwork); it != images.end())
+      for (const auto& image : it->second)
+        [urls addObject:base::SysUTF8ToNSString(image.src.spec())];
+    artwork_ = [urls copy];
+    if (eligible_) {
+      UpdateEligibility();
+      [[tab_ ownerHost] queueMediaSessionsChanged];
+    }
+  }
+  void MediaSessionPositionChanged(const std::optional<media_session::MediaPosition>&) override {}
+
+  AutoPictureInPictureTabHelper* ManualPiPHelper(const Info& info, const std::vector<Action>& actions) const {
+    using State = media_session::mojom::MediaAudioVideoState;
+    const bool has_video = info.audio_video_states && std::ranges::any_of(*info.audio_video_states, [](State state) {
+      return state == State::kAudioVideo || state == State::kVideoOnly;
+    });
+    if (!has_video || !std::ranges::contains(actions, Action::kEnterPictureInPicture) ||
+        web_contents()->HasPictureInPictureVideo() || web_contents()->HasPictureInPictureDocument() ||
+        !MediaCardPiP::Get().Available()) return nullptr;
+    return AutoPictureInPictureTabHelper::FromWebContents(web_contents());
+  }
+
+  NSDictionary* Snapshot() const {
+    auto* session = eligible_ ? CurrentMedia() : nullptr;
+    const auto info = session ? session->GetMediaSessionInfoSync() : nullptr;
+    if (!info || !Controllable(*info)) {
+      auto* held = MutedSession();
+      if (!held || (info && info->state != Info::SessionState::kInactive)) return nil;
+      return @{ @"generation": @(generation_), @"order": @(held->order), @"playing": @(held->playing),
+                @"muted": @YES, @"audible": @NO, @"controllable": @NO, @"previous": @NO, @"next": @NO,
+                @"canEnterPiP": @NO, @"inPiP": @NO, @"title": held->title, @"artwork": held->artwork };
+    }
+    auto actions = session->GetMediaSessionActionsSync();
+    return @{ @"generation": @(generation_), @"order": @(order_), @"controllable": @YES,
+              @"playing": @(info->playback_state == Playback::kPlaying),
+              @"muted": @(web_contents()->IsAudioMuted()), @"audible": @(web_contents()->IsCurrentlyAudible()),
+              @"previous": @(std::ranges::contains(actions, Action::kPreviousTrack)),
+              @"next": @(std::ranges::contains(actions, Action::kNextTrack)),
+              @"canEnterPiP": @(ManualPiPHelper(*info, actions) != nullptr),
+              @"inPiP": @(info->picture_in_picture_state == media_session::mojom::MediaPictureInPictureState::kInPictureInPicture),
+              @"title": base::SysUTF16ToNSString(session->GetMediaSessionMetadata().title),
+              @"artwork": artwork_ };
+  }
+
+  bool Perform(ARTabMediaAction action, uint64_t generation) {
+    if (!eligible_ || generation != generation_) return false;
+    if (action == ARTabMediaActionUnmute && MutedSession()) {
+      [tab_ setMuted:NO];
+      return true;
+    }
+    auto* session = CurrentMedia();
+    if (!session) return false;
+    const auto info = session->GetMediaSessionInfoSync();
+    if (!Controllable(*info)) return false;
+    const auto actions = session->GetMediaSessionActionsSync();
+    using SuspendType = content::MediaSession::SuspendType;
+    switch (action) {
+      case ARTabMediaActionPlay:
+        if (info->playback_state != Playback::kPaused) return false;
+        session->Resume(SuspendType::kUI);
+        return true;
+      case ARTabMediaActionPause:
+        if (info->playback_state != Playback::kPlaying) return false;
+        session->Suspend(SuspendType::kUI);
+        return true;
+      case ARTabMediaActionPrevious:
+        if (!std::ranges::contains(actions, Action::kPreviousTrack)) return false;
+        session->PreviousTrack();
+        return true;
+      case ARTabMediaActionNext:
+        if (!std::ranges::contains(actions, Action::kNextTrack)) return false;
+        session->NextTrack();
+        return true;
+      case ARTabMediaActionEnterPiP: {
+        auto* helper = ManualPiPHelper(*info, actions);
+        if (!helper) return false;
+        helper->BeginAraratMediaCardRequest();
+        MediaCardPiP::Get().Request(web_contents(), session, generation_);
+        return true;
+      }
+      case ARTabMediaActionMute:
+      case ARTabMediaActionUnmute:
+        if (web_contents()->IsAudioMuted() == (action == ARTabMediaActionMute)) return false;
+        [tab_ setMuted:action == ARTabMediaActionMute];
+        return true;
+    }
+    return false;
   }
   void OnTranslateDriverDestroyed(translate::TranslateDriver*) override {
     language_observation_.Reset();
@@ -273,13 +566,76 @@ class TabContentsObserver : public content::WebContentsObserver,
     [tab_ reserveSwitcherThumbnail];
   }
   void NavigationEntriesDeleted() override { [[tab_ ownerHost] tabMetadataChanged:@"navigation-entries" tab:tab_]; }
-  void OnAudioStateChanged(bool audible) override { [tab_ audioStateChanged:@"audible"]; }
-  void DidUpdateAudioMutingState(bool muted) override { [tab_ audioStateChanged:@"muted"]; }
+  void MediaStartedPlaying(const MediaPlayerInfo& info, const content::MediaPlayerId& id) override {
+    auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
+    if (!frame || !info.has_audio) return;
+    DocumentAudioPlayers::GetOrCreateForCurrentDocument(frame)->playing[id.player_id] = true;
+    RefreshMutedPlayback(frame);
+  }
+  void MediaStoppedPlaying(const MediaPlayerInfo& info, const content::MediaPlayerId& id,
+                           MediaStoppedReason reason) override {
+    if (info.has_audio) StopMediaPlayer(id, reason == MediaStoppedReason::kReachedEndOfStream);
+  }
+  void MediaDestroyed(const content::MediaPlayerId& id) override { StopMediaPlayer(id, true); }
+
+  void StopMediaPlayer(const content::MediaPlayerId& id, bool ended) {
+    auto* frame = content::RenderFrameHost::FromID(id.frame_routing_id);
+    auto* players = frame ? DocumentAudioPlayers::GetForCurrentDocument(frame) : nullptr;
+    if (!players) return;
+    auto it = players->playing.find(id.player_id);
+    if (it == players->playing.end()) return;
+    if (ended) players->playing.erase(it);
+    else it->second = false;
+    RefreshMutedPlayback(frame);
+  }
+  void RefreshMutedPlayback(content::RenderFrameHost* frame) {
+    auto* held = MutedSession();
+    if (!held || held->document.AsRenderFrameHostIfValid() != frame) return;
+    auto* session = CurrentMedia();
+    if (session && Controllable(*session->GetMediaSessionInfoSync())) return;
+    auto& players = DocumentAudioPlayers::GetForCurrentDocument(frame)->playing;
+    if (players.empty()) {
+      ForgetCandidate();
+    } else {
+      bool playing = std::ranges::any_of(players, [](const auto& player) { return player.second; });
+      if (playing && !playing_) order_ = ++g_media_sequence;
+      held->playing = playing_ = playing;
+      held->order = order_;
+    }
+    [[tab_ ownerHost] queueMediaSessionsChanged];
+  }
+  void RenderFrameDeleted(content::RenderFrameHost* frame) override {
+    if (!eligible_ || web_contents()->IsBeingDestroyed() || !web_contents()->IsAudioMuted()) return;
+    auto* stamp = AudibleMediaSession::GetForPage(web_contents()->GetPrimaryPage());
+    if (stamp && stamp->held_for_mute &&
+        (!stamp->document.AsRenderFrameHostIfValid() || stamp->document.AsRenderFrameHostIfValid() == frame)) {
+      ForgetCandidate();
+      [[tab_ ownerHost] queueMediaSessionsChanged];
+    }
+  }
+  void OnAudioStateChanged(bool audible) override {
+    if (audible) UpdateEligibility();
+    [tab_ audioStateChanged:@"audible"];
+  }
+  void DidUpdateAudioMutingState(bool muted) override {
+    if (eligible_) {
+      if (auto* audible = AudibleMediaSession::GetForPage(web_contents()->GetPrimaryPage()))
+        audible->held_for_mute = muted;
+      media_receiver_.reset();
+      initial_info_ = true;
+      BindMedia(content::MediaSession::GetIfExists(web_contents()));
+    } else if (!muted) {
+      UpdateEligibility();
+    }
+    [tab_ audioStateChanged:@"muted"];
+  }
   void BeforeUnloadDialogCancelled() override {
     [[tab_ ownerHost] tabCloseCancelled:web_contents()];
     [tab_ refresh];
   }
   void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) override {
+    AudibleMediaSession::Clear(web_contents()->GetPrimaryPage());
+    ResetMedia();
     [tab_ rendererCrashed];
   }
   void TitleWasSet(content::NavigationEntry*) override { [tab_ refresh]; }
@@ -291,6 +647,13 @@ class TabContentsObserver : public content::WebContentsObserver,
   void WebContentsDestroyed() override { [tab_ invalidate]; }
 
  private:
+  mojo::Receiver<media_session::mojom::MediaSessionObserver> media_receiver_{this};
+  uint64_t generation_ = ++g_media_sequence;
+  uint64_t order_ = 0;
+  bool eligible_ = false;
+  bool playing_ = false;
+  bool initial_info_ = true;
+  NSArray<NSString*>* artwork_ = @[];
   content::WeakDocumentPtr language_document_;
   NSString* language_;
   base::ScopedObservation<translate::TranslateDriver, translate::TranslateDriver::LanguageDetectionObserver>
@@ -477,6 +840,7 @@ static NSString* TranslationArguments(NSArray<NSString*>* arguments) {
   if (!contents_ || (args->GetSwitchValueASCII("ararat-check") != "sadtab" &&
                      args->GetSwitchValueASCII("ararat-check") != "errorpages" &&
                      args->GetSwitchValueASCII("ararat-check") != "sidebar-rows" &&
+                     args->GetSwitchValueASCII("ararat-screen") != "mediaplayer" &&
                      args->GetSwitchValueASCII("ararat-screen") != "errorpages" &&
                      args->GetSwitchValueASCII("ararat-screen") != "sidebar-rows")) return NO;
   auto* frame = contents_->GetPrimaryMainFrame();
@@ -1207,7 +1571,18 @@ static bool IsTouchIDLoginFixture(content::WebContents* contents,
   [host_ tabMetadataChanged:@"navigation-finished" tab:self];
 }
 
+- (NSDictionary*)mediaSessionSnapshot { return contents_ ? observer_->Snapshot() : nil; }
+
+- (BOOL)performMediaAction:(ARTabMediaAction)action generation:(uint64_t)generation {
+  return contents_ && observer_->Perform(action, generation);
+}
+
+- (void)setMuted:(BOOL)muted {
+  if (contents_) SetTabAudioMuted(contents_, muted, TabMutedReason::kAudioIndicator, std::string());
+}
+
 - (void)audioStateChanged:(NSString*)field {
+  [host_ queueMediaSessionsChanged];
   [host_ tabMetadataChanged:field tab:self];
 }
 

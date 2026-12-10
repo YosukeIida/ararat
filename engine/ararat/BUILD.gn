@@ -409,7 +409,9 @@ source_set("entry") {
     "//extensions/browser/updater",
     "//extensions/common",
     "//extensions/common:extension_features",
+    "//mojo/public/cpp/bindings",
     "//net",
+    "//services/media_session/public/mojom",
     "//services/network/public/cpp",
     "//services/network/public/mojom:cookies_mojom",
   ]
