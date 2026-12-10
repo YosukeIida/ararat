@@ -9,6 +9,7 @@ class WebContents;
 }
 @class ARWindowHost;
 
+NSDictionary* AraratCheckMouseInputRouter(content::WebContents* contents);
 bool AraratCountsTabSyncForCheck();
 
 @interface ARTab ()

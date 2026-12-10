@@ -32,7 +32,7 @@ private struct RelaunchChild {
   let output: Int32
 }
 
-func relaunchCheckExecutable(invokedAs path: String) throws -> String {
+func relaunchExecutable(invokedAs path: String) throws -> String {
   let executable = URL(fileURLWithPath: path).resolvingSymlinksInPath()
   let macOS = executable.deletingLastPathComponent()
   let contents = macOS.deletingLastPathComponent()
@@ -42,7 +42,7 @@ func relaunchCheckExecutable(invokedAs path: String) throws -> String {
         (try? executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
         FileManager.default.isExecutableFile(atPath: executable.path) else {
     throw NSError(domain: "Ararat.relaunch", code: Int(ENOENT), userInfo: [
-      NSLocalizedDescriptionKey: "Cannot resolve a stable relaunch executable from argv[0] \(String(reflecting: path)). Run the check using the absolute executable path inside the original .app bundle."
+      NSLocalizedDescriptionKey: "Cannot relaunch from \(String(reflecting: path)). Use the absolute executable path inside the original .app bundle."
     ])
   }
   return executable.path
@@ -50,7 +50,7 @@ func relaunchCheckExecutable(invokedAs path: String) throws -> String {
 
 private func launchRelaunchChild(_ arguments: [String], processGroup: Bool = false, trace: RelaunchTrace? = nil) throws -> RelaunchChild {
   // Why not Bundle.main.executablePath: Chromium's transient clone hard-links the executable.
-  let executable = try relaunchCheckExecutable(invokedAs: CommandLine.arguments[0])
+  let executable = try relaunchExecutable(invokedAs: CommandLine.arguments[0])
   var descriptors: [Int32] = [0, 0]
   guard pipe(&descriptors) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
   var errors: [Int32] = [-1, -1]

@@ -35,7 +35,7 @@ signing certificate.
 ## Update `ararat-base`
 
 Keep `ararat-base` stopped between maintenance sessions. Run at most one
-Ararat VM at a time, including the base and the legacy `ararat-test`.
+Ararat VM at a time, including the base.
 Every clone uses the base `machineIdentifier` to prevent macOS from opening
 the Apple Account setup screen again. Finish the active test run before
 booting the base.
@@ -234,6 +234,12 @@ Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`
 and exclude it from the failure count.
 
+Audio output hangs in the lume 0.6.0 guest itself. Creating a Core Audio
+output unit blocks in a call to the guest's `coreaudiod`, and a plain process
+outside Chromium blocks the same way (diagnosis closed 2026-12-11). Checks
+that play sound, such as the sidebar media card and automatic PiP with sound,
+cannot pass in the VM until the owner changes lume or the host.
+
 ## Link Peek
 
 Run `--ararat-screen=peek` from the guest console with a fresh scratch
@@ -289,8 +295,10 @@ descendant is first responder). The input, Enter, `_blank` and same-site fixture
 the fixture title. The check waits for the rendered fixture title before
 clicking. `mouse_down_target` records the element that last received a
 DOM `mousedown`. Missing observations are JSON null. In Peek, a `waitForFocus`
-timeout includes the shared `window_focus_at_failure` and `post_event_access`
-diagnostics when its target window is still missing or fails to become key.
+timeout adds the shared `window_focus_at_failure` diagnostic when its target
+window is still missing or fails to become key. That timeout also adds
+`post_event_access`. The result also reports `post_event_access` after the check
+has posted a HID event, whichever step fails.
 Print records the actual key window in `print_trace`.
 
 For a failure, start with the milestone in `timeouts`. Each entry includes
@@ -385,6 +393,45 @@ for the destination.
 On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
+
+## Profile deletion
+
+Apply the profile deletion runner patch to the design scripts. Run
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . profiledelete`
+against the disposable VM to run only this check. The full gate includes
+it through `full-exit-extras.txt`.
+
+`--ararat-check=profiledelete` uses a fresh `ararat-profiledelete.*`
+temporary directory for each case. It creates three fixture profiles,
+including a workspace registration with no Chromium directory. The live
+case verifies the Settings refusals, duplicate names and confirmation,
+beforeunload refusal, download hold and cancellation, and window closure.
+It verifies the deleted IDs stay absent after search, external routing,
+Arc data-only import, and restart. It reads the surviving profile's
+fixture cookie, password, and extension, and checks the saved download.
+The mixed-window fixture waits for the target page's loopback GET and
+matches its live tab ID in the regular Default browser. The live case
+clicks the download link and checks the page's trusted click and the
+download request. It enters the search in the command bar, delivers the
+external URL through Launch Services, and waits for the Arc import report
+after clicking Not Now.
+
+Four more launches stop with SIGKILL after the intent is saved, after
+Chromium windows and history writes have drained, after Chromium
+unregisters the target, and after the workspace commits deletion. The runner
+requires the expected checkpoint and signal status before relaunching
+the same fixture. It checks the resulting workspace, Chromium registry,
+and directory cleanup after every relaunch.
+
+The runner keeps the output and trace for each launch under `exit/`.
+On a check failure or step timeout, the result records the case, step,
+and `snapshot.markers` for the Settings controls and attached sheet.
+Each marker has a frame, effective enabled state and optional text.
+A missing marker is `null`. The runner saves the case's screenshot and
+view tree alongside the output when capture succeeds.
+The trace records the mouse hit or key responder and names each wait
+condition as it is met. The snapshot includes loopback requests, browser and
+tab IDs, the last input, and the command bar and import states.
 
 ## Tab focus
 

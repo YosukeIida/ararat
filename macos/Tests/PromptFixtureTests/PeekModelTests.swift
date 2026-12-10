@@ -145,3 +145,15 @@ struct PeekModelTests {
         #expect(!PeekMeeting.matches(address))
     }
 }
+
+@Test func peekClickRequiresCompleteReadyRouterState() {
+    let ready = ["widget_present": true, "active": true, "blocked": false, "ignoring": false]
+    #expect(PeekCheck.mouseRouterReady(ready))
+    for key in ready.keys {
+        var state = ready
+        state[key]?.toggle()
+        #expect(!PeekCheck.mouseRouterReady(state))
+        state[key] = nil
+        #expect(!PeekCheck.mouseRouterReady(state))
+    }
+}

@@ -615,7 +615,7 @@ public final class SidebarView: NSView {
         path.move(to: origin)
         path.addQuadCurve(to: destination, control: CGPoint(x: (origin.x + destination.x) / 2, y: max(origin.y, destination.y) + 80))
         let flight = CAKeyframeAnimation(keyPath: "position")
-        flight.path = path; flight.duration = 0.4
+        flight.path = path; flight.duration = 1.10
         flight.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         CATransaction.begin()
         CATransaction.setCompletionBlock { icon.removeFromSuperview() }
@@ -2372,7 +2372,6 @@ public final class SidebarView: NSView {
     private func select(_ row: Row) {
         if row.kind == .noTabs { return }
         if row.kind == .folder {
-            tooltip.dismiss()
             performEdit(.collapse(id: row.id, collapsed: !row.collapsed))
             return
         }

@@ -1,0 +1,559 @@
+--- a/chrome/browser/profiles/delete_profile_helper.h
++++ b/chrome/browser/profiles/delete_profile_helper.h
+@@ -99,6 +99,7 @@
+   // `profile_keep_alive` is used to avoid unloading the profile during the
+   // deletion process and is null if the profile is not loaded.
+   void EnsureActiveProfileExistsBeforeDeletion(
++      base::RepeatingCallback<bool()> can_continue,
+       std::unique_ptr<ScopedKeepAlive> keep_alive,
+       std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive,
+       ProfileLoadedCallback callback,
+@@ -111,6 +112,7 @@
+       const base::FilePath& new_active_profile_dir,
+       std::unique_ptr<ScopedProfileKeepAlive> keep_alive);
+   void OnLoadProfileForProfileDeletion(
++      base::RepeatingCallback<bool()> can_continue,
+       const base::FilePath& profile_dir,
+       std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
+       Profile* profile);
+@@ -123,6 +125,7 @@
+   // avoid unloading the profile during the deletion process and is null if the
+   // profile is not loaded.
+   void OnNewActiveProfileInitialized(
++      base::RepeatingCallback<bool()> can_continue,
+       const base::FilePath& profile_to_delete_path,
+       const base::FilePath& new_active_profile_path,
+       ProfileLoadedCallback callback,
+--- a/chrome/browser/profiles/nuke_profile_directory_utils.cc
++++ b/chrome/browser/profiles/nuke_profile_directory_utils.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/profiles/nuke_profile_directory_utils.h"
+ 
+ #include <map>
++#include <memory>
+ 
+ #include "base/check_op.h"
+ #include "base/files/file_path.h"
+@@ -28,10 +29,16 @@
+ 
+ namespace {
+ 
++struct Removal {
++  explicit Removal(base::RepeatingCallback<bool()> callback)
++      : remove(std::move(callback)) {}
++  base::Lock lock;
++  base::RepeatingCallback<bool()> remove GUARDED_BY(lock);
++};
++
+ struct AraratRemovals {
+   base::Lock lock;
+-  std::map<base::FilePath, base::RepeatingCallback<bool()>> paths
+-      GUARDED_BY(lock);
++  std::map<base::FilePath, std::shared_ptr<Removal>> paths GUARDED_BY(lock);
+ };
+ 
+ AraratRemovals& Removals() {
+@@ -39,12 +46,11 @@
+   return *removals;
+ }
+ 
+-base::RepeatingCallback<bool()> VerifiedRemoval(const base::FilePath& path) {
++std::shared_ptr<Removal> VerifiedRemoval(const base::FilePath& path) {
+   auto& removals = Removals();
+   base::AutoLock lock(removals.lock);
+   auto it = removals.paths.find(path);
+-  return it == removals.paths.end() ? base::RepeatingCallback<bool()>()
+-                                    : it->second;
++  return it == removals.paths.end() ? nullptr : it->second;
+ }
+ 
+ // Used in metrics for NukeProfileFromDisk(). Keep in sync with enums.xml.
+@@ -98,6 +104,7 @@
+ // times on failure. |retry_count| (initially 0) keeps track of the
+ // number of attempts so far.
+ void NukeProfileFromDiskImpl(const base::FilePath& profile_path,
++                             std::shared_ptr<Removal> removal,
+                              size_t retry_count,
+                              size_t max_retry_count,
+                              base::OnceClosure done_callback) {
+@@ -111,11 +118,21 @@
+   base::FilePath cache_path;
+   chrome::GetUserCacheDirectory(profile_path, &cache_path);
+ 
+-  auto remove_verified = VerifiedRemoval(profile_path);
+-  bool success = remove_verified ? remove_verified.Run()
+-                                 : base::DeletePathRecursively(profile_path);
+-  if (cache_path != profile_path && (!remove_verified || success)) {
+-    success = base::DeletePathRecursively(cache_path) && success;
++  bool success;
++  if (removal) {
++    base::AutoLock lock(removal->lock);
++    if (!removal->remove) {
++      return;
++    }
++    success = removal->remove.Run();
++    if (success && cache_path != profile_path) {
++      success = base::DeletePathRecursively(cache_path);
++    }
++  } else {
++    success = base::DeletePathRecursively(profile_path);
++    if (cache_path != profile_path) {
++      success = base::DeletePathRecursively(cache_path) && success;
++    }
+   }
+ 
+   base::UmaHistogramEnumeration("Profile.NukeFromDisk.Result",
+@@ -127,15 +144,24 @@
+         FROM_HERE,
+         {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+-        base::BindOnce(&NukeProfileFromDiskImpl, profile_path, retry_count + 1,
+-                       max_retry_count, std::move(done_callback)),
++        base::BindOnce(&NukeProfileFromDiskImpl, profile_path, removal,
++                       retry_count + 1, max_retry_count,
++                       std::move(done_callback)),
+         kRetryDelay);
+     return;
+   }
+ 
+-  if (done_callback && (success || !remove_verified)) {
+-    content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
+-                                                 std::move(done_callback));
++  if (done_callback && (success || !removal)) {
++    content::GetUIThreadTaskRunner({})->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](const base::FilePath& path, std::shared_ptr<Removal> expected,
++               base::OnceClosure done) {
++              if (!expected || VerifiedRemoval(path) == expected) {
++                std::move(done).Run();
++              }
++            },
++            profile_path, removal, std::move(done_callback)));
+   }
+ }
+ 
+@@ -154,7 +180,35 @@
+   base::AutoLock lock(removals.lock);
+   auto& existing = removals.paths[path];
+   if (!existing) {
+-    existing = std::move(remove_directory);
++    existing = std::make_shared<Removal>(std::move(remove_directory));
++  }
++}
++
++base::RepeatingCallback<bool()> CanContinueAraratProfileRemoval(
++    const base::FilePath& path) {
++  return base::BindRepeating(
++      [](const std::shared_ptr<Removal>& removal) {
++        if (!removal) {
++          return true;
++        }
++        base::AutoLock lock(removal->lock);
++        return !removal->remove.is_null();
++      },
++      VerifiedRemoval(path));
++}
++
++void CancelAraratProfileRemoval(const base::FilePath& path, bool keep_blocked) {
++  ProfilesToDelete().erase(path);
++  auto& removals = Removals();
++  base::AutoLock lock(removals.lock);
++  if (auto node = removals.paths.extract(path); !node.empty()) {
++    base::AutoLock guard(node.mapped()->lock);
++    node.mapped()->remove.Reset();
++    base::RestoreDirectoryWrites(path);
++  }
++  if (keep_blocked) {
++    removals.paths.emplace(
++        path, std::make_shared<Removal>(base::RepeatingCallback<bool()>()));
+   }
+ }
+ 
+@@ -162,27 +216,38 @@
+   for (const auto& item : ProfilesToDelete()) {
+     if (item.second == ProfileDeletionStage::MARKED &&
+         !IsAraratProfileRemoval(item.first)) {
+-      NukeProfileFromDiskImpl(item.first, /*retry_count=*/0,
++      NukeProfileFromDiskImpl(item.first, nullptr, /*retry_count=*/0,
+                               /*max_retry_count=*/1, base::OnceClosure());
+     }
+   }
+   ProfilesToDelete().clear();
+ }
+ 
+-void NukeProfileFromDisk(const base::FilePath& profile_path,
+-                         base::OnceClosure done_callback) {
+-  auto remove =
+-      base::BindOnce(&NukeProfileFromDiskImpl, profile_path, 0,
+-                     kNukeProfileMaxRetryCount, std::move(done_callback));
+-  if (IsAraratProfileRemoval(profile_path)) {
+-    auto runner = base::ThreadPool::CreateSequencedTaskRunner(
+-        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+-         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
+-    base::RetireDirectoryWrites(profile_path,
+-                                base::BindPostTask(runner, std::move(remove)));
+-    return;
+-  }
+-  std::move(remove).Run();
++base::OnceClosure NukeProfileFromDiskTask(const base::FilePath& path,
++                                          base::OnceClosure done) {
++  return base::BindOnce(
++      [](const base::FilePath& path, std::shared_ptr<Removal> removal,
++         base::OnceClosure done) {
++        if (!removal) {
++          removal = VerifiedRemoval(path);
++        }
++        auto task = base::BindOnce(&NukeProfileFromDiskImpl, path, removal, 0,
++                                   kNukeProfileMaxRetryCount, std::move(done));
++        if (removal) {
++          base::AutoLock guard(removal->lock);
++          if (!removal->remove) {
++            return;
++          }
++          auto runner = base::ThreadPool::CreateSequencedTaskRunner(
++              {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++               base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
++          base::RetireDirectoryWrites(
++              path, base::BindPostTask(runner, std::move(task)));
++        } else {
++          std::move(task).Run();
++        }
++      },
++      path, VerifiedRemoval(path), std::move(done));
+ }
+ 
+ bool IsProfileDirectoryMarkedForDeletion(const base::FilePath& profile_path) {
+--- a/chrome/browser/profiles/profile_manager_unittest.cc
++++ b/chrome/browser/profiles/profile_manager_unittest.cc
+@@ -180,6 +180,31 @@
+ 
+ }  // namespace
+ 
++TEST(ProfileRemovalTest, CancelInvalidatesQueuedRemovalBeforeAnotherDeletion) {
++  base::ScopedTempDir dir;
++  ASSERT_TRUE(dir.CreateUniqueTempDir());
++  const auto& path = dir.GetPath();
++  const auto data = path.AppendASCII("data");
++  ASSERT_TRUE(base::WriteFile(data, "kept"));
++  auto remove = base::BindRepeating(&base::DeletePathRecursively, path);
++  TrackAraratProfileRemoval(path, remove);
++  auto helper = CanContinueAraratProfileRemoval(path);
++  ASSERT_TRUE(helper.Run());
++  auto queued = NukeProfileFromDiskTask(path, base::OnceClosure());
++  CancelAraratProfileRemoval(path, true);
++  auto during_cancel = NukeProfileFromDiskTask(path, base::OnceClosure());
++  CancelAraratProfileRemoval(path, false);
++  EXPECT_FALSE(IsAraratProfileRemoval(path));
++  TrackAraratProfileRemoval(path, remove);
++  EXPECT_FALSE(helper.Run());
++  EXPECT_TRUE(CanContinueAraratProfileRemoval(path).Run());
++  std::move(queued).Run();
++  std::move(during_cancel).Run();
++  EXPECT_TRUE(base::AcquireDirectoryWriteAccess(path));
++  EXPECT_TRUE(base::PathExists(data));
++  CancelAraratProfileRemoval(path, false);
++}
++
+ class ProfileManagerTestBase : public testing::Test {
+  public:
+   class MockObserver {
+--- a/chrome/browser/profiles/delete_profile_helper.cc
++++ b/chrome/browser/profiles/delete_profile_helper.cc
+@@ -158,20 +158,32 @@
+         /*skip_beforeunload=*/false,
+         base::BindRepeating(
+             &DeleteProfileHelper::EnsureActiveProfileExistsBeforeDeletion,
+-            base::Unretained(this), base::Passed(std::move(keep_alive)),
++            base::Unretained(this),
++            CanContinueAraratProfileRemoval(profile_dir),
++            base::Passed(std::move(keep_alive)),
+             base::Passed(std::move(profile_keep_alive)),
+             base::Passed(std::move(callback))),
+-        base::BindRepeating(&CancelProfileDeletion));
++        base::BindRepeating(
++            [](base::RepeatingCallback<bool()> allowed,
++               const base::FilePath& path) {
++              if (allowed.Run()) {
++                CancelProfileDeletion(path);
++              }
++            },
++            CanContinueAraratProfileRemoval(profile_dir)));
+   } else {
+-    EnsureActiveProfileExistsBeforeDeletion(std::move(keep_alive),
+-                                            /*profile_keep_alive=*/nullptr,
+-                                            std::move(callback), profile_dir);
++    EnsureActiveProfileExistsBeforeDeletion(
++        CanContinueAraratProfileRemoval(profile_dir), std::move(keep_alive),
++        /*profile_keep_alive=*/nullptr, std::move(callback), profile_dir);
+   }
+ }
+ 
+ void DeleteProfileHelper::ScheduleEphemeralProfileForDeletion(
+     const base::FilePath& profile_dir,
+     std::unique_ptr<ScopedProfileKeepAlive> keep_alive) {
++  if (!CanContinueAraratProfileRemoval(profile_dir).Run()) {
++    return;
++  }
+   CHECK(IsRegisteredAsEphemeral(
+             &profile_manager_->GetProfileAttributesStorage(), profile_dir),
+         base::NotFatalUntil::M162);
+@@ -208,6 +220,9 @@
+   for (ProfileAttributesEntry* entry : entries) {
+     base::FilePath profile_path = entry->GetPath();
+     if (entry->IsEphemeral()) {
++      if (!CanContinueAraratProfileRemoval(profile_path).Run()) {
++        continue;
++      }
+       profiles_to_delete.push_back(profile_path);
+       RemoveFromLastActiveProfilesPrefList(profile_path);
+       if (profile_path.BaseName() == last_used_profile_base_name)
+@@ -235,8 +250,8 @@
+         FROM_HERE,
+         {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+-        base::BindOnce(
+-            &NukeProfileFromDisk, profile_path,
++        NukeProfileFromDiskTask(
++            profile_path,
+             base::BindOnce(&ProfileCleanedUp,
+                            base::FilePathToValue(profile_path.BaseName()))));
+     web_app::internals::GetShortcutIOTaskRunner()->PostTask(
+@@ -275,8 +290,9 @@
+           FROM_HERE,
+           {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+            base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+-          base::BindOnce(&NukeProfileFromDisk, *profile_path,
+-                         base::BindOnce(&ProfileCleanedUp, std::move(value))));
++          NukeProfileFromDiskTask(
++              *profile_path,
++              base::BindOnce(&ProfileCleanedUp, std::move(value))));
+     } else {
+       LOG(ERROR) << "Found invalid profile path in deleted_profiles: "
+                  << (profile_path ? profile_path->AsUTF8Unsafe() : "unknown");
+@@ -298,10 +314,14 @@
+ }
+ 
+ void DeleteProfileHelper::EnsureActiveProfileExistsBeforeDeletion(
++    base::RepeatingCallback<bool()> can_continue,
+     std::unique_ptr<ScopedKeepAlive> keep_alive,
+     std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive,
+     ProfileLoadedCallback callback,
+     const base::FilePath& profile_dir) {
++  if (!can_continue.Run()) {
++    return;
++  }
+   CHECK(keep_alive, base::NotFatalUntil::M162);
+   // In case we delete non-active profile and current profile is valid, proceed.
+   const base::FilePath last_used_profile_path =
+@@ -320,15 +340,16 @@
+   // Search for an active browser and use its profile as active if possible.
+   bool found = false;
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+-      [this, &profile_dir, &guest_profile_path, &callback, &keep_alive,
+-       &profile_keep_alive, &found](BrowserWindowInterface* browser) {
++      [this, &can_continue, &profile_dir, &guest_profile_path, &callback,
++       &keep_alive, &profile_keep_alive,
++       &found](BrowserWindowInterface* browser) {
+         Profile* const profile = browser->GetProfile();
+         const base::FilePath cur_path = profile->GetPath();
+         if (cur_path != profile_dir && cur_path != guest_profile_path &&
+             !IsProfileDirectoryMarkedForDeletion(cur_path)) {
+           OnNewActiveProfileInitialized(
+-              profile_dir, cur_path, std::move(callback), std::move(keep_alive),
+-              std::move(profile_keep_alive), profile);
++              can_continue, profile_dir, cur_path, std::move(callback),
++              std::move(keep_alive), std::move(profile_keep_alive), profile);
+           found = true;
+         }
+         return !found;
+@@ -367,9 +388,9 @@
+   profile_manager_->CreateProfileAsync(
+       fallback_profile_path,
+       base::BindOnce(&DeleteProfileHelper::OnNewActiveProfileInitialized,
+-                     base::Unretained(this), profile_dir, fallback_profile_path,
+-                     std::move(callback), std::move(keep_alive),
+-                     std::move(profile_keep_alive)));
++                     base::Unretained(this), can_continue, profile_dir,
++                     fallback_profile_path, std::move(callback),
++                     std::move(keep_alive), std::move(profile_keep_alive)));
+ }
+ 
+ void DeleteProfileHelper::FinishDeletingProfile(
+@@ -385,7 +406,8 @@
+   profile_manager_->LoadProfileByPath(
+       profile_dir, false,
+       base::BindOnce(&DeleteProfileHelper::OnLoadProfileForProfileDeletion,
+-                     base::Unretained(this), profile_dir,
++                     base::Unretained(this),
++                     CanContinueAraratProfileRemoval(profile_dir), profile_dir,
+                      std::move(keep_alive)));
+   if (!IsProfileDirectoryMarkedForDeletion(profile_dir)) {
+     // Prevents CreateProfileAsync from re-creating the profile.
+@@ -394,9 +416,13 @@
+ }
+ 
+ void DeleteProfileHelper::OnLoadProfileForProfileDeletion(
++    base::RepeatingCallback<bool()> can_continue,
+     const base::FilePath& profile_dir,
+     std::unique_ptr<ScopedProfileKeepAlive> keep_alive,
+     Profile* profile) {
++  if (!can_continue.Run()) {
++    return;
++  }
+   ProfileAttributesStorage& storage =
+       profile_manager_->GetProfileAttributesStorage();
+ 
+@@ -434,8 +460,8 @@
+         FROM_HERE,
+         {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+-        base::BindOnce(
+-            &NukeProfileFromDisk, profile_dir,
++        NukeProfileFromDiskTask(
++            profile_dir,
+             base::BindOnce(&ProfileCleanedUp,
+                            base::FilePathToValue(profile_dir.BaseName()))));
+   }
+@@ -450,12 +476,16 @@
+ }
+ 
+ void DeleteProfileHelper::OnNewActiveProfileInitialized(
++    base::RepeatingCallback<bool()> can_continue,
+     const base::FilePath& profile_to_delete_path,
+     const base::FilePath& new_active_profile_path,
+     ProfileLoadedCallback callback,
+     std::unique_ptr<ScopedKeepAlive> keep_alive,
+     std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive,
+     Profile* loaded_profile) {
++  if (!can_continue.Run()) {
++    return;
++  }
+   CHECK(keep_alive, base::NotFatalUntil::M162);
+   // TODO(crbug.com/576495582): CHECK-exclusion: Convert to a CHECK once we are
+   // confident it won't be triggered.
+@@ -465,7 +495,7 @@
+     // deleted, then retry deleting this profile to redo the logic to load
+     // the next available profile.
+     EnsureActiveProfileExistsBeforeDeletion(
+-        std::move(keep_alive), std::move(profile_keep_alive),
++        can_continue, std::move(keep_alive), std::move(profile_keep_alive),
+         std::move(callback), profile_to_delete_path);
+     return;
+   }
+--- a/chrome/browser/profiles/nuke_profile_directory_utils.h
++++ b/chrome/browser/profiles/nuke_profile_directory_utils.h
+@@ -15,14 +15,17 @@
+ void NukeDeletedProfilesFromDisk();
+ 
+ bool IsAraratProfileRemoval(const base::FilePath& path);
++base::RepeatingCallback<bool()> CanContinueAraratProfileRemoval(
++    const base::FilePath& path);
++void CancelAraratProfileRemoval(const base::FilePath& path, bool keep_blocked);
+ void TrackAraratProfileRemoval(
+     const base::FilePath& path,
+     base::RepeatingCallback<bool()> remove_directory);
+ 
+ // Physically remove deleted profile directories from disk. Afterwards, calls
+ // |done_callback| on the UI thread.
+-void NukeProfileFromDisk(const base::FilePath& profile_path,
+-                         base::OnceClosure done_callback);
++base::OnceClosure NukeProfileFromDiskTask(const base::FilePath& profile_path,
++                                          base::OnceClosure done_callback);
+ 
+ // Returns if profile is marked for deletion.
+ bool IsProfileDirectoryMarkedForDeletion(const base::FilePath& profile_path);
+--- a/chrome/browser/profiles/profile_manager.cc
++++ b/chrome/browser/profiles/profile_manager.cc
+@@ -1105,11 +1105,11 @@
+       FROM_HERE,
+       {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+-      base::BindOnce(&NukeProfileFromDisk, new_path,
+-                     base::BindOnce(&ProfileManager::CreateProfileAsync,
+-                                    profile_manager->weak_factory_.GetWeakPtr(),
+-                                    new_path, std::move(initialized_callback),
+-                                    std::move(created_callback))));
++      NukeProfileFromDiskTask(
++          new_path, base::BindOnce(&ProfileManager::CreateProfileAsync,
++                                   profile_manager->weak_factory_.GetWeakPtr(),
++                                   new_path, std::move(initialized_callback),
++                                   std::move(created_callback))));
+ }
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+@@ -1818,8 +1818,7 @@
+ 
+   if (profile_io) {
+     auto post = base::BindPostTask(
+-        profile_io,
+-        base::BindOnce(&NukeProfileFromDisk, profile_dir, base::OnceClosure()));
++        profile_io, NukeProfileFromDiskTask(profile_dir, base::OnceClosure()));
+     auto it = profiles_pending_destruction_.find(profile_dir);
+     if (it != profiles_pending_destruction_.end()) {
+       it->second.push_back(base::BindPostTaskToCurrentDefault(std::move(post)));
+@@ -1840,7 +1839,7 @@
+       FROM_HERE,
+       {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+-      base::BindOnce(&NukeProfileFromDisk, profile_dir, base::OnceClosure()));
++      NukeProfileFromDiskTask(profile_dir, base::OnceClosure()));
+ }
+ #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+ 
+--- a/base/files/file_util_unittest.cc
++++ b/base/files/file_util_unittest.cc
+@@ -2440,6 +2440,19 @@
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ 
+ #if BUILDFLAG(IS_POSIX)
++TEST_F(FileUtilTest, CancelDirectoryRetirement) {
++  const auto root = temp_dir_.GetPath();
++  auto writer = AcquireDirectoryWriteAccess(root);
++  ASSERT_TRUE(writer);
++  bool removed = false;
++  RetireDirectoryWrites(root, BindLambdaForTesting([&] { removed = true; }));
++  EXPECT_FALSE(AcquireDirectoryWriteAccess(root));
++  RestoreDirectoryWrites(root);
++  writer.reset();
++  EXPECT_FALSE(removed);
++  EXPECT_TRUE(AcquireDirectoryWriteAccess(root));
++}
++
+ TEST_F(FileUtilTest, DeleteVerifiedDirectoryPreservesReplacement) {
+   const auto target = temp_dir_.GetPath().AppendASCII("Default");
+   const auto moved = temp_dir_.GetPath().AppendASCII("original");
+--- a/base/files/file_util.h
++++ b/base/files/file_util.h
+@@ -47,6 +47,7 @@
+ 
+ BASE_EXPORT std::optional<ScopedClosureRunner> AcquireDirectoryWriteAccess(
+     const FilePath& path);
++BASE_EXPORT void RestoreDirectoryWrites(const FilePath& path);
+ BASE_EXPORT void RetireDirectoryWrites(const FilePath& path,
+                                        OnceClosure on_idle);
+ 
+--- a/base/files/file_util.cc
++++ b/base/files/file_util.cc
+@@ -60,6 +60,10 @@
+     static base::NoDestructor<DirectoryWriters> writers;
+     return *writers;
+   }
++  void RestoreDirectory(const FilePath& path) {
++    AutoLock lock(lock_);
++    sealed_.erase(path);
++  }
+   void RetireDirectory(const FilePath& path, OnceClosure on_idle);
+   std::optional<ScopedClosureRunner> AcquireDiskAccess(const FilePath& path);
+ 
+@@ -230,6 +234,10 @@
+   return DirectoryWriters::Get().AcquireDiskAccess(path);
+ }
+ 
++void RestoreDirectoryWrites(const FilePath& path) {
++  DirectoryWriters::Get().RestoreDirectory(path);
++}
++
+ void RetireDirectoryWrites(const FilePath& path, OnceClosure on_idle) {
+   DirectoryWriters::Get().RetireDirectory(path, std::move(on_idle));
+ }

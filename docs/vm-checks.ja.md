@@ -20,7 +20,7 @@
 
 ## `ararat-base`の更新
 
-`ararat-base`はメンテナンス時に限って起動する．クローンはベースと同じ`machineIdentifier`を使い，macOSのApple Account初期設定画面が再び表示されるのを防ぐ．ベースや旧`ararat-test`を含め，AraratのVMは同時に1台までとする．ベースを起動する前に実行中のテストを終える．
+`ararat-base`はメンテナンス時に限って起動する．クローンはベースと同じ`machineIdentifier`を使い，macOSのApple Account初期設定画面が再び表示されるのを防ぐ．ベースを含め，AraratのVMは同時に1台までとする．ベースを起動する前に実行中のテストを終える．
 
 1. `ARARAT_VM_STORAGE`に，外付けAPFSボリューム上のLumeストレージの絶対パスを設定する（例 `/Volumes/PRO-G40/lume`）．`vm-unit.sh start`と同様に，`"$ARARAT_VM_STORAGE"/ararat-*/config.json`または`"$HOME"/.lume/ararat-*/config.json`に該当する各ファイルに対して`lsof -t`を実行する．起動途中も含め，Lumeの実行ロックを保持するプロセスがあればPIDが表示される．すべての確認で終了コードが1かつ出力が空であることを確かめてから，`lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`で起動する．
 2. ゲストでmacOSまたはテストに必要なソフトウェアを更新する．最初のクローン作成前とメンテナンス後に，ゲストの`/private/var/folders`に残るAraratの一時ディレクトリ，`~/ararat-favicons-*`，`~/results`の古いテスト結果を削除する．`/private/var/folders`内のシステムデータは保持する．
@@ -113,6 +113,8 @@ ScreenCaptureKitは報告専用であり，タイミングの計測時は `--ara
 
 模擬Touch ID（`screen-passwords-touch-id`）にはdev-checkエンジンが必要である．リリースエンジンでは `engine-inapplicable` と報告し，失敗件数から除外する．
 
+lume 0.6.0のゲストでは，ゲスト自身の音声出力が止まる．Core Audioの出力ユニットを作ると，ゲストの`coreaudiod`への呼び出しで止まる．Chromiumの外の単純なプロセスも同じように止まる（2026-12-11に診断を終えた）．サイドバーのメディアカードや音声付きの自動PiPのように音を出す検査は，オーナーがlumeかホストを変えるまでVMでは通らない．
+
 ## リンクPeek
 
 準備済みのゲストコンソールから，新規の一時パスを `--user-data-dir` と `--ararat-db` に指定し，
@@ -158,7 +160,8 @@ Returnで応答した後に同じPeekをEscで閉じられることを確認す�
 `active_element_is_source` を個別に返す．描画後の試験ページのタイトルを確認してからクリックする．
 `mouse_down_target` はDOMの `mousedown` を最後に受け取った要素を記録する．観測値を取得できない項目はJSONのnullとする．
 Peekの `waitForFocus` では，対象ウィンドウが存在しないかキーにならないままタイムアウトすると，
-共通の `window_focus_at_failure` と `post_event_access` を記録する．印刷検査は実際のキーウィンドウを `print_trace` に記録する．
+共通の `window_focus_at_failure` と `post_event_access` を記録する．
+検査がHIDのイベントを送った後は，どの手順で失敗しても結果に `post_event_access` を記録する．印刷検査は実際のキーウィンドウを `print_trace` に記録する．
 
 タイムアウトした操作は `timeouts` の `milestone` で特定する．各件の `workspace` にはキーウィンドウの番号，各ウィンドウの表示状態，選択項目，タブのlive IDとURL，各ワークスペースで表示中のPeekのlive IDとURL，Peekの両設定が入る．`request_count` はその時点でサーバーに届いた要求の件数であり，トップレベルの `fixture_requests` の先頭からこの件数までが対象になる．後続の検査に進んだ場合も，それ以前のタイムアウトをたどれる．
 
@@ -210,6 +213,36 @@ nullかWindowProxyかを記録する．呼び出し中と例外も区別する�
 C1の `inactive_pinned_split_click` には，ピン留めした分割の非アクティブなペインで
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．
 この結果はチェックの合否に含めない．
+
+## プロファイル削除
+
+設計側のスクリプトにプロファイル削除用のランナーパッチを適用する．
+使い捨てVMでこの検査だけを実行するには，
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . profiledelete` を使う．
+フルVMゲートでは `full-exit-extras.txt` がこの検査を指定する．
+
+`--ararat-check=profiledelete` はケースごとに新しい一時ディレクトリ
+`ararat-profiledelete.*` を使う．Chromium未作成の登録を含む3つの合成プロファイルを用意する．
+通常のケースでは，Settingsでの削除拒否，同名カードと確認シート，beforeunloadでの中止，
+ダウンロード完了待ちと待機の中止，対象ウィンドウの終了を検査する．検索，外部リンク，
+Arcのデータのみの取り込み，再起動で削除済みIDが復活しないことを確かめる．
+残存側のCookie・パスワード・拡張機能と保存済みダウンロードも照合する．
+混在ウィンドウでは，対象ページのループバックGETを待ち，そのタブのlive IDが通常のDefaultブラウザに属することを確認する．
+通常のケースではダウンロードリンクをクリックし，ページが受け取ったクリックの `isTrusted` とダウンロード要求を照合する．
+検索語はコマンドバーに入力し，外部URLはLaunch Services経由で開く．Arcの取り込みではNot Nowを押して結果の表示を待つ．
+
+別の4ケースでは，削除意図の保存後，Chromiumのウィンドウ終了と履歴書き込みの完了後，
+Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKILLで停止する．
+ランナーは停止地点と終了ステータスを確かめたうえで，同じフィクスチャを再起動する．
+再起動ごとにworkspaceとChromiumの登録，ディレクトリの消去を照合する．
+
+各起動の結果とトレースは `exit/` に保存する．条件不成立や各手順のタイムアウト時には，
+結果にケース名，停止した手順，Settingsとシートの `snapshot.markers` を記録する．
+各マーカーには枠，実効の有効状態，対応する文言があればその文言が入る．
+マーカーが見つからなければ `null` を記録する．撮影に成功した場合，ランナーは
+ケースごとのスクリーンショットとビュー階層も同じディレクトリに保存する．
+トレースにはクリック位置のビューまたはキー入力の受け手と，各待機条件の成立を記録する．
+スナップショットにはループバック要求，ブラウザとタブのID，最後の入力，コマンドバーと取り込みの状態も残る．
 
 ## タブ切替時のフォーカス
 

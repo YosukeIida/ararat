@@ -2,8 +2,8 @@
 // the core's internal representation.
 
 use ararat_core::import;
-use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, ProfileName, Record, SidebarTree, Space, Workspace};
-use ararat_core::storage::{Store, StoreError};
+use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Record, SidebarTree, Space, Workspace};
+use ararat_core::storage::{ProfileDeletionStep, Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -87,12 +87,13 @@ impl WorkspaceStore {
 impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
-        Self::open_with_global_shortcut(path, true)
+        let (store, workspace) = Store::open(Path::new(&path))?;
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
     }
 
     #[uniffi::constructor]
-    pub fn open_with_global_shortcut(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
-        let (store, workspace) = Store::open_with_global_shortcut(Path::new(&path), enable_initial_shortcut)?;
+    pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
+        let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
         Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
     }
 
@@ -240,20 +241,29 @@ impl WorkspaceStore {
     #[uniffi::method(default(local_state_json = None))]
     pub fn import_arc_sidebar(&self, window_id: String, json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
         self.admit(true)?;
-        let (mut imported, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
-        let favicon_profiles = arc_favicon_profiles(&imported, imported.profile_names.keys().map(String::as_str));
+        let names = import::arc_profile_names(local_state_json.as_deref());
+        let explicit_names: BTreeSet<_> = names.keys().cloned().collect();
+        let (mut imported, report) = import::arc_sidebar_with_profiles(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), names).map_err(|e| CoreError::Import { message: e.0 })?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let mut workspace = self.workspace.lock().unwrap();
-        imported.profile_names.retain(|directory, _| {
-            !workspace.profile_names.get(directory).is_some_and(|name| name.user_renamed)
-        });
-        for directory in imported.spaces.iter().map(|space| space.profile.directory()) {
-            if directory != "Default" && !workspace.profile_names.contains_key(directory) {
-                imported.profile_names.entry(directory.into()).or_insert_with(|| ProfileName {
-                    name: directory.into(), user_renamed: false,
-                });
-            }
+        let blocked_destination = |d: &ararat_core::routing::Destination| matches!(d,
+            ararat_core::routing::Destination::LittleWindow(p) if workspace.profile_deletions.contains_key(p.directory()));
+        if imported.spaces.iter().any(|s| workspace.profile_deletions.contains_key(s.profile.directory()))
+            || imported.routing_rules.values().any(|r| workspace.profile_deletions.contains_key(r.rule.profile.directory()) || blocked_destination(&r.rule.destination))
+            || (imported.routing_default != Default::default() && blocked_destination(&imported.routing_default)) {
+            return Err(CoreError::Import { message: "This workspace refers to a deleted profile.".into() });
         }
+        if let Some(fallback) = workspace.profile_deletions.values().flatten().next()
+            && !imported.spaces.iter().any(|s| s.profile.directory() == fallback)
+            && !workspace.spaces.iter().any(|s| s.profile.directory() == fallback && !imported.spaces.iter().any(|i| i.id == s.id)) {
+            return Err(CoreError::Import { message: "This import replaces a space needed to finish deleting a profile.".into() });
+        }
+        imported.profile_names.retain(|directory, _| !workspace.profile_deletions.contains_key(directory));
+        let favicon_profiles = arc_favicon_profiles(&imported, imported.profile_names.keys().map(String::as_str));
+        imported.profile_names.retain(|directory, value| {
+            workspace.profile_names.get(directory).is_none_or(|current| !current.user_renamed
+                && current != value && explicit_names.contains(directory))
+        });
         let live = self.live.lock().unwrap();
         for item in imported.items.values_mut().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
             imported.last_selected.entry(item.id.clone()).or_insert(now);
@@ -265,10 +275,14 @@ impl WorkspaceStore {
             }
         }
         drop(live);
-        // The routing rides the same batch through to_ops(): an import without the sibling
-        // file keeps the workspace's default routing state (it emits no routing records), so
-        // the Air Traffic Control rules survive.
-        let ops = imported.to_ops();
+        let mut ops = imported.to_ops();
+        let initial_rule_id = ararat_core::storage::INITIAL_MEET_RULE_ID;
+        if !report.missing_link_routing && report.link_routing_error.is_none()
+            && workspace.routing_rules.contains_key(initial_rule_id)
+            && !imported.routing_rules.contains_key(initial_rule_id)
+        {
+            ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
+        }
         for op in &ops {
             workspace.apply(op);
         }
@@ -297,6 +311,68 @@ impl WorkspaceStore {
         self.store.write(vec![op]);
         self.store.flush()?;
         Ok(snapshot(workspace.clone(), &window_id))
+    }
+
+    pub fn register_regular_profiles(&self, directories: Vec<String>) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let ops = workspace.register_profiles(directories);
+        if !ops.is_empty() {
+            self.store.write_confirmed(ops.clone())?;
+            for op in &ops { workspace.apply(op); }
+        }
+        Ok(())
+    }
+
+    pub fn is_regular_profile_registered(&self, directory: String) -> bool {
+        !self.private && self.workspace.lock().unwrap().is_regular_profile(&directory)
+    }
+
+    pub fn preview_profile_deletion(&self, directory: String) -> Result<ProfileDeletionPreview, CoreError> {
+        self.admit(true)?;
+        let workspace = self.workspace.lock().unwrap();
+        Ok(ProfileDeletionPreview {
+            fallback: workspace.deletion_fallback(&directory)?,
+            rule_count: workspace.profile_deletion_rule_count(&directory),
+            directory,
+        })
+    }
+
+    pub fn begin_profile_deletion(&self, preview: ProfileDeletionPreview) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let step = ProfileDeletionStep::Begin { fallback: preview.fallback, rule_count: preview.rule_count };
+        for op in self.store.delete_profile(preview.directory, step)? { workspace.apply(&op); }
+        Ok(())
+    }
+
+    pub fn pending_profile_deletion(&self) -> Option<PendingProfileDeletion> {
+        self.workspace.lock().unwrap().profile_deletions.iter().find_map(|(directory, fallback)| {
+            fallback.clone().map(|fallback| PendingProfileDeletion { directory: directory.clone(), fallback })
+        })
+    }
+
+    pub fn blocked_profile_directories(&self) -> Vec<String> {
+        let mut directories: Vec<_> = self.workspace.lock().unwrap().profile_deletions.keys().cloned().collect();
+        directories.sort_unstable();
+        directories
+    }
+
+    pub fn cancel_profile_deletion(&self, directory: String, registered: bool) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        for op in self.store.delete_profile(directory, ProfileDeletionStep::Cancel { registered })? { workspace.apply(&op); }
+        Ok(())
+    }
+
+    pub fn finish_profile_deletion(&self, directory: String) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        if matches!(workspace.profile_deletions.get(&directory), Some(None)) { return Ok(()); }
+        let ops = self.store.delete_profile(directory, ProfileDeletionStep::Finish)?;
+        let deleted_items = workspace.apply_profile_deletion(ops);
+        self.live.lock().unwrap().forget_deleted_items(&deleted_items);
+        Ok(())
     }
 
     // Routing crosses as its own snapshot type, not a full workspace snapshot: the pane only
@@ -493,7 +569,8 @@ impl WorkspaceStore {
         if workspace.history_purges.is_empty() { return Ok(Vec::new()); }
         self.store.flush()?;
         let live = self.live.lock().unwrap();
-        let mut purges: Vec<_> = workspace.history_purges.iter().filter(|(id, _)| !live.pending_close_purge(id)).map(|(id, (profile, item, changed_at))|
+        let mut purges: Vec<_> = workspace.history_purges.iter().filter(|(id, (p, _, _))|
+            !workspace.profile_deletions.contains_key(p.directory()) && !live.pending_close_purge(id)).map(|(id, (profile, item, changed_at))|
             HistoryPurge { id: id.clone(), profile: profile.clone().into(), item: item.clone(), changed_at: *changed_at }).collect();
         purges.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(purges)
@@ -501,9 +578,11 @@ impl WorkspaceStore {
 
     pub fn history_admission(&self, item: String) -> HistoryAdmission {
         let workspace = self.workspace.lock().unwrap();
+        if workspace.item_profile_is_blocked(&item) { return HistoryAdmission { stamp: 0, purges: Vec::new() }; }
         let stamp = workspace.items.get(&item).map_or(0, |i| i.lifecycle_changed_at);
         let live = self.live.lock().unwrap();
-        let purges = workspace.history_purges.iter().filter(|(purge, (_, id, _))| id == &item && !live.pending_close_purge(purge))
+        let purges = workspace.history_purges.iter().filter(|(purge, (p, id, _))| id == &item
+            && !workspace.profile_deletions.contains_key(p.directory()) && !live.pending_close_purge(purge))
             .map(|(id, (profile, item, changed_at))| HistoryPurge { id: id.clone(), profile: profile.clone().into(), item: item.clone(), changed_at: *changed_at }).collect();
         HistoryAdmission { stamp, purges }
     }
@@ -592,6 +671,15 @@ impl WorkspaceStore {
         let ops = workspace.create_space(&window_id, &name, &space_id)?;
         self.store.write(ops);
         self.store.flush()?;
+        Ok(snapshot(workspace.clone(), &window_id))
+    }
+
+    pub fn create_space_in_profile(&self, window_id: String, name: String, space_id: String, directory: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let ops = workspace.create_space_in_profile_ops(&name, &space_id, &directory)?;
+        self.store.write_confirmed(ops.clone())?;
+        for op in &ops { workspace.apply(op); }
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -750,26 +838,23 @@ impl WorkspaceStore {
             let WebStoreExtension { id, name, icon } = row.metadata;
             ararat_core::model::WebStoreExtension { id, name, icon }
         }).collect();
-        if extensions.is_empty() { return self.drop_web_store_extensions(profile); }
         let mut workspace = self.workspace.lock().unwrap();
-        if workspace.web_store_extensions.get(&profile).is_some_and(|rows| rows.as_ref() == extensions) {
-            return Ok(());
-        }
-        let op = Op::Put(Record::WebStoreExtensions { directory: profile, extensions: extensions.into() });
+        if !workspace.is_regular_profile(&profile) { return Ok(()); }
+        let current = workspace.web_store_extensions.get(&profile);
+        let op = if extensions.is_empty() {
+            if current.is_none() { return Ok(()); }
+            Op::Delete(Kind::WebStoreExtensions, profile)
+        } else {
+            if current.is_some_and(|rows| rows.as_ref() == extensions) { return Ok(()); }
+            Op::Put(Record::WebStoreExtensions { directory: profile, extensions: extensions.into() })
+        };
+        self.store.write_confirmed(vec![op.clone()])?;
         workspace.apply(&op);
-        self.store.write(vec![op]);
         Ok(())
     }
 
     pub fn drop_web_store_extensions(&self, profile: String) -> Result<(), CoreError> {
-        self.admit(true)?;
-        let mut workspace = self.workspace.lock().unwrap();
-        if workspace.web_store_extensions.contains_key(&profile) {
-            let op = Op::Delete(Kind::WebStoreExtensions, profile);
-            workspace.apply(&op);
-            self.store.write(vec![op]);
-        }
-        Ok(())
+        self.replace_web_store_extensions(profile, Vec::new())
     }
 
     pub fn set_new_tab_row_shown(&self, window_id: String, shown: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1716,6 +1801,19 @@ pub enum MatchStyle { Contains, Equals }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Profile { Default, Named(String) }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProfileDeletionPreview {
+    pub directory: String,
+    pub fallback: String,
+    pub rule_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PendingProfileDeletion {
+    pub directory: String,
+    pub fallback: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum SpaceTarget { MostRecent, Space(String) }
 
@@ -2345,6 +2443,7 @@ mod tests {
         let store = open();
         let profile = || "Default".to_owned();
         let other = || "Profile 1".to_owned();
+        store.register_regular_profiles(vec![other()]).unwrap();
         let installed = |id: &str, from_web_store| ObservedExtension {
             metadata: WebStoreExtension { id: id.into(), name: format!("Extension {id}"), icon: Some(vec![1, 2, 3]) },
             from_web_store,
@@ -2371,7 +2470,7 @@ mod tests {
         assert!(reopened.web_store_extensions(profile()).is_empty());
         assert!(reopened.web_store_extensions(other()).is_empty());
         let conn = rusqlite::Connection::open(&path).unwrap();
-        let count: i64 = conn.query_row("SELECT count(*) FROM journal", [], |row| row.get(0)).unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind='web_store_extensions'", [], |row| row.get(0)).unwrap();
         assert_eq!(count, 0);
         drop(conn);
         drop(reopened);
@@ -2702,20 +2801,19 @@ mod tests {
     fn a_sidebar_import_leaves_the_routing_alone() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-import-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         store.add_rule("one".into(), Rule {
             id: "meet".into(),
             conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "meet.google.com".to_string() }],
             destination: Destination::Space(SpaceTarget::MostRecent),
             profile: Profile::Default,
         }).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
-        // The rules survive an Arc import that carried no link-routing file.
         let routing = store.routing();
-        assert_eq!(routing.rules.len(), 1);
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        assert_eq!(store.routing(), routing);
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(store.routing().rules.len(), 1);
+        assert_eq!(store.routing(), routing);
         drop(store);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
@@ -2738,10 +2836,13 @@ mod tests {
     fn a_routing_file_imports_beside_the_sidebar_into_the_store_batch() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-sibling-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
+        assert_eq!(store.routing().rules.len(), 1);
+        let routing_json = include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json")
+            .replace("\"id\": \"meet\"", "\"id\": \"MEET\"");
         let result = store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None, None).unwrap();
+            Some(routing_json.clone()), None, None).unwrap();
         let report = result.report;
         assert!(!report.missing_link_routing);
         assert_eq!(report.link_routing_error, None);
@@ -2751,49 +2852,52 @@ mod tests {
         assert_eq!(report.skipped_unknown_styles, 1);
         assert_eq!(report.malformed_rules, 1);
         let routing = store.routing();
-        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["meet", "github-prs", "docs-little", "double-condition"]);
+        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["MEET", "github-prs", "docs-little", "double-condition"]);
         // The default equals the built-in one on this fixture, so no default record was written.
         assert_eq!(routing.default, Destination::LittleWindow(Profile::Default));
         // A second import of the same file overwrites its own rows and changes nothing else.
         store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None, None).unwrap();
+            Some(routing_json), None, None).unwrap();
         assert_eq!(store.routing(), routing);
-        // The rules reached the journal: one row per rule, all in the import's one batch.
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(store.routing(), routing);
         drop(store);
         let conn = rusqlite::Connection::open(&path).unwrap();
         let rules: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_rule'", [], |r| r.get(0)).unwrap();
+        let deletions: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_rule' AND body IS NULL", [], |r| r.get(0)).unwrap();
         let defaults: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_default'", [], |r| r.get(0)).unwrap();
-        assert_eq!(rules, 8); // 4 rules × 2 imports
+        assert_eq!(rules, 10);
+        assert_eq!(deletions, 1);
         assert_eq!(defaults, 0);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
-    // An unreadable routing sibling never blocks the sidebar (as key_bindings_error
-    // does not); the report notes it and the saved routing is untouched.
     #[test]
-    fn a_broken_routing_file_imports_the_sidebar_and_sets_the_report_field() {
+    fn an_empty_routing_file_removes_the_seed_but_a_broken_file_preserves_it() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-broken-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         store.add_rule("one".into(), Rule {
             id: "saved".into(),
             conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "saved.example.com".into() }],
             destination: Destination::Space(SpaceTarget::MostRecent),
             profile: Profile::Default,
         }).unwrap();
-        let result = store.import_arc_sidebar("one".into(),
-            include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some("{\"version\":1,\"rules\":}".into()), None, None).unwrap();
+        let routing = store.routing();
+        let sidebar = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
+        let result = store.import_arc_sidebar("one".into(), sidebar.into(), None, None,
+            Some(r#"{"version":1,"rules":}"#.into()), None, None).unwrap();
         assert_eq!(result.snapshot.spaces.len(), 2);
         assert!(result.report.link_routing_error.is_some());
         assert!(!result.report.missing_link_routing);
         assert_eq!(result.report.imported_rules, 0);
-        let routing = store.routing();
-        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);
+        assert_eq!(store.routing(), routing);
+        let result = store.import_arc_sidebar("one".into(), sidebar.into(), None, None,
+            Some(r#"{"version":1,"rules":[]}"#.into()), None, None).unwrap();
+        assert_eq!(result.report.link_routing_error, None);
+        assert_eq!(store.routing().rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(store.routing().rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);

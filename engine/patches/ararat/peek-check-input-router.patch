@@ -1,0 +1,114 @@
+--- a/components/input/render_input_router.cc
++++ b/components/input/render_input_router.cc
+@@ -340,6 +340,23 @@
+ blink::mojom::InputEventResultState RenderInputRouter::FilterInputEvent(
+     const blink::WebInputEvent& event,
+     const ui::LatencyInfo& latency_info) {
++  auto filtered = [&](blink::mojom::InputEventResultState state, const char* reason) {
++    static const bool check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") == "peek" ||
++                              base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check") == "peek";
++    if (check) {
++      const auto frame_sink_id =
++          view_input_ ? view_input_->GetFrameSinkId().ToString() : "none";
++      TRACE_EVENT_INSTANT("input", "Ararat.PeekInputFiltered", "reason", reason,
++                          "trace_id", latency_info.trace_id(), "type",
++                          WebInputEvent::GetName(event.GetType()), "frame_sink_id",
++                          frame_sink_id);
++      LOG(ERROR) << "ararat-check: Peek input filtered reason=" << reason
++                 << " type=" << WebInputEvent::GetName(event.GetType())
++                 << " trace_id=" << latency_info.trace_id()
++                 << " frame_sink_id=" << frame_sink_id;
++    }
++    return state;
++  };
+   // Right after a navigation, RenderWidgetHost keeps the InputRouter inactive
+   // while browser paint-holding is active.  This is equivalent to a
+   // non-existent input event consumer.
+@@ -351,7 +368,7 @@
+     gsb_filtered_for_paint_holding_ = filter_for_paint_holding;
+   }
+   if (filter_for_paint_holding) {
+-    return blink::mojom::InputEventResultState::kNoConsumerExists;
++    return filtered(blink::mojom::InputEventResultState::kNoConsumerExists, "inactive");
+   }
+ 
+   // Don't ignore touch cancel events, since they may be sent while input
+@@ -359,17 +376,23 @@
+   // confused about how many touches are active.
+   if ((is_blocked_ || delegate_->IsIgnoringWebInputEvents(event)) &&
+       event.GetType() != WebInputEvent::Type::kTouchCancel) {
+-    return blink::mojom::InputEventResultState::kNoConsumerExists;
++    return filtered(blink::mojom::InputEventResultState::kNoConsumerExists, is_blocked_ ? "blocked" : "ignoring");
+   }
+ 
+   if (!delegate_->IsInitializedAndNotDead()) {
+-    return blink::mojom::InputEventResultState::kUnknown;
++    return filtered(blink::mojom::InputEventResultState::kUnknown, "uninitialized_or_dead");
+   }
+ 
+   delegate_->OnInputEventPreDispatch(event);
+ 
+-  return view_input_ ? view_input_->FilterInputEvent(event)
+-                     : blink::mojom::InputEventResultState::kNotConsumed;
++  auto state = view_input_ ? view_input_->FilterInputEvent(event)
++                           : blink::mojom::InputEventResultState::kNotConsumed;
++  if (state == blink::mojom::InputEventResultState::kConsumed ||
++      state == blink::mojom::InputEventResultState::kNoConsumerExists ||
++      state == blink::mojom::InputEventResultState::kUnknown) {
++    return filtered(state, "view");
++  }
++  return state;
+ }
+ 
+ void RenderInputRouter::StartInputEventAckTimeout() {
+--- a/components/input/render_input_router.h
++++ b/components/input/render_input_router.h
+@@ -68,6 +68,8 @@
+   InputRouter* input_router() { return input_router_.get(); }
+   RenderInputRouterDelegate* delegate() { return delegate_; }
+ 
++  bool IsBlockedForAraratCheck() const { return is_blocked_; }
++
+   void SetForceEnableZoom(bool);
+   void SetDeviceScaleFactor(float device_scale_factor);
+ 
+--- a/content/public/browser/render_widget_host.h
++++ b/content/public/browser/render_widget_host.h
+@@ -113,6 +113,8 @@
+   // Returns an iterator over the global list of active RenderWidgetHosts.
+   static std::unique_ptr<RenderWidgetHostIterator> GetRenderWidgetHosts();
+ 
++  bool GetMouseInputRouterStateForAraratCheck(bool& active, bool& blocked, bool& ignoring);
++
+   virtual ~RenderWidgetHost() {}
+ 
+   // This is a method to manually trigger user interaction notifications. This
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -555,6 +555,26 @@
+   return RenderWidgetHostImpl::FromID(process_id, routing_id);
+ }
+ 
++bool RenderWidgetHost::GetMouseInputRouterStateForAraratCheck(bool& active,
++                                                             bool& blocked,
++                                                             bool& ignoring) {
++  const auto* args = base::CommandLine::ForCurrentProcess();
++  if (args->GetSwitchValueASCII("ararat-screen") != "peek" &&
++      args->GetSwitchValueASCII("ararat-check") != "peek") {
++    return false;
++  }
++  auto* widget = RenderWidgetHostImpl::From(this);
++  auto* router = widget->GetRenderInputRouter();
++  if (!router || !router->input_router()) {
++    return false;
++  }
++  blink::WebMouseEvent down(blink::WebInputEvent::Type::kMouseDown, 0, base::TimeTicks());
++  active = router->input_router()->IsActive();
++  blocked = router->IsBlockedForAraratCheck();
++  ignoring = widget->IsIgnoringWebInputEvents(down);
++  return true;
++}
++
+ // static
+ RenderWidgetHostImpl* RenderWidgetHostImpl::FromID(int32_t process_id,
+                                                    int32_t routing_id) {

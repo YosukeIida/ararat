@@ -1,3 +1,4 @@
+import AraratEngineAPI
 import AraratKit
 import SwiftUI
 
@@ -19,9 +20,87 @@ public protocol SearchEngineSettingsHost {
     func setDefaultSearchEngine(profile: String, id: String, completion: @escaping (Bool) -> Void)
 }
 
+public enum SettingsProfileDeletionState: Equatable {
+    case idle
+    case running(String, ARProfileDeletionPhase, canCancel: Bool)
+    case cancelled(String)
+    case cancelling(String)
+    case cancellationCompleted(String, registered: Bool)
+    case blocked(String, String)
+    case deleted(String)
+    case failed(String, String, canRetry: Bool)
+
+    var blocksDeletion: Bool {
+        switch self {
+        case .cancelling, .blocked, .running, .failed(_, _, true): true
+        default: false
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .idle: ""
+        case .running(_, .preparing, _): "Preparing to delete the profile…"
+        case .running(_, .downloads, _): "Waiting for this profile’s downloads to finish…"
+        case .running(_, .beforeUnload, true): "Waiting for pages to close. Choosing to stay on a page cancels profile deletion."
+        case .running(_, .beforeUnload, false): "Waiting for pages to close…"
+        case .running: "Deleting the profile…"
+        case .cancelled: "Profile deletion was canceled. No profile data was deleted."
+        case .blocked(_, let reason): "\(reason) Choose Cancel Deletion to clear this pending deletion."
+        case .cancelling: "Canceling profile deletion…"
+        case .cancellationCompleted(_, true): "Profile deletion was canceled. The profile and its remaining data were kept."
+        case .cancellationCompleted(_, false): "Profile deletion was canceled. The remaining profile data was kept. This profile is still unavailable."
+        case .deleted: "Profile deleted."
+        case .failed(_, let message, _): "Could not delete the profile. \(message)"
+        }
+    }
+
+    var directory: String? {
+        switch self {
+        case .idle: nil
+        case .running(let directory, _, _), .cancelled(let directory),
+             .blocked(let directory, _), .cancelling(let directory), .cancellationCompleted(let directory, _), .deleted(let directory), .failed(let directory, _, _): directory
+        }
+    }
+}
+
 extension SettingsModel {
     func profileDisplayName(_ directory: String) -> String {
         snapshot.profileDisplayName(directory)
+    }
+
+    func profileLabel(_ directory: String) -> String {
+        let name = profileDisplayName(directory)
+        if snapshot.profiles.contains(where: { $0.directory != directory && $0.name == name }) {
+            return "\(name) (\(directory))"
+        }
+        return name
+    }
+
+    func spacesInProfile(_ directory: String) -> [SpaceSnapshot] {
+        snapshot.spaces.filter { $0.profileName == directory }
+    }
+
+    func canDeleteProfile(_ directory: String) -> Bool {
+        requestProfileDeletion != nil && !profileDeletionState.blocksDeletion
+            && snapshot.profiles.count > 1 && snapshot.profiles.contains { $0.directory == directory }
+            && spacesInProfile(directory).isEmpty
+    }
+
+    func otherProfilesForNewSpace(_ directory: String) -> [WorkspaceProfile] {
+        guard !snapshot.spaces.isEmpty, snapshot.spaces.allSatisfy({ $0.profileName == directory }) else { return [] }
+        return snapshot.profiles.filter { $0.directory != directory }
+    }
+
+    func createSpace(_ name: String, inProfile directory: String, completion: @escaping WorkspaceAdapter.Completion<Void>) {
+        let generation = contextGeneration
+        adapter.createSpace(name: name, inProfile: directory) { [weak self] result in
+            if let self, generation == self.contextGeneration, case .success(let snapshot) = result {
+                self.update(snapshot: snapshot)
+                self.publish(snapshot)
+            }
+            completion(result.map { _ in () })
+        }
     }
 
     func siteSummary(_ row: SettingsSiteRow) -> String {
@@ -89,10 +168,47 @@ struct SettingsProfilesSection: View {
     }
 }
 
+struct SettingsProfileDeletionBanner: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        if let directory = model.profileDeletionState.directory {
+            SettingsGroupCard {
+                SettingsCardRow(first: true) {
+                    if case .running = model.profileDeletionState {
+                        ProgressView().controlSize(.small).accessibilityLabel("Deleting profile")
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(model.profileLabel(directory))
+                        Text(model.profileDeletionState.message)
+                            .background(SettingsMarker(id: "profile-deletion-status-" + directory, text: model.profileDeletionState.message))
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    switch model.profileDeletionState {
+                    case .running(_, _, true):
+                        Button("Cancel") { model.cancelProfileDeletion?() }
+                            .background(SettingsMarker(id: "profile-delete-cancel-" + directory))
+                    case .blocked:
+                        Button("Cancel Deletion") { model.cancelProfileDeletion?() }
+                            .background(SettingsMarker(id: "profile-delete-cancel-" + directory))
+                    case .failed(_, _, true):
+                        Button("Retry") { model.retryProfileDeletion?(directory) }
+                    default: EmptyView()
+                    }
+                }
+            }
+            .padding(.horizontal, 19)
+            .padding(.vertical, 6)
+            .background(SettingsColor.page)
+        }
+    }
+}
+
 private struct SettingsProfileCard: View {
     @ObservedObject var model: SettingsModel
     let profile: WorkspaceProfile
     @State var name: String
+    @State private var newSpaceShown = false
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSave: Bool { !trimmedName.isEmpty && trimmedName != profile.name }
@@ -105,7 +221,7 @@ private struct SettingsProfileCard: View {
     }
 
     var body: some View {
-        SettingsGroupCard {
+        SettingsGroupCard(heading: model.profileLabel(profile.directory), marker: "profile-card-" + profile.directory) {
             SettingsCardRow(first: true, hit: model.highlighted == nameRow,
                             marker: SettingsModel.rowMarker(nameRow)) {
                 Text("Profile name").frame(maxWidth: .infinity, alignment: .leading)
@@ -119,9 +235,42 @@ private struct SettingsProfileCard: View {
                 Text("Default search engine").frame(maxWidth: .infinity, alignment: .leading)
                 enginePicker
             }.id(searchRow)
+            deletionRow
         }
         .onAppear { model.readSearchEngines(profile.directory) }
         .onChange(of: profile.name) { _, updated in name = updated }
+        .sheet(isPresented: $newSpaceShown) {
+            SettingsCreateSpaceInProfile(model: model, excluding: profile.directory)
+        }
+    }
+
+    private var deletionRow: some View {
+        let spaces = model.spacesInProfile(profile.directory)
+        return SettingsCardRow {
+            VStack(alignment: .leading, spacing: 5) {
+                if model.snapshot.profiles.count == 1 {
+                    Text("This is the last regular profile.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .background(SettingsMarker(id: "profile-delete-last-" + profile.directory))
+                }
+                if !spaces.isEmpty {
+                    let reason = "Spaces in this profile (\(spaces.count)): \(spaces.map(\.title).joined(separator: ", "))"
+                    Text(reason)
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .background(SettingsMarker(id: "profile-delete-spaces-" + profile.directory, text: reason))
+                    Button("Manage Spaces") { model.navigate(.spaces) }.buttonStyle(.link)
+                        .background(SettingsMarker(id: "profile-manage-spaces-" + profile.directory))
+                    if !model.otherProfilesForNewSpace(profile.directory).isEmpty {
+                        Button("New Space in profile…") { newSpaceShown = true }.buttonStyle(.link)
+                            .background(SettingsMarker(id: "profile-new-space-" + profile.directory))
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button("Delete Profile…", role: .destructive) { model.requestProfileDeletion?(profile) }
+                .background(SettingsMarker(id: "profile-delete-" + profile.directory))
+                .disabled(!model.canDeleteProfile(profile.directory))
+                .accessibilityLabel("Delete Profile… \(model.profileLabel(profile.directory))")
+        }
     }
 
     @ViewBuilder
@@ -144,6 +293,57 @@ private struct SettingsProfileCard: View {
             }
         } else {
             ProgressView().controlSize(.small).accessibilityLabel("Loading search engines")
+        }
+    }
+}
+
+private struct SettingsCreateSpaceInProfile: View {
+    @ObservedObject var model: SettingsModel
+    let excluding: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var directory: String?
+    @State private var saving = false
+    @State private var error: String?
+
+    private var choices: [WorkspaceProfile] { model.otherProfilesForNewSpace(excluding) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("New Space in profile").font(.headline)
+            TextField("Space name", text: $name)
+                .background(SettingsMarker(id: "profile-space-name"))
+            Picker("Profile", selection: $directory) {
+                ForEach(choices, id: \.directory) { profile in
+                    Text(model.profileLabel(profile.directory)).tag(Optional(profile.directory))
+                }
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Create Space") {
+                    guard let directory else { return }
+                    saving = true
+                    model.createSpace(name, inProfile: directory) { result in
+                        saving = false
+                        switch result {
+                        case .success: dismiss()
+                        case .failure(let failure): error = failure.localizedDescription
+                        }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .background(SettingsMarker(id: "profile-create-space"))
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          || !choices.contains { $0.directory == directory })
+            }
+        }
+        .disabled(saving)
+        .padding(20)
+        .frame(width: 360)
+        .onChange(of: choices.map(\.directory), initial: true) { _, directories in
+            if !directories.contains(where: { $0 == directory }) { directory = directories.first }
         }
     }
 }
