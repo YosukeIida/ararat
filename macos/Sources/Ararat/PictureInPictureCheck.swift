@@ -1,0 +1,172 @@
+import AppKit
+import AraratEngineAPI
+
+enum PictureInPictureCheck {
+    static func window(probe: [String: Any], opener: String, document: Bool,
+                       windows: [[String: Any]], pid: Int32, screen: CGRect) -> [String: Any]? {
+        let floating = windows.filter {
+            $0[kCGWindowOwnerPID as String] as? Int32 == pid && $0[kCGWindowLayer as String] as? Int == 3
+        }
+        guard probe["opener"] as? String == opener, probe["document"] as? Bool == document,
+              let number = probe["window_number"] as? Int, number > 0,
+              document ? probe["frame"] as? String == "DocumentPipFrameView"
+                       : probe["widget"] as? String == "PictureInPictureWindow",
+              floating.count == 1, let row = floating.first, row[kCGWindowNumber as String] as? Int == number,
+              let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds), !rect.isEmpty, screen.contains(rect) else { return nil }
+        return probe.merging(["bounds": bounds, "level": 3, "pid": pid]) { _, new in new }
+    }
+
+    static func pixels(_ image: CGImage, video: Bool) -> [UInt32]? {
+        let width = image.width, height = image.height
+        let region = CGRect(x: width / 4, y: height / 4, width: max(1, width / 2), height: max(1, height / 2))
+        guard let source = video ? image.cropping(to: region) : image else { return nil }
+        var pixels = [UInt32](repeating: 0, count: source.width * source.height)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: source.width, height: source.height,
+                bitsPerComponent: 8, bytesPerRow: source.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
+            context.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+            return true
+        }
+        return drawn ? pixels.map { $0 & 0x00ff_ffff } : nil
+    }
+
+    static func differentPixels(_ first: [UInt32], _ second: [UInt32]) -> Int {
+        zip(first, second).lazy.filter { $0.0 != $0.1 }.count
+    }
+}
+
+extension Runtime {
+    func pictureInPictureCheckTick(_ host: any ARWindowHostAPI) {
+        guard let path = ProcessInfo.processInfo.environment["ARARAT_PIP_FIXTURE"],
+              FileManager.default.fileExists(atPath: path) else {
+            finishBrowserCheck(ok: false, values: ["error": "PiP fixture missing"])
+            return
+        }
+        if browserCheckPhase == 0 {
+            guard let row = sliceRows.first(where: { $0.url != nil }) else { return }
+            browserCheckSeedID = row.id
+            browserCheckPhase = 1
+            selectCheckSeed(row)
+            return
+        }
+        guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == browserCheckSeedID }),
+              host.activeItemId() == browserCheckSeedID else { return }
+        let url = URL(fileURLWithPath: path).absoluteString
+        if browserCheckPhase == 1 {
+            guard !tab.isLoading, tab.navigationCount > 0 else { return }
+            guard let target = host.navigationTarget(), target["live"] as? String == tab.liveId,
+                  host.navigateURL(url, target: target) else { return }
+            browserCheckPhase = 2
+            return
+        }
+        guard tab.url == url, !tab.isLoading else { return }
+        let probe = host.checkPictureInPictureWindow()
+        pipResults["title"] = tab.title
+        pipResults["probe"] = probe
+        if (6...7).contains(browserCheckPhase) {
+            pipResults["key_window_number"] = NSApp.keyWindow?.windowNumber as Any? ?? NSNull()
+        }
+        guard !tab.title.hasPrefix("error-"), host.checkStockBrowsers() == 0, CheckWindowWait.canPostHID() else {
+            finishBrowserCheck(ok: false, values: pipResults)
+            return
+        }
+        guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        func clickButton(y: CGFloat) -> Bool {
+            guard let view = tab.view, let window = view.window, let top = NSScreen.screens.first?.frame.maxY,
+                  NSApp.isActive else { return false }
+            let local = CGPoint(x: 60, y: view.isFlipped ? y : view.bounds.height - y)
+            let screen = window.convertPoint(toScreen: view.convert(local, to: nil))
+            let point = CGPoint(x: screen.x, y: top - screen.y)
+            guard NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: 0) == window.windowNumber,
+                  let down = WindowDragCheckState.mouseEvent(.leftMouseDown, at: point),
+                  let up = WindowDragCheckState.mouseEvent(.leftMouseUp, at: point) else { return false }
+            CheckWindowWait.postHID(down)
+            CheckWindowWait.postHID(up)
+            return true
+        }
+        func capture(_ name: String, document: Bool) -> Bool {
+            let previous = pipResults[name] as? [String: Any]
+            if let different = previous?["different_pixels"] as? Int, different > 0,
+               let number = previous?["window_number"] as? Int, probe["window_number"] as? Int == number { return true }
+            let first = document ? nil : pipFirstVideoFrame
+            let interval = first.map { ProcessInfo.processInfo.systemUptime - $0.capturedAt }
+            guard interval.map({ $0 >= 0.5 }) ?? true else { return false }
+            guard let screen = tab.view?.window?.screen?.frame, let top = NSScreen.screens.first?.frame.maxY else { return false }
+            let screenBounds = CGRect(x: screen.minX, y: top - screen.maxY, width: screen.width, height: screen.height)
+            guard var observation = PictureInPictureCheck.window(probe: probe, opener: tab.liveId, document: document,
+                    windows: windows, pid: pid, screen: screenBounds),
+                  let number = observation["window_number"] as? Int,
+                  let window = NSApp.windows.first(where: { $0.windowNumber == number }) else { return false }
+            pipCapturing = true
+            defer { pipCapturing = false }
+            let screenshot = first == nil ? name : "\(name)-second"
+            guard let path = promptScreenScreenshot(window, name: "pip-\(screenshot)", withoutShadow: true),
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                  let image = NSBitmapImageRep(data: data)?.cgImage,
+                  let pixels = PictureInPictureCheck.pixels(image, video: !document),
+                  let reference = pixels.first else { return false }
+            let nonUniform = pixels.lazy.filter { $0 != reference }.count
+            observation["image"] = previous?["image"] ?? path
+            observation["nonuniform_pixels"] = previous?["nonuniform_pixels"] ?? nonUniform
+            if let first, let interval {
+                let sameWindow = first.windowNumber == number && first.width == image.width && first.height == image.height
+                let different = sameWindow ? PictureInPictureCheck.differentPixels(first.pixels, pixels) : 0
+                observation["second_image"] = path
+                observation["second_nonuniform_pixels"] = nonUniform
+                observation["different_pixels"] = different
+                observation["capture_interval_seconds"] = interval
+            }
+            pipResults[name] = observation
+            if !document && first == nil {
+                pipFirstVideoFrame = (number, image.width, image.height, ProcessInfo.processInfo.systemUptime, pixels)
+                return false
+            }
+            guard nonUniform > 0, (observation["nonuniform_pixels"] as? Int ?? 0) > 0,
+                  document || (observation["different_pixels"] as? Int ?? 0) > 0 else {
+                pipResults["error"] = "PiP image is uniform, unchanged, or from a different window or size"
+                finishBrowserCheck(ok: false, values: pipResults)
+                return false
+            }
+            return true
+        }
+        func closed(_ name: String) -> Bool {
+            guard let observation = pipResults[name] as? [String: Any], let number = observation["window_number"] as? Int else { return false }
+            return probe.isEmpty && !windows.contains { $0[kCGWindowNumber as String] as? Int == number }
+        }
+        func typeKey(_ code: CGKeyCode, text: String? = nil) -> Bool {
+            guard let number = probe["window_number"] as? Int, NSApp.isActive, NSApp.keyWindow?.windowNumber == number,
+                  let events = SettingsATCInput.events(code: code, text: text) else { return false }
+            events.forEach(CheckWindowWait.postHID)
+            return true
+        }
+        switch browserCheckPhase {
+        case 2:
+            guard probe.isEmpty, tab.title == "pip-ready", clickButton(y: 24) else { return }
+        case 3:
+            guard tab.title == "video-playing", capture("video", document: false), clickButton(y: 24) else { return }
+        case 4:
+            guard tab.title == "video-closed", closed("video"), clickButton(y: 72) else { return }
+        case 5:
+            guard probe["opener"] as? String == tab.liveId, probe["document"] as? Bool == true else { return }
+            if pipDocumentDeadline == nil { pipDocumentDeadline = Date().addingTimeInterval(5) }
+            guard let deadline = pipDocumentDeadline, Date() <= deadline else {
+                finishBrowserCheck(ok: false, values: pipResults.merging(["error": "Document PiP size or window timeout"]) { _, new in new })
+                return
+            }
+            guard tab.title == "document-400x240", capture("document", document: true) else { return }
+        case 6:
+            guard typeKey(7, text: "x") else { return }
+        case 7:
+            guard tab.title == "document-typed", typeKey(36) else { return }
+        case 8:
+            guard tab.title == "document-closed", closed("document") else { return }
+            finishBrowserCheck(ok: true, values: pipResults)
+            return
+        default: return
+        }
+        browserCheckPhase += 1
+    }
+}
