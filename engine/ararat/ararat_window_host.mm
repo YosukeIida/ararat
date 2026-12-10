@@ -128,7 +128,6 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
-#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
@@ -2289,6 +2288,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   ARSiteState* site_state_;
   BOOL password_offer_update_queued_;
   ARCapture* capture_;
+  BOOL media_update_queued_;
   BOOL extension_update_queued_;
   std::map<BrowserWindowInterface*, std::unique_ptr<StripObserver>> strip_observers_;
   std::map<std::string, std::unique_ptr<HostedProfile>> profile_keep_alives_;
@@ -4982,6 +4982,19 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       FROM_HERE, base::BindOnce(^{ [host emitCause:@"Engine"]; }));
 }
 
+- (void)queueMediaSessionsChanged {
+  if (media_update_queued_) return;
+  media_update_queued_ = YES;
+  __weak ARWindowHost* host = self;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+    ARWindowHost* strong = host;
+    if (!strong) return;
+    strong->media_update_queued_ = NO;
+    if ([strong.delegate respondsToSelector:@selector(mediaSessionsChangedForWindowHost:)])
+      [strong.delegate mediaSessionsChangedForWindowHost:strong];
+  }));
+}
+
 - (void)queueExtensionActionsChanged {
   if (extension_update_queued_) return;
   extension_update_queued_ = YES;
@@ -5256,6 +5269,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     // follow the focused tab, not the contents the window was built with.
     extension_container->SetWebContents(active);
   }
+  [self queueMediaSessionsChanged];
   [self queueExtensionActionsChanged];
   NSView* card = [self.delegate pageCardForWindowHost:self];
   const bool shared = AraratUsesSharedCompositor() && !core_->devtools();
@@ -5478,9 +5492,35 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return NSMakeRect(rect.x(), rect.y(), rect.width(), rect.height());
 }
 
+- (BOOL)ownsMediaTab:(ARTab*)tab {
+  return browser_ && !core_->closing() && !core_->closed() && !closing_window_ && !closing_all_ &&
+      tab.contents && tab.contents->GetBrowserContext() == browser_->GetProfile();
+}
+
+- (NSArray<NSDictionary<NSString*, id>*>*)mediaSessions {
+  NSMutableArray* result = [NSMutableArray array];
+  for (ARTab* tab in [self tabs]) {
+    if (![self ownsMediaTab:tab]) continue;
+    NSMutableDictionary* session = [[tab mediaSessionSnapshot] mutableCopy];
+    if (!session) continue;
+    session[@"live"] = tab.liveId;
+    session[@"item"] = tab.itemId;
+    session[@"visible"] = @(tab.contents == [self presentedActiveContents] || [self isVisibleSplitTab:tab]);
+    [result addObject:session];
+  }
+  return result;
+}
+
+- (BOOL)performMediaAction:(ARTabMediaAction)action liveId:(NSString*)liveId generation:(uint64_t)generation {
+  for (ARTab* tab in [self tabs])
+    if ([tab.liveId isEqualToString:liveId] && [self ownsMediaTab:tab])
+      return [tab performMediaAction:action generation:generation];
+  return NO;
+}
+
 - (void)setTabMuted:(BOOL)muted itemId:(NSString*)itemId {
   for (ARTab* tab in [self tabs]) {
-    if ([tab.itemId isEqualToString:itemId]) { SetTabAudioMuted(tab.contents, muted, TabMutedReason::kAudioIndicator, std::string()); return; }
+    if ([tab.itemId isEqualToString:itemId]) { [tab setMuted:muted]; return; }
   }
 }
 

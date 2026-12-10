@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Media session fixture</title>
+<button id="start">Start playback</button>
+<audio controls loop></audio>
+<button id="replace">Update metadata and reload</button>
+<button id="closeTab">Update metadata and close</button>
+<button id="sameDocument">Same document</button>
+<button id="endTrack">End track</button>
+<output></output>
+<script>
+const audio = document.querySelector("audio");
+const instance = crypto.randomUUID();
+const events = [];
+const params = new URLSearchParams(location.search);
+
+function state() {
+  return {instance, events, time: audio.currentTime, paused: audio.paused};
+}
+window.mediaFixtureState = state;
+function record(event) {
+  events.push(event);
+  document.querySelector("output").textContent = JSON.stringify(state());
+}
+
+const rate = 8000;
+const samples = new Uint8Array(rate * 30);
+for (let i = 0; i < samples.length; i++)
+  samples[i] = 128 + (params.has("silent") ? 0 : Math.round(24 * Math.sin(2 * Math.PI * 440 * i / rate)));
+const header = new ArrayBuffer(44);
+const bytes = new Uint8Array(header);
+const view = new DataView(header);
+function tag(offset, text) {
+  bytes.set(new TextEncoder().encode(text), offset);
+}
+tag(0, "RIFF");
+view.setUint32(4, 36 + samples.length, true);
+tag(8, "WAVEfmt ");
+view.setUint32(16, 16, true);
+view.setUint16(20, 1, true);
+view.setUint16(22, 1, true);
+view.setUint32(24, rate, true);
+view.setUint32(28, rate, true);
+view.setUint16(32, 1, true);
+view.setUint16(34, 8, true);
+tag(36, "data");
+view.setUint32(40, samples.length, true);
+audio.src = URL.createObjectURL(new Blob([header, samples], {type: "audio/wav"}));
+audio.muted = params.has("muted");
+navigator.mediaSession.metadata = new MediaMetadata({title: "Shared track"});
+for (const event of ["play", "pause", "volumechange"])
+  audio.addEventListener(event, () => record(event));
+for (const action of ["previoustrack", "nexttrack"])
+  if (!params.has("noTracks"))
+    navigator.mediaSession.setActionHandler(action, () => record(action));
+
+function retire() {
+  navigator.mediaSession.metadata = new MediaMetadata({title: "Retired " + instance});
+  record("retired");
+}
+document.querySelector("#replace").onclick = () => { retire(); location.reload(); };
+document.querySelector("#closeTab").onclick = () => { retire(); window.close(); };
+document.querySelector("#start").onclick = () => audio.play();
+document.querySelector("#sameDocument").onclick = () => { location.hash = "same-document"; };
+document.querySelector("#endTrack").onclick = () => { audio.loop = false; audio.currentTime = audio.duration - 0.25; };
+if (params.has("screen")) {
+  const start = document.querySelector("#start");
+  Object.assign(start.style, {position: "fixed", left: "8px", top: "8px", width: "120px", height: "48px", zIndex: 1});
+  for (const [index, id] of ["replace", "sameDocument", "endTrack"].entries()) {
+    Object.assign(document.getElementById(id).style, {position: "fixed", left: "8px", top: (72 + index * 64) + "px",
+      width: "160px", height: "48px", zIndex: 1});
+  }
+  if (params.has("close")) {
+    let revision = 0;
+    setInterval(() => {
+      navigator.mediaSession.metadata = new MediaMetadata({title: "Closing " + instance + " " + ++revision});
+    }, 16);
+  }
+  const report = () => {
+    document.title = JSON.stringify({instance, paused: audio.paused, time: Math.floor(audio.currentTime),
+      previous: events.filter(event => event === "previoustrack").length,
+      next: events.filter(event => event === "nexttrack").length});
+  };
+  for (const event of ["play", "pause", "timeupdate"]) audio.addEventListener(event, report);
+  setInterval(report, 250);
+  report();
+}
+record("ready");
+</script>

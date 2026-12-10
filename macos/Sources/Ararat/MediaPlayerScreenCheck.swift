@@ -1,0 +1,228 @@
+import AppKit
+import AraratEngineAPI
+import AraratKit
+import AraratUI
+
+extension Runtime {
+    func mediaScreenTick(_ host: any ARWindowHostAPI) {
+        guard browserCheckPhase == 0, let sidebar, let adapter, let workspace,
+              let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
+              let away = space.today.first, CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
+        browserCheckPhase = 1
+        Task { @MainActor in
+            var passed: [String] = []
+            var images: [String: String] = [:]
+            var step = "fixture"
+            let card = sidebar.mediaCard
+            let window = host.window()
+            @MainActor func failure(_ message: String) -> NSError {
+                NSError(domain: "Ararat.MediaPlayerCheck", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+            }
+            @MainActor func expect(_ name: String, _ condition: () -> Bool) async throws {
+                step = name
+                let deadline = ContinuousClock.now + .seconds(8)
+                while !condition() {
+                    guard ContinuousClock.now < deadline else { throw failure(name) }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                passed.append(name)
+            }
+            @MainActor func capture(_ name: String) throws {
+                guard let path = promptScreenScreenshot(window, name: "media-" + name) else { throw failure("capture " + name) }
+                images[name] = path
+            }
+            @MainActor func click(_ view: NSView, _ local: NSPoint) throws {
+                guard view.window === window, window.isKeyWindow, !view.isHiddenOrHasHiddenAncestor,
+                      let top = NSScreen.screens.first?.frame.maxY, CheckWindowWait.canPostHID() else { throw failure("HID target") }
+                let point = window.convertPoint(toScreen: view.convert(local, to: nil))
+                guard NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber else { throw failure("HID window") }
+                for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                    guard let event = WindowDragCheckState.mouseEvent(type, at: CGPoint(x: point.x, y: top - point.y)) else { throw failure("HID event") }
+                    CheckWindowWait.postHID(event)
+                }
+            }
+            @MainActor func button(_ name: String) throws -> NSButton {
+                @MainActor func find(_ view: NSView) -> NSButton? {
+                    if let button = view as? NSButton, button.accessibilityLabel() == name { return button }
+                    return view.subviews.lazy.compactMap(find).first
+                }
+                guard let view = find(card) else { throw failure("missing AX button " + name) }
+                return view
+            }
+            @MainActor func press(_ name: String) throws {
+                let control = try button(name)
+                guard control.isEnabled else { throw failure("disabled " + name) }
+                try click(control, NSPoint(x: control.bounds.midX, y: control.bounds.midY))
+            }
+            @MainActor func key(_ code: CGKeyCode) throws {
+                guard window.isKeyWindow, CheckWindowWait.canPostHID(),
+                      let events = SettingsATCInput.events(code: code) else { throw failure("keyboard HID event") }
+                for event in events { CheckWindowWait.postHID(event) }
+            }
+            @MainActor func pageState(_ tab: any ARTabAPI) -> [String: Any] {
+                (try? JSONSerialization.jsonObject(with: Data(tab.title.utf8))) as? [String: Any] ?? [:]
+            }
+            @MainActor func pageClick(_ tab: any ARTabAPI, y: CGFloat) throws {
+                guard let view = tab.view else { throw failure("missing fixture view") }
+                try click(view, NSPoint(x: 44, y: view.isFlipped ? y : view.bounds.height - y))
+            }
+            @MainActor func session(_ tab: any ARTabAPI) -> TabMediaSession? {
+                adapter.mediaSessions.first { $0.live == tab.liveId }
+            }
+            @MainActor func checkMute(_ tab: any ARTabAPI, playing: Bool) async throws {
+                guard let original = session(tab) else { throw failure("missing session before mute") }
+                func unchanged(_ state: TabMediaSession?) -> Bool {
+                    state?.generation == original.generation && state?.order == original.order && state?.playing == playing
+                }
+                try press("Mute tab")
+                try await expect("mute preserves identity and playback \(playing)") {
+                    unchanged(card.source) && card.source?.muted == true && card.source?.controllable == false &&
+                        tab.itemId.flatMap { adapter.rowStates[$0]?.muted } == true
+                }
+                guard !adapter.performMediaAction(.mute, session: original),
+                      try !button(playing ? "Pause" : "Play").isEnabled else { throw failure("mute accepted stale action") }
+                try press("Unmute tab")
+                try await expect("unmute restores controls \(playing)") {
+                    unchanged(card.source) && card.source?.muted == false && card.source?.controllable == true &&
+                        pageState(tab)["paused"] as? Bool == !playing && tab.itemId.flatMap { adapter.rowStates[$0]?.muted } == false
+                }
+                guard !adapter.performMediaAction(.unmute, session: original) else { throw failure("duplicate unmute") }
+            }
+            @MainActor func start(_ base: URL, _ variant: String) async throws -> any ARTabAPI {
+                let url = base.absoluteString + "?screen&" + variant
+                adapter.openCommandURL(url, expectedSpace: snapshot.shownSpaceId, profile: host.profileDirectory())
+                @MainActor func tab() -> (any ARTabAPI)? {
+                    (host.tabs() as? [any ARTabAPI])?.first { $0.url == url && $0.itemId == host.activeItemId() && !pageState($0).isEmpty }
+                }
+                try await expect("open " + variant) { tab()?.view?.window === window }
+                guard let source = tab() else { throw failure("missing fixture") }
+                try pageClick(source, y: 28)
+                try await expect("playing " + variant) { pageState(source)["paused"] as? Bool == false && (pageState(source)["time"] as? Int ?? 0) > 0 }
+                return source
+            }
+            do {
+                guard let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-media-fixture=") }) else {
+                    throw failure("missing --ararat-media-fixture")
+                }
+                let file = URL(fileURLWithPath: String(argument.dropFirst("--ararat-media-fixture=".count)))
+                guard FileManager.default.isReadableFile(atPath: file.path) else { throw failure(file.path) }
+                selectCheckSeed(away)
+                try await expect("seed selected") { host.activeItemId() == away.id }
+                let dock = sidebar.dockCheckView
+                @MainActor func dotsFrame() -> NSRect { dock.convert(dock.bounds, to: nil) }
+                let baseline = dotsFrame()
+                for variant in ["silent", "muted"] {
+                    let excluded = try await start(file, variant)
+                    selectCheckSeed(away)
+                    guard let time = pageState(excluded)["time"] as? Int else { throw failure("missing playback time") }
+                    try await expect(variant + " playback excluded in background") {
+                        host.activeItemId() == away.id && pageState(excluded)["paused"] as? Bool == false &&
+                            (pageState(excluded)["time"] as? Int ?? 0) > time && card.isHidden && session(excluded) == nil
+                    }
+                }
+                let first = try await start(file, "tracks")
+                try await expect("visible source excluded") { card.isHidden && adapter.mediaSessions.contains { $0.live == first.liveId && $0.visible } }
+                selectCheckSeed(away)
+                try await expect("background source") { card.source?.live == first.liveId && !card.isHidden && dotsFrame() == baseline }
+                try capture("playing")
+                guard try !button("Picture in Picture").isEnabled else { throw failure("PiP enabled") }
+                let pause = try button("Pause")
+                guard let preceding = pause.previousValidKeyView, preceding !== pause,
+                      window.makeFirstResponder(preceding), window.firstResponder === preceding else {
+                    throw failure("cannot focus preceding control; check guest Keyboard navigation")
+                }
+                try key(48)
+                try await expect("Tab focuses Pause") { window.firstResponder === pause }
+                try key(49)
+                try await expect("Space pauses playback and retains card") { card.source?.playing == false && pageState(first)["paused"] as? Bool == true }
+                try await checkMute(first, playing: false)
+                try press("Next track")
+                try await expect("next handler once") { pageState(first)["next"] as? Int == 1 }
+                try press("Previous track")
+                try await expect("previous handler once") { pageState(first)["previous"] as? Int == 1 }
+                try press("Play")
+                try await expect("resumed") { card.source?.playing == true && pageState(first)["paused"] as? Bool == false }
+                try await checkMute(first, playing: true)
+                let second = try await start(file, "noTracks")
+                selectCheckSeed(away)
+                try await expect("newer source selected") { card.source?.live == second.liveId }
+                guard let older = session(first), let newer = session(second),
+                      adapter.performMediaAction(.next, session: older),
+                      !adapter.performMediaAction(.next, session: newer) else { throw failure("same-title routing") }
+                try await expect("only older same-title tab received next") {
+                    pageState(first)["next"] as? Int == 2 && pageState(second)["next"] as? Int == 0
+                }
+                guard try !button("Next track").isEnabled, try !button("Previous track").isEnabled else { throw failure("unsupported tracks") }
+                try press("Hide media player")
+                try await expect("dismissed source replaced") { card.source?.live == first.liveId }
+                let hiddenTime = pageState(second)["time"] as? Int
+                try await expect("dismissed playback advances") { hiddenTime != nil && (pageState(second)["time"] as? Int) != hiddenTime && card.source?.live == first.liveId }
+                try press("Show source tab, Shared track")
+                try await expect("returned to exact source") { host.activeItemId() == first.itemId && card.isHidden && dotsFrame() == baseline }
+                try capture("returned")
+                guard let item = first.itemId else { throw failure("unmapped media tab") }
+                let split = await withCheckedContinuation { reply in
+                    adapter.makeSplit(dragged: away.id, target: item, side: .right) { reply.resume(returning: $0) }
+                }
+                guard split else { throw failure("create split") }
+                try await expect("visible sibling excluded") {
+                    host.activeItemId() == away.id && adapter.mediaSessions.contains { $0.live == first.liveId && $0.visible } && card.isHidden
+                }
+                let created: WorkspaceSnapshot = try await withCheckedThrowingContinuation { reply in
+                    workspace.createSpace(name: "Media check") { reply.resume(with: $0) }
+                }
+                show(created)
+                try await expect("other space candidate") { snapshot.shownSpaceId != space.id && card.source?.live == first.liveId }
+                try press("Show source tab, Shared track")
+                try await expect("source space and pane restored") {
+                    snapshot.shownSpaceId == space.id && host.activeItemId() == item && adapter.checkSplitMembers(item).contains(away.id) && card.isHidden
+                }
+                try capture("source-split")
+                guard let beforeReload = session(first) else { throw failure("missing source before reload") }
+                try pageClick(first, y: 155)
+                try await expect("same document keeps generation") {
+                    first.url.hasSuffix("#same-document") && session(first)?.generation == beforeReload.generation
+                }
+                let oldInstance = pageState(first)["instance"] as? String
+                try pageClick(first, y: 92)
+                try await expect("old metadata dropped after document replacement") {
+                    guard let instance = pageState(first)["instance"] as? String else { return false }
+                    return instance != oldInstance && session(first) == nil
+                }
+                try pageClick(first, y: 28)
+                try await expect("new document has its own session") {
+                    session(first).map { $0.generation != beforeReload.generation && $0.title == "Shared track" } == true
+                }
+                guard let replacement = session(first),
+                      !adapter.performMediaAction(.pause, session: beforeReload),
+                      pageState(first)["paused"] as? Bool == false,
+                      adapter.performMediaAction(.mute, session: replacement) else { throw failure("stale document command") }
+                try await expect("muted before end") { session(first)?.muted == true && session(first)?.controllable == false }
+                try pageClick(first, y: 220)
+                try await expect("end while muted invalidates") { pageState(first)["paused"] as? Bool == true && session(first) == nil }
+                guard !adapter.performMediaAction(.unmute, session: replacement) else { throw failure("ended session accepted command") }
+                host.setTabMuted(false, itemId: item)
+                try pageClick(first, y: 28)
+                try await expect("playing before crash") { session(first)?.playing == true }
+                guard let beforeCrash = session(first), first.checkCrashRenderer() else { throw failure("crash renderer") }
+                try await expect("crashed source removed") { first.crashed && session(first) == nil }
+                guard !adapter.performMediaAction(.play, session: beforeCrash) else { throw failure("crashed source accepted command") }
+                let closing = try await start(file, "close")
+                try await expect("metadata changing before close") { session(closing)?.title.hasPrefix("Closing ") == true }
+                guard let closeItem = closing.itemId, let beforeClose = session(closing) else { throw failure("missing source before close") }
+                adapter.close(id: closeItem, archive: false, expectedLive: beforeClose.live)
+                try await expect("closed source removed") {
+                    !(host.tabs() as? [any ARTabAPI] ?? []).contains { $0.liveId == beforeClose.live } &&
+                        !adapter.mediaSessions.contains { $0.live == beforeClose.live }
+                }
+                try await Task.sleep(for: .milliseconds(250))
+                guard !adapter.mediaSessions.contains(where: { $0.live == beforeClose.live || $0.title.hasPrefix("Closing ") }),
+                      !adapter.performMediaAction(.pause, session: beforeClose) else { throw failure("closed source accepted command") }
+                finishBrowserCheck(ok: true, values: ["conditions": passed, "screenshots": images])
+            } catch {
+                finishBrowserCheck(ok: false, values: ["conditions": passed, "screenshots": images, "step": step,
+                                                       "error": error.localizedDescription])
+            }
+        }
+    }
+}

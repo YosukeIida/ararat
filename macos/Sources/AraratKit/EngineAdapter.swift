@@ -95,6 +95,22 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
     public private(set) var rowStates: [String: RowState] = [:]
+    @MainActor public var mediaSessions: [TabMediaSession] {
+        guard !selectionClosed, let host else { return [] }
+        return host.mediaSessions().compactMap(TabMediaSession.init)
+    }
+    public var onMediaSessionsChanged: (@MainActor () -> Void)?
+
+    public func mediaSessionsChanged(forWindowHost source: any ARWindowHostAPI) {
+        guard source === host else { return }
+        MainActor.assumeIsolated { onMediaSessionsChanged?() }
+    }
+
+    @MainActor public func performMediaAction(_ action: ARTabMediaAction, session: TabMediaSession) -> Bool {
+        guard !selectionClosed else { return false }
+        return host?.perform(action, liveId: session.live, generation: session.generation) ?? false
+    }
+
     public func setMuted(_ muted: Bool, item: String) { host?.setTabMuted(muted, itemId: item) }
     public var canFocusPane: Bool {
         guard let split = displayedSplit, let active = host?.activeItemId() else { return false }

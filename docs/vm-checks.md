@@ -432,3 +432,20 @@ unattended check.
 Run `uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>` on the built bundle. This checks display names, icon bytes, localized usage descriptions, and the branded resource IDs in the English and Japanese locale packs.
 
 For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in the disposable VM. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.
+
+## Sidebar media player
+
+In the guest, copy `macos/Tests/AraratUITests/Fixtures/media-session.html` to the scratch directory and pass its absolute guest path as `--ararat-media-fixture=/tmp/.../media-session.html`. Run `--ararat-screen=mediaplayer` in the guest console with the usual temporary `--user-data-dir`, `--ararat-db` and `--use-mock-keychain`. Use an audible output device and grant the signed test app Accessibility and Screen Recording access.
+
+The check starts playback with HID clicks, compares the card with the fixture's playback and track counters, and checks the space dock's frame before and after presenting the card. It also exercises a silent source, two same-title sources, dismissal, and returning to a split in another space. Playing and paused sources must survive tab mute and unmute with the same generation and playback order. Stream end while muted, reload, renderer crash and close must invalidate stale commands. A same-document URL change must retain the session. The result contains the passed conditions and the paths of window captures and their accompanying view trees.
+
+The screen check also starts element-muted playback and verifies that the card stays hidden while playback advances. It uses Tab to focus Pause and Space to pause the source. Enable Keyboard navigation in the guest if Tab skips buttons.
+
+Check these cases separately in the VM:
+
+- **R1** Start playback in a background tab. Also start playback with the tab already muted and verify that it produces no card.
+- **R3** Verify isolation across windows, profiles, and normal and private windows. Verify the Little Window hand-over.
+- **R4** Verify truncation of a long title and the fallback icon for a missing favicon.
+- **R5** Dismiss the card with ×, then start playback again in the same source and verify that the card reappears.
+
+The 56 pt card height, 6 pt gap above the dock and immediate presentation are Ararat's initial design choices. Arc measurements are pending. The pop-out button stays disabled until the manual PiP integration.

@@ -296,6 +296,7 @@ public final class SidebarView: NSView {
         return row
     }()
     private let dock = SpaceDockView()
+    public let mediaCard = SidebarMediaCard()
     private let bottomBar = NSView()
     private let spaceViewport = NSView()
     private let spaceColumn = NSStackView()
@@ -1411,7 +1412,7 @@ public final class SidebarView: NSView {
             historyDismissButton.heightAnchor.constraint(equalToConstant: 24),
         ])
         historyBanner.isHidden = true
-        let column = NSStackView(views: [urlField, actionsRow, spaceViewport, historyBanner, bottomBar])
+        let column = NSStackView(views: [urlField, actionsRow, spaceViewport, historyBanner, mediaCard, bottomBar])
         mainColumn = column
         column.orientation = .vertical
         column.alignment = .leading
@@ -1420,6 +1421,7 @@ public final class SidebarView: NSView {
         column.setCustomSpacing(8, after: actionsRow)
         column.setCustomSpacing(10, after: spaceViewport)
         column.setCustomSpacing(8, after: historyBanner)
+        column.setCustomSpacing(6, after: mediaCard)
         column.edgeInsets = NSEdgeInsets(top: 46, left: 8, bottom: 8, right: 8)
         addSubview(column)
         column.translatesAutoresizingMaskIntoConstraints = false
@@ -1445,6 +1447,7 @@ public final class SidebarView: NSView {
             urlField.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -16),
             actionsRow.widthAnchor.constraint(equalTo: urlField.widthAnchor),
             actionsHeight,
+            mediaCard.widthAnchor.constraint(equalTo: urlField.widthAnchor),
             bottomBar.widthAnchor.constraint(equalTo: urlField.widthAnchor),
             historyBanner.widthAnchor.constraint(equalTo: urlField.widthAnchor),
             urlField.heightAnchor.constraint(equalToConstant: 36),
@@ -2413,7 +2416,7 @@ public final class SidebarView: NSView {
     }
 
     /// The stack column's parts that stay put when a page slides: the Library page passes over them.
-    var libraryFadedColumnParts: [NSView] { [urlField, actionsRow, historyBanner, bottomBar] }
+    var libraryFadedColumnParts: [NSView] { [urlField, actionsRow, historyBanner, mediaCard, bottomBar] }
 
     private func isLibraryFadedColumnPart(_ hit: NSView) -> Bool {
         var view: NSView? = hit
@@ -2429,7 +2432,7 @@ public final class SidebarView: NSView {
     /// `SidebarScrollView`, so a wheel below the last row still scrolls the rows.
     func isWindowDragArea(_ hit: NSView) -> Bool {
         hit === mainColumn || hit === spaceViewport || hit === spaceColumn || hit === favorites
-            || hit === actionsRow || hit === bottomBar || hit === dock
+            || hit === actionsRow || hit === mediaCard || hit === bottomBar || hit === dock
     }
 
     /// The press this view's drag area stored, from its `mouseDown` to its release.
