@@ -1179,6 +1179,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var pipResults: [String: Any] = [:]
   var pipDocumentDeadline: Date?
   var pipCapturing = false
+  var pipMouseMonitor: Any?
+  var pipControlsTrace = ""
   var pipCover: NSWindow?
   var pipRestoreDeadline: TimeInterval = 0
   var pipFirstVideoFrame: (windowNumber: Int, width: Int, height: Int, capturedAt: TimeInterval, pixels: [UInt32])?
@@ -10323,6 +10325,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   }
 
   func finishBrowserCheck(ok: Bool, values: [String: Any], keyWindowTimedOut: Bool = false) {
+    if let pipMouseMonitor {
+      NSEvent.removeMonitor(pipMouseMonitor)
+      self.pipMouseMonitor = nil
+    }
     let cleanupSucceeded = historyPurgeCheck?.cleanup() ?? true
     let ok = ok && cleanupSucceeded && (host?.checkDialogIntegrity() ?? true)
     let focus = CheckWindowWait.resultContext(keyWindowTimedOut: keyWindowTimedOut)

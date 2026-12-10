@@ -20,6 +20,14 @@ enum PictureInPictureCheck {
         return probe.merging(["bounds": bounds, "level": 3, "pid": pid]) { _, new in new }
     }
 
+    @MainActor
+    static func captureTarget(probe: [String: Any], windows: [NSWindow]) -> (window: NSWindow, screenBounds: CGRect)? {
+        guard let number = probe["window_number"] as? Int, number > 0,
+              let window = windows.first(where: { $0.windowNumber == number }),
+              let screen = window.screen?.frame, let top = NSScreen.screens.first?.frame.maxY else { return nil }
+        return (window, CGRect(x: screen.minX, y: top - screen.maxY, width: screen.width, height: screen.height))
+    }
+
     static func pixels(_ image: CGImage, video: Bool) -> [UInt32]? {
         let width = image.width, height = image.height
         let region = CGRect(x: width / 4, y: height / 4, width: max(1, width / 2), height: max(1, height / 2))
@@ -40,12 +48,56 @@ enum PictureInPictureCheck {
                width: control["width"] as? Int ?? 0, height: control["height"] as? Int ?? 0)
     }
 
+    static func hasEnabledControl(at point: CGPoint, probe: [String: Any]) -> Bool {
+        let controls = probe["controls"] as? [[String: Any]] ?? []
+        return controls.contains { $0["enabled"] as? Bool == true && rect($0).contains(point) }
+    }
+
+    static func control(named name: String, in controls: [[String: Any]], matching bounds: CGRect? = nil) -> [String: Any]? {
+        controls.first { $0["name"] as? String == name && (bounds == nil || rect($0) == bounds) }
+    }
+
+    enum CaptionTransition {
+        case revealControls
+        case wait
+        case confirmed([String: Any])
+    }
+
+    static func captionTransition(controls: [[String: Any]], opening: Bool) -> CaptionTransition {
+        guard let next = controls.first(where: { $0["name"] as? String == "Next track" }) else { return .revealControls }
+        return next["enabled"] as? Bool == !opening ? .confirmed(next) : .wait
+    }
+
+    static func trace(_ detail: String) {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        FileHandle.standardError.write(Data("ararat-trace: pip overlay uptime=\(uptime) \(detail)\n".utf8))
+    }
+
     static func differentPixels(_ first: [UInt32], _ second: [UInt32]) -> Int {
         zip(first, second).lazy.filter { $0.0 != $0.1 }.count
+    }
+
+    static func matchesAwayPlayback(_ sample: [String: Any], expectsPiP: Bool) -> Bool {
+        guard sample["in_pip"] as? Bool == expectsPiP,
+              sample["entries"] as? Int == (expectsPiP ? 1 : 0),
+              sample["exits"] as? Int == 0 else { return false }
+        return expectsPiP ? sample["paused"] as? Bool == false : sample["visibility"] as? String == "hidden"
     }
 }
 
 extension Runtime {
+    private var pipFixtureRows: [Row] {
+        snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.today ?? []
+    }
+
+    var pipSeedRow: Row? {
+        pipFixtureRows.first { $0.id == browserCheckSeedID }
+    }
+
+    func pipAwayRow(_ fixtureURL: String) -> Row? {
+        pipFixtureRows.first { $0.url == fixtureURL + "#pip-away" }
+    }
+
     func pictureInPictureCheckTick(_ host: any ARWindowHostAPI) {
         func step(_ description: String) {
             PictureInPictureCheck.progress.record(phase: browserCheckPhase, attempts: browserCheckAttempts, step: description)
@@ -62,18 +114,40 @@ extension Runtime {
         if browserCheckPhase == 0 {
             step("waiting for seed row")
             guard let row = sliceRows.first(where: { $0.url != nil }) else { return }
+            pipMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDown, .leftMouseUp]) { [weak self] event in
+                guard let self, let probe = self.pipResults["probe"] as? [String: Any],
+                      let number = probe["window_number"] as? Int else { return event }
+                let target = event.cgEvent?.getIntegerValueField(.eventSourceUserData)
+                if event.windowNumber == number || target == Int64(number) {
+                    PictureInPictureCheck.trace("received type=\(event.type.rawValue) window=\(event.windowNumber) target=\(target ?? 0) location=\(event.locationInWindow)")
+                }
+                return event
+            }
             browserCheckSeedID = row.id
             advance()
             selectCheckSeed(row)
             return
         }
         if browserCheckPhase == 14 && ProcessInfo.processInfo.systemUptime >= pipRestoreDeadline {
-            finishBrowserCheck(ok: false, values: pipResults.merging(["error": "Restored PiP video did not show changing pixels within 10 seconds"]) { _, new in new })
+            let wait = PictureInPictureCheck.progress.failure()["step"] as? String ?? "unknown"
+            finishBrowserCheck(ok: false, values: pipResults.merging([
+                "error": "Restored PiP video did not show changing pixels within 10 seconds",
+                "restore_wait": wait
+            ]) { _, new in new })
             return
         }
         step("waiting for active seed tab")
-        guard let tabs = host.tabs() as? [any ARTabAPI],
-              let tab = tabs.first(where: { $0.itemId == browserCheckSeedID }) else { return }
+        let attempt = browserCheckAttempts
+        let tabs = host.tabs() as? [any ARTabAPI]
+        let seedTab = tabs?.first { $0.itemId == browserCheckSeedID }
+        if browserCheckPhase == 9 {
+            let active = tabs?.first { $0.itemId != nil && $0.itemId == host.activeItemId() }
+            let target = seedTab?.checkNavigationState()
+            let status = "seedItem=\(browserCheckSeedID ?? "-") seedLive=\(seedTab?.liveId ?? "-") activeLive=\(active?.liveId ?? "-") activeURL=\(active?.url ?? "-")"
+            let frame = "primaryFrame=\(target?["primary_frame"] ?? "-") frameURL=\(target?["frame_url"] ?? "-") visibility=\(target?["visibility"] ?? "-")"
+            FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) \(status) \(frame)\n".utf8))
+        }
+        guard let tabs, let tab = seedTab else { return }
         let onSeed = host.activeItemId() == browserCheckSeedID
         if browserCheckPhase < 9 && !onSeed { return }
         let variant = ProcessInfo.processInfo.environment["ARARAT_PIP_VARIANT"]
@@ -139,17 +213,14 @@ extension Runtime {
             let interval = first.map { ProcessInfo.processInfo.systemUptime - $0.capturedAt }
             step("waiting for second video frame")
             guard interval.map({ $0 >= 0.5 }) ?? true else { return false }
-            step("locating fixture screen")
-            guard let screen = tab.view?.window?.screen?.frame, let top = NSScreen.screens.first?.frame.maxY else { return false }
-            let screenBounds = CGRect(x: screen.minX, y: top - screen.maxY, width: screen.width, height: screen.height)
+            step("locating the PiP capture window and its screen")
+            guard let (window, screenBounds) = PictureInPictureCheck.captureTarget(probe: probe, windows: NSApp.windows) else { return false }
             let ownWindows = windows.filter { $0[kCGWindowOwnerPID as String] as? Int32 == pid }
             let rows = ownWindows.map { [$0[kCGWindowNumber as String], $0[kCGWindowLayer as String], $0[kCGWindowBounds as String]] }
             step("matching PiP window: opener=\(tab.liveId) probe=\(probe) windows(number,layer,bounds)=\(rows) screen=\(screenBounds)")
             guard var observation = PictureInPictureCheck.window(probe: probe, opener: tab.liveId, document: document,
                     windows: windows, pid: pid, screen: screenBounds),
                   let number = observation["window_number"] as? Int else { return false }
-            step("locating AppKit window \(number)")
-            guard let window = NSApp.windows.first(where: { $0.windowNumber == number }) else { return false }
             pipCapturing = true
             defer { pipCapturing = false }
             let screenshot = first == nil ? name : "\(name)-second"
@@ -191,19 +262,24 @@ extension Runtime {
                   let window = NSApp.windows.first(where: { $0.windowNumber == number }),
                   let top = NSScreen.screens.first?.frame.maxY else { return false }
             let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
-            let point = CGPoint(x: center.x, y: top - center.y)
-            guard NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == number else { return false }
-            switch pipResults["controls_step"] as? String {
-            case nil:
-                guard let move = WindowDragCheckState.mouseEvent(.mouseMoved, at: point) else { return false }
-                CheckWindowWait.postHID(move)
-                pipResults["controls_step"] = "pause"
-            case "pause", "resume":
-                guard let down = WindowDragCheckState.mouseEvent(.leftMouseDown, at: point),
-                      let up = WindowDragCheckState.mouseEvent(.leftMouseUp, at: point) else { return false }
-                CheckWindowWait.postHID(down)
-                CheckWindowWait.postHID(up)
-                pipResults["controls_step"] = pipResults["controls_step"] as? String == "pause" ? "wait-paused" : "wait-playing"
+            let controlStep = pipResults["controls_step"] as? String
+            step("waiting for PiP controls step: \(controlStep ?? "pause")")
+            let controls = probe["controls"] as? [[String: Any]] ?? []
+            let nextTrack = controls.first { $0["name"] as? String == "Next track" }?["enabled"] as? Bool
+            let state = "step=\(controlStep ?? "pause") window=\(number) drawn=\(controls.count) nextTrack=\(nextTrack.map(String.init) ?? "missing")"
+            if state != pipControlsTrace {
+                pipControlsTrace = state
+                PictureInPictureCheck.trace(state)
+            }
+            switch controlStep {
+            case nil, "resume":
+                let point = CGPoint(x: center.x, y: top - center.y)
+                guard PictureInPictureCheck.hasEnabledControl(at: point, probe: probe) else {
+                    _ = overlayInput(center, in: window, hover: true)
+                    return false
+                }
+                guard overlayInput(center, in: window) else { return false }
+                pipResults["controls_step"] = controlStep == nil ? "wait-paused" : "wait-playing"
             case "wait-paused", "wait-playing":
                 let paused = pipResults["controls_step"] as? String == "wait-paused"
                 guard browserCheckAttempts.isMultiple(of: 5) else { return false }
@@ -234,7 +310,16 @@ extension Runtime {
             case "click-nexttrack", "click-skipad", "click-caption-open", "click-caption-close":
                 let target = pipResults["controls_step"] as? String ?? ""
                 let name = target == "click-nexttrack" ? "Next track" : target == "click-skipad" ? "Skip Ad" : "Live Caption"
-                guard let control = (probe["controls"] as? [[String: Any]])?.first(where: { $0["name"] as? String == name }) else {
+                let originalBounds: CGRect?
+                if target == "click-caption-close" {
+                    let layout = pipResults["controls_layout"] as? [[String: Any]] ?? []
+                    guard let button = PictureInPictureCheck.control(named: name, in: layout) else { return false }
+                    originalBounds = PictureInPictureCheck.rect(button)
+                } else {
+                    originalBounds = nil
+                }
+                guard let control = PictureInPictureCheck.control(named: name, in: controls, matching: originalBounds),
+                      control["enabled"] as? Bool == true else {
                     _ = overlayInput(center, in: window, hover: true)
                     return false
                 }
@@ -253,10 +338,16 @@ extension Runtime {
                 }
             case "wait-caption-open", "wait-caption-close":
                 let open = pipResults["controls_step"] as? String == "wait-caption-open"
-                guard let next = (probe["controls"] as? [[String: Any]])?.first(where: { $0["name"] as? String == "Next track" }),
-                      next["enabled"] as? Bool == !open else { return false }
-                pipResults[open ? "caption_open_next_track" : "caption_closed_next_track"] = next
-                pipResults["controls_step"] = open ? "click-caption-close" : "done"
+                switch PictureInPictureCheck.captionTransition(controls: controls, opening: open) {
+                case .revealControls:
+                    _ = overlayInput(center, in: window, hover: true)
+                    return false
+                case .wait:
+                    return false
+                case .confirmed(let next):
+                    pipResults[open ? "caption_open_next_track" : "caption_closed_next_track"] = next
+                    pipResults["controls_step"] = open ? "click-caption-close" : "done"
+                }
             case "done": return true
             default: return false
             }
@@ -268,13 +359,29 @@ extension Runtime {
         }
         let away = tabs.contains { $0.itemId != nil && $0.itemId == host.activeItemId() && $0.url == url + "#pip-away" }
         func overlayInput(_ screenPoint: CGPoint, in window: NSWindow, hover: Bool = false) -> Bool {
-            guard let top = NSScreen.screens.first?.frame.maxY,
-                  NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
-            let point = CGPoint(x: screenPoint.x, y: top - screenPoint.y)
+            guard let top = NSScreen.screens.first?.frame.maxY else { return false }
+            let pointer = NSEvent.mouseLocation
+            var target = screenPoint
+            if hover && abs(target.x - pointer.x) < 1 && abs(target.y - pointer.y) < 1 {
+                target.x += 4
+            }
+            let hit = NSWindow.windowNumber(at: target, belowWindowWithWindowNumber: 0)
+            guard hit == window.windowNumber else {
+                if attempt.isMultiple(of: 5) {
+                    PictureInPictureCheck.trace("input blocked hover=\(hover) window=\(window.windowNumber) hit=\(hit) target=\(target)")
+                }
+                return false
+            }
+            let point = CGPoint(x: target.x, y: top - target.y)
+            let previous = hover ? CGPoint(x: pointer.x, y: top - pointer.y) : nil
             let types: [CGEventType] = hover ? [.mouseMoved] : [.leftMouseDown, .leftMouseUp]
-            let events = types.compactMap { WindowDragCheckState.mouseEvent($0, at: point) }
+            let events = types.compactMap { WindowDragCheckState.mouseEvent($0, at: point, from: previous) }
             guard events.count == types.count else { return false }
-            events.forEach(CheckWindowWait.postHID)
+            PictureInPictureCheck.trace("posting hover=\(hover) window=\(window.windowNumber) target=\(target)")
+            for event in events {
+                event.setIntegerValueField(.eventSourceUserData, value: Int64(window.windowNumber))
+                CheckWindowWait.postHID(event)
+            }
             return true
         }
         func typeKey(_ code: CGKeyCode, text: String? = nil) -> Bool {
@@ -336,7 +443,15 @@ extension Runtime {
                     self.pipResults["\(prefix)_latest"] = sample
                 }
             }
-            guard !inline, variant == nil || pipResults["playback_first"] != nil, tab.title == "video-playing", capture("video", document: false), checkVideoControls(), clickButton(y: 120) else { return }
+            guard !inline, variant == nil || pipResults["playback_first"] != nil, tab.title == "video-playing",
+                  capture("video", document: false), checkVideoControls() else { return }
+            if variant == nil {
+                host.checkNavigate(url + "#pip-away", disposition: "foreground")
+            } else {
+                step("looking up the existing #pip-away row")
+                guard let row = pipAwayRow(url) else { return }
+                selectCheckSeed(row)
+            }
             browserCheckPhase = 11
             return
         case 4:
@@ -358,7 +473,15 @@ extension Runtime {
             finishBrowserCheck(ok: true, values: pipResults)
             return
         case 9:
-            guard away else { return }
+            let seed = pipSeedRow
+            let elapsed = pipResults["away_at"] as? Double
+            let wait = elapsed.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+            FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) away=\(away) seconds=\(wait) poll=\(attempt.isMultiple(of: 5)) seedRow=\(seed != nil) windowProbe=\(probe)\n".utf8))
+            guard away else {
+                let active = tabs.first { $0.itemId == host.activeItemId() }
+                step("waiting for foreground #pip-away tab: seed=\(tab.liveId) active=\(active?.liveId ?? "-") url=\(active?.url ?? "-")")
+                return
+            }
             let now = ProcessInfo.processInfo.systemUptime
             if pipResults["away_at"] == nil { pipResults["away_at"] = now }
             if variant == "av" {
@@ -373,13 +496,14 @@ extension Runtime {
                 guard now - (pipResults["away_at"] as? Double ?? now) >= 6 else { return }
             }
             guard browserCheckAttempts.isMultiple(of: 5),
-                  let seed = sliceRows.first(where: { $0.id == browserCheckSeedID }) else { return }
+                  let seed else { return }
+            step("reading background playback from seed \(tab.liveId)")
+            FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) JS dispatched seed=\(tab.liveId)\n".utf8))
             tab.checkPipPlayback { [weak self] json in
-                guard let self, self.browserCheckPhase == 9,
-                      let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
-                      sample["paused"] as? Bool == false, sample["in_pip"] as? Bool == (variant == "av"),
-                      sample["entries"] as? Int == (variant == "av" ? 1 : 0), sample["exits"] as? Int == 0,
-                      variant == "av" || sample["visibility"] as? String == "hidden" else { return }
+                FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) JS completed seed=\(tab.liveId) result=\(json.isEmpty ? "no renderer result" : json)\n".utf8))
+                guard let self, self.browserCheckPhase == 9 else { return }
+                guard let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                      PictureInPictureCheck.matchesAwayPlayback(sample, expectsPiP: variant == "av") else { return }
                 self.pipResults["away_playback"] = sample
                 self.browserCheckPhase = 10
                 self.selectCheckSeed(seed)
@@ -398,7 +522,13 @@ extension Runtime {
             }
             return
         case 11...16:
-            guard away, let video = pipResults["video"] as? [String: Any],
+            guard away else {
+                let active = tabs.first { $0.itemId != nil && $0.itemId == host.activeItemId() }
+                step("waiting for foreground #pip-away tab: active=\(active?.url ?? "-") selection=\(checkSeedSelectionStage)")
+                return
+            }
+            step("waiting for the original video PiP window: probe=\(probe)")
+            guard let video = pipResults["video"] as? [String: Any],
                   let number = video["window_number"] as? Int, probe["window_number"] as? Int == number,
                   probe["opener"] as? String == tab.liveId,
                   let window = NSApp.windows.first(where: { $0.windowNumber == number }),
@@ -417,7 +547,16 @@ extension Runtime {
                 pipFirstVideoFrame = nil
                 pipRestoreDeadline = ProcessInfo.processInfo.systemUptime + 10
             case 14:
+                step("waiting for the PiP window to return to its original frame")
                 guard NSStringFromRect(frame) == pipResults["before_minimize"] as? String else { return }
+                if attempt.isMultiple(of: 5) {
+                    tab.checkPipPlayback { [weak self] json in
+                        guard let self, self.browserCheckPhase == 14,
+                              let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return }
+                        self.pipResults["restored_playback"] = sample
+                        PictureInPictureCheck.trace("restored playback \(json)")
+                    }
+                }
                 step("waiting for restored video without playback controls")
                 if frame.contains(NSEvent.mouseLocation) {
                     guard let top = NSScreen.screens.first?.frame.maxY else { return }

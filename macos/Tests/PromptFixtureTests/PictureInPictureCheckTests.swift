@@ -1,6 +1,19 @@
 import AppKit
+import AraratKit
 import Testing
 @testable import Ararat
+
+@Test func pictureInPictureDepartureAcceptsBackgroundPauseOnlyForSilentVideo() {
+    var silent: [String: Any] = ["visibility": "hidden", "paused": true, "in_pip": false, "entries": 0, "exits": 0]
+    #expect(PictureInPictureCheck.matchesAwayPlayback(silent, expectsPiP: false))
+    silent["entries"] = 1
+    #expect(!PictureInPictureCheck.matchesAwayPlayback(silent, expectsPiP: false))
+
+    var audible: [String: Any] = ["paused": true, "in_pip": true, "entries": 1, "exits": 0]
+    #expect(!PictureInPictureCheck.matchesAwayPlayback(audible, expectsPiP: true))
+    audible["paused"] = false
+    #expect(PictureInPictureCheck.matchesAwayPlayback(audible, expectsPiP: true))
+}
 
 @Test func pictureInPictureProbeRequiresMatchingWindowAndOpener() {
     let row: [String: Any] = [kCGWindowOwnerPID as String: Int32(123), kCGWindowNumber as String: 4,
@@ -56,4 +69,109 @@ import Testing
     #expect(failure["attempts"] as? Int == 97)
     #expect(failure["error"] as? String == "waiting for video-playing")
     #expect(JSONSerialization.isValidJSONObject(failure))
+}
+
+@Test @MainActor
+func pictureInPictureFindsTheNavigatedSeedWhileAnotherTabIsActive() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let runtime = Runtime(windowID: "pip-seed")
+    let session = WorkspaceSession()
+    _ = try EngineAdapter(path: directory.appendingPathComponent("workspace.sqlite").path, windowID: runtime.windowID,
+                          card: NSView(), seedSingleCheck: true, session: session)
+    let window = runtime.windowID
+    let url = "file:///tmp/pip-fixture/index.html?variant=video-only"
+    let (seed, snapshot) = try session.queue.sync {
+        let store = try #require(session.store)
+        let initial = store.snapshot(windowId: window)
+        let seed = try #require(Runtime.dialogSeedRows(initial).first)
+        _ = try store.setTabUrl(windowId: window, id: seed.id, url: url)
+        return (seed, try store.createTab(windowId: window, url: url + "#pip-away"))
+    }
+    runtime.browserCheckSeedID = seed.id
+    runtime.snapshot = snapshot
+    runtime.sliceRows = Runtime.dialogSeedRows(snapshot).filter { $0.url == seed.url }
+    #expect(runtime.sliceRows.isEmpty)
+    #expect(snapshot.selectedId != seed.id)
+    #expect(runtime.pipSeedRow?.id == seed.id)
+    #expect(runtime.pipSeedRow?.url == url)
+}
+
+@Test func pictureInPictureRequiresTheDrawnPlaybackButtonBeforeClicking() {
+    let center = CGPoint(x: 311, y: 175)
+    let playback: [String: Any] = ["x": 281, "y": 145, "width": 60, "height": 60, "enabled": true]
+    let side = playback.merging(["x": 200]) { _, new in new }
+    let disabled = playback.merging(["enabled": false]) { _, new in new }
+    #expect(!PictureInPictureCheck.hasEnabledControl(at: center, probe: ["controls": []]))
+    #expect(!PictureInPictureCheck.hasEnabledControl(at: center, probe: ["controls": [side, disabled]]))
+    #expect(PictureInPictureCheck.hasEnabledControl(at: center, probe: ["controls": [side, playback]]))
+}
+
+@Test func pictureInPictureRevealsHiddenControlsWhileWaitingForCaptionClose() {
+    let disabled: [String: Any] = ["name": "Next track", "enabled": false]
+    let enabled: [String: Any] = ["name": "Next track", "enabled": true]
+    guard case .revealControls = PictureInPictureCheck.captionTransition(controls: [], opening: false),
+          case .wait = PictureInPictureCheck.captionTransition(controls: [disabled], opening: false),
+          case .confirmed(let closed) = PictureInPictureCheck.captionTransition(controls: [enabled], opening: false),
+          case .confirmed(let opened) = PictureInPictureCheck.captionTransition(controls: [disabled], opening: true) else {
+        Issue.record("Hidden controls must be revealed before checking the caption transition")
+        return
+    }
+    #expect(closed["enabled"] as? Bool == true)
+    #expect(opened["enabled"] as? Bool == false)
+}
+
+@Test func pictureInPictureClosesTheCaptionDialogWithTheOriginalButton() throws {
+    let button: [String: Any] = ["name": "Live Caption", "x": 1861, "y": 562, "width": 28, "height": 28]
+    let toggle = button.merging(["x": 1842, "y": 444]) { _, new in new }
+    let bounds = PictureInPictureCheck.rect(button)
+    let selected = try #require(PictureInPictureCheck.control(named: "Live Caption", in: [toggle, button], matching: bounds))
+    #expect(PictureInPictureCheck.rect(selected) == bounds)
+    #expect(PictureInPictureCheck.control(named: "Live Caption", in: [toggle], matching: bounds) == nil)
+}
+
+@Test @MainActor
+func pictureInPictureReusesTheExistingAwayTabAfterReturningToTheOpener() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let runtime = Runtime(windowID: "pip-away")
+    let session = WorkspaceSession()
+    let window = runtime.windowID
+    _ = try EngineAdapter(path: directory.appendingPathComponent("workspace.sqlite").path, windowID: window,
+                          card: NSView(), seedSingleCheck: true, session: session)
+    let url = "file:///tmp/pip-fixture/index.html?variant=video-only"
+    let (opener, away, snapshot) = try session.queue.sync {
+        let store = try #require(session.store)
+        let opener = try #require(store.createTab(windowId: window, url: url).selectedId)
+        let away = try #require(store.createTab(windowId: window, url: url + "#pip-away").selectedId)
+        _ = try store.createTab(windowId: window, url: url + "#other")
+        return (opener, away, try store.selectItem(windowId: window, id: opener))
+    }
+    runtime.snapshot = snapshot
+    #expect(snapshot.selectedId == opener)
+    let row = try #require(runtime.pipAwayRow(url))
+    #expect(row.id == away)
+    #expect(runtime.pipAwayRow(url + "&wrong") == nil)
+    let selected = try session.queue.sync { try #require(session.store).selectItem(windowId: window, id: row.id) }
+    #expect(selected.selectedId == away)
+    #expect(Set(selected.spaces.flatMap(\.today).map(\.id)) == Set(snapshot.spaces.flatMap(\.today).map(\.id)))
+}
+
+@Test @MainActor
+func pictureInPictureCapturesTheOverlayWhenTheOpenerHasNoWindow() throws {
+    _ = NSApplication.shared
+    let screen = try #require(NSScreen.screens.first)
+    let frame = CGRect(x: screen.frame.midX, y: screen.frame.midY, width: 150, height: 100)
+    let overlay = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
+    overlay.isReleasedWhenClosed = false
+    defer { overlay.close() }
+    let opener = NSView()
+    #expect(opener.window == nil)
+    let probe: [String: Any] = ["window_number": overlay.windowNumber]
+    let target = try #require(PictureInPictureCheck.captureTarget(probe: probe, windows: [overlay]))
+    #expect(target.window === overlay)
+    #expect(target.screenBounds == CGRect(origin: .zero, size: screen.frame.size))
+    #expect(PictureInPictureCheck.captureTarget(probe: probe, windows: []) == nil)
 }
