@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+. "$(dirname -- "$0")/../env.sh"
+
+out="$ARARAT_SRC_DIR/out/Ararat"
+stage="$(mktemp -d "${TMPDIR%/}/ararat-translate-test.XXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+mkdir -p "$stage/src/out/Ararat"
+cd -- "$stage/src/out/Ararat"
+cp -R -- "$out/browser_tests" "$out/browser_tests.pak" "$out/Libraries" \
+  "$out/Chromium.app" "$out/icudtl.dat" "$out/snapshot_blob.bin" \
+  "$out/v8_context_snapshot.arm64.bin" .
+ln -s "Chromium.app/Contents/Frameworks/Chromium Framework.framework" "Chromium Framework.framework"
+cd ../..
+ln -s "$ARARAT_SRC_DIR/chrome" "$ARARAT_SRC_DIR/content" "$ARARAT_SRC_DIR/net" .
+out/Ararat/browser_tests \
+  --gtest_filter=TranslateFrameBinderBrowserTest.DelayedLanguageAcrossDocuments \
+  --test-launcher-retry-limit=0 "$@"
