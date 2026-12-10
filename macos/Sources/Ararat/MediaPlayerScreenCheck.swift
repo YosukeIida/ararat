@@ -10,6 +10,10 @@ extension Runtime {
         Self.mediaProgress.record(phase: browserCheckPhase, attempts: browserCheckAttempts, step: step)
     }
 
+    func mediaFixtureRow(_ item: String) -> Row? {
+        snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.today.first { $0.id == item }
+    }
+
     func mediaScreenTick(_ host: (any ARWindowHostAPI)?) {
         guard browserCheckPhase == 0 else { return }
         guard let host else { mediaStep("waiting for window host"); return }
@@ -95,7 +99,7 @@ extension Runtime {
                 adapter.mediaSessions.first { $0.live == tab.liveId }
             }
             @MainActor func select(_ tab: any ARTabAPI) async throws {
-                guard let item = tab.itemId, let row = sliceRows.first(where: { $0.id == item }) else { throw failure("missing fixture row") }
+                guard let item = tab.itemId, let row = mediaFixtureRow(item) else { throw failure("missing fixture row") }
                 selectCheckSeed(row)
                 try await expect("selected " + tab.url) {
                     host.activeItemId() == item && snapshot.selectedId == item && keyWindowReady()

@@ -108,6 +108,27 @@ func checkSeedSelectionCommitsTheRequestedVisibleRow() async throws {
 }
 
 @Test @MainActor
+func mediaScreenCheckFindsNewFixtureTabsInTheShownSpace() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let runtime = Runtime(windowID: "media-fixture-rows")
+    let session = WorkspaceSession()
+    _ = try EngineAdapter(path: directory.appendingPathComponent("workspace.sqlite").path, windowID: runtime.windowID, card: NSView(), seedProfiles: true, session: session)
+    let workspace = WorkspaceAdapter(windowID: runtime.windowID, session: session)
+    let initial = try await splitValue { workspace.snapshot(completion: $0) }
+    let seed = try #require(initial.spaces.first { $0.id == initial.shownSpaceId }?.today.first)
+    runtime.sliceRows = [seed]
+    for variant in ["video-only", "av", "av&document-handler"] {
+        let url = "file:///tmp/media-session.html?screen&" + variant
+        let opened = try await splitValue { workspace.createTab(url: url, completion: $0) }.snapshot
+        let item = try #require(opened.selectedId)
+        runtime.snapshot = try await splitValue { workspace.select(id: seed.id, completion: $0) }
+        #expect(runtime.mediaFixtureRow(item)?.url == url)
+    }
+}
+
+@Test @MainActor
 func multipleQuitUsesCapturedSeedWithCombinedProfileAndSingleCheck() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
