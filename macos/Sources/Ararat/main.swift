@@ -70,7 +70,7 @@ if CommandLine.arguments.contains(PeekCheck.reduceMotionArgument), !PeekCheck.is
   fail("\(PeekCheck.reduceMotionArgument) requires --ararat-check=peek")
 }
 
-if CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=tab-switcher"].contains($0) }) {
+if CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-check=peek", "--ararat-screen=translation", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=tab-switcher"].contains($0) }) {
   let args = CommandLine.arguments
   let focusedPeek = PeekCheck.isFocused(args)
   let temporary = [NSTemporaryDirectory(), "/tmp"].map { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().path + "/" }
@@ -549,6 +549,11 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
 
 @MainActor
 final class Runtime: NSObject, NSMenuItemValidation {
+  var translationOfferKey: [String] = []
+  var translationOfferTask: Task<Void, Never>?
+  var translationTargets: [Locale.Language] = []
+  var translationScreen: TranslationScreenCheck?
+  var translations = [String: WindowPageTranslation]()
   let clearUndo = ClearUndo()
   let quitConfirmation = QuitConfirmationPanel()
   var windowID: String
@@ -1408,6 +1413,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       if screenName == "split-focus" { browserCheckMode = "screen-split-focus" }
       if screenName == "split-commands" { browserCheckMode = "screen-split-commands" }
       if screenName == "header" { browserCheckMode = "screen-header" }
+      if screenName == "translation" { browserCheckMode = "screen-translation" }
       if screenName == "urlfield" { browserCheckMode = "screen-urlfield" }
       if screenName == "site-controls" { browserCheckMode = "screen-site-controls" }
       if screenName == "ext-actions" { browserCheckMode = "screen-ext-actions" }
@@ -1419,7 +1425,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       // U27a: one launch per settings pane, plus the frame and the search. The argument
       // (`settings-tabs`) becomes the check mode every family uses (`screen-settings-tabs`).
       if let screenName, let mode = SettingsScreenCheck.Mode.screenMode(screenName) { browserCheckMode = mode.checkMode }
-      if passwordsTouchIDScreen || passwordPromptScreen || ["permissions", "dialogs", "protocol", "autofill", "keyboard", "commandbar", "downloads", "download-close", "errorpages", "toasts", "split-focus", "split-commands", "sidebar-rows", "header", "urlfield", "private-downloads", "little-window", "folder-upload"].contains(checkName ?? "") || screenName == "prompts" || screenName == "dialogs" || screenName == "keyboard" || screenName == "commandbar" || screenName == "tab-switcher" || screenName == "downloads" || screenName == "errorpages" || screenName == "toasts" || screenName == "sidebar-rows" || screenName == "split-focus" || screenName == "split-commands" || screenName == "header" || screenName == "urlfield" || screenName == "little-window" || screenName == "folder-upload" {
+      if passwordsTouchIDScreen || passwordPromptScreen || ["permissions", "dialogs", "protocol", "autofill", "keyboard", "commandbar", "downloads", "download-close", "errorpages", "toasts", "split-focus", "split-commands", "sidebar-rows", "header", "urlfield", "private-downloads", "little-window", "folder-upload"].contains(checkName ?? "") || screenName == "prompts" || screenName == "dialogs" || screenName == "keyboard" || screenName == "commandbar" || screenName == "tab-switcher" || screenName == "downloads" || screenName == "errorpages" || screenName == "toasts" || screenName == "sidebar-rows" || screenName == "split-focus" || screenName == "split-commands" || screenName == "header" || screenName == "urlfield" || screenName == "little-window" || screenName == "folder-upload" || screenName == "translation" {
         let fixture = try PromptFixtureServer(tracePasswordPrompt: passwordPromptScreen)
         promptFixture = fixture
         fixture.start { [weak self] result in
@@ -1724,6 +1730,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
       else { _ = host?.runCommand(command) }
     }
     container.header.siteDomain = { [weak host] in host?.currentSiteDomain() }
+    NotificationCenter.default.addObserver(self, selector: #selector(translationRulesChanged), name: .translationSiteRuleChanged, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(refreshTranslationModels), name: NSApplication.didBecomeActiveNotification, object: nil)
     sidebar.onSiteControls = { [weak self, weak container] rect in
       guard let self, let container else { return }
       self.showSiteControls(rect, in: container)
@@ -2010,7 +2018,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if reopening {
       if quitMode == nil || quitMode == "screen-quit" { host.window().makeKeyAndOrderFront(nil) }
     } else if browserCheckMode != nil && !passwordPromptScreen {
-      if isWebStoreCheck || browserCheckMode == "screen-pip" || browserCheckMode == PeekCheck.mode || browserCheckMode == ArcDataImportCheck.mode || browserCheckMode == ArcFaviconCheck.mode || browserCheckMode == "atc-routing" || browserCheckMode == "sidebar-rows" || browserCheckMode == "folder-empty" || browserCheckMode == "today" || browserCheckMode == "space-name" || browserCheckMode == "screen-links" || browserCheckMode == "screen-profiles" || browserCheckMode == "screen-prompts" || browserCheckMode == "screen-dialogs" || browserCheckMode == "screen-devtools" || browserCheckMode == "screen-extensions" || browserCheckMode == "screen-fullscreen" || browserCheckMode == "screen-keyboard" || browserCheckMode == "screen-organize" || browserCheckMode == "screen-look" || browserCheckMode == "look" || browserCheckMode == "screen-space-wheel-motion" || browserCheckMode == "screen-dock" || browserCheckMode == "screen-commandbar" || browserCheckMode == "screen-tab-switcher" || browserCheckMode == "screen-sidebar-rows" || browserCheckMode == "screen-folder-empty" || browserCheckMode == "screen-today" || browserCheckMode == "screen-space-name" || browserCheckMode == "screen-errorpages" || browserCheckMode == "downloads" || browserCheckMode == "screen-downloads" || browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "private-window" || browserCheckMode == "screen-private-window" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus" || browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands" || browserCheckMode == "header" || browserCheckMode == "screen-header" || browserCheckMode == "urlfield" || browserCheckMode == "screen-urlfield" || browserCheckMode == "site-controls" || browserCheckMode == "screen-site-controls" || browserCheckMode == "ext-actions" || browserCheckMode == "screen-ext-actions" || browserCheckMode == "little-window" || browserCheckMode == "screen-little-window" || browserCheckMode == "window-drag" || browserCheckMode == "screen-window-drag" || browserCheckMode == "create-space" || browserCheckMode == "screen-create-space" || browserCheckMode == "folder-upload" || browserCheckMode == "screen-folder-upload" || liveBatchCheckActive || browserCheckMode == "private-isolation" || browserCheckMode == "private-downloads" || SettingsScreenCheck.Mode.mode(browserCheckMode ?? "") != nil {
+      if isWebStoreCheck || browserCheckMode == "screen-pip" || browserCheckMode == PeekCheck.mode || browserCheckMode == ArcDataImportCheck.mode || browserCheckMode == ArcFaviconCheck.mode || browserCheckMode == "atc-routing" || browserCheckMode == "sidebar-rows" || browserCheckMode == "folder-empty" || browserCheckMode == "today" || browserCheckMode == "space-name" || browserCheckMode == "screen-links" || browserCheckMode == "screen-profiles" || browserCheckMode == "screen-prompts" || browserCheckMode == "screen-dialogs" || browserCheckMode == "screen-devtools" || browserCheckMode == "screen-extensions" || browserCheckMode == "screen-fullscreen" || browserCheckMode == "screen-keyboard" || browserCheckMode == "screen-organize" || browserCheckMode == "screen-look" || browserCheckMode == "look" || browserCheckMode == "screen-space-wheel-motion" || browserCheckMode == "screen-dock" || browserCheckMode == "screen-commandbar" || browserCheckMode == "screen-tab-switcher" || browserCheckMode == "screen-sidebar-rows" || browserCheckMode == "screen-folder-empty" || browserCheckMode == "screen-today" || browserCheckMode == "screen-space-name" || browserCheckMode == "screen-errorpages" || browserCheckMode == "downloads" || browserCheckMode == "screen-downloads" || browserCheckMode == "toasts" || browserCheckMode == "screen-toasts" || browserCheckMode == "private-window" || browserCheckMode == "screen-private-window" || browserCheckMode == "split-focus" || browserCheckMode == "screen-split-focus" || browserCheckMode == "split-commands" || browserCheckMode == "screen-split-commands" || browserCheckMode == "header" || browserCheckMode == "screen-header" || browserCheckMode == "urlfield" || browserCheckMode == "screen-translation" || browserCheckMode == "screen-urlfield" || browserCheckMode == "site-controls" || browserCheckMode == "screen-site-controls" || browserCheckMode == "ext-actions" || browserCheckMode == "screen-ext-actions" || browserCheckMode == "little-window" || browserCheckMode == "screen-little-window" || browserCheckMode == "window-drag" || browserCheckMode == "screen-window-drag" || browserCheckMode == "create-space" || browserCheckMode == "screen-create-space" || browserCheckMode == "folder-upload" || browserCheckMode == "screen-folder-upload" || liveBatchCheckActive || browserCheckMode == "private-isolation" || browserCheckMode == "private-downloads" || SettingsScreenCheck.Mode.mode(browserCheckMode ?? "") != nil {
         if browserCheckMode == "screen-fullscreen" {
           let window = host.window()
           for (name, object) in [(NSApplication.didBecomeActiveNotification, NSApp as AnyObject), (NSApplication.didResignActiveNotification, NSApp as AnyObject), (NSWindow.didBecomeKeyNotification, window as AnyObject), (NSWindow.didResignKeyNotification, window as AnyObject), (NSWindow.willEnterFullScreenNotification, window as AnyObject), (NSWindow.willExitFullScreenNotification, window as AnyObject), (NSWindow.didExitFullScreenNotification, window as AnyObject)] {
@@ -2131,6 +2139,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
       DispatchQueue.main.async { [weak self, weak weakHost] in
         guard let self, let weakHost, (self.host as AnyObject?) === weakHost else { return }
+        self.translations.values.forEach { $0.restore() }
+        self.translations.removeAll()
         self.host = nil
         self.root?.children.removeAll { $0 === self }
         // The last window of an OTR profile releases its workspace here (a cancelled close
@@ -2238,6 +2248,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func updatePageVisibility(_ snapshot: WorkspaceSnapshot) {
+    refreshTranslationOffer()
+    for (live, translation) in translations where !translation.isCurrentDocument {
+      translation.restore()
+      translations.removeValue(forKey: live)
+    }
     if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-measure=") }) {
       host?.setWorkspacePageHidden(false)
       return
@@ -3686,6 +3701,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       bindings: keyBindings?.bindings ?? [], highlight: spaceAccent)
     commandPresenter = presenter
     refreshPasswordOfferCommand(focusedPasswordOffer())
+    let translate = pageTranslationCommand(presenter: presenter, host: host)
     presenter.onClose = { [weak self, weak presenter] in
       if self?.commandPresenter === presenter { self?.commandPresenter = nil }
     }
@@ -3731,6 +3747,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
           workspace.openFolder(id: id) { [weak self] in self?.showResult($0) }
         }
       case .command(let id):
+        if id == "translate_page" || id == "show_original" {
+          translate?(id)
+          return
+        }
         if id == CommandBarController.passwordOfferCommand {
           self.reopenCommandPasswordOffer?()
           return
@@ -4635,9 +4655,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "screen-tab-switcher", let check = tabSwitcherScreenCheck {
       timeoutValues.merge(check.result()) { _, new in new }
     }
-    let limit = mode == "screen-pip" ? 1500 : [PeekCheck.mode, "screen-tab-switcher", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
+    let limit = mode == "screen-pip" ? 1500 : ["screen-translation", PeekCheck.mode, "screen-tab-switcher", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
+      if mode == "screen-translation", let check = translationScreen {
+        timeoutValues.merge(check.waitEvidence) { _, new in new }
+      }
       if mode == "errorpages" || mode == "screen-errorpages" {
         timeoutValues.merge(["phase": browserCheckPhase, "conditions": errorPageConditions,
           "failed_conditions": errorPageConditionNames.filter { errorPageConditions[$0] != true },
@@ -4838,6 +4861,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "split-focus" || mode == "screen-split-focus" { splitFocusCheckTick(host, screen: mode == "screen-split-focus"); return }
     if mode == "split-commands" || mode == "screen-split-commands" { splitCommandsCheckTick(host, screen: mode == "screen-split-commands"); return }
     if mode == "header" || mode == "screen-header" { headerCheckTick(host, screen: mode == "screen-header"); return }
+    if mode == "screen-translation" { translationScreenTick(host); return }
     if mode == "urlfield" || mode == "screen-urlfield" { urlFieldCheckTick(host, screen: mode == "screen-urlfield"); return }
     if mode == "site-controls" || mode == "screen-site-controls" { siteControlsCheckTick(host, screen: mode == "screen-site-controls"); return }
     if mode == "window-drag" || mode == "screen-window-drag" { windowDragCheckTick(host, screen: mode == "screen-window-drag"); return }
@@ -11325,6 +11349,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if let host { captureCheckState(host) }
     }
     if let windowCloseObserver { NotificationCenter.default.removeObserver(windowCloseObserver) }
+    translations.values.forEach { $0.restore() }
+    translations.removeAll()
     adapter?.shutdown()
     host?.close()
     host = nil
@@ -11472,7 +11498,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : name == "pip" ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == "translation" ? 240 : name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : name == "pip" ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {

@@ -538,6 +538,10 @@ final class PromptFixtureServer {
           status = "200 OK"; headers = ""; body = Self.dialogsPage
         case "/protocol":
           status = "200 OK"; headers = ""; body = "<!doctype html><title>Protocol fixture</title>"
+        case "/translation":
+          status = "200 OK"; headers = "Cache-Control: no-store\r\n"
+          let lang = URLComponents(string: target)?.queryItems?.first(where: { $0.name == "lang" })?.value ?? "fr"
+          body = Self.translationFixture(language: lang)
         case "/keyboard":
           status = "200 OK"; headers = ""; body = Self.keyboardPage
         case "/split-keyboard":
@@ -652,6 +656,42 @@ final class PromptFixtureServer {
     window.runPrompt = key => { const value = prompt('Prompt'); result[key] = value === null ? 'null' : value; };
     </script>
     """
+
+  static func translationFixture(language: String) -> String {
+    let lang = language.utf8.count <= 64 && language.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } ? language : "fr"
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: lang)
+    let months = formatter.monthSymbols.joined(separator: ", ")
+    return """
+    <!doctype html><html lang="\(lang)"><meta charset="utf-8"><title>translation-ready</title>
+    <style>body{font:24px system-ui}input{position:fixed;right:8px;top:8px}</style>
+    <article><p id="topText">\(months)</p><a href="#below">\(months)</a>
+    <input value="fixture input" autofocus><div style="height:200vh"></div><p id="below">\(months)</p></article>
+    <script>
+    const article = document.querySelector('article'), input = document.querySelector('input');
+    const topText = document.querySelector('#topText'), below = document.querySelector('#below');
+    const marker = new URL(location.href).searchParams.get('private');
+    if (marker) { topText.append(' ' + marker); below.append(' ' + marker); }
+    const link = document.querySelector('a'), original = article.innerHTML, text = below.textContent;
+    let y, clicked = false;
+    link.addEventListener('click', () => { clicked = true; });
+    addEventListener('hashchange', () => { if (location.hash === '#follow') link.click(); });
+    function frame() {
+      if (document.title === 'translation-ready' && topText.textContent !== text && below.textContent === text &&
+          topText.getBoundingClientRect().bottom > 0) document.title = 'translation-drawn';
+      if (document.title === 'translation-drawn' && clicked && location.hash === '#below' &&
+          below.textContent !== text && below.getBoundingClientRect().top < innerHeight) {
+        input.focus({preventScroll:true}); y = scrollY; document.title = 'translation-below';
+      }
+      if (document.title === 'translation-below' && article.innerHTML === original && document.activeElement === input &&
+          scrollY === y && y > 0 && input.value === 'fixture input' && link === document.querySelector('a'))
+        document.title = 'translation-restored';
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+    </script>
+    """
+  }
 
   private static let keyboardPage = """
     <!doctype html><title>Keyboard fixture</title>

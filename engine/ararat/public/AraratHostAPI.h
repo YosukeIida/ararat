@@ -113,6 +113,16 @@ typedef struct {
 @end
 
 @protocol ARTabAPI <ARCheckPageAPI>
+@property(nonatomic, readonly) BOOL translationSuppressed;
+@property(nonatomic, readonly, nullable) NSString* translationDocument;
+@property(nonatomic, readonly, nullable) NSString* translationSourceLanguage;
+- (void)beginTranslation:(NSString*)generation document:(NSString*)document source:(NSString*)source
+              completion:(void (^)(BOOL started))completion NS_SWIFT_NAME(beginTranslation(_:document:source:completion:));
+- (void)takeTranslationBatch:(NSString*)generation completion:(void (^)(NSString* _Nullable json))completion
+    NS_SWIFT_NAME(takeTranslationBatch(_:completion:));
+- (void)applyTranslation:(NSString*)generation request:(NSString*)request text:(NSString*)text
+              completion:(void (^)(BOOL applied))completion NS_SWIFT_NAME(applyTranslation(_:request:text:completion:));
+- (void)restoreTranslation:(NSString*)generation;
 @property(nonatomic, readonly, copy) NSString* liveId;
 @property(nonatomic, copy, nullable) NSString* itemId;
 @property(nonatomic, readonly, copy) NSString* title;
