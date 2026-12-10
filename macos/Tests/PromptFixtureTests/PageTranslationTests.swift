@@ -1,4 +1,7 @@
+import AppKit
+import AraratEngineAPI
 import Foundation
+import ObjectiveC.runtime
 import Testing
 import Translation
 @testable import Ararat
@@ -77,5 +80,111 @@ extension PageTranslationTests {
         #expect(Runtime.readableLanguage(.init(identifier: "fr-CA"), preferred: ["en", "fr-FR"]))
         #expect(!Runtime.readableLanguage(.init(identifier: "zh-Hant"), preferred: ["zh-Hans"]))
         #expect(!Runtime.readableLanguage(.init(identifier: "de"), preferred: []))
+    }
+}
+
+@MainActor
+private final class DelayedTranslationTab: NSObject {
+    @objc var translationDocument: String? = "first"
+    var begin: ((Bool) -> Void)?
+    var take: ((String?) -> Void)?
+    var restored: [String] = []
+    var applied: [String] = []
+    var onApply: (() -> Void)?
+    var holdApply = false
+    var appliedReply: ((Bool) -> Void)?
+
+    @objc(beginTranslation:document:source:completion:)
+    func beginTranslation(_ generation: String, document: String, source: String, completion: @escaping (Bool) -> Void) {
+        begin = completion
+    }
+
+    @objc(takeTranslationBatch:completion:)
+    func takeTranslationBatch(_ generation: String, completion: @escaping (String?) -> Void) {
+        take = completion
+    }
+
+    @objc(applyTranslation:request:text:completion:)
+    func applyTranslation(_ generation: String, request: String, text: String, completion: @escaping (Bool) -> Void) {
+        applied.append(request)
+        onApply?()
+        if holdApply { appliedReply = completion } else { completion(true) }
+    }
+
+    @objc func restoreTranslation(_ generation: String) { restored.append(generation) }
+
+    var api: any ARTabAPI {
+        class_addProtocol(Self.self, objc_getProtocol("ARTabAPI")!)
+        return self as! any ARTabAPI
+    }
+}
+
+extension PageTranslationTests {
+    private func waitFor(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(condition())
+    }
+
+    @Test func switchDuringBeginReleasesStartedGeneration() async throws {
+        let tab = DelayedTranslationTab(), translation = WindowPageTranslation(), view = NSView()
+        var visible = true
+        translation.start(tab: tab.api, in: view, source: "fr", target: .init(identifier: "en"),
+                          privateWindow: false, fixtureTranslation: true) { visible }
+        try await waitFor { tab.begin != nil }
+        let generation = translation.progress.generation.uuidString
+        visible = false
+        tab.begin?(true)
+        try await waitFor { translation.progress.state == .cancelled }
+        #expect(tab.restored.contains(generation))
+    }
+
+    @Test func switchDuringFetchKeepsIDsUntilVisible() async throws {
+        let tab = DelayedTranslationTab(), translation = WindowPageTranslation(), view = NSView()
+        var visible = true
+        translation.start(tab: tab.api, in: view, source: "fr", target: .init(identifier: "en"),
+                          privateWindow: false, fixtureTranslation: true) { visible }
+        try await waitFor { tab.begin != nil }
+        tab.begin?(true)
+        try await waitFor { tab.take != nil }
+        visible = false
+        tab.take?("[{\"id\":\"1\",\"text\":\"a\"}]")
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(tab.applied.isEmpty)
+        visible = true
+        tab.onApply = { tab.translationDocument = nil }
+        try await waitFor { tab.applied == ["1"] }
+    }
+
+    @Test func oldBatchCannotReachReplacementDocumentOrClosedTab() async throws {
+        for destination: String? in ["new-document-at-same-url", nil] {
+            let tab = DelayedTranslationTab(), translation = WindowPageTranslation(), view = NSView()
+            translation.start(tab: tab.api, in: view, source: "fr", target: .init(identifier: "en"),
+                              privateWindow: false, fixtureTranslation: true) { true }
+            try await waitFor { tab.begin != nil }
+            tab.begin?(true)
+            try await waitFor { tab.take != nil }
+            tab.translationDocument = destination
+            tab.take?("[{\"id\":\"old\",\"text\":\"old\"}]")
+            try await waitFor { translation.progress.state == .cancelled }
+            #expect(tab.applied.isEmpty)
+        }
+    }
+
+    @Test func closingATabWhileApplyingDropsRemainingResponses() async throws {
+        let tab = DelayedTranslationTab(), translation = WindowPageTranslation(), view = NSView()
+        tab.holdApply = true
+        translation.start(tab: tab.api, in: view, source: "fr", target: .init(identifier: "en"),
+                          privateWindow: false, fixtureTranslation: true) { true }
+        try await waitFor { tab.begin != nil }
+        tab.begin?(true)
+        try await waitFor { tab.take != nil }
+        tab.take?(#"[{"id":"1","text":"a"},{"id":"2","text":"b"}]"#)
+        try await waitFor { tab.appliedReply != nil }
+        tab.translationDocument = nil
+        tab.holdApply = false
+        tab.appliedReply?(false)
+        try await waitFor { translation.progress.state == .cancelled }
+        #expect(tab.applied == ["1"])
     }
 }

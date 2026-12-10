@@ -135,7 +135,11 @@ final class WindowPageTranslation {
                 let started = await withCheckedContinuation { continuation in
                     tab.beginTranslation(id.uuidString, document: document, source: source) { continuation.resume(returning: $0) }
                 }
-                guard self.progress.generation == id, started, visible(), tab.translationDocument == document else { throw CancellationError() }
+                guard started else { throw CancellationError() }
+                guard !Task.isCancelled, self.progress.generation == id, visible(), tab.translationDocument == document else {
+                    tab.restoreTranslation(id.uuidString)
+                    throw CancellationError()
+                }
                 if fixtureTranslation {
                     await self.run(nil, id: id, source: language, target: target, privateWindow: privateWindow, visible: visible)
                     return
@@ -157,13 +161,20 @@ final class WindowPageTranslation {
     private func run(_ session: TranslationSession?, id: UUID, source: Locale.Language, target: Locale.Language,
                      privateWindow: Bool, visible: () -> Bool) async {
         guard let tab, let document else { return }
+        func checkDocument() throws {
+            try Task.checkCancellation()
+            guard progress.generation == id, tab.translationDocument == document else { throw CancellationError() }
+        }
+        func waitForVisibleTab() async throws {
+            try checkDocument()
+            while !visible() {
+                try await Task.sleep(for: .milliseconds(100))
+                try checkDocument()
+            }
+        }
         do {
-            while progress.generation == id, tab.translationDocument == document {
-                try Task.checkCancellation()
-                guard visible() else {
-                    try await Task.sleep(for: .milliseconds(500))
-                    continue
-                }
+            while true {
+                try await waitForVisibleTab()
                 let json: String? = await withCheckedContinuation { continuation in
                     tab.takeTranslationBatch(id.uuidString) { continuation.resume(returning: $0) }
                 }
@@ -173,9 +184,14 @@ final class WindowPageTranslation {
                     try await Task.sleep(for: .milliseconds(500))
                     continue
                 }
-                if privateWindow && session != nil {
-                    try PageTranslation.check(await LanguageAvailability().status(from: source, to: target), privateWindow: true)
-                }
+                repeat {
+                    try await waitForVisibleTab()
+                    if privateWindow && session != nil {
+                        let status = await LanguageAvailability().status(from: source, to: target)
+                        try checkDocument()
+                        try PageTranslation.check(status, privateWindow: true)
+                    }
+                } while !visible()
                 try await progress.batch(rows, generation: id) { rows, receive in
                     guard let session else {
                         for row in rows { await receive(row.id, "Fixture " + row.text) }
@@ -187,12 +203,12 @@ final class WindowPageTranslation {
                         if let key = response.clientIdentifier { await receive(key, response.targetText) }
                     }
                 } apply: { key, text in
-                    await withCheckedContinuation { continuation in
+                    guard tab.translationDocument == document else { return false }
+                    return await withCheckedContinuation { continuation in
                         tab.applyTranslation(id.uuidString, request: key, text: text) { continuation.resume(returning: $0) }
                     }
                 }
             }
-            throw CancellationError()
         } catch {
             progress.fail(error, generation: id)
         }

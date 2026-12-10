@@ -64,8 +64,19 @@ uR"JS((generation, source) => {
       node.data = record.original;
   }
   const observer = new MutationObserver(mutations => {
+    const positions = new Map();
+    function recheck(node) {
+      const record = records.get(node);
+      if (record && !eligible(node)) {
+        if (record.applied !== null) rememberScroll(node, positions);
+        restoreNode(node, record);
+        forget(node);
+      }
+      changed(node);
+    }
     for (const m of mutations) {
       if (m.type === 'characterData') changed(m.target);
+      if (m.type === 'attributes') visit(m.target, recheck);
       for (const n of m.removedNodes) {
         if (document.body?.contains(n)) continue;
         visit(n, node => {
@@ -73,8 +84,9 @@ uR"JS((generation, source) => {
           forget(node);
         });
       }
-      for (const n of m.addedNodes) visit(n, changed);
+      for (const n of m.addedNodes) visit(n, recheck);
     }
+    resetScroll(positions);
     dirty = true;
   });
   function refresh() { dirty = true; }
