@@ -759,7 +759,10 @@ final class ProfileDeleteCheck {
 
     private func outcome(_ expected: ProfileDeletion.State) async throws {
         try await wait("deletion outcome \(expected)", timeout: 38) {
-            if case .failed(_, let reason) = deletion.state { throw ProfileDeleteFixture.Failure(reason) }
+            switch deletion.state {
+            case .failed(_, let reason), .blocked(_, let reason): throw ProfileDeleteFixture.Failure(reason)
+            default: break
+            }
             guard deletion.state == expected else { return false }
             switch expected {
             case .cancelled(let directory), .deleted(let directory):

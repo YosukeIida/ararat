@@ -83,3 +83,4 @@ ararat/link-peek.patch
 ararat/profile-deletion.patch
 ararat/profile-window-requests.patch
 ararat/profile-deletion-recovery.patch
+ararat/profile-deletion-writers.patch
