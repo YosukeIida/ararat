@@ -30,6 +30,9 @@
 #include "base/time/time.h"
 #include "ui/base/page_transition_types.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
+#include "chrome/browser/translate/chrome_translate_client.h"
+#include "components/translate/core/browser/language_state.h"
+#include "components/translate/core/common/language_detection_details.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.h"
@@ -186,20 +189,43 @@ class SwitcherReserveStamp : public content::PageUserData<SwitcherReserveStamp> 
 PAGE_USER_DATA_KEY_IMPL(SwitcherReserveStamp);
 
 class TabContentsObserver : public content::WebContentsObserver,
-                            public favicon::FaviconDriverObserver {
+                            public favicon::FaviconDriverObserver,
+                            public translate::TranslateDriver::LanguageDetectionObserver {
  public:
   TabContentsObserver(content::WebContents* contents, ARTab* tab)
       : content::WebContentsObserver(contents), tab_(tab) {
     if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(contents))
       favicon_observation_.Observe(driver);
+    if (auto* client = ChromeTranslateClient::FromWebContents(contents)) {
+      language_observation_.Observe(client->translate_driver());
+      const auto& language = client->GetLanguageState();
+      if (language.page_level_translation_criteria_met()) {
+        language_document_ = contents->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+        language_ = base::SysUTF8ToNSString(language.source_language());
+      }
+    }
     __weak ARTab* weak_tab = tab;
     AraratObservePasswordOffer(contents, base::BindRepeating(^{
       [[weak_tab ownerHost] queuePasswordOfferChanged];
     }));
   }
   void Stop() {
+    language_observation_.Reset();
     favicon_observation_.Reset();
     Observe(nullptr);
+  }
+  void OnTranslateDriverDestroyed(translate::TranslateDriver*) override {
+    language_observation_.Reset();
+  }
+  void OnLanguageDetermined(const translate::LanguageDetectionDetails& details) override {
+    if (details.url != web_contents()->GetLastCommittedURL()) return;
+    language_document_ = web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    language_ = details.has_notranslate ? nil : base::SysUTF8ToNSString(details.adopted_language);
+    [[tab_ ownerHost] tabMetadataChanged:@"translation-language" tab:tab_];
+  }
+  NSString* Language() const {
+    return language_document_.AsRenderFrameHostIfValid() == web_contents()->GetPrimaryMainFrame()
+        ? language_ : nil;
   }
   void OnFaviconUpdated(favicon::FaviconDriver*, NotificationIconType type,
                         const GURL&, bool, const gfx::Image&) override {
@@ -257,6 +283,10 @@ class TabContentsObserver : public content::WebContentsObserver,
   void WebContentsDestroyed() override { [tab_ invalidate]; }
 
  private:
+  content::WeakDocumentPtr language_document_;
+  NSString* language_;
+  base::ScopedObservation<translate::TranslateDriver, translate::TranslateDriver::LanguageDetectionObserver>
+      language_observation_{this};
   __weak ARTab* tab_;
   raw_ptr<content::NavigationHandle> thumbnail_navigation_ = nullptr;
   base::ScopedObservation<favicon::FaviconDriver, favicon::FaviconDriverObserver>
@@ -268,6 +298,9 @@ class TabContentsObserver : public content::WebContentsObserver,
   __weak ARWindowHost* host_;
   content::WebContents* contents_;
   std::unique_ptr<TabContentsObserver> observer_;
+  content::WeakDocumentPtr translation_document_;
+  NSString* translation_document_id_;
+  NSString* translation_generation_;
   NSString* live_id_;
   NSString* title_;
   NSString* url_;
@@ -331,6 +364,85 @@ class TabContentsObserver : public content::WebContentsObserver,
             @"entry_url": visible ? base::SysUTF8ToNSString(visible->GetURL().spec()) : (id)NSNull.null,
             @"committed_url": committed ? base::SysUTF8ToNSString(committed->GetURL().spec()) : (id)NSNull.null };
 }
+- (NSString*)translationDocument {
+  if (!contents_ || !contents_->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
+      contents_->GetContentsMimeType() != "text/html" || contents_->IsCrashed()) return nil;
+  auto* frame = contents_->GetPrimaryMainFrame();
+  if (!frame || !frame->IsRenderFrameLive()) return nil;
+  if (translation_document_.AsRenderFrameHostIfValid() != frame) {
+    translation_document_ = frame->GetWeakDocumentPtr();
+    translation_document_id_ = NSUUID.UUID.UUIDString;
+    translation_generation_ = nil;
+  }
+  return translation_document_id_;
+}
+
+- (NSString*)translationSourceLanguage {
+  return self.translationDocument && observer_ ? observer_->Language() : nil;
+}
+
+- (void)runTranslationScript:(NSString*)script generation:(NSString*)generation
+                  completion:(void (^)(const base::Value&))completion {
+  if (![self translationDocument] || ![translation_generation_ isEqual:generation]) {
+    completion(base::Value());
+    return;
+  }
+  auto document = translation_document_;
+  __weak ARTab* weak = self;
+  contents_->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
+      base::SysNSStringToUTF16(script), base::BindOnce(^(base::Value result) {
+        ARTab* tab = weak;
+        if (tab && tab->contents_ && document.AsRenderFrameHostIfValid() == tab->contents_->GetPrimaryMainFrame() &&
+            [tab->translation_generation_ isEqual:generation]) completion(result);
+        else completion(base::Value());
+      }), ISOLATED_WORLD_ID_CHROME_INTERNAL);
+}
+
+static NSString* TranslationArguments(NSArray<NSString*>* arguments) {
+  NSData* data = [NSJSONSerialization dataWithJSONObject:arguments options:0 error:nil];
+  return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+- (void)beginTranslation:(NSString*)generation document:(NSString*)document source:(NSString*)source
+              completion:(void (^)(BOOL))completion {
+  if (![self.translationDocument isEqual:document] || ![[NSUUID alloc] initWithUUIDString:generation] ||
+      !source.length || source.length > 128) { completion(NO); return; }
+  translation_generation_ = [generation copy];
+  static constexpr char16_t install[] =
+#include "ararat/core/ararat_translation_script.inc"
+  ;
+  NSString* script = [NSString stringWithFormat:@"(%@)(...%@)", base::SysUTF16ToNSString(install),
+      TranslationArguments(@[generation,source])];
+  [self runTranslationScript:script generation:generation completion:^(const base::Value& value) {
+    completion(value.is_bool() && value.GetBool());
+  }];
+}
+
+- (void)takeTranslationBatch:(NSString*)generation completion:(void (^)(NSString*))completion {
+  NSString* script = [NSString stringWithFormat:@"globalThis.araratTranslation?.generation === %@[0] ? JSON.stringify(globalThis.araratTranslation.take()) : null",
+      TranslationArguments(@[generation])];
+  [self runTranslationScript:script generation:generation completion:^(const base::Value& value) {
+    completion(value.is_string() && value.GetString().size() <= 256 * 1024 ? base::SysUTF8ToNSString(value.GetString()) : nil);
+  }];
+}
+
+- (void)applyTranslation:(NSString*)generation request:(NSString*)request text:(NSString*)text
+              completion:(void (^)(BOOL))completion {
+  if (request.length > 32 || text.length > 64 * 1024) { completion(NO); return; }
+  NSString* script = [NSString stringWithFormat:@"globalThis.araratTranslation?.generation === %@[0] && globalThis.araratTranslation.apply(...%@)",
+      TranslationArguments(@[generation]), TranslationArguments(@[request,text])];
+  [self runTranslationScript:script generation:generation completion:^(const base::Value& value) {
+    completion(value.is_bool() && value.GetBool());
+  }];
+}
+
+- (void)restoreTranslation:(NSString*)generation {
+  NSString* script = [NSString stringWithFormat:@"if(globalThis.araratTranslation?.generation === %@[0]) globalThis.araratTranslation.restore()",
+      TranslationArguments(@[generation])];
+  [self runTranslationScript:script generation:generation completion:^(const base::Value&) {}];
+  if ([translation_generation_ isEqual:generation]) translation_generation_ = nil;
+}
+
 - (BOOL)isLoading { DCHECK([NSThread isMainThread]); return loading_; }
 - (NSUInteger)navigationCount { DCHECK([NSThread isMainThread]); return navigation_count_; }
 - (NSUInteger)entryCount { DCHECK([NSThread isMainThread]); return contents_ ? contents_->GetController().GetEntryCount() : 0; }

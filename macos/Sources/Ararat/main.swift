@@ -549,6 +549,7 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
 
 @MainActor
 final class Runtime: NSObject, NSMenuItemValidation {
+  var translations = [String: WindowPageTranslation]()
   let clearUndo = ClearUndo()
   let quitConfirmation = QuitConfirmationPanel()
   var windowID: String
@@ -2122,6 +2123,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
       DispatchQueue.main.async { [weak self, weak weakHost] in
         guard let self, let weakHost, (self.host as AnyObject?) === weakHost else { return }
+        self.translations.values.forEach { $0.restore() }
+        self.translations.removeAll()
         self.host = nil
         self.root?.children.removeAll { $0 === self }
         // The last window of an OTR profile releases its workspace here (a cancelled close
@@ -2229,6 +2232,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func updatePageVisibility(_ snapshot: WorkspaceSnapshot) {
+    for (live, translation) in translations where !translation.isCurrentDocument {
+      translation.restore()
+      translations.removeValue(forKey: live)
+    }
     if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-measure=") }) {
       host?.setWorkspacePageHidden(false)
       return
@@ -3677,6 +3684,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       bindings: keyBindings?.bindings ?? [], highlight: spaceAccent)
     commandPresenter = presenter
     refreshPasswordOfferCommand(focusedPasswordOffer())
+    let translate = pageTranslationCommand(presenter: presenter, host: host)
     presenter.onClose = { [weak self, weak presenter] in
       if self?.commandPresenter === presenter { self?.commandPresenter = nil }
     }
@@ -3722,6 +3730,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
           workspace.openFolder(id: id) { [weak self] in self?.showResult($0) }
         }
       case .command(let id):
+        if id == "translate_page" || id == "show_original" {
+          translate?(id)
+          return
+        }
         if id == CommandBarController.passwordOfferCommand {
           self.reopenCommandPasswordOffer?()
           return
@@ -11305,6 +11317,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if let host { captureCheckState(host) }
     }
     if let windowCloseObserver { NotificationCenter.default.removeObserver(windowCloseObserver) }
+    translations.values.forEach { $0.restore() }
+    translations.removeAll()
     adapter?.shutdown()
     host?.close()
     host = nil
