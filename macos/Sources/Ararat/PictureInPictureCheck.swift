@@ -86,8 +86,17 @@ extension Runtime {
             return
         }
         step("waiting for active seed tab")
-        guard let tabs = host.tabs() as? [any ARTabAPI],
-              let tab = tabs.first(where: { $0.itemId == browserCheckSeedID }) else { return }
+        let attempt = browserCheckAttempts
+        let tabs = host.tabs() as? [any ARTabAPI]
+        let seedTab = tabs?.first { $0.itemId == browserCheckSeedID }
+        if browserCheckPhase == 9 {
+            let active = tabs?.first { $0.itemId != nil && $0.itemId == host.activeItemId() }
+            let target = seedTab?.checkNavigationState()
+            let status = "seedItem=\(browserCheckSeedID ?? "-") seedLive=\(seedTab?.liveId ?? "-") activeLive=\(active?.liveId ?? "-") activeURL=\(active?.url ?? "-")"
+            let frame = "primaryFrame=\(target?["primary_frame"] ?? "-") frameURL=\(target?["frame_url"] ?? "-") visibility=\(target?["visibility"] ?? "-")"
+            FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) \(status) \(frame)\n".utf8))
+        }
+        guard let tabs, let tab = seedTab else { return }
         let onSeed = host.activeItemId() == browserCheckSeedID
         if browserCheckPhase < 9 && !onSeed { return }
         let variant = ProcessInfo.processInfo.environment["ARARAT_PIP_VARIANT"]
@@ -372,6 +381,9 @@ extension Runtime {
             finishBrowserCheck(ok: true, values: pipResults)
             return
         case 9:
+            let elapsed = pipResults["away_at"] as? Double
+            let wait = elapsed.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+            FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) away=\(away) seconds=\(wait) poll=\(attempt.isMultiple(of: 5)) seedRow=\(sliceRows.contains { $0.id == browserCheckSeedID }) windowProbe=\(probe)\n".utf8))
             guard away else {
                 let active = tabs.first { $0.itemId == host.activeItemId() }
                 step("waiting for foreground #pip-away tab: seed=\(tab.liveId) active=\(active?.liveId ?? "-") url=\(active?.url ?? "-")")
@@ -393,9 +405,10 @@ extension Runtime {
             guard browserCheckAttempts.isMultiple(of: 5),
                   let seed = sliceRows.first(where: { $0.id == browserCheckSeedID }) else { return }
             step("reading background playback from seed \(tab.liveId)")
+            FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) JS dispatched seed=\(tab.liveId)\n".utf8))
             tab.checkPipPlayback { [weak self] json in
+                FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) JS completed seed=\(tab.liveId) result=\(json.isEmpty ? "no renderer result" : json)\n".utf8))
                 guard let self, self.browserCheckPhase == 9 else { return }
-                FileHandle.standardError.write(Data("ararat-trace: pip away seed=\(tab.liveId) \(json)\n".utf8))
                 guard let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
                       PictureInPictureCheck.matchesAwayPlayback(sample, expectsPiP: variant == "av") else { return }
                 self.pipResults["away_playback"] = sample

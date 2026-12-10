@@ -380,6 +380,14 @@ class TabContentsObserver : public content::WebContentsObserver,
 
 - (NSDictionary<NSString*, id>*)checkNavigationState {
   auto* args = base::CommandLine::ForCurrentProcess();
+  if (args->GetSwitchValueASCII("ararat-screen") == "pip" && contents_) {
+    auto* frame = contents_->GetPrimaryMainFrame();
+    const auto visibility = contents_->GetVisibility();
+    return @{ @"primary_frame": base::SysUTF8ToNSString(frame->GetFrameToken().ToString()),
+              @"frame_url": base::SysUTF8ToNSString(frame->GetLastCommittedURL().spec()),
+              @"visibility": visibility == content::Visibility::VISIBLE ? @"visible" :
+                             visibility == content::Visibility::HIDDEN ? @"hidden" : @"occluded" };
+  }
   if (!contents_ || (args->GetSwitchValueASCII("ararat-check") != "keyboard" &&
                      args->GetSwitchValueASCII("ararat-screen") != "keyboard" &&
                      args->GetSwitchValueASCII("ararat-check") != "atc-routing")) return @{};
@@ -402,9 +410,9 @@ class TabContentsObserver : public content::WebContentsObserver,
     return;
   }
   contents_->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
-      uR"JS((() => {
+      uR"JS((() => { try {
         const v = document.querySelector('video');
-        if (!v) return '';
+        if (!v) return 'no video element, visibility=' + document.visibilityState;
         return JSON.stringify({title: document.title, visibility: document.visibilityState,
           in_pip: document.pictureInPictureElement === v, start: v.dataset.pipStart,
           entries: Number(v.dataset.entries || 0), exits: Number(v.dataset.exits || 0),
@@ -414,7 +422,7 @@ class TabContentsObserver : public content::WebContentsObserver,
           paused: v.paused, ended: v.ended,
           ready_state: v.readyState, error: v.error?.message, error_code: v.error?.code,
           frames: v.getVideoPlaybackQuality().totalVideoFrames});
-      })())JS",
+      } catch (error) { return 'JavaScript exception: ' + String(error); } })())JS",
       base::BindOnce(^(base::Value value) {
         const auto* result = value.GetIfString();
         completion(result ? base::SysUTF8ToNSString(*result) : @"");
