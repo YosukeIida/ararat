@@ -525,7 +525,7 @@ extension WorkspaceAdapter {
         enqueue({ try self.opened().setTheme(windowId: self.windowID, theme: value) }, completion: completion)
     }
 
-    // U27w W1: the Websites pane's seven defaults, the same synced settings record, read on
+    // U27w W1: the Websites pane's eight defaults, the same synced settings record, read on
     // every open so a reopened settings window shows the stored values.
     public func siteDefaults(completion: @escaping Completion<SiteDefaults>) {
         enqueue({ try self.opened().settings().siteDefaults }, completion: completion)

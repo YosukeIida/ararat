@@ -198,6 +198,7 @@ typedef struct {
 - (BOOL)checkHasPasswordPrompt;
 - (void)checkFullscreenRequest:(BOOL)enter;
 - (void)checkFullscreenElement:(void (^)(BOOL))completion;
+- (void)checkPipPlayback:(void (^)(NSString*))completion;
 - (void)checkKeyboardScript:(NSInteger)script completion:(void (^)(NSString*))completion;
 - (BOOL)checkKeyboardIME;
 - (NSArray<NSDictionary<NSString*, id>*>*)checkKeyboardIMEState;
@@ -308,6 +309,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (ARPeekRouting)windowHost:(id<ARWindowHostAPI>)host routePeekFromTab:(id<ARTabAPI>)tab
                 activation:(ARPeekActivation)activation crossSite:(BOOL)crossSite destination:(NSString*)destination;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host retainPeek:(id<ARPeekAPI>)peek source:(id<ARTabAPI>)source;
+- (void)windowHost:(id<ARWindowHostAPI>)host revealPictureInPictureTab:(id<ARTabAPI>)tab;
 - (void)peekStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)siteStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)mediaSessionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
@@ -437,6 +439,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (NSArray<NSNumber*>*)checkClosingEvents;
 - (BOOL)checkTryingToQuit;
 - (NSUInteger)checkStockBrowsers;
+- (NSDictionary<NSString*, id>*)checkPictureInPictureWindow;
 - (NSUInteger)checkBrowserViews;
 - (void)checkNavigate:(NSString*)url disposition:(NSString*)disposition;
 - (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier;
@@ -526,7 +529,7 @@ NSDictionary* AraratCheckCrashState(NSString* profile);
 // Allow; pop-ups and sound take no Ask), so this call receives only accepted defaults.
 __attribute__((visibility("default")))
 void AraratApplySiteDefaults(NSDictionary<NSString*, NSString*>* defaults);
-// One entry per stored user exception of the seven kinds: profile directory, origin, kind and
+// One entry per stored user exception of the eight kinds: profile directory, origin, kind and
 // the permission-setting dictionary the site snapshot uses. Policy, extension, one-time and
 // default (wildcard) entries are not listed.
 __attribute__((visibility("default")))

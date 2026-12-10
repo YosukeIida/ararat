@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "ararat/core/ararat_hooks.h"
+#include "ararat/core/ararat_video_overlay_window.h"
 #include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/ararat_password_prompt.h"
 #include "ararat/core/ararat_passwords.h"
@@ -437,8 +438,8 @@ void CheckGuards(int argc, const char** argv) {
       screen_downloads = std::string_view(arg + 16) == "downloads";
       screen_toasts = std::string_view(arg + 16) == "toasts";
       screen_private = std::string_view(arg + 16) == "private-window";
-      valid_screen = std::string_view(arg + 16) == "quit" || std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space" || std::string_view(arg + 16) == "mediaplayer";
-      if (std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space" || std::string_view(arg + 16) == "mediaplayer") g_check_slice = true;
+      valid_screen = std::string_view(arg + 16) == "quit" || std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space" || std::string_view(arg + 16) == "mediaplayer" || std::string_view(arg + 16) == "pip";
+      if (std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space" || std::string_view(arg + 16) == "mediaplayer" || std::string_view(arg + 16) == "pip") g_check_slice = true;
       if (std::string_view(arg + 16) == "errorpages") { valid_screen = true; g_check_slice = true; }
       if (std::string_view(arg + 16) == "dialogs") { valid_screen = true; g_check_slice = true; }
       if (std::string_view(arg + 16) == "password-prompt") { valid_screen = true; g_check_slice = true; }
@@ -648,6 +649,7 @@ void* AraratRequestHost(bool popup, bool off_the_record, void* profile,
 }
 
 __attribute__((visibility("default"))) int AraratMain(int argc, const char** argv, const AraratCallbacks* callbacks) {
+  AraratInstallVideoOverlayWindow();
   g_ararat_callbacks = callbacks ? *callbacks : AraratCallbacks{};
   CheckGuards(argc, argv);
   g_ararat_safe_storage_startup = [] {
@@ -749,10 +751,12 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // Sec-GPC header and navigator.globalPrivacyControl behind these three existing features and
   // one existing profile pref (universal_optout.enabled); no Chromium code is patched for it.
   // Enabling them here, before ChromeMain reads the feature list, is the whole switch: the pref
-  // the pane writes decides the signal on every page. Inserted before any `--` terminator, which
-  // would otherwise make Chrome read the switch as a positional argument.
+  // the pane writes decides the signal on every page.
+  //
+  // Document PiP uses Chromium's standalone widget so opening it does not create a stock Browser.
+  // The feature list is inserted before any `--` terminator so Chrome reads it as a switch.
   browser_args.insert(browser_args.begin() + 1,
-                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi");
+                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi,DocumentPipStandaloneWindow,BrowserInitiatedAutomaticPictureInPicture");
   bool has_no_startup_window = false;
   for (const char* arg : browser_args) {
     if (arg && strcmp(arg, "--") == 0) break;

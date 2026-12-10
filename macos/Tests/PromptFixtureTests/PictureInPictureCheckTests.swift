@@ -1,0 +1,59 @@
+import AppKit
+import Testing
+@testable import Ararat
+
+@Test func pictureInPictureProbeRequiresMatchingWindowAndOpener() {
+    let row: [String: Any] = [kCGWindowOwnerPID as String: Int32(123), kCGWindowNumber as String: 4,
+                              kCGWindowBounds as String: ["X": 20, "Y": 40, "Width": 420, "Height": 280], kCGWindowLayer as String: 3]
+    let video: [String: Any] = ["window_number": 4, "document": false, "widget": "AraratVideoOverlayWindow", "opener": "video-tab"]
+    func matches(_ probe: [String: Any], document: Bool = false, pid: Int32 = 123,
+                 windows: [[String: Any]]? = nil, screen: CGRect = CGRect(x: 0, y: 0, width: 800, height: 600)) -> Bool {
+        PictureInPictureCheck.window(probe: probe, opener: "video-tab", document: document,
+                                     windows: windows ?? [row], pid: pid, screen: screen) != nil
+    }
+    #expect(matches(video))
+    #expect(!matches(video.merging(["widget": "PictureInPictureWindow"]) { _, new in new }))
+    #expect(!matches(video, pid: 124))
+    #expect(!matches(video.merging(["opener": "another-tab"]) { _, new in new }))
+    #expect(!matches(video.merging(["window_number": 5]) { _, new in new }))
+    #expect(!matches(video, windows: [row.merging([kCGWindowLayer as String: 0]) { _, new in new }]))
+    #expect(!matches(video, windows: [row, row.merging([kCGWindowNumber as String: 9]) { _, new in new }]))
+    #expect(matches(video, windows: [row, row.merging([kCGWindowOwnerPID as String: Int32(321)]) { _, new in new }]))
+    #expect(!matches(video, screen: CGRect(x: 0, y: 0, width: 439, height: 600)))
+    let child = video.merging(["document": true, "frame": "DocumentPipFrameView"]) { _, new in new }
+    #expect(matches(child, document: true))
+    #expect(!matches(child.merging(["frame": "BrowserFrameView"]) { _, new in new }, document: true))
+}
+
+@Test func pictureInPicturePixelsRejectUniformVideoAndDetectFrameChanges() throws {
+    let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    context.setFillColor(gray: 0, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 1, height: 8))
+    let window = try #require(context.makeImage())
+    let black = try #require(PictureInPictureCheck.pixels(window, video: true))
+    let full = try #require(PictureInPictureCheck.pixels(window, video: false))
+    #expect(Set(black).count == 1)
+    #expect(Set(full).count == 2)
+
+    context.fill(CGRect(x: 2, y: 2, width: 2, height: 4))
+    let firstFrame = try #require(context.makeImage())
+    let first = try #require(PictureInPictureCheck.pixels(firstFrame, video: true))
+    context.fill(CGRect(x: 4, y: 2, width: 1, height: 4))
+    let secondFrame = try #require(context.makeImage())
+    let second = try #require(PictureInPictureCheck.pixels(secondFrame, video: true))
+    #expect(Set(first).count == 2)
+    #expect(PictureInPictureCheck.differentPixels(first, first) == 0)
+    #expect(PictureInPictureCheck.differentPixels(first, second) == 4)
+}
+
+@Test func pictureInPictureFailureReportsReachedPhaseAndWait() throws {
+    PictureInPictureCheck.progress.record(phase: 3, attempts: 97, step: "waiting for video-playing")
+    let failure = PictureInPictureCheck.progress.failure()
+    #expect(failure["phase"] as? Int == 3)
+    #expect(failure["attempts"] as? Int == 97)
+    #expect(failure["error"] as? String == "waiting for video-playing")
+    #expect(JSONSerialization.isValidJSONObject(failure))
+}

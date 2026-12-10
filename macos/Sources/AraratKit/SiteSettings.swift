@@ -1,6 +1,6 @@
 import Foundation
 
-/// U27w: the seven permissions Settings › Websites lists, in the board's order. The raw value
+/// U27w: the eight permissions Settings › Websites lists, in the board's order. The raw value
 /// is Chromium's website-settings name, which is the name the engine's site snapshot already
 /// uses for a row (`SiteState.name(for:)`), so one vocabulary reaches both surfaces.
 public enum SitePermissionKind: String, CaseIterable, Sendable {
@@ -11,6 +11,7 @@ public enum SitePermissionKind: String, CaseIterable, Sendable {
     case popups = "popups"
     case automaticDownloads = "automatic-downloads"
     case sound = "sound"
+    case autoPictureInPicture = "auto-picture-in-picture"
 
     public var title: String {
         switch self {
@@ -21,6 +22,7 @@ public enum SitePermissionKind: String, CaseIterable, Sendable {
         case .popups: "Pop-up windows"
         case .automaticDownloads: "Automatic downloads"
         case .sound: "Sound"
+        case .autoPictureInPicture: "Automatic picture-in-picture when leaving a video tab"
         }
     }
 
@@ -35,6 +37,7 @@ public enum SitePermissionKind: String, CaseIterable, Sendable {
         case .popups: "macwindow.on.rectangle"
         case .automaticDownloads: "arrow.down.doc"
         case .sound: "speaker.wave.2"
+        case .autoPictureInPicture: "pip.enter"
         }
     }
 
@@ -64,7 +67,7 @@ public enum SitePermissionKind: String, CaseIterable, Sendable {
         defaultChoices.contains { SitePermissionKind.value(for: $0) == value }
     }
 
-    /// The built-in default the core record holds for this kind (W1): Ask for five, Block for
+    /// The built-in default the core record holds for this kind (W1): Ask for six, Block for
     /// pop-ups and Allow for sound.
     public var builtInDefault: SitePermissionValue {
         switch self {
@@ -117,7 +120,7 @@ public struct SiteException: Equatable, Sendable {
 /// main-thread, like the rest of the host API.
 @MainActor
 public protocol SiteSettingsHost: AnyObject {
-    /// Every stored user exception of the seven kinds, across regular profiles.
+    /// Every stored user exception of the eight kinds, across regular profiles.
     func siteExceptions() -> [SiteException]
     /// Writes one origin's exception of one kind in one profile; nil resets that kind there.
     /// Returns false when the profile is not loaded or the write is refused.
@@ -163,10 +166,10 @@ extension SitePermissionValue {
 }
 
 extension SiteDefaults {
-    /// W1's built-in record: Ask for five kinds, Block for pop-ups, Allow for sound.
+    /// W1's built-in record: Ask for six kinds, Block for pop-ups, Allow for sound.
     public static var board: SiteDefaults {
         SiteDefaults(camera: .ask, microphone: .ask, location: .ask, notifications: .ask,
-                     popups: .block, automaticDownloads: .ask, sound: .allow)
+                     popups: .block, automaticDownloads: .ask, sound: .allow, autoPictureInPicture: .ask)
     }
 
     public func value(for kind: SitePermissionKind) -> SitePermissionValue {
@@ -178,6 +181,7 @@ extension SiteDefaults {
         case .popups: popups
         case .automaticDownloads: automaticDownloads
         case .sound: sound
+        case .autoPictureInPicture: autoPictureInPicture
         }
     }
 
@@ -188,7 +192,8 @@ extension SiteDefaults {
                      notifications: kind == .notifications ? value : notifications,
                      popups: kind == .popups ? value : popups,
                      automaticDownloads: kind == .automaticDownloads ? value : automaticDownloads,
-                     sound: kind == .sound ? value : sound)
+                     sound: kind == .sound ? value : sound,
+                     autoPictureInPicture: kind == .autoPictureInPicture ? value : autoPictureInPicture)
     }
 
     /// The defaults as the engine's `AraratApplySiteDefaults` takes them: every kind's name to

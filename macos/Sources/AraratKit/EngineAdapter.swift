@@ -1214,6 +1214,23 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         MainActor.assumeIsolated { onWindowFullscreenChanged?(fullscreen) }
     }
 
+    public func windowHost(_ host: any ARWindowHostAPI, revealPictureInPictureTab tab: any ARTabAPI) {
+        guard !selectionClosed, !host.isClosing(), let item = tab.itemId else { return }
+        let live = tab.liveId
+        do {
+            let snapshot: WorkspaceSnapshot? = try queue.sync {
+                guard let store, store.liveTab(item: item) == live, store.liveWindow(item: item) == windowID,
+                      let space = store.itemSpace(itemId: item) else { return nil }
+                return try store.showSpaceSelectingTab(windowId: windowID, spaceId: space, itemId: item)
+            }
+            guard let snapshot, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
+                  host.setProfileDirectory(space.profileName) else { return }
+            invalidateSelection()
+            MainActor.assumeIsolated { deliverIfCurrent(snapshot) }
+            tab.focus()
+        } catch { report(error) }
+    }
+
     public func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {
         if selectionClosed || host.isClosingAll() || host.isClosing() {
             _ = host.setClosePresentationProfile(profile)

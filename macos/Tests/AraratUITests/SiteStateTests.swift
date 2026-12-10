@@ -278,3 +278,14 @@ func siteControlsContentOmitsFullPageWhenTheConstantDropsIt() throws {
     let content = SiteControlsContent(model: state, includesFullPage: false)
     #expect(content.actionTitles == ["Screenshot a region"])
 }
+
+@Test func automaticPictureInPictureUsesEnginePermissionRow() throws {
+    var row = permissionRow(type: "auto-picture-in-picture", setting: nil)
+    row["defaultSetting"] = ["kind": "content", "value": "ask"]
+    let state = try #require(SiteState(["document": "1", "origin": "https://video.test", "permissions": [row]]))
+    let permission = try #require(state.permissions.first)
+    #expect(permission.displayName == "Automatic picture-in-picture")
+    #expect(permission.iconName == "pip")
+    #expect(permission.current?.title == "Ask")
+    #expect(!permission.isExplicit)
+}

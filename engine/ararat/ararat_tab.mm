@@ -672,6 +672,30 @@ class TabContentsObserver : public content::WebContentsObserver,
             @"auto_toplevel": @(entry && ui::PageTransitionCoreTypeIs(entry->GetTransitionType(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL)) };
 }
 
+- (void)checkPipPlayback:(void (^)(NSString*))completion {
+  if (!contents_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") != "pip") {
+    completion(@"");
+    return;
+  }
+  contents_->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
+      uR"JS((() => {
+        const v = document.querySelector('video');
+        if (!v) return '';
+        return JSON.stringify({title: document.title, visibility: document.visibilityState,
+          in_pip: document.pictureInPictureElement === v, start: v.dataset.pipStart,
+          entries: Number(v.dataset.entries || 0), exits: Number(v.dataset.exits || 0),
+          time: v.currentTime, duration: v.duration, timeupdates: Number(v.dataset.pipUpdates || 0),
+          last_update_time: v.dataset.pipUpdateTime, last_update_in_pip: v.dataset.pipUpdateInPip,
+          paused: v.paused, ended: v.ended,
+          ready_state: v.readyState, error: v.error?.message, error_code: v.error?.code,
+          frames: v.getVideoPlaybackQuality().totalVideoFrames});
+      })())JS",
+      base::BindOnce(^(base::Value value) {
+        const auto* result = value.GetIfString();
+        completion(result ? base::SysUTF8ToNSString(*result) : @"");
+      }), ISOLATED_WORLD_ID_CHROME_INTERNAL);
+}
+
 - (void)checkKeyboardScript:(NSInteger)script completion:(void (^)(NSString*))completion {
   auto* args = base::CommandLine::ForCurrentProcess();
   if (!contents_ || (args->GetSwitchValueASCII("ararat-check") != "keyboard" && args->GetSwitchValueASCII("ararat-screen") != "keyboard")) { completion(@""); return; }

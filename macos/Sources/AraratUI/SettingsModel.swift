@@ -77,7 +77,7 @@ public final class SettingsModel: ObservableObject {
     /// Hands the written values to the Little Windows already open, so a change applies there
     /// too (the bar's label, the next Open in and the frame the close writes).
     var littleWindowSettings: (LittleWindowOpenIn, Bool, Bool) -> Void = { _, _, _ in }
-    /// U27w W1/W2: the Websites pane. The seven defaults are the synced core record; the engine
+    /// U27w W1/W2: the Websites pane. The eight defaults are the synced core record; the engine
     /// is the source of the per-site exceptions, read on every open. The host is the app's
     /// engine bridge (a fake in the model tests), and a written default goes to Chromium's
     /// profiles through the app's handler.
@@ -326,7 +326,7 @@ public final class SettingsModel: ObservableObject {
     public static let littleWindowOpenInMenuMarker = "little-window-open-in-menu"
     public static let littleWindowCloseAfterSwitchMarker = "little-window-close-after-switch"
     public static let littleWindowRememberSwitchMarker = "little-window-remember-switch"
-    /// U27w's Websites pane: the two grouped cards, the seven defaults rows and their menus, the
+    /// U27w's Websites pane: the two grouped cards, the eight defaults rows and their menus, the
     /// site rows and the empty state, then the site page's permission rows and its two buttons.
     /// A search result and its row share the row id, as the other panes' do.
     public static let websitesDefaultsCardID = "website-defaults"
@@ -825,7 +825,7 @@ public final class SettingsModel: ObservableObject {
         return names
     }
 
-    /// Reads the seven defaults from the core and the per-site exceptions from the engine. The
+    /// Reads the eight defaults from the core and the per-site exceptions from the engine. The
     /// window calls this on every open, so the pane never shows another session's values.
     func readWebsites() {
         let generation = contextGeneration
@@ -874,7 +874,7 @@ public final class SettingsModel: ObservableObject {
         return text
     }
 
-    /// Writes one of the seven defaults as the whole synced record and hands it to Chromium. The
+    /// Writes one of the eight defaults as the whole synced record and hands it to Chromium. The
     /// value must be one Chromium accepts as a default for that kind (the core refuses the rest
     /// too); a refused write leaves the menu where it was and shows the reason.
     func setSiteDefault(_ kind: SitePermissionKind, _ value: SitePermissionValue) {
@@ -904,7 +904,7 @@ public final class SettingsModel: ObservableObject {
         return true
     }
 
-    /// W3's Reset permissions: every exception the site holds of the seven kinds, removed.
+    /// W3's Reset permissions: every exception the site holds of the eight kinds, removed.
     func resetSitePermissions(origin: String, profile: String) {
         guard let row = siteRow(origin: origin, profile: profile) else { return }
         for kind in SitePermissionKind.allCases where row.settings[kind] != nil {

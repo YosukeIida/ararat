@@ -1333,7 +1333,7 @@ extension Runtime {
                 note("websites rows \(found.map { $0 != nil }) menus \(foundMenus.map { $0 != nil }) cards \(defaults != nil)/\(sites != nil) fixture \(siteFixturePorts != nil)")
                 return
             }
-            // The board's order, and the built-in values: Ask for five, Block for pop-ups, Allow
+            // The board's order, and the built-in values: Ask for six, Block for pop-ups, Allow
             // for sound. The empty card says no site has its own settings yet.
             let ordered = zip(found, found.dropFirst()).allSatisfy { first, second in
                 guard let first, let second else { return false }
@@ -1341,7 +1341,7 @@ extension Runtime {
             }
             let stored = probe.siteDefaults
             let values = SitePermissionKind.allCases.map { stored.value(for: $0) }
-            let expected: [SitePermissionValue] = [.ask, .ask, .ask, .ask, .block, .ask, .allow]
+            let expected: [SitePermissionValue] = [.ask, .ask, .ask, .ask, .block, .ask, .allow, .ask]
             let menusSized = foundMenus.allSatisfy { menu in
                 guard let menu else { return false }
                 return menu.width >= 64 && menu.height >= 16

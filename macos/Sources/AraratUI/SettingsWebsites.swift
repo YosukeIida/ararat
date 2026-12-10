@@ -20,7 +20,7 @@ public struct SettingsSiteRow: Identifiable, Equatable {
     }
 }
 
-/// The Websites pane (U27w, the E-Websites board): the seven per-permission defaults in one
+/// The Websites pane (U27w, the E-Websites board): the eight per-permission defaults in one
 /// grouped card, then the sites Chromium says have their own settings. Values are read from the
 /// core and the engine on every open; every control writes through the model.
 struct SettingsWebsitesSection: View {
@@ -90,6 +90,9 @@ struct SitePermissionMenu: View {
 
     var body: some View {
         Menu {
+            if kind == .autoPictureInPicture, let origin, let profile {
+                Button("Use default") { model.setSitePermission(origin: origin, profile: profile, kind: kind, setting: nil) }
+            }
             ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
                 Button(choice.title) {
                     if let origin, let profile {
@@ -100,13 +103,13 @@ struct SitePermissionMenu: View {
                 }
             }
         } label: {
-            Text(current?.title ?? "Unsupported").frame(width: 64, alignment: .center)
+            Text(current?.title ?? (kind == .autoPictureInPicture ? "Use default" : "Unsupported")).frame(width: 64, alignment: .center)
         }
         .menuIndicator(.visible)
         .fixedSize()
         .frame(width: 88)
         .accessibilityLabel(kind.title + " permission")
-        .accessibilityValue(current?.title ?? "Unsupported")
+        .accessibilityValue(current?.title ?? (kind == .autoPictureInPicture ? "Use default" : "Unsupported"))
         .background(SettingsMarker(id: origin == nil
             ? SettingsModel.websiteMenuMarker(kind)
             : SettingsModel.sitePermissionMenuMarker(kind)))
@@ -137,7 +140,7 @@ struct SettingsSitePage: View {
         VStack(spacing: SettingsMetrics.cardGap) {
             if let row = model.siteRow(origin: origin, profile: profile) {
                 SettingsGroupCard {
-                    let kinds = SitePermissionKind.allCases.filter { row.settings[$0] != nil }
+                    let kinds = SitePermissionKind.allCases.filter { row.settings[$0] != nil || ($0 == .autoPictureInPicture && origin.hasPrefix("https://")) }
                     ForEach(Array(kinds.enumerated()), id: \.offset) { index, kind in
                         SettingsCardRow(height: 60, first: index == 0, marker: SettingsModel.rowMarker(SettingsModel.sitePermissionRowID(kind))) {
                             Image(systemName: kind.iconName).foregroundStyle(.secondary).frame(width: 20)

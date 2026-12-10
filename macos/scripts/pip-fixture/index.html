@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Loading PiP fixture</title>
+<style>
+body { margin: 0 }
+button { display: block; width: 240px; height: 48px }
+</style>
+<button id="openVideo">Open video PiP</button>
+<button id="openDocument">Open Document PiP</button>
+<button id="openTab">Open foreground tab</button>
+<video controls playsinline loop></video>
+<script>
+const video = document.querySelector('video')
+const params = new URLSearchParams(location.search)
+const variant = params.get('variant')
+video.src = variant === 'video-only' ? 'video-only.webm' : 'clip.webm'
+video.muted = params.has('muted')
+if (params.has('live')) {
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  setInterval(() => {
+    ctx.fillStyle = 'hsl(' + (performance.now() / 10 % 360) + ' 75% 50%)'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+  }, 100)
+  video.removeAttribute('src')
+  video.srcObject = canvas.captureStream(10)
+}
+if (params.has('handler')) navigator.mediaSession.setActionHandler('enterpictureinpicture', () => video.requestPictureInPicture())
+video.onloadedmetadata = () => document.title = 'pip-ready'
+openTab.onclick = () => window.open(location.href.split('#')[0] + '#pip-away', '_blank', 'noopener')
+document.addEventListener('keydown', event => {
+  if (event.key === 'x' && document.title === 'video-closed') document.title = 'opener-typed'
+})
+let entries = 0, exits = 0
+video.onenterpictureinpicture = () => video.dataset.entries = ++entries
+video.onleavepictureinpicture = () => {
+  video.dataset.exits = ++exits
+  document.title = video.dataset.manual ? 'video-closed' : 'video-inline-playing'
+}
+openVideo.onclick = async () => {
+  try {
+    if (document.pictureInPictureElement) return await document.exitPictureInPicture()
+    if (document.title !== 'video-inline-playing') {
+      performance.mark('pip-play-requested')
+      document.title = 'video-play-requested'
+      await video.play()
+      if (variant) {
+        document.title = 'video-inline-playing'
+        return
+      }
+    }
+    video.dataset.manual = 'true'
+    performance.mark('pip-entry-requested')
+    document.title = 'video-pip-requested'
+    await video.requestPictureInPicture()
+    document.title = 'video-pip-entered'
+    const start = video.currentTime
+    video.dataset.pipStart = start
+    let updates = 0
+    video.ontimeupdate = () => {
+      video.dataset.pipUpdates = ++updates
+      video.dataset.pipUpdateTime = video.currentTime
+      const inPip = document.pictureInPictureElement === video
+      video.dataset.pipUpdateInPip = inPip
+      if (inPip && video.currentTime > start + 0.25) document.title = 'video-playing'
+    }
+  } catch (error) { document.title = 'error-' + error }
+}
+openDocument.onclick = async () => {
+  try {
+    const child = await documentPictureInPicture.requestWindow({width: 400, height: 240})
+    const input = child.document.createElement('input')
+    child.document.body.append(input)
+    input.focus()
+    const size = () => document.title = 'document-' + child.innerWidth + 'x' + child.innerHeight
+    child.addEventListener('resize', size)
+    size()
+    input.oninput = () => {
+      if (input.value === 'x') document.title = 'document-typed'
+    }
+    input.onkeydown = e => { if (e.key === 'Enter') child.close() }
+    child.onpagehide = () => document.title = 'document-closed'
+  } catch (error) { document.title = 'error-' + error }
+}
+</script>
