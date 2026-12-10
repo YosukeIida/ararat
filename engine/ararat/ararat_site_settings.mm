@@ -1,5 +1,5 @@
 // U27w: Settings › Websites' engine side. The app's core settings record is the source of the
-// seven permission defaults; this file pushes them into every regular profile's
+// eight permission defaults; this file pushes them into every regular profile's
 // HostContentSettingsMap, lists the user-set per-site exceptions the pane shows, writes and
 // resets one origin's exception, and clears one site's cookies and storage.
 //
@@ -46,11 +46,11 @@
 
 namespace {
 
-// The seven kinds, in the pane's board order. The names are Chromium's website-settings names
+// The eight kinds, in the pane's board order. The names are Chromium's website-settings names
 // (the same words SiteState uses), which is what the app sends.
 constexpr const char* kKinds[] = {
     "media-stream-camera", "media-stream-mic", "geolocation", "notifications",
-    "popups", "automatic-downloads", "sound",
+    "popups", "automatic-downloads", "sound", "auto-picture-in-picture",
 };
 
 std::string TranslationHost(const GURL& url) {

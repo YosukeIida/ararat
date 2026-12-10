@@ -1,5 +1,6 @@
 
 #include "ararat/core/ararat_window_host.h"
+#include "ararat/core/ararat_video_overlay_window.h"
 #include "ararat/core/ararat_profile_access.h"
 #include "ararat/core/ararat_profile_deletion.h"
 
@@ -67,6 +68,8 @@
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+#include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
@@ -213,12 +216,16 @@
 #import "ui/base/cocoa/command_dispatcher.h"
 #import "ui/base/cocoa/nsmenu_additions.h"
 #import "ui/base/cocoa/user_interface_item_command_handler.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/controls/button/button.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view.h"
 #import "ui/base/cocoa/find_pasteboard.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/window/frame_view.h"
+#include "ui/views/window/non_client_view.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/window/dialog_delegate.h"
 #include "ui/views/widget/native_widget_mac.h"
@@ -2317,6 +2324,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL workspace_page_hidden_;
   BOOL workspace_remote_;
   base::WeakPtr<content::WebContents> focus_contents_;
+  base::WeakPtr<content::WebContents> pip_selected_;
   BOOL restore_tab_focus_;
   NSMutableDictionary<NSValue*, ARTab*>* tabs_;
   NSHashTable<ARPeek*>* peeks_;
@@ -2962,6 +2970,42 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (NSArray<NSNumber*>*)checkClosingEvents { return [check_closing_events_ copy] ?: @[]; }
 - (BOOL)checkTryingToQuit { return browser_shutdown::IsTryingToQuit(); }
 - (NSUInteger)checkStockBrowsers { return AraratStockBrowserCount(); }
+
+- (NSDictionary<NSString*, id>*)checkPictureInPictureWindow {
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  auto* opener = manager->GetWebContents();
+  if (!opener) return @{};
+  ARTab* tab = tabs_[[NSValue valueWithPointer:opener]];
+  if (!tab) return @{};
+  auto* child = manager->GetChildWebContents();
+  NSWindow* childWindow = child ? child->GetNativeView().GetNativeNSView().window : nil;
+  for (NSWindow* window in NSApp.windows) {
+    auto* widget = views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(window));
+    if (!widget || widget->IsClosed() || !window.isVisible) continue;
+    if (child ? window != childWindow : widget->GetName() != "AraratVideoOverlayWindow") continue;
+    auto* nonClient = widget->non_client_view();
+    auto* frame = nonClient ? nonClient->frame_view() : nullptr;
+    NSMutableArray* controls = [NSMutableArray array];
+    std::vector<views::View*> pending = {widget->GetRootView()};
+    while (!pending.empty()) {
+      views::View* view = pending.back();
+      pending.pop_back();
+      if (!view->GetVisible()) continue;
+      for (views::View* subview : view->children()) pending.push_back(subview);
+      auto* button = views::Button::AsButton(view);
+      if (!button || !button->IsDrawn() || button->size().IsEmpty()) continue;
+      const gfx::Rect r = button->GetBoundsInScreen();
+      [controls addObject:@{ @"name": base::SysUTF16ToNSString(button->GetViewAccessibility().GetCachedName()),
+                             @"enabled": @(button->GetEnabled()),
+                             @"x": @(r.x()), @"y": @(r.y()), @"width": @(r.width()), @"height": @(r.height()) }];
+    }
+    return @{ @"opener": tab.liveId, @"document": @(child != nullptr),
+              @"window_number": @(window.windowNumber), @"widget": base::SysUTF8ToNSString(widget->GetName()),
+              @"frame": frame ? base::SysUTF8ToNSString(std::string(frame->GetClassName())) : @"",
+              @"controls": controls };
+  }
+  return @{};
+}
 - (NSUInteger)checkBrowserViews {
   NSUInteger count = 0;
   for (const auto& [name, window] : core_->windows()) {
@@ -5338,6 +5382,11 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   } else if (devtools_view_ && devtools_view_.superview != card) {
     [card addSubview:devtools_view_ positioned:NSWindowBelow relativeTo:nil];
   }
+  const bool sync_pip = card && !split_frozen_ &&
+      (active || workspace_page_hidden_ || workspace_remote_);
+  const bool allow_pip_departure = ![self isClosing] && !closing_window_ && !closing_all_ &&
+      !switching_for_close_ && !profile_before_unload_;
+  base::WeakPtr<content::WebContents> pip_departure;
   NSMutableSet<NSValue*>* present = [NSMutableSet set];
   for (const auto& [name, window] : core_->windows()) {
    TabStripModel* strip = window->browser()->GetTabStripModel();
@@ -5358,6 +5407,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     const bool new_tab = !tabs_[key];
     if (new_tab) tabs_[key] = [[ARTab alloc] initWithContents:contents liveId:identity->live_id host:self];
     const bool presenting = will_present(contents, identity->item_id);
+    if (sync_pip) {
+      auto* helper = AutoPictureInPictureTabHelper::FromWebContents(contents);
+      const bool departing = allow_pip_departure && !new_tab && contents == pip_selected_.get();
+      if (helper && helper->SetAraratPaneVisibility(presenting, departing))
+        pip_departure = contents->GetWeakPtr();
+    }
     const bool newly_presented = new_tab || contents->GetVisibility() == content::Visibility::HIDDEN;
     NSView* view = contents->GetNativeView().GetNativeNSView();
     content::WebContents* devtools = DevToolsWindow::GetInTabWebContents(contents, nullptr);
@@ -5396,6 +5451,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     }
    }
   }
+  if (sync_pip)
+    pip_selected_ = active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
+  if (pip_departure)
+    AutoPictureInPictureTabHelper::FromWebContents(pip_departure.get())->OnAraratPaneDeparture();
   for (NSValue* key in [tabs_.allKeys copy]) {
     if (![present containsObject:key]) {
       [tabs_[key] invalidate];
@@ -6168,4 +6227,15 @@ void AraratRestoreProfilePresentation() {
 
 void AraratReleaseProfileHosts(NSString* directory, NSString* fallback) {
   for (ARWindowHost* host in ReportingHosts().allObjects) [host releaseDirectory:directory fallback:fallback];
+}
+
+void AraratRevealPictureInPictureTab(content::WebContents* opener) {
+  for (ARWindowHost* host in ReportingHosts().allObjects) {
+    for (ARTab* tab in host.tabs) {
+      if (tab.contents != opener) continue;
+      if ([host.delegate respondsToSelector:@selector(windowHost:revealPictureInPictureTab:)])
+        [host.delegate windowHost:host revealPictureInPictureTab:tab];
+      return;
+    }
+  }
 }

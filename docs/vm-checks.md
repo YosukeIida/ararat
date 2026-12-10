@@ -104,6 +104,8 @@ When the gate stops on a system alert, dismiss it in the guest console before
 retrying. An immediate rerun with the same build after the helper answers a
 live alert remains unverified.
 
+Run the PiP check in the guest with `bash vm-run-in-console.sh 120 /bin/bash vm-pip-check.sh /path/to/Ararat.app`, with `pip-fixture/` beside `vm-pip-check.sh`.
+
 The console runner caps each on-screen alert check at 10 seconds and each
 Local Network probe at 60 seconds with either helper. The probe allowance
 includes 20 seconds for launch and console overhead, 25 for prompt search,

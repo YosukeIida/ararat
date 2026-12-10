@@ -502,6 +502,14 @@ static NSString* TranslationArguments(NSArray<NSString*>* arguments) {
 
 - (NSDictionary<NSString*, id>*)checkNavigationState {
   auto* args = base::CommandLine::ForCurrentProcess();
+  if (args->GetSwitchValueASCII("ararat-screen") == "pip" && contents_) {
+    auto* frame = contents_->GetPrimaryMainFrame();
+    const auto visibility = contents_->GetVisibility();
+    return @{ @"primary_frame": base::SysUTF8ToNSString(frame->GetFrameToken().ToString()),
+              @"frame_url": base::SysUTF8ToNSString(frame->GetLastCommittedURL().spec()),
+              @"visibility": visibility == content::Visibility::VISIBLE ? @"visible" :
+                             visibility == content::Visibility::HIDDEN ? @"hidden" : @"occluded" };
+  }
   if (!contents_ || (args->GetSwitchValueASCII("ararat-check") != "keyboard" &&
                      args->GetSwitchValueASCII("ararat-screen") != "keyboard" &&
                      args->GetSwitchValueASCII("ararat-check") != "atc-routing")) return @{};
@@ -512,6 +520,35 @@ static NSString* TranslationArguments(NSArray<NSString*>* arguments) {
             @"pending_url": pending ? base::SysUTF8ToNSString(pending->GetVirtualURL().spec()) : (id)[NSNull null],
             @"loading": @(contents_->IsLoading()),
             @"auto_toplevel": @(entry && ui::PageTransitionCoreTypeIs(entry->GetTransitionType(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL)) };
+}
+
+- (BOOL)checkPipAudible {
+  return contents_ && contents_->IsCurrentlyAudible() && !contents_->IsAudioMuted();
+}
+
+- (void)checkPipPlayback:(void (^)(NSString*))completion {
+  if (!contents_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") != "pip") {
+    completion(@"");
+    return;
+  }
+  contents_->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
+      uR"JS((() => { try {
+        const v = document.querySelector('video');
+        if (!v) return 'no video element, visibility=' + document.visibilityState;
+        return JSON.stringify({title: document.title, visibility: document.visibilityState,
+          in_pip: document.pictureInPictureElement === v, start: v.dataset.pipStart,
+          entries: Number(v.dataset.entries || 0), exits: Number(v.dataset.exits || 0),
+          nexttrack: Number(v.dataset.nexttrack || 0), skipad: Number(v.dataset.skipad || 0),
+          time: v.currentTime, duration: v.duration, timeupdates: Number(v.dataset.pipUpdates || 0),
+          last_update_time: v.dataset.pipUpdateTime, last_update_in_pip: v.dataset.pipUpdateInPip,
+          paused: v.paused, ended: v.ended,
+          ready_state: v.readyState, error: v.error?.message, error_code: v.error?.code,
+          frames: v.getVideoPlaybackQuality().totalVideoFrames});
+      } catch (error) { return 'JavaScript exception: ' + String(error); } })())JS",
+      base::BindOnce(^(base::Value value) {
+        const auto* result = value.GetIfString();
+        completion(result ? base::SysUTF8ToNSString(*result) : @"");
+      }), ISOLATED_WORLD_ID_CHROME_INTERNAL);
 }
 
 - (void)checkKeyboardScript:(NSInteger)script completion:(void (^)(NSString*))completion {
