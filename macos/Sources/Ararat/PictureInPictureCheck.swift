@@ -59,6 +59,11 @@ enum PictureInPictureCheck {
 }
 
 extension Runtime {
+    var pipSeedRow: Row? {
+        snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?
+            .today.first { $0.id == browserCheckSeedID }
+    }
+
     func pictureInPictureCheckTick(_ host: any ARWindowHostAPI) {
         func step(_ description: String) {
             let state = (browserCheckPhase, browserCheckAttempts, description)
@@ -381,9 +386,10 @@ extension Runtime {
             finishBrowserCheck(ok: true, values: pipResults)
             return
         case 9:
+            let seed = pipSeedRow
             let elapsed = pipResults["away_at"] as? Double
             let wait = elapsed.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
-            FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) away=\(away) seconds=\(wait) poll=\(attempt.isMultiple(of: 5)) seedRow=\(sliceRows.contains { $0.id == browserCheckSeedID }) windowProbe=\(probe)\n".utf8))
+            FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) away=\(away) seconds=\(wait) poll=\(attempt.isMultiple(of: 5)) seedRow=\(seed != nil) windowProbe=\(probe)\n".utf8))
             guard away else {
                 let active = tabs.first { $0.itemId == host.activeItemId() }
                 step("waiting for foreground #pip-away tab: seed=\(tab.liveId) active=\(active?.liveId ?? "-") url=\(active?.url ?? "-")")
@@ -403,7 +409,7 @@ extension Runtime {
                 guard now - (pipResults["away_at"] as? Double ?? now) >= 6 else { return }
             }
             guard browserCheckAttempts.isMultiple(of: 5),
-                  let seed = sliceRows.first(where: { $0.id == browserCheckSeedID }) else { return }
+                  let seed else { return }
             step("reading background playback from seed \(tab.liveId)")
             FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) JS dispatched seed=\(tab.liveId)\n".utf8))
             tab.checkPipPlayback { [weak self] json in

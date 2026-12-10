@@ -1,4 +1,5 @@
 import AppKit
+import AraratKit
 import Testing
 @testable import Ararat
 
@@ -68,4 +69,31 @@ import Testing
     #expect(failure["attempts"] as? Int == 97)
     #expect(failure["error"] as? String == "waiting for video-playing")
     #expect(JSONSerialization.isValidJSONObject(failure))
+}
+
+@Test @MainActor
+func pictureInPictureFindsTheNavigatedSeedWhileAnotherTabIsActive() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let runtime = Runtime(windowID: "pip-seed")
+    let session = WorkspaceSession()
+    _ = try EngineAdapter(path: directory.appendingPathComponent("workspace.sqlite").path, windowID: runtime.windowID,
+                          card: NSView(), seedSingleCheck: true, session: session)
+    let window = runtime.windowID
+    let url = "file:///tmp/pip-fixture/index.html?variant=video-only"
+    let (seed, snapshot) = try session.queue.sync {
+        let store = try #require(session.store)
+        let initial = store.snapshot(windowId: window)
+        let seed = try #require(Runtime.dialogSeedRows(initial).first)
+        _ = try store.setTabUrl(windowId: window, id: seed.id, url: url)
+        return (seed, try store.createTab(windowId: window, url: url + "#pip-away"))
+    }
+    runtime.browserCheckSeedID = seed.id
+    runtime.snapshot = snapshot
+    runtime.sliceRows = Runtime.dialogSeedRows(snapshot).filter { $0.url == seed.url }
+    #expect(runtime.sliceRows.isEmpty)
+    #expect(snapshot.selectedId != seed.id)
+    #expect(runtime.pipSeedRow?.id == seed.id)
+    #expect(runtime.pipSeedRow?.url == url)
 }
