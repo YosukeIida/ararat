@@ -7,10 +7,12 @@ button { display: block; width: 240px; height: 48px }
 </style>
 <button id="openVideo">Open video PiP</button>
 <button id="openDocument">Open Document PiP</button>
-<video controls playsinline loop src="clip.webm"></video>
+<video controls playsinline loop></video>
 <script>
 const video = document.querySelector('video')
 const params = new URLSearchParams(location.search)
+const variant = params.get('variant')
+video.src = variant === 'video-only' ? 'video-only.webm' : 'clip.webm'
 video.muted = params.has('muted')
 if (params.has('live')) {
   const canvas = document.createElement('canvas')
@@ -28,8 +30,16 @@ video.onleavepictureinpicture = () => document.title = 'video-closed'
 openVideo.onclick = async () => {
   try {
     if (document.pictureInPictureElement) return await document.exitPictureInPicture()
-    document.title = 'video-play-requested'
-    await video.play()
+    if (document.title !== 'video-inline-playing') {
+      performance.mark('pip-play-requested')
+      document.title = 'video-play-requested'
+      await video.play()
+      if (variant) {
+        document.title = 'video-inline-playing'
+        return
+      }
+    }
+    performance.mark('pip-entry-requested')
     document.title = 'video-pip-requested'
     await video.requestPictureInPicture()
     document.title = 'video-pip-entered'

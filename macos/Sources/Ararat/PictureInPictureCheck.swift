@@ -71,7 +71,17 @@ extension Runtime {
         step("waiting for active seed tab")
         guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == browserCheckSeedID }),
               host.activeItemId() == browserCheckSeedID else { return }
-        let url = URL(fileURLWithPath: path).absoluteString
+        let variant = ProcessInfo.processInfo.environment["ARARAT_PIP_VARIANT"]
+        var fixture = URL(fileURLWithPath: path)
+        if let variant {
+            guard ["av", "video-only"].contains(variant) else {
+                finishBrowserCheck(ok: false, values: ["error": "unknown PiP fixture variant"])
+                return
+            }
+            fixture.append(queryItems: [URLQueryItem(name: "variant", value: variant)])
+            pipResults["variant"] = variant
+        }
+        let url = fixture.absoluteString
         if browserCheckPhase == 1 {
             step("waiting for loaded seed and fixture navigation")
             guard !tab.isLoading, tab.navigationCount > 0 else { return }
@@ -183,7 +193,15 @@ extension Runtime {
         case 2:
             guard probe.isEmpty, tab.title == "pip-ready", clickButton(y: 24) else { return }
         case 3:
-            if tab.title != "video-playing", browserCheckAttempts.isMultiple(of: 50), pipResults["playback_read"] as? String != "pending" {
+            let inline = variant != nil && pipResults["pip_requested"] == nil
+            let prefix = inline ? "inline" : "playback"
+            if inline, pipResults["inline_elapsed"] != nil, tab.title == "video-inline-playing" {
+                if clickButton(y: 24) { pipResults["pip_requested"] = true }
+                return
+            }
+            let needsSample = inline || tab.title != "video-playing" || (variant != nil && pipResults["playback_first"] == nil)
+            if needsSample, browserCheckAttempts.isMultiple(of: inline || variant != nil ? 10 : 50),
+               pipResults["playback_read"] as? String != "pending" {
                 pipResults["playback_read"] = "pending"
                 tab.checkPipPlayback { [weak self] json in
                     guard let self, self.browserCheckPhase == 3 else { return }
@@ -192,12 +210,21 @@ extension Runtime {
                         return
                     }
                     self.pipResults["playback_read"] = "received"
-                    self.pipResults["playback_first"] = self.pipResults["playback_first"] ?? sample
-                    self.pipResults["playback_latest"] = sample
-                    FileHandle.standardError.write(Data("ararat-trace: pip playback \(json)\n".utf8))
+                    let now = ProcessInfo.processInfo.systemUptime
+                    FileHandle.standardError.write(Data("ararat-trace: pip \(prefix) uptime=\(now) \(json)\n".utf8))
+                    if inline {
+                        guard sample["title"] as? String == "video-inline-playing", sample["in_pip"] as? Bool == false else { return }
+                        if let first = self.pipResults["inline_start_uptime"] as? TimeInterval {
+                            if now - first >= 2 { self.pipResults["inline_elapsed"] = now - first }
+                        } else {
+                            self.pipResults["inline_start_uptime"] = now
+                        }
+                    } else if variant != nil && sample["in_pip"] as? Bool != true { return }
+                    self.pipResults["\(prefix)_first"] = self.pipResults["\(prefix)_first"] ?? sample
+                    self.pipResults["\(prefix)_latest"] = sample
                 }
             }
-            guard tab.title == "video-playing", capture("video", document: false), clickButton(y: 24) else { return }
+            guard !inline, variant == nil || pipResults["playback_first"] != nil, tab.title == "video-playing", capture("video", document: false), clickButton(y: 24) else { return }
         case 4:
             guard tab.title == "video-closed", closed("video"), clickButton(y: 72) else { return }
         case 5:
