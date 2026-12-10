@@ -35,6 +35,11 @@ enum PictureInPictureCheck {
         return drawn ? pixels.map { $0 & 0x00ff_ffff } : nil
     }
 
+    static func rect(_ control: [String: Any]) -> CGRect {
+        CGRect(x: control["x"] as? Int ?? 0, y: control["y"] as? Int ?? 0,
+               width: control["width"] as? Int ?? 0, height: control["height"] as? Int ?? 0)
+    }
+
     static func differentPixels(_ first: [UInt32], _ second: [UInt32]) -> Int {
         zip(first, second).lazy.filter { $0.0 != $0.1 }.count
     }
@@ -105,9 +110,9 @@ extension Runtime {
         step("reading on-screen windows")
         guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return }
         let pid = ProcessInfo.processInfo.processIdentifier
-        func clickButton(y: CGFloat) -> Bool {
+        func clickButton(y: CGFloat, on target: (any ARTabAPI)? = nil) -> Bool {
             step("locating active fixture window for click at y=\(y)")
-            guard let view = tab.view, let window = view.window, let top = NSScreen.screens.first?.frame.maxY,
+            guard let view = (target ?? tab).view, let window = view.window, let top = NSScreen.screens.first?.frame.maxY,
                   NSApp.isActive else { return false }
             let local = CGPoint(x: 60, y: view.isFlipped ? y : view.bounds.height - y)
             let screen = window.convertPoint(toScreen: view.convert(local, to: nil))
@@ -200,8 +205,50 @@ extension Runtime {
                           let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
                           sample["in_pip"] as? Bool == true, sample["paused"] as? Bool == paused else { return }
                     self.pipResults[paused ? "controls_paused" : "controls_resumed"] = sample
-                    self.pipResults["controls_step"] = paused ? "resume" : "done"
+                    self.pipResults["controls_step"] = paused ? "resume" : "actions"
                 }
+            case "actions":
+                guard let controls = probe["controls"] as? [[String: Any]] else { return false }
+                let names = ["Next track", "Skip Ad", "Live Caption"]
+                guard names.allSatisfy({ name in controls.contains { $0["name"] as? String == name } }) else {
+                    _ = overlayInput(center, in: window, hover: true)
+                    return false
+                }
+                let rects = controls.map { PictureInPictureCheck.rect($0) }
+                for (index, rect) in rects.enumerated() where rects[(index + 1)...].contains(where: { !$0.intersection(rect).isEmpty }) {
+                    pipResults["controls_layout"] = controls
+                    pipResults["error"] = "PiP controls overlap: \(controls[index]["name"] ?? "")"
+                    finishBrowserCheck(ok: false, values: pipResults)
+                    return false
+                }
+                pipResults["controls_layout"] = controls
+                pipResults["controls_step"] = "click-nexttrack"
+            case "click-nexttrack", "click-skipad", "click-caption-open", "click-caption-close":
+                let target = pipResults["controls_step"] as? String ?? ""
+                let name = target == "click-nexttrack" ? "Next track" : target == "click-skipad" ? "Skip Ad" : "Live Caption"
+                guard let control = (probe["controls"] as? [[String: Any]])?.first(where: { $0["name"] as? String == name }) else {
+                    _ = overlayInput(center, in: window, hover: true)
+                    return false
+                }
+                let rect = PictureInPictureCheck.rect(control)
+                guard overlayInput(CGPoint(x: rect.midX, y: top - rect.midY), in: window) else { return false }
+                pipResults["controls_step"] = "wait-" + target.dropFirst("click-".count)
+            case "wait-nexttrack", "wait-skipad":
+                let action = String((pipResults["controls_step"] as? String ?? "").dropFirst("wait-".count))
+                guard browserCheckAttempts.isMultiple(of: 5) else { return false }
+                tab.checkPipPlayback { [weak self] json in
+                    guard let self, self.browserCheckPhase == 3, self.pipResults["controls_step"] as? String == "wait-" + action,
+                          let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                          sample["in_pip"] as? Bool == true, sample[action] as? Int == 1 else { return }
+                    self.pipResults["controls_" + action] = sample
+                    self.pipResults["controls_step"] = action == "nexttrack" ? "click-skipad" : "click-caption-open"
+                }
+            case "wait-caption-open", "wait-caption-close":
+                let open = pipResults["controls_step"] as? String == "wait-caption-open"
+                guard let next = (probe["controls"] as? [[String: Any]])?.first(where: { $0["name"] as? String == "Next track" }),
+                      next["enabled"] as? Bool == !open else { return false }
+                pipResults[open ? "caption_open_next_track" : "caption_closed_next_track"] = next
+                pipResults["controls_step"] = open ? "click-caption-close" : "done"
             case "done": return true
             default: return false
             }
@@ -237,8 +284,16 @@ extension Runtime {
             let inline = variant != nil && pipResults["pip_requested"] == nil
             let prefix = inline ? "inline" : "playback"
             if inline, pipResults["inline_elapsed"] != nil, tab.title == "video-inline-playing" {
+                if variant == "av", pipResults["occluded"] == nil {
+                    browserCheckPhase = 19
+                    return
+                }
+                if variant == "av", pipResults["private_ask"] == nil {
+                    browserCheckPhase = 21
+                    return
+                }
                 if pipResults["auto_checked"] == nil {
-                    EngineSiteSettingsHost.apply(.board.replacing(.autoPictureInPicture, with: .allow))
+                    if variant != "av" { EngineSiteSettingsHost.apply(.board.replacing(.autoPictureInPicture, with: .allow)) }
                     guard clickButton(y: 120) else { return }
                     browserCheckPhase = 9
                     return
@@ -356,9 +411,14 @@ extension Runtime {
                     guard let self, self.browserCheckPhase == 14,
                           let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
                           sample["in_pip"] as? Bool == true, sample["paused"] as? Bool == false,
-                          let resumed = self.pipResults["controls_resumed"] as? [String: Any],
-                          let previous = resumed["frames"] as? Int, let frames = sample["frames"] as? Int,
-                          frames > previous else { return }
+                          let frames = sample["frames"] as? Int else { return }
+                    guard let first = self.pipResults["restored_first"] as? [String: Any],
+                          let previous = first["frames"] as? Int else {
+                        self.pipResults["restored_first"] = sample
+                        return
+                    }
+                    guard frames > previous else { return }
+                    self.pipResults["restored_second"] = sample
                     self.pipResults["restored"] = NSStringFromRect(frame)
                     self.browserCheckPhase = 15
                 }
@@ -375,6 +435,82 @@ extension Runtime {
             guard onSeed, tab.title == "opener-typed", tab.view?.window?.isKeyWindow == true else { return }
             pipResults["back_to_tab"] = tab.liveId
             browserCheckPhase = 4
+            return
+        case 19, 20:
+            guard let window = tab.view?.window, host.activeItemId() == browserCheckSeedID else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if browserCheckPhase == 19 {
+                let cover = NSWindow(contentRect: window.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                cover.isReleasedWhenClosed = false
+                cover.isOpaque = true
+                cover.backgroundColor = .black
+                cover.level = window.level
+                cover.order(.above, relativeTo: window.windowNumber)
+                pipCover = cover
+                pipResults["occluded_at"] = now
+            } else {
+                guard !window.occlusionState.contains(.visible) else { return }
+                guard probe.isEmpty else {
+                    finishBrowserCheck(ok: false, values: pipResults.merging(["error": "occluded window entered automatic PiP"]) { _, new in new })
+                    return
+                }
+                guard now - (pipResults["occluded_at"] as? Double ?? now) >= 6, browserCheckAttempts.isMultiple(of: 5) else { return }
+                tab.checkPipPlayback { [weak self] json in
+                    guard let self, self.browserCheckPhase == 20,
+                          let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                          sample["visibility"] as? String == "hidden", sample["in_pip"] as? Bool == false,
+                          sample["entries"] as? Int == 0 else { return }
+                    self.pipResults["occluded"] = sample
+                    self.pipCover?.orderOut(nil)
+                    self.pipCover = nil
+                    self.browserCheckPhase = 3
+                }
+                return
+            }
+        case 21:
+            host.checkCreateIncognito()
+        case 22...25:
+            guard let privateHost = children.first(where: { $0.isPrivateWindow && $0.host != nil })?.host,
+                  privateHost.isPrivateWindow(), privateHost.hasBrowser() else { return }
+            let privateTabs = privateHost.tabs() as? [any ARTabAPI] ?? []
+            let privateTab = privateTabs.first { $0.url == url }
+            let now = ProcessInfo.processInfo.systemUptime
+            switch browserCheckPhase {
+            case 22:
+                privateHost.window().makeKeyAndOrderFront(nil)
+                privateHost.checkNavigate(url, disposition: "current")
+            case 23:
+                guard let privateTab, !privateTab.isLoading, privateTab.title == "pip-ready",
+                      privateHost.window().isKeyWindow, clickButton(y: 24, on: privateTab) else { return }
+            case 24:
+                guard let privateTab, privateTab.title == "video-inline-playing" else { return }
+                if pipResults["private_inline_at"] == nil { pipResults["private_inline_at"] = now }
+                guard now - (pipResults["private_inline_at"] as? Double ?? now) >= 2, clickButton(y: 120, on: privateTab) else { return }
+            default:
+                guard let privateTab, privateTabs.contains(where: { $0.itemId != nil && $0.itemId == privateHost.activeItemId() && $0.url == url + "#pip-away" }) else { return }
+                if pipResults["private_away_at"] == nil { pipResults["private_away_at"] = now }
+                guard privateHost.checkPictureInPictureWindow().isEmpty, probe.isEmpty else {
+                    finishBrowserCheck(ok: false, values: pipResults.merging(["error": "private window with Ask entered automatic PiP"]) { _, new in new })
+                    return
+                }
+                guard now - (pipResults["private_away_at"] as? Double ?? now) >= 6, browserCheckAttempts.isMultiple(of: 5) else { return }
+                privateTab.checkPipPlayback { [weak self] json in
+                    guard let self, self.browserCheckPhase == 25,
+                          let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                          sample["visibility"] as? String == "hidden", sample["paused"] as? Bool == false,
+                          sample["in_pip"] as? Bool == false, sample["entries"] as? Int == 0 else { return }
+                    self.pipResults["private_ask"] = sample
+                    privateHost.close()
+                    self.browserCheckPhase = 26
+                }
+                return
+            }
+        case 26:
+            guard !children.contains(where: { $0.isPrivateWindow && $0.host != nil }), let window = tab.view?.window else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            guard window.isKeyWindow, onSeed else { return }
+            browserCheckPhase = 3
             return
         default:
             finishBrowserCheck(ok: false, values: ["error": "unknown PiP phase"])

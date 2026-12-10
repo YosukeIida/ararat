@@ -215,6 +215,8 @@
 #import "ui/base/cocoa/command_dispatcher.h"
 #import "ui/base/cocoa/nsmenu_additions.h"
 #import "ui/base/cocoa/user_interface_item_command_handler.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/controls/button/button.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view.h"
@@ -2983,9 +2985,24 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     if (child ? window != childWindow : widget->GetName() != "AraratVideoOverlayWindow") continue;
     auto* nonClient = widget->non_client_view();
     auto* frame = nonClient ? nonClient->frame_view() : nullptr;
+    NSMutableArray* controls = [NSMutableArray array];
+    std::vector<views::View*> pending = {widget->GetRootView()};
+    while (!pending.empty()) {
+      views::View* view = pending.back();
+      pending.pop_back();
+      if (!view->GetVisible()) continue;
+      for (views::View* subview : view->children()) pending.push_back(subview);
+      auto* button = views::Button::AsButton(view);
+      if (!button || !button->IsDrawn() || button->size().IsEmpty()) continue;
+      const gfx::Rect r = button->GetBoundsInScreen();
+      [controls addObject:@{ @"name": base::SysUTF16ToNSString(button->GetViewAccessibility().GetCachedName()),
+                             @"enabled": @(button->GetEnabled()),
+                             @"x": @(r.x()), @"y": @(r.y()), @"width": @(r.width()), @"height": @(r.height()) }];
+    }
     return @{ @"opener": tab.liveId, @"document": @(child != nullptr),
               @"window_number": @(window.windowNumber), @"widget": base::SysUTF8ToNSString(widget->GetName()),
-              @"frame": frame ? base::SysUTF8ToNSString(std::string(frame->GetClassName())) : @"" };
+              @"frame": frame ? base::SysUTF8ToNSString(std::string(frame->GetClassName())) : @"",
+              @"controls": controls };
   }
   return @{};
 }

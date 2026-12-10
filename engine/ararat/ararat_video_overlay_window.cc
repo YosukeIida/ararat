@@ -157,9 +157,13 @@ class AraratVideoOverlayWindow final : public VideoOverlayWindowViews {
     timestamp_->SetVisible(false);
     progress_view_->SetBounds(0, 0, 0, 0);
     progress_->SetBounds(12, h - 10, std::max(0, w - 24), 4);
+    previous_track_controls_view_->SetPosition({12, h - 48});
+    next_track_controls_view_->SetPosition({44, h - 48});
+    live_status_->SetY(h - 20);
     if (toggle_mute_button_)
       toggle_mute_button_->SetY(h - 48);
     live_caption_button_->SetY(h - 48);
+    live_caption_dialog_->SetY(h - 48 - live_caption_dialog_->height());
     UpdateProgress();
   }
 
