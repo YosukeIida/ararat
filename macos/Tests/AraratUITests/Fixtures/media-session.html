@@ -7,6 +7,8 @@
 <button id="closeTab">Update metadata and close</button>
 <button id="sameDocument">Same document</button>
 <button id="endTrack">End track</button>
+<button id="sitePiP">Toggle video PiP</button>
+<button id="finishPiP">Finish Document PiP request</button>
 <output></output>
 <script>
 let audio = document.querySelector("audio");
@@ -69,6 +71,29 @@ for (const action of ["previoustrack", "nexttrack"])
 
 if (params.has("tracks")) navigator.mediaSession.setActionHandler("enterpictureinpicture", () => record("unexpected-pip"));
 
+let finishRequest;
+if (params.has("document-handler")) {
+  navigator.mediaSession.setActionHandler("enterpictureinpicture", async () => {
+    record("card-handler");
+    await new Promise(resolve => { finishRequest = resolve; });
+    try {
+      const child = await documentPictureInPicture.requestWindow();
+      child.document.body.textContent = "Media card fixture";
+      record("document-open");
+      child.addEventListener("pagehide", () => record("document-close"), {once: true});
+    } catch (error) { record("document-failed"); }
+  });
+}
+document.querySelector("#finishPiP").onclick = () => {
+  if (finishRequest) { finishRequest(); finishRequest = null; }
+};
+document.querySelector("#sitePiP").onclick = async () => {
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await audio.requestPictureInPicture();
+  } catch (error) { record("site-denied"); }
+};
+
 function retire() {
   navigator.mediaSession.metadata = new MediaMetadata({title: "Retired " + instance});
   record("retired");
@@ -81,7 +106,7 @@ document.querySelector("#endTrack").onclick = () => { audio.loop = false; audio.
 if (params.has("screen")) {
   const start = document.querySelector("#start");
   Object.assign(start.style, {position: "fixed", left: "8px", top: "8px", width: "120px", height: "48px", zIndex: 1});
-  for (const [index, id] of ["replace", "sameDocument", "endTrack"].entries()) {
+  for (const [index, id] of ["replace", "sameDocument", "endTrack", "sitePiP", "finishPiP"].entries()) {
     Object.assign(document.getElementById(id).style, {position: "fixed", left: "8px", top: (72 + index * 64) + "px",
       width: "160px", height: "48px", zIndex: 1});
   }
@@ -93,6 +118,10 @@ if (params.has("screen")) {
   }
   const report = () => {
     document.title = JSON.stringify({instance, paused: audio.paused, time: Math.floor(audio.currentTime),
+      handlers: events.filter(event => event === "card-handler").length,
+      documents: events.filter(event => event === "document-open").length,
+      documentExits: events.filter(event => event === "document-close").length,
+      denied: events.filter(event => event === "site-denied").length,
       entries: events.filter(event => event === "enterpictureinpicture").length,
       exits: events.filter(event => event === "leavepictureinpicture").length,
       previous: events.filter(event => event === "previoustrack").length,

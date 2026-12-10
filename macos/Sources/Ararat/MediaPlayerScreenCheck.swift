@@ -94,6 +94,13 @@ extension Runtime {
             @MainActor func session(_ tab: any ARTabAPI) -> TabMediaSession? {
                 adapter.mediaSessions.first { $0.live == tab.liveId }
             }
+            @MainActor func select(_ tab: any ARTabAPI) async throws {
+                guard let item = tab.itemId, let row = sliceRows.first(where: { $0.id == item }) else { throw failure("missing fixture row") }
+                selectCheckSeed(row)
+                try await expect("selected " + tab.url) {
+                    host.activeItemId() == item && snapshot.selectedId == item && keyWindowReady()
+                }
+            }
             @MainActor func checkMute(_ tab: any ARTabAPI, playing: Bool) async throws {
                 guard let original = session(tab) else { throw failure("missing session before mute") }
                 func unchanged(_ state: TabMediaSession?) -> Bool {
@@ -158,6 +165,22 @@ extension Runtime {
                         card.isHidden && session(videoOnly) == nil
                 }
                 if ProcessInfo.processInfo.environment["ARARAT_MEDIA_VARIANT"] == "video-only" {
+                    try await select(videoOnly)
+                    try pageClick(videoOnly, y: 286)
+                    try await expect("site button opens video-only PiP") {
+                        host.checkPictureInPictureWindow()["opener"] as? String == videoOnly.liveId && pageState(videoOnly)["entries"] as? Int == 1
+                    }
+                    guard let number = host.checkPictureInPictureWindow()["window_number"] as? Int else { throw failure("missing video-only window") }
+                    selectCheckSeed(away)
+                    try await expect("manual video-only PiP persists away") { host.activeItemId() == away.id && host.checkPictureInPictureWindow()["window_number"] as? Int == number }
+                    try await select(videoOnly)
+                    try await expect("return preserves manual video-only PiP") {
+                        host.checkPictureInPictureWindow()["window_number"] as? Int == number && pageState(videoOnly)["exits"] as? Int == 0
+                    }
+                    try pageClick(videoOnly, y: 286)
+                    try await expect("site button closes video-only PiP") { host.checkPictureInPictureWindow().isEmpty && pageState(videoOnly)["exits"] as? Int == 1 }
+                    selectCheckSeed(away)
+                    try await expect("no video-only card after closing PiP") { host.activeItemId() == away.id && card.isHidden }
                     try capture("video-only")
                     finishBrowserCheck(ok: true, values: ["variant": "video-only", "conditions": passed, "screenshots": images])
                     return
@@ -189,23 +212,46 @@ extension Runtime {
                       !adapter.performMediaAction(.enterPiP, session: opener),
                       !adapter.performMediaAction(.enterPiP, session: other) else { throw failure("duplicate or replacement PiP") }
                 images["video-pip"] = image
-                func pixels(_ path: String) -> [UInt32]? {
+                guard !card.isHidden, card.source?.live == video.liveId, overlay.screen == window.screen,
+                      let pair = promptScreenScreenshot(window, name: "media-card-and-pip", overlay: overlay) else { throw failure("card and PiP capture") }
+                images["card-and-pip"] = pair
+                func frame(_ path: String) -> (width: Int, height: Int, pixels: [UInt32])? {
                     guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-                          let bitmap = NSBitmapImageRep(data: data)?.cgImage else { return nil }
-                    return PictureInPictureCheck.pixels(bitmap, video: true)
+                          let bitmap = NSBitmapImageRep(data: data)?.cgImage,
+                          let pixels = PictureInPictureCheck.pixels(bitmap, video: true), let first = pixels.first,
+                          pixels.contains(where: { $0 != first }) else { return nil }
+                    return (bitmap.width, bitmap.height, pixels)
                 }
-                guard let firstFrame = pixels(image) else { throw failure("missing first PiP frame") }
-                try await Task.sleep(for: .milliseconds(550))
-                guard let nextImage = promptScreenScreenshot(overlay, name: "media-video-pip-second", withoutShadow: true),
-                      let nextFrame = pixels(nextImage), firstFrame.count == nextFrame.count,
-                      PictureInPictureCheck.differentPixels(firstFrame, nextFrame) > 0 else { throw failure("static PiP video") }
-                images["video-pip-second"] = nextImage
+                var baselineFrame = frame(image)
+                let deadline = ContinuousClock.now + .seconds(8)
+                while images["video-pip-second"] == nil {
+                    try await Task.sleep(for: .milliseconds(550))
+                    guard ContinuousClock.now < deadline else { throw failure("static PiP video") }
+                    guard host.checkPictureInPictureWindow()["window_number"] as? Int == number,
+                          let path = promptScreenScreenshot(overlay, name: "media-video-pip-sample", withoutShadow: true),
+                          let sample = frame(path) else { continue }
+                    if let first = baselineFrame {
+                        if first.width == sample.width && first.height == sample.height &&
+                            PictureInPictureCheck.differentPixels(first.pixels, sample.pixels) > 0 {
+                            images["video-pip-second"] = path
+                        }
+                    } else {
+                        baselineFrame = sample
+                        images["video-pip"] = path
+                    }
+                }
                 let firstTime = pageState(video)["time"] as? Int ?? -1
                 try await expect("same PiP window advances") {
                     (pageState(video)["time"] as? Int ?? -1) > firstTime && pageState(video)["entries"] as? Int == 1 &&
                         pageState(competitor)["entries"] as? Int == 0 && host.checkStockBrowsers() == 0 &&
                         host.checkPictureInPictureWindow()["window_number"] as? Int == number
                 }
+                try await select(video)
+                try await expect("return to opener preserves manual card PiP") {
+                    host.checkPictureInPictureWindow()["window_number"] as? Int == number && pageState(video)["exits"] as? Int == 0
+                }
+                selectCheckSeed(away)
+                try await expect("background opener card restored") { host.activeItemId() == away.id && card.source?.live == video.liveId && keyWindowReady() }
                 try press("Next track")
                 try await expect("closing PiP enables the same card") {
                     pageState(video)["exits"] as? Int == 1 && host.checkPictureInPictureWindow().isEmpty &&
@@ -216,6 +262,40 @@ extension Runtime {
                     adapter.close(id: item, archive: false, expectedLive: tab.liveId)
                     try await expect("closed video fixture") { session(tab) == nil }
                 }
+                let handler = try await start(file, "av&document-handler")
+                try await select(videoOnly)
+                try await expect("site handler card ready") { card.source?.live == handler.liveId && popOut.isEnabled }
+                guard let handlerSession = session(handler) else { throw failure("missing handler session") }
+                try press("Picture in Picture")
+                try await expect("site handler pending once") {
+                    pageState(handler)["handlers"] as? Int == 1 && !popOut.isEnabled && host.checkPictureInPictureWindow().isEmpty
+                }
+                guard !adapter.performMediaAction(.enterPiP, session: handlerSession) else { throw failure("duplicate pending card request") }
+                try pageClick(videoOnly, y: 286)
+                try await expect("site button refused while card request pending") {
+                    pageState(videoOnly)["denied"] as? Int == 1 && pageState(videoOnly)["entries"] as? Int == 0 && host.checkPictureInPictureWindow().isEmpty
+                }
+                try await select(handler)
+                try pageClick(handler, y: 350)
+                try await expect("site handler opens standalone Document PiP once") {
+                    let probe = host.checkPictureInPictureWindow()
+                    return probe["opener"] as? String == handler.liveId && probe["document"] as? Bool == true &&
+                        probe["frame"] as? String == "DocumentPipFrameView" && host.checkStockBrowsers() == 0 &&
+                        pageState(handler)["documents"] as? Int == 1 && pageState(handler)["entries"] as? Int == 0
+                }
+                try await select(videoOnly)
+                try pageClick(videoOnly, y: 286)
+                try await expect("site button replaces completed card PiP") {
+                    let probe = host.checkPictureInPictureWindow()
+                    return probe["opener"] as? String == videoOnly.liveId && probe["document"] as? Bool == false &&
+                        pageState(videoOnly)["entries"] as? Int == 1 && pageState(handler)["documentExits"] as? Int == 1 &&
+                        pageState(handler)["handlers"] as? Int == 1
+                }
+                try pageClick(videoOnly, y: 286)
+                try await expect("replacement window closed") { host.checkPictureInPictureWindow().isEmpty && pageState(videoOnly)["exits"] as? Int == 1 }
+                guard let handlerItem = handler.itemId else { throw failure("missing handler item") }
+                adapter.close(id: handlerItem, archive: false, expectedLive: handler.liveId)
+                try await expect("closed handler fixture") { session(handler) == nil }
                 for variant in ["silent", "muted"] {
                     let excluded = try await start(file, variant)
                     selectCheckSeed(away)

@@ -238,7 +238,12 @@ class MediaCardPiP : public PictureInPictureWindowManager::Observer,
     return !pending_ && !manager->IsInPictureInPicture() && !manager->IsPictureInPictureDisabled();
   }
 
-  void Request(content::MediaSession* session, uint64_t generation) {
+  bool RejectAraratMediaCardEntry(content::WebContents* opener) const override {
+    return pending_ && pending_opener_.get() != opener;
+  }
+
+  void Request(content::WebContents* opener, content::MediaSession* session, uint64_t generation) {
+    pending_opener_ = opener->GetWeakPtr();
     pending_ = generation;
     request_timeout_.Start(FROM_HERE, base::Seconds(10), base::BindOnce(
         &MediaCardPiP::Release, base::Unretained(this), generation));
@@ -247,16 +252,24 @@ class MediaCardPiP : public PictureInPictureWindowManager::Observer,
   }
 
   void Release(uint64_t generation) {
-    if (pending_ == generation) Refresh();
+    if (!pending_ || pending_ != generation) return;
+    request_timeout_.Stop();
+    pending_ = 0;
+    pending_opener_.reset();
+    AraratRefreshMediaSessions();
   }
 
   void OnEnterPictureInPicture() override {
     Observe(PictureInPictureWindowManager::GetInstance()->GetWebContents());
-    Refresh();
+    if (pending_ && web_contents() == pending_opener_.get()) {
+      Release(pending_);
+    } else {
+      AraratRefreshMediaSessions();
+    }
   }
   void OnExitPictureInPicture() override {
     Observe(nullptr);
-    Refresh();
+    AraratRefreshMediaSessions();
   }
   void WebContentsDestroyed() override { OnExitPictureInPicture(); }
 
@@ -267,12 +280,8 @@ class MediaCardPiP : public PictureInPictureWindowManager::Observer,
     manager->AddObserver(this);
     Observe(manager->GetWebContents());
   }
-  void Refresh() {
-    request_timeout_.Stop();
-    pending_ = 0;
-    AraratRefreshMediaSessions();
-  }
 
+  base::WeakPtr<content::WebContents> pending_opener_;
   uint64_t pending_ = 0;
   base::OneShotTimer request_timeout_;
 };
@@ -474,7 +483,7 @@ class TabContentsObserver : public content::WebContentsObserver,
         auto* helper = ManualPiPHelper(*info, actions);
         if (!helper) return false;
         helper->BeginAraratMediaCardRequest();
-        MediaCardPiP::Get().Request(session, generation_);
+        MediaCardPiP::Get().Request(web_contents(), session, generation_);
         return true;
       }
       case ARTabMediaActionMute:

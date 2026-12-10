@@ -7941,7 +7941,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     task.arguments = ["-x"] + (withoutShadow ? ["-o"] : []) + ["-l\(window.windowNumber)", path]
     if includeOverlays || overlay != nil {
       guard let screen = window.screen, let top = NSScreen.screens.first?.frame.maxY else { return nil }
-      let frame = window.frame.intersection(screen.frame).integral
+      let bounds = overlay.map { window.frame.union($0.frame) } ?? window.frame
+      let frame = bounds.intersection(screen.frame).integral
       guard !frame.isEmpty else { return nil }
       task.arguments = ScreenViewTree.regionArguments(frame: frame, screenTop: top, path: path)
     }
