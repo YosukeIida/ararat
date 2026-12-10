@@ -5,14 +5,7 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 
 ## State
 
-- E2E checks run only in the `ararat-test` VM (the owner works on the host): `vm-u16matrix.sh
-  <wt> <bundle> <out> <id> . all` runs the exit checks and all U16 cases. The guest re-signs
-  each build with `ararat-test-sign` (Screen Recording is granted to that identity) and launches
-  through `disclaim` so TCC attributes capture to Ararat, not sshd.
-- `vm-u16matrix.sh` reboots `ararat-test` before a run: after about 10 hours of guest uptime, GPU
-  teardown hit the watchdog (exit 2) and checks slowed down. The Preview.12 and targeted rc11 runners
-  reuse the running guest. `exit.sh` passes `TOOLCHAINS` because xcrun stopped resolving the installed
-  Metal toolchain (2026-11-10).
+- E2E checks run in disposable clones of `ararat-base`. The `ararat-test` VM is gone. Run and staging steps are in [VM checks](vm-checks.md#run-the-checks). Design's `exit.sh` passes `TOOLCHAINS` because xcrun stopped resolving the installed Metal toolchain (2026-11-10).
 - Seats never write to `~/chromium-build` (Codex's sandbox refuses it): design runs apply, gen, build
   and the checks at each unit's exit. Run `macos/scripts/build-core.sh` in the plain devshell; Xcode's
   environment (README's `xc`) is for `swift` only. A new worktree needs `direnv allow` before a seat
@@ -21,12 +14,16 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   `env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$PWD/.scratch" /bin/bash engine/scripts/<cmd>`.
   Test and check launches use `--use-mock-keychain` with disposable profiles. Normal Preview startup
   uses its real Safe Storage Keychain item.
+- Round 2 is merged into `develop`: Gate 3 (profile deletion, its resume race fix, Cancel Deletion, the Peek input-router wait) and `fix/folderrelease`. Results: `~/.config/herdr-agent-team/ararat/reports/round2-orchestrator-*.md`.
+- `feat/pip` and `feat/mediaplayer` are not merged. PiP passed every phase on the video-only clip (VM run pip4, `reports/pip-implementation-4.md`). Audio output hangs in the lume guest itself, so checks that play sound cannot pass in the VM ([VM checks](vm-checks.md#full-vm-gate-criteria), `reports/audiohang-result.md`).
+- Round 3 (owner approved 2026-12-11) lists the open units: `~/.config/herdr-agent-team/ararat/envelopes/round3-orchestrator-1.md`.
 
 ## Next
 
-1. Owner decisions open (§14): page translation, the Natural scroll direction on the trackball, a date to verify Arc sign-in import, favicon drawing. Owner work: a VoiceOver pass on the Look popover, and the grain's strength on the real app (one gain on the tile's alpha, now 1, U24 part 2).
+1. Owner decisions open (§14): DRM, a date to verify Arc sign-in import, favicon drawing. The owner chooses between lume 0.10.0 with a null audio output and a Microphone grant for the host's lume process (`reports/audiohang-result.md`). Owner work: a VoiceOver pass on the Look popover, and the grain's strength on the real app (one gain on the tile's alpha, now 1, U24 part 2).
 2. Measure on Arc: how long a dragged tab rests on a collapsed folder before it opens (now 0.6 s, ours, `folderHoverDelay`).
 3. Phase 5's units (p5atc through p5docs) are in `develop`'s history, and the full VM suite passed on that tree. Next is the owner's hands-on check for Phase 5's workflow, then Phase 6.
+4. Round 3's units, in the envelope's priority order.
 
 ## Known loose ends
 
@@ -38,9 +35,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - `macos/Generated/` is a stale leftover (gitignored); delete when allowed.
 - Synthetic fixture exists twice (`core/ararat-core/tests/fixtures/`, `macos/Sources/AraratHarness/Fixtures/`).
 - Swift Testing: a test that dispatches an NSEvent (`NSApp.sendEvent`, `window.sendEvent`) can end the whole test run with exit 0 and no failure; pin event-dependent rules as pure helpers and cover the real click in a VM check.
-- The Little Window check is unstable in `ararat-test`. On 2026-12-01, fresh-boot runs of main (`01fec145`) and `fix/winframe` failed at phase 1 (the visible Little Window never became key), and one branch run failed at phase 0 (seed page). Review's first main run after a fresh boot passed. Earlier branch runs reached the drag sequence at phase 28 and finished at phase 27 with `bar_gap_drag`, `bar_address_drag`, and `copy_drag_keeps_frame` failing. A separate run timed out waiting for the Little Window to become key at phase 28.
+- The Little Window check was unstable in the former `ararat-test` VM. On 2026-12-01, fresh-boot runs of main (`01fec145`) and `fix/winframe` failed at phase 1 (the visible Little Window never became key), and one branch run failed at phase 0 (seed page). Review's first main run after a fresh boot passed. Earlier branch runs reached the drag sequence at phase 28 and finished at phase 27 with `bar_gap_drag`, `bar_address_drag`, and `copy_drag_keeps_frame` failing. A separate run timed out waiting for the Little Window to become key at phase 28.
   The source of the earlier Local Network alert remains unknown. With fresh permission state on macOS 26.4, Ararat preview.8 (1063a8a9) showed no alert in six launches, and Chrome stable and Arc showed none on first launch.
-  Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`. Rerun Little Window on main after fresh guest boots, then remove this entry.
+  Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`. Rerun Little Window on `develop` in fresh `ararat-base` clones, then remove this entry.
 - `OnClosingAllBrowsers(false)` is a broadcast (multi-window); the quit-with-apps path never resets
   `closing_all_` (U10/U11).
 - Verify that the AppKit traffic lights stay hidden after resizing and entering full screen.
@@ -66,6 +63,5 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   tests cover the last two).
 - Follow-ups: the history failure card lays out its title centred and its body without the icon inset;
   the downloads popover opens with a focus ring on Open in Library; aliaskey (a Chromium alias item keeps
-  its key after the core command gives it away); the documented Creating… spinner on Create Space is
-  not built.
+  its key after the core command gives it away).
 - The 15 GTests (`passwords_unit_tests`) are not linked into a test binary and were not run.
