@@ -392,6 +392,10 @@ class TabContentsObserver : public content::WebContentsObserver,
             @"auto_toplevel": @(entry && ui::PageTransitionCoreTypeIs(entry->GetTransitionType(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL)) };
 }
 
+- (BOOL)checkPipAudible {
+  return contents_ && contents_->IsCurrentlyAudible() && !contents_->IsAudioMuted();
+}
+
 - (void)checkPipPlayback:(void (^)(NSString*))completion {
   if (!contents_ || base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") != "pip") {
     completion(@"");

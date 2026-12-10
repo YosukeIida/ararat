@@ -74,6 +74,10 @@ extension Runtime {
             selectCheckSeed(row)
             return
         }
+        if browserCheckPhase == 14 && ProcessInfo.processInfo.systemUptime >= pipRestoreDeadline {
+            finishBrowserCheck(ok: false, values: pipResults.merging(["error": "Restored PiP video did not show changing pixels within 10 seconds"]) { _, new in new })
+            return
+        }
         step("waiting for active seed tab")
         guard let tabs = host.tabs() as? [any ARTabAPI],
               let tab = tabs.first(where: { $0.itemId == browserCheckSeedID }) else { return }
@@ -117,13 +121,10 @@ extension Runtime {
         step("reading on-screen windows")
         guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return }
         let pid = ProcessInfo.processInfo.processIdentifier
-        func isAudible(_ target: any ARTabAPI, in runtime: Runtime) -> Bool {
-            guard let item = target.itemId, let state = runtime.adapter?.rowStates[item] else { return false }
-            return state.audible && !state.muted
-        }
-        func clickButton(y: CGFloat, on target: (any ARTabAPI)? = nil) -> Bool {
+        func clickButton(y: CGFloat, on target: (any ARTabAPI)? = nil, requireAudible: Bool = false) -> Bool {
             step("locating active fixture window for click at y=\(y)")
-            guard let view = (target ?? tab).view, let window = view.window, let top = NSScreen.screens.first?.frame.maxY,
+            let target = target ?? tab
+            guard let view = target.view, let window = view.window, let top = NSScreen.screens.first?.frame.maxY,
                   NSApp.isActive else { return false }
             let local = CGPoint(x: 60, y: view.isFlipped ? y : view.bounds.height - y)
             let screen = window.convertPoint(toScreen: view.convert(local, to: nil))
@@ -132,6 +133,7 @@ extension Runtime {
             guard NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: 0) == window.windowNumber,
                   let down = WindowDragCheckState.mouseEvent(.leftMouseDown, at: point),
                   let up = WindowDragCheckState.mouseEvent(.leftMouseUp, at: point) else { return false }
+            guard !requireAudible || target.checkPipAudible() else { return false }
             CheckWindowWait.postHID(down)
             CheckWindowWait.postHID(up)
             return true
@@ -166,6 +168,7 @@ extension Runtime {
                   let pixels = PictureInPictureCheck.pixels(image, video: !document),
                   let reference = pixels.first else { return false }
             let nonUniform = pixels.lazy.filter { $0 != reference }.count
+            if browserCheckPhase == 14 && nonUniform == 0 { return false }
             observation["image"] = previous?["image"] ?? path
             observation["nonuniform_pixels"] = previous?["nonuniform_pixels"] ?? nonUniform
             if let first, let interval {
@@ -183,6 +186,7 @@ extension Runtime {
             }
             guard nonUniform > 0, (observation["nonuniform_pixels"] as? Int ?? 0) > 0,
                   document || (observation["different_pixels"] as? Int ?? 0) > 0 else {
+                if browserCheckPhase == 14 { return false }
                 pipResults["error"] = "PiP image is uniform, unchanged, or from a different window or size"
                 finishBrowserCheck(ok: false, values: pipResults)
                 return false
@@ -305,9 +309,8 @@ extension Runtime {
                 }
                 if pipResults["auto_checked"] == nil {
                     step("waiting for audible playback before leaving the normal tab")
-                    guard variant != "av" || isAudible(tab, in: self) else { return }
                     if variant != "av" { EngineSiteSettingsHost.apply(.board.replacing(.autoPictureInPicture, with: .allow)) }
-                    guard clickButton(y: 120) else { return }
+                    guard clickButton(y: 120, requireAudible: variant == "av") else { return }
                     if variant == "av" { pipResults["normal_departure_audible"] = true }
                     browserCheckPhase = 9
                     return
@@ -419,6 +422,7 @@ extension Runtime {
                       overlayInput(CGPoint(x: edge.midX, y: edge.midY), in: window) else { return }
                 pipResults["tucked"] = NSStringFromRect(frame)
                 pipFirstVideoFrame = nil
+                pipRestoreDeadline = ProcessInfo.processInfo.systemUptime + 10
             case 14:
                 guard NSStringFromRect(frame) == pipResults["before_minimize"] as? String else { return }
                 step("waiting for restored video without playback controls")
@@ -450,12 +454,12 @@ extension Runtime {
             guard let window = tab.view?.window, host.activeItemId() == browserCheckSeedID else { return }
             if browserCheckPhase == 19 {
                 step("waiting for audible playback before covering the normal window")
-                guard isAudible(tab, in: self) else { return }
                 let cover = NSWindow(contentRect: window.frame, styleMask: .borderless, backing: .buffered, defer: false)
                 cover.isReleasedWhenClosed = false
                 cover.isOpaque = true
                 cover.backgroundColor = .black
                 cover.level = window.level
+                guard tab.checkPipAudible() else { return }
                 cover.order(.above, relativeTo: window.windowNumber)
                 pipCover = cover
                 pipResults["occlusion_audible"] = true
@@ -495,8 +499,7 @@ extension Runtime {
         case 21:
             host.checkCreateIncognito()
         case 22...25:
-            guard let privateRuntime = children.first(where: { $0.isPrivateWindow && $0.host != nil }),
-                  let privateHost = privateRuntime.host,
+            guard let privateHost = children.first(where: { $0.isPrivateWindow && $0.host != nil })?.host,
                   privateHost.isPrivateWindow(), privateHost.hasBrowser() else { return }
             let privateTabs = privateHost.tabs() as? [any ARTabAPI] ?? []
             let privateTab = privateTabs.first { $0.url == url }
@@ -514,7 +517,7 @@ extension Runtime {
                 step("waiting for audible playback before leaving the private tab")
                 guard now - (pipResults["private_inline_at"] as? Double ?? now) >= 2,
                       let item = privateTab.itemId, privateHost.activeItemId() == item,
-                      isAudible(privateTab, in: privateRuntime), clickButton(y: 120, on: privateTab) else { return }
+                      clickButton(y: 120, on: privateTab, requireAudible: true) else { return }
                 pipResults["private_departure_audible"] = true
             default:
                 guard let privateTab, privateTabs.contains(where: { $0.itemId != nil && $0.itemId == privateHost.activeItemId() && $0.url == url + "#pip-away" }) else { return }

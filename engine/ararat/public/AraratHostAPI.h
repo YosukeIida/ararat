@@ -189,6 +189,7 @@ typedef struct {
 - (BOOL)checkHasPasswordPrompt;
 - (void)checkFullscreenRequest:(BOOL)enter;
 - (void)checkFullscreenElement:(void (^)(BOOL))completion;
+- (BOOL)checkPipAudible;
 - (void)checkPipPlayback:(void (^)(NSString*))completion;
 - (void)checkKeyboardScript:(NSInteger)script completion:(void (^)(NSString*))completion;
 - (BOOL)checkKeyboardIME;
