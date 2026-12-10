@@ -23,8 +23,8 @@ guard _NSGetExecutablePath(nil, &size) == -1 else { fail("cannot get the executa
 var buffer = [CChar](repeating: 0, count: Int(size))
 guard _NSGetExecutablePath(&buffer, &size) == 0 else { fail("cannot get the executable path") }
 let end = buffer.firstIndex(of: 0) ?? buffer.count
-let executableDir = (String(decoding: buffer[..<end].map { UInt8.init($0) }, as: UTF8.self) as NSString)
-  .deletingLastPathComponent
+let startupExecutable = URL(fileURLWithPath: String(decoding: buffer[..<end].map { UInt8.init($0) }, as: UTF8.self))
+let executableDir = startupExecutable.deletingLastPathComponent().path
 
 guard let info = Bundle.main.infoDictionary,
       let version = info["AraratChromiumVersion"] as? String, !version.isEmpty else {
@@ -11497,7 +11497,9 @@ if result == ARARAT_SAFE_STORAGE_UNAVAILABLE {
     alert.addButton(withTitle: "Quit").keyEquivalent = "\u{1b}"
     NSApp.activate()
     if alert.runModal() == .alertFirstButtonReturn {
-      guard let executable = Bundle.main.executablePath else { fail("cannot locate Ararat for retry") }
+      let executable: String
+      do { executable = try relaunchExecutable(invokedAs: startupExecutable.path) }
+      catch { fail("cannot locate Ararat for retry: \(error.localizedDescription)") }
       execv(executable, CommandLine.unsafeArgv)
       fail("cannot restart Ararat: \(String(cString: strerror(errno)))")
     }
