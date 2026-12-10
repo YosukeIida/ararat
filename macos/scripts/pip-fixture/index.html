@@ -28,8 +28,11 @@ video.onleavepictureinpicture = () => document.title = 'video-closed'
 openVideo.onclick = async () => {
   try {
     if (document.pictureInPictureElement) return await document.exitPictureInPicture()
+    document.title = 'video-play-requested'
     await video.play()
+    document.title = 'video-pip-requested'
     await video.requestPictureInPicture()
+    document.title = 'video-pip-entered'
     const start = video.currentTime
     video.ontimeupdate = () => {
       if (document.pictureInPictureElement === video && video.currentTime > start + 0.25) document.title = 'video-playing'

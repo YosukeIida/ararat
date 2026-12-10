@@ -47,3 +47,12 @@ import Testing
     #expect(PictureInPictureCheck.differentPixels(first, first) == 0)
     #expect(PictureInPictureCheck.differentPixels(first, second) == 4)
 }
+
+@Test func pictureInPictureFailureReportsReachedPhaseAndWait() throws {
+    PictureInPictureCheck.progress.withLock { $0 = (3, 97, "waiting for video-playing") }
+    let failure = PictureInPictureCheck.failure()
+    #expect(failure["phase"] as? Int == 3)
+    #expect(failure["attempts"] as? Int == 97)
+    #expect(failure["error"] as? String == "waiting for video-playing")
+    #expect(JSONSerialization.isValidJSONObject(failure))
+}

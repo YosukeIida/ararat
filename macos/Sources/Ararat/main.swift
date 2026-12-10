@@ -10335,7 +10335,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if browserCheckMode == "screen-links" { result["screen"] = "links" }
     if browserCheckMode == PeekCheck.mode, CommandLine.arguments.contains("--ararat-screen=peek") { result["screen"] = "peek" }
     if browserCheckMode == "screen-profiles" { result["screen"] = "profiles" }
-    if browserCheckMode == "screen-pip" { result.merge(pipResults) { previous, _ in previous }; result["check"] = "pip"; result["screen"] = "pip" }
+    if browserCheckMode == "screen-pip" {
+      result.merge(pipResults) { previous, _ in previous }
+      if !ok { result.merge(PictureInPictureCheck.failure()) { previous, _ in previous } }
+      result["check"] = "pip"
+      result["screen"] = "pip"
+    }
     if browserCheckMode == "screen-prompts" { result["screen"] = "prompts" }
     if browserCheckMode == "screen-password-prompt" { result["check"] = "password-prompt"; result["screen"] = "password-prompt" }
     if browserCheckMode == "screen-dialogs" { result["check"] = "dialogs"; result["screen"] = "dialogs" }
@@ -11422,7 +11427,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : name == "pip" ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {
@@ -11430,6 +11435,11 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
       "phase": -1, "attempts": 0, "style_mask": 0, "phase_is_placeholder": true,
       "attempts_are_placeholder": true, "watchdog_seconds": watchdogSeconds]
     result.merge(CheckWindowWait.watchdogContext()) { earlier, _ in earlier }
+    if name == "pip" {
+      result.merge(PictureInPictureCheck.failure()) { _, observed in observed }
+      result.removeValue(forKey: "phase_is_placeholder")
+      result.removeValue(forKey: "attempts_are_placeholder")
+    }
     if name == "toasts" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the toasts check" }
     if name == "split-focus" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-focus check" }
     if name == "split-commands" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-commands check" }

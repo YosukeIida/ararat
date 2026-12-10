@@ -1,7 +1,15 @@
 import AppKit
 import AraratEngineAPI
+import os
 
 enum PictureInPictureCheck {
+    static let progress = OSAllocatedUnfairLock(initialState: (phase: 0, attempts: 0, step: "waiting for first PiP tick"))
+
+    static func failure() -> [String: Any] {
+        let last = progress.withLock { $0 }
+        return ["phase": last.phase, "attempts": last.attempts, "error": last.step]
+    }
+
     static func window(probe: [String: Any], opener: String, document: Bool,
                        windows: [[String: Any]], pid: Int32, screen: CGRect) -> [String: Any]? {
         let floating = windows.filter {
@@ -39,47 +47,66 @@ enum PictureInPictureCheck {
 
 extension Runtime {
     func pictureInPictureCheckTick(_ host: any ARWindowHostAPI) {
+        func step(_ description: String) {
+            let state = (browserCheckPhase, browserCheckAttempts, description)
+            PictureInPictureCheck.progress.withLock { $0 = state }
+        }
+        func advance() {
+            browserCheckPhase += 1
+            step("waiting for next PiP tick")
+        }
         guard let path = ProcessInfo.processInfo.environment["ARARAT_PIP_FIXTURE"],
               FileManager.default.fileExists(atPath: path) else {
             finishBrowserCheck(ok: false, values: ["error": "PiP fixture missing"])
             return
         }
         if browserCheckPhase == 0 {
+            step("waiting for seed row")
             guard let row = sliceRows.first(where: { $0.url != nil }) else { return }
             browserCheckSeedID = row.id
-            browserCheckPhase = 1
+            advance()
             selectCheckSeed(row)
             return
         }
+        step("waiting for active seed tab")
         guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == browserCheckSeedID }),
               host.activeItemId() == browserCheckSeedID else { return }
         let url = URL(fileURLWithPath: path).absoluteString
         if browserCheckPhase == 1 {
+            step("waiting for loaded seed and fixture navigation")
             guard !tab.isLoading, tab.navigationCount > 0 else { return }
             guard let target = host.navigationTarget(), target["live"] as? String == tab.liveId,
                   host.navigateURL(url, target: target) else { return }
-            browserCheckPhase = 2
+            advance()
             return
         }
+        step("waiting for loaded fixture URL")
         guard tab.url == url, !tab.isLoading else { return }
+        step("reading PiP window probe")
         let probe = host.checkPictureInPictureWindow()
         pipResults["title"] = tab.title
         pipResults["probe"] = probe
         if (6...7).contains(browserCheckPhase) {
             pipResults["key_window_number"] = NSApp.keyWindow?.windowNumber as Any? ?? NSNull()
         }
-        guard !tab.title.hasPrefix("error-"), host.checkStockBrowsers() == 0, CheckWindowWait.canPostHID() else {
-            finishBrowserCheck(ok: false, values: pipResults)
+        let stock = host.checkStockBrowsers()
+        let access = CheckWindowWait.canPostHID()
+        if tab.title.hasPrefix("error-") || stock != 0 || !access {
+            let error = tab.title.hasPrefix("error-") ? tab.title : (stock != 0 ? "unexpected stock browser" : "HID posting denied")
+            finishBrowserCheck(ok: false, values: ["error": error])
             return
         }
+        step("reading on-screen windows")
         guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return }
         let pid = ProcessInfo.processInfo.processIdentifier
         func clickButton(y: CGFloat) -> Bool {
+            step("locating active fixture window for click at y=\(y)")
             guard let view = tab.view, let window = view.window, let top = NSScreen.screens.first?.frame.maxY,
                   NSApp.isActive else { return false }
             let local = CGPoint(x: 60, y: view.isFlipped ? y : view.bounds.height - y)
             let screen = window.convertPoint(toScreen: view.convert(local, to: nil))
             let point = CGPoint(x: screen.x, y: top - screen.y)
+            step("checking frontmost window and creating HID click at y=\(y)")
             guard NSWindow.windowNumber(at: screen, belowWindowWithWindowNumber: 0) == window.windowNumber,
                   let down = WindowDragCheckState.mouseEvent(.leftMouseDown, at: point),
                   let up = WindowDragCheckState.mouseEvent(.leftMouseUp, at: point) else { return false }
@@ -93,18 +120,26 @@ extension Runtime {
                let number = previous?["window_number"] as? Int, probe["window_number"] as? Int == number { return true }
             let first = document ? nil : pipFirstVideoFrame
             let interval = first.map { ProcessInfo.processInfo.systemUptime - $0.capturedAt }
+            step("waiting for second video frame")
             guard interval.map({ $0 >= 0.5 }) ?? true else { return false }
+            step("locating fixture screen")
             guard let screen = tab.view?.window?.screen?.frame, let top = NSScreen.screens.first?.frame.maxY else { return false }
             let screenBounds = CGRect(x: screen.minX, y: top - screen.maxY, width: screen.width, height: screen.height)
+            let ownWindows = windows.filter { $0[kCGWindowOwnerPID as String] as? Int32 == pid }
+            let rows = ownWindows.map { [$0[kCGWindowNumber as String], $0[kCGWindowLayer as String], $0[kCGWindowBounds as String]] }
+            step("matching PiP window: opener=\(tab.liveId) probe=\(probe) windows(number,layer,bounds)=\(rows) screen=\(screenBounds)")
             guard var observation = PictureInPictureCheck.window(probe: probe, opener: tab.liveId, document: document,
                     windows: windows, pid: pid, screen: screenBounds),
-                  let number = observation["window_number"] as? Int,
-                  let window = NSApp.windows.first(where: { $0.windowNumber == number }) else { return false }
+                  let number = observation["window_number"] as? Int else { return false }
+            step("locating AppKit window \(number)")
+            guard let window = NSApp.windows.first(where: { $0.windowNumber == number }) else { return false }
             pipCapturing = true
             defer { pipCapturing = false }
             let screenshot = first == nil ? name : "\(name)-second"
-            guard let path = promptScreenScreenshot(window, name: "pip-\(screenshot)", withoutShadow: true),
-                  let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+            step("saving \(screenshot) screenshot and view tree for window \(number)")
+            guard let path = promptScreenScreenshot(window, name: "pip-\(screenshot)", withoutShadow: true) else { return false }
+            step("reading pixels from \(path)")
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
                   let image = NSBitmapImageRep(data: data)?.cgImage,
                   let pixels = PictureInPictureCheck.pixels(image, video: !document),
                   let reference = pixels.first else { return false }
@@ -137,11 +172,13 @@ extension Runtime {
             return probe.isEmpty && !windows.contains { $0[kCGWindowNumber as String] as? Int == number }
         }
         func typeKey(_ code: CGKeyCode, text: String? = nil) -> Bool {
+            step("sending key \(code): active=\(NSApp.isActive) key=\(String(describing: NSApp.keyWindow?.windowNumber)) probe=\(probe)")
             guard let number = probe["window_number"] as? Int, NSApp.isActive, NSApp.keyWindow?.windowNumber == number,
                   let events = SettingsATCInput.events(code: code, text: text) else { return false }
             events.forEach(CheckWindowWait.postHID)
             return true
         }
+        step("waiting for PiP fixture state: title=\(tab.title) probe=\(probe)")
         switch browserCheckPhase {
         case 2:
             guard probe.isEmpty, tab.title == "pip-ready", clickButton(y: 24) else { return }
@@ -165,8 +202,10 @@ extension Runtime {
             guard tab.title == "document-closed", closed("document") else { return }
             finishBrowserCheck(ok: true, values: pipResults)
             return
-        default: return
+        default:
+            finishBrowserCheck(ok: false, values: ["error": "unknown PiP phase"])
+            return
         }
-        browserCheckPhase += 1
+        advance()
     }
 }
