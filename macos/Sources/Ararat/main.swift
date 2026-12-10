@@ -1180,6 +1180,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var pipDocumentDeadline: Date?
   var pipCapturing = false
   var pipCover: NSWindow?
+  var pipRestoreDeadline: TimeInterval = 0
   var pipFirstVideoFrame: (windowNumber: Int, width: Int, height: Int, capturedAt: TimeInterval, pixels: [UInt32])?
   var promptFixture: PromptFixtureServer?
   var promptFixturePort: UInt16?
