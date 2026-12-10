@@ -183,6 +183,20 @@ extension Runtime {
         case 2:
             guard probe.isEmpty, tab.title == "pip-ready", clickButton(y: 24) else { return }
         case 3:
+            if tab.title != "video-playing", browserCheckAttempts.isMultiple(of: 50), pipResults["playback_read"] as? String != "pending" {
+                pipResults["playback_read"] = "pending"
+                tab.checkPipPlayback { [weak self] json in
+                    guard let self, self.browserCheckPhase == 3 else { return }
+                    guard let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else {
+                        self.pipResults["playback_read"] = "unavailable"
+                        return
+                    }
+                    self.pipResults["playback_read"] = "received"
+                    self.pipResults["playback_first"] = self.pipResults["playback_first"] ?? sample
+                    self.pipResults["playback_latest"] = sample
+                    FileHandle.standardError.write(Data("ararat-trace: pip playback \(json)\n".utf8))
+                }
+            }
             guard tab.title == "video-playing", capture("video", document: false), clickButton(y: 24) else { return }
         case 4:
             guard tab.title == "video-closed", closed("video"), clickButton(y: 72) else { return }

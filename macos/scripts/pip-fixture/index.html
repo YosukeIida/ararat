@@ -34,8 +34,14 @@ openVideo.onclick = async () => {
     await video.requestPictureInPicture()
     document.title = 'video-pip-entered'
     const start = video.currentTime
+    video.dataset.pipStart = start
+    let updates = 0
     video.ontimeupdate = () => {
-      if (document.pictureInPictureElement === video && video.currentTime > start + 0.25) document.title = 'video-playing'
+      video.dataset.pipUpdates = ++updates
+      video.dataset.pipUpdateTime = video.currentTime
+      const inPip = document.pictureInPictureElement === video
+      video.dataset.pipUpdateInPip = inPip
+      if (inPip && video.currentTime > start + 0.25) document.title = 'video-playing'
     }
   } catch (error) { document.title = 'error-' + error }
 }
