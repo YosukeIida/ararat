@@ -26,6 +26,14 @@ enum PictureInPictureCheck {
         return probe.merging(["bounds": bounds, "level": 3, "pid": pid]) { _, new in new }
     }
 
+    @MainActor
+    static func captureTarget(probe: [String: Any], windows: [NSWindow]) -> (window: NSWindow, screenBounds: CGRect)? {
+        guard let number = probe["window_number"] as? Int, number > 0,
+              let window = windows.first(where: { $0.windowNumber == number }),
+              let screen = window.screen?.frame, let top = NSScreen.screens.first?.frame.maxY else { return nil }
+        return (window, CGRect(x: screen.minX, y: top - screen.maxY, width: screen.width, height: screen.height))
+    }
+
     static func pixels(_ image: CGImage, video: Bool) -> [UInt32]? {
         let width = image.width, height = image.height
         let region = CGRect(x: width / 4, y: height / 4, width: max(1, width / 2), height: max(1, height / 2))
@@ -128,7 +136,11 @@ extension Runtime {
             return
         }
         if browserCheckPhase == 14 && ProcessInfo.processInfo.systemUptime >= pipRestoreDeadline {
-            finishBrowserCheck(ok: false, values: pipResults.merging(["error": "Restored PiP video did not show changing pixels within 10 seconds"]) { _, new in new })
+            let wait = PictureInPictureCheck.failure()["error"] as? String ?? "unknown"
+            finishBrowserCheck(ok: false, values: pipResults.merging([
+                "error": "Restored PiP video did not show changing pixels within 10 seconds",
+                "restore_wait": wait
+            ]) { _, new in new })
             return
         }
         step("waiting for active seed tab")
@@ -208,17 +220,14 @@ extension Runtime {
             let interval = first.map { ProcessInfo.processInfo.systemUptime - $0.capturedAt }
             step("waiting for second video frame")
             guard interval.map({ $0 >= 0.5 }) ?? true else { return false }
-            step("locating fixture screen")
-            guard let screen = tab.view?.window?.screen?.frame, let top = NSScreen.screens.first?.frame.maxY else { return false }
-            let screenBounds = CGRect(x: screen.minX, y: top - screen.maxY, width: screen.width, height: screen.height)
+            step("locating the PiP capture window and its screen")
+            guard let (window, screenBounds) = PictureInPictureCheck.captureTarget(probe: probe, windows: NSApp.windows) else { return false }
             let ownWindows = windows.filter { $0[kCGWindowOwnerPID as String] as? Int32 == pid }
             let rows = ownWindows.map { [$0[kCGWindowNumber as String], $0[kCGWindowLayer as String], $0[kCGWindowBounds as String]] }
             step("matching PiP window: opener=\(tab.liveId) probe=\(probe) windows(number,layer,bounds)=\(rows) screen=\(screenBounds)")
             guard var observation = PictureInPictureCheck.window(probe: probe, opener: tab.liveId, document: document,
                     windows: windows, pid: pid, screen: screenBounds),
                   let number = observation["window_number"] as? Int else { return false }
-            step("locating AppKit window \(number)")
-            guard let window = NSApp.windows.first(where: { $0.windowNumber == number }) else { return false }
             pipCapturing = true
             defer { pipCapturing = false }
             let screenshot = first == nil ? name : "\(name)-second"
@@ -545,7 +554,16 @@ extension Runtime {
                 pipFirstVideoFrame = nil
                 pipRestoreDeadline = ProcessInfo.processInfo.systemUptime + 10
             case 14:
+                step("waiting for the PiP window to return to its original frame")
                 guard NSStringFromRect(frame) == pipResults["before_minimize"] as? String else { return }
+                if attempt.isMultiple(of: 5) {
+                    tab.checkPipPlayback { [weak self] json in
+                        guard let self, self.browserCheckPhase == 14,
+                              let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return }
+                        self.pipResults["restored_playback"] = sample
+                        PictureInPictureCheck.trace("restored playback \(json)")
+                    }
+                }
                 step("waiting for restored video without playback controls")
                 if frame.contains(NSEvent.mouseLocation) {
                     guard let top = NSScreen.screens.first?.frame.maxY else { return }

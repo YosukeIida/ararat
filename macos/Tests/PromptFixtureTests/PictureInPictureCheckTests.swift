@@ -158,3 +158,20 @@ func pictureInPictureReusesTheExistingAwayTabAfterReturningToTheOpener() throws 
     #expect(selected.selectedId == away)
     #expect(Set(selected.spaces.flatMap(\.today).map(\.id)) == Set(snapshot.spaces.flatMap(\.today).map(\.id)))
 }
+
+@Test @MainActor
+func pictureInPictureCapturesTheOverlayWhenTheOpenerHasNoWindow() throws {
+    _ = NSApplication.shared
+    let screen = try #require(NSScreen.screens.first)
+    let frame = CGRect(x: screen.frame.midX, y: screen.frame.midY, width: 150, height: 100)
+    let overlay = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false, screen: screen)
+    overlay.isReleasedWhenClosed = false
+    defer { overlay.close() }
+    let opener = NSView()
+    #expect(opener.window == nil)
+    let probe: [String: Any] = ["window_number": overlay.windowNumber]
+    let target = try #require(PictureInPictureCheck.captureTarget(probe: probe, windows: [overlay]))
+    #expect(target.window === overlay)
+    #expect(target.screenBounds == CGRect(origin: .zero, size: screen.frame.size))
+    #expect(PictureInPictureCheck.captureTarget(probe: probe, windows: []) == nil)
+}
