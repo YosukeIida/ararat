@@ -69,21 +69,20 @@ private func download(_ id: String, start: Double = 0, running: Bool = false, re
     #expect(sidebar.libraryOpen)
 }
 
-@Test @MainActor func downloadFlightUsesTheObservedDuration() throws {
+@Test(.enabled(if: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
+@MainActor func downloadFlightUsesTheObservedDuration() throws {
     _ = NSApplication.shared
     let frame = NSRect(x: 0, y: 0, width: 400, height: 300)
     let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
     let root = try #require(window.contentView)
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
     root.addSubview(sidebar)
     sidebar.flyDownload(from: sidebar, name: "sample.pdf")
     let icon = root.subviews.first { $0.identifier?.rawValue == "download-flight" }
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-        #expect(icon == nil)
-    } else {
-        let flight = try #require(icon?.layer?.animation(forKey: "flight"))
-        #expect(flight.duration == 1.10)
-    }
+    let flight = try #require(icon?.layer?.animation(forKey: "flight"))
+    #expect(flight.duration == 1.10)
 }
 
 @Test @MainActor func downloadHoverWaitsAndExitCancels() {

@@ -13,6 +13,7 @@ use crate::model::{Kind, LittleWindowDevice, Op, Profile, Record, Workspace};
 use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
 
 pub const BATCH_WINDOW: Duration = Duration::from_secs(1);
+pub const INITIAL_MEET_RULE_ID: &str = "ararat-default-google-meet";
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 
@@ -104,7 +105,7 @@ impl Store {
                 write_ops(&tx, &[Op::Put(Record::RoutingRule {
                     order: crate::order::key_between(None, None),
                     rule: Rule {
-                        id: "ararat-default-google-meet".into(),
+                        id: INITIAL_MEET_RULE_ID.into(),
                         conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "meet.google.com".into() }],
                         destination: Destination::Space(SpaceTarget::MostRecent),
                         profile: Profile::Default,
