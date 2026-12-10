@@ -2369,7 +2369,6 @@ public final class SidebarView: NSView {
     private func select(_ row: Row) {
         if row.kind == .noTabs { return }
         if row.kind == .folder {
-            tooltip.dismiss()
             performEdit(.collapse(id: row.id, collapsed: !row.collapsed))
             return
         }

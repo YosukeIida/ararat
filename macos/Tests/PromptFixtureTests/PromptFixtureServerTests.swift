@@ -77,6 +77,9 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         ("/permissions", "requestNotifications"),
         ("/dialogs", "runAlert"),
         ("/protocol", "Protocol fixture"),
+        ("/profiledelete-target", "<title>Target ready</title>"),
+        ("/profiledelete-little", "href=\"/profiledelete-download\" download"),
+        ("/profiledelete-cookie-read?external", "Profile deletion cookie missing"),
         ("/keyboard", "registerFixtureProtocol"),
         ("/search?q=example.com", "Search fixture"),
         ("/autofill", "address-submit"),
@@ -116,6 +119,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(http.statusCode == 200)
         #expect(body.contains(marker))
     }
+    #expect(server.profileDeleteRequests() == ["/profiledelete-target", "/profiledelete-little", "/profiledelete-cookie-read?external"])
 
     for (path, handler) in [
         ("/peek/route?case=popup", "trigger.onclick = event => openPopup(event, otherSite + 'popup')"),
@@ -257,6 +261,36 @@ func downloadsFixtureCompletesAndSupportsRangeResume() async throws {
     #expect(http.statusCode == 206)
     #expect(http.value(forHTTPHeaderField: "Content-Range") == "bytes 32768-262143/262144")
     #expect(tail.count == 262144 - 32768)
+}
+
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func profileDeleteDownloadStreamsBeforeRelease() async throws {
+    let server = try PromptFixtureServer()
+    defer { server.stop() }
+    let port: UInt16 = try await withCheckedThrowingContinuation { continuation in server.start { continuation.resume(with: $0) } }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 5
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let url = try #require(URL(string: "http://127.0.0.1:\(port)/profiledelete-download"))
+    let (bytes, response) = try await session.bytes(from: url)
+    #expect(response.expectedContentLength == 8192)
+    var body = Data()
+    var release: Task<Void, Error>?
+    defer { release?.cancel() }
+    for try await byte in bytes {
+        body.append(byte)
+        if body.count == 4096 {
+            release = Task {
+                try await Task.sleep(for: .milliseconds(200))
+                #expect(body.count == 4096)
+                server.finishProfileDeleteDownload()
+            }
+        }
+    }
+    try await release?.value
+    #expect(body == Data(repeating: 65, count: 8192))
 }
 
 @Test(.timeLimit(.minutes(1)))

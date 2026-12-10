@@ -1,6 +1,7 @@
 import AppKit
 import AraratEngineAPI
 import AraratKit
+import Combine
 import SwiftUI
 
 @MainActor
@@ -18,9 +19,10 @@ public final class SettingsWindowController: NSWindowController {
     /// P5b: the default-browser row's status is LaunchServices', and the user may change it in
     /// System Settings while Settings is open, so the app's activation reads it again.
     private var activationObserver: NSObjectProtocol?
-    /// U27x (design decision B): the pane's Remove… is our AppKit sheet, and this window owns it.
-    private var removeSheet: NSAlert?
-    private var removeSheetMonitor: Any?
+    private enum ConfirmationKind { case extensionRemoval, profileDeletion }
+    private var confirmation: (kind: ConfirmationKind, alert: NSAlert, monitor: Any?,
+                               answer: (NSApplication.ModalResponse) -> Void)?
+    private var profileDeletionObservation: AnyCancellable?
     public init(model: SettingsModel, orderWindowFront: @escaping (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }) {
         self.model = model
         self.orderWindowFront = orderWindowFront
@@ -51,8 +53,7 @@ public final class SettingsWindowController: NSWindowController {
             MainActor.assumeIsolated {
                 self?.model.cancelLittleWindowHotKeyRecording()
                 self?.model.passwords.close()
-                // A window closed with the Remove sheet up may not run the sheet's completion.
-                self?.dismissRemoveSheet()
+                self?.dismissConfirmation()
             }
         }
         activationObserver = NotificationCenter.default.addObserver(
@@ -69,6 +70,56 @@ public final class SettingsWindowController: NSWindowController {
     public func configureSearchEngines(host: any SearchEngineSettingsHost) {
         model.searchEnginesHost = host
     }
+
+    public func configureProfileDeletion(
+        preview: @escaping (String) throws -> ProfileDeletionPreview,
+        confirm: @escaping (ProfileDeletionPreview) throws -> Void,
+        cancel: @escaping () -> Void,
+        retry: @escaping () throws -> Void,
+        state: AnyPublisher<SettingsProfileDeletionState, Never>
+    ) {
+        model.requestProfileDeletion = { [weak self] profile in
+            guard let self, let window, window.attachedSheet == nil, confirmation == nil,
+                  model.canDeleteProfile(profile.directory) else { return }
+            do {
+                let pending = try preview(profile.directory)
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Delete profile ‘\(profile.name)’ from this Mac?"
+                let count = pending.ruleCount
+                let rules = count == 1 ? "rule" : "rules"
+                alert.informativeText = """
+                    This deletes the profile’s history, passwords, cookies and site data, extensions and settings, download history, and Archive.
+                    Air Traffic Control: \(count) \(rules) owned by or targeting this profile will be deleted.
+
+                    Its tabs, Little Window and private windows will close. Saved files stay. This cannot be undone.
+                    """
+                let label = model.profileLabel(profile.directory)
+                if label != profile.name {
+                    alert.informativeText = "Profile directory: \(profile.directory)\n\n" + alert.informativeText
+                }
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Delete Profile").hasDestructiveAction = true
+                presentConfirmation(alert, kind: .profileDeletion, on: window) { [weak self] response in
+                    guard response == .alertSecondButtonReturn, self?.model.canDeleteProfile(profile.directory) == true else { return }
+                    do { try confirm(pending) }
+                    catch { self?.model.profileDeletionState = .failed(profile.directory, error.localizedDescription, canRetry: false) }
+                }
+            } catch {
+                model.profileDeletionState = .failed(profile.directory, error.localizedDescription, canRetry: false)
+            }
+        }
+        model.cancelProfileDeletion = cancel
+        model.retryProfileDeletion = { [weak self] directory in
+            do { try retry() }
+            catch { self?.model.profileDeletionState = .failed(directory, error.localizedDescription, canRetry: true) }
+        }
+        profileDeletionObservation = state.sink { [weak self] state in
+            self?.model.profileDeletionState = state
+            if case .deleted = state { self?.model.airTraffic.load() }
+        }
+    }
+
     public func modelUpdate(snapshot: WorkspaceSnapshot) { model.update(snapshot: snapshot) }
     public func checkResetSidebarWidth() {
         guard CommandLine.arguments.contains("--ararat-check=keyboard") else { return }
@@ -208,7 +259,10 @@ public final class SettingsWindowController: NSWindowController {
         model.extensionManage = manage
         model.extensionWindow = { [weak self] in self?.window }
         model.presentRemoveSheet = { [weak self] row in self?.presentRemoveSheet(for: row) }
-        model.dismissRemoveSheet = { [weak self] in self?.dismissRemoveSheet() }
+        model.dismissRemoveSheet = { [weak self] in
+            guard let self, confirmation?.kind == .extensionRemoval else { return }
+            dismissConfirmation()
+        }
         host.setChangeHandler { [weak self] in self?.model.extensionsChanged() }
     }
 
@@ -218,24 +272,14 @@ public final class SettingsWindowController: NSWindowController {
     /// Chromium's uninstall dialog is a Views modal and the Settings window is not a Views host.
     /// Cancel is the default button and answers Esc, so Return never removes.
     private func presentRemoveSheet(for row: SettingsExtension) {
-        guard removeSheet == nil, let window else { return }
+        guard confirmation == nil, let window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = SettingsModel.removeSheetTitle(for: row.name)
         alert.informativeText = SettingsModel.removeSheetText
-        let cancel = alert.addButton(withTitle: "Cancel")
-        let remove = alert.addButton(withTitle: "Remove")
-        remove.hasDestructiveAction = true
-        // After both are added, so NSAlert does not overwrite it.
-        cancel.keyEquivalent = "\r"
-        // The sheet carries the question as its title, which the check reads.
-        alert.window.title = alert.messageText
-        removeSheet = alert
-        removeSheetMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleRemoveSheetKey(event, targetWindow: event.window) ?? event
-        }
-        presentSheet(alert, window) { [weak self] response in
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove").hasDestructiveAction = true
+        presentConfirmation(alert, kind: .extensionRemoval, on: window) { [weak self] response in
             guard let self else { return }
-            self.endRemoveSheet()
             if response == .alertSecondButtonReturn {
                 self.model.confirmRemoveExtension(row.id)
             } else {
@@ -244,31 +288,42 @@ public final class SettingsWindowController: NSWindowController {
         }
     }
 
-    /// One key event for the Remove sheet: Esc aimed at the sheet cancels it, and every other event
-    /// (another window's Esc, a page load's Stop, the find bar, leaving full screen) passes through.
-    /// Internal so the tests drive the same decision the monitor makes.
-    func handleRemoveSheetKey(_ event: NSEvent, targetWindow: NSWindow?) -> NSEvent? {
-        guard event.keyCode == 53, targetWindow === removeSheet?.window else { return event }
-        dismissRemoveSheet()
+    private func presentConfirmation(_ alert: NSAlert, kind: ConfirmationKind, on window: NSWindow,
+                                     answer: @escaping (NSApplication.ModalResponse) -> Void) {
+        // NSAlert assigns shortcuts when adding buttons, so bind Return after the last button.
+        alert.buttons.first?.keyEquivalent = "\r"
+        alert.window.title = alert.messageText
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return handleConfirmationKey(event, targetWindow: event.window)
+        }
+        confirmation = (kind, alert, monitor, answer)
+        presentSheet(alert, window) { [weak self, weak alert] response in
+            guard let self, let alert, let sheet = confirmation, sheet.alert === alert else { return }
+            clearConfirmation()
+            sheet.answer(response)
+        }
+    }
+
+    func handleConfirmationKey(_ event: NSEvent, targetWindow: NSWindow?) -> NSEvent? {
+        guard let confirmation, event.keyCode == 53, targetWindow === confirmation.alert.window else { return event }
+        dismissConfirmation()
         return nil
     }
 
-    /// Ends the sheet as Cancel. The completion closes the model's pending state; a removal reported
-    /// by the Extensions observer also ends an open sheet this way.
-    private func dismissRemoveSheet() {
-        guard let alert = removeSheet, let window else { return }
-        window.endSheet(alert.window, returnCode: .alertFirstButtonReturn)
-        // Every exit path clears the sheet and the monitor, even when AppKit skips the completion.
-        endRemoveSheet()
-        model.cancelRemoveExtension()
+    private func dismissConfirmation() {
+        guard let sheet = confirmation else { return }
+        // AppKit can omit the completion when the parent is closing.
+        clearConfirmation()
+        sheet.alert.window.sheetParent?.endSheet(sheet.alert.window, returnCode: .alertFirstButtonReturn)
+        sheet.answer(.alertFirstButtonReturn)
     }
 
-    private func endRemoveSheet() {
-        removeSheet = nil
-        if let removeSheetMonitor {
-            NSEvent.removeMonitor(removeSheetMonitor)
-            self.removeSheetMonitor = nil
+    private func clearConfirmation() {
+        if let monitor = confirmation?.monitor {
+            NSEvent.removeMonitor(monitor)
         }
+        confirmation = nil
     }
 
     /// W4: the site-controls popover's "All Site Settings…" opens this pane on the origin's page,
@@ -469,7 +524,12 @@ private struct SettingsRail: View {
     private var paneList: some View {
         ForEach(model.panes) { pane in
             Button { if let page = pane.page { model.navigate(page) } } label: {
-                Label(pane.title, systemImage: pane.icon).foregroundStyle(SettingsColor.foreground).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).frame(height: 26)
+                Label {
+                    Text(pane.title).background(SettingsMarker(id: SettingsModel.railTitleMarker(pane.id.rawValue)))
+                } icon: {
+                    Image(systemName: pane.icon)
+                }
+                .foregroundStyle(SettingsColor.foreground).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).frame(height: 26)
                     .background(selected(pane) ? SettingsColor.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
             }.buttonStyle(.plain).accessibilityLabel(pane.title)
                 .background(SettingsMarker(id: pane.railMarker))
@@ -613,7 +673,10 @@ private struct SettingsDetail: View {
                     if let error = model.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 }.padding(.horizontal, 19).padding(.top, model.page == .about ? 0 : 19).padding(.bottom, 20)
                     .id(model.page).offset(x: followedOffset).transition(reduceMotion ? .identity : .asymmetric(insertion: .offset(x: offset), removal: .offset(x: -offset)))
-            }.onScrollGeometryChange(for: Double.self) { max(0, $0.contentOffset.y) } action: { _, y in model.headerProgress = min(1, y / 100) }
+            }.safeAreaInset(edge: .top, spacing: 0) {
+                if model.page == .profiles { SettingsProfileDeletionBanner(model: model) }
+            }
+                .onScrollGeometryChange(for: Double.self) { max(0, $0.contentOffset.y) } action: { _, y in model.headerProgress = min(1, y / 100) }
                 .onChange(of: model.highlighted) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
                 .onChange(of: model.page) { _, _ in if let id = model.highlighted { proxy.scrollTo(id, anchor: .center) } else { proxy.scrollTo("header", anchor: .top) } }
         }.background(SettingsColor.page)
@@ -624,7 +687,7 @@ private struct SettingsDetail: View {
             .alert("Delete Space?", isPresented: Binding(get: { model.pendingDelete != nil }, set: { if !$0 { model.pendingDelete = nil } })) {
                 Button("Cancel", role: .cancel) { model.pendingDelete = nil }
                 Button("Delete Space", role: .destructive) { model.confirmDelete() }
-            } message: { Text("Its pinned and Today tabs will move to the Archive. Favorites will remain available in their profile. This cannot be undone.") }
+            } message: { Text("Its favorites, pinned tabs, and Today tabs will move to the Archive. This cannot be undone.") }
             .sheet(isPresented: $model.clearSheetShown) {
                 SettingsPrivacyClearSheet(model: model)
             }

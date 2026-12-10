@@ -4,6 +4,10 @@ Branch work units from `develop` and merge them into `develop`, except for Stabl
 
 Put host working directories that outlive the command under the worktree's gitignored `.scratch/`. Directories removed on exit may use the system `$TMPDIR`. You can empty `.scratch/` at any time. Keep engine clones in `~/chromium-build/engines.noindex` and release engine copies in `src/out/<name>` on the build volume. Guest temporary files stay on the guest.
 
+## Way of working
+
+Work by pstack (`~/.claude/plugins/marketplaces/cursor-plugins/pstack/`). Each unit picks its playbook from `skills/poteto-mode/SKILL.md` and reads the playbook file and the principle `SKILL.md` files it applies. A seat that cannot load the plugin reads those files by path. The playbooks for pull requests (opening a PR, shipping, babysit) do not apply: units merge into `develop` without pull requests.
+
 ## Other projects
 
 - Reuse another open-source project's code only where its license allows it in this GPL-3.0 repository. Every file that reuses it keeps that project's copyright and license and states the changes; that project's LICENSE and NOTICE go under `third_party/<project>/`.

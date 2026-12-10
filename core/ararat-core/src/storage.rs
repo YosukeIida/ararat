@@ -17,9 +17,10 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
-// shortcut: the journal is never trimmed; trim it once the sync client acknowledges uploads (phase 8).
-const SCHEMA_VERSION: i64 = 2;
+// shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
+const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
     kind TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -58,6 +59,13 @@ impl From<std::io::Error> for StoreError {
 enum Msg {
     Write(Vec<Op>),
     Flush(Vec<Op>, Sender<Result<(), StoreError>>),
+    DeleteProfile { target: String, step: ProfileDeletionStep, reply: Sender<Result<Vec<Op>, StoreError>> },
+}
+
+pub enum ProfileDeletionStep {
+    Begin { fallback: String, rule_count: u64 },
+    Cancel { registered: bool },
+    Finish,
 }
 
 pub struct Store {
@@ -75,7 +83,7 @@ impl Store {
         let mut conn = Connection::open(path)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
-        if version != SCHEMA_VERSION && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into())); }
+        if !matches!(version, 2 | SCHEMA_VERSION) && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into())); }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if mode != "wal" {
             return Err(StoreError(format!("journal_mode is {mode}, not wal")));
@@ -83,7 +91,7 @@ impl Store {
         // FULL rather than NORMAL: it also survives power loss, at one fsync per batch.
         conn.execute_batch("PRAGMA synchronous = FULL;")?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        if version == 0 {
+        if version < SCHEMA_VERSION {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
             let current_version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -92,18 +100,34 @@ impl Store {
                 tx.execute("INSERT OR IGNORE INTO records (kind, id, body) VALUES (?1, ?2, ?3)",
                     params![record.kind().as_str(), record.id(), record.body()])?;
             }
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            if current_version < SCHEMA_VERSION {
+                let ws = load(&tx)?;
+                let directories = std::iter::once("Default")
+                    .chain(ws.spaces.iter().map(|s| s.profile.directory()))
+                    .chain(ws.archive_after.keys().map(|p| p.directory()))
+                    .chain(ws.history_profiles.values().map(|p| p.directory()))
+                    .chain(ws.history_purges.values().map(|(p, _, _)| p.directory()))
+                    .chain(ws.routing_rules.values().map(|r| r.rule.profile.directory()))
+                    .chain(ws.routing_rules.values().map(|s| &s.rule.destination).chain([&ws.routing_default])
+                        .filter_map(|d| d.little_window_profile()).map(|p| p.directory()))
+                    .chain(ws.items.values().filter_map(|i| i.archive.as_ref().map(|a| a.profile.directory())));
+                write_ops(&tx, &ws.register_profiles(directories.map(str::to_owned)))?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
             tx.commit()?;
         } else {
             conn.execute_batch(SCHEMA)?;
         }
-        let workspace = load(&conn)?;
+        let read = conn.transaction()?;
+        let workspace = load(&read)?;
+        let deletion_revision = deletion_revision(&read)?;
+        read.commit()?;
 
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let writer = {
             let error = error.clone();
-            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error))?
+            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, deletion_revision))?
         };
         Ok((Store { tx: Some(tx), error, writer: Some(writer) }, workspace))
     }
@@ -126,6 +150,13 @@ impl Store {
         if self.tx.is_none() { return Ok(()); }
         let (ack, done) = mpsc::channel();
         self.send(Msg::Flush(ops, ack));
+        done.recv().expect("storage writer stopped")
+    }
+
+    pub fn delete_profile(&self, target: String, step: ProfileDeletionStep) -> Result<Vec<Op>, StoreError> {
+        if self.tx.is_none() { return Err(StoreError("Cannot delete profiles in a private workspace.".into())); }
+        let (ack, done) = mpsc::channel();
+        self.send(Msg::DeleteProfile { target, step, reply: ack });
         done.recv().expect("storage writer stopped")
     }
 
@@ -172,7 +203,7 @@ fn load(conn: &Connection) -> Result<Workspace, StoreError> {
 
 // The deadline counts from the first unflushed op and later writes do not move it, so steady
 // editing still commits every BATCH_WINDOW.
-fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>) {
+fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64) {
     let mut pending = Vec::new();
     let mut due: Option<Instant> = None;
     let mut backoff = BATCH_WINDOW;
@@ -185,6 +216,38 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>) {
             Some(due) => rx.recv_timeout(due.saturating_duration_since(Instant::now())),
         };
         let result = match msg {
+            Ok(Msg::DeleteProfile { target, step, reply }) => {
+                let result = commit(&mut conn, &mut pending, error, deletion_revision).and_then(|_| {
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    check_deletion_revision(&tx, deletion_revision)?;
+                    let ws = load(&tx)?;
+                    let ops = match step {
+                        ProfileDeletionStep::Begin { fallback, rule_count } => {
+                            ws.check_deletion_target(&target).map_err(|e| StoreError(e.0))?;
+                            if !ws.is_deletion_fallback(&fallback) || ws.profile_deletion_rule_count(&target) != rule_count {
+                                return Err(StoreError("The affected profiles or routes changed. Confirm deletion again.".into()));
+                            }
+                            vec![Op::Put(Record::ProfileDeletion { directory: target, fallback: Some(fallback) })]
+                        }
+                        ProfileDeletionStep::Cancel { registered } => {
+                            if !matches!(ws.profile_deletions.get(&target), Some(Some(_))) {
+                                return Err(StoreError("No pending profile deletion.".into()));
+                            }
+                            vec![if registered { Op::Delete(Kind::ProfileDeletion, target) }
+                                else { Op::Put(Record::ProfileDeletion { directory: target, fallback: None }) }]
+                        }
+                        ProfileDeletionStep::Finish => crate::profile_deletion::purge(&tx, &ws, &target)?,
+                    };
+                    write_ops(&tx, &ops)?;
+                    tx.execute("INSERT OR REPLACE INTO profile_deletion_revision VALUES (1, ?1)", [deletion_revision + 1])?;
+                    tx.commit()?;
+                    deletion_revision += 1;
+                    Ok(ops)
+                });
+                *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
+                let _ = reply.send(result);
+                pending.is_empty()
+            }
             Ok(Msg::Write(ops)) => {
                 pending.extend(ops);
                 due.get_or_insert_with(|| Instant::now() + BATCH_WINDOW);
@@ -193,16 +256,16 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>) {
             Ok(Msg::Flush(ops, ack)) => {
                 let queued = pending.len();
                 pending.extend(ops);
-                let result = commit(&mut conn, &mut pending, error);
+                let result = commit(&mut conn, &mut pending, error, deletion_revision);
                 // Why not retry everything: a failed confirmed write must stay unapplied.
                 if result.is_err() { pending.truncate(queued); }
                 let drained = pending.is_empty();
                 let _ = ack.send(result);
                 drained
             }
-            Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error).is_ok(),
+            Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error, deletion_revision).is_ok(),
             Err(RecvTimeoutError::Disconnected) => {
-                let _ = commit(&mut conn, &mut pending, error);
+                let _ = commit(&mut conn, &mut pending, error, deletion_revision);
                 return;
             }
         };
@@ -216,11 +279,11 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>) {
     }
 }
 
-fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>) -> Result<(), StoreError> {
+fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: i64) -> Result<(), StoreError> {
     if pending.is_empty() {
         return Ok(());
     }
-    let result = write_batch(conn, pending);
+    let result = write_batch(conn, pending, deletion_revision);
     *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
     if result.is_ok() {
         pending.clear();
@@ -228,8 +291,24 @@ fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<Str
     result
 }
 
-fn write_batch(conn: &mut Connection, ops: &[Op]) -> Result<(), StoreError> {
+fn deletion_revision(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row("SELECT COALESCE(MAX(revision), 0) FROM profile_deletion_revision", [], |r| r.get(0))?)
+}
+
+fn check_deletion_revision(tx: &rusqlite::Transaction<'_>, expected: i64) -> Result<(), StoreError> {
+    if deletion_revision(tx)? != expected { return Err(StoreError("A profile was deleted in another session. Reopen this workspace.".into())); }
+    Ok(())
+}
+
+fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    check_deletion_revision(&tx, deletion_revision)?;
+    write_ops(&tx, ops)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op]) -> Result<(), StoreError> {
     {
         let mut put = tx.prepare_cached("INSERT OR REPLACE INTO records (kind, id, body) VALUES (?1, ?2, ?3)")?;
         let mut delete = tx.prepare_cached("DELETE FROM records WHERE kind = ?1 AND id = ?2")?;
@@ -243,11 +322,10 @@ fn write_batch(conn: &mut Connection, ops: &[Op]) -> Result<(), StoreError> {
                 Some(body) => put.execute(params![kind.as_str(), id, body])?,
                 None => delete.execute(params![kind.as_str(), id])?,
             };
-            if !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile | Kind::WebStoreExtensions) {
+            if !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion) {
                 journal.execute(params![kind.as_str(), id, body])?;
             }
         }
     }
-    tx.commit()?;
     Ok(())
 }
