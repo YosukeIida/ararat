@@ -65,6 +65,7 @@
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
@@ -217,6 +218,8 @@
 #import "ui/base/cocoa/find_pasteboard.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/window/frame_view.h"
+#include "ui/views/window/non_client_view.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/window/dialog_delegate.h"
 #include "ui/views/widget/native_widget_mac.h"
@@ -2944,6 +2947,27 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (NSArray<NSNumber*>*)checkClosingEvents { return [check_closing_events_ copy] ?: @[]; }
 - (BOOL)checkTryingToQuit { return browser_shutdown::IsTryingToQuit(); }
 - (NSUInteger)checkStockBrowsers { return AraratStockBrowserCount(); }
+
+- (NSDictionary<NSString*, id>*)checkPictureInPictureWindow {
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  auto* opener = manager->GetWebContents();
+  if (!opener) return @{};
+  ARTab* tab = tabs_[[NSValue valueWithPointer:opener]];
+  if (!tab) return @{};
+  auto* child = manager->GetChildWebContents();
+  NSWindow* childWindow = child ? child->GetNativeView().GetNativeNSView().window : nil;
+  for (NSWindow* window in NSApp.windows) {
+    auto* widget = views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(window));
+    if (!widget || widget->IsClosed() || !window.isVisible) continue;
+    if (child ? window != childWindow : widget->GetName() != "PictureInPictureWindow") continue;
+    auto* nonClient = widget->non_client_view();
+    auto* frame = nonClient ? nonClient->frame_view() : nullptr;
+    return @{ @"opener": tab.liveId, @"document": @(child != nullptr),
+              @"window_number": @(window.windowNumber), @"widget": base::SysUTF8ToNSString(widget->GetName()),
+              @"frame": frame ? base::SysUTF8ToNSString(std::string(frame->GetClassName())) : @"" };
+  }
+  return @{};
+}
 - (NSUInteger)checkBrowserViews {
   NSUInteger count = 0;
   for (const auto& [name, window] : core_->windows()) {

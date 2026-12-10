@@ -734,10 +734,12 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // Sec-GPC header and navigator.globalPrivacyControl behind these three existing features and
   // one existing profile pref (universal_optout.enabled); no Chromium code is patched for it.
   // Enabling them here, before ChromeMain reads the feature list, is the whole switch: the pref
-  // the pane writes decides the signal on every page. Inserted before any `--` terminator, which
-  // would otherwise make Chrome read the switch as a positional argument.
+  // the pane writes decides the signal on every page.
+  //
+  // Document PiP uses Chromium's standalone widget so opening it does not create a stock Browser.
+  // The feature list is inserted before any `--` terminator so Chrome reads it as a switch.
   browser_args.insert(browser_args.begin() + 1,
-                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi");
+                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi,DocumentPipStandaloneWindow");
   bool has_no_startup_window = false;
   for (const char* arg : browser_args) {
     if (arg && strcmp(arg, "--") == 0) break;

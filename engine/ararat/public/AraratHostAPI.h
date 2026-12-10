@@ -393,6 +393,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (NSArray<NSNumber*>*)checkClosingEvents;
 - (BOOL)checkTryingToQuit;
 - (NSUInteger)checkStockBrowsers;
+- (NSDictionary<NSString*, id>*)checkPictureInPictureWindow;
 - (NSUInteger)checkBrowserViews;
 - (void)checkNavigate:(NSString*)url disposition:(NSString*)disposition;
 - (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier;

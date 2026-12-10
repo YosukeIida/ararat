@@ -269,6 +269,7 @@ source_set("entry") {
     "//chrome/browser/autofill",
     "//chrome/browser/password_manager",
     "//chrome/browser/password_manager/factories",
+    "//chrome/browser/picture_in_picture",
     "//chrome/browser/devtools",
     "//chrome/browser/download",
     "//chrome/browser/download/bubble",
