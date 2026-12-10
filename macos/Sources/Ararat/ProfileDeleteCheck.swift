@@ -447,8 +447,7 @@ final class ProfileDeleteCheck {
         let arc = fixture.root.appendingPathComponent("arc")
         try ArcFaviconCheck.writeDatabase(arc, profile: target, pages: [website])
         try ArcDataImportCheck.writeHistoryFixture(arc.appendingPathComponent("User Data/Default"))
-        let json = #"{"sidebar":{"containers":[{},{"spaces":["deleted-arc-space",{"id":"deleted-arc-space","title":"Deleted Arc Space","profile":{"default":true},"containerIDs":["pinned","deleted-pinned","unpinned","deleted-today"]}],"items":[]}]}}"#
-        try json.write(to: arc.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
+        try ProfileDeleteFixture.arcSidebar.write(to: arc.appendingPathComponent("StorableSidebar.json"), atomically: true, encoding: .utf8)
         let model = try require(runtime.arcImportModel(directory: arc, detector: OnboardingFixtures.FixtureSourceDetector()), "data-only importer")
         let controller = OnboardingWindowController(model: model)
         onboarding = controller
@@ -463,7 +462,8 @@ final class ProfileDeleteCheck {
         try await wait("import source") { model.stage == .source && rendered.frame("onboarding-source-arc")?.isEmpty == false }
         try await click("onboarding-next")
         try await wait("data-only choices ready") {
-            model.stage == .whatToImport && model.canImport && Set(rendered.importChoices) == Set(OnboardingImportChoice.allCases.map(\.rawValue))
+            model.stage == .whatToImport && model.canImport && rendered.frame("onboarding-space-deleted-arc-space")?.isEmpty == false
+                && Set(rendered.importChoices) == Set(OnboardingImportChoice.allCases.map(\.rawValue))
         }
         try record("data_import_choices_opened", true)
         for choice in [OnboardingImportChoice.workspace, .passwords] where model.importChoices.contains(choice) {
@@ -656,9 +656,18 @@ final class ProfileDeleteCheck {
     private func clickButton(_ label: String, in window: NSWindow, matching: (NSButton) -> Bool) async throws {
         try await wait("click " + label) {
             guard let button = buttons(in: window).first(where: { matching($0) && $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }) else { return false }
-            let center = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+            let rect = Self.buttonClickRect(button)
+            guard !rect.isEmpty else { return false }
+            let center = NSPoint(x: rect.midX, y: rect.midY)
             return button.visibleRect.contains(center) && click(label, point: button.convert(center, to: nil), in: window, control: button)
         }
+    }
+
+    static func buttonClickRect(_ button: NSButton) -> NSRect {
+        if button.identifier?.rawValue.hasPrefix("onboarding-choice-") == true {
+            return button.cell?.imageRect(forBounds: button.bounds) ?? .zero
+        }
+        return button.bounds
     }
 
     private func click(_ label: String, point: NSPoint, in window: NSWindow, control: NSView) -> Bool {
@@ -669,6 +678,17 @@ final class ProfileDeleteCheck {
         observations["hit_test"] = ["target": label, "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)),
                                     "control": NSStringFromClass(type(of: control))]
         guard hit === control || hit.isDescendant(of: control) else { return false }
+        if label.hasPrefix("onboarding-choice-") {
+            let screenPoint = window.convertPoint(toScreen: point)
+            guard NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber,
+                  let top = NSScreen.screens.first?.frame.maxY, CheckWindowWait.canPostHID() else { return false }
+            let location = CGPoint(x: screenPoint.x, y: top - screenPoint.y)
+            guard SettingsCheckProbe.postMouseClick(at: location, eventNumber: mouseEventNumber) else { return false }
+            inputs.append(["target": label, "source": "HID mouse", "event_number": mouseEventNumber, "window": window.windowNumber,
+                           "point": [point.x, point.y], "down_observed": false, "up_observed": false])
+            trace("input \(inputs[inputs.count - 1])")
+            return true
+        }
         let tracksButton = control is NSButton
         inputs.append(["target": label, "source": "AppKit mouse", "delivery": tracksButton ? "window tracking" : "queued", "window": window.windowNumber, "timestamp": timestamp,
                      "point": [point.x, point.y], "hit": NSStringFromClass(type(of: hit)), "event_number": mouseEventNumber,

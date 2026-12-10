@@ -166,6 +166,10 @@ public final class SettingsCheckProbe: NSObject {
             guard window.isKeyWindow, markerView.isDescendant(of: document),
                   hit === document || hit?.isDescendant(of: document) == true else { return false }
         }
+        return Self.postMouseClick(at: location, eventNumber: eventNumber)
+    }
+
+    public static func postMouseClick(at location: CGPoint, eventNumber: Int?) -> Bool {
         guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: location, mouseButton: .left),
               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: location, mouseButton: .left) else { return false }
         down.setIntegerValueField(.mouseEventClickState, value: 1)
