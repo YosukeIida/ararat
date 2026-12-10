@@ -20,16 +20,26 @@ extension Runtime {
             mediaStep("waiting for shown space (shown=\(snapshot.shownSpaceId ?? "nil"), spaces=\(snapshot.spaces.count))")
             return
         }
-        guard let away = space.today.first else { mediaStep("waiting for Today seed in \(space.id)"); return }
+        guard let away = space.today.first(where: { $0.url != nil }) else { mediaStep("waiting for Today seed in \(space.id)"); return }
+        guard host.hasBrowser() else { mediaStep("waiting for browser host to attach"); return }
+        let window = host.window()
+        func keyWindowReady() -> Bool {
+            CheckWindowWait.keyWindowReady(NSApp.isActive && window.isVisible && window.isKeyWindow) {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
         mediaStep("waiting for key window")
-        guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
+        guard keyWindowReady() else {
+            mediaStep("waiting for key window \(window.windowNumber), app key \(NSApp.keyWindow?.windowNumber.description ?? "none")")
+            return
+        }
         browserCheckPhase = 1
         mediaStep("waiting for media fixture task")
         Task { @MainActor in
             var passed: [String] = []
             var images: [String: String] = [:]
             let card = sidebar.mediaCard
-            let window = host.window()
             @MainActor func failure(_ message: String) -> NSError {
                 NSError(domain: "Ararat.MediaPlayerCheck", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
             }
@@ -108,10 +118,15 @@ extension Runtime {
                 mediaStep("requesting fixture tab: \(url)")
                 adapter.openCommandURL(url, expectedSpace: snapshot.shownSpaceId, profile: host.profileDirectory())
                 @MainActor func tab() -> (any ARTabAPI)? {
-                    (host.tabs() as? [any ARTabAPI])?.first { $0.url == url && $0.itemId == host.activeItemId() }
+                    guard let active = host.activeItemId(), snapshot.selectedId == active else { return nil }
+                    return (host.tabs() as? [any ARTabAPI])?.first { $0.url == url && $0.itemId == active }
                 }
                 try await expect("active fixture tab: \(url)") { tab() != nil }
-                try await expect("open " + variant) { tab().map { !pageState($0).isEmpty && $0.view?.window === window } == true }
+                try await expect("open " + variant) {
+                    guard let source = tab(), !source.isLoading, source.navigationCount > 0,
+                          !pageState(source).isEmpty, source.view?.window === window else { return false }
+                    return keyWindowReady()
+                }
                 guard let source = tab() else { throw failure("missing fixture") }
                 try pageClick(source, y: 28)
                 try await expect("playing " + variant) { pageState(source)["paused"] as? Bool == false && (pageState(source)["time"] as? Int ?? 0) > 0 }
@@ -128,7 +143,9 @@ extension Runtime {
                 selectCheckSeed(away)
                 try await expect("seed selected") {
                     mediaStep("waiting for active seed tab: \(checkSeedSelectionStage)")
-                    return host.activeItemId() == away.id
+                    guard host.activeItemId() == away.id, snapshot.selectedId == away.id,
+                          let seed = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == away.id }) else { return false }
+                    return !seed.isLoading && seed.navigationCount > 0
                 }
                 let dock = sidebar.dockCheckView
                 @MainActor func dotsFrame() -> NSRect { dock.convert(dock.bounds, to: nil) }
