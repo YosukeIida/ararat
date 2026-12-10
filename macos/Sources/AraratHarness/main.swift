@@ -255,6 +255,23 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
                 }
             }
         }
+        actions.onArchiveTabsBelow = { [weak self] spaceID, itemID in
+            guard let self, !self.terminating else { return }
+            self.adapter.archiveToday(spaceID: spaceID, belowItemID: itemID) { [weak self] result in
+                guard let self else { return }
+                if let error = self.publish(result.map(\.snapshot)) {
+                    FileHandle.standardError.write(Data("cannot archive tabs: \(error)\n".utf8))
+                }
+                guard case .success(let archived) = result, archived.hasItems, let batch = archived.batch else { return }
+                self.sidebarContainer?.showTabsCleared(archived: true) { [weak self] in
+                    self?.adapter.undoClearToday(batch) { [weak self] result in
+                        if let error = self?.publish(result) {
+                            FileHandle.standardError.write(Data("cannot undo archive: \(error)\n".utf8))
+                        }
+                    }
+                }
+            }
+        }
         actions.onRemoveFavorite = { [weak self] id in
             guard let self, !self.terminating else { return }
             self.adapter.archive(id: id) { [weak self] result in
@@ -714,7 +731,7 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             guard let self, self.shownSpaceID == space, case .tab(let id, let spaceID) = row.target else { return }
             self.switchToCommandBarTab(id: id, spaceId: spaceID)
         }
-        adapter.recentTabs { [weak self, weak switcher] result in
+        adapter.recentTabs(shownItem: snapshot.selectedId) { [weak self, weak switcher] result in
             guard let self, let switcher, self.tabSwitcher === switcher, self.shownSpaceID == space else { switcher?.cancel(); return }
             switcher.load((try? result.get().rows) ?? [])
         }

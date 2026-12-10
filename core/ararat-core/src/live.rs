@@ -83,7 +83,7 @@ pub struct ApplyOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveError(pub String);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct CancelledClose {
     live: Id,
     window: Option<Id>,
@@ -111,7 +111,7 @@ impl From<crate::edit::EditError> for LiveError {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Live {
     map: HashMap<Id, Id>,
     reverse: HashMap<Id, Id>,
@@ -136,6 +136,23 @@ impl Live {
 
     pub fn live_tab(&self, item: &str) -> Option<Id> {
         self.map.get(item).cloned()
+    }
+
+    pub fn forget_deleted_items(&mut self, items: &std::collections::HashSet<Id>) {
+        for id in items {
+            if let Some(live) = self.map.remove(id) {
+                self.reverse.remove(&live);
+                self.windows.remove(&live);
+            }
+        }
+        self.pending.retain(|_, (_, item)| !items.contains(item.as_str()));
+        self.close_undo.retain(|command, _| self.pending.contains_key(command));
+        self.selection_intents.retain(|command, _| self.pending.contains_key(command));
+        self.open_selections.retain(|command, _| self.pending.contains_key(command));
+        for selection in self.open_selections.values_mut() {
+            if selection.previous.as_ref().is_some_and(|(id, _)| items.contains(id.as_str())) { selection.previous = None; }
+            selection.departures.retain(|_, (id, _)| !id.as_ref().is_some_and(|id| items.contains(id.as_str())));
+        }
     }
 
     pub fn live_window(&self, item: &str) -> Option<Id> {
@@ -191,6 +208,7 @@ impl Live {
     /// after the caller's flush succeeded, so a failed flush leaves no engine-facing
     /// entry for a command that was never sent.
     pub fn open(&mut self, workspace: &mut Workspace, item: &str, url: &str) -> Result<(Vec<Op>, Command), LiveError> {
+        if workspace.item_profile_is_blocked(item) { return Err(LiveError("the tab's profile has been deleted".into())); }
         let tab = workspace.items.get(item).filter(|i| matches!(i.kind, ItemKind::Tab { .. }))
             .ok_or_else(|| LiveError(format!("item {item} is not a tab")))?;
         if !matches!(tab.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) {
@@ -282,6 +300,7 @@ impl Live {
         let Some((CommandKind::Close, item)) = self.pending.get(command_id).cloned() else {
             return (false, Vec::new());
         };
+        if workspace.item_profile_is_blocked(&item) { return (self.settle_close(command_id), Vec::new()); }
         let Some(saved) = self.close_undo.remove(command_id) else {
             return (self.settle_close(command_id), Vec::new());
         };
@@ -409,6 +428,7 @@ impl Live {
     /// Activates a live tab. The selection is recorded when the engine's transaction
     /// confirms it, not here: the strips are the one report of which tab is active.
     pub fn activate(&mut self, workspace: &Workspace, item: &str) -> Result<Command, LiveError> {
+        if workspace.item_profile_is_blocked(item) { return Err(LiveError("the tab's profile has been deleted".into())); }
         self.map.get(item).ok_or_else(|| LiveError(format!("item {item} has no live tab")))?;
         Ok(Command { id: self.fresh_command_id(workspace), kind: CommandKind::Activate, item: item.into(), url: None, target_window: None })
     }
@@ -447,23 +467,14 @@ impl Live {
         self.finish(workspace, item, true)
     }
 
-    /// Clear Today (U25b D6) and, in the same step, register a Close for every mapped live row
+    /// Archive Today rows and, in the same step, register a Close for every mapped live row
     /// it archives — the way `close_split` does — so the engine's replies name commands that
     /// are in flight (apply drops a reply whose command is not pending). The caller closes the
     /// returned live tabs with the commands' ids.
-    pub fn clear_today(&mut self, workspace: &mut Workspace, space: &str) -> Result<(Vec<Op>, Vec<(Id, Command)>, crate::edit::ClearTodayBatch), LiveError> {
-        workspace.check_tree().map_err(LiveError)?;
-        let today = workspace.spaces.iter().find(|entry| entry.id == space).map(|entry| entry.today.clone())
-            .ok_or_else(|| LiveError(format!("unknown space {space}")))?;
-        // The rows the clear will archive, before their lifecycle changes: every mapped tab in
-        // Today, including the members of a split row.
-        let items: Vec<Id> = workspace.outline_entries(&today).into_iter()
-            .map(|(_, item, _)| item.id.clone())
-            .filter(|id| matches!(workspace.items[id].kind, ItemKind::Tab { .. }) && self.map.contains_key(id))
-            .collect();
+    pub fn archive_today(&mut self, workspace: &mut Workspace, space: &str, below: Option<&str>) -> Result<(Vec<Op>, Vec<(Id, Command)>, crate::edit::ClearTodayBatch), LiveError> {
         let before = workspace.clone();
-        let (ops, batch) = workspace.clear_today(space).map_err(|error| LiveError(error.0))?;
-        let targets = self.close_targets(workspace, &before, &ops, items);
+        let (ops, batch) = workspace.archive_today(space, below)?;
+        let targets = self.close_archived(workspace, &before, &ops);
         Ok((ops, targets, batch))
     }
 
@@ -486,6 +497,8 @@ impl Live {
     fn close_archived(&mut self, workspace: &Workspace, before: &Workspace, ops: &[Op]) -> Vec<(Id, Command)> {
         let items = ops.iter().filter_map(|op| match op {
             Op::Put(Record::Item(item)) if item.lifecycle == Lifecycle::Archived && matches!(item.kind, ItemKind::Tab { .. }) => Some(item.id.clone()),
+            Op::Delete(crate::model::Kind::Item, id) if workspace.is_private()
+                && before.items.get(id).is_some_and(|item| matches!(item.kind, ItemKind::Tab { .. })) => Some(id.clone()),
             _ => None,
         }).collect();
         self.close_targets(workspace, before, ops, items)
@@ -567,6 +580,11 @@ impl Live {
         let mut outcome = ApplyOutcome::default();
         if transaction.off_the_record != workspace.is_private() || transaction.strips.iter().flat_map(|strip| &strip.tabs).any(|tab| tab.off_the_record != transaction.off_the_record) {
             outcome.error = Some(LiveError("transaction privacy mismatch".into()));
+            return (Vec::new(), outcome);
+        }
+        if !workspace.profile_deletions.is_empty() && transaction.strips.iter().flat_map(|strip| &strip.tabs)
+            .any(|tab| workspace.profile_deletions.contains_key(tab.profile.directory())) {
+            self.dropped += 1;
             return (Vec::new(), outcome);
         }
         if workspace.is_private() && transaction.strips.iter().flat_map(|strip| &strip.tabs).any(|tab| workspace.spaces.first().is_none_or(|space| space.profile != tab.profile)) {

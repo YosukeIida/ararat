@@ -17,6 +17,12 @@ typedef NS_ENUM(NSInteger, ARTouchIDCheckOutcome) {
   ARTouchIDCheckOutcomeUnresolved,
 };
 
+typedef NS_ENUM(NSInteger, ARPaneKeyCheckRoute) {
+  ARPaneKeyCheckRoutePre,
+  ARPaneKeyCheckRoutePost,
+  ARPaneKeyCheckRouteRedispatch,
+};
+
 typedef NS_ENUM(NSInteger, ARArcHistoryImportStatus) {
   ARArcHistoryImportStatusImported,
   ARArcHistoryImportStatusUnreadable,
@@ -45,6 +51,11 @@ typedef struct {
   NSUInteger undecryptable;
   NSUInteger invalid;
 } ARArcPasswordImportCounts;
+
+typedef struct {
+  NSUInteger syncTabsCalls;
+  NSUInteger visibilityTransitions;
+} ARTabSyncCounts;
 
 @protocol ARPasswordRowAPI <NSObject>
 @property(nonatomic, readonly, copy) NSString* rowID;
@@ -96,7 +107,12 @@ typedef struct {
   BOOL isUpdate;
 } ARPasswordOfferState;
 
-@protocol ARTabAPI <NSObject>
+@protocol ARCheckPageAPI <NSObject>
+@property(nonatomic, readonly, nullable) NSView* view;
+- (NSDictionary<NSString*, id>*)checkMouseInputRouter;
+@end
+
+@protocol ARTabAPI <ARCheckPageAPI>
 @property(nonatomic, readonly, copy) NSString* liveId;
 @property(nonatomic, copy, nullable) NSString* itemId;
 @property(nonatomic, readonly, copy) NSString* title;
@@ -117,7 +133,6 @@ typedef struct {
                                     retry:(BOOL)retry
                                completion:(BOOL (^)(NSImage* _Nullable image, NSNumber* _Nullable retryDelay))completion;
 - (void)checkStopSwitcherNavigation;
-@property(nonatomic, readonly, nullable) NSView* view;
 - (void)activateWithCommandId:(NSString*)commandId;
 - (void)closeWithCommandId:(NSString*)commandId;
 - (BOOL)sendCheckMouseMoved:(NSEvent*)event;
@@ -190,7 +205,70 @@ typedef struct {
 - (BOOL)checkTouchIDPasswordSuggestion:(NSString*)url accept:(BOOL)accept;
 @end
 
+typedef NS_ENUM(NSInteger, ARPeekActivation) {
+  ARPeekActivationPrimaryClick,
+  ARPeekActivationShiftClick,
+  ARPeekActivationContextMenu,
+};
+
+typedef NS_ENUM(NSInteger, ARPeekRouting) {
+  ARPeekRoutingUnhandled,
+  ARPeekRoutingRegular,
+  ARPeekRoutingPrivateBrowsing,
+  ARPeekRoutingForegroundTab,
+};
+
+@protocol ARPeekAPI <ARCheckPageAPI>
+@property(nonatomic, readonly, copy) NSString* liveId;
+@property(nonatomic, readonly, copy) NSString* title;
+@property(nonatomic, readonly, copy) NSString* url;
+@property(nonatomic, readonly) BOOL sourceValid;
+@property(nonatomic, readonly) BOOL canGoBack;
+@property(nonatomic, readonly) BOOL canGoForward;
+@property(nonatomic, readonly) BOOL failed;
+@property(nonatomic, readonly) BOOL readyForFocus;
+@property(nonatomic, readonly) BOOL hasModalDialog;
+@property(nonatomic, readonly) BOOL showsOpenAsTabHint;
+- (void)setPresented:(BOOL)presented;
+- (void)focus;
+- (void)restoreSourceFocus;
+- (void)goBack;
+- (void)goForward;
+- (void)reload;
+- (void)requestClose:(void (NS_SWIFT_MAIN_ACTOR ^)(BOOL accepted))completion NS_SWIFT_DISABLE_ASYNC;
+- (BOOL)promoteToItem:(NSString*)itemId NS_SWIFT_NAME(promote(toItem:));
+@end
+
+typedef NS_ENUM(NSInteger, ARProfileDeletionPhase) {
+  ARProfileDeletionPhasePreparing,
+  ARProfileDeletionPhaseDownloads,
+  ARProfileDeletionPhaseBeforeUnload,
+  ARProfileDeletionPhaseDeleting,
+};
+
+typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
+  ARProfileDeletionResultCompleted,
+  ARProfileDeletionResultCancelled,
+  ARProfileDeletionResultFailed,
+  ARProfileDeletionResultBlocked,
+};
+
+@protocol ARProfileDeletionAPI <NSObject>
+- (void)configureBlocked:(NSArray<NSString*>*)directories pending:(nullable NSString*)pending fallback:(nullable NSString*)fallback
+  crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck;
+- (void)cancelBlockedDirectory:(NSString*)directory
+                     keepState:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(BOOL registered))keepState
+                    completion:(void (NS_SWIFT_MAIN_ACTOR ^)(NSString* _Nullable error))completion;
+- (NSArray<NSString*>*)regularDirectories;
+- (void)deleteDirectory:(NSString*)directory fallback:(NSString*)fallback
+                 resume:(BOOL)resume begin:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(void))begin
+               progress:(void (NS_SWIFT_MAIN_ACTOR ^)(ARProfileDeletionPhase))progress
+             completion:(void (NS_SWIFT_MAIN_ACTOR ^)(ARProfileDeletionResult result, NSString* _Nullable error))completion;
+- (void)cancel;
+@end
+
 @protocol ARWindowHostAPI;
+
 @protocol ARWindowHostDelegate <NSObject>
 - (NSView*)pageCardForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host
@@ -205,6 +283,7 @@ typedef struct {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host performTabSwitcherKeyEquivalent:(NSEvent*)event;
 - (void)windowHost:(id<ARWindowHostAPI>)host
     savedFaviconsChangedForProfile:(NSString*)directory
                      changedHosts:(NSSet<NSString*>*)hosts;
@@ -215,6 +294,12 @@ typedef struct {
 - (nullable NSString*)windowHost:(id<ARWindowHostAPI>)host windowTitleForPresentedPage:(nullable NSString*)pageTitle;
 - (void)tabCloseCancelled:(NSString*)itemId commandId:(NSString*)commandId;
 - (BOOL)isLittleWindowForWindowHost:(id<ARWindowHostAPI>)host;
+- (BOOL)shiftClickPeekEnabledForWindowHost:(id<ARWindowHostAPI>)host;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host allowsAutomaticPeekFromTab:(id<ARTabAPI>)tab;
+- (ARPeekRouting)windowHost:(id<ARWindowHostAPI>)host routePeekFromTab:(id<ARTabAPI>)tab
+                activation:(ARPeekActivation)activation crossSite:(BOOL)crossSite destination:(NSString*)destination;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host retainPeek:(id<ARPeekAPI>)peek source:(id<ARTabAPI>)source;
+- (void)peekStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)siteStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)extensionActionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host downloadsChanged:(NSArray<NSDictionary<NSString*, id>*>*)items newDownload:(nullable NSString*)identifier flight:(BOOL)flight;
@@ -288,9 +373,11 @@ typedef struct {
 - (void)setTabMuted:(BOOL)muted itemId:(NSString*)itemId;
 - (BOOL)hasActiveTab;
 - (void)setWorkspacePageHidden:(BOOL)hidden;
+- (void)refreshPeekPreferences;
 - (void)refreshWorkspaceWindowTitle;
 - (void)setWorkspaceRemote:(BOOL)remote;
 - (BOOL)setSplitFrames:(NSDictionary<NSString*, NSValue*>*)frames frozen:(BOOL)frozen;
+- (ARTabSyncCounts)checkTabSyncCounts;
 - (BOOL)transferTab:(id<ARTabAPI>)tab commandId:(NSString*)commandId;
 - (BOOL)handoffTab:(id<ARTabAPI>)tab activate:(BOOL)activate;
 // U27h: a page-only Little Window in this host's profile Browser, at an AppKit screen frame.
@@ -385,6 +472,7 @@ typedef struct {
 - (BOOL)checkUseSearchSuggestionFixture:(uint16_t)port;
 - (void)queryHistory:(NSString*)text completion:(void (^)(NSArray<NSDictionary<NSString*, id>*>*))completion;
 - (void)checkKeyboardCommand:(NSString*)command;
+- (BOOL)checkPaneKeyEquivalent:(NSEvent*)event route:(ARPaneKeyCheckRoute)route;
 - (void)checkSetFindPasteboard:(NSString*)text;
 - (BOOL)checkCloseFindEnabled;
 - (NSUInteger)checkPageOnlySaveCount;
@@ -453,12 +541,18 @@ void AraratSetDefaultSearchEngine(NSString* profile, NSString* engine, void (^co
 // them: id, name, icon (NSImage or NSNull), enabled, needsReview (disabled for a permissions
 // increase), disableReasons (raw values), siteAccess ("all", "specific", "click" or "none" when the
 // extension requests no site access), pinned and canPin (the toolbar action and its pin prefs),
-// canDisable (Chromium's rule for offering the switch), removable. The list is empty when the
-// profile does not exist or is not regular; while a profile that exists but is not loaded yet is
+// canDisable (Chromium's rule for offering the switch), removable, fromWebStore. Entries with
+// only hiddenInstalledID identify installed extensions omitted from the Settings list.
+// The list is empty when the profile does not exist or is not regular. While an existing profile is
 // being loaded it is one entry {"loading": true}, so the pane keeps its rows instead of drawing
 // the empty state.
 __attribute__((visibility("default")))
 NSArray<NSDictionary<NSString*, id>*>* AraratExtensions(NSString* profile);
+// Installs an ID the app selected from its Store extension records, with Chromium's permission prompt.
+// The completion receives an empty string on success or the reason installation stopped.
+__attribute__((visibility("default")))
+void AraratInstallExtensionFromWebStore(NSString* profile, NSString* identifier,
+                                      NSWindow* _Nullable window, void (^completion)(NSString* error));
 // Enables or disables one extension: "done", "unchanged", "unknown", "policy", or "review" when
 // Chromium disabled it for a permissions increase (only the re-enable prompt may enable it).
 __attribute__((visibility("default")))
@@ -491,6 +585,11 @@ NSString* AraratRemoveExtension(NSString* profile, NSString* identifier);
 // removal, enable, disable). Pass nil to stop.
 __attribute__((visibility("default")))
 void AraratSetExtensionsChangedHandler(void (^ _Nullable handler)(void));
+// Reports a regular profile's complete installed-extension snapshot on load, install and removal.
+// Starting observation reports snapshots of the regular profiles already loaded.
+__attribute__((visibility("default")))
+void AraratSetWebStoreExtensionsHandler(void (^handler)(NSString* profile,
+                                                        NSArray<NSDictionary<NSString*, id>*>* rows));
 // Check-only: installs an unpacked fixture into one profile ("loaded" or an error). Refused
 // outside a check run. Unpacked updates are trusted locations, so Chrome never disables them for
 // a permissions increase; the next call produces that state for the settings check.
@@ -501,8 +600,8 @@ void AraratCheckLoadUnpackedExtension(NSString* profile, NSString* path,
 __attribute__((visibility("default")))
 void AraratCheckDisableExtensionForReview(NSString* profile, NSString* identifier);
 // Check-only. The VM's accessibility tree cannot drive Chromium's Views dialogs.
-// The post-install and policy probes match the generic BubbleDialogModelHostContentsView
-// class and cannot distinguish it from other DialogModel bubbles.
+// The post-install and policy probes match the dialog model's internal name.
+// A detached Web Store dialog reports its name and actual and expected parent window numbers.
 // A missing dialog returns an empty string.
 __attribute__((visibility("default")))
 NSString* AraratCheckExtensionDialog(NSWindow* _Nullable parent, NSString* action);

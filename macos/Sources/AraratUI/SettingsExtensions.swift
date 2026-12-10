@@ -23,7 +23,7 @@ struct SettingsExtensionsSection: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     Picker("Profile", selection: Binding(get: { model.extensionProfile },
                                                          set: model.selectExtensionProfile)) {
-                        ForEach(model.extensionProfiles, id: \.self) { Text(model.profileDisplayName($0)).tag($0) }
+                        ForEach(model.extensionProfiles, id: \.self) { Text(model.profileLabel($0)).tag($0) }
                     }
                     .labelsHidden().frame(width: 120)
                     .background(SettingsMarker(id: SettingsModel.extensionsProfileMenuMarker))
@@ -87,6 +87,36 @@ struct SettingsExtensionsSection: View {
                     }
                 }
             }
+            if !model.otherProfileExtensions.isEmpty {
+                SettingsGroupCard(heading: "Installed in Other Profiles") {
+                    ForEach(Array(model.otherProfileExtensions.enumerated()), id: \.element.id) { index, candidate in
+                        let row = candidate.row
+                        let profiles = candidate.profiles.map(model.profileDisplayName).joined(separator: ", ")
+                        let installing = model.installingExtension?.profile == model.extensionProfile
+                            && model.installingExtension?.id == row.id
+                        SettingsCardRow(height: 60, first: index == 0) {
+                            ExtensionIconView(row: row)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.name).lineLimit(1)
+                                Text(profiles).font(.caption).foregroundStyle(.secondary)
+                                if installing {
+                                    Text("Installing…").font(.caption).foregroundStyle(.secondary)
+                                } else if let error = model.extensionInstallError(row.id) {
+                                    Text(error).font(.caption).foregroundStyle(.red)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            Toggle("Install \(row.name)", isOn: Binding(get: { installing }, set: { enabled in
+                                if enabled { model.installExtensionFromOtherProfile(row.id) }
+                            }))
+                            .toggleStyle(.switch).labelsHidden().fixedSize()
+                            .disabled(model.extensionsLoading || model.installingExtension != nil)
+                            .background(SettingsMarker(id: "extensions-install-\(row.id)"))
+                            .accessibilityLabel("Install \(row.name)")
+                            .accessibilityHint("Installed in \(profiles)")
+                        }
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -120,6 +150,7 @@ private struct ExtensionMenu: View {
                     Button(entry.title) { model.toggleExtensionPin(row.id) }
                 case .manage:
                     Button(entry.title) { model.manageExtension(row.id) }
+                        .disabled(model.spacesInProfile(model.extensionProfile).isEmpty)
                 case .remove:
                     Button(entry.title, role: .destructive) { model.requestRemoveExtension(row.id) }
                 }

@@ -117,6 +117,34 @@ fn assert_journal_record_agree(path: &PathBuf) {
 use rusqlite::OptionalExtension;
 
 #[test]
+fn a_new_store_routes_google_meet_to_the_most_recent_space_once() {
+    let path = fresh_db("routing-new-store");
+    let (store, mut workspace) = Store::open_browser(&path, true).unwrap();
+    let routing = workspace.routing();
+    let id = routing.rules[0].id.clone();
+    assert_eq!(routing.rules, [rule(&id, vec![contains("meet.google.com")], most_recent())]);
+    let mut spaces = Spaces {
+        entries: vec![("home".into(), Profile::Default), ("work".into(), Profile::Default)],
+        recency: vec!["work".into(), "home".into()],
+    };
+    let meet = "https://meet.google.com/abc-defg-hij";
+    assert_eq!(routing.route(meet, &spaces), space("work"));
+    spaces.recency.swap(0, 1);
+    assert_eq!(routing.route(meet, &spaces), space("home"));
+    assert_eq!(routing.route("https://example.org", &spaces), little_window());
+    drop(store);
+
+    let (store, reopened) = Store::open_browser(&path, true).unwrap();
+    assert_eq!(reopened.routing(), routing);
+    store.write_confirmed(workspace.delete_rule(&id).unwrap()).unwrap();
+    drop(store);
+
+    let (_, reopened) = Store::open_browser(&path, true).unwrap();
+    assert!(reopened.routing().rules.is_empty());
+    assert_eq!(reopened.routing().route(meet, &spaces), little_window());
+}
+
+#[test]
 fn add_edit_delete_reorder_and_default_apply_in_order() {
     let mut workspace = Workspace::default();
     with_spaces(&mut workspace, &["space-work", "space-home"]);

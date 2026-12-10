@@ -2,8 +2,8 @@
 // the core's internal representation.
 
 use ararat_core::import;
-use ararat_core::model::{Id, Item, ItemKind, Lifecycle, ProfileName, Space, Workspace};
-use ararat_core::storage::{Store, StoreError};
+use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Record, SidebarTree, Space, Workspace};
+use ararat_core::storage::{ProfileDeletionStep, Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -87,12 +87,13 @@ impl WorkspaceStore {
 impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
-        Self::open_with_global_shortcut(path, true)
+        let (store, workspace) = Store::open(Path::new(&path))?;
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
     }
 
     #[uniffi::constructor]
-    pub fn open_with_global_shortcut(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
-        let (store, workspace) = Store::open_with_global_shortcut(Path::new(&path), enable_initial_shortcut)?;
+    pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
+        let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
         Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
     }
 
@@ -154,7 +155,11 @@ impl WorkspaceStore {
         if !workspace.items.get(&folder_id).is_some_and(|item| matches!(item.kind, ItemKind::Folder)) {
             return Vec::new();
         }
-        rows(&workspace, &folder_id, workspace.selected(&window_id))
+        rows(&workspace, &SidebarTree::new(&workspace), &folder_id, workspace.selected(&window_id))
+    }
+
+    pub fn shown_space(&self, window_id: String) -> Option<String> {
+        self.workspace.lock().unwrap().shown_space(&window_id).map(str::to_owned)
     }
 
     pub fn selected_item(&self, window_id: String) -> Option<String> {
@@ -236,20 +241,29 @@ impl WorkspaceStore {
     #[uniffi::method(default(local_state_json = None))]
     pub fn import_arc_sidebar(&self, window_id: String, json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
         self.admit(true)?;
-        let (mut imported, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
-        let favicon_profiles = arc_favicon_profiles(&imported, imported.profile_names.keys().map(String::as_str));
+        let names = import::arc_profile_names(local_state_json.as_deref());
+        let explicit_names: BTreeSet<_> = names.keys().cloned().collect();
+        let (mut imported, report) = import::arc_sidebar_with_profiles(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), names).map_err(|e| CoreError::Import { message: e.0 })?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         let mut workspace = self.workspace.lock().unwrap();
-        imported.profile_names.retain(|directory, _| {
-            !workspace.profile_names.get(directory).is_some_and(|name| name.user_renamed)
-        });
-        for directory in imported.spaces.iter().map(|space| space.profile.directory()) {
-            if directory != "Default" && !workspace.profile_names.contains_key(directory) {
-                imported.profile_names.entry(directory.into()).or_insert_with(|| ProfileName {
-                    name: directory.into(), user_renamed: false,
-                });
-            }
+        let blocked_destination = |d: &ararat_core::routing::Destination| matches!(d,
+            ararat_core::routing::Destination::LittleWindow(p) if workspace.profile_deletions.contains_key(p.directory()));
+        if imported.spaces.iter().any(|s| workspace.profile_deletions.contains_key(s.profile.directory()))
+            || imported.routing_rules.values().any(|r| workspace.profile_deletions.contains_key(r.rule.profile.directory()) || blocked_destination(&r.rule.destination))
+            || (imported.routing_default != Default::default() && blocked_destination(&imported.routing_default)) {
+            return Err(CoreError::Import { message: "This workspace refers to a deleted profile.".into() });
         }
+        if let Some(fallback) = workspace.profile_deletions.values().flatten().next()
+            && !imported.spaces.iter().any(|s| s.profile.directory() == fallback)
+            && !workspace.spaces.iter().any(|s| s.profile.directory() == fallback && !imported.spaces.iter().any(|i| i.id == s.id)) {
+            return Err(CoreError::Import { message: "This import replaces a space needed to finish deleting a profile.".into() });
+        }
+        imported.profile_names.retain(|directory, _| !workspace.profile_deletions.contains_key(directory));
+        let favicon_profiles = arc_favicon_profiles(&imported, imported.profile_names.keys().map(String::as_str));
+        imported.profile_names.retain(|directory, value| {
+            workspace.profile_names.get(directory).is_none_or(|current| !current.user_renamed
+                && current != value && explicit_names.contains(directory))
+        });
         let live = self.live.lock().unwrap();
         for item in imported.items.values_mut().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
             imported.last_selected.entry(item.id.clone()).or_insert(now);
@@ -261,10 +275,14 @@ impl WorkspaceStore {
             }
         }
         drop(live);
-        // The routing rides the same batch through to_ops(): an import without the sibling
-        // file keeps the workspace's default routing state (it emits no routing records), so
-        // the Air Traffic Control rules survive.
-        let ops = imported.to_ops();
+        let mut ops = imported.to_ops();
+        let initial_rule_id = ararat_core::storage::INITIAL_MEET_RULE_ID;
+        if !report.missing_link_routing && report.link_routing_error.is_none()
+            && workspace.routing_rules.contains_key(initial_rule_id)
+            && !imported.routing_rules.contains_key(initial_rule_id)
+        {
+            ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
+        }
         for op in &ops {
             workspace.apply(op);
         }
@@ -293,6 +311,68 @@ impl WorkspaceStore {
         self.store.write(vec![op]);
         self.store.flush()?;
         Ok(snapshot(workspace.clone(), &window_id))
+    }
+
+    pub fn register_regular_profiles(&self, directories: Vec<String>) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let ops = workspace.register_profiles(directories);
+        if !ops.is_empty() {
+            self.store.write_confirmed(ops.clone())?;
+            for op in &ops { workspace.apply(op); }
+        }
+        Ok(())
+    }
+
+    pub fn is_regular_profile_registered(&self, directory: String) -> bool {
+        !self.private && self.workspace.lock().unwrap().is_regular_profile(&directory)
+    }
+
+    pub fn preview_profile_deletion(&self, directory: String) -> Result<ProfileDeletionPreview, CoreError> {
+        self.admit(true)?;
+        let workspace = self.workspace.lock().unwrap();
+        Ok(ProfileDeletionPreview {
+            fallback: workspace.deletion_fallback(&directory)?,
+            rule_count: workspace.profile_deletion_rule_count(&directory),
+            directory,
+        })
+    }
+
+    pub fn begin_profile_deletion(&self, preview: ProfileDeletionPreview) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let step = ProfileDeletionStep::Begin { fallback: preview.fallback, rule_count: preview.rule_count };
+        for op in self.store.delete_profile(preview.directory, step)? { workspace.apply(&op); }
+        Ok(())
+    }
+
+    pub fn pending_profile_deletion(&self) -> Option<PendingProfileDeletion> {
+        self.workspace.lock().unwrap().profile_deletions.iter().find_map(|(directory, fallback)| {
+            fallback.clone().map(|fallback| PendingProfileDeletion { directory: directory.clone(), fallback })
+        })
+    }
+
+    pub fn blocked_profile_directories(&self) -> Vec<String> {
+        let mut directories: Vec<_> = self.workspace.lock().unwrap().profile_deletions.keys().cloned().collect();
+        directories.sort_unstable();
+        directories
+    }
+
+    pub fn cancel_profile_deletion(&self, directory: String, registered: bool) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        for op in self.store.delete_profile(directory, ProfileDeletionStep::Cancel { registered })? { workspace.apply(&op); }
+        Ok(())
+    }
+
+    pub fn finish_profile_deletion(&self, directory: String) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        if matches!(workspace.profile_deletions.get(&directory), Some(None)) { return Ok(()); }
+        let ops = self.store.delete_profile(directory, ProfileDeletionStep::Finish)?;
+        let deleted_items = workspace.apply_profile_deletion(ops);
+        self.live.lock().unwrap().forget_deleted_items(&deleted_items);
+        Ok(())
     }
 
     // Routing crosses as its own snapshot type, not a full workspace snapshot: the pane only
@@ -489,7 +569,8 @@ impl WorkspaceStore {
         if workspace.history_purges.is_empty() { return Ok(Vec::new()); }
         self.store.flush()?;
         let live = self.live.lock().unwrap();
-        let mut purges: Vec<_> = workspace.history_purges.iter().filter(|(id, _)| !live.pending_close_purge(id)).map(|(id, (profile, item, changed_at))|
+        let mut purges: Vec<_> = workspace.history_purges.iter().filter(|(id, (p, _, _))|
+            !workspace.profile_deletions.contains_key(p.directory()) && !live.pending_close_purge(id)).map(|(id, (profile, item, changed_at))|
             HistoryPurge { id: id.clone(), profile: profile.clone().into(), item: item.clone(), changed_at: *changed_at }).collect();
         purges.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(purges)
@@ -497,9 +578,11 @@ impl WorkspaceStore {
 
     pub fn history_admission(&self, item: String) -> HistoryAdmission {
         let workspace = self.workspace.lock().unwrap();
+        if workspace.item_profile_is_blocked(&item) { return HistoryAdmission { stamp: 0, purges: Vec::new() }; }
         let stamp = workspace.items.get(&item).map_or(0, |i| i.lifecycle_changed_at);
         let live = self.live.lock().unwrap();
-        let purges = workspace.history_purges.iter().filter(|(purge, (_, id, _))| id == &item && !live.pending_close_purge(purge))
+        let purges = workspace.history_purges.iter().filter(|(purge, (p, id, _))| id == &item
+            && !workspace.profile_deletions.contains_key(p.directory()) && !live.pending_close_purge(purge))
             .map(|(id, (profile, item, changed_at))| HistoryPurge { id: id.clone(), profile: profile.clone().into(), item: item.clone(), changed_at: *changed_at }).collect();
         HistoryAdmission { stamp, purges }
     }
@@ -588,6 +671,15 @@ impl WorkspaceStore {
         let ops = workspace.create_space(&window_id, &name, &space_id)?;
         self.store.write(ops);
         self.store.flush()?;
+        Ok(snapshot(workspace.clone(), &window_id))
+    }
+
+    pub fn create_space_in_profile(&self, window_id: String, name: String, space_id: String, directory: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        let ops = workspace.create_space_in_profile_ops(&name, &space_id, &directory)?;
+        self.store.write_confirmed(ops.clone())?;
+        for op in &ops { workspace.apply(op); }
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -729,6 +821,40 @@ impl WorkspaceStore {
 
     pub fn settings(&self) -> WorkspaceSettings {
         self.workspace.lock().unwrap().settings.clone().into()
+    }
+
+    pub fn web_store_extensions(&self, profile: String) -> Vec<WebStoreExtension> {
+        let workspace = self.workspace.lock().unwrap();
+        workspace.web_store_extensions.get(&profile).map_or_else(Vec::new, |extensions| {
+            extensions.iter().map(|row| WebStoreExtension {
+                id: row.id.clone(), name: row.name.clone(), icon: row.icon.clone(),
+            }).collect()
+        })
+    }
+
+    pub fn replace_web_store_extensions(&self, profile: String, observed: Vec<ObservedExtension>) -> Result<(), CoreError> {
+        self.admit(true)?;
+        let extensions: Vec<_> = observed.into_iter().filter(|row| row.from_web_store).map(|row| {
+            let WebStoreExtension { id, name, icon } = row.metadata;
+            ararat_core::model::WebStoreExtension { id, name, icon }
+        }).collect();
+        let mut workspace = self.workspace.lock().unwrap();
+        if !workspace.is_regular_profile(&profile) { return Ok(()); }
+        let current = workspace.web_store_extensions.get(&profile);
+        let op = if extensions.is_empty() {
+            if current.is_none() { return Ok(()); }
+            Op::Delete(Kind::WebStoreExtensions, profile)
+        } else {
+            if current.is_some_and(|rows| rows.as_ref() == extensions) { return Ok(()); }
+            Op::Put(Record::WebStoreExtensions { directory: profile, extensions: extensions.into() })
+        };
+        self.store.write_confirmed(vec![op.clone()])?;
+        workspace.apply(&op);
+        Ok(())
+    }
+
+    pub fn drop_web_store_extensions(&self, profile: String) -> Result<(), CoreError> {
+        self.replace_web_store_extensions(profile, Vec::new())
     }
 
     pub fn set_new_tab_row_shown(&self, window_id: String, shown: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1022,17 +1148,22 @@ impl WorkspaceStore {
         })
     }
 
-    // Clear Today in one batch, with a Close command in flight for every mapped live row it
+    // Archive Today rows in one batch, with a Close command in flight for every mapped live row it
     // archives, so the engine's replies match commands (U25b D6).
-    pub fn live_clear_today(&self, window_id: String, space_id: String) -> Result<LiveClearToday, CoreError> {
-        self.admit(false)?;
+    pub fn live_archive_today(&self, window_id: String, space_id: String, below_item_id: Option<String>) -> Result<LiveClearToday, CoreError> {
+        self.admit(below_item_id.is_some())?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut live = self.live.lock().unwrap();
         let selected = workspace.selected(&window_id).map(str::to_owned);
-        let (ops, targets, batch) = live.clear_today(&mut workspace, &space_id)?;
+        let mut next_workspace = workspace.clone();
+        let mut next_live = live.clone();
+        let (ops, targets, batch) = next_live.archive_today(&mut next_workspace, &space_id, below_item_id.as_deref())?;
         let has_items = if self.private { !ops.is_empty() } else { !batch.items.is_empty() };
-        self.store.write(ops);
-        self.store.flush()?;
+        if has_items {
+            self.store.write_confirmed(ops)?;
+            *workspace = next_workspace;
+            *live = next_live;
+        }
         Ok(LiveClearToday {
             snapshot: snapshot(workspace.clone(), &window_id),
             has_items,
@@ -1045,10 +1176,11 @@ impl WorkspaceStore {
     pub fn undo_clear_today(&self, window_id: String, undo: std::sync::Arc<ClearTodayUndo>) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.undo_clear_today(&window_id, &undo.batch, undo.selected.as_deref())?;
+        let mut next = workspace.clone();
+        let ops = next.undo_clear_today(&window_id, &undo.batch, undo.selected.as_deref())?;
         let restored_selection = undo.selected.as_ref().filter(|id| ops.iter().any(|op| matches!(op, ararat_core::model::Op::Put(ararat_core::model::Record::Item(item)) if &item.id == *id && item.lifecycle == Lifecycle::Unloaded))).cloned();
-        self.store.write(ops);
-        self.store.flush()?;
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
         let mut result = snapshot(workspace.clone(), &window_id);
         if restored_selection.is_some() { result.selected_id = restored_selection; }
         Ok(result)
@@ -1154,6 +1286,19 @@ pub struct HistoryPurge {
 pub struct HistoryAdmission {
     pub stamp: u64,
     pub purges: Vec<HistoryPurge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WebStoreExtension {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ObservedExtension {
+    pub metadata: WebStoreExtension,
+    pub from_web_store: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -1656,6 +1801,19 @@ pub enum MatchStyle { Contains, Equals }
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Profile { Default, Named(String) }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProfileDeletionPreview {
+    pub directory: String,
+    pub fallback: String,
+    pub rule_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PendingProfileDeletion {
+    pub directory: String,
+    pub fallback: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum SpaceTarget { MostRecent, Space(String) }
 
@@ -2028,8 +2186,16 @@ fn selection_view(workspace: &Workspace, window_id: &str) -> WorkspaceSnapshot {
     snapshot(view, window_id)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
+    #[cfg(test)]
+    SNAPSHOTS.set(SNAPSHOTS.get() + 1);
     view.repair_tree();
+    let tree = SidebarTree::new(&view);
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
     let mut grouped_tabs = HashMap::<&str, u32>::new();
     for item in view.items.values().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
@@ -2038,7 +2204,7 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
         }
     }
     let archive = view.archive().into_iter().filter(|item| view.archive_profile(&item.id) == profile).map(|item| {
-        let members: Vec<_> = view.archived_members(&item.id).into_iter()
+        let members: Vec<_> = tree.archived_members(&item.id).into_iter()
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
         let (title, url) = match &item.kind {
             ItemKind::Tab { url, .. } => (item.display_title().to_string(), url.clone()),
@@ -2053,13 +2219,13 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     let profiles = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
         directory: directory.into(), name: view.profile_display_name(directory).into(),
     }).collect();
-    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
-fn space(ws: &Workspace, s: &Space, current: Option<&str>) -> SpaceSnapshot {
+fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {
     SpaceSnapshot {
-        pinned_count: ws.children(&s.pinned).into_iter().filter(|i| matches!(i.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).count() as u32,
-        today_count: ws.children(&s.today).into_iter().filter(|i| matches!(i.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).count() as u32,
+        pinned_count: tree.live_children(&s.pinned).count() as u32,
+        today_count: tree.live_children(&s.today).count() as u32,
         profile_key: format!("{:?}", s.profile),
         pinned_id: s.pinned.clone(),
         today_id: s.today.clone(),
@@ -2074,21 +2240,21 @@ fn space(ws: &Workspace, s: &Space, current: Option<&str>) -> SpaceSnapshot {
         pinned_collapsed: ws.is_section_collapsed(&s.id),
         // The pinned list is the one container a collapse record governs, and the one that
         // keeps the current row visible when it is collapsed; Today holds no folders.
-        favorites: s.favorites.as_ref().map_or_else(Vec::new, |container| rows(ws, container, None)),
-        pinned: rows(ws, &s.pinned, current),
-        today: rows(ws, &s.today, None),
+        favorites: s.favorites.as_ref().map_or_else(Vec::new, |container| rows(ws, tree, container, None)),
+        pinned: rows(ws, tree, &s.pinned, current),
+        today: rows(ws, tree, &s.today, None),
     }
 }
 
 // One container's rows for the sidebar, with the "No tabs" marker an open, empty folder
 // shows under itself (its 24 pt line is the UI's).
-fn rows(ws: &Workspace, container: &str, current: Option<&str>) -> Vec<Row> {
-    let entries = ws.outline_keeping(container, current);
+fn rows(ws: &Workspace, tree: &SidebarTree, container: &str, current: Option<&str>) -> Vec<Row> {
+    let entries = tree.outline_keeping(container, current);
     let mut rows: Vec<Row> = Vec::with_capacity(entries.len());
-    for (index, (depth, item)) in entries.iter().enumerate() {
-        let Some(row) = row(ws, *depth, item) else { continue };
+    for (index, (depth, sibling_index, item)) in entries.iter().enumerate() {
+        let Some(row) = row(ws, tree, *depth, *sibling_index, item) else { continue };
         let marker = row.kind == RowKind::Folder && !row.collapsed && !row.folder_has_tabs
-            && !entries.get(index + 1).is_some_and(|(next, _)| next > depth);
+            && !entries.get(index + 1).is_some_and(|(next, _, _)| next > depth);
         let id = row.id.clone();
         rows.push(row);
         if marker {
@@ -2110,26 +2276,17 @@ fn rows(ws: &Workspace, container: &str, current: Option<&str>) -> Vec<Row> {
     rows
 }
 
-fn row(ws: &Workspace, depth: usize, item: &Item) -> Option<Row> {
+fn row(ws: &Workspace, tree: &SidebarTree, depth: usize, sibling_index: usize, item: &Item) -> Option<Row> {
     let (kind, url) = match &item.kind {
         ItemKind::Tab { url, .. } => (RowKind::Tab, Some(url.clone())),
         ItemKind::Folder => (RowKind::Folder, None),
         ItemKind::Split { .. } => (RowKind::Split, None),
         ItemKind::Container => return None,
     };
-    let mut children = if kind == RowKind::Folder { ws.children(&item.id) } else { Vec::new() };
-    let mut folder_has_tabs = false;
-    while let Some(child) = children.pop() {
-        if !matches!(child.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) { continue; }
-        if matches!(child.kind, ItemKind::Tab { .. }) { folder_has_tabs = true; break; }
-        children.extend(ws.children(&child.id));
-    }
     Some(Row {
-        folder_has_tabs,
+        folder_has_tabs: kind == RowKind::Folder && tree.has_open_tab(&item.id),
         parent_id: item.membership.parent.clone().unwrap_or_default(),
-        sibling_index: item.membership.parent.as_deref().map_or(0, |p| ws.children(p).into_iter()
-            .filter(|i| matches!(i.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
-            .position(|i| i.id == item.id).unwrap_or(0)) as u32,
+        sibling_index: sibling_index as u32,
         collapsed: ws.folder_collapsed.get(&item.id).copied().unwrap_or(false),
         id: item.id.clone(),
         title: item.display_title().to_string(),
@@ -2191,7 +2348,7 @@ mod tests {
         let suggestions = store.command_bar_session("w".into(), false).query("second".into(), vec![]);
         assert!(suggestions.private_window);
         assert!(suggestions.rows.iter().any(|row| matches!(row.target, SuggestionTarget::Tab { .. })));
-        let clear = store.live_clear_today("w".into(), "private".into()).unwrap();
+        let clear = store.live_archive_today("w".into(), "private".into(), None).unwrap();
         assert_eq!(clear.targets.len(), 2);
         assert!(clear.has_items);
         assert!(clear.batch.is_none());
@@ -2277,6 +2434,55 @@ mod tests {
         let core: ararat_core::live::Transaction = transaction.into();
         assert!(core.off_the_record);
         assert!(core.strips[0].tabs[0].off_the_record);
+    }
+
+    #[test]
+    fn web_store_extensions_resync_per_profile_and_stay_out_of_the_journal() {
+        let path = std::env::temp_dir().join(format!("ararat-ffi-extensions-{}.sqlite", std::process::id()));
+        let open = || WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = open();
+        let profile = || "Default".to_owned();
+        let other = || "Profile 1".to_owned();
+        store.register_regular_profiles(vec![other()]).unwrap();
+        let installed = |id: &str, from_web_store| ObservedExtension {
+            metadata: WebStoreExtension { id: id.into(), name: format!("Extension {id}"), icon: Some(vec![1, 2, 3]) },
+            from_web_store,
+        };
+        let first = installed("first", true);
+        let second = installed("second", true);
+        let external = installed("external", false);
+        store.replace_web_store_extensions(profile(), vec![first.clone(), external.clone()]).unwrap();
+        store.replace_web_store_extensions(other(), vec![first.clone()]).unwrap();
+        store.flush().unwrap();
+        drop(store);
+
+        let store = open();
+        assert_eq!(store.web_store_extensions(profile()), vec![first.metadata.clone()]);
+        store.replace_web_store_extensions(profile(), vec![second.clone()]).unwrap();
+        assert_eq!(store.web_store_extensions(profile()), vec![second.metadata]);
+        store.drop_web_store_extensions(profile()).unwrap();
+        assert_eq!(store.web_store_extensions(other()), vec![first.metadata]);
+        store.replace_web_store_extensions(other(), vec![external]).unwrap();
+        store.flush().unwrap();
+        drop(store);
+
+        let reopened = open();
+        assert!(reopened.web_store_extensions(profile()).is_empty());
+        assert!(reopened.web_store_extensions(other()).is_empty());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let count: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind='web_store_extensions'", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+        drop(conn);
+        drop(reopened);
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+
+    #[test]
+    fn web_store_extensions_are_unavailable_in_private_workspaces() {
+        let store = WorkspaceStore::open_private(Profile::Default);
+        assert!(store.replace_web_store_extensions("Default".into(), vec![]).is_err());
+        assert!(store.drop_web_store_extensions("Default".into()).is_err());
+        assert!(store.web_store_extensions("Default".into()).is_empty());
     }
 
     #[test]
@@ -2403,6 +2609,29 @@ mod tests {
             };
         }
         assert_eq!(store.restoration_candidate("one".into()), None);
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    }
+
+    #[test]
+    fn space_switch_snapshot_work() {
+        use ararat_core::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
+        let path = std::env::temp_dir().join(format!("ararat-ffi-switch-work-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        for space in ["home", "work"] {
+            store.create_space("w".into(), space.into(), space.into()).unwrap();
+            store.create_tab("w".into(), format!("https://{space}.example")).unwrap();
+        }
+        SNAPSHOTS.set(0);
+        let selected = store.show_space_selecting("w".into(), "home".into()).unwrap();
+        assert!(selected.selected_id.is_some());
+        assert_eq!(SNAPSHOTS.get(), 2);
+        CHILDREN_SCANS.set(0);
+        CHILDREN_BY_PARENT_SCANS.set(0);
+        store.snapshot("w".into());
+        let scans = (CHILDREN_SCANS.get(), CHILDREN_BY_PARENT_SCANS.get());
+        eprintln!("space-switch snapshot child scans (individual, indexed) = {scans:?}");
+        assert_eq!(scans, (0, 1));
         drop(store);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
@@ -2572,20 +2801,19 @@ mod tests {
     fn a_sidebar_import_leaves_the_routing_alone() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-import-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         store.add_rule("one".into(), Rule {
             id: "meet".into(),
             conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "meet.google.com".to_string() }],
             destination: Destination::Space(SpaceTarget::MostRecent),
             profile: Profile::Default,
         }).unwrap();
-        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
-        // The rules survive an Arc import that carried no link-routing file.
         let routing = store.routing();
-        assert_eq!(routing.rules.len(), 1);
+        store.import_arc_sidebar("one".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        assert_eq!(store.routing(), routing);
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(store.routing().rules.len(), 1);
+        assert_eq!(store.routing(), routing);
         drop(store);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
@@ -2608,10 +2836,13 @@ mod tests {
     fn a_routing_file_imports_beside_the_sidebar_into_the_store_batch() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-sibling-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
+        assert_eq!(store.routing().rules.len(), 1);
+        let routing_json = include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json")
+            .replace("\"id\": \"meet\"", "\"id\": \"MEET\"");
         let result = store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None, None).unwrap();
+            Some(routing_json.clone()), None, None).unwrap();
         let report = result.report;
         assert!(!report.missing_link_routing);
         assert_eq!(report.link_routing_error, None);
@@ -2621,49 +2852,52 @@ mod tests {
         assert_eq!(report.skipped_unknown_styles, 1);
         assert_eq!(report.malformed_rules, 1);
         let routing = store.routing();
-        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["meet", "github-prs", "docs-little", "double-condition"]);
+        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["MEET", "github-prs", "docs-little", "double-condition"]);
         // The default equals the built-in one on this fixture, so no default record was written.
         assert_eq!(routing.default, Destination::LittleWindow(Profile::Default));
         // A second import of the same file overwrites its own rows and changes nothing else.
         store.import_arc_sidebar("one".into(),
             include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some(include_str!("../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()), None, None).unwrap();
+            Some(routing_json), None, None).unwrap();
         assert_eq!(store.routing(), routing);
-        // The rules reached the journal: one row per rule, all in the import's one batch.
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(store.routing(), routing);
         drop(store);
         let conn = rusqlite::Connection::open(&path).unwrap();
         let rules: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_rule'", [], |r| r.get(0)).unwrap();
+        let deletions: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_rule' AND body IS NULL", [], |r| r.get(0)).unwrap();
         let defaults: i64 = conn.query_row("SELECT count(*) FROM journal WHERE kind = 'routing_default'", [], |r| r.get(0)).unwrap();
-        assert_eq!(rules, 8); // 4 rules × 2 imports
+        assert_eq!(rules, 10);
+        assert_eq!(deletions, 1);
         assert_eq!(defaults, 0);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
     }
 
-    // An unreadable routing sibling never blocks the sidebar (as key_bindings_error
-    // does not); the report notes it and the saved routing is untouched.
     #[test]
-    fn a_broken_routing_file_imports_the_sidebar_and_sets_the_report_field() {
+    fn an_empty_routing_file_removes_the_seed_but_a_broken_file_preserves_it() {
         let path = std::env::temp_dir().join(format!("ararat-ffi-routing-broken-{}.sqlite", std::process::id()));
         assert!(!path.exists());
-        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        let store = WorkspaceStore::open_browser(path.to_string_lossy().into_owned(), true).unwrap();
         store.add_rule("one".into(), Rule {
             id: "saved".into(),
             conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "saved.example.com".into() }],
             destination: Destination::Space(SpaceTarget::MostRecent),
             profile: Profile::Default,
         }).unwrap();
-        let result = store.import_arc_sidebar("one".into(),
-            include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None,
-            Some("{\"version\":1,\"rules\":}".into()), None, None).unwrap();
+        let routing = store.routing();
+        let sidebar = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
+        let result = store.import_arc_sidebar("one".into(), sidebar.into(), None, None,
+            Some(r#"{"version":1,"rules":}"#.into()), None, None).unwrap();
         assert_eq!(result.snapshot.spaces.len(), 2);
         assert!(result.report.link_routing_error.is_some());
         assert!(!result.report.missing_link_routing);
         assert_eq!(result.report.imported_rules, 0);
-        let routing = store.routing();
-        assert_eq!(routing.rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);
+        assert_eq!(store.routing(), routing);
+        let result = store.import_arc_sidebar("one".into(), sidebar.into(), None, None,
+            Some(r#"{"version":1,"rules":[]}"#.into()), None, None).unwrap();
+        assert_eq!(result.report.link_routing_error, None);
+        assert_eq!(store.routing().rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);
         drop(store);
         let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(store.routing().rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["saved"]);
@@ -2962,13 +3196,12 @@ impl WorkspaceStore {
         Arc::new(CommandBarSession { index: ararat_core::command_bar::Index::new(&workspace, &window_id, now).private_window(private_window || self.private) })
     }
 
-    /// The shown space's most recently selected tabs, newest first, for the ⌃Tab switcher
-    /// (U23 D4, D8): the same list an empty command bar shows.
-    pub fn recent_tabs(&self, window_id: String) -> Vec<Suggestion> {
+    /// The shown space's recent tabs for the ⌃Tab switcher (U23 D4, D8).
+    pub fn recent_tabs(&self, window_id: String, shown_item: Option<String>) -> Vec<Suggestion> {
         let mut workspace = self.workspace.lock().unwrap().clone();
         workspace.repair_tree();
         use ararat_core::command_bar::{recent_tabs, SWITCHER_LIMIT};
-        recent_tabs(&workspace, &window_id, SWITCHER_LIMIT, |parent| workspace.children(parent)).into_iter().map(|s| Suggestion {
+        recent_tabs(&workspace, &window_id, shown_item.as_deref(), SWITCHER_LIMIT, |parent| workspace.children(parent)).into_iter().map(|s| Suggestion {
             title: s.title, subtitle: s.subtitle, url: s.url, key: s.key.map(Into::into), score: s.score,
             target: s.target.into(),
         }).collect()

@@ -39,7 +39,8 @@ FIXTURE_CONDITIONS = {
     "interrupted": {"permission_prompt_on_source_window", "download_failed"},
     "invalid": {"permission_prompt_on_source_window", "download_failed"},
     "install": INSTALL_CONDITIONS | {"production_publisher_proof", "duplicate_and_retry_refused",
-                                     "post_install_on_source_window"},
+                                     "post_install_on_source_window", "settings_close_cancelled", "other_profile_cancelled",
+                                     "other_profile_installed_once"},
     "reopen": {"store_registry", "settings_row", "extensions_menu", "relaunch_kept_pin",
                "observed_idle", "update_check_finished"},
     "corrupt": {"corrupt_disabled"},
@@ -180,10 +181,34 @@ window.araratStart = () => {
 </script>""").encode("utf-8")
 
 
+def item_snippet(metadata):
+    # FetchItemSnippetResponse from Chromium's extensions/browser/cws_item_service.proto.
+    fields = {1: metadata["id"], 2: json.dumps(metadata["manifest"]),
+              3: metadata["name"], 5: "/item-icon.png"}
+    encoded = bytearray()
+    for field, value in fields.items():
+        data = value.encode()
+        encoded.append((field << 3) | 2)
+        size = len(data)
+        while size >= 128:
+            encoded.append((size & 127) | 128)
+            size >>= 7
+        encoded.append(size)
+        encoded.extend(data)
+    return bytes(encoded)
+
+
 class FixtureServer(http.server.ThreadingHTTPServer):
     def __init__(self, metadata, crx, scenario):
         super().__init__(("127.0.0.1", 0), FixtureHandler)
         self.page = fixture_page(metadata, scenario)
+        self.snippet = item_snippet(metadata) if scenario == "install" else None
+        if self.snippet is not None:
+            with zipfile.ZipFile(io.BytesIO(crx)) as archive:
+                icon = archive.getinfo(metadata["manifest"]["icons"]["16"])
+                if icon.file_size > 64 * 1024:
+                    raise ValueError("unexpectedly large fixture icon")
+                self.icon = archive.read(icon)
         self.crx = crx[:-1] + bytes([crx[-1] ^ 1]) if scenario == "invalid" else crx
         self.interrupted = scenario == "interrupted"
         self.update_app = {"appid": EXTENSION_ID, "status": "error-unknownApplication"}
@@ -191,6 +216,7 @@ class FixtureServer(http.server.ThreadingHTTPServer):
             self.update_app.update(status="ok", updatecheck={"status": "noupdate"})
         self.download_count = 0
         self.update_count = 0
+        self.snippet_count = 0
         self.download_lock = threading.Lock()
 
     def server_bind(self):
@@ -217,10 +243,22 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                                   truncate=self.server.interrupted)
         elif self.path == "/":
             self.send_content(self.server.page, "text/html; charset=utf-8")
+        elif self.path == "/item-icon.png" and self.server.snippet is not None:
+            self.send_content(self.server.icon, "image/png")
         else:
             self.send_error(404)
 
     def do_POST(self):
+        if self.path == "/item/" + EXTENSION_ID and self.server.snippet is not None:
+            length = self.headers.get("Content-Length", "")
+            if not length.isascii() or not length.isdecimal() or len(length) > 4:
+                self.send_error(400)
+                return
+            self.rfile.read(int(length))
+            with self.server.download_lock:
+                self.server.snippet_count += 1
+            self.send_content(self.server.snippet, "application/x-protobuf")
+            return
         if self.path != "/extension.crx":
             self.send_error(404)
             return
@@ -270,18 +308,32 @@ def run_browser(executable, scratch, mode, *flags):
     profile = scratch / "profile"
     profile.mkdir(exist_ok=True)
     env = dict(os.environ, TMPDIR=str(scratch.parent))
-    result = subprocess.run([
-        str(executable), f"--ararat-check={mode}", f"--user-data-dir={profile}",
-        f"--ararat-db={scratch / 'workspace.sqlite'}", "--use-mock-keychain", *flags,
-    ], env=env, capture_output=True, text=True, timeout=260 if mode == "webstore-live" else 55)
-    check = next((entry for entry in reversed(list(json_lines(result.stdout)))
-                  if entry.get("check") == mode), {})
-    summary = {key: check[key] for key in ("webstore_phase", "conditions", "error",
-                                         "post_install_dialog", "policy_dialog") if key in check}
-    print(json.dumps({"mode": mode, "exit": result.returncode, **summary}), flush=True)
+    try:
+        result = subprocess.run([
+            str(executable), f"--ararat-check={mode}", f"--user-data-dir={profile}",
+            f"--ararat-db={scratch / 'workspace.sqlite'}", "--use-mock-keychain", *flags,
+        ], env=env, capture_output=True, text=True, timeout=260 if mode == "webstore-live" else 55)
+    except subprocess.TimeoutExpired as error:
+        output = (error.stdout or b"").decode(errors="replace")
+        stderr = (error.stderr or b"").decode(errors="replace")
+        report_browser(mode, output, stderr, "timeout")
+        raise
+    check = report_browser(mode, result.stdout, result.stderr, result.returncode)
     if result.returncode or check.get("ok") is not True:
         raise ValueError(f"{mode} did not pass")
-    return result.stderr, summary["conditions"]
+    return result.stderr, check["conditions"]
+
+
+def report_browser(mode, stdout, stderr, status):
+    for entry in json_lines(stderr, "ararat-webstore-trace "):
+        print(json.dumps({"webstore_trace": entry}), flush=True)
+    check = next((entry for entry in reversed(list(json_lines(stdout)))
+                  if entry.get("check") == mode), {})
+    summary = {key: check[key] for key in ("webstore_phase", "conditions", "error",
+                                         "post_install_dialog", "policy_dialog",
+                                         "webstore_snapshot") if key in check}
+    print(json.dumps({"mode": mode, "exit": status, **summary}), flush=True)
+    return check
 
 
 def run_fixture(executable, metadata, crx, scenario, scratch):
@@ -306,9 +358,14 @@ def run_fixture(executable, metadata, crx, scenario, scratch):
         finally:
             server.shutdown()
             thread.join()
+            with server.download_lock:
+                print(json.dumps({"case": scenario, "crx_downloads": server.download_count,
+                                  "item_requests": server.snippet_count,
+                                  "update_requests": server.update_count}), flush=True)
         if scenario == "install":
-            if server.download_count != 1:
-                raise ValueError(f"install and repeat used {server.download_count} CRX downloads")
+            if server.download_count != 2 or server.snippet_count != 3:
+                raise ValueError(f"expected two profile installs and three Settings attempts, got "
+                                 f"{server.download_count} CRX downloads and {server.snippet_count} item requests")
         elif bool(server.download_count) != (scenario in {"interrupted", "invalid"}):
             raise ValueError(f"unexpected CRX download behavior in {scenario}")
         expected_updates = int(scenario == "reopen")
@@ -316,8 +373,6 @@ def run_fixture(executable, metadata, crx, scenario, scratch):
             raise ValueError(f"expected {expected_updates} update requests, got {server.update_count}")
         check_update_requests(stderr, scenario == "reopen")
         require_conditions(conditions, FIXTURE_CONDITIONS[scenario] | {"automatic_updates_disabled"})
-        print(json.dumps({"case": scenario, "crx_downloads": server.download_count,
-                          "update_requests": server.update_count, "conditions": conditions}), flush=True)
 
 
 def check_update_requests(stderr, pressed):
@@ -377,7 +432,7 @@ def run_checks(executable, operation, fixture_path):
                     run_fixture(executable, metadata, crx, "reopen", scratch)
                     corrupt_worker(scratch, metadata)
                     run_fixture(executable, metadata, crx, "corrupt", scratch)
-            except ValueError as error:
+            except (ValueError, subprocess.TimeoutExpired) as error:
                 raise ValueError(f"{scenario}: {error}") from error
 
 

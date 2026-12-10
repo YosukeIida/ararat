@@ -738,7 +738,7 @@ fn recent_tabs_are_the_shown_space_s_mru_minus_the_current_tab_and_favourites() 
     ws.last_selected.insert("tab-spec".into(), 20);
     ws.last_selected.insert("tab-mail".into(), 40);
     let ids = |rows: Vec<Suggestion>| rows.into_iter().map(|s| match s.target { Target::Tab { id, .. } => id, _ => panic!("not a tab") }).collect::<Vec<_>>();
-    let recents = |ws: &Workspace, limit| command_bar::recent_tabs(ws, "one", limit, |parent| ws.children(parent));
+    let recents = |ws: &Workspace, limit| command_bar::recent_tabs(ws, "one", None, limit, |parent| ws.children(parent));
     assert_eq!(ids(recents(&ws, 5)), ["tab-b", "tab-spec", "tab-a"]);
     // The selected tab leaves the list; a shown split leaves as a whole, and a tab outside it stays.
     ws.select_item("one", "tab-spec").unwrap();
@@ -751,6 +751,26 @@ fn recent_tabs_are_the_shown_space_s_mru_minus_the_current_tab_and_favourites() 
     assert_eq!(recents(&ws, 2).len(), 2);
     // The empty command-bar list and the switcher share the rule.
     assert_eq!(ids(recents(&ws, 5)), ids(Index::new(&ws, "one", 0).query("", &[]).rows));
+}
+
+#[test]
+fn recent_tabs_prioritize_the_previous_tab_when_the_window_has_already_switched() {
+    let mut ws = fixture();
+    ws.show_space("one", "space-work").unwrap();
+    let mut tabs = Vec::new();
+    for url in ["https://previous.test", "https://shown.test", "https://other.test"] {
+        ws.create_tab("one", url).unwrap();
+        tabs.push(ws.selected("one").unwrap().to_owned());
+    }
+    let [previous, shown, other] = <[String; 3]>::try_from(tabs).unwrap();
+    ws.select_item("one", &previous).unwrap();
+    ws.last_selected.insert(other.clone(), u64::MAX);
+    let rows = command_bar::recent_tabs(&ws, "one", Some(&shown), 2, |parent| ws.children(parent));
+    let ids: Vec<_> = rows.into_iter().filter_map(|row| match row.target {
+        Target::Tab { id, .. } => Some(id),
+        _ => None,
+    }).collect();
+    assert_eq!(ids, [previous, other]);
 }
 
 #[test]

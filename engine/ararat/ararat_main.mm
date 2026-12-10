@@ -40,6 +40,8 @@
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
+#include "ararat/core/ararat_profile_deletion.h"
+#include "ararat/core/ararat_profile_access.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/startup/startup_tab_provider.h"
@@ -93,7 +95,8 @@ class PasswordsNavigationThrottle final : public content::NavigationThrottle {
           contents->GetTopLevelNativeWindow().GetNativeNSWindow();
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(^{
-            if (g_ararat_callbacks.open_passwords)
+            if (g_ararat_callbacks.open_passwords &&
+                !AraratProfileBlocked(base::FilePath(directory)))
               g_ararat_callbacks.open_passwords(
                   g_ararat_callbacks.ctx, (__bridge void*)window,
                   directory.c_str());
@@ -139,7 +142,7 @@ void TraceAttemptExit() {
 
 void DispatchCommandLineURLs(const base::CommandLine& command_line,
                              const base::FilePath& directory, Profile* profile) {
-  if (!profile || !g_ararat_open_urls) return;
+  if (!profile || !g_ararat_open_urls || AraratProfileBlocked(profile->GetOriginalProfile()->GetPath())) return;
   StartupTabProviderImpl provider;
   auto tabs = provider.GetCommandLineTabs(command_line, directory, profile);
   NSMutableArray* urls = [NSMutableArray array];
@@ -168,7 +171,17 @@ class StockBrowserObserver : public BrowserCollectionObserver {
 // engine's own stages, and the check run prints its one JSON line and quits.
 class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
  public:
+  void PreProfileInit() override {
+    ChromeBrowserMainExtraParts::PreProfileInit();
+    if (g_ararat_callbacks.prepare_profiles) {
+      base::FilePath path;
+      CHECK(base::PathService::Get(chrome::DIR_USER_DATA, &path));
+      g_ararat_callbacks.prepare_profiles(g_ararat_callbacks.ctx,
+          (__bridge void*)AraratProfileDeletionEngine(), path.value().c_str());
+    }
+  }
   void PreBrowserStart() override {
+
     ChromeBrowserMainExtraParts::PreBrowserStart();
     observation_.Observe(GlobalBrowserCollection::GetInstance());
   }
@@ -424,8 +437,8 @@ void CheckGuards(int argc, const char** argv) {
       screen_downloads = std::string_view(arg + 16) == "downloads";
       screen_toasts = std::string_view(arg + 16) == "toasts";
       screen_private = std::string_view(arg + 16) == "private-window";
-      valid_screen = std::string_view(arg + 16) == "quit" || std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space";
-      if (std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space") g_check_slice = true;
+      valid_screen = std::string_view(arg + 16) == "quit" || std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space";
+      if (std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space") g_check_slice = true;
       if (std::string_view(arg + 16) == "errorpages") { valid_screen = true; g_check_slice = true; }
       if (std::string_view(arg + 16) == "dialogs") { valid_screen = true; g_check_slice = true; }
       if (std::string_view(arg + 16) == "password-prompt") { valid_screen = true; g_check_slice = true; }
@@ -492,7 +505,7 @@ void CheckGuards(int argc, const char** argv) {
       check_toasts = name == "toasts";
       bool browser_check = name == "newtab" || name == "popup" ||
                            name == "menu" || name == "empty" || name == "deferred" || name == "profiles" ||
-                           name == "ext-windows" || name == "ext-popup" || name == "ext-windows-popup" || name == "incognito" || name == "permissions" || name == "dialogs" || name == "protocol" || name == "autofill" || name == "devtools" || name == "fullscreen" || name == "keyboard" || name == "organize" || name == "look" || name == "download-close" || name == "sidebar-rows" || name == "folder-empty" || name == "today" || name == "space-name" || name == "dock" || name == "commandbar" || name == "sadtab" || name == "relaunch-seed" || name == "relaunch-verify" || name == "history-clear" || name == "history-purge" || name == "site-controls" || name == "passwords" || name == "arc-password-import" || name == "ext-actions" || name == "private-window" || name == "private-isolation" || name == "private-downloads" || name == "private-durability-seed" || name == "private-durability-verify" || name == "little-window" || name == "window-drag" || name == "create-space" || name == "folder-upload" || name == "atc-routing";
+                           name == "ext-windows" || name == "ext-popup" || name == "ext-windows-popup" || name == "incognito" || name == "permissions" || name == "dialogs" || name == "protocol" || name == "autofill" || name == "devtools" || name == "fullscreen" || name == "keyboard" || name == "organize" || name == "look" || name == "download-close" || name == "sidebar-rows" || name == "folder-empty" || name == "today" || name == "space-name" || name == "dock" || name == "commandbar" || name == "sadtab" || name == "relaunch-seed" || name == "relaunch-verify" || name == "history-clear" || name == "history-purge" || name == "site-controls" || name == "passwords" || name == "arc-password-import" || name == "ext-actions" || name == "private-window" || name == "private-isolation" || name == "private-downloads" || name == "private-durability-seed" || name == "private-durability-verify" || name == "little-window" || name == "peek" || name == "window-drag" || name == "create-space" || name == "folder-upload" || name == "atc-routing";
       browser_check = browser_check || name == "errorpages";
       // U27j's onboarding flow; the scratch database is required below, as for the slice checks.
       browser_check = browser_check || name == "onboarding";
@@ -507,6 +520,7 @@ void CheckGuards(int argc, const char** argv) {
       browser_check = browser_check || name == "safe-storage-seed" ||
                       name == "safe-storage-denied" || name == "safe-storage-verify";
       browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
+      browser_check = browser_check || name == "profiledelete";
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -682,6 +696,7 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   };
   g_ararat_dock_menu = []() -> NSMenu* { return nil; };
   g_ararat_open_urls = [](NSArray* urls, Profile* profile) {
+    if (!profile || AraratProfileBlocked(profile->GetOriginalProfile()->GetPath())) return;
     if (base::CommandLine::ForCurrentProcess()->HasSwitch("ararat-check"))
       std::fprintf(stderr, "ararat-trace: engine-external-open count=%lu otr=%d\n",
                    static_cast<unsigned long>(urls.count), profile && profile->IsOffTheRecord());
@@ -710,6 +725,11 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // denied with NO_HARDWARE before any prompt then, so it gets a fake capture device. Why not
   // --use-fake-ui-for-media-stream: that auto-accepts and would hide the prompt the check reads.
   for (int i = 1; i < argc; ++i) {
+    if (argv[i] && (strcmp(argv[i], "--ararat-check=peek") == 0 ||
+                    strcmp(argv[i], "--ararat-screen=peek") == 0)) {
+      browser_args.push_back("--use-fake-device-for-media-stream");
+      break;
+    }
     if (argv[i] && (strcmp(argv[i], "--ararat-check=site-controls") == 0 ||
                     strcmp(argv[i], "--ararat-screen=site-controls") == 0 ||
                     strcmp(argv[i], "--ararat-screen=settings-websites") == 0 ||

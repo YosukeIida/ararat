@@ -52,6 +52,14 @@ public final class CommandBarView: NSView {
     /// The query field, for tests and focus handling.
     public var field: NSTextField { text.field }
 
+    public var renderedSelectedTitle: String? {
+        guard let row = rows.first(where: { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
+            && $0.layer?.backgroundColor == controller.highlight.cgColor }) else { return nil }
+        return row.subviews.compactMap { $0 as? NSTextField }.first {
+            $0.identifier?.rawValue == "command-result-title" && !$0.isHiddenOrHasHiddenAncestor
+        }?.stringValue
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
@@ -109,10 +117,6 @@ public final class CommandBarView: NSView {
 
         while rows.count < items.count {
             let row = CommandBarRowView()
-            row.onHover = { [weak self, weak row] in
-                guard let self, let row, let index = self.rows.firstIndex(where: { $0 === row }) else { return }
-                if self.controller.selectedIndex != index { self.controller.moveSelection(by: index - self.controller.selectedIndex) }
-            }
             row.onClick = { [weak self, weak row] in
                 guard let self, let row, let index = self.rows.firstIndex(where: { $0 === row }), self.controller.result.rows.indices.contains(index) else { return }
                 self.controller.commit(self.controller.result.rows[index])
@@ -127,7 +131,11 @@ public final class CommandBarView: NSView {
             }
         } : [:]
         for (index, row) in rows.enumerated() {
-            guard index < items.count else { row.isHidden = true; continue }
+            guard index < items.count else {
+                row.isHovered = false
+                row.isHidden = true
+                continue
+            }
             row.isHidden = false
             row.show(items[index], selected: index == controller.selectedIndex, highlight: controller.highlight,
                      queryEmpty: controller.query.isEmpty, dark: dark, favicon: favicons[index])
@@ -173,7 +181,9 @@ public final class CommandBarView: NSView {
 /// One suggestion: icon, "Title — detail", and "Switch to Tab" + arrow for open tabs
 /// [Cra, V:254-344]. Adapted from Cra's CommandBarRowView.
 final class CommandBarRowView: NSView {
-    var onHover: () -> Void = {}
+    var isHovered = false {
+        didSet { if isHovered != oldValue { updateBackground() } }
+    }
     var onClick: () -> Void = {}
     private let iconBox = NSView()
     private let icon = NSImageView()
@@ -214,8 +224,9 @@ final class CommandBarRowView: NSView {
     func show(_ suggestion: Suggestion, selected: Bool, highlight: NSColor, queryEmpty: Bool, dark: Bool, favicon: NSImage? = nil) {
         if let shown, shown.0 == suggestion, shown.1 == selected, shown.2 == highlight,
            shown.3 == queryEmpty, shown.4 == dark, shown.5 === favicon { return }
+        if shown?.0.target != suggestion.target { isHovered = false }
         shown = (suggestion, selected, highlight, queryEmpty, dark, favicon)
-        layer?.backgroundColor = (selected ? highlight : .clear).cgColor
+        updateBackground()
         let foreground = selected ? SpaceAccent.foreground(on: highlight) : .labelColor
         let secondary = selected ? foreground : NSColor.secondaryLabelColor
         let isTab: Bool
@@ -330,8 +341,15 @@ final class CommandBarRowView: NSView {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { onHover() }
-    override func mouseMoved(with event: NSEvent) { onHover() }
+    private func updateBackground() {
+        guard let (_, selected, highlight, _, _, _) = shown else { return }
+        let hover = NSColor.labelColor.withAlphaComponent(0.08)
+        layer?.backgroundColor = (selected ? highlight : isHovered ? hover : .clear).cgColor
+    }
+
+    // AppKit can send mouseEntered when a new row appears under a stationary pointer.
+    override func mouseMoved(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
@@ -357,6 +375,7 @@ public final class CommandBarPanel: NSPanel {
         hasShadow = true // the system panel shadow [Cra, M:205]
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
+        acceptsMouseMovedEvents = true
         animationBehavior = .none
         collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
     }

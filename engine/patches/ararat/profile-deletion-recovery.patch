@@ -1,0 +1,71 @@
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -1380,6 +1380,7 @@
+ 
++inline constexpr char kAraratProfileDeletions[] = "ararat.profile_deletions";
+ // A list of profile paths that should be deleted on shutdown. The deletion does
+ // not happen if the browser crashes, so we remove the profile on next start.
+ inline constexpr char kProfilesDeleted[] = "profiles.profile_basenames_deleted";
+ 
+ // On Chrome OS, total number of non-Chrome user process crashes
+--- a/chrome/browser/profiles/profiles_state.cc
++++ b/chrome/browser/profiles/profiles_state.cc
+@@ -76,6 +76,7 @@
+   registry->RegisterStringPref(prefs::kProfileLastUsed, std::string());
+   registry->RegisterIntegerPref(prefs::kProfilesNumCreated, 1);
+   registry->RegisterListPref(prefs::kProfilesLastActive);
++  registry->RegisterDictionaryPref(prefs::kAraratProfileDeletions);
+   registry->RegisterListPref(prefs::kProfilesDeleted);
+ 
+   // Preferences about the user manager.
+--- a/chrome/browser/profiles/nuke_profile_directory_utils.cc
++++ b/chrome/browser/profiles/nuke_profile_directory_utils.cc
+@@ -167,6 +167,14 @@
+                                         prefs::kProfilesDeleted);
+   deleted_profiles->Append(base::FilePathToValue(path.BaseName()));
+ 
++  {
++    ScopedDictPrefUpdate records(g_browser_process->local_state(),
++                                 prefs::kAraratProfileDeletions);
++    if (auto* record = records->FindDict(path.BaseName().AsUTF8Unsafe())) {
++      record->Set("marked", true);
++    }
++  }
++
+   // Set profile as ephemeral.
+   ProfileAttributesEntry* entry = g_browser_process->profile_manager()
+                                       ->GetProfileAttributesStorage()
+--- a/chrome/browser/profiles/delete_profile_helper_browsertest.cc
++++ b/chrome/browser/profiles/delete_profile_helper_browsertest.cc
+@@ -165,8 +165,17 @@
+   base::FilePath profile_path = GetTestProfilePath();
+   profiles::testing::CreateProfileSync(profile_manager, profile_path);
+ 
++  auto* local_state = g_browser_process->local_state();
++  const auto key = profile_path.BaseName().AsUTF8Unsafe();
++  local_state->SetDict(prefs::kAraratProfileDeletions,
++                       base::DictValue().Set(key, base::DictValue()
++                                                     .Set("identity", "original")
++                                                     .Set("marked", false)));
+   MarkProfileDirectoryForDeletion(profile_path);
+   profile_manager->GetProfileAttributesStorage().RemoveProfile(profile_path);
++  const auto* record = local_state->GetDict(prefs::kAraratProfileDeletions).FindDict(key);
++  ASSERT_TRUE(record);
++  EXPECT_EQ(record->FindBool("marked"), true);
+ 
+   EXPECT_EQ(profile_manager->GetProfileAttributesStorage()
+                 .GetProfileAttributesWithPath(profile_path),
+@@ -181,6 +190,13 @@
+ 
+ IN_PROC_BROWSER_TEST_F(DeleteProfileHelperBrowserTest,
+                        CleanUpDeletedProfilesTest) {
++  const auto* record = g_browser_process->local_state()
++                           ->GetDict(prefs::kAraratProfileDeletions)
++                           .FindDict(GetTestProfilePath().BaseName().AsUTF8Unsafe());
++  ASSERT_TRUE(record);
++  EXPECT_EQ(record->FindBool("marked"), true);
++  ASSERT_TRUE(record->FindString("identity"));
++  EXPECT_EQ(*record->FindString("identity"), "original");
+   WaitForPrefToBeEmpty(g_browser_process->local_state(),
+                        prefs::kProfilesDeleted);
+ 

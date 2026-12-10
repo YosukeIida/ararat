@@ -65,7 +65,7 @@ func missingBulkAndSplitTabsSettleTheirClosesAndDrainHeldPurges(split: Bool) asy
     if split {
         engine.close(id: change.split)
     } else {
-        let batch = try store.liveClearToday(windowId: "one", spaceId: "work")
+        let batch = try store.liveArchiveToday(windowId: "one", spaceId: "work", belowItemId: nil)
         #expect(try store.pendingHistoryPurges().isEmpty)
         session.closeLiveTargets(batch.targets, report: { _ in })
     }

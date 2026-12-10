@@ -338,6 +338,7 @@ final class SidebarRowView: NSView {
         }
     }
     private var trackingPress = false
+    private var folderPressOrigin: NSPoint?
     private(set) var pressed = false { didSet { updateFill() } }
     private let titleMask = CAGradientLayer()
     private(set) var selected: Bool
@@ -489,7 +490,7 @@ final class SidebarRowView: NSView {
         }
         fillLeading.constant = CGFloat(row.depth) * 16
         iconLeading.constant = SidebarMetrics.rowIconInset + CGFloat(row.depth) * 16
-        if segmentRows.isEmpty { setAccessibilityLabel(title.stringValue) }
+        updateSecondLine()
         updateStatus()
         updateFill()
         updateCloseButton()
@@ -544,6 +545,7 @@ final class SidebarRowView: NSView {
         self.favicon = favicon
         self.crashed = crashed
         self.unread = unread
+        updateSecondLine()
         updateStatus()
     }
 
@@ -596,11 +598,8 @@ final class SidebarRowView: NSView {
         guard pinned, selected, row.kind == .tab, renameField == nil else { return }
         hideRenameHint("restart")
         hintStartedAt = hintClock()
-        renameHint.isHidden = false
         renameHint.alphaValue = 1
-        title.font = .systemFont(ofSize: 13)
-        titleCenterY.constant = -6
-        title.maximumNumberOfLines = 1
+        updateSecondLine()
         scheduleHintTimer(after: 3)
         if PinHintTrace.enabled {
             FileHandle.standardError.write(Data("ararat-trace: pin-hint show id=\(row.id)\n".utf8))
@@ -622,7 +621,7 @@ final class SidebarRowView: NSView {
         let elapsed = hintClock() - start
         if elapsed >= 3.2 || (elapsed >= 3 && hintReduceMotion()) { hideRenameHint("expiry") }
         else {
-            renameHint.alphaValue = min(1, max(0, (3.2 - elapsed) / 0.2))
+            if awayHost == nil { renameHint.alphaValue = min(1, max(0, (3.2 - elapsed) / 0.2)) }
             if elapsed >= 3 && hintTimer?.timeInterval == 0 { scheduleHintTimer(after: 1.0 / 60, repeats: true) }
         }
     }
@@ -636,10 +635,28 @@ final class SidebarRowView: NSView {
         hintTimer?.invalidate()
         hintTimer = nil
         hintStartedAt = nil
-        renameHint.isHidden = true
-        title.font = .systemFont(ofSize: 14)
-        titleCenterY.constant = 0
-        title.maximumNumberOfLines = 2
+        updateSecondLine()
+    }
+
+    private var awayHost: String? {
+        guard pinned, row.kind == .tab, !row.unloaded, let saved = row.url,
+              let current = status?.currentURL, let currentHost = URL(string: current)?.host, !currentHost.isEmpty,
+              currentHost.lowercased() != URL(string: saved)?.host?.lowercased() else { return nil }
+        return currentHost
+    }
+
+    private func updateSecondLine() {
+        let host = awayHost
+        let showHint = host == nil && hintStartedAt != nil
+        let visible = (host != nil || showHint) && renameField == nil
+        renameHint.stringValue = host ?? "Double-click to rename"
+        renameHint.isHidden = !visible
+        renameHint.font = .systemFont(ofSize: showHint ? 10 : 11)
+        if !showHint { renameHint.alphaValue = 1 }
+        title.font = .systemFont(ofSize: visible ? 13 : 14)
+        titleCenterY.constant = visible ? -6 : 0
+        title.maximumNumberOfLines = visible ? 1 : 2
+        if segmentRows.isEmpty { setAccessibilityLabel(host.map { "\(title.stringValue), \($0)" } ?? title.stringValue) }
     }
 
     override func updateTrackingAreas() {
@@ -695,17 +712,29 @@ final class SidebarRowView: NSView {
         if event.clickCount == 2 && pinned && row.kind == .tab { onRename?(row); return }
         trackingPress = true
         pressed = true
+        folderPressOrigin = row.kind == .folder ? event.locationInWindow : nil
         let point = segments.convert(event.locationInWindow, from: nil)
         let index = segments.isHidden ? nil : segments.arrangedSubviews.firstIndex { $0.frame.contains(point) }
         onDragPress?(index.flatMap { segmentRows.indices.contains($0) ? segmentRows[$0] : nil } ?? row, event.locationInWindow)
     }
     override func mouseDragged(with event: NSEvent) {
-        onDragMove?(event.locationInWindow)
-        pressed = trackingPress && bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil))
+        guard trackingPress else { return }
+        let point = event.locationInWindow
+        if let origin = folderPressOrigin {
+            if hypot(point.x - origin.x, point.y - origin.y) >= SidebarDragMetrics.threshold {
+                trackingPress = false
+                folderPressOrigin = nil
+            }
+        } else {
+            onDragMove?(point)
+        }
+        pressed = trackingPress && bounds.intersection(visibleRect).contains(convert(point, from: nil))
     }
     override func mouseUp(with event: NSEvent) {
+        guard trackingPress else { return }
         let activate = acceptsKeyboardFocus && trackingPress && bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil))
         trackingPress = false
+        folderPressOrigin = nil
         pressed = false
         let handled = onDragRelease?(event.locationInWindow) ?? false
         if activate && !handled {
@@ -914,10 +943,12 @@ final class SidebarRowView: NSView {
         }, ended: { [weak self] in
             guard let self else { return }
             self.renameField = nil
+            self.updateSecondLine()
             self.title.isHidden = false
             self.onRenameEnd?()
         })
         renameField = field
+        updateSecondLine()
         addSubview(field)
         title.isHidden = true
         needsLayout = true

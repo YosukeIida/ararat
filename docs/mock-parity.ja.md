@@ -4,11 +4,9 @@
 
 ## トークンテストと構造検査
 
-[照合表](research/mock-values.json)には 135 件あり、このうち 128 件を Swift と比較する。選択行の影については、オフセット、ぼかし、不透明度を検査する。残る 7 件は、オーナーの寸法規則など、照合表に理由を記載した項目である。Library の Downloads の行間隔も、照合表に記録した Arc の実測値と比較する。一つの CSS 宣言が複数のトークンに対応したり、外観によって異なる値になったりする場合がある。
+Swiftのテストは[照合表](research/mock-values.json)の値をアプリと比較する．比較しない項目には，オーナーの寸法規則など，照合表に理由を記載している．一つのCSS宣言が複数のトークンに対応したり，外観によって異なる値になったりする場合がある．
 
-76 ページから抽出した CSS 宣言の候補は 27,870 件で、124 件を確認し、27,746 件の分類が残った。集計では、ファイル名と行番号、セレクタ、プロパティ名、CSS の値の組み合わせを 1 件と数え、照合元の記述と一致することを検査する。候補には、ページ間で共有する規則、注釈、インラインで指定した状態差、未実装画面の値も含む。この件数は残りの候補数の上限であり、Swift に対応付ける必要がある件数は未確定である。
-
-下の台帳には 113 行ある。各行を状態別に 1 件と数えると、一致 39 件、未解決の相違 26 件、修正済みで VM 再確認待ち 28 件、その他の VM 再確認待ち 2 件、承認済みの相違 7 件、判定不能 3 件、未実装 7 件、ボードなしの設計判断 1 件である。
+下の`census.py`は，分類が残っているCSS宣言の候補を数える．候補には，ページ間で共有する規則，注釈，インラインで指定した状態差，未実装画面の値も含むため，この件数は残りの候補数の上限であり，Swiftに対応付ける必要がある件数は未確定である．
 
 
 ```sh
@@ -34,7 +32,7 @@ uv run --no-project python macos/scripts/mock-values/check_structure.py /path/to
 
 ## 比較画像
 
-ホストでモックをレンダリングする際は、VM から取得した PNG を指定する。スクリプトは PNG のピクセル寸法を読み、専用の一時プロファイルでヘッドレス Chrome を実行する。モックの縦横比を保ち、指定の寸法に収める。一つのページに見本が複数ある場合は、`--selector` で対象の CSS セレクタを指定する。出力先はいずれも `$TMPDIR` 内で、コマンドがパスを表示する。比較画像の左側がモック、右側が VM の撮影画像である。
+ホストでモックをレンダリングする際は、VM から取得した PNG を指定する。スクリプトは PNG のピクセル寸法を読み、専用の一時プロファイルでヘッドレス Chrome を実行する。モックの縦横比を保ち、指定の寸法に収める。一つのページに見本が複数ある場合は、`--selector` で対象の CSS セレクタを指定する。両方のコマンドがworktreeの`.scratch/`に出力し、ファイルのパスを表示する。比較画像の左側がモック、右側が VM の撮影画像である。
 
 ```sh
 VM_PNG=/path/to/copied/captures/split-focus-a.png
@@ -99,7 +97,7 @@ VM チェック欄にはチェック名と段階、またはファイル名の�
 | `B-WindowStates` | ウィンドウ枠、最小幅、非アクティブ状態 | `window-drag-sidebar` | 判定不能 | `window-drag-sidebar` では標準幅のアクティブ時の外枠が一致する。Yab に倣い、非アクティブ時もサイドバーは Look を保つ。mock の決定 71 のうち、非アクティブ時のサイドバーの扱いはこの仕様に置き換える。非アクティブ時の信号ボタン、狭幅・広幅のサイドバー、最小ウィンドウ幅は撮影待ちである。 |
 | `C-DialogHost` | ページカード上のダイアログ | `permission`, `permission-dialog`, `javascript`, `javascript-dialog`, `dialogs-permission`, `dialogs-permission-dialog`, `dialogs-long-origin`, `dialogs-long-origin-dialog`, `dialogs-javascript`, `dialogs-javascript-dialog`, `dialogs-queued-permission`, `dialogs-queued-permission-dialog`, `dialogs-split`, `dialogs-split-dialog` | 修正済み、VM 再確認待ち | ページ上のダイアログには、外観に応じて C-DialogHost と同じ暗転を使う。表示中のダイアログを隠してから次を表示する。`dialogs-javascript` と `dialogs-queued-permission` で再確認する。 |
 | `C-Downloads` | Library の進捗、ポップオーバー、全履歴 | `downloads-flight`, `downloads-ring`, `downloads-popover`, `downloads-library`, `downloads-popover-complete` | 修正済み、VM 再確認待ち | ポップオーバーに見出しと行ごとの進捗を表示する。Library は Arc 実測の 56 pt の行間隔で、狭い行の補助ステータスを中央で省略する。 |
-| `C-Downloads` | 進捗リングとファイルアイコンの移動 | `downloads-ring`, `downloads-flight` | 一致 | `downloads-ring` と `downloads-flight` で進捗リングと飛び始めのファイルアイコンを確認した（決定 81）。軌道と所要時間は動画または計測での確認が必要である。 |
+| `C-Downloads` | 進捗リングとファイルアイコンの移動 | `downloads-ring`, `downloads-flight` | 一致 | `downloads-ring` と `downloads-flight` で進捗リングと飛び始めのファイルアイコンを確認した（決定 81）。移動時間は[Arcの観測値](research/arc-dia-components.md#21-arc)に合わせて1.10秒とした。軌道は動画または計測での比較が必要である。 |
 | `C-Downloads` | 処理中と完了後のポップオーバー | `downloads-popover`, `downloads-popover-complete` | 相違 | 見出し、進捗、ステータスは VM 再確認待ちである。dlpopover で実装した Chromium が許可する操作を維持する。処理中の行には Finder 表示が出ることがあり、完了行には Finder 表示、開く、削除を常時表示する。モックは処理中に一時停止とキャンセル、完了行のホバー時に Finder 表示と削除を表示する。 |
 | `C-Downloads` | Library のダウンロード履歴 | `downloads-library` | 修正済み、VM 再確認待ち | Arc 実測の 56 pt の行間隔で、狭い行の補助ステータスをセル内の中央で省略する。 |
 | `C-Extensions` | URL 欄のピン留め拡張機能とオーバーフロー行 | `ext-actions-action`, `ext-actions-overflow`, `ext-actions-three-actions` | 修正済み、VM 再確認待ち | オーバーフロー行に、お気に入りの列とそろえた高さ 32 pt の背景付きタイルを描く。 |
@@ -127,7 +125,7 @@ VM チェック欄にはチェック名と段階、またはファイル名の�
 | `D-Toasts` | 更新完了と Restart | — | 未実装 | 更新機能は Sparkle が担う。Restart 付きのトーストは未実装である。 |
 | `Dark` | ダークのブラウザ全体 | `fullscreen-dark-docked` | 相違 | `973f57e` の `fullscreen-dark-docked` は中間の灰色の背景と明るい灰色の選択行を示した。現行コードは実測の黒に近い背景と 19.5% の白のオーバーレイを使い、design-rowcontrast-1 にダーク外観で dock 固定の全画面画像がないため、画像での再確認は保留である。 |
 | `E-About` | About と更新状態 | `settings-about-about` | 修正済み、VM 再確認待ち | About と Sparkle の各行を実装した。アプリアイコンは、ボードの図を macOS のアイコンの grid に合わせたもの（`macos/Resources/AppIcon.svg`、`macos/scripts/make-app-icon.sh` で生成）。以前のバンドルは Chromium のロゴを表示していた。 |
-| `E-AirTraffic` | ルーティング規則と移動先の編集 | `settings-air-traffic-settings-air-traffic`, `settings-air-traffic-settings-air-traffic-default-before-press` | 一致 | VM capture design-rowcontrast-1, `settings-air-traffic-settings-air-traffic` で空のルート一覧、既定の行き先、テスト欄、アクセント色のステッパーを確認した。ルート行と行き先の開いたメニューは比較画像待ちである。 |
+| `E-AirTraffic` | ルーティング規則と移動先の編集 | `settings-air-traffic-settings-air-traffic`, `settings-air-traffic-settings-air-traffic-default-before-press` | VM再確認待ち | design-rowcontrast-1のキャプチャで空のルート一覧、既定の行き先、テスト欄、アクセント色のステッパーを確認した。新規workspaceにはGoogle Meetの規則が1行入る。この行と行き先の開いたメニューは比較画像待ちである。 |
 | `E-Appearance` | 外観の設定 | `settings-appearance-appearance`, `settings-appearance-theme-light`, `settings-appearance-theme-dark`, `settings-appearance-theme-system` | 相違 | VM capture design-rowcontrast-1, `settings-appearance-appearance` と `settings-appearance-theme-dark` で選択部とスイッチに Look のアクセント色を確認した。Theme、Look、New Tab row、Tooltips は一致し、Page zoom は未実装である（決定 92）。 |
 | `E-Controls` | 設定画面のコントロールと操作時の状態 | `settings-frame-frame`, `settings-appearance-appearance`, `settings-shortcuts-shortcuts-recorder` | 一致 | VM capture design-rowcontrast-1, `settings-frame-frame`、`settings-appearance-appearance`、`settings-shortcuts-shortcuts-recorder` でステッパー、スイッチ、選択セグメント、録音欄のフォーカスリングのアクセント色が一致した（決定 104）。主要ボタンの押下時は比較画像待ちである。 |
 | `E-Extensions` | インストール済み一覧、プロファイルメニュー、レビュー | `settings-extensions-extensions`, `settings-extensions-extensions-profile2`, `settings-extensions-extensions-review` | 相違 | `settings-extensions-extensions` と `settings-extensions-extensions-review` でプロファイル選択、インストール済みの行、Review… の状態を確認した（決定 102）。Add from Arc は下の未実装行に記録する。 |

@@ -59,7 +59,7 @@ private final class LookFixture {
         self.settings = settings
         self.sidebar = sidebar
         editor = LookEditorModel(settings: settings, space: snapshot.spaces[0])
-        sidebar?.onLookChanged = { [preview] from, to, fraction in preview.look = fraction < 0.5 ? from : to }
+        sidebar?.onLookChanged = { [preview] from, to, fraction, _ in preview.look = fraction < 0.5 ? from : to }
     }
     func stored() async throws -> WorkspaceSnapshot { try await lookValue { adapter.snapshot(completion: $0) } }
     func writes() async throws -> Int {
@@ -742,7 +742,7 @@ func lookOnlyPreviewKeepsRowsAndScrollPresentationAndSurvivesCommittedPublishes(
     sidebar.layoutSubtreeIfNeeded()
     let panel = SidebarPanelView(frame: NSRect(x: 0, y: 0, width: 64, height: 64))
     var received: Look?
-    sidebar.onLookChanged = { from, to, fraction in
+    sidebar.onLookChanged = { from, to, fraction, _ in
         panel.updateLook(from, to, fraction: fraction)
         received = fraction < 0.5 ? from : to
     }

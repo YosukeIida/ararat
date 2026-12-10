@@ -9,6 +9,9 @@ class WebContents;
 }
 @class ARWindowHost;
 
+NSDictionary* AraratCheckMouseInputRouter(content::WebContents* contents);
+bool AraratCountsTabSyncForCheck();
+
 @interface ARTab ()
 - (instancetype)initWithContents:(content::WebContents*)contents
                           liveId:(NSString*)liveId
@@ -38,6 +41,7 @@ class WebContents;
 - (BOOL)isVisibleSplitTab:(ARTab*)tab;
 - (void)focusSplitTab:(ARTab*)tab;
 - (void)noteNavigationForTab:(ARTab*)tab;
+- (void)recordVisibilityTransitionForCheck;
 - (BOOL)takePendingNavigationForTab:(ARTab*)tab;
 - (void)tabMetadataChanged:(NSString*)field tab:(ARTab*)tab;
 - (void)queuePasswordOfferChanged;

@@ -11,26 +11,27 @@ func clearUndoSelection(_ snapshot: WorkspaceSnapshot) -> Row? {
 
 @MainActor
 final class ClearUndo {
-  private var action: (() -> Void)?
+  private var pending: (archived: Bool, action: () -> Void)?
   private var generation = 0
   var schedule: (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
     DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
   }
-  var available: Bool { action != nil }
+  var available: Bool { pending != nil }
+  var menuTitle: String { pending?.archived == true ? "Undo Archive Tabs" : "Undo Clear Tabs" }
 
-  func offer(_ action: @escaping () -> Void) {
+  func offer(archived: Bool = false, _ action: @escaping () -> Void) {
     generation += 1
     let current = generation
-    self.action = action
+    pending = (archived, action)
     schedule(5) { [weak self] in
       guard let self, self.generation == current else { return }
-      self.action = nil
+      self.pending = nil
     }
   }
 
   func run() {
-    let action = action
-    self.action = nil
+    let action = pending?.action
+    pending = nil
     generation += 1
     action?()
   }

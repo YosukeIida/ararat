@@ -27,6 +27,29 @@ public final class SidebarContainerView: NSView {
     private var toastGeneration = 0
     public var checkToastAnnouncement: ((String) -> Void)?
     public var pageCard: NSView { page }
+    public var pageOverlayBackdrop: NSColor { panel.rowBackdrop(behind: page) }
+    private weak var pageOverlay: NSView?
+
+    public func setPageOverlay(_ overlay: NSView?, in root: NSView? = nil) {
+        pageOverlay?.removeFromSuperview()
+        pageOverlay = overlay
+        if let overlay, let root {
+            root.addSubview(overlay, positioned: findBar.superview === root ? .below : .above,
+                            relativeTo: findBar.superview === root ? findBar : nil)
+            // The floating sidebar overlaps the page and must stay above its veil.
+            root.addSubview(panel, positioned: .above, relativeTo: overlay)
+            panel.nextResponder = self
+            layout()
+        } else {
+            if panel.superview !== self {
+                addSubview(panel, positioned: .above, relativeTo: nil)
+                layout()
+            }
+            guard let overlay else { return }
+            overlay.frame = page.frame
+            addSubview(overlay, positioned: .above, relativeTo: page)
+        }
+    }
     public var checkToastState: (visible: Bool, frame: NSRect, page: NSRect, generation: Int, message: String) {
         ( !toast.isHidden, toast.frame, page.frame, toastGeneration, toastLabel.stringValue )
     }
@@ -133,6 +156,7 @@ public final class SidebarContainerView: NSView {
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var applicationActive: () -> Bool = { NSApp.isActive }
     var windowKey: (() -> Bool)?
+    var windowMain: (() -> Bool)?
     var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
 
     public func lookCheckRendering(reduced: Bool) -> (vibrancy: Bool, glass: Bool, grain: Float, alpha: CGFloat, color: NSColor?) {
@@ -183,6 +207,9 @@ public final class SidebarContainerView: NSView {
         return page.convert(page.bounds, to: nil)
     }
     public var spaceTintVisible: Bool { !panel.coating.isHidden }
+    public var inactiveSidebarFlatForCheck: Bool {
+        panel.vibrancy.isHidden && panel.gradient.colors == nil && panel.gradient.backgroundColor?.alpha == 1 && panel.grain.opacity == 0
+    }
     /// The look the sidebar is previewing while an editor drags, for the look check.
     public var lookPreviewForCheck: Look? { sidebar.lookPreviewForCheck }
     /// The sidebar panel's rect in screen coordinates, for the grain check's capture band.
@@ -339,8 +366,8 @@ public final class SidebarContainerView: NSView {
                 self.resizeHandle.libraryWidth = open ? SidebarMetrics.libraryWidth : nil
             }
         }
-        sidebar.onLookChanged = { [weak self] from, to, fraction in
-            self?.panel.updateLook(from, to, fraction: fraction)
+        sidebar.onLookChanged = { [weak self] from, to, fraction, sampling in
+            self?.panel.updateLook(from, to, fraction: fraction, sampling: sampling)
         }
         sidebar.onLinkCopied = { [weak self] in self?.showLinkCopied() }
         paneDrop.accent = sidebar.spaceAccent
@@ -487,8 +514,8 @@ public final class SidebarContainerView: NSView {
         showToast(message, seconds: 2, action: nil)
     }
 
-    public func showTabsCleared(undo: @escaping () -> Void) {
-        showToast("Tabs cleared", seconds: 5, action: undo)
+    public func showTabsCleared(archived: Bool = false, undo: @escaping () -> Void) {
+        showToast(archived ? "Tabs archived" : "Tabs cleared", seconds: 5, action: undo)
     }
 
     @objc private func undoToast() {
@@ -576,6 +603,7 @@ public final class SidebarContainerView: NSView {
         if pageFullscreen {
             panel.isHidden = true
             page.frame = bounds
+            layoutPageOverlay()
             privateEmpty.frame = page.frame
             page.layer?.mask = nil
             layoutToast()
@@ -589,13 +617,15 @@ public final class SidebarContainerView: NSView {
         let floating = state.mode == .floating
         let x: CGFloat = docked ? 0 : floating ? SidebarMetrics.floatingInset : -width
         let inset: CGFloat = docked ? 0 : SidebarMetrics.floatingInset
-        panel.frame = NSRect(x: x, y: inset, width: width, height: max(0, bounds.height - inset * 2))
+        let panelFrame = NSRect(x: x, y: inset, width: width, height: max(0, bounds.height - inset * 2))
+        panel.frame = panel.superview?.convert(panelFrame, from: self) ?? panelFrame
         windowButtons?.frame.origin = NSPoint(x: 12.5, y: panel.bounds.height - 30.5)
         header.frame = NSRect(x: 0, y: panel.bounds.height - 36, width: width, height: 24)
         let pageX: CGFloat = docked ? width : SidebarMetrics.cardInset
         page.frame = NSRect(x: pageX, y: SidebarMetrics.cardInset,
                             width: max(0, bounds.width - pageX - SidebarMetrics.cardInset),
                             height: max(0, bounds.height - SidebarMetrics.cardInset * 2))
+        layoutPageOverlay()
         emptyPageHints.frame = page.frame
         privateEmpty.frame = page.frame
         layoutToast()
@@ -606,7 +636,7 @@ public final class SidebarContainerView: NSView {
         page.layer?.mask = floating || maskingTransition ? pageMask : nil
         let path = CGMutablePath()
         path.addRect(page.bounds)
-        path.addRect(convert(panel.frame, to: page))
+        path.addRect(convert(panelFrame, to: page))
         pageMask.path = path
         panel.setAccessibilityHidden(state.mode == .hidden)
         windowButtons?.sidebarHidden = state.mode == .hidden && !moving
@@ -639,6 +669,11 @@ public final class SidebarContainerView: NSView {
         window.setContentSize(NSSize(width: minimum, height: content.bounds.height))
         growingWindow = false
         needsLayout = true
+    }
+
+    private func layoutPageOverlay() {
+        guard let overlay = pageOverlay, let parent = overlay.superview else { return }
+        overlay.frame = parent.convert(page.frame, from: self)
     }
 
     private func layoutFindBar() {
@@ -795,7 +830,8 @@ public final class SidebarContainerView: NSView {
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: nil)
         }
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: window)
         }
         for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
@@ -806,7 +842,7 @@ public final class SidebarContainerView: NSView {
             NotificationCenter.default.addObserver(self, selector: #selector(menuChanged(_:)), name: name, object: nil)
         }
         updateWindowMinimumWidth()
-        processPointer()
+        contextChanged()
     }
 
     @objc private func chromeChanged() {
@@ -832,7 +868,9 @@ public final class SidebarContainerView: NSView {
     override public func mouseExited(with event: NSEvent) { processPointer() }
 
     @objc private func contextChanged() {
-        if window?.isKeyWindow != true || !NSApp.isActive {
+        let active = applicationActive()
+        panel.inactive = !(windowMain?() ?? (window?.isMainWindow == true)) || !active
+        if !(windowKey?() ?? (window?.isKeyWindow == true)) || !active {
             shortcutKeys.removeAll()
             shortcutFlags = []
             header.clearKeys()

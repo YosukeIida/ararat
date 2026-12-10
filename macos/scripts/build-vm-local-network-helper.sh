@@ -26,7 +26,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>Ararat VM Local Network Setup</string>
   <key>CFBundleExecutable</key><string>AraratVMLocalNetworkSetup</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>

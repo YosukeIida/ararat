@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>Link Peek · Ararat design mock</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #252d26;
+      background: #f4f1e8;
+      --chrome: #d9e1d4;
+      --accent: #36543d;
+      --line: #b8c4b6;
+      --paper: #fffdf7;
+      --tide-ink: #193c43;
+    }
+
+    * { box-sizing: border-box; }
+    body { max-width: 1440px; margin: auto; padding: clamp(12px, 3vw, 44px); }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; }
+    button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid #236553; outline-offset: 3px; }
+    [hidden] { display: none !important; }
+
+    .intro { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 26px; font-weight: 660; letter-spacing: -.03em; }
+    .intro p { color: #465247; font-size: 13px; }
+    .reset {
+      border: 1px solid #a5b2a3;
+      border-radius: 6px;
+      padding: 5px 11px;
+      background: transparent;
+      color: inherit;
+      white-space: nowrap;
+    }
+    .reset:hover { background: #e5e9df; }
+
+    .browser {
+      display: grid;
+      grid-template-columns: clamp(156px, 20vw, 244px) minmax(0, 1fr);
+      height: clamp(500px, 76vh, 780px);
+      min-height: 0;
+      border: 1px solid #a1aea0;
+      border-radius: 14px;
+      background: var(--chrome);
+      overflow: hidden;
+      box-shadow: 0 16px 36px #24392e25;
+    }
+    .sidebar { display: flex; flex-direction: column; min-height: 0; gap: 18px; padding: 15px 12px; overflow: auto; }
+    .window-name { padding-left: 7px; font-size: 12px; font-weight: 700; }
+    .address {
+      display: block;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 5px 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      background: #f3f6f0;
+      font-size: 12px;
+    }
+    .space { font-size: 16px; font-weight: 700; padding-left: 7px; }
+    .tab-group { display: grid; gap: 4px; }
+    .tab-group + .tab-group { border-top: 1px solid var(--line); padding-top: 13px; }
+    .group-label { margin: 0 0 3px 7px; color: #445848; font-size: 12px; font-weight: 650; }
+    .tab {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      text-align: left;
+      padding: 6px 7px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: inherit;
+      font-size: 13px;
+    }
+    .tab::before { content: ""; width: 9px; height: 9px; border: 1px solid currentColor; border-radius: 2px; flex: none; }
+    .tab:hover { background: #ecf1e8; }
+    .tab[aria-current="page"] { background: #f6f9f3; border-color: #a8b6a5; font-weight: 650; }
+
+    .stage { position: relative; min-width: 0; min-height: 0; margin: 7px 7px 7px 0; }
+    .page, .preview-scroll { overflow: auto; height: 100%; scrollbar-color: #a6b8a9 transparent; }
+    .page { border-radius: 8px; background: var(--paper); }
+    .web-content { max-width: 850px; padding: clamp(18px, 4vw, 54px); margin: auto; }
+    #source-page .web-content { max-width: none; padding-inline: clamp(12px, 2vw, 26px); }
+    .masthead { font-size: 13px; font-weight: 700; padding-bottom: 12px; border-bottom: 1px solid #a8b9a6; }
+    .web-content h2 {
+      font: 500 clamp(29px, 4.8vw, 63px)/1.02 Georgia, serif;
+      letter-spacing: -.035em;
+      margin: 24px 0 12px;
+    }
+    .description { max-width: 54ch; }
+    .checklist { margin-top: 23px; border-top: 1px solid #c1ccbd; }
+    .checklist p, .checklist a { display: block; padding: 11px 1px; border-bottom: 1px solid #c1ccbd; }
+    a { color: #205946; text-underline-offset: 3px; }
+    .field { display: grid; gap: 4px; margin-top: 22px; max-width: 28ch; font-size: 13px; }
+    .field input { width: 100%; padding: 5px 8px; border: 1px solid #a4b6a5; border-radius: 4px; background: #fffefa; }
+
+    .veil { position: absolute; inset: 0; background: rgb(217 225 212 / .72); border-radius: 8px; }
+    .peek {
+      position: absolute;
+      z-index: 1;
+      inset: 12px auto;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(calc(100% - 24px), max(80%, 440px));
+      display: grid;
+      grid-template-rows: 32px minmax(0, 1fr);
+      border-radius: 8px;
+      overflow: hidden;
+      background: #f5f8f2;
+      box-shadow: 0 0 0 1px #263c3860, 0 14px 32px #22362c45;
+    }
+    .peek-header {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      min-width: 0;
+      padding: 0 4px;
+      border-bottom: 1px solid #b9c9c6;
+      background: #edf3ec;
+    }
+    .peek-header button {
+      border: 1px solid transparent;
+      border-radius: 4px;
+      padding: 1px 6px;
+      min-width: 22px;
+      height: 24px;
+      background: transparent;
+      color: #25382e;
+      font-size: 12px;
+      line-height: 1;
+      white-space: nowrap;
+    }
+    .peek-header button:hover:not(:disabled) { background: #dbe6d9; }
+    .peek-header button:disabled { color: #68766c; }
+    .peek-header button:focus-visible { outline-offset: 0; }
+    #keep { border-color: #9aaf9e; background: #f6f9f3; font-weight: 650; }
+    .peek-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 12px; }
+    .preview-scroll { color: var(--tide-ink); background: #f1f7f4; }
+    .preview-scroll:focus-visible { outline: 2px solid #236553; outline-offset: -3px; }
+    .preview-scroll .web-content { max-width: 710px; }
+    .preview-scroll h2 { font-size: clamp(29px, 4.4vw, 57px); }
+    .preview-scroll .masthead { border-color: #a6c1bb; }
+    .tides { width: 100%; margin-top: 20px; border-collapse: collapse; font-size: 14px; }
+    .tides caption { text-align: left; margin-bottom: 7px; font-weight: 700; }
+    .tides th, .tides td { text-align: left; border-bottom: 1px solid #acc5bf; padding: 7px 9px 7px 0; }
+    .tides th { font-size: 12px; }
+    .tides td:nth-child(n+2) { font-variant-numeric: tabular-nums; }
+    .tide-link { margin-top: 16px; }
+    .status { margin-top: 12px; font-size: 13px; color: #405045; }
+
+    @media (max-width: 620px) {
+      .browser { grid-template-columns: 110px minmax(0, 1fr); }
+      .sidebar { padding: 12px 6px; gap: 12px; }
+      .tab { padding: 5px; font-size: 12px; }
+      .web-content { padding: 16px 12px; }
+      .peek-header { padding: 0 2px; gap: 2px; }
+      .peek-header button { padding-inline: 3px; }
+      .peek-url { text-align: left; }
+      .tides { font-size: 12px; }
+      .tides th, .tides td { padding-right: 4px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="intro">
+    <div>
+      <h1>Link Peek</h1>
+      <p>Try closing Peek, switching to Packing list and back, or opening it as a tab.</p>
+    </div>
+    <button class="reset" id="reset" type="button">Reset demo</button>
+  </header>
+  <main class="browser" aria-label="Ararat mock window">
+    <aside class="sidebar" aria-label="Workspace tabs">
+      <div class="window-name">Ararat</div>
+      <span class="address" id="address">field-notes.example/south-jetty</span>
+      <div class="space">Fieldwork</div>
+      <nav aria-label="Tabs">
+        <div class="tab-group">
+          <div class="group-label">Pinned</div>
+          <button class="tab" id="source-tab" type="button" aria-current="page">South Jetty notes</button>
+        </div>
+        <div class="tab-group">
+          <div class="group-label">Today</div>
+          <button class="tab" id="kept-tab" type="button" hidden>South Jetty tides</button>
+          <button class="tab" id="other-tab" type="button">Packing list</button>
+        </div>
+      </nav>
+    </aside>
+    <section class="stage" aria-label="Browser content">
+      <section class="page" id="source-page" aria-label="South Jetty notes">
+        <div class="web-content">
+          <div class="masthead">Field Notes / Coast Survey</div>
+          <h2>South Jetty<br>field notes</h2>
+          <p class="description">Meet at the gate before the morning low tide. Check the water level before taking the lower path.</p>
+          <div class="checklist">
+            <a id="peek-link" href="#tides">South Jetty tide timetable</a>
+            <p>Mark driftwood above the high-water line.</p>
+            <p>Photograph the outer steps on the return leg.</p>
+          </div>
+          <label class="field">Meeting point <input value="West gate"></label>
+        </div>
+      </section>
+      <section class="page" id="other-page" aria-label="Packing list" hidden>
+        <div class="web-content">
+          <div class="masthead">Field Notes / Coast Survey</div>
+          <h2>Packing list</h2>
+          <div class="checklist">
+            <p>Waterproof notebook</p>
+            <p>Tape measure and survey markers</p>
+            <p>Spare batteries</p>
+          </div>
+        </div>
+      </section>
+      <section class="page" id="kept-page" aria-label="South Jetty tides tab" hidden></section>
+      <div class="veil" id="veil" aria-hidden="true" hidden></div>
+      <section class="peek" id="peek" aria-label="Peek at South Jetty tides" hidden>
+        <div class="peek-header">
+          <button id="back" type="button" aria-label="Back" title="Back" disabled>←</button>
+          <button id="forward" type="button" aria-label="Forward" title="Forward" disabled>→</button>
+          <span class="peek-url" id="peek-url">harbor.example/tides</span>
+          <button id="keep" type="button" title="Open as Tab (⌘O)">Open as Tab</button>
+          <button id="dismiss" type="button" aria-label="Close Peek" title="Close Peek (Esc or ⌘W)">×</button>
+        </div>
+        <div class="preview-scroll" id="preview" tabindex="0" aria-label="Tide page">
+          <div class="web-content">
+            <div class="masthead">Harbor Office / Tides</div>
+            <section id="tides">
+              <h2>South Jetty tides</h2>
+              <p class="description">Predicted water levels for Saturday, December 5.</p>
+              <table class="tides">
+                <caption>Saturday tide timetable</caption>
+                <thead><tr><th scope="col">Tide</th><th scope="col">Local time</th><th scope="col">Height</th></tr></thead>
+                <tbody>
+                  <tr><td>Low</td><td>07:24</td><td>0.4 m</td></tr>
+                  <tr><td>High</td><td>13:42</td><td>2.9 m</td></tr>
+                  <tr><td>Low</td><td>19:58</td><td>0.6 m</td></tr>
+                </tbody>
+              </table>
+              <p class="tide-link"><a id="read-note" href="#water-levels">Read the water-level note</a></p>
+              <label class="field">Departure time <input value="07:15"></label>
+            </section>
+            <section id="water-levels" hidden>
+              <h2>Water levels</h2>
+              <p class="description">Winds from the south can raise the water level at the outer steps. Use the upper path if water reaches the lowest marker.</p>
+            </section>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+  <p class="status" id="status" role="status"></p>
+
+  <script>
+    const get = id => document.getElementById(id)
+    const peek = get('peek')
+    const veil = get('veil')
+    const preview = get('preview')
+    const sourcePage = get('source-page')
+    const keep = get('keep')
+    const link = get('peek-link')
+    const tabs = ['source', 'kept', 'other']
+    const addresses = {
+      source: 'field-notes.example/south-jetty',
+      kept: 'harbor.example/tides',
+      other: 'field-notes.example/packing-list'
+    }
+    let active = 'source'
+    let parked = true
+    let promoted = false
+    let canGoForward = false
+
+    function render() {
+      const visible = active === 'source' && parked
+      for (const tab of tabs) {
+        get(tab + '-page').hidden = tab !== active
+        get(tab + '-tab').setAttribute('aria-current', tab === active ? 'page' : 'false')
+      }
+      get('kept-tab').hidden = !promoted
+      peek.hidden = veil.hidden = !visible
+      sourcePage.inert = visible
+      get('address').textContent = addresses[active]
+      get('status').textContent = visible ? 'Peek is open over South Jetty notes.'
+        : parked ? 'Peek is waiting on South Jetty notes.'
+        : promoted ? 'Promoted page is at the top of Today.'
+        : 'Peek is closed. Click the tide timetable in the pinned page to open it again.'
+    }
+
+    function select(tab) {
+      active = tab
+      render()
+      if (tab === 'source' && parked) preview.focus({ preventScroll: true })
+    }
+
+    function showNote(show) {
+      get('water-levels').hidden = !show
+      get('tides').hidden = show
+      get('back').disabled = !show
+      get('forward').disabled = show || !canGoForward
+      get('peek-url').textContent = show ? 'harbor.example/water-levels' : 'harbor.example/tides'
+      addresses.kept = get('peek-url').textContent
+      if (active === 'kept') get('address').textContent = addresses.kept
+      preview.scrollTop = 0
+    }
+
+    function reset(focus = false) {
+      peek.append(preview)
+      parked = true
+      promoted = false
+      active = 'source'
+      canGoForward = false
+      get('source-page').querySelector('input').value = 'West gate'
+      preview.querySelector('input').value = '07:15'
+      showNote(false)
+      render()
+      if (focus) preview.focus({ preventScroll: true })
+    }
+
+    function closePeek() {
+      parked = false
+      render()
+      link.focus({ preventScroll: true })
+    }
+
+    function promote() {
+      const scroll = preview.scrollTop
+      promoted = true
+      parked = false
+      get('kept-page').append(preview)
+      select('kept')
+      preview.scrollTop = scroll
+      preview.focus({ preventScroll: true })
+    }
+
+    for (const tab of tabs) get(tab + '-tab').addEventListener('click', () => select(tab))
+    get('reset').addEventListener('click', () => reset(true))
+    get('dismiss').addEventListener('click', closePeek)
+    veil.addEventListener('click', closePeek)
+    keep.addEventListener('click', promote)
+    link.addEventListener('click', event => {
+      event.preventDefault()
+      // shortcut: one preview per run, reset the demo to try promotion again.
+      if (promoted) {
+        select('kept')
+        preview.focus({ preventScroll: true })
+        return
+      }
+      canGoForward = false
+      const departure = preview.querySelector('input')
+      departure.value = departure.defaultValue
+      showNote(false)
+      parked = true
+      select('source')
+    })
+    get('read-note').addEventListener('click', event => {
+      event.preventDefault()
+      canGoForward = true
+      showNote(true)
+      preview.focus({ preventScroll: true })
+    })
+    get('back').addEventListener('click', () => { showNote(false); preview.focus({ preventScroll: true }) })
+    get('forward').addEventListener('click', () => { showNote(true); preview.focus({ preventScroll: true }) })
+    document.addEventListener('keydown', event => {
+      if (peek.hidden || event.isComposing || !peek.contains(document.activeElement)) return
+      const key = event.key.toLowerCase()
+      const command = event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey
+      if (key === 'escape' || (command && key === 'w')) {
+        event.preventDefault()
+        closePeek()
+      } else if (command && key === 'o') {
+        event.preventDefault()
+        promote()
+      }
+    })
+    reset(true)
+  </script>
+</body>
+</html>

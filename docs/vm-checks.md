@@ -1,6 +1,6 @@
 # Local Network permission for VM checks
 
-In `ararat-test`, the VM runner answers new Ararat Local Network prompts
+In the test VM, the VM runner answers new Ararat Local Network prompts
 with **Don't Allow**. The browser fixtures use loopback and data URLs. A
 different executable can prompt again even with the same bundle ID and
 signing certificate.
@@ -22,22 +22,68 @@ signing certificate.
    turn it on. Screen capture by runners started with `vm-run-in-console.sh`
    relies on this grant. Preserve the configured guest disk and both signing
    identities across test runs.
-4. Turn off screen lock for the test user. In `ararat-test`, run
+4. Turn off screen lock for the test user. In the base guest, run
    `bash vm-local-network-setup.sh --prepare-console` as `lume` after staging it
    beside `vm-run-in-console.sh`. The command disables the screen saver and
    verifies that the screen saver and screen lock are both off.
+5. Let `lume` set the clock without a password: install
+   `/etc/sudoers.d/ararat-date` with mode 0440 containing
+   `lume ALL=(root) NOPASSWD: /bin/date`. A clone boots with the clock the
+   base had at shutdown, and `vm-unit.sh start` sets it to the host's time
+   before the suite runs.
+
+## Update `ararat-base`
+
+Keep `ararat-base` stopped between maintenance sessions. Run at most one
+Ararat VM at a time, including the base.
+Every clone uses the base `machineIdentifier` to prevent macOS from opening
+the Apple Account setup screen again. Finish the active test run before
+booting the base.
+
+1. Set `ARARAT_VM_STORAGE` to the absolute path of the Lume store on the
+   external APFS volume, such as `/Volumes/PRO-G40/lume`. As `vm-unit.sh start`
+   does, run `lsof -t` on each existing config matched by
+   `"$ARARAT_VM_STORAGE"/ararat-*/config.json` or `"$HOME"/.lume/ararat-*/config.json`.
+   A PID indicates a VM holding a Lume run lock, including during boot.
+   Proceed only when every check exits with status 1 and produces no output.
+   Then run
+   `lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`.
+2. Update macOS or the test prerequisites in the guest. Before the first clone
+   and after maintenance, remove old Ararat test scratch directories under
+   `/private/var/folders`, `~/ararat-favicons-*`, and old test results in `~/results`
+   from the guest. Preserve system data under `/private/var/folders`.
+3. Stop the base from another host shell with
+   `lume stop ararat-base --storage "$ARARAT_VM_STORAGE"`. After it stops, record its
+   `machineIdentifier` in the host design directory.
+
+   ```sh
+   identity="$HOME/.config/herdr-agent-team/ararat/design/ararat-base-machine-identifier.json"
+   mkdir -p "${identity%/*}"
+   jq -e '.machineIdentifier | select(type == "string" and length > 0)' \
+     "$ARARAT_VM_STORAGE/ararat-base/config.json" > "$identity.new" &&
+     mv -- "$identity.new" "$identity"
+   ```
 
 ## Run the checks
 
-Run the display preflight on the host before starting the VM suite.
-Pass the host runner and its arguments after `--` so it starts only when
-the preflight passes.
+With `ARARAT_VM_STORAGE` exported in the host shell, run
+`macos/scripts/vm-unit.sh start <unit>`. It clones `ararat-base` on the same
+volume and restores the recorded identity before booting `ararat-<unit>`
+with `~/ararat-vm-share` mounted. After `lume` logs in, it runs the display
+preflight. Before cloning, `start` creates the lease
+`$ARARAT_VM_STORAGE/.ararat-<unit>.vm-unit`. Run the suite after `start`
+succeeds, passing the clone name to the runner as `ARARAT_TEST_VM=ararat-<unit>`.
+The clone's first boot serves as the fresh boot for the suite.
+
+For a separate preflight, pass the VM name and storage. The optional host
+command after `--` runs only when the preflight passes.
 
 ```sh
-uv run --script macos/scripts/vm-display-preflight.py -- /bin/zsh RUNNER [ARGS...]
+uv run --script macos/scripts/vm-display-preflight.py \
+  --vm ararat-example --storage "$ARARAT_VM_STORAGE" -- /bin/zsh RUNNER [ARGS...]
 ```
 
-The preflight logs the `ararat-test` boot time and checks that `lume` is
+The preflight logs the specified VM's boot time and checks that `lume` is
 logged in on the active console. The signed helper checks for alerts before
 console setup and again after the temporary marker changes from red to blue.
 The host opens a VNC connection for each frame capture and must see both
@@ -45,70 +91,84 @@ colors in order. A frozen display stops the suite even if SSH works.
 Host-side capture requires no Screen Recording permission. Run with
 `--self-test` to verify frame detection and failure reporting without a guest.
 
-`guest-u16matrix.sh` stages the dev bundle (`net.iodine2.ararat`) and signs it
-with `ararat-test-sign`. Stage `vm-run-in-console.sh` beside
-`vm-local-network-setup.sh`. From SSH, start each guest runner with
-`bash vm-run-in-console.sh TIMEOUT_SECONDS /bin/zsh RUNNER [ARGS...]`. The
-temporary LaunchAgent starts the runner in the console session and
-returns its output and exit status. This keeps screen capture initiated by
-the runner out of the SSH process tree.
+The runners `guest-u16matrix.sh` and `guest-exitchecks.sh` are not in this
+repository; they live in `~/.config/herdr-agent-team/ararat/design/vm/`. Start
+each from SSH through `vm-run-in-console.sh`, staged beside
+`vm-local-network-setup.sh` because `osascript` and `open` under SSH can prompt
+for screen access on behalf of `sshd-session`. The gate selects the helper CLI
+from `CFBundleVersion` after verifying the bundle's signature.
+The existing base helper (version 1) can stay installed. Use step 1 to build
+and install version 2 for the features below. A helper built from `16672b2b`
+has the version 2 CLI in a bundle stamped version 1 and needs a rebuild.
+When the gate stops on a system alert, dismiss it in the guest console before
+retrying. An immediate rerun with the same build after the helper answers a
+live alert remains unverified.
 
-Each runner invokes the staged `vm-local-network-setup.sh` before starting
-checks. The helper launches the staged app with a scratch profile,
-workspace and mock keychain, opens a URL on the guest's gateway and quits
-the setup instance when done.
+The console runner caps each on-screen alert check at 10 seconds and each
+Local Network probe at 60 seconds with either helper. The probe allowance
+includes 20 seconds for launch and console overhead, 25 for prompt search,
+5 for the prompt to close after **Don't Allow**, and 5 each for normal and
+forced browser termination. Version 1 uses its compiled-in phase durations
+and waits for the prompt, the search deadline, or browser exit. Version 2
+accepts the four phase budgets from the gate and can end the search when the
+gate finds a UUID-matched denial or a gateway TCP reply. The gate checks for
+alerts and validates the evidence before writing the executable UUID record
+with either helper.
+The 10-second alert check budget and the 20-second launch allowance are
+unmeasured. Use the version 2 timeline to check both on the next clone run.
 
-The signed helper inspects the on-screen windows at the start of the gate
-and again after a probe. The gate uses the same console wrapper to launch
-the helper through LaunchServices. Both `osascript` and `open` under SSH
-can prompt for screen access on behalf of `sshd-session`. Rebuild and
-reinstall the helper from step 1 when updating an existing guest.
+For each Local Network gate invocation, `vm-u16matrix.sh` verifies that the
+guest's IPv4 gateway belongs to a host bridge. The host listener binds that
+address, selects an available port, and passes the port to the guest as
+`ARARAT_LOCAL_NETWORK_PROBE_PORT`. The listener accepts and closes TCP
+connections. It stops when the gate returns or the runner exits. The gate's
+console command has a 130-second limit, the SSH call has a 140-second limit,
+and the listener has a 150-second limit. The gate can use a SYN-ACK matching
+the captured SYN as evidence when there is no Local Network alert. With a listening port,
+the probe can complete without relying on a reset from a closed port. A
+manual run without a supplied port selects a random high port in the guest.
 
-The gate requires `lume` on the active console. It stops the suite when it finds a window owned by
-`UserNotificationCenter`, `CoreServicesUIAgent` or the Command Line Tools
-installer. It reports the owner and title, using `unavailable` when macOS
-withholds the title. Dismiss the alert in the guest console before retrying.
-For an additional check before or after a case, run
-`bash vm-local-network-setup.sh --check-alerts` as `lume`, from the guest
-console or over SSH.
+On failure the gate keeps the guest attempt directory and prints its absolute
+path. It records each stage reached before the failure.
 
-The setup probe and VM check launches pass
-`--disable-features=SystemNotifications` to keep Chromium's native
-notification setup out of the guest checks.
+- `metadata` records the guest boot time, helper bundle version and executable
+  SHA-256, browser executable UUID, route and probe port, and pre-launch
+  gate-record and `nehelper` UUID-cache state. Gate-record statuses 0, 1, and 2
+  mean valid, missing, and invalid. A cache match reports a UUID string or key
+  in the plist. It does not establish a denial.
+- `timeline` records timestamped probe, console, log-marker, capture and
+  validation events. Version 2 also records browser PID and helper phase events.
+  `result`, `error` and `launch-error` record the helper and launcher output.
+- `pre-alert-check/` and `alert-check/` contain the before and after
+  screen-check results, errors and timelines. `log` and `log-error` contain the
+  live system log and its stderr. `packets` contains timestamped TCP packet lines
+  when capture started. `capture-error` contains capture diagnostics.
 
-After checking the screen, the gate reads the Mach-O UUID of the staged
-bundle's main executable. A UUID with a valid record needs no new probe. For
-an unrecorded UUID, the gate requires one of these observations from the
-current run.
+Set `ARARAT_LOCAL_NETWORK_DIAGNOSTICS_DIR` in the guest to copy those files
+into a runner results directory. With diagnostic export configured, the host
+runner collects `local-network/` and `exit/local-network/` under its output
+directory, including on failure. For a manual run, collect the printed guest
+directory before disposing of the clone.
+Run `bash macos/scripts/vm-local-network-setup.sh --self-test` on the host to
+check both CLIs with stubs, early completion evidence, and timeout reporting
+and failure export.
 
-1. The helper presses **Don't Allow** and sees the English Ararat alert close.
-2. The live log shows `nehelper` receiving the UUID for `net.iodine2.ararat`
-   and applying the saved denial on the same thread.
-3. The guest gateway returns a TCP SYN-ACK or RST-ACK that matches the probe's
-   SYN to the port chosen for this launch. The helper reports no alert, and the
-   live log contains no Ararat alert between the run's start and finish markers.
+The host runner `vm-u16matrix.sh` in `~/.config/herdr-agent-team/ararat/design/`
+uses `~/ararat-vm-share` for transfer. Give each run a unique ID. The runner
+extracts results into the requested host output directory. Its `EXIT` trap
+removes `<unit>.stage-<run>.tar`, `<unit>.res-<run>.tar`, and the temporary
+`.scratch/ararat-bundle.*` bundle, including when transfer or extraction fails.
+Archives can remain in the share if the runner stops before the trap runs.
+After collecting results, run `macos/scripts/vm-unit.sh stop <unit>` to stop
+and delete the clone and remove its `<unit>.` files from the share. Use the
+same command after a failed clone, start, or run. The lease occupies the test
+slot until `stop` removes it after cleanup. Guest staging and temporary files
+stay on the guest disk.
 
-The third condition uses `tcpdump` on the guest's IPv4 default-route interface.
-The default Lume test account uses the same `sudo -S` convention as the VM
-runner. If capture is unavailable, the first two conditions still apply.
-An observed alert without a confirmed response fails the gate. The gate also
-fails if it lacks fresh evidence for an unrecorded UUID or if the record is
-unreadable, malformed, or owned by another user. The console user must also own
-the record directory, which must lack group and other write permissions.
-
-On December 4, 2026, the Chromium 158 `out/Dev` probe received TCP resets
-from the gateway in `ararat-test`. Local Network privacy did not mediate that
-probe. The capture showed neither an Ararat `nehelper` event nor an alert.
-The reason remains unexplained.
-
-In `ararat-test` on macOS 26.4, the same build passed on a saved-denial message
-once. Later runs hit the UUID cache without another denial message, and the
-first run after a guest reboot also produced no new evidence. The gate saves
-one record per verified UUID in the guest user's
-`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`. This keeps the
-records on the same guest disk as `nehelper`'s system UUID cache under
-`/Library/Preferences/` and lets the console user write them without elevation.
-Recreating the guest from a clean image discards both.
+The gate keeps one record per verified executable UUID in the guest user's
+`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`, on the same
+guest disk as `nehelper`'s UUID cache; recreating the guest from a clean image
+discards both.
 
 Each record contains the UUID on its first line and the evidence on
 its second line. A manual recovery record has a third line, `Source: /absolute/guest/path`,
@@ -127,34 +187,273 @@ decision or use a fresh guest user. On macOS 27.2 and newer, remove the app
 entry in Local Network settings.
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
-When a key-window wait times out, `window_focus_at_failure` reports the foreign
+For checks that report a key-window timeout, `window_focus_at_failure` gives the foreign
 foreground window and its owner if macOS provides them. If Ararat is in
 front, it reports whether Ararat has a key window. `post_event_access`
 records whether macOS permits HID event posting. Checks record it before
 posting HID events, and key-window timeouts also report it when the check
 has yet to post an event.
 
-## Live-alert verification
+### Full VM gate criteria
 
-On December 3, 2026, on the existing `ararat-test` guest (macOS 26.4),
-`nehelper` displayed a Local Network alert for the signed dev bundle. The
-helper chose **Don't Allow**, the alert closed, and the gate exited 0.
-This run is the verification of the helper's response to a live alert.
-The log timestamp is in UTC.
+A full VM gate requires `0 missing` and a pass for every applicable check.
 
-```text
-2026-12-03 04:55:41.564 I  nehelper[227:5a1e] [com.apple.networkextension:] Showing local network alert for net.iodine2.ararat even though not in the foreground
-Local Network gate passed: helper chose Don’t Allow.
-```
+The wheel checks report a **presentation-layer approximation** of the spring.
+They corroborate the intended refresh cadence with the window's
+`CADisplayLink` timestamps and sample Core Animation presentation offsets.
+Jump limits use the spring's expected displacement over each observed
+interval, allowing one refresh period of timing uncertainty at each endpoint.
+At onset, an observed slot that exactly matches the presentation value
+sampled before the spring transaction was submitted is treated as pre-start.
+The check assumes this slot still shows the old frame. A one-slot flash of
+the destination space at rest would produce the same sample. The check accepts
+this ambiguity because content, geometry, and the spring share a single
+Core Animation commit (`0ec11afd`).
+At most one onset slot can use that value. The next slot must be observed
+and show movement. The pre-start observation is excluded from the jump and
+monotone-approach checks. A missing required slot makes the outcome inconclusive
+when no other condition fails. Repeat an inconclusive check once per case per
+full gate. A second inconclusive result counts as a failure.
 
-The current guest has applied a saved denial for some new UUIDs and displayed
-an alert for another. Design accepted the recorded alert response as verification
-and skipped the fresh-guest test. An immediate rerun with the same build after
-the helper answers remains unverified.
+The wheel trace reports `first_moving_slot_ms`, the time from spring start to
+the first refresh slot that satisfies the onset movement check. The value is
+`null` when that check does not pass. The timing is report-only.
+
+The check reports suspected hitches as `report_only_conditions.no_hitch`.
+The candidate flagged 2 of 68 switches and develop flagged 0 of 60.
+In each flagged switch, two consecutive callbacks 126–153 ms into the spring
+showed about 0.35 pt of movement against at least 6 pt expected, followed by
+a larger step. These samples measure the presentation layer. Open a
+follow-up unit if `no_hitch` is false in more than 1 of 10 full-gate runs
+of either wheel case.
+
+ScreenCaptureKit is an optional report-only diagnostic. Pass
+`--ararat-wheel-skip-drawn-capture` to omit it from timing runs.
+
+Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
+engine. For a release engine, report this case as `engine-inapplicable`
+and exclude it from the failure count.
+
+Audio output hangs in the lume 0.6.0 guest itself. Creating a Core Audio
+output unit blocks in a call to the guest's `coreaudiod`, and a plain process
+outside Chromium blocks the same way (diagnosis closed 2026-12-11). Checks
+that play sound, such as the sidebar media card and automatic PiP with sound,
+cannot pass in the VM until the owner changes lume or the host.
+
+## Link Peek
+
+Run `--ararat-screen=peek` from the guest console with a fresh scratch
+`--user-data-dir` and `--ararat-db`, `--use-mock-keychain`, and the setup above.
+Use `--host-resolver-rules="MAP meet.google.com ~NOTFOUND"` to keep the meeting
+case offline. It checks the foreground tab's requested URL. The two HTTP
+fixture sites are `127.0.0.1` and `localhost`. The check uses a scratch
+download directory in the Chromium profile.
+
+Run once on C1 and once with `--ararat-compositor=c2` for the shared compositor's
+single-pane path. The screen checks cover the `_blank`, Shift+`_blank`, Enter,
+meeting, context-menu, ordinary-tab, modifier, and disabled-switch routes.
+The check also exercises redirects, scripted clicks and popups, a download,
+`window.close()`, Peek in browser fullscreen, and Little Window Shift-click. The first Shift-click waits for the preview's
+load to complete and verifies that its input receives a mouse-down before
+typing. It checks the same live page and strip identity after promotion, then
+verifies another mouse-down in the promoted tab. The check also covers promotion
+during a pending load, rollback after a source close, form
+and scroll retention, source focus, source archive, and normal and private
+history. Returning to the source tab must focus the retained Peek before the next click.
+It resizes the window with Peek open, verifies that the veil consumes
+a click outside the preview, and checks the floating sidebar, command bar,
+and Find above Peek. C1 also checks that the veil covers both panes of a split.
+
+Both compositors run the [Peek page request matrix](research/peek.md#requests-from-a-peek-page).
+Each case checks that the app responds, the card is present or dismissed as
+expected, and the hint is shown only for requests that require it. The fixture
+uses fake capture devices for the media request.
+Both compositors also check that a source-tab alert appears while Peek is
+open, can be answered with Return, and still allows the same Peek to close
+with Esc. The result is `source_alert_reachable_during_peek`.
+
+Use `--ararat-screen=peek` for the full Link Peek check and
+`--ararat-check=peek` to check only the opening animation.
+
+The `peek` and `all` suites also run `--ararat-check=peek` twice per compositor
+with fresh scratch paths and `--use-mock-keychain`. Leave the guest's Reduce
+Motion setting off for the normal-motion control. That run must report
+`reduce_motion_source: "system"` and `normal_motion_installs_open_animation: true`.
+The run with `--ararat-peek-reduce-motion` must report
+`reduce_motion_source: "override"` and `reduce_motion_skips_open_animation: true`.
+Only the scratch-guarded focused check accepts the override. Both runs open a
+real Peek and sample `peek.open` on its attached layer immediately after
+`animateOpen` returns. A missing sample or condition fails the check. Each
+compositor and motion setting has its own result file.
+
+`focus_waits` records the start and end of each focus wait.
+`focus_at_timeout` records the state when a wait times out. The default snapshot reports
+`key_window`, the AppKit `first_responder` class, and
+`renderer_view_focused` (whether the target tab's native page view or a
+descendant is first responder). The input, Enter, `_blank` and same-site fixtures also report
+`document_has_focus` and `active_element_is_source` as separate values from
+the fixture title. The check waits for the rendered fixture title before
+clicking. `mouse_down_target` records the element that last received a
+DOM `mousedown`. Missing observations are JSON null. In Peek, a `waitForFocus`
+timeout adds the shared `window_focus_at_failure` diagnostic when its target
+window is still missing or fails to become key. That timeout also adds
+`post_event_access`. The result also reports `post_event_access` after the check
+has posted a HID event, whichever step fails.
+Print records the actual key window in `print_trace`.
+
+For a failure, start with the milestone in `timeouts`. Each entry includes
+`workspace` with the key window number, window visibility, selected items,
+tab live IDs and URLs, the presented Peek live ID and URL for each workspace,
+and both Peek settings. `request_count` is the end offset in the top-level
+`fixture_requests` at that timeout. The list retains earlier timeouts from
+overlay and presentation checks even when later cases run.
+
+`mouse_down_traces` records the AppKit hit and receiver for left and right
+clicks. `key_traces` records the key, modifiers and responder. `pointer_traces`
+records the window and screen point for HID input to the sidebar, source alert
+and print preview. Fixture documents install their handlers before publishing
+a rendered title. Their event POSTs identify the source URL, event, target,
+`isTrusted`, link href and target attribute, modifier keys and user activation.
+The server records these POSTs and loopback destination GETs with their Host
+headers in arrival order. Native controls use the AppKit or HID trace.
+
+`settings_trace` shows both stored switches and the effective values Chromium
+read from its delegate for the selected item. The automatic value also depends
+on whether the item is pinned. The disabled-switch cases wait for those reads
+before sending input. `route_traces` includes the event and request slice for
+each route click. For `off-shift`, compare the trusted Shift-click and GET with
+the destination tab in a newly identified workspace window. For the explicit
+menu command, `menu_trace` lists the menu items, highlighted item before each
+arrow or Return, and the title confirmed with Return. The check also requires
+the router to receive the source's explicit context-menu action, the destination
+GET and the resulting Peek.
+
+`blank_routes`, `same_site_route`, and `meeting_routes` record the rendered
+source and its native click target, the fixture's event POST, the original
+and active strip tabs, new tabs or windows, and the Peek URL and first paint.
+Local destinations also have a GET. The offline meeting trace checks the
+requested URL of the new foreground tab for both plain and Shift-clicks.
+
+`redirect_route` waits for the source fixture's rendered title before clicking.
+It records the native click target, the link's trust, href and user activation,
+and any GETs for `/peek/redirect` and `/peek/redirected` with their Host headers.
+`peek_states` records observed changes in presentation, live ID, visible URL, title and
+first paint. The timeout includes these observations, the source and active
+tabs, and the source view's presentation state. The check requires the final
+URL and first paint in Peek, the original source tab to stay selected at its
+original URL, and the same tab count. It can pass when the 302 completes before
+the intermediate URL is observed.
+
+`download_route` waits for the source fixture to render and sends one Shift-click.
+`fixture_requests` records the DOM click target, `isTrusted`, Shift, href and the
+attachment GET. `mouse_down_traces` records the AppKit recipient. The check
+releases the held response once the expected Peek URL is visible, its hint is
+hidden, and the GET is pending. First paint is observational because the
+attachment can replace the initial navigation before it paints. `peek_states`
+records the live ID, URL, hint and held request state. After release the check
+requires a downloads-list entry, dismissal of the empty card, and the source
+tab still selected at its original URL. A timeout waiting for the download
+and card dismissal includes the downloads-list URLs and the current Peek's
+live ID and URL.
+
+`print_trace` identifies the print preview among the parent window's new
+children by its `chrome://print/` web area. When the visible preview exposes
+an enabled button, the check sends one HID click at the print heading to
+activate the dialog, then waits for it to become key with its renderer as
+first responder before sending Esc once. The trace records the click target,
+the resulting focus, and the renderer accessibility child counts, roles and
+URLs for new windows. It also records the parent, dialog and key window
+numbers, first responders, preview visibility, modal state, and Peek live IDs
+and titles at Esc and on timeout. The check reports modal dismissal,
+`afterprint`, retention of the same Peek, and the parent's return to key
+status as four independent outcomes. Renderer accessibility remains enabled
+for subsequent cases in the process and can affect their timing.
+
+`popup_traces` records the ordinary-tab and Peek `window.open` checks.
+Both wait for the fixture to render after installing its click handler.
+The fixture title reports the `button#trigger` click, `isTrusted`,
+`navigator.userActivation.isActive` at handler entry, and whether
+`window.open` returned null or a WindowProxy, threw, or is still pending.
+The trace includes any fixture `GET /peek/popup` requests and the URLs and
+titles of new tabs and popups. Both checks require a WindowProxy return and
+a popup with its opener. If the wait times out with no new popup after a
+trusted `button#trigger` click with user activation, the result reports
+`BLOCKED`.
+
+`resize_trace` records the requested window frame, the geometry and native hit
+before and after resizing, and the DOM elements that received both probe clicks.
+`mouse_down_traces` records the expected and actual AppKit recipients for the
+source input, route, fullscreen and resize clicks, alongside the key window
+and fullscreen transition state. The fullscreen checks wait for the window's
+completion notifications before sending clicks in the new state.
+The pending-load promotion check clicks the Open as Tab button again while
+promotion is pending and requires one live tab and one persisted Today row
+for the destination.
+
+On C1, `inactive_pinned_split_click` reports whether the first cross-site
+link click in an inactive pane of a pinned split opens Peek or navigates that
+pane. This observation is informational.
+
+## Profile deletion
+
+Apply the profile deletion runner patch to the design scripts. Run
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . profiledelete`
+against the disposable VM to run only this check. The full gate includes
+it through `full-exit-extras.txt`.
+
+`--ararat-check=profiledelete` uses a fresh `ararat-profiledelete.*`
+temporary directory for each case. It creates three fixture profiles,
+including a workspace registration with no Chromium directory. The live
+case verifies the Settings refusals, duplicate names and confirmation,
+beforeunload refusal, download hold and cancellation, and window closure.
+It verifies the deleted IDs stay absent after search, external routing,
+Arc data-only import, and restart. It reads the surviving profile's
+fixture cookie, password, and extension, and checks the saved download.
+The mixed-window fixture waits for the target page's loopback GET and
+matches its live tab ID in the regular Default browser. The live case
+clicks the download link and checks the page's trusted click and the
+download request. It enters the search in the command bar, delivers the
+external URL through Launch Services, and waits for the Arc import report
+after clicking Not Now.
+
+Four more launches stop with SIGKILL after the intent is saved, after
+Chromium windows and history writes have drained, after Chromium
+unregisters the target, and after the workspace commits deletion. The runner
+requires the expected checkpoint and signal status before relaunching
+the same fixture. It checks the resulting workspace, Chromium registry,
+and directory cleanup after every relaunch.
+
+The runner keeps the output and trace for each launch under `exit/`.
+On a check failure or step timeout, the result records the case, step,
+and `snapshot.markers` for the Settings controls and attached sheet.
+Each marker has a frame, effective enabled state and optional text.
+A missing marker is `null`. The runner saves the case's screenshot and
+view tree alongside the output when capture succeeds.
+The trace records the mouse hit or key responder and names each wait
+condition as it is met. The snapshot includes loopback requests, browser and
+tab IDs, the last input, and the command bar and import states.
+
+## Tab focus
+
+`screen-keyboard` checks that the successor tab's renderer gains focus after
+closing the active tab. The check waits for focus before requesting fullscreen.
+`screen-split-focus` checks that typing reaches the newly selected pane after a
+sidebar selection and after closing a command panel that stayed key during the switch.
+
+For the interactive check, open two pages with autofocus inputs. Switch tabs
+and type without clicking the page. Return to the first tab and verify that
+typing resumes in its input. Repeat in a private window. In Little Window,
+open a page with an autofocus input and verify that it accepts typing on arrival.
+
+Switch the selected tab while the Find bar owns the keyboard and verify that
+typing still edits the Find query. Repeat with the command bar and with the
+sidebar URL button's Edit URL mode. While each editor is open, keep it open
+across the switch and verify that the next keystroke reaches that editor.
+Dismiss the panel and verify that subsequent typing reaches the selected page.
 
 ## Safe Storage startup
 
-With the candidate app staged in the disposable `ararat-test` VM, run this in
+With the candidate app staged in the disposable VM, run this in
 the unlocked GUI session. Use the executable inside the candidate bundle.
 
 ```sh
@@ -174,3 +473,9 @@ Press **Retry** and confirm the alert returns after a fresh startup attempt.
 Press **Esc** to activate **Quit** and confirm a clean exit without a browser
 window. The mock denies every attempt in this run. Omit `--alert` for the
 unattended check.
+
+## Preview notification branding
+
+Run `uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>` on the built bundle. This checks display names, icon bytes, localized usage descriptions, and the branded resource IDs in the English and Japanese locale packs.
+
+For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in the disposable VM. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.

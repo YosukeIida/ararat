@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import time
@@ -22,7 +23,6 @@ from vncdotool.client import VNCDoException
 
 
 LUME = "/Applications/lume.app/Contents/MacOS/lume"
-VM = "ararat-test"
 MARKER = """
 ObjC.import('AppKit');
 $.NSApplication.sharedApplication;
@@ -102,19 +102,21 @@ trap 'rm -rf -- "$scratch"' EXIT
     return f"/bin/bash -c {shlex.quote(script)}"
 
 
-def check_display(env):
-    vm_data = subprocess.check_output([LUME, "get", VM, "--format", "json"], env=env, timeout=10)
+def check_display(vm_name, storage, env):
+    store = ["--storage", storage] if storage else []
+    vm_data = subprocess.check_output([LUME, "get", vm_name, *store, "--format", "json"], env=env, timeout=10)
     (vm,) = json.loads(vm_data)
     url = urlsplit(vm["vncUrl"])
-    if vm["name"] != VM or url.scheme != "vnc" or url.hostname != "127.0.0.1" or url.port is None:
-        raise RuntimeError("ararat-test has no local VNC endpoint")
+    if vm["name"] != vm_name or url.scheme != "vnc" or url.hostname != "127.0.0.1" or url.port is None:
+        raise RuntimeError(f"{vm_name} has no local VNC endpoint")
+    ssh = [LUME, "ssh", *store]
     boot = subprocess.check_output(
-        [LUME, "ssh", VM, "--timeout", "10", "/usr/sbin/sysctl -n kern.boottime"], env=env, timeout=15
+        [*ssh, "--timeout", "10", vm_name, "/usr/sbin/sysctl -n kern.boottime"], env=env, timeout=15
     )
-    print(f"{VM} boot: {boot.decode().strip()}", flush=True)
+    print(f"{vm_name} boot: {boot.decode().strip()}", flush=True)
     failures = []
-    # A shorter SSH timeout could cut off the two 35s alert checks and the 15s marker runner.
-    with subprocess.Popen([LUME, "ssh", VM, "--timeout", "90", guest_command()], env=env) as guest:
+    # Leave room for both alert checks, the marker runner, and staging over SSH.
+    with subprocess.Popen([*ssh, "--timeout", "90", vm_name, guest_command()], env=env) as guest:
         try:
             with closing(vnc_colors(url, guest)) as colors:
                 if not frames_advance(colors):
@@ -124,7 +126,7 @@ def check_display(env):
         except (ConnectError, ConnectionClosed, VNCDoException) as error:
             failures.append(f"VNC frame capture failed ({type(error).__name__})")
         if guest.wait() != 0:
-            failures.append("ararat-test console or alert verification failed")
+            failures.append(f"{vm_name} console or alert verification failed")
     if failures:
         raise RuntimeError(". ".join(failures))
 
@@ -145,13 +147,13 @@ def self_test():
     def capture_red(frame, format):
         Image.new("RGB", (64, 64), "red").save(frame, format)
 
-    vm_data = b'[{"name":"ararat-test","vncUrl":"vnc://127.0.0.1:5900"}]'
+    vm_data = b'[{"name":"ararat-preflight-check","vncUrl":"vnc://127.0.0.1:5900"}]'
     for capture, guest_status, diagnostic in [
         (
             capture_red,
             1,
             "VNC display frames did not advance through the test colors. "
-            "ararat-test console or alert verification failed",
+            "ararat-preflight-check console or alert verification failed",
         ),
         (ConnectError(), 0, "VNC frame capture failed (ConnectError)"),
         (ConnectionClosed(), 0, "VNC frame capture failed (ConnectionClosed)"),
@@ -159,7 +161,7 @@ def self_test():
         (TimeoutError(), 0, "VNC stopped returning frames during the display check"),
     ]:
         with (
-            patch.object(subprocess, "check_output", side_effect=[vm_data, b"test boot"]),
+            patch.object(subprocess, "check_output", side_effect=[vm_data, b"test boot"]) as check_output,
             patch.object(subprocess, "Popen") as popen,
             patch.object(subprocess, "run") as run,
             patch.object(api, "connect") as connect,
@@ -173,14 +175,25 @@ def self_test():
             client = connect.return_value.__enter__.return_value
             client.captureScreen.side_effect = capture
             with TestCase().assertRaises(SystemExit) as exit_status:
-                main(["--", "suite"])
+                main(["--vm", "ararat-preflight-check", "--storage", "external", "--", "suite"])
             assert exit_status.exception.code == 1
             assert stderr.getvalue() == f"Display preflight failed: {diagnostic}\n"
+            assert check_output.call_args_list[0].args[0] == [
+                LUME, "get", "ararat-preflight-check", "--storage", "external", "--format", "json"
+            ]
+            assert check_output.call_args_list[1].args[0][:7] == [
+                LUME, "ssh", "--storage", "external", "--timeout", "10", "ararat-preflight-check"
+            ]
+            assert popen.call_args.args[0][:7] == [
+                LUME, "ssh", "--storage", "external", "--timeout", "90", "ararat-preflight-check"
+            ]
             run.assert_not_called()
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Verify that ararat-test draws fresh VNC frames before running cases.")
+    parser = argparse.ArgumentParser(description="Verify that the Ararat test VM draws fresh VNC frames.")
+    parser.add_argument("--vm", help="Ararat test VM name")
+    parser.add_argument("--storage", help="Lume storage name or path")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="Optional suite command following --")
     args = parser.parse_args(argv)
@@ -188,9 +201,13 @@ def main(argv=None):
         self_test()
         print("Display preflight self-test passed.")
         return 0
+    if not re.fullmatch(r"ararat-[a-z0-9]+(?:-[a-z0-9]+)*", args.vm or "") or args.vm in {
+        "ararat-base", "ararat-secretary"
+    }:
+        parser.error("--vm must name an Ararat test VM")
     env = dict(os.environ, LUME_TELEMETRY_ENABLED="false")
     try:
-        check_display(env)
+        check_display(args.vm, args.storage, env)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
         return parser.exit(1, f"Display preflight failed: {error}\n")
     print("Display preflight passed: VNC frames advanced.", flush=True)

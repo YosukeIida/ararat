@@ -21,6 +21,10 @@ private final class FakeExtensionSettingsHost: ExtensionSettingsHost {
     var reviews: [String] = []
     var updateChecks: [String] = []
     var updateCompletion: ((Int?) -> Void)?
+    var installRequests: [Write] = []
+    var installCompletion: ((String?) -> Void)?
+    var hiddenInstalledIDs: [String: Set<String>] = [:]
+    var listedProfiles: [String] = []
     var removals: [String] = []
     var handler: (() -> Void)?
     var refuses = false
@@ -41,13 +45,21 @@ private final class FakeExtensionSettingsHost: ExtensionSettingsHost {
     }
 
     func extensions(profile: String) -> ExtensionProfileList {
+        listedProfiles.append(profile)
         if loadingProfiles.contains(profile) { return .loading }
-        return ExtensionProfileList(loading: false, rows: rowsByProfile[profile] ?? [])
+        return ExtensionProfileList(loading: false, rows: rowsByProfile[profile] ?? [],
+                                    hiddenInstalledIDs: hiddenInstalledIDs[profile] ?? [])
     }
 
     func checkForUpdates(profile: String, completion: @escaping (Int?) -> Void) {
         updateChecks.append(profile)
         updateCompletion = completion
+    }
+
+    func installFromWebStore(profile: String, identifier: String, window: NSWindow?,
+                             completion: @escaping (String?) -> Void) {
+        installRequests.append(Write(profile: profile, identifier: identifier, value: "install"))
+        installCompletion = completion
     }
 
     private func update(_ profile: String, _ identifier: String, _ change: (inout SettingsExtension) -> Void) -> String {
@@ -115,12 +127,15 @@ private func extensionSpace(_ id: String, title: String, profile: String) -> Spa
 private func extensionSnapshot() -> WorkspaceSnapshot {
     WorkspaceSnapshot(archive: [], shownSpaceId: "default", selectedId: nil,
                       spaces: [extensionSpace("default", title: "Work", profile: "Default"),
-                               extensionSpace("named", title: "Personal", profile: "Profile 1")])
+                               extensionSpace("named", title: "Personal", profile: "Profile 1")],
+                      profiles: [WorkspaceProfile(directory: "Default", name: "Default"),
+                                 WorkspaceProfile(directory: "Profile 1", name: "Profile 1"),
+                                 WorkspaceProfile(directory: "Profile 2", name: "Profile 2")])
 }
 
 @MainActor
-private func extensionModel(_ snapshot: WorkspaceSnapshot) -> SettingsModel {
-    let adapter = WorkspaceAdapter(windowID: "u27x")
+private func extensionModel(_ snapshot: WorkspaceSnapshot, session: WorkspaceSession = WorkspaceSession()) -> SettingsModel {
+    let adapter = WorkspaceAdapter(windowID: "u27x", session: session)
     return SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
                          keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
 }
@@ -132,6 +147,63 @@ private func aRow(_ id: String, name: String = "Ararat windows check", enabled: 
     SettingsExtension(id: id, name: name, enabled: enabled, needsReview: needsReview,
                       siteAccess: siteAccess, pinned: pinned, canPin: canPin,
                       canDisable: canDisable, removable: removable)
+}
+
+@Test @MainActor
+func otherProfileStoreInstallsDeduplicateAndKeepErrorsInTheTargetProfile() throws {
+    let snapshot = extensionSnapshot()
+    let directory = try testTemporaryDirectory()
+    let session = WorkspaceSession()
+    defer {
+        session.store = nil
+        try? FileManager.default.removeItem(at: directory)
+    }
+    session.store = try WorkspaceStore.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+    try session.store?.registerRegularProfiles(directories: snapshot.profiles.map(\.directory))
+    let model = extensionModel(snapshot, session: session)
+    let stored = WebStoreExtension(id: "store", name: "Cached extension name", icon: nil)
+    let blocked = WebStoreExtension(id: "blocked", name: "Blocked extension", icon: nil)
+    let unpacked = WebStoreExtension(id: "unpacked", name: "Unpacked extension", icon: nil)
+    let observed = ObservedExtension(metadata: stored, fromWebStore: true)
+    try session.store?.replaceWebStoreExtensions(profile: "Default", observed: [observed,
+        ObservedExtension(metadata: blocked, fromWebStore: true),
+        ObservedExtension(metadata: unpacked, fromWebStore: false)])
+    try session.store?.replaceWebStoreExtensions(profile: "Profile 2", observed: [observed])
+    let live = SettingsExtension(id: "store", name: "Live extension name", fromWebStore: true)
+    let host = FakeExtensionSettingsHost(rowsByProfile: ["Default": [live, aRow("unpacked")]])
+    host.loadingProfiles = ["Profile 2"]
+    host.hiddenInstalledIDs["Profile 1"] = ["blocked"]
+    model.extensionHost = host
+    model.readExtensions(shownSpaceID: "named")
+    #expect(host.listedProfiles == ["Profile 1"])
+    #expect(model.otherProfileExtensions.map(\.id) == ["store"])
+    #expect(model.otherProfileExtensions.first?.profiles == ["Default", "Profile 2"])
+    #expect(model.otherProfileExtensions.first?.row.name == "Cached extension name")
+    host.loadingProfiles.insert("Profile 1")
+    model.refreshExtensions()
+    #expect(model.otherProfileExtensions.map(\.id) == ["store"])
+    #expect(!model.installExtensionFromOtherProfile("store"))
+    host.loadingProfiles.remove("Profile 1")
+    model.refreshExtensions()
+    #expect(model.installExtensionFromOtherProfile("store"))
+    #expect(!model.installExtensionFromOtherProfile("store"))
+
+    model.selectExtensionProfile("Default")
+    host.installCompletion?("Installation cancelled.")
+    #expect(model.extensionInstallError("store") == nil)
+    model.selectExtensionProfile("Profile 1")
+    try session.store?.dropWebStoreExtensions(profile: "Default")
+    model.extensionsChanged()
+    #expect(model.otherProfileExtensions.first?.profiles == ["Profile 2"])
+    #expect(model.extensionInstallError("store") == "Installation cancelled.")
+    #expect(model.extensionRow(id: "store") == nil)
+    #expect(model.installExtensionFromOtherProfile("store"))
+    host.rowsByProfile["Profile 1"] = [live]
+    host.installCompletion?(nil)
+    #expect(model.extensionInstallError("store") == nil)
+    #expect(model.extensions.map(\.id) == ["store"])
+    #expect(model.otherProfileExtensions.isEmpty)
+    #expect(host.installRequests.map(\.profile) == ["Profile 1", "Profile 1"])
 }
 
 // X2/X3: the row's second line is "Needs new permissions" for a permissions increase, "Off" for a
@@ -179,12 +251,21 @@ func theChooserStartsOnTheWindowProfileAndSwitchesLists() {
     let host = FakeExtensionSettingsHost(rowsByProfile: [
         "Default": [aRow("windows", name: "Ararat windows check")],
         "Profile 1": [aRow("one", name: "Ararat URL field action one")],
+        "Profile 2": [aRow("two")],
     ])
     model.extensionHost = host
     model.readExtensions(shownSpaceID: "named")
-    #expect(model.extensionProfiles == ["Default", "Profile 1"])
+    #expect(model.extensionProfiles == ["Default", "Profile 1", "Profile 2"])
     #expect(model.extensionProfile == "Profile 1")
     #expect(model.extensions.map(\.id) == ["one"])
+    model.selectExtensionProfile("Profile 2")
+    #expect(model.extensions.map(\.id) == ["two"])
+    var afterDeletion = extensionSnapshot()
+    afterDeletion.profiles.removeAll { $0.directory == "Profile 2" }
+    model.update(snapshot: afterDeletion)
+    #expect(model.extensionProfiles == ["Default", "Profile 1"])
+    #expect(model.extensionProfile == "Default")
+    #expect(model.extensions.map(\.id) == ["windows"])
     model.selectExtensionProfile("Default")
     #expect(model.extensionProfile == "Default")
     #expect(model.extensions.map(\.id) == ["windows"])
@@ -444,11 +525,11 @@ func theRemoveSheetAnswersOnlyItsOwnEsc() async throws {
 
     // Esc typed in the Settings window itself is returned untouched and does not end the sheet.
     let untouched = try #require(esc(for: window))
-    #expect(controller.handleRemoveSheetKey(untouched, targetWindow: window) === untouched)
+    #expect(controller.handleConfirmationKey(untouched, targetWindow: window) === untouched)
     #expect(alert?.window === sheet && model.pendingRemoval?.id == "windows")
 
     // Esc aimed at the sheet cancels it; the extension stays.
-    #expect(controller.handleRemoveSheetKey(try #require(esc(for: sheet)), targetWindow: sheet) == nil)
+    #expect(controller.handleConfirmationKey(try #require(esc(for: sheet)), targetWindow: sheet) == nil)
     try await waitUntil { model.pendingRemoval == nil }
     #expect(model.extensions.map(\.id) == ["windows"])
     #expect(host.removals.isEmpty)

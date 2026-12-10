@@ -39,7 +39,8 @@ xc() { env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer "
 macos/scripts/build-core.sh             # 中核をビルドし、Swift の binding を生成し直す
 (cd macos && xc swift run AraratHarness) # 合成した Arc のサイドバーで harness を開く
 (cd macos && xc swift run AraratHarness --check path/to/StorableSidebar.json)
-(cd macos && xc swift run AraratHarness --db "$TMPDIR/ararat.sqlite")
+mkdir -p .scratch
+(cd macos && xc swift run AraratHarness --db ../.scratch/ararat.sqlite)
 printf 'space 1\nselect tab-a\nstate\n' | (cd macos && xc swift run AraratHarness)   # ポインタを使わずに harness を動かす
 xc node ~/workspace/github.com/morluto/rea/scripts/rea.mjs doctor   # devshell の Ghidra で REA を使う
 ```
