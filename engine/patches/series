@@ -80,3 +80,5 @@ ararat/product-branding.patch
 ararat/product-branding-strings.patch
 ararat/macos-single-notification-identity.patch
 ararat/link-peek.patch
+ararat/profile-deletion.patch
+ararat/profile-window-requests.patch

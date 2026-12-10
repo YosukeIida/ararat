@@ -2,6 +2,7 @@
 // Derived from Ardia (mantrakp04/ardia@ce5eb74,
 // engine/chromium/src/chrome/browser/ardia/ac_tab_restore_history.cc, Apache-2.0).
 #include "ararat/core/ararat_tab_history.h"
+#include "ararat/core/ararat_profile_access.h"
 
 #import <Foundation/Foundation.h>
 
@@ -69,6 +70,7 @@ TabHistory::TabHistory() : sequence_(g_browser_process->profile_manager()->user_
 TabHistory& TabHistory::Get() { static base::NoDestructor<TabHistory> instance; return *instance; }
 
 std::string TabHistory::Generation(const std::string& profile) {
+  if (AraratProfileBlocked(base::FilePath(profile))) return {};
   auto& state = profiles_[profile];
   if (state.blocked) { RetryClear(profile); return {}; }
   if (state.generation.empty() && !state.loading) {
@@ -109,6 +111,7 @@ Writer* TabHistory::FindWriter(const std::string& profile, const std::string& it
 
 void TabHistory::Purge(std::string profile, std::string item, uint64_t changed_at,
                        base::OnceCallback<void(bool)> reply) {
+  if (AraratProfileBlocked(base::FilePath(profile))) { std::move(reply).Run(false); return; }
   auto it = writers_.find({profile, item});
   if (it != writers_.end() && it->second->admitted_at() < changed_at) it->second->Fence();
   sequence_.Purge(profile, item, changed_at, base::BindOnce(
@@ -121,8 +124,7 @@ void TabHistory::Purge(std::string profile, std::string item, uint64_t changed_a
 void TabHistory::Read(std::string profile, std::string item, std::string row_url,
                       base::OnceCallback<void(std::optional<Restore>)> reply) {
   auto& state = profiles_[profile];
-  if (state.blocked) {
-    RetryClear(profile);
+  if (Blocked(profile)) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(std::move(reply), std::nullopt));
     return;
@@ -131,8 +133,7 @@ void TabHistory::Read(std::string profile, std::string item, std::string row_url
   sequence_.Read(profile, std::move(item), std::move(row_url), base::BindOnce(
       [](TabHistory* self, std::string profile, uint64_t epoch,
          base::OnceCallback<void(std::optional<Restore>)> reply, std::optional<Restore> result) {
-        const auto& state = self->profiles_[profile];
-        if (state.blocked || state.clear_epoch != epoch) result.reset();
+        if (!self->Allows(profile, epoch)) result.reset();
         std::move(reply).Run(std::move(result));
       }, base::Unretained(this), profile, epoch, std::move(reply)));
 }
@@ -175,9 +176,10 @@ void TabHistory::DeletionFailed(const char* kind, const std::string& profile, co
 uint64_t TabHistory::Epoch(const std::string& profile) { return profiles_[profile].clear_epoch; }
 bool TabHistory::Allows(const std::string& profile, uint64_t epoch) {
   const auto& state = profiles_[profile];
-  return !state.blocked && state.clear_epoch == epoch;
+  return !AraratProfileBlocked(base::FilePath(profile)) && !state.blocked && state.clear_epoch == epoch;
 }
 bool TabHistory::Blocked(const std::string& profile) {
+  if (AraratProfileBlocked(base::FilePath(profile))) return true;
   const bool blocked = profiles_[profile].blocked;
   if (blocked) RetryClear(profile);
   return blocked;
@@ -242,7 +244,9 @@ class HistoryWatcher : public history::HistoryServiceObserver, public ProfileMan
   }
   void Invalidate(history::HistoryService* service, InvalidationSource source) {
     auto it = directories_.find(service);
-    if (it != directories_.end()) TabHistory::Get().ApplyInvalidationPolicy(it->second, source);
+    // Chromium's final profile wipe can notify after the history sequence has drained.
+    if (it != directories_.end() && !AraratProfileDeletionCommitted(base::FilePath(it->second)))
+      TabHistory::Get().ApplyInvalidationPolicy(it->second, source);
   }
   std::map<history::HistoryService*, std::string> directories_;
   std::map<Profile*, std::unique_ptr<ExitTypeService::CrashedLock>> locks_;

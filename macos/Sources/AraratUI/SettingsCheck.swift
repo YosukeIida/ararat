@@ -142,6 +142,11 @@ public final class SettingsCheckProbe: NSObject {
         case (.popUpButton, "Default destination"): markerID = "atc-default-destination"
         default: return false
         }
+        return pressMarker(markerID, trace: trace)
+    }
+
+    public func pressMarker(_ markerID: String, within document: NSView? = nil, eventNumber: Int? = nil,
+                            trace: ([String: Any]) -> Void) -> Bool {
         // Why not AXPress: SwiftUI's in-process accessibility children are empty in the VM.
         guard let content, let markerView = views(content).first(where: { $0.identifier?.rawValue == markerID }),
               let rect = marker(markerID), rect.width > 0, rect.height > 0,
@@ -156,10 +161,19 @@ public final class SettingsCheckProbe: NSObject {
         diagnostics["posted_point"] = ["x": location.x, "y": location.y]
         diagnostics["detail_scroll_offset"] = detailScrollOffset as Any? ?? NSNull()
         trace(diagnostics)
+        if let document {
+            let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+            guard window.isKeyWindow, markerView.isDescendant(of: document),
+                  hit === document || hit?.isDescendant(of: document) == true else { return false }
+        }
         guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: location, mouseButton: .left),
               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: location, mouseButton: .left) else { return false }
         down.setIntegerValueField(.mouseEventClickState, value: 1)
         up.setIntegerValueField(.mouseEventClickState, value: 1)
+        if let eventNumber {
+            down.setIntegerValueField(.mouseEventNumber, value: Int64(eventNumber))
+            up.setIntegerValueField(.mouseEventNumber, value: Int64(eventNumber))
+        }
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
         return true
@@ -170,7 +184,7 @@ public final class SettingsCheckProbe: NSObject {
     public func searchKey(_ key: SettingsSearchKey) -> Bool { model.handleSearchKey(key) }
     public func clickSelectedSearchResult() -> Bool {
         guard let id = selectedResultMarker, let rect = marker(id), let point = windowPoint(topDown: rect) else { return false }
-        return clickWindowPoint(point, enqueue: true)
+        return Self.clickWindowPoint(point, enqueue: true, in: window)
     }
 
     // MARK: U27c, the Spaces pane's scroll direction
@@ -182,6 +196,54 @@ public final class SettingsCheckProbe: NSObject {
     public func openSpacesPane() { model.navigate(.spaces) }
     public func openProfilesPane() { model.navigate(.profiles) }
     public var profiles: [WorkspaceProfile] { model.snapshot.profiles }
+    public func renderedProfileLabel(_ directory: String) -> String? {
+        guard let heading = profileMarker("profile-card-" + directory + "-heading"), !heading.frame.isEmpty else { return nil }
+        return heading.text
+    }
+    public var profileDeletionState: SettingsProfileDeletionState { model.profileDeletionState }
+
+    public func profileDeleteEnabled(_ directory: String) -> Bool? {
+        guard let control = profileMarker("profile-delete-" + directory), !control.frame.isEmpty else { return nil }
+        return control.enabled
+    }
+
+    private func profileMarkerView(_ id: String, in content: NSView) -> SettingsMarkerView? {
+        views(content).compactMap { $0 as? SettingsMarkerView }.first {
+            $0.identifier?.rawValue == id && !$0.isHiddenOrHasHiddenAncestor
+        }
+    }
+
+    public func profileMarker(_ id: String, in sheet: NSWindow? = nil) -> (frame: NSRect, enabled: Bool, text: String?)? {
+        guard let content = (sheet ?? window).contentView,
+              let view = profileMarkerView(id, in: content) else { return nil }
+        return (topDown(view.convert(view.bounds, to: content), in: content), view.isEnabled, view.text)
+    }
+
+    public func railDocumentView(for titleMarker: String) -> NSView? {
+        guard let content, let title = profileMarkerView(titleMarker, in: content),
+              let document = title.enclosingScrollView?.documentView,
+              title.isDescendant(of: document) else { return nil }
+        return document
+    }
+
+    public func profileControlPoint(_ id: String, in sheet: NSWindow? = nil) -> NSPoint? {
+        let target = sheet ?? window
+        guard target.isKeyWindow, let content = target.contentView,
+              let view = profileMarkerView(id, in: content), view.isEnabled, !view.bounds.isEmpty else { return nil }
+        if sheet == nil, let scroll = detailScrollView, view.isDescendant(of: scroll.contentView) {
+            let row = topDown(view.convert(view.bounds, to: content), in: content)
+            let visible = topDown(scroll.contentView.convert(scroll.contentView.bounds, to: content), in: content)
+            if !visible.contains(row) {
+                scrollDetail(to: scroll.contentView.bounds.minY + row.midY - visible.midY)
+                layout()
+            }
+        }
+        guard let view = profileMarkerView(id, in: content), view.isEnabled else { return nil }
+        let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+        guard view.visibleRect.contains(center) else { return nil }
+        return view.convert(center, to: nil)
+    }
+
     public func searchEngines(profile: String) -> [SettingsSearchEngine]? { model.profileSearchEngines[profile] }
     public func setDefaultSearchEngine(profile: String, id: String) { model.setDefaultSearchEngine(id, profile: profile) }
 
@@ -266,7 +328,7 @@ public final class SettingsCheckProbe: NSObject {
         }
         let hit = window.contentView.flatMap { $0.hitTest($0.convert(point, from: nil)) }
         tree.append("click marker=\(markerID) rect=\(rect) point=\(point) hit=\(hit.map { String(describing: type(of: $0)) } ?? "nil") key=\(window.isKeyWindow) visible=\(window.isVisible)")
-        guard clickWindowPoint(point) else { return (false, "none", tree) }
+        guard Self.clickWindowPoint(point, in: window) else { return (false, "none", tree) }
         return (true, "click-sent", tree)
     }
 
@@ -340,15 +402,16 @@ public final class SettingsCheckProbe: NSObject {
     }
 
     /// A real mouse down and up through the window, the SwiftUI click LookScreenCheck sends.
-    private func clickWindowPoint(_ point: NSPoint, enqueue: Bool = false) -> Bool {
+    public static func clickWindowPoint(_ point: NSPoint, enqueue: Bool = false, in window: NSWindow,
+                                        timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime, eventNumber: Int = 0) -> Bool {
         guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
-                                            timestamp: ProcessInfo.processInfo.systemUptime,
+                                            timestamp: timestamp,
                                             windowNumber: window.windowNumber, context: nil,
-                                            eventNumber: 0, clickCount: 1, pressure: 1),
+                                            eventNumber: eventNumber, clickCount: 1, pressure: 1),
               let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [],
                                           timestamp: ProcessInfo.processInfo.systemUptime,
                                           windowNumber: window.windowNumber, context: nil,
-                                          eventNumber: 0, clickCount: 1, pressure: 0) else { return false }
+                                          eventNumber: eventNumber, clickCount: 1, pressure: 0) else { return false }
         if enqueue {
             // Why not send the events synchronously: a button can track until mouse-up.
             NSApp.postEvent(down, atStart: false)
@@ -374,7 +437,7 @@ public final class SettingsCheckProbe: NSObject {
 
     public func pressArcImport() -> Bool {
         guard let rect = marker(OnboardingCommandStore.commandID), let point = windowPoint(topDown: rect) else { return false }
-        return clickWindowPoint(point, enqueue: true)
+        return Self.clickWindowPoint(point, enqueue: true, in: window)
     }
 
     // MARK: p4checks, the toolbar
@@ -437,7 +500,7 @@ public final class SettingsCheckProbe: NSObject {
         guard isVisible, pageID == "extensions", window.sheets.isEmpty, model.canCheckExtensionUpdates,
               let rect = marker("extensions-check-for-updates"),
               let point = windowPoint(topDown: rect) else { return false }
-        return clickWindowPoint(point, enqueue: true)
+        return Self.clickWindowPoint(point, enqueue: true, in: window)
     }
     public func otherProfilesWithExtension(_ id: String) -> [String] {
         model.otherProfileExtensions.first { $0.id == id }?.profiles ?? []
@@ -454,7 +517,7 @@ public final class SettingsCheckProbe: NSObject {
             window.contentView?.layoutSubtreeIfNeeded()
         }
         guard let rect = marker(markerID), let point = windowPoint(topDown: rect) else { return false }
-        return clickWindowPoint(point, enqueue: true)
+        return Self.clickWindowPoint(point, enqueue: true, in: window)
     }
     public func reviewExtension(_ id: String) { model.reviewExtension(id) }
     public func requestRemoveExtension(_ id: String) { model.requestRemoveExtension(id) }

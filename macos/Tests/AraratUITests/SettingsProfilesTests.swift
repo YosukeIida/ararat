@@ -1,0 +1,159 @@
+import AppKit
+import AraratKit
+import Combine
+import SwiftUI
+import Testing
+@testable import AraratUI
+
+@Test @MainActor
+func profileDeleteMarkersReportRenderedEnabledState() async throws {
+    _ = NSApplication.shared
+    let normal = WorkspaceProfile(directory: "Default", name: "Personal")
+    let other = WorkspaceProfile(directory: "Profile 1", name: "Personal")
+    let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [normal])
+    let adapter = WorkspaceAdapter(windowID: "profile-deletion-markers")
+    let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
+                              keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+    model.requestProfileDeletion = { _ in }
+    let controller = SettingsWindowController(model: model, orderWindowFront: { _ in })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 420),
+                          styleMask: [], backing: .buffered, defer: false)
+    let content = NSHostingView(rootView: SettingsProfilesSection(model: model))
+    window.contentView = content
+    defer { window.contentView = nil }
+    let probe = SettingsCheckProbe(controller: controller, window: window)
+
+    probe.layout()
+    #expect(probe.profileDeleteEnabled(normal.directory) == false)
+    #expect(probe.profileDeleteEnabled(other.directory) == nil)
+    #expect(probe.profileMarker("profile-delete-last-Default")?.frame.isEmpty == false)
+
+    model.update(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [],
+                                             profiles: [normal, other]))
+    try await waitUntil {
+        probe.layout()
+        return probe.profileDeleteEnabled(normal.directory) == true && probe.profileDeleteEnabled(other.directory) == true
+    }
+    #expect(probe.profileMarker("profile-delete-last-Default") == nil)
+    #expect(probe.renderedProfileLabel(normal.directory) == "Personal (Default)")
+    #expect(probe.renderedProfileLabel(other.directory) == "Personal (Profile 1)")
+    #expect(probe.renderedProfileLabel("missing") == nil)
+    #expect(!window.isVisible)
+}
+
+@Test @MainActor
+func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() throws {
+    _ = NSApplication.shared
+    let normal = WorkspaceProfile(directory: "Default", name: "Work")
+    let named = WorkspaceProfile(directory: "Profile 1", name: "Work")
+    let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [normal, named])
+    let adapter = WorkspaceAdapter(windowID: "profile-deletion-confirmation")
+    let model = SettingsModel(snapshot: snapshot, adapter: adapter, publish: { _ in }, resetWidth: {},
+                              keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+    let controller = SettingsWindowController(model: model, orderWindowFront: { _ in })
+    let window = try #require(controller.window)
+    defer { window.contentViewController = nil }
+    let states = CurrentValueSubject<SettingsProfileDeletionState, Never>(.idle)
+    let preview = ProfileDeletionPreview(directory: named.directory, fallback: normal.directory, ruleCount: 3)
+    var requested: [String] = []
+    var confirmed: [ProfileDeletionPreview] = []
+    var cancels = 0
+    var retries = 0
+    controller.configureProfileDeletion(preview: { directory in requested.append(directory); return preview },
+                                        confirm: { confirmed.append($0) }, cancel: { cancels += 1 },
+                                        retry: { retries += 1 }, state: states.eraseToAnyPublisher())
+    var alert: NSAlert?
+    var answer: ((NSApplication.ModalResponse) -> Void)?
+    controller.presentSheet = { sheet, _, completion in alert = sheet; answer = completion }
+    #expect(model.profileLabel(named.directory) == "Work (Profile 1)")
+    #expect(model.canDeleteProfile(normal.directory))
+    model.requestProfileDeletion?(named)
+    let sheet = try #require(alert)
+    #expect(sheet.messageText == "Delete profile ‘Work’ from this Mac?")
+    #expect(sheet.informativeText.contains("Profile directory: Profile 1"))
+    #expect(sheet.informativeText.contains("3 rules owned by or targeting this profile"))
+    #expect(sheet.informativeText.contains("Saved files stay. This cannot be undone."))
+    #expect(sheet.window.defaultButtonCell?.title == "Cancel")
+    #expect(sheet.buttons.last?.hasDestructiveAction == true)
+    func key(_ code: UInt16, characters: String, in window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                     timestamp: ProcessInfo.processInfo.systemUptime,
+                                     windowNumber: window.windowNumber, context: nil,
+                                     characters: characters, charactersIgnoringModifiers: characters,
+                                     isARepeat: false, keyCode: code))
+    }
+    let returnKey = try key(36, characters: "\r", in: sheet.window)
+    #expect(controller.handleConfirmationKey(returnKey, targetWindow: sheet.window) === returnKey)
+    let unrelatedEscape = try key(53, characters: "\u{1b}", in: window)
+    #expect(controller.handleConfirmationKey(unrelatedEscape, targetWindow: window) === unrelatedEscape)
+    #expect(controller.handleConfirmationKey(try key(53, characters: "\u{1b}", in: sheet.window), targetWindow: sheet.window) == nil)
+    answer?(.alertSecondButtonReturn)
+    #expect(confirmed.isEmpty)
+
+    model.requestProfileDeletion?(named)
+    window.close()
+    answer?(.alertSecondButtonReturn)
+    #expect(confirmed.isEmpty)
+
+    model.requestProfileDeletion?(named)
+    answer?(.alertFirstButtonReturn)
+    #expect(confirmed.isEmpty)
+    model.requestProfileDeletion?(named)
+    answer?(.alertSecondButtonReturn)
+    #expect(confirmed == [preview])
+    #expect(requested == Array(repeating: named.directory, count: 4))
+
+    states.send(.running(named.directory, .downloads, canCancel: true))
+    #expect(!model.canDeleteProfile(named.directory))
+    #expect(model.profileDeletionState.message.contains("downloads"))
+    model.cancelProfileDeletion?()
+    #expect(cancels == 1)
+    states.send(.running(named.directory, .beforeUnload, canCancel: true))
+    #expect(model.profileDeletionState.message.contains("Choosing to stay"))
+    states.send(.cancelled(named.directory))
+    #expect(model.profileDeletionState.message.contains("No profile data was deleted"))
+    #expect(model.canDeleteProfile(named.directory))
+    states.send(.failed(named.directory, "Try again.", canRetry: true))
+    #expect(!model.canDeleteProfile(named.directory))
+    model.retryProfileDeletion?(named.directory)
+    #expect(retries == 1)
+    states.send(.deleted(named.directory))
+    model.update(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [normal]))
+    #expect(!model.canDeleteProfile(normal.directory))
+}
+
+@Test @MainActor
+func profileDeletionDeadEndCreatesASpaceInARegisteredOtherProfile() async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try WorkspaceStore.open(path: directory.appendingPathComponent("workspace.sqlite").path)
+    let session = WorkspaceSession()
+    let windowID = "profile-deletion-space"
+    let adapter = WorkspaceAdapter(windowID: windowID, session: session)
+    session.queue.sync { session.store = store }
+    let original = try store.createSpace(windowId: windowID, name: "Original", spaceId: "original")
+    try store.registerRegularProfiles(directories: ["Profile 1"])
+    let model = SettingsModel(snapshot: store.snapshot(windowId: windowID), adapter: adapter, publish: { _ in },
+                              resetWidth: {}, keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+    model.requestProfileDeletion = { _ in }
+    #expect(model.spacesInProfile("Default").contains { $0.title == "Original" })
+    #expect(!model.canDeleteProfile("Default"))
+    #expect(model.otherProfilesForNewSpace("Default").map(\.directory) == ["Profile 1"])
+    try await withCheckedThrowingContinuation { continuation in
+        model.createSpace("Other", inProfile: "Profile 1") { continuation.resume(with: $0) }
+    }
+    #expect(model.spacesInProfile("Profile 1").map(\.title) == ["Other"])
+    #expect(model.snapshot.shownSpaceId == original.shownSpaceId)
+    #expect(model.otherProfilesForNewSpace("Default").isEmpty)
+    #expect(throws: CoreError.self) {
+        try store.createSpaceInProfile(windowId: windowID, name: "Missing", spaceId: "missing", directory: "Profile 2")
+    }
+    for space in model.spacesInProfile("Default") {
+        _ = try store.liveDeleteSpace(windowId: windowID, spaceId: space.id)
+    }
+    let preview = try store.previewProfileDeletion(directory: "Default")
+    try store.beginProfileDeletion(preview: preview)
+    #expect(throws: CoreError.self) {
+        try store.createSpaceInProfile(windowId: windowID, name: "Blocked", spaceId: "blocked", directory: "Default")
+    }
+}

@@ -236,7 +236,26 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (BOOL)promoteToItem:(NSString*)itemId NS_SWIFT_NAME(promote(toItem:));
 @end
 
+typedef NS_ENUM(NSInteger, ARProfileDeletionPhase) {
+  ARProfileDeletionPhasePreparing,
+  ARProfileDeletionPhaseDownloads,
+  ARProfileDeletionPhaseBeforeUnload,
+  ARProfileDeletionPhaseDeleting,
+};
+
+@protocol ARProfileDeletionAPI <NSObject>
+- (void)configureBlocked:(NSArray<NSString*>*)directories fallback:(nullable NSString*)fallback
+  crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck;
+- (NSArray<NSString*>*)regularDirectories;
+- (void)deleteDirectory:(NSString*)directory fallback:(NSString*)fallback
+                 resume:(BOOL)resume begin:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(void))begin
+               progress:(void (NS_SWIFT_MAIN_ACTOR ^)(ARProfileDeletionPhase))progress
+             completion:(void (NS_SWIFT_MAIN_ACTOR ^)(BOOL cancelled, NSString* _Nullable error))completion;
+- (void)cancel;
+@end
+
 @protocol ARWindowHostAPI;
+
 @protocol ARWindowHostDelegate <NSObject>
 - (NSView*)pageCardForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host
