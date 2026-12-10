@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::model::{Kind, LittleWindowDevice, Op, Record, Workspace};
+use crate::model::{Kind, LittleWindowDevice, Op, Profile, Record, Workspace};
+use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
 
 pub const BATCH_WINDOW: Duration = Duration::from_secs(1);
+pub const INITIAL_MEET_RULE_ID: &str = "ararat-default-google-meet";
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 
@@ -76,10 +78,14 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path) -> Result<(Store, Workspace), StoreError> {
-        Self::open_with_global_shortcut(path, true)
+        Self::open_workspace(path, None)
     }
 
-    pub fn open_with_global_shortcut(path: &Path, enable_initial_shortcut: bool) -> Result<(Store, Workspace), StoreError> {
+    pub fn open_browser(path: &Path, enable_initial_shortcut: bool) -> Result<(Store, Workspace), StoreError> {
+        Self::open_workspace(path, Some(enable_initial_shortcut))
+    }
+
+    fn open_workspace(path: &Path, browser_shortcut: Option<bool>) -> Result<(Store, Workspace), StoreError> {
         let mut conn = Connection::open(path)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
@@ -95,10 +101,21 @@ impl Store {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
             let current_version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            if current_version == 0 && !enable_initial_shortcut {
-                let record = Record::LittleWindowDevice(LittleWindowDevice { hot_key: None, ..LittleWindowDevice::default() });
-                tx.execute("INSERT OR IGNORE INTO records (kind, id, body) VALUES (?1, ?2, ?3)",
-                    params![record.kind().as_str(), record.id(), record.body()])?;
+            if current_version == 0 && let Some(enable_initial_shortcut) = browser_shortcut {
+                write_ops(&tx, &[Op::Put(Record::RoutingRule {
+                    order: crate::order::key_between(None, None),
+                    rule: Rule {
+                        id: INITIAL_MEET_RULE_ID.into(),
+                        conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "meet.google.com".into() }],
+                        destination: Destination::Space(SpaceTarget::MostRecent),
+                        profile: Profile::Default,
+                    },
+                })])?;
+                if !enable_initial_shortcut {
+                    let record = Record::LittleWindowDevice(LittleWindowDevice { hot_key: None, ..LittleWindowDevice::default() });
+                    tx.execute("INSERT OR IGNORE INTO records (kind, id, body) VALUES (?1, ?2, ?3)",
+                        params![record.kind().as_str(), record.id(), record.body()])?;
+                }
             }
             if current_version < SCHEMA_VERSION {
                 let ws = load(&tx)?;

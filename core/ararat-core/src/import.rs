@@ -38,7 +38,7 @@ pub struct ImportReport {
     pub malformed_window_entries: usize,
     // What the import itself produced, counted from the imported workspace before it is written:
     // the done screen shows these, never the store's totals, because a store may already hold
-    // spaces from before the import (records are only ever put, never deleted, model.rs).
+    // spaces from before the import.
     pub spaces: usize,
     pub pinned_tabs: usize,
     pub folders: usize,
@@ -184,10 +184,7 @@ pub fn arc_sidebar_with_profiles(json: &str, windows_json: Option<&str>, key_bin
     // belongs to the routing file's owner — the profile the caller vouches for, and with no
     // owner named, the first space's (the file is profile-relative the way the sidebar is,
     // and the pane can change either). An unknown owner checks existence only: an owner it
-    // cannot say cannot decide what is another profile's. The routing rides `to_ops()` with
-    // the sidebar's records (a sidebar override never deletes: rules the workspace already
-    // had stay), and an unreadable file never blocks the sidebar, as key_bindings_error
-    // does not.
+    // cannot say cannot decide what is another profile's.
     let spaces: Vec<(Id, Profile)> = workspace.spaces.iter().map(|space| (space.id.clone(), space.profile.clone())).collect();
     match link_routing_json {
         None => report.missing_link_routing = true,
