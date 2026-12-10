@@ -34,6 +34,7 @@ post = r'''
 int main() {
   @autoreleasepool {
     assert(permits(false, "folder-upload"));
+    assert(permits(false, "translation"));
     assert(permits(true, ""));
     assert(permits(false, "prompts"));
     assert(!permits(false, ""));
