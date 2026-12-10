@@ -82,6 +82,7 @@ public final class SettingsModel: ObservableObject {
     /// engine bridge (a fake in the model tests), and a written default goes to Chromium's
     /// profiles through the app's handler.
     @Published var siteDefaults: SiteDefaults = .board
+    @Published private(set) var translationRules: [TranslationSiteRule] = []
     @Published private(set) var siteExceptions: [SiteException] = []
     /// The regular profiles the workspace names, in the order the snapshot lists them: a site
     /// row names its profile only when there is more than one (W2).
@@ -839,6 +840,7 @@ public final class SettingsModel: ObservableObject {
     /// The engine is the source of the rows: the list is read again after every write and after a
     /// popover change, so a row never restates a value Chromium no longer holds.
     func refreshSiteExceptions() {
+        translationRules = (siteHost?.translationSiteRules() ?? []).sorted { ($0.host, $0.profile) < ($1.host, $1.profile) }
         siteExceptions = siteHost?.siteExceptions() ?? []
         siteProfiles = Self.profileOrder(snapshot, exceptions: siteExceptions)
     }
@@ -857,6 +859,13 @@ public final class SettingsModel: ObservableObject {
         }
         return rows.filter { !$0.settings.isEmpty }
             .sorted { ($0.origin, $0.profile) < ($1.origin, $1.profile) }
+    }
+
+    func setTranslationSuppressed(_ suppressed: Bool, origin: String, profile: String) {
+        if siteHost?.setSiteException(profile: profile, origin: origin, kind: "translation",
+                                      setting: suppressed ? .content("block") : nil) == true {
+            refreshSiteExceptions()
+        }
     }
 
     func siteRow(origin: String, profile: String) -> SettingsSiteRow? {

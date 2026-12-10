@@ -1,5 +1,6 @@
 import AppKit
 import AraratEngineAPI
+import AraratKit
 import AraratUI
 import SwiftUI
 import Translation
@@ -19,7 +20,10 @@ final class PageTranslation {
         case original, preparing, translating, translated, cancelled, failed(PageTranslationError, partial: Bool)
     }
 
-    private(set) var state = State.original
+    var onChange: ((State) -> Void)?
+    private(set) var state = State.original {
+        didSet { if state != oldValue { onChange?(state) } }
+    }
     private(set) var generation = UUID()
     private var applied = false
 
@@ -71,7 +75,7 @@ final class PageTranslation {
               rows.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 32 && !$0.text.isEmpty && $0.text.utf16.count <= 2048 }) else {
             throw PageTranslationError.invalidBatch
         }
-        state = .translating
+        if !applied { state = .translating }
         try await translate(rows) { key, text in
             guard self.generation == id, !Task.isCancelled, pending.remove(key) != nil else { return }
             let changed = await apply(key, text)
@@ -115,7 +119,7 @@ final class WindowPageTranslation {
     }
 
     func start(tab: any ARTabAPI, in container: NSView, source: String, target: Locale.Language,
-               privateWindow: Bool, visible: @escaping () -> Bool) {
+               privateWindow: Bool, fixtureTranslation: Bool = false, visible: @escaping () -> Bool) {
         restore()
         guard let document = tab.translationDocument, !source.isEmpty, visible() else { return }
         self.tab = tab
@@ -125,13 +129,17 @@ final class WindowPageTranslation {
         preparation = Task { [weak self, weak container] in
             guard let self, let container else { return }
             do {
-                let status = await LanguageAvailability().status(from: language, to: target)
+                let status: LanguageAvailability.Status = fixtureTranslation ? .installed : await LanguageAvailability().status(from: language, to: target)
                 guard self.progress.generation == id, visible(), tab.translationDocument == document else { throw CancellationError() }
                 try PageTranslation.check(status, privateWindow: privateWindow)
                 let started = await withCheckedContinuation { continuation in
                     tab.beginTranslation(id.uuidString, document: document, source: source) { continuation.resume(returning: $0) }
                 }
                 guard self.progress.generation == id, started, visible(), tab.translationDocument == document else { throw CancellationError() }
+                if fixtureTranslation {
+                    await self.run(nil, id: id, source: language, target: target, privateWindow: privateWindow, visible: visible)
+                    return
+                }
                 let content = Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
                     .translationTask(source: language, target: target) { [weak self] session in
                         await self?.run(session, id: id, source: language, target: target, privateWindow: privateWindow, visible: visible)
@@ -146,7 +154,7 @@ final class WindowPageTranslation {
         }
     }
 
-    private func run(_ session: TranslationSession, id: UUID, source: Locale.Language, target: Locale.Language,
+    private func run(_ session: TranslationSession?, id: UUID, source: Locale.Language, target: Locale.Language,
                      privateWindow: Bool, visible: () -> Bool) async {
         guard let tab, let document else { return }
         do {
@@ -165,10 +173,14 @@ final class WindowPageTranslation {
                     try await Task.sleep(for: .milliseconds(500))
                     continue
                 }
-                if privateWindow {
+                if privateWindow && session != nil {
                     try PageTranslation.check(await LanguageAvailability().status(from: source, to: target), privateWindow: true)
                 }
                 try await progress.batch(rows, generation: id) { rows, receive in
+                    guard let session else {
+                        for row in rows { await receive(row.id, "Fixture " + row.text) }
+                        return
+                    }
                     let requests = rows.map { TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id) }
                     for try await response in session.translate(batch: requests) {
                         try Task.checkCancellation()
@@ -213,11 +225,145 @@ extension Runtime {
         }
         return { [weak self] command in
             guard command == "translate_page", let self, visible(), let destination, let container = self.container else { return }
-            let translation = WindowPageTranslation()
-            self.translations[live]?.restore()
-            self.translations[live] = translation
-            translation.start(tab: tab, in: container, source: source, target: destination,
-                              privateWindow: self.isPrivateWindow, visible: visible)
+            self.beginPageTranslation(tab, container: container, source: source, target: destination, visible: visible)
         }
+    }
+}
+
+extension Notification.Name {
+    static let translationSiteRuleChanged = Notification.Name("AraratTranslationSiteRuleChanged")
+}
+
+extension PageTranslation.State {
+    var announcement: String {
+        switch self {
+        case .original: return "Showing original"
+        case .preparing: return "Preparing translation"
+        case .translating: return "Translating page"
+        case .translated: return "Page translated"
+        case .cancelled: return "Translation cancelled"
+        case .failed(.notInstalled, _): return "Translation languages are not installed"
+        case .failed(.unsupported, _): return "Translation unavailable for these languages"
+        case .failed(_, true): return "Page partially translated"
+        case .failed: return "Translation failed"
+        }
+    }
+}
+
+extension Runtime {
+    @objc func translationRulesChanged() {
+        refreshTranslationModels()
+        settings?.refreshSiteExceptions()
+    }
+
+    @objc func refreshTranslationModels() {
+        translationOfferKey = []
+        refreshTranslationOffer()
+    }
+
+    static func readableLanguage(_ source: Locale.Language, preferred: [String]) -> Bool {
+        preferred.contains {
+            let language = Locale.Language(identifier: $0)
+            return source.languageCode == language.languageCode && source.script == language.script
+        }
+    }
+
+    func beginPageTranslation(_ tab: any ARTabAPI, container: NSView, source: String,
+                              target: Locale.Language, visible: @escaping () -> Bool) {
+        guard visible() else { return }
+        let live = tab.liveId
+        let translation = WindowPageTranslation()
+        translations[live]?.restore()
+        translations[live] = translation
+        translation.progress.onChange = { [weak self] state in
+            guard let self, visible(), let sidebar = self.sidebar else { return }
+            NSAccessibility.post(element: sidebar, notification: .announcementRequested,
+                userInfo: [.announcement: state.announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            self.refreshTranslationOffer()
+        }
+        translation.start(tab: tab, in: container, source: source, target: target,
+                          privateWindow: isPrivateWindow, fixtureTranslation: fixtureTranslation(for: tab)?.fake == true, visible: visible)
+    }
+
+    func fixtureTranslation(for tab: any ARTabAPI) -> TranslationScreenCheck? {
+        let owner = root ?? self
+        guard owner.browserCheckMode == "screen-translation", let port = owner.promptFixturePort,
+              let url = URL(string: tab.url), url.scheme == "http", url.host == "127.0.0.1", url.port == Int(port), url.path == "/translation" else { return nil }
+        return owner.translationScreen
+    }
+
+    func refreshTranslationOffer() {
+        guard let sidebar else { return }
+        guard hasUsableHost, let host, let active = host.activeItemId(),
+              let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == active }),
+              let document = tab.translationDocument, let source = tab.translationSourceLanguage,
+              !source.isEmpty, source != "und", !tab.translationSuppressed,
+              !Self.readableLanguage(.init(identifier: source), preferred: Locale.preferredLanguages)
+        else {
+            translationOfferTask?.cancel()
+            translationOfferKey = []
+            translationTargets = []
+            sidebar.showTranslation([], status: nil)
+            return
+        }
+        let key = [tab.liveId, document, source, host.profileDirectory()]
+        if key != translationOfferKey {
+            translationOfferTask?.cancel()
+            translationOfferKey = key
+            translationTargets = []
+            sidebar.showTranslation([], status: nil)
+            let language = Locale.Language(identifier: source)
+            let fixture = fixtureTranslation(for: tab)
+            translationOfferTask = Task { [weak self] in
+                guard let self else { return }
+                var targets: [Locale.Language] = []
+                if let fixture, let target = fixture.target {
+                    targets = [target]
+                } else {
+                    let availability = LanguageAvailability()
+                    let supported = await availability.supportedLanguages.sorted {
+                        Self.translationLanguageName($0).localizedStandardCompare(Self.translationLanguageName($1)) == .orderedAscending
+                    }
+                    let preferred = Locale.preferredLanguages.map(Locale.Language.init(identifier:))
+                    for target in preferred + supported {
+                        guard !Task.isCancelled else { return }
+                        if targets.contains(where: { $0.languageCode == target.languageCode && $0.script == target.script }) { continue }
+                        let status = await availability.status(from: language, to: target)
+                        if (try? PageTranslation.check(status, privateWindow: self.isPrivateWindow)) != nil {
+                            if targets.isEmpty && !preferred.contains(target) { break }
+                            targets.append(target)
+                        }
+                    }
+                }
+                guard !Task.isCancelled, self.translationOfferKey == key, tab.translationDocument == document else { return }
+                self.translationTargets = targets
+                self.refreshTranslationOffer()
+            }
+            return
+        }
+        let visible = { [weak self, weak host, weak tab] in
+            self?.hasUsableHost == true && host?.activeItemId() == active && tab?.translationDocument == document
+        }
+        var actions: [(String, () -> Void)] = translationTargets.map { target in
+            ("Translate to " + Self.translationLanguageName(target), { [weak self] in
+                guard let self, visible(), let container = self.container else { return }
+                self.beginPageTranslation(tab, container: container, source: source, target: target, visible: visible)
+            })
+        }
+        let translation = translations[tab.liveId]
+        if translation?.isCurrentDocument == true, translation?.progress.canRestore == true {
+            actions.insert(("Show Original", { if visible() { translation?.restore() } }), at: 0)
+        }
+        if !actions.isEmpty, !isPrivateWindow {
+            actions.append(("Never offer for this site", { [weak self] in
+                guard visible(), self?.isPrivateWindow == false else { return }
+                _ = EngineSiteSettingsHost.shared.setSiteException(profile: host.profileDirectory(), origin: tab.url, kind: "translation", setting: .content("block"))
+            }))
+        }
+        sidebar.showTranslation(actions, status: translation?.progress.state.announcement)
+    }
+
+    static func translationLanguageName(_ language: Locale.Language) -> String {
+        Locale.current.localizedString(forIdentifier: language.minimalIdentifier) ?? language.minimalIdentifier
     }
 }

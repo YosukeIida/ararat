@@ -1,4 +1,5 @@
 #include "ararat/core/ararat_tab.h"
+#include "ararat/core/ararat_site_state.h"
 
 #include <algorithm>
 #include <memory>
@@ -376,6 +377,8 @@ class TabContentsObserver : public content::WebContentsObserver,
   }
   return translation_document_id_;
 }
+
+- (BOOL)translationSuppressed { return AraratTranslationSuppressed(contents_); }
 
 - (NSString*)translationSourceLanguage {
   return self.translationDocument && observer_ ? observer_->Language() : nil;

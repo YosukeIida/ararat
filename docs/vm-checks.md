@@ -479,3 +479,12 @@ unattended check.
 Run `uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>` on the built bundle. This checks display names, icon bytes, localized usage descriptions, and the branded resource IDs in the English and Japanese locale packs.
 
 For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch copy with fresh bundle IDs in the disposable VM. Register the copy with LaunchServices before launching so Notification Center can resolve the app name and icon. Use separate scratch profile and workspace paths and pass `--use-mock-keychain`. Leave `SystemNotifications` enabled. Capture `usernoted` with `log stream --level info --predicate 'process == "usernoted"'`, then run `bash macos/scripts/check-notification-permission-log.sh <log> <test app bundle ID>`. Capture the single banner with the Ararat name and icon, then dismiss it without granting permission.
+
+## Page translation
+
+Disconnect the guest's network adapter and run
+`macos/scripts/check-translation-screen.sh /path/to/Ararat.app/Contents/MacOS/Ararat`
+from its logged-in GUI session. The guest serves its own HTTP fixture over loopback.
+The JSON result names the installed Apple language pair or the fixture translator,
+lists the screenshots, and reports whether the private URL marker appeared in
+the scratch Chromium profile or workspace database.

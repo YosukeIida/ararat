@@ -113,6 +113,7 @@ typedef struct {
 @end
 
 @protocol ARTabAPI <ARCheckPageAPI>
+@property(nonatomic, readonly) BOOL translationSuppressed;
 @property(nonatomic, readonly, nullable) NSString* translationDocument;
 @property(nonatomic, readonly, nullable) NSString* translationSourceLanguage;
 - (void)beginTranslation:(NSString*)generation document:(NSString*)document source:(NSString*)source

@@ -221,6 +221,8 @@ func theSpacesRowsPutCountsAndKeycapsInTrailingColumnsOnATile() async throws {
 private final class MockFixSiteHost: SiteSettingsHost {
     var exceptions: [SiteException]
     init(exceptions: [SiteException]) { self.exceptions = exceptions }
+    var translationRules: [TranslationSiteRule] = []
+    func translationSiteRules() -> [TranslationSiteRule] { translationRules }
     func siteExceptions() -> [SiteException] { exceptions }
     func setSiteException(profile: String, origin: String, kind: String,
                           setting: SiteState.PermissionSetting?) -> Bool { true }

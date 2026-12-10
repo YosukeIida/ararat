@@ -1,0 +1,135 @@
+import AppKit
+import AraratEngineAPI
+import AraratKit
+import AraratUI
+import Translation
+
+@MainActor
+final class TranslationScreenCheck {
+    var source = ""
+    var target: Locale.Language?
+    var fake = false
+    var busy = false
+    var images: [String: String] = [:]
+    var rules: [TranslationSiteRule] = []
+    let privateMarker = ProcessInfo.processInfo.environment["ARARAT_TRANSLATION_PRIVATE_MARKER"] ?? UUID().uuidString
+
+    func choosePair() async {
+        let availability = LanguageAvailability()
+        let supported = await availability.supportedLanguages
+        let preferred = Locale.preferredLanguages.map(Locale.Language.init(identifier:))
+        let sources = supported.filter { !Runtime.readableLanguage($0, preferred: Locale.preferredLanguages) }
+        for from in sources {
+            for to in preferred + supported {
+                if from.languageCode == to.languageCode && from.script == to.script { continue }
+                guard await availability.status(from: from, to: to) == .installed else { continue }
+                source = from.minimalIdentifier
+                target = to
+                return
+            }
+        }
+        source = (sources.first ?? ["fr", "ja", "de", "en", "es"].map(Locale.Language.init(identifier:)).first {
+            !Runtime.readableLanguage($0, preferred: Locale.preferredLanguages)
+        })?.minimalIdentifier ?? "eo"
+        target = preferred.first ?? Locale.Language(identifier: "en")
+        fake = true
+    }
+
+    func select(_ prefix: String, sidebar: SidebarView, privateWindow: Bool) -> Bool {
+        guard !sidebar.translationButton.isHidden, sidebar.translationButton.window != nil else { return false }
+        var selected = false
+        let timer = Timer(timeInterval: 0.1, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard let menu = sidebar.translationMenu else { return }
+                timer.invalidate()
+                if let index = menu.items.firstIndex(where: { $0.title.hasPrefix(prefix) }),
+                   menu.items.contains(where: { $0.title == "Never offer for this site" }) == !privateWindow {
+                    menu.performActionForItem(at: index)
+                    selected = true
+                }
+                menu.cancelTracking()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .eventTracking)
+        sidebar.translationButton.performClick(nil)
+        timer.invalidate()
+        return selected
+    }
+}
+
+extension Runtime {
+    func translationScreenTick(_ host: any ARWindowHostAPI) {
+        if translationScreen == nil {
+            let check = TranslationScreenCheck()
+            translationScreen = check
+            Task { await check.choosePair() }
+        }
+        guard let check = translationScreen, !check.busy, check.target != nil, let port = promptFixturePort else { return }
+        let url = "http://127.0.0.1:\(port)/translation?lang=\(check.source)"
+        let child = children.first { $0.isPrivateWindow && $0.hasUsableHost }
+        let current = browserCheckPhase >= 6 ? child : self
+        let pageHost = current?.host
+        let tab = (pageHost?.tabs() as? [any ARTabAPI])?.first { $0.itemId == pageHost?.activeItemId() }
+        let evidence: [String: Any] = ["screen": "translation", "translator": check.fake ? "fixture" : "Apple installed",
+                                       "source": check.source, "target": check.target!.minimalIdentifier,
+                                       "images": check.images, "phase": browserCheckPhase]
+        func fail(_ reason: String) {
+            finishBrowserCheck(ok: false, values: evidence.merging(["error": reason]) { _, new in new })
+        }
+        switch browserCheckPhase {
+        case 0:
+            guard let row = sliceRows.first, row.url != nil, host.window().isKeyWindow else { return }
+            selectCheckSeed(row)
+            browserCheckSeedID = row.id
+            browserCheckPhase = 1
+        case 1:
+            guard host.activeItemId() == browserCheckSeedID, tab?.isLoading == false else { return }
+            check.rules = EngineSiteSettingsHost.shared.translationSiteRules()
+            host.checkNavigate(url, disposition: "current")
+            browserCheckPhase = 2
+        case 2, 7:
+            guard tab?.title == "translation-ready", let sidebar = current?.sidebar,
+                  !sidebar.translationButton.isHidden, pageHost?.window().isKeyWindow == true else { return }
+            check.busy = true
+            let selected = check.select("Translate to ", sidebar: sidebar, privateWindow: browserCheckPhase == 7)
+            check.busy = false
+            guard selected else { fail("translation menu"); return }
+            browserCheckPhase += 1
+        case 3, 8:
+            guard tab?.title == "translation-drawn", let pageHost, let tab else { return }
+            guard let screenshot = promptScreenScreenshot(pageHost.window(), name: "translation-\(browserCheckPhase)") else {
+                fail("translated page capture"); return
+            }
+            check.images["translated-\(browserCheckPhase)"] = screenshot
+            pageHost.checkNavigate(tab.url + "#follow", disposition: "current")
+            browserCheckPhase += 1
+        case 4, 9:
+            guard tab?.title == "translation-below", let sidebar = current?.sidebar else { return }
+            check.busy = true
+            let selected = check.select("Show Original", sidebar: sidebar, privateWindow: browserCheckPhase == 9)
+            check.busy = false
+            guard selected else { fail("restore menu"); return }
+            browserCheckPhase += 1
+        case 5:
+            guard tab?.title == "translation-restored" else { return }
+            guard let capture = promptScreenScreenshot(host.window(), name: "translation-original") else { fail("restored page capture"); return }
+            check.images["original"] = capture
+            host.checkCreateIncognito()
+            browserCheckPhase = 6
+        case 6:
+            guard let child, let pageHost, tab != nil, child.isPrivateWindow, pageHost.isPrivateWindow() else { return }
+            pageHost.window().makeKeyAndOrderFront(nil)
+            pageHost.checkNavigate(url + "&private=" + check.privateMarker, disposition: "current")
+            browserCheckPhase = 7
+        case 10:
+            guard tab?.title == "translation-restored", let pageHost else { return }
+            pageHost.close()
+            browserCheckPhase = 11
+        case 11:
+            guard child == nil else { return }
+            let rulesUnchanged = Set(check.rules) == Set(EngineSiteSettingsHost.shared.translationSiteRules())
+            finishBrowserCheck(ok: rulesUnchanged, values: evidence.merging(["private_rules_unchanged": rulesUnchanged]) { _, new in new })
+        default: break
+        }
+    }
+}

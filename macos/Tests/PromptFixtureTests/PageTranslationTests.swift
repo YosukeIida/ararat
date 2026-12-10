@@ -71,3 +71,11 @@ struct PageTranslationTests {
         #expect(page.state == .cancelled)
     }
 }
+
+extension PageTranslationTests {
+    @Test func readableLanguagesIncludeSecondaryPreferencesAndDistinguishScripts() {
+        #expect(Runtime.readableLanguage(.init(identifier: "fr-CA"), preferred: ["en", "fr-FR"]))
+        #expect(!Runtime.readableLanguage(.init(identifier: "zh-Hant"), preferred: ["zh-Hans"]))
+        #expect(!Runtime.readableLanguage(.init(identifier: "de"), preferred: []))
+    }
+}

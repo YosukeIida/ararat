@@ -270,3 +270,11 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 ビルド済みバンドルに対し，`uv run --script macos/scripts/check-bundle-branding.py <Ararat.app> <Chromium out/Ararat>`を実行する．表示名，アイコンの内容，ローカライズ済みの権限説明と，英語・日本語のlocale packにある対象のリソースIDを確認する．
 
 初回起動を調べるときは，使い捨てVMで未使用のGUIアカウントか，新しいbundle IDを割り当ててアドホック署名した検査用コピーを使う．通知センターがアプリ名とアイコンを取得できるよう，コピーは起動前にLaunchServicesに登録する．プロファイルとワークスペースには別々の一時パスを指定し，`--use-mock-keychain`を渡す．`SystemNotifications`は有効にする．`log stream --level info --predicate 'process == "usernoted"'`で記録し，`bash macos/scripts/check-notification-permission-log.sh <ログ> <検査用bundle ID>`を実行する．Araratの名前とアイコンが付いた許可バナー1件を撮影し，許可を与えずに閉じる．
+
+## ページ翻訳
+
+ゲストのネットワークアダプターを切断し、ログイン中のGUIセッションから
+`macos/scripts/check-translation-screen.sh /path/to/Ararat.app/Contents/MacOS/Ararat`
+を実行する。検査ページはゲスト内のループバックHTTPサーバーが配信する。
+結果のJSONには、使用した翻訳器（導入済みのApple言語対または模擬翻訳器）、
+スクリーンショットのパス、プライベートページの識別子が一時プロファイルやワークスペースDBに残ったかを記録する。

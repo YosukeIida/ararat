@@ -195,6 +195,8 @@ public final class SettingsWindowController: NSWindowController {
         model.hotKeyCenter = center
     }
 
+    public func refreshSiteExceptions() { model.refreshSiteExceptions() }
+
     /// U27w: the engine side of the Websites pane. The app hands in the AraratHostAPI bridge (the
     /// model tests hand in a fake) and the handler that pushes a written record into Chromium's
     /// profiles, so the pane and the engine never disagree about the seven defaults.
