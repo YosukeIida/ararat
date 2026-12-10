@@ -5,13 +5,14 @@ import Testing
 @Test func pictureInPictureProbeRequiresMatchingWindowAndOpener() {
     let row: [String: Any] = [kCGWindowOwnerPID as String: Int32(123), kCGWindowNumber as String: 4,
                               kCGWindowBounds as String: ["X": 20, "Y": 40, "Width": 420, "Height": 280], kCGWindowLayer as String: 3]
-    let video: [String: Any] = ["window_number": 4, "document": false, "widget": "PictureInPictureWindow", "opener": "video-tab"]
+    let video: [String: Any] = ["window_number": 4, "document": false, "widget": "AraratVideoOverlayWindow", "opener": "video-tab"]
     func matches(_ probe: [String: Any], document: Bool = false, pid: Int32 = 123,
                  windows: [[String: Any]]? = nil, screen: CGRect = CGRect(x: 0, y: 0, width: 800, height: 600)) -> Bool {
         PictureInPictureCheck.window(probe: probe, opener: "video-tab", document: document,
                                      windows: windows ?? [row], pid: pid, screen: screen) != nil
     }
     #expect(matches(video))
+    #expect(!matches(video.merging(["widget": "PictureInPictureWindow"]) { _, new in new }))
     #expect(!matches(video, pid: 124))
     #expect(!matches(video.merging(["opener": "another-tab"]) { _, new in new }))
     #expect(!matches(video.merging(["window_number": 5]) { _, new in new }))

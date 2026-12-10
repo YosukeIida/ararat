@@ -17,4 +17,4 @@ ffmpeg -nostdin -v error \
   -an -c:v libvpx-vp9 -b:v 24k video-only.webm
 ```
 
-Set `ARARAT_PIP_VARIANT=av` or `video-only` for the screen check. The first click starts inline playback. After sampling the inline clock for at least two seconds, the check sends a second click to request PiP. Both variants use the same playback, pixel and window checks.
+Set `ARARAT_PIP_VARIANT=av` or `video-only` for the screen check. The first click starts inline playback. After two seconds of inline playback, a click opens a foreground tab. With Automatic picture-in-picture set to Allow in the isolated profile, the video-only case expects zero PiP entries and exits. The audio/video case expects one entry on departure and one exit on return. Its VM result is pending the guest audio fix. Both cases then request manual PiP, check moving frames and playback controls, minimize and restore the same window, and use Back to Tab to return keyboard input to the opener. The final phase opens and closes a Document PiP window.

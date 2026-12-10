@@ -1,5 +1,6 @@
 import AppKit
 import AraratEngineAPI
+import AraratKit
 import os
 
 enum PictureInPictureCheck {
@@ -18,7 +19,7 @@ enum PictureInPictureCheck {
         guard probe["opener"] as? String == opener, probe["document"] as? Bool == document,
               let number = probe["window_number"] as? Int, number > 0,
               document ? probe["frame"] as? String == "DocumentPipFrameView"
-                       : probe["widget"] as? String == "PictureInPictureWindow",
+                       : probe["widget"] as? String == "AraratVideoOverlayWindow",
               floating.count == 1, let row = floating.first, row[kCGWindowNumber as String] as? Int == number,
               let bounds = row[kCGWindowBounds as String] as? NSDictionary,
               let rect = CGRect(dictionaryRepresentation: bounds), !rect.isEmpty, screen.contains(rect) else { return nil }
@@ -69,8 +70,10 @@ extension Runtime {
             return
         }
         step("waiting for active seed tab")
-        guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == browserCheckSeedID }),
-              host.activeItemId() == browserCheckSeedID else { return }
+        guard let tabs = host.tabs() as? [any ARTabAPI],
+              let tab = tabs.first(where: { $0.itemId == browserCheckSeedID }) else { return }
+        let onSeed = host.activeItemId() == browserCheckSeedID
+        if browserCheckPhase < 9 && !onSeed { return }
         let variant = ProcessInfo.processInfo.environment["ARARAT_PIP_VARIANT"]
         var fixture = URL(fileURLWithPath: path)
         if let variant {
@@ -177,9 +180,54 @@ extension Runtime {
             }
             return true
         }
+        func checkVideoControls() -> Bool {
+            guard let number = probe["window_number"] as? Int,
+                  let window = NSApp.windows.first(where: { $0.windowNumber == number }),
+                  let top = NSScreen.screens.first?.frame.maxY else { return false }
+            let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
+            let point = CGPoint(x: center.x, y: top - center.y)
+            guard NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == number else { return false }
+            switch pipResults["controls_step"] as? String {
+            case nil:
+                guard let move = WindowDragCheckState.mouseEvent(.mouseMoved, at: point) else { return false }
+                CheckWindowWait.postHID(move)
+                pipResults["controls_step"] = "pause"
+            case "pause", "resume":
+                guard let down = WindowDragCheckState.mouseEvent(.leftMouseDown, at: point),
+                      let up = WindowDragCheckState.mouseEvent(.leftMouseUp, at: point) else { return false }
+                CheckWindowWait.postHID(down)
+                CheckWindowWait.postHID(up)
+                pipResults["controls_step"] = pipResults["controls_step"] as? String == "pause" ? "wait-paused" : "wait-playing"
+            case "wait-paused", "wait-playing":
+                let paused = pipResults["controls_step"] as? String == "wait-paused"
+                guard browserCheckAttempts.isMultiple(of: 5) else { return false }
+                tab.checkPipPlayback { [weak self] json in
+                    guard let self, self.browserCheckPhase == 3,
+                          self.pipResults["controls_step"] as? String == (paused ? "wait-paused" : "wait-playing"),
+                          let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                          sample["in_pip"] as? Bool == true, sample["paused"] as? Bool == paused else { return }
+                    self.pipResults[paused ? "controls_paused" : "controls_resumed"] = sample
+                    self.pipResults["controls_step"] = paused ? "resume" : "done"
+                }
+            case "done": return true
+            default: return false
+            }
+            return false
+        }
         func closed(_ name: String) -> Bool {
             guard let observation = pipResults[name] as? [String: Any], let number = observation["window_number"] as? Int else { return false }
             return probe.isEmpty && !windows.contains { $0[kCGWindowNumber as String] as? Int == number }
+        }
+        let away = tabs.contains { $0.itemId != nil && $0.itemId == host.activeItemId() && $0.url == url + "#pip-away" }
+        func overlayInput(_ screenPoint: CGPoint, in window: NSWindow, hover: Bool = false) -> Bool {
+            guard let top = NSScreen.screens.first?.frame.maxY,
+                  NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
+            let point = CGPoint(x: screenPoint.x, y: top - screenPoint.y)
+            let types: [CGEventType] = hover ? [.mouseMoved] : [.leftMouseDown, .leftMouseUp]
+            let events = types.compactMap { WindowDragCheckState.mouseEvent($0, at: point) }
+            guard events.count == types.count else { return false }
+            events.forEach(CheckWindowWait.postHID)
+            return true
         }
         func typeKey(_ code: CGKeyCode, text: String? = nil) -> Bool {
             step("sending key \(code): active=\(NSApp.isActive) key=\(String(describing: NSApp.keyWindow?.windowNumber)) probe=\(probe)")
@@ -196,6 +244,12 @@ extension Runtime {
             let inline = variant != nil && pipResults["pip_requested"] == nil
             let prefix = inline ? "inline" : "playback"
             if inline, pipResults["inline_elapsed"] != nil, tab.title == "video-inline-playing" {
+                if pipResults["auto_checked"] == nil {
+                    EngineSiteSettingsHost.apply(.board.replacing(.autoPictureInPicture, with: .allow))
+                    guard clickButton(y: 120) else { return }
+                    browserCheckPhase = 9
+                    return
+                }
                 if clickButton(y: 24) { pipResults["pip_requested"] = true }
                 return
             }
@@ -224,9 +278,11 @@ extension Runtime {
                     self.pipResults["\(prefix)_latest"] = sample
                 }
             }
-            guard !inline, variant == nil || pipResults["playback_first"] != nil, tab.title == "video-playing", capture("video", document: false), clickButton(y: 24) else { return }
+            guard !inline, variant == nil || pipResults["playback_first"] != nil, tab.title == "video-playing", capture("video", document: false), checkVideoControls(), clickButton(y: 120) else { return }
+            browserCheckPhase = 11
+            return
         case 4:
-            guard tab.title == "video-closed", closed("video"), clickButton(y: 72) else { return }
+            guard tab.title == "opener-typed", closed("video"), clickButton(y: 72) else { return }
         case 5:
             guard probe["opener"] as? String == tab.liveId, probe["document"] as? Bool == true else { return }
             if pipDocumentDeadline == nil { pipDocumentDeadline = Date().addingTimeInterval(5) }
@@ -242,6 +298,90 @@ extension Runtime {
         case 8:
             guard tab.title == "document-closed", closed("document") else { return }
             finishBrowserCheck(ok: true, values: pipResults)
+            return
+        case 9:
+            guard away else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if pipResults["away_at"] == nil { pipResults["away_at"] = now }
+            if variant == "av" {
+                guard probe["widget"] as? String == "AraratVideoOverlayWindow",
+                      probe["opener"] as? String == tab.liveId else { return }
+                pipResults["automatic"] = probe
+            } else {
+                guard probe.isEmpty else {
+                    finishBrowserCheck(ok: false, values: ["error": "silent video entered automatic PiP"])
+                    return
+                }
+                guard now - (pipResults["away_at"] as? Double ?? now) >= 6 else { return }
+            }
+            guard browserCheckAttempts.isMultiple(of: 5),
+                  let seed = sliceRows.first(where: { $0.id == browserCheckSeedID }) else { return }
+            tab.checkPipPlayback { [weak self] json in
+                guard let self, self.browserCheckPhase == 9,
+                      let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                      sample["paused"] as? Bool == false, sample["in_pip"] as? Bool == (variant == "av"),
+                      sample["entries"] as? Int == (variant == "av" ? 1 : 0), sample["exits"] as? Int == 0,
+                      variant == "av" || sample["visibility"] as? String == "hidden" else { return }
+                self.pipResults["away_playback"] = sample
+                self.browserCheckPhase = 10
+                self.selectCheckSeed(seed)
+            }
+            return
+        case 10:
+            guard onSeed, probe.isEmpty, browserCheckAttempts.isMultiple(of: 5) else { return }
+            tab.checkPipPlayback { [weak self] json in
+                guard let self, self.browserCheckPhase == 10,
+                      let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                      sample["visibility"] as? String == "visible", sample["paused"] as? Bool == false,
+                      sample["entries"] as? Int == (variant == "av" ? 1 : 0),
+                      sample["exits"] as? Int == (variant == "av" ? 1 : 0) else { return }
+                self.pipResults["auto_checked"] = sample
+                self.browserCheckPhase = 3
+            }
+            return
+        case 11...16:
+            guard away, let video = pipResults["video"] as? [String: Any],
+                  let number = video["window_number"] as? Int, probe["window_number"] as? Int == number,
+                  probe["opener"] as? String == tab.liveId,
+                  let window = NSApp.windows.first(where: { $0.windowNumber == number }),
+                  let screen = window.screen else { return }
+            let frame = window.frame
+            switch browserCheckPhase {
+            case 11, 12:
+                guard overlayInput(CGPoint(x: frame.maxX - 120, y: frame.maxY - 20), in: window,
+                                   hover: browserCheckPhase == 11) else { return }
+                pipResults["before_minimize"] = NSStringFromRect(frame)
+            case 13:
+                let edge = frame.intersection(screen.frame)
+                guard edge.width > 0, edge.width <= 51,
+                      overlayInput(CGPoint(x: edge.midX, y: edge.midY), in: window) else { return }
+                pipResults["tucked"] = NSStringFromRect(frame)
+            case 14:
+                guard NSStringFromRect(frame) == pipResults["before_minimize"] as? String else { return }
+                guard browserCheckAttempts.isMultiple(of: 5) else { return }
+                tab.checkPipPlayback { [weak self] json in
+                    guard let self, self.browserCheckPhase == 14,
+                          let sample = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+                          sample["in_pip"] as? Bool == true, sample["paused"] as? Bool == false,
+                          let resumed = self.pipResults["controls_resumed"] as? [String: Any],
+                          let previous = resumed["frames"] as? Int, let frames = sample["frames"] as? Int,
+                          frames > previous else { return }
+                    self.pipResults["restored"] = NSStringFromRect(frame)
+                    self.browserCheckPhase = 15
+                }
+                return
+            default:
+                guard overlayInput(CGPoint(x: frame.minX + 56, y: frame.maxY - 20), in: window,
+                                   hover: browserCheckPhase == 15) else { return }
+            }
+        case 17:
+            guard onSeed, tab.view?.window?.isKeyWindow == true, closed("video"), tab.title == "video-closed" else { return }
+            guard let keys = SettingsATCInput.events(code: 7, text: "x") else { return }
+            keys.forEach(CheckWindowWait.postHID)
+        case 18:
+            guard onSeed, tab.title == "opener-typed", tab.view?.window?.isKeyWindow == true else { return }
+            pipResults["back_to_tab"] = tab.liveId
+            browserCheckPhase = 4
             return
         default:
             finishBrowserCheck(ok: false, values: ["error": "unknown PiP phase"])

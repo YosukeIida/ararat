@@ -197,7 +197,7 @@ public final class SettingsWindowController: NSWindowController {
 
     /// U27w: the engine side of the Websites pane. The app hands in the AraratHostAPI bridge (the
     /// model tests hand in a fake) and the handler that pushes a written record into Chromium's
-    /// profiles, so the pane and the engine never disagree about the seven defaults.
+    /// profiles, so the pane and the engine never disagree about the eight defaults.
     public func setSiteSettings(host: SiteSettingsHost, defaultsApplied: @escaping (SiteDefaults) -> Void) {
         model.siteHost = host
         model.siteDefaultsApplied = defaultsApplied

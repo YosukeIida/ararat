@@ -4,7 +4,7 @@ import Testing
 @testable import AraratUI
 
 // U27w: Settings › Websites. The engine is the source of the site rows and the core is the
-// source of the seven defaults, so these tests drive a fake host for the engine calls and a real
+// source of the eight defaults, so these tests drive a fake host for the engine calls and a real
 // workspace adapter for the record, as the envelope asks (summary text, merge across profiles,
 // the page's rows, reset and clear through a fake host).
 
@@ -116,15 +116,15 @@ func theSiteRowsMergeProfilesAndTheirSummaryNamesTheProfile() throws {
     #expect(model.siteRows.count == 1 && Array(model.siteRows[0].settings.keys) == [.sound])
 }
 
-// W1: the seven defaults, their built-in values, and the choices each kind's menu offers. Pop-ups
+// W1: the eight defaults, their built-in values, and the choices each kind's menu offers. Pop-ups
 // and sound take only Allow and Block, because Chromium's registry lists no Ask for them.
 @Test @MainActor
-func theSevenDefaultsCarryTheBoardsValuesAndTheirOwnChoices() {
+func theEightDefaultsCarryTheBoardsValuesAndTheirOwnChoices() {
     let defaults = SiteDefaults.board
     #expect(SitePermissionKind.allCases.map { $0.title } ==
-        ["Camera", "Microphone", "Location", "Notifications", "Pop-up windows", "Automatic downloads", "Sound"])
+        ["Camera", "Microphone", "Location", "Notifications", "Pop-up windows", "Automatic downloads", "Sound", "Automatic picture-in-picture when leaving a video tab"])
     #expect(SitePermissionKind.allCases.map { defaults.value(for: $0) } ==
-        [.ask, .ask, .ask, .ask, .block, .ask, .allow])
+        [.ask, .ask, .ask, .ask, .block, .ask, .allow, .ask])
     // A defaults menu offers only the values Chromium accepts as a default for that kind (Allow
     // is refused for the camera and the microphone; pop-ups and sound take no Ask), while a site
     // page's exceptions keep Ask/Allow/Block.
@@ -147,9 +147,9 @@ func theSevenDefaultsCarryTheBoardsValuesAndTheirOwnChoices() {
     #expect(SitePermissionKind.sound.builtInDefault == .allow)
     #expect(defaults.engineRequest == [
         "media-stream-camera": "ask", "media-stream-mic": "ask", "geolocation": "ask",
-        "notifications": "ask", "popups": "block", "automatic-downloads": "ask", "sound": "allow",
+        "notifications": "ask", "popups": "block", "automatic-downloads": "ask", "sound": "allow", "auto-picture-in-picture": "ask",
     ])
-    // Replacing one kind leaves the other six alone.
+    // Replacing one kind leaves the other seven alone.
     let changed = defaults.replacing(.notifications, with: .block)
     #expect(changed.notifications == .block && changed.camera == .ask && changed.sound == .allow)
 }
@@ -206,7 +206,7 @@ func theSitePageRowsResetAndClearWriteThroughTheHost() throws {
 // engine, a reopened window reads it back from the core, and a site row appears from the host's
 // list in the pane's markers.
 @Test @MainActor
-func theDefaultsWriteTheCoreRecordAndThePaneDrawsTheSevenRows() async throws {
+func theDefaultsWriteTheCoreRecordAndThePaneDrawsTheEightRows() async throws {
     _ = NSApplication.shared
     let directory = try testTemporaryDirectory()
     let adapter = WorkspaceAdapter(windowID: "u27w-defaults")
@@ -242,7 +242,7 @@ func theDefaultsWriteTheCoreRecordAndThePaneDrawsTheSevenRows() async throws {
     reopened.setSiteDefault(.camera, .allow)
     #expect(reopened.siteDefaults == beforeRefusal)
 
-    // The pane draws the seven defaults with their menus, both group cards, and the empty state.
+    // The pane draws the eight defaults with their menus, both group cards, and the empty state.
     reopened.siteHost = FakeSiteSettingsHost()
     reopened.refreshSiteExceptions()
     reopened.navigate(.websites)
@@ -258,7 +258,7 @@ func theDefaultsWriteTheCoreRecordAndThePaneDrawsTheSevenRows() async throws {
         } && probe.marker(SettingsModel.websitesEmptyMarker) != nil
     }
     let rowFrames = SitePermissionKind.allCases.compactMap { probe.marker(SettingsModel.rowMarker(SettingsModel.websiteRowID($0))) }
-    #expect(rowFrames.count == 7)
+    #expect(rowFrames.count == SitePermissionKind.allCases.count)
     #expect(zip(rowFrames, rowFrames.dropFirst()).allSatisfy { first, second in first.maxY <= second.minY + 1 }, "the board's order, top down")
     #expect(probe.marker(SettingsModel.rowMarker(SettingsModel.websitesDefaultsCardID)) != nil)
     #expect(probe.marker(SettingsModel.rowMarker(SettingsModel.websitesSitesCardID)) != nil)

@@ -7,6 +7,7 @@ button { display: block; width: 240px; height: 48px }
 </style>
 <button id="openVideo">Open video PiP</button>
 <button id="openDocument">Open Document PiP</button>
+<button id="openTab">Open foreground tab</button>
 <video controls playsinline loop></video>
 <script>
 const video = document.querySelector('video')
@@ -26,7 +27,16 @@ if (params.has('live')) {
 }
 if (params.has('handler')) navigator.mediaSession.setActionHandler('enterpictureinpicture', () => video.requestPictureInPicture())
 video.onloadedmetadata = () => document.title = 'pip-ready'
-video.onleavepictureinpicture = () => document.title = 'video-closed'
+openTab.onclick = () => window.open(location.href.split('#')[0] + '#pip-away', '_blank', 'noopener')
+document.addEventListener('keydown', event => {
+  if (event.key === 'x' && document.title === 'video-closed') document.title = 'opener-typed'
+})
+let entries = 0, exits = 0
+video.onenterpictureinpicture = () => video.dataset.entries = ++entries
+video.onleavepictureinpicture = () => {
+  video.dataset.exits = ++exits
+  document.title = video.dataset.manual ? 'video-closed' : 'video-inline-playing'
+}
 openVideo.onclick = async () => {
   try {
     if (document.pictureInPictureElement) return await document.exitPictureInPicture()
@@ -39,6 +49,7 @@ openVideo.onclick = async () => {
         return
       }
     }
+    video.dataset.manual = 'true'
     performance.mark('pip-entry-requested')
     document.title = 'video-pip-requested'
     await video.requestPictureInPicture()

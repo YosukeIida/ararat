@@ -457,7 +457,7 @@ public final class SettingsCheckProbe: NSObject {
 
     // MARK: U27w, the Websites pane
 
-    /// The seven defaults the pane draws, read from the core, and the same setter its menus call.
+    /// The eight defaults the pane draws, read from the core, and the same setter its menus call.
     public var siteDefaults: SiteDefaults { model.siteDefaults }
     public func setSiteDefault(_ kind: SitePermissionKind, _ value: SitePermissionValue) { model.setSiteDefault(kind, value) }
     /// The engine is the source of the site rows: the check re-reads the list through the same

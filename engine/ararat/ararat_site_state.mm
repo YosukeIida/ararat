@@ -104,9 +104,13 @@ NSString* Source(content_settings::SettingSource source) {
 
 class SiteUI : public PageInfoUI {
  public:
+  SiteUI(HostContentSettingsMap* map, GURL site) : map_(map), site_(std::move(site)) {}
   void SetPermissionInfo(const PermissionInfoList& permissions,
                          ChosenObjectInfoList) override;
   std::vector<PageInfo::PermissionInfo> rows;
+ private:
+  scoped_refptr<HostContentSettingsMap> map_;
+  GURL site_;
 };
 
 class SiteState : public content::WebContentsObserver,
@@ -181,7 +185,7 @@ class SiteState : public content::WebContentsObserver,
                 url.SchemeIs(dom_distiller::kDomDistillerScheme) ||
                 (url.SchemeIs(url::kAboutScheme) && url.spec() != url::kAboutBlankURL);
     if (internal_) return;
-    ui_ = std::make_unique<SiteUI>();
+    ui_ = std::make_unique<SiteUI>(map_.get(), url);
     presenter_ = std::make_unique<PageInfo>(
         std::make_unique<ChromePageInfoDelegate>(contents), contents,
         contents->GetLastCommittedURL());
@@ -250,6 +254,17 @@ class SiteState : public content::WebContentsObserver,
 void SiteUI::SetPermissionInfo(const PermissionInfoList& permissions,
                                ChosenObjectInfoList) {
   rows = permissions;
+  const auto type = ContentSettingsType::AUTO_PICTURE_IN_PICTURE;
+  if (!site_.SchemeIs(url::kHttpsScheme) ||
+      std::ranges::any_of(rows, [type](const auto& row) { return row.type == type; })) return;
+  content_settings::SettingInfo metadata;
+  auto value = map_->GetPermissionSetting(site_, site_, type, &metadata);
+  auto& row = rows.emplace_back();
+  row.type = type;
+  row.source = metadata.source;
+  row.default_setting = map_->GetDefaultPermissionSetting(type, nullptr);
+  if (metadata.primary_pattern != ContentSettingsPattern::Wildcard() ||
+      metadata.secondary_pattern != ContentSettingsPattern::Wildcard()) row.setting = value;
 }
 
 NSDictionary* SiteState::Snapshot() {

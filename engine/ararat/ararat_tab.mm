@@ -403,6 +403,7 @@ class TabContentsObserver : public content::WebContentsObserver,
         if (!v) return '';
         return JSON.stringify({title: document.title, visibility: document.visibilityState,
           in_pip: document.pictureInPictureElement === v, start: v.dataset.pipStart,
+          entries: Number(v.dataset.entries || 0), exits: Number(v.dataset.exits || 0),
           time: v.currentTime, duration: v.duration, timeupdates: Number(v.dataset.pipUpdates || 0),
           last_update_time: v.dataset.pipUpdateTime, last_update_in_pip: v.dataset.pipUpdateInPip,
           paused: v.paused, ended: v.ended,

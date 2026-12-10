@@ -175,7 +175,7 @@ enum SettingsRegistry {
 
     static func shortcutsRows(_ model: SettingsModel) -> [SettingsModel.Row] { model.shortcuts }
 
-    /// U27w: the seven defaults ("For every site"), then each site Chromium lists with its own
+    /// U27w: the eight defaults ("For every site"), then each site Chromium lists with its own
     /// settings, so the search reaches both and Return opens the site's page.
     static func websitesRows(_ model: SettingsModel) -> [SettingsModel.Row] {
         var rows = SitePermissionKind.allCases.map { kind in

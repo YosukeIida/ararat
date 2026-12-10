@@ -513,6 +513,10 @@ impl WorkspaceStore {
         self.workspace.lock().unwrap().recent_space_for_profile(&window_id, &profile.into()).map(str::to_owned)
     }
 
+    pub fn item_space(&self, item_id: String) -> Option<String> {
+        self.workspace.lock().unwrap().space_of(&item_id).map(|space| space.id.clone())
+    }
+
     pub fn item_profile(&self, item_id: String) -> Option<Profile> {
         self.workspace.lock().unwrap().item_profile(&item_id).cloned().map(Into::into)
     }
@@ -932,7 +936,7 @@ impl WorkspaceStore {
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
-    // U27w W1: the Websites pane's seven defaults, the same synced settings record. The pane
+    // U27w W1: the Websites pane's eight defaults, the same synced settings record. The pane
     // writes one kind at a time as the whole record; the app pushes the record into Chromium. A
     // value the kind cannot take as a default is refused here (the record's parse refuses it too),
     // so Chromium never keeps a different default from the one the pane shows.
@@ -1398,7 +1402,7 @@ impl From<SitePermissionValue> for ararat_core::model::SitePermissionValue {
     }
 }
 
-/// U27w W1: the Websites pane's seven defaults, one synced settings record in the board's order.
+/// U27w W1: the Websites pane's eight defaults, one synced settings record in the board's order.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SiteDefaults {
     pub camera: SitePermissionValue,
@@ -1408,19 +1412,20 @@ pub struct SiteDefaults {
     pub popups: SitePermissionValue,
     pub automatic_downloads: SitePermissionValue,
     pub sound: SitePermissionValue,
+    pub auto_picture_in_picture: SitePermissionValue,
 }
 impl From<ararat_core::model::SiteDefaults> for SiteDefaults {
     fn from(value: ararat_core::model::SiteDefaults) -> Self {
         Self { camera: value.camera.into(), microphone: value.microphone.into(), location: value.location.into(),
             notifications: value.notifications.into(), popups: value.popups.into(),
-            automatic_downloads: value.automatic_downloads.into(), sound: value.sound.into() }
+            automatic_downloads: value.automatic_downloads.into(), sound: value.sound.into(), auto_picture_in_picture: value.auto_picture_in_picture.into() }
     }
 }
 impl From<SiteDefaults> for ararat_core::model::SiteDefaults {
     fn from(value: SiteDefaults) -> Self {
         Self { camera: value.camera.into(), microphone: value.microphone.into(), location: value.location.into(),
             notifications: value.notifications.into(), popups: value.popups.into(),
-            automatic_downloads: value.automatic_downloads.into(), sound: value.sound.into() }
+            automatic_downloads: value.automatic_downloads.into(), sound: value.sound.into(), auto_picture_in_picture: value.auto_picture_in_picture.into() }
     }
 }
 

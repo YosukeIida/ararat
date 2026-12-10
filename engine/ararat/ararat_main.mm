@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "ararat/core/ararat_hooks.h"
+#include "ararat/core/ararat_video_overlay_window.h"
 #include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/ararat_password_prompt.h"
 #include "ararat/core/ararat_passwords.h"
@@ -648,6 +649,7 @@ void* AraratRequestHost(bool popup, bool off_the_record, void* profile,
 }
 
 __attribute__((visibility("default"))) int AraratMain(int argc, const char** argv, const AraratCallbacks* callbacks) {
+  AraratInstallVideoOverlayWindow();
   g_ararat_callbacks = callbacks ? *callbacks : AraratCallbacks{};
   CheckGuards(argc, argv);
   g_ararat_safe_storage_startup = [] {
@@ -754,7 +756,7 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // Document PiP uses Chromium's standalone widget so opening it does not create a stock Browser.
   // The feature list is inserted before any `--` terminator so Chrome reads it as a switch.
   browser_args.insert(browser_args.begin() + 1,
-                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi,DocumentPipStandaloneWindow");
+                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi,DocumentPipStandaloneWindow,BrowserInitiatedAutomaticPictureInPicture");
   bool has_no_startup_window = false;
   for (const char* arg : browser_args) {
     if (arg && strcmp(arg, "--") == 0) break;
