@@ -150,6 +150,72 @@ extension Runtime {
                 let dock = sidebar.dockCheckView
                 @MainActor func dotsFrame() -> NSRect { dock.convert(dock.bounds, to: nil) }
                 let baseline = dotsFrame()
+                let videoOnly = try await start(file, "video-only")
+                selectCheckSeed(away)
+                guard let inlineTime = pageState(videoOnly)["time"] as? Int else { throw failure("missing video time") }
+                try await expect("video-only playback has no card") {
+                    host.activeItemId() == away.id && (pageState(videoOnly)["time"] as? Int ?? 0) > inlineTime &&
+                        card.isHidden && session(videoOnly) == nil
+                }
+                if ProcessInfo.processInfo.environment["ARARAT_MEDIA_VARIANT"] == "video-only" {
+                    try capture("video-only")
+                    finishBrowserCheck(ok: true, values: ["variant": "video-only", "conditions": passed, "screenshots": images])
+                    return
+                }
+                let unsupported = try await start(file, "unsupported")
+                selectCheckSeed(away)
+                try await expect("unsupported video card") { card.source?.live == unsupported.liveId }
+                let popOut = try button("Picture in Picture")
+                guard !popOut.isEnabled, let unsupportedSession = session(unsupported),
+                      !adapter.performMediaAction(.enterPiP, session: unsupportedSession) else { throw failure("unsupported PiP") }
+                let competitor = try await start(file, "av&other")
+                selectCheckSeed(away)
+                try await expect("other opener available") { card.source?.live == competitor.liveId && popOut.isEnabled }
+                guard let other = session(competitor) else { throw failure("missing other opener") }
+                let video = try await start(file, "av")
+                selectCheckSeed(away)
+                try await expect("video card can enter PiP") { card.source?.live == video.liveId && popOut.isEnabled }
+                guard let opener = session(video) else { throw failure("missing opener") }
+                try press("Picture in Picture")
+                try await expect("manual PiP keeps card and opens the video widget once") {
+                    let probe = host.checkPictureInPictureWindow()
+                    return card.source?.live == video.liveId && !card.isHidden && !popOut.isEnabled &&
+                        probe["opener"] as? String == video.liveId && probe["document"] as? Bool == false &&
+                        probe["widget"] as? String == "AraratVideoOverlayWindow" && pageState(video)["entries"] as? Int == 1
+                }
+                guard let number = host.checkPictureInPictureWindow()["window_number"] as? Int,
+                      let overlay = NSApp.windows.first(where: { $0.windowNumber == number }),
+                      let image = promptScreenScreenshot(overlay, name: "media-video-pip", withoutShadow: true),
+                      !adapter.performMediaAction(.enterPiP, session: opener),
+                      !adapter.performMediaAction(.enterPiP, session: other) else { throw failure("duplicate or replacement PiP") }
+                images["video-pip"] = image
+                func pixels(_ path: String) -> [UInt32]? {
+                    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                          let bitmap = NSBitmapImageRep(data: data)?.cgImage else { return nil }
+                    return PictureInPictureCheck.pixels(bitmap, video: true)
+                }
+                guard let firstFrame = pixels(image) else { throw failure("missing first PiP frame") }
+                try await Task.sleep(for: .milliseconds(550))
+                guard let nextImage = promptScreenScreenshot(overlay, name: "media-video-pip-second", withoutShadow: true),
+                      let nextFrame = pixels(nextImage), firstFrame.count == nextFrame.count,
+                      PictureInPictureCheck.differentPixels(firstFrame, nextFrame) > 0 else { throw failure("static PiP video") }
+                images["video-pip-second"] = nextImage
+                let firstTime = pageState(video)["time"] as? Int ?? -1
+                try await expect("same PiP window advances") {
+                    (pageState(video)["time"] as? Int ?? -1) > firstTime && pageState(video)["entries"] as? Int == 1 &&
+                        pageState(competitor)["entries"] as? Int == 0 && host.checkStockBrowsers() == 0 &&
+                        host.checkPictureInPictureWindow()["window_number"] as? Int == number
+                }
+                try press("Next track")
+                try await expect("closing PiP enables the same card") {
+                    pageState(video)["exits"] as? Int == 1 && host.checkPictureInPictureWindow().isEmpty &&
+                        card.source?.live == video.liveId && popOut.isEnabled && session(competitor)?.canEnterPiP == true
+                }
+                for tab in [video, competitor, unsupported] {
+                    guard let item = tab.itemId else { throw failure("missing video item") }
+                    adapter.close(id: item, archive: false, expectedLive: tab.liveId)
+                    try await expect("closed video fixture") { session(tab) == nil }
+                }
                 for variant in ["silent", "muted"] {
                     let excluded = try await start(file, variant)
                     selectCheckSeed(away)
@@ -259,7 +325,7 @@ extension Runtime {
                 try await Task.sleep(for: .milliseconds(250))
                 guard !adapter.mediaSessions.contains(where: { $0.live == beforeClose.live || $0.title.hasPrefix("Closing ") }),
                       !adapter.performMediaAction(.pause, session: beforeClose) else { throw failure("closed source accepted command") }
-                finishBrowserCheck(ok: true, values: ["conditions": passed, "screenshots": images])
+                finishBrowserCheck(ok: true, values: ["variant": "av", "conditions": passed, "screenshots": images])
             } catch {
                 finishBrowserCheck(ok: false, values: ["conditions": passed, "screenshots": images,
                                                        "error": error.localizedDescription])

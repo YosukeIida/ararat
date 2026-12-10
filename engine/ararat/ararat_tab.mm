@@ -28,12 +28,15 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "ui/base/page_transition_types.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
@@ -222,6 +225,58 @@ class AudibleMediaSession : public content::PageUserData<AudibleMediaSession> {
 };
 PAGE_USER_DATA_KEY_IMPL(AudibleMediaSession);
 
+class MediaCardPiP : public PictureInPictureWindowManager::Observer,
+                     public content::WebContentsObserver {
+ public:
+  static MediaCardPiP& Get() {
+    static base::NoDestructor<MediaCardPiP> instance;
+    return *instance;
+  }
+
+  bool Available() const {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    return !pending_ && !manager->IsInPictureInPicture() && !manager->IsPictureInPictureDisabled();
+  }
+
+  void Request(content::MediaSession* session, uint64_t generation) {
+    pending_ = generation;
+    request_timeout_.Start(FROM_HERE, base::Seconds(10), base::BindOnce(
+        &MediaCardPiP::Release, base::Unretained(this), generation));
+    AraratRefreshMediaSessions();
+    session->EnterPictureInPicture();
+  }
+
+  void Release(uint64_t generation) {
+    if (pending_ == generation) Refresh();
+  }
+
+  void OnEnterPictureInPicture() override {
+    Observe(PictureInPictureWindowManager::GetInstance()->GetWebContents());
+    Refresh();
+  }
+  void OnExitPictureInPicture() override {
+    Observe(nullptr);
+    Refresh();
+  }
+  void WebContentsDestroyed() override { OnExitPictureInPicture(); }
+
+ private:
+  friend class base::NoDestructor<MediaCardPiP>;
+  MediaCardPiP() {
+    auto* manager = PictureInPictureWindowManager::GetInstance();
+    manager->AddObserver(this);
+    Observe(manager->GetWebContents());
+  }
+  void Refresh() {
+    request_timeout_.Stop();
+    pending_ = 0;
+    AraratRefreshMediaSessions();
+  }
+
+  uint64_t pending_ = 0;
+  base::OneShotTimer request_timeout_;
+};
+
 uint64_t g_media_sequence = 0;
 
 class TabContentsObserver : public content::WebContentsObserver,
@@ -258,6 +313,7 @@ class TabContentsObserver : public content::WebContentsObserver,
     session->AddObserver(media_receiver_.BindNewPipeAndPassRemote());
   }
   void ResetMedia() {
+    MediaCardPiP::Get().Release(generation_);
     media_receiver_.reset();
     eligible_ = false;
     playing_ = false;
@@ -307,6 +363,7 @@ class TabContentsObserver : public content::WebContentsObserver,
   }
   void ForgetCandidate() {
     if (eligible_) {
+      MediaCardPiP::Get().Release(generation_);
       AudibleMediaSession::Clear(web_contents()->GetPrimaryPage());
       generation_ = ++g_media_sequence;
     }
@@ -351,6 +408,17 @@ class TabContentsObserver : public content::WebContentsObserver,
   }
   void MediaSessionPositionChanged(const std::optional<media_session::MediaPosition>&) override {}
 
+  AutoPictureInPictureTabHelper* ManualPiPHelper(const Info& info, const std::vector<Action>& actions) const {
+    using State = media_session::mojom::MediaAudioVideoState;
+    const bool has_video = info.audio_video_states && std::ranges::any_of(*info.audio_video_states, [](State state) {
+      return state == State::kAudioVideo || state == State::kVideoOnly;
+    });
+    if (!has_video || !std::ranges::contains(actions, Action::kEnterPictureInPicture) ||
+        web_contents()->HasPictureInPictureVideo() || web_contents()->HasPictureInPictureDocument() ||
+        !MediaCardPiP::Get().Available()) return nullptr;
+    return AutoPictureInPictureTabHelper::FromWebContents(web_contents());
+  }
+
   NSDictionary* Snapshot() const {
     auto* session = eligible_ ? CurrentMedia() : nullptr;
     const auto info = session ? session->GetMediaSessionInfoSync() : nullptr;
@@ -367,7 +435,7 @@ class TabContentsObserver : public content::WebContentsObserver,
               @"muted": @(web_contents()->IsAudioMuted()), @"audible": @(web_contents()->IsCurrentlyAudible()),
               @"previous": @(std::ranges::contains(actions, Action::kPreviousTrack)),
               @"next": @(std::ranges::contains(actions, Action::kNextTrack)),
-              @"canEnterPiP": @(std::ranges::contains(actions, Action::kEnterPictureInPicture)),
+              @"canEnterPiP": @(ManualPiPHelper(*info, actions) != nullptr),
               @"inPiP": @(info->picture_in_picture_state == media_session::mojom::MediaPictureInPictureState::kInPictureInPicture),
               @"title": base::SysUTF16ToNSString(session->GetMediaSessionMetadata().title),
               @"artwork": artwork_ };
@@ -402,6 +470,13 @@ class TabContentsObserver : public content::WebContentsObserver,
         if (!std::ranges::contains(actions, Action::kNextTrack)) return false;
         session->NextTrack();
         return true;
+      case ARTabMediaActionEnterPiP: {
+        auto* helper = ManualPiPHelper(*info, actions);
+        if (!helper) return false;
+        helper->BeginAraratMediaCardRequest();
+        MediaCardPiP::Get().Request(session, generation_);
+        return true;
+      }
       case ARTabMediaActionMute:
       case ARTabMediaActionUnmute:
         if (web_contents()->IsAudioMuted() == (action == ARTabMediaActionMute)) return false;

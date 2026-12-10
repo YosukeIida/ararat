@@ -6252,6 +6252,10 @@ void AraratReleaseProfileHosts(NSString* directory, NSString* fallback) {
   for (ARWindowHost* host in ReportingHosts().allObjects) [host releaseDirectory:directory fallback:fallback];
 }
 
+void AraratRefreshMediaSessions() {
+  for (ARWindowHost* host in ReportingHosts().allObjects) [host queueMediaSessionsChanged];
+}
+
 void AraratRevealPictureInPictureTab(content::WebContents* opener) {
   for (ARWindowHost* host in ReportingHosts().allObjects) {
     for (ARTab* tab in host.tabs) {

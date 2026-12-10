@@ -1,0 +1,86 @@
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
+@@ -166,6 +166,7 @@
+ }
+ 
+ void AutoPictureInPictureTabHelper::PrimaryPageChanged(content::Page& page) {
++  ararat_media_card_request_ = false;
+   ararat_departed_ = false;
+   if (ararat_pane_visible_.has_value())
+     auto_picture_in_picture_activation_time_ = base::TimeTicks();
+@@ -478,7 +479,20 @@
+          (!ararat_departed_ || !IsEligibleForAutoPictureInPicture(false));
+ }
+ 
++void AutoPictureInPictureTabHelper::BeginAraratMediaCardRequest() {
++  ararat_media_card_request_ = true;
++  ararat_departed_ = false;
++  auto_picture_in_picture_activation_time_ = base::TimeTicks();
++}
++
++bool AutoPictureInPictureTabHelper::ShouldRejectAraratMediaCardEntry() {
++  if (!ararat_media_card_request_) return false;
++  ararat_media_card_request_ = false;
++  return PictureInPictureWindowManager::GetInstance()->IsInPictureInPicture();
++}
++
+ void AutoPictureInPictureTabHelper::DidGetUserInteraction(const blink::WebInputEvent&) {
++  ararat_media_card_request_ = false;
+   if (ararat_pane_visible_ == true)
+     auto_picture_in_picture_activation_time_ = base::TimeTicks();
+ }
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
+@@ -179,6 +179,8 @@
+   bool SetAraratPaneVisibility(bool visible, bool selected);
+   void OnAraratPaneDeparture();
+   bool ShouldRejectAraratAutoEntry();
++  void BeginAraratMediaCardRequest();
++  bool ShouldRejectAraratMediaCardEntry();
+   void DidGetUserInteraction(const blink::WebInputEvent& event) override;
+ 
+   void set_clock_for_testing(const base::TickClock* testing_clock) {
+@@ -233,6 +235,7 @@
+  private:
+   std::optional<bool> ararat_pane_visible_;
+   bool ararat_departed_ = false;
++  bool ararat_media_card_request_ = false;
+   FRIEND_TEST_ALL_PREFIXES(AutoPictureInPictureTabHelperBrowserTest,
+                            CannotAutopipViaHttp);
+   FRIEND_TEST_ALL_PREFIXES(AutoPictureInPictureTabHelperBrowserTest,
+--- a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
++++ b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
+@@ -194,7 +194,7 @@
+ PictureInPictureWindowManager::EnterVideoPictureInPicture(
+     content::WebContents* web_contents) {
+   if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(web_contents);
+-      helper && helper->ShouldRejectAraratAutoEntry())
++      helper && (helper->ShouldRejectAraratMediaCardEntry() || helper->ShouldRejectAraratAutoEntry()))
+     return content::PictureInPictureResult::kNotSupported;
+ 
+   // A Document Picture-in-Picture child WebContents cannot enter video
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
+ #include "chrome/browser/browser_about_handler.h"
++#include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+@@ -837,6 +838,14 @@
+       return nullptr;
+     }
+ 
++    if (params->source_contents) {
++      auto* helper = AutoPictureInPictureTabHelper::FromWebContents(params->source_contents);
++      if (helper && helper->ShouldRejectAraratMediaCardEntry()) {
++        params->browser = nullptr;
++        return nullptr;
++      }
++    }
++
+     // When the standalone Document PiP window is enabled, route to the
+     // DocumentPipHost-backed path instead of creating a Browser. The manager
+     // takes ownership of the child WebContents and shows the window itself, so

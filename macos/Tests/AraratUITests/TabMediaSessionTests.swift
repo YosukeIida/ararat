@@ -32,7 +32,7 @@ struct TabMediaSessionTests {
                                   "audible": false, "controllable": true, "playing": false, "muted": true, "previous": false, "next": true,
                                   "title": "Shared", "artwork": ["https://a.test/art"], "visible": false,
                                   "canEnterPiP": false, "inPiP": false]
-        source.rows = [row, row.merging(["live": "b", "generation": UInt64(7), "playing": true]) { $1 },
+        source.rows = [row, row.merging(["live": "b", "generation": UInt64(7), "playing": true, "canEnterPiP": true]) { $1 },
                        row.filter { $0.key != "generation" }]
         var notifications = 0
         adapter.onMediaSessionsChanged = { notifications += 1 }
@@ -45,7 +45,9 @@ struct TabMediaSessionTests {
         #expect(sessions[1].playing)
         #expect(adapter.performMediaAction(.play, session: sessions[0]))
         #expect(adapter.performMediaAction(.pause, session: sessions[1]))
-        #expect(source.commands == ["a/4/\(ARTabMediaAction.play.rawValue)", "b/7/\(ARTabMediaAction.pause.rawValue)"])
+        #expect(adapter.performMediaAction(.enterPiP, session: sessions[1]))
+        #expect(source.commands == ["a/4/\(ARTabMediaAction.play.rawValue)", "b/7/\(ARTabMediaAction.pause.rawValue)",
+                                    "b/7/\(ARTabMediaAction.enterPiP.rawValue)"])
         source.rows.removeAll()
         #expect(adapter.mediaSessions.isEmpty)
         adapter.host = nil

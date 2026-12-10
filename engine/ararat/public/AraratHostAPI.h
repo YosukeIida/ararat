@@ -12,6 +12,7 @@ typedef NS_ENUM(NSInteger, ARTabMediaAction) {
   ARTabMediaActionNext,
   ARTabMediaActionMute,
   ARTabMediaActionUnmute,
+  ARTabMediaActionEnterPiP,
 };
 
 typedef NS_ENUM(NSInteger, ARPasswordsState) {

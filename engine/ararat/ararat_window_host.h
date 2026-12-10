@@ -156,6 +156,7 @@ bool AraratIsKeyboardShortcut(const input::NativeWebKeyboardEvent& event);
 bool AraratRedispatchKeyboardEvent(AraratWindowHostCore* host, const input::NativeWebKeyboardEvent& event);
 unsigned long AraratStockBrowserCount();
 bool AraratCheckDevToolsDestroyed();
+void AraratRefreshMediaSessions();
 void AraratInstallWindowFactory();
 bool AraratHasHostCallback();
 void* AraratRequestHost(bool popup, bool off_the_record, void* profile,

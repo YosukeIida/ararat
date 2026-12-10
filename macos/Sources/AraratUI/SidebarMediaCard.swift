@@ -47,7 +47,6 @@ public final class SidebarMediaCard: NSView {
         heading.alignment = .left
         heading.cell?.lineBreakMode = .byTruncatingTail
         heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        popOut.isEnabled = false
         favicon.imageScaling = .scaleProportionallyDown
         favicon.setAccessibilityElement(false)
         let top = NSStackView(views: [heading, popOut, close])
@@ -105,6 +104,7 @@ public final class SidebarMediaCard: NSView {
             copy.size = NSSize(width: 16, height: 16)
             return copy
         }
+        popOut.isEnabled = source.canEnterPiP && !source.inPiP
         previous.isEnabled = source.previous
         next.isEnabled = source.next
         playback.isEnabled = source.controllable
@@ -122,6 +122,7 @@ public final class SidebarMediaCard: NSView {
         switch sender {
         case heading: onReveal?(source)
         case close: selection.dismiss(source); onDismiss?()
+        case popOut: onAction?(.enterPiP, source)
         case previous: onAction?(.previous, source)
         case playback: onAction?(source.playing ? .pause : .play, source)
         case next: onAction?(.next, source)

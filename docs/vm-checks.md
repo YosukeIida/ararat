@@ -484,7 +484,7 @@ For the first-launch check, use a clean GUI account or an ad-hoc-signed scratch 
 
 ## Sidebar media player
 
-In the guest, copy `macos/Tests/AraratUITests/Fixtures/media-session.html` to the scratch directory and pass its absolute guest path as `--ararat-media-fixture=/tmp/.../media-session.html`. Run `--ararat-screen=mediaplayer` in the guest console with the usual temporary `--user-data-dir`, `--ararat-db` and `--use-mock-keychain`. Use an audible output device and grant the signed test app Accessibility and Screen Recording access.
+In the guest, copy `macos/Tests/AraratUITests/Fixtures/media-session.html` and the directory `macos/scripts/pip-fixture` side by side into the scratch directory. For the video-only negative case set `ARARAT_MEDIA_VARIANT=video-only`; the full check also needs guest audio for the audible video PiP and audio card cases. Pass the HTML file’s absolute guest path as `--ararat-media-fixture=/tmp/.../media-session.html`. Run `--ararat-screen=mediaplayer` in the guest console with the usual temporary `--user-data-dir`, `--ararat-db` and `--use-mock-keychain`. Use an audible output device and grant the signed test app Accessibility and Screen Recording access.
 
 The check starts playback with HID clicks, compares the card with the fixture's playback and track counters, and checks the space dock's frame before and after presenting the card. It also exercises a silent source, two same-title sources, dismissal, and returning to a split in another space. Playing and paused sources must survive tab mute and unmute with the same generation and playback order. Stream end while muted, reload, renderer crash and close must invalidate stale commands. A same-document URL change must retain the session. The result contains the passed conditions and the paths of window captures and their accompanying view trees.
 
@@ -497,4 +497,4 @@ Check these cases separately in the VM:
 - **R4** Verify truncation of a long title and the fallback icon for a missing favicon.
 - **R5** Dismiss the card with ×, then start playback again in the same source and verify that the card reappears.
 
-The 56 pt card height, 6 pt gap above the dock and immediate presentation are Ararat's initial design choices. Arc measurements are pending. The pop-out button stays disabled until the manual PiP integration.
+The 56 pt card height, 6 pt gap above the dock and immediate presentation are Ararat's initial design choices. Arc measurements are pending. The manual PiP check requires an eligible video, two changing frames in the same overlay window, a retained card, rejection of repeat and competing requests, and a re-enabled button after exit.
