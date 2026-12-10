@@ -915,7 +915,7 @@ pub struct SiteDefaults {
 impl SiteDefaults {
     /// The eight kinds with the values Chromium accepts as a *default* for each: Camera and
     /// Microphone Ask/Block (Allow is refused for a media default), Pop-up windows and Sound
-    /// Allow/Block (no Ask), and the other three all three.
+    /// Allow/Block (no Ask), and the rest all three.
     pub fn entries(&self) -> [(&'static str, SitePermissionValue); 8] {
         [("camera", self.camera), ("microphone", self.microphone), ("location", self.location),
             ("notifications", self.notifications), ("popups", self.popups),
