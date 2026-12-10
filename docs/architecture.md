@@ -267,6 +267,8 @@ A versioned protocol specification (`docs/sync-protocol.md`) is written and revi
 
 Workspace, Air Traffic Control rules, key bindings, settings, passwords and Web Store extensions. Air Traffic Control rules are per workspace: one synced `routing_rule` record per rule with a fractional order key, merged put-only like items, and a `routing_default` record only once the default destination is changed (removing it restores the default). Key-binding overrides are global per command, one synced `key_binding` record each; defaults are derived and never stored, a null disables the command, and deleting the record resets it. Assigning a key clears every other holder in the same batch. When merged records give one key to several commands, the first command in the core's command table holds it and the others show no key, are marked Conflicting and still report the key they asked for; when the holder later clears, moves or resets its key, a Conflicting command takes its own key back. Reads never write. Password sync is planned. The current password store and Settings pane have the lifetimes described in §§4.8 and 6. Extensions are enabled on another device only when version and permissions match what was approved (Ardia ledger 1.5). History sync is later.
 
+A new browser workspace starts with one Air Traffic Control route. Contains `meet.google.com` opens in the default profile's Most Recent Space. The route is stored like user-created routes and can be edited, reordered or deleted.
+
 ### 8.5 Server
 
 A small Rust service: blob put/get/list per group, device-key verification, rate limits, size quotas. Storage on SQLite or an S3-compatible store. Hosting is an owner decision (14).
