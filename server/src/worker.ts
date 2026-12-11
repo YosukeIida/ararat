@@ -14,7 +14,6 @@ export default {
         requireThat(!request.body, 413);
         return cbor([now(), scope.generation]);
       }
-      if (!(await env.GROUP_LIMIT.limit({ key: scope.key })).success) throw new HttpError(429, 60n);
       const reading = request.method === "GET";
       proof(request, reading && target.kind !== "bootstrap");
       const body = await boundedBody(request, bodyLimit(target));

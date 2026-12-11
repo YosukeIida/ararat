@@ -1,7 +1,7 @@
-import { runInDurableObject, SELF } from "cloudflare:test";
+import { reset, runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import endpointFixtures from "../../core/ararat-core/tests/fixtures/sync-v1/endpoints.json";
 import type { Env } from "../src/routes";
@@ -132,4 +132,41 @@ test("the Worker only serves canonical scoped reads and the SQLite read path wri
   expect((await send(base.replace("/blobs", "/%62lobs") + query)).status).toBe(404);
   expect((await SELF.fetch(origin + "/v1/recovery/unknown")).status).toBe(401);
   expect(await changes()).toBe(before);
+});
+
+test("only authenticated requests consume the group rate limit", async () => {
+  await reset();
+  const key = ed25519.getPublicKey(seed);
+  const device = await hash(key);
+  const relay = config.RELAY.getByName(config.DEPLOYMENT_GENERATION);
+  await runInDurableObject(relay, (_, { storage }) => {
+    const empty = encode([]).buffer;
+    storage.sql.exec("INSERT INTO sync_group VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      group.buffer, device.buffer, key.buffer, key.buffer, empty, empty, empty, empty, empty, empty, empty);
+  });
+  const target = `/v1/groups/${base64url(group)}/bootstrap?after=0`;
+  const timestamp = now();
+  const nonce = fill(16, 1);
+  const proof = encode(["ararat-sync/v1/request", "device", "GET", config.ORIGIN, target,
+    device, null, timestamp, nonce, await hash(new Uint8Array())]);
+  const fetch = (signer: Bytes) => SELF.fetch(config.ORIGIN + target, {
+    headers: {
+      "Ararat-Auth-Device": base64url(device),
+      "Ararat-Auth-Time": String(timestamp),
+      "Ararat-Auth-Nonce": base64url(nonce),
+      "Ararat-Auth-Device-Proof": base64url(ed25519.sign(proof, signer)),
+    },
+  });
+  const limit = vi.spyOn(config.GROUP_LIMIT, "limit")
+    .mockResolvedValue({ success: false })
+    .mockResolvedValueOnce({ success: true });
+  try {
+    expect((await fetch(epochSeed)).status).toBe(401);
+    expect(limit).not.toHaveBeenCalled();
+    expect((await fetch(seed)).status).toBe(200);
+    expect((await fetch(seed)).status).toBe(429);
+    expect(limit).toHaveBeenCalledTimes(2);
+  } finally {
+    limit.mockRestore();
+  }
 });

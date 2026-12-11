@@ -81,7 +81,7 @@ export class Relay extends DurableObject<Env> {
     sql("INSERT INTO nonce VALUES (?, ?, ?)", auth.device.buffer, auth.nonce.buffer, Number(auth.timestamp + 120n));
   }
 
-  private limitDevice() {
+  private async limitAuthenticated(groupKey: string) {
     const minute = now() / 60n;
     if (this.minute !== minute) {
       this.minute = minute;
@@ -89,6 +89,7 @@ export class Relay extends DurableObject<Env> {
     }
     if (this.deviceRequests >= 60) throw new HttpError(429, 60n);
     ++this.deviceRequests;
+    if (!(await this.env.GROUP_LIMIT.limit({ key: groupKey })).success) throw new HttpError(429, 60n);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -117,7 +118,7 @@ export class Relay extends DurableObject<Env> {
         const initial = await genesis(body, scope);
         requireThat(equal(initial.device, auth.device), 401);
         await authenticate(request, scope.origin, target, auth, body, initial.signKey, null);
-        this.limitDevice();
+        await this.limitAuthenticated(scope.key);
         response = storage.transactionSync(() => {
           this.consume(sql, auth);
           if (sql("SELECT 1 FROM sync_group WHERE slot = 1").length) return failure(new HttpError(409));
@@ -136,7 +137,7 @@ export class Relay extends DurableObject<Env> {
         const group = getGroup();
         requireThat(group && equal(bytes(group.group_id), target.group) && equal(bytes(group.device), auth.device), 401);
         await authenticate(request, scope.origin, target, auth, body, bytes(group.sign_key), bytes(group.read_key));
-        this.limitDevice();
+        await this.limitAuthenticated(scope.key);
         if ("epoch" in target) requireThat(target.epoch === 1n, 409);
 
         if (target.kind === "append") {
