@@ -236,17 +236,14 @@ Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`
 and exclude it from the failure count.
 
-Core Audio output works in a fresh lume 0.6.0 guest with nothing installed:
-the default output is "Apple Virtual Sound Device", and both a native
-HALOutput process and `afplay` play (2026-12-11). An earlier hang, in which
-creating the output unit blocked in a call to the guest's `coreaudiod`, came
-with the BlackHole setup, where BlackHole was installed and selected as the
-default output. One clone without BlackHole also hung, so ordering or uptime
-may matter too; this is unproven. The host microphone permission was not the
-cause: the guest's Microphone permission query is denied at once, and lume
-never asked the host. A check that plays sound, such as the sidebar media
-card or automatic PiP with sound, runs on a fresh clone without BlackHole and
-leaves the default output as it is.
+Test VMs run on lume 0.10 or later. `vm-unit.sh` starts every clone with
+`--audio-device null-output`: the guest keeps a sound device and apps play
+to it, but nothing reaches the host. With lume's default host-bridged sound
+device, Chromium's audio service in the guest stalled in
+`OutputController::RecreateStream_Open` for over a minute, so audible media
+never advanced and the audible PiP and media card checks timed out. With
+`null-output` the longest `RecreateStream_Open` was 74 ms (2026-12-11).
+Do not install BlackHole or change the guest's default output.
 
 ## Link Peek
 
