@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 
 uniffi::setup_scaffolding!();
 
+mod sync_check;
+
 #[uniffi::export]
 pub fn command_bar_pasted_text(text: String) -> String {
     ararat_core::command_bar::pasted_text(&text)

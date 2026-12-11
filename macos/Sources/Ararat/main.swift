@@ -65,6 +65,10 @@ if isHelper {
   exit(chromeMain(CommandLine.argc, CommandLine.unsafeArgv))
 }
 
+if SyncPinsCheck.isRequested(CommandLine.arguments) {
+  exit(SyncPinsCheck.main(arguments: CommandLine.arguments, executable: startupExecutable.path))
+}
+
 let browserPerformance = CommandLine.arguments.contains(BrowserPerformanceCheck.argument)
 if (CommandLine.arguments.contains(SidebarPerformanceCheck.argument) || browserPerformance),
    !SidebarPerformanceCheck.validArguments(CommandLine.arguments) {

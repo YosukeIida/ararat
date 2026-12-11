@@ -59,6 +59,7 @@ version = "0.1.0"
 dependencies = [
  "ararat-core",
  "rusqlite",
+ "serde_json",
  "uniffi",
  "zeroize",
 ]
