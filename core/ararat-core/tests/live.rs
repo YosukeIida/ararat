@@ -1995,7 +1995,8 @@ fn bulk_close_stay_restores_only_the_refused_row_and_keeps_its_live_identity() {
             assert_eq!(ws, replay);
             ws.check_tree().unwrap();
             assert_eq!(ws.items[refused].lifecycle, Lifecycle::Open, "{operation}");
-            assert_eq!(ws.items[accepted], settled, "{operation}");
+            assert!(ws.is_archived(accepted), "{operation}");
+            assert_eq!(ws.items[accepted].membership, settled.membership, "{operation}");
             assert_eq!(live.live_tab(refused), Some(format!("live-{refused}")));
             assert_eq!(live.live_window(refused).as_deref(), Some("one"));
             assert_eq!(live.live_tab(accepted), None);

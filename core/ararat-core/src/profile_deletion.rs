@@ -196,8 +196,9 @@ pub(crate) fn backfill_profile_ownership(tx: &Transaction<'_>, mut ws: Workspace
     for item in ws.items.values().filter(|item| item.profile_id.is_none()) {
         let root = ws.item_root(&item.id);
         let historical = root.and_then(|root| ownership.roots.get(root));
-        let directory = if let Some(archive) = &item.archive {
-            Some(archive.profile.directory())
+        let directory = if let Some(directory) = ws.ancestors(&item.id).find_map(|item|
+            item.archive.as_ref().map(|archive| archive.profile.directory())) {
+            Some(directory)
         } else if matches!(item.lifecycle, crate::model::Lifecycle::Open | crate::model::Lifecycle::Unloaded)
             && let Some(space) = ws.space_of(&item.id) {
             Some(space.profile.directory())

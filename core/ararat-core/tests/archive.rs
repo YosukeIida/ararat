@@ -22,9 +22,10 @@ fn archive_lists_only_closed_and_archived_tabs_newest_first() {
 }
 
 #[test]
-fn restoring_reopens_at_the_top_of_its_today_and_persists_synced_and_local_changes_together() {
+fn restoring_keeps_the_today_membership_and_persists_synced_and_local_changes_together() {
     let mut ws = workspace();
     ws.select_item("one", "tab-b").unwrap();
+    let membership = ws.items["tab-a"].membership.clone();
     ws.close_item("tab-a").unwrap();
     let closed_at = ws.items["tab-a"].lifecycle_changed_at;
     ws.show_space("one", "space-home").unwrap();
@@ -38,7 +39,7 @@ fn restoring_reopens_at_the_top_of_its_today_and_persists_synced_and_local_chang
     assert!(ops.iter().any(|op| matches!(op, Op::Put(Record::LastSelected { item, .. }) if item == "tab-b")));
     assert_eq!(ws.items["tab-a"].lifecycle, Lifecycle::Open);
     assert!(ws.items["tab-a"].lifecycle_changed_at > closed_at);
-    assert_eq!(ws.outline("today-work")[0].1.id, "tab-a");
+    assert_eq!(ws.items["tab-a"].membership, membership);
     assert_eq!(ws.selected("one"), Some("tab-a"));
     assert_eq!(ws.windows["one"].history[0], "tab-a");
     assert_eq!(ws.shown_space("one"), Some("space-work"));
@@ -51,15 +52,23 @@ fn restoring_reopens_at_the_top_of_its_today_and_persists_synced_and_local_chang
 }
 
 #[test]
-fn restore_uses_the_shown_space_when_the_original_space_is_gone() {
+fn restore_requires_a_same_profile_today_when_the_original_space_is_gone() {
     let mut ws = workspace();
     ws.close_item("tab-a").unwrap();
     ws.show_space("one", "space-home").unwrap();
     ws.spaces.retain(|space| space.id != "space-work");
+    let archived = ws.clone();
+    assert!(ws.restore_item("one", "tab-a").is_err());
+    assert_eq!(ws, archived);
+    let mut ws = workspace();
+    ws.create_space("one", "First", "first").unwrap();
+    ws.create_space("one", "Second", "second").unwrap();
+    ws.close_item("tab-a").unwrap();
+    ws.spaces.retain(|space| space.id != "space-work");
+    ws.show_space("one", "second").unwrap();
     ws.restore_item("one", "tab-a").unwrap();
-    assert_eq!(ws.items["tab-a"].membership.parent.as_deref(), Some("today-home"));
+    assert_eq!(ws.items["tab-a"].membership.parent.as_deref(), Some("first:today"));
     assert_eq!(ws.selected("one"), Some("tab-a"));
-    assert_eq!(ws.shown_space("one"), Some("space-home"));
 }
 
 #[test]
@@ -195,7 +204,10 @@ fn whole_split_archive_restores_members_order_orientation_and_factors() {
             "archive" => { ws.archive_item("split-1").unwrap(); }
             "close" => { ws.close_item("split-1").unwrap(); }
             "clear" => { ws.clear_today("space-work").unwrap(); }
-            "delete" => { ws.delete_space("space-work").unwrap(); }
+            "delete" => {
+                ws.create_space("one", "Other", "other").unwrap();
+                ws.delete_space("space-work").unwrap();
+            }
             _ => { ws.last_selected.insert("tab-a".into(), 1); ws.last_selected.insert("tab-b".into(), 1); ws.auto_archive(u64::MAX).unwrap(); }
         }
         assert!(ws.archive().iter().any(|item| item.id == "split-1"), "{action}");
@@ -276,8 +288,8 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
     assert_eq!(reopened.items, ws.items);
     assert_eq!(reopened.archive_profile("split-1"), Some(&Profile::Default));
     assert_eq!(reopened.archive_display_profile("split-1"), Some(survivor.clone()));
-    assert_eq!(reopened.archive().iter().filter(|item| item.archive.as_ref().unwrap().group.as_deref() == Some("split-1"))
-        .map(|item| item.id.as_str()).collect::<Vec<_>>(), ["split-1"]);
+    assert!(reopened.archive().iter().any(|item| item.id == "split-1"));
+    assert!(reopened.archive().iter().all(|item| !["tab-a", "inner", "tab-b", "third"].contains(&item.id.as_str())));
     assert_eq!(SidebarTree::new(&reopened).archived_members("split-1").iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
         ["tab-a", "inner", "tab-b", "third"]);
 
@@ -286,7 +298,9 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
     assert!(cleared.history_purges.is_empty());
     for id in ["split-1", "tab-a", "inner", "tab-b", "third"] { assert!(!cleared.items.contains_key(id)); }
 
-    reopened.restore_item("one", "split-1").unwrap();
+    assert!(reopened.restore_item("one", "split-1").is_err());
+    assert_eq!(reopened.restore_profiles("split-1"), Some(vec!["Profile 1"]));
+    reopened.restore_item_in_profile("one", "split-1", Some("Profile 1")).unwrap();
     assert_eq!(reopened.items["split-1"].membership.parent.as_deref(), Some("today-home"));
     for id in ["tab-a", "inner", "tab-b", "third"] {
         assert_eq!(reopened.items[id].lifecycle, Lifecycle::Open);
@@ -302,7 +316,9 @@ fn retired_items_use_the_smallest_logical_profile_and_a_local_rescue_view() {
         let op = ws.bind_profile(directory, ProfileId([byte; 16])).unwrap();
         ws.apply(&op);
     }
-    ws.items.get_mut("tab-a").unwrap().profile_id = Some(ProfileId([3; 16]));
+    for id in ["split-1", "tab-a", "tab-b"] {
+        ws.items.get_mut(id).unwrap().profile_id = Some(ProfileId([3; 16]));
+    }
     ws.archive_item("tab-a").unwrap();
     ws.delete_space("space-work").unwrap();
     ws.apply(&Op::Put(Record::RetiredProfile(ProfileId([3; 16]))));
@@ -330,4 +346,67 @@ fn little_window_archive_uses_recent_profile_space_and_skips_placeholder() {
     assert_eq!(entry.membership.parent.as_deref(), Some("today-work"));
     ws.restore_item("one", &id).unwrap();
     assert_eq!(ws.selected("one"), Some(id.as_str()));
+}
+
+#[test]
+fn restore_preserves_pinned_today_and_favorite_memberships() {
+    for parent in ["pin-work", "today-work", "space-work:favorites"] {
+        let mut ws = workspace();
+        let item = ws.items.get_mut("tab-a").unwrap();
+        item.membership.parent = Some(parent.into());
+        let before = item.membership.clone();
+        ws.archive_item("tab-a").unwrap();
+        assert_eq!(ws.items["tab-a"].membership, before);
+        ws.restore_item("one", "tab-a").unwrap();
+        assert_eq!(ws.items["tab-a"].membership, before);
+        assert_eq!(ws.outline(parent).iter().filter(|(_, row)| row.id == "tab-a").count(), 1);
+        assert!(ws.archive().is_empty());
+    }
+}
+
+#[test]
+fn restore_checks_ancestors_above_the_parent_and_prefers_the_source_today() {
+    let mut ws = workspace();
+    ws.create_space("one", "First", "first").unwrap();
+    ws.move_space("first", 0).unwrap();
+    ws.create_folder("outer", "Outer", "pin-work", 0, &[]).unwrap();
+    ws.move_item("folder-docs", "outer", 0, false).unwrap();
+    ws.archive_item("tab-spec").unwrap();
+    ws.items.get_mut("outer").unwrap().lifecycle = Lifecycle::Archived;
+    ws.restore_item("one", "tab-spec").unwrap();
+    assert_eq!(ws.items["tab-spec"].membership.parent.as_deref(), Some("today-work"));
+}
+
+#[test]
+fn restoring_a_root_keeps_an_independent_nested_archive_and_stamps_only_the_root() {
+    let mut ws = split_workspace();
+    let mut inner = ws.items["split-1"].clone();
+    inner.id = "inner".into();
+    inner.membership.parent = Some("split-1".into());
+    ws.items.get_mut("tab-b").unwrap().membership.parent = Some(inner.id.clone());
+    ws.items.insert(inner.id.clone(), inner);
+    ws.archive_item("tab-b").unwrap();
+    let independent = ws.items["tab-b"].clone();
+    let other_pane = ws.items["tab-a"].clone();
+    let ops = ws.archive_item("split-1").unwrap();
+    assert_eq!(ops.iter().filter_map(|op| match op {
+        Op::Put(Record::Item(item)) => Some(item.id.as_str()),
+        _ => None,
+    }).collect::<Vec<_>>(), ["split-1"]);
+    assert_eq!(ws.items["tab-a"], other_pane);
+    assert!(ws.is_archived("tab-a"));
+    assert_eq!(ws.archive().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["split-1"]);
+
+    let ops = ws.restore_item("one", "split-1").unwrap();
+    assert_eq!(ops.iter().filter_map(|op| match op {
+        Op::Put(Record::LastSelected { item, .. }) => Some(item.as_str()),
+        _ => None,
+    }).collect::<Vec<_>>(), ["split-1"]);
+    assert_eq!(ws.items["tab-b"], independent);
+    assert_eq!(ws.archive().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["tab-b"]);
+    let root_membership = ws.items["split-1"].membership.clone();
+    ws.collapse_splits();
+    assert_eq!(ws.items["tab-a"].membership.parent, root_membership.parent);
+    assert_eq!(ws.items["tab-a"].membership.order, root_membership.order);
+    assert!(!ws.items.contains_key("split-1") && !ws.items.contains_key("inner"));
 }

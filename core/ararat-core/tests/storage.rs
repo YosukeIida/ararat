@@ -229,6 +229,7 @@ fn version_three_assigns_known_owners_and_lists_ambiguous_archives_for_preview()
     let mut unknown = workspace.items["tab-spec"].clone();
     unknown.id = "ambiguous".into();
     unknown.archive = None;
+    unknown.membership.parent = Some("pin-work".into());
     workspace.items.insert(unknown.id.clone(), unknown);
     store.write_confirmed(workspace.to_ops()).unwrap();
     store.write_confirmed(vec![Op::Delete(Kind::Space, "space-work".into())]).unwrap();

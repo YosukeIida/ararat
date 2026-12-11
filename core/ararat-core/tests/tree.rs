@@ -54,7 +54,7 @@ fn concurrent_moves_into_each_other_keep_the_later_move() {
 }
 
 #[test]
-fn a_three_item_cycle_undoes_only_the_oldest_move() {
+fn a_three_item_cycle_reverts_the_oldest_move_and_checks_the_remaining_edges() {
     let mut ws = imported();
     mv(&mut ws, "folder-docs", Some("split-1"), 1);
     mv(&mut ws, "split-1", Some("tab-mail"), 3);
@@ -62,7 +62,7 @@ fn a_three_item_cycle_undoes_only_the_oldest_move() {
 
     repair_and_check(&mut ws);
     assert_eq!(parent(&ws, "folder-docs").as_deref(), Some("pin-work"));
-    assert_eq!(parent(&ws, "split-1").as_deref(), Some("tab-mail"));
+    assert_eq!(parent(&ws, "split-1").as_deref(), Some("today-work"));
     assert_eq!(parent(&ws, "tab-mail").as_deref(), Some("folder-docs"));
 }
 
@@ -78,7 +78,7 @@ fn a_cycle_with_nowhere_to_go_back_to_ends_in_today() {
     ws.items.get_mut("folder-docs").unwrap().membership.hlc = hlc(2);
 
     repair_and_check(&mut ws);
-    assert_eq!(parent(&ws, "folder-docs").as_deref(), Some("split-1"));
+    assert_eq!(parent(&ws, "folder-docs").as_deref(), Some("today-work"));
     assert_eq!(parent(&ws, "split-1").as_deref(), Some("today-work"));
 }
 
@@ -159,4 +159,27 @@ fn random_damage_always_repairs_to_a_valid_tree() {
         repair_and_check(&mut ws);
     }
     assert!(broken > 150, "only {broken} of 300 damaged trees were invalid");
+}
+
+#[test]
+fn an_invalid_cycle_origin_cannot_move_an_item_to_another_profile() {
+    let mut ws = imported();
+    ws.register_profile_bindings(vec!["Default".into(), "Profile 1".into()], false).unwrap();
+    let owner = ws.logical_profile_id("Default").unwrap();
+    for id in ["folder-docs", "split-1", "tab-spec", "tab-a", "tab-b"] {
+        ws.items.get_mut(id).unwrap().profile_id = Some(owner);
+    }
+    mv(&mut ws, "split-1", Some("folder-docs"), 2);
+    ws.items.get_mut("folder-docs").unwrap().membership.parent = Some("pin-home".into());
+    mv(&mut ws, "folder-docs", Some("split-1"), 1);
+    repair_and_check(&mut ws);
+    assert_eq!(parent(&ws, "folder-docs").as_deref(), Some("today-work"));
+    assert_eq!(parent(&ws, "split-1").as_deref(), Some("folder-docs"));
+
+    ws.spaces.retain(|space| space.id != "space-work");
+    repair_and_check(&mut ws);
+    assert_eq!(parent(&ws, "folder-docs"), None);
+    assert_eq!(parent(&ws, "split-1").as_deref(), Some("folder-docs"));
+    assert!(ws.is_archived("tab-a"));
+    assert_eq!(ws.items["tab-a"].profile_id, Some(owner));
 }

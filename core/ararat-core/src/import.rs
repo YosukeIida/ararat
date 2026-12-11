@@ -338,12 +338,13 @@ pub fn bind_imported_items(current: &Workspace, imported: &mut Workspace) -> Vec
         let mut moved = item.clone();
         current.set_item_profile(&mut moved, &destination.profile);
         let roots = [(&former.pinned, &destination.pinned), (&former.today, &destination.today)];
-        for parent in [&mut moved.membership.parent, &mut moved.membership.previous_parent] {
+        for parent in [&mut moved.membership.parent, &mut moved.membership.previous_parent]
+            .into_iter().chain(moved.archive.iter_mut().map(|info| &mut info.source_today)) {
             if let Some((_, new)) = roots.iter().find(|(old, _)| parent.as_ref() == Some(*old)) {
                 *parent = Some((*new).clone());
             }
         }
-        if matches!(moved.lifecycle, Lifecycle::Closed | Lifecycle::Archived) && imported.items.contains_key(&moved.id) {
+        if current.is_archived(&item.id) && imported.items.contains_key(&moved.id) {
             imported.items.insert(moved.id.clone(), moved.clone());
         }
         Some(Op::Put(Record::Item(moved)))

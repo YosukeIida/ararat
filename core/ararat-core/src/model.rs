@@ -176,6 +176,8 @@ pub struct ArchiveInfo {
     pub profile: Profile,
     pub source: String,
     pub group: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_today: Option<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -579,10 +581,10 @@ impl<'a> SidebarTree<'a> {
         let mut members = Vec::new();
         let mut stack: Vec<_> = self.children(root).iter().rev().copied().collect();
         while let Some(item) = stack.pop() {
-            if item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(root)) {
+            if item.profile_id == self.workspace.items[root].profile_id {
                 members.push(item);
+                stack.extend(self.children(&item.id).iter().rev().copied());
             }
-            stack.extend(self.children(&item.id).iter().rev().copied());
         }
         members
     }

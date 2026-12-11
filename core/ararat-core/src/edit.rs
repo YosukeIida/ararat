@@ -393,15 +393,23 @@ impl Workspace {
     }
 
     pub fn set_split_factors(&mut self, id: &str, factors: Vec<(Id, f64)>) -> Result<Vec<Op>, EditError> {
-        let children = self.split_factors(id).ok_or_else(|| EditError(format!("item {id} is not a split")))?;
+        let mut view = self.clone();
+        view.repair_tree();
+        let original = view.split_factors(id).ok_or_else(|| EditError(format!("item {id} is not a split")))?;
+        view.collapse_splits();
+        let children = view.split_factors(id).unwrap_or(original);
         if factors.len() != children.len() || factors.iter().any(|(key, value)|
             !value.is_finite() || *value <= 0.0 || !children.iter().any(|(child, _)| child == key)
                 || factors.iter().filter(|(other, _)| other == key).count() != 1) {
             return Err(EditError("invalid split factors".into()));
         }
+        let factors: Vec<_> = factors.into_iter().map(|(key, value)| {
+            self.ancestors(&key).find(|item| item.membership.parent.as_deref() == Some(id))
+                .map(|item| (item.id.clone(), value)).ok_or_else(|| EditError("invalid split factors".into()))
+        }).collect::<Result<_, _>>()?;
         let mut item = self.items[id].clone();
         let ItemKind::Split { width_factors, .. } = &mut item.kind else { unreachable!() };
-        width_factors.retain(|(key, _)| !children.iter().any(|(child, _)| child == key));
+        width_factors.retain(|(key, _)| !factors.iter().any(|(child, _)| child == key));
         width_factors.extend(factors);
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
     }
@@ -733,8 +741,8 @@ impl Workspace {
             return Err(EditError(format!("item {id} is not a folder")));
         }
         let (root, _) = self.list_for(id).ok_or_else(|| EditError("folder has no space".into()))?;
-        let pinned = self.spaces.iter().find(|space| space.pinned == root || space.today == root)
-            .ok_or_else(|| EditError("folder has no space".into()))?.pinned.clone();
+        let source_today = self.spaces.iter().find(|space| space.owns_root(root))
+            .ok_or_else(|| EditError("folder has no space".into()))?.today.clone();
         let descendants: Vec<_> = self.outline_entries(id).into_iter().map(|(_, item, _)| item.id.clone()).collect();
         let folders: HashSet<_> = std::iter::once(id.to_string()).chain(descendants.iter()
             .filter(|id| matches!(self.items[*id].kind, ItemKind::Folder)).cloned()).collect();
@@ -743,7 +751,7 @@ impl Workspace {
         let mut ops = Vec::new();
         for id in &descendants {
             if matches!(next.items[id].kind, ItemKind::Tab { .. } | ItemKind::Split { .. })
-                && matches!(next.items[id].lifecycle, Lifecycle::Open | Lifecycle::Unloaded) {
+                && !next.is_archived(id) {
                 ops.extend(next.finish_item(id, true, changed_at)?);
             }
         }
@@ -751,7 +759,8 @@ impl Workspace {
         for id in &descendants {
             let mut item = next.items[id].clone();
             if !folders.contains(id) && item.membership.parent.as_ref().is_some_and(|parent| folders.contains(parent)) {
-                item.membership.previous_parent = item.membership.parent.replace(pinned.clone());
+                item.membership.previous_parent = item.membership.parent.take();
+                if let Some(info) = &mut item.archive { info.source_today = Some(source_today.clone()); }
                 cleanup.push(Op::Put(Record::Item(item)));
             }
         }
@@ -815,15 +824,20 @@ impl Workspace {
         let changed_at = self.lifecycle_time();
         let mut ids: Vec<_> = changing.iter().collect();
         ids.sort();
-        let mut ops: Vec<_> = ids.into_iter().filter(|id| matches!(self.items[*id].lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).map(|id| {
+        let mut ops: Vec<_> = ids.into_iter().filter(|id| !self.is_archived(id)
+            && matches!(self.items[*id].kind, ItemKind::Tab { .. } | ItemKind::Split { .. } | ItemKind::Folder)).map(|id| {
             let mut item = self.items[id].clone();
             item.lifecycle = Lifecycle::Archived;
             item.lifecycle_changed_at = changed_at;
-            let group = self.outermost_split(id);
-            item.archive = Some(crate::model::ArchiveInfo { profile: space.profile.clone(), source: "tabs".into(), group });
+            item.archive = Some(crate::model::ArchiveInfo {
+                profile: space.profile.clone(), source: "tabs".into(), group: None, source_today: Some(space.today.clone()),
+            });
             Op::Put(Record::Item(item))
         }).collect();
-        ops.extend(self.history_purge_ops(&ops));
+        let purge = self.history_purge_ops(&ops);
+        ops.retain(|op| matches!(op, Op::Put(Record::Item(item)) if
+            self.outermost_split(&item.id).is_none_or(|root| root == item.id)));
+        ops.extend(purge);
         let mut windows: Vec<_> = self.windows.values().cloned().collect();
         windows.sort_by(|a, b| a.id.cmp(&b.id));
         for mut state in windows {
@@ -982,11 +996,11 @@ impl Workspace {
 
     pub fn archive(&self) -> Vec<&crate::model::Item> {
         let mut items: Vec<_> = self.items.values().filter(|item|
-            matches!(item.lifecycle, Lifecycle::Closed | Lifecycle::Archived)
+            self.is_archived(&item.id)
             && (!self.item_profile_is_blocked(&item.id) || self.item_profile_is_retired(&item.id))
-            && (matches!(item.kind, ItemKind::Tab { .. }) || item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(item.id.as_str())))
-            && !item.archive.as_ref().and_then(|info| info.group.as_ref()).is_some_and(|group| group != &item.id
-                && self.items.get(group).is_some_and(|root| matches!(root.lifecycle, Lifecycle::Closed | Lifecycle::Archived)))).collect();
+            && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. })
+            && !self.ancestors(&item.id).skip(1).any(|ancestor| ancestor.profile_id == item.profile_id
+                && matches!(ancestor.kind, ItemKind::Split { .. }) && self.is_archived(&ancestor.id))).collect();
         items.sort_by(|a, b| b.lifecycle_changed_at.cmp(&a.lifecycle_changed_at).then_with(|| a.id.cmp(&b.id)));
         items
     }
@@ -1009,13 +1023,15 @@ impl Workspace {
                 order: crate::order::key_between(None, self.children(&space.today).first().map(|item| item.membership.order.as_str())), hlc: Default::default() },
             kind: ItemKind::Tab { url: url.into(), saved_title: (!title.is_empty()).then(|| title.into()) },
             lifecycle: Lifecycle::Archived, lifecycle_changed_at: self.lifecycle_time(),
-            archive: Some(crate::model::ArchiveInfo { profile: profile.clone(), source: "littleArc".into(), group: None }),
+            archive: Some(crate::model::ArchiveInfo { profile: profile.clone(), source: "littleArc".into(), group: None, source_today: Some(space.today.clone()) }),
         };
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
     }
 
     pub fn archive_profile(&self, id: &str) -> Option<&Profile> {
-        self.items.get(id)?.archive.as_ref().map(|info| &info.profile)
+        let owner = self.items.get(id)?.profile_id;
+        self.ancestors(id).take_while(|item| item.profile_id == owner)
+            .find_map(|item| item.archive.as_ref().map(|info| &info.profile))
             .or_else(|| self.item_profile(id)).or_else(|| self.history_profiles.get(id))
     }
 
@@ -1060,7 +1076,9 @@ impl Workspace {
     }
 
     pub fn clear_archive(&mut self, profile: Option<&Profile>) -> Result<Vec<Op>, EditError> {
-        let ids: Vec<_> = self.archive().into_iter().filter(|item| self.archive_visible_in(&item.id, profile))
+        let mut view = self.clone();
+        view.repair_tree();
+        let ids: Vec<_> = view.archive().into_iter().filter(|item| view.archive_visible_in(&item.id, profile))
             .map(|item| item.id.clone()).collect();
         let mut ops = Vec::new();
         for id in ids { ops.extend(self.delete_archive_item(&id)?); }
@@ -1083,12 +1101,14 @@ impl Workspace {
     }
 
     pub fn delete_archive_item(&mut self, id: &str) -> Result<Vec<Op>, EditError> {
-        if !self.archive().iter().any(|item| item.id == id) {
+        if !self.archive_entry_exists(id) {
             return Err(EditError(format!("item {id} is not an archive entry")));
         }
-        let mut ids: Vec<_> = self.items.values().filter(|item| item.id == id
-            || item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(id)))
-            .map(|item| item.id.clone()).collect();
+        let mut view = self.clone();
+        view.repair_tree();
+        let mut ids: Vec<_> = crate::model::SidebarTree::new(&view).archived_members(id)
+            .into_iter().map(|item| item.id.clone()).collect();
+        ids.push(id.into());
         ids.sort();
         let mut ops: Vec<_> = ids.iter().map(|id| Op::Delete(Kind::Item, id.clone())).collect();
         ops.extend(self.history_purge_ops(&ops));
@@ -1109,66 +1129,98 @@ impl Workspace {
         Ok(ops)
     }
 
+    fn archive_entry_exists(&self, id: &str) -> bool {
+        if self.archive().iter().any(|item| item.id == id) { return true; }
+        let mut view = self.clone();
+        view.repair_tree();
+        view.archive().iter().any(|item| item.id == id)
+    }
+
+    pub fn restore_profiles(&self, id: &str) -> Option<Vec<&str>> {
+        let item = self.items.get(id)?;
+        self.item_profile_is_retired(id).then(|| self.profile_directories().into_iter().filter(|directory|
+            self.fallback_today(item, self.logical_profile_id(directory), Some(&Profile::from_directory(directory)), None).is_some())
+            .collect())
+    }
+
     pub fn restore_item(&mut self, window: &str, id: &str) -> Result<Vec<Op>, EditError> {
-        let mut item = self.archive().into_iter().find(|item| item.id == id).cloned()
-            .ok_or_else(|| EditError(format!("item {id} is not an archived tab")))?;
-        let shown = self.shown_space(window).and_then(|id| self.spaces.iter().find(|space| space.id == id));
-        let stranded = self.item_profile_is_blocked(id);
-        let space = if stranded {
-            let profile = self.archive_display_profile(id);
-            shown.filter(|space| Some(&space.profile) == profile.as_ref())
-                .or_else(|| self.spaces.iter().find(|space| Some(&space.profile) == profile.as_ref()))
-                .or_else(|| shown.filter(|space| self.is_regular_profile(space.profile.directory())))
-        } else {
-            self.space_of(id).or(shown)
-        }.ok_or_else(|| EditError("no space to restore into".into()))?;
-        let folder = item.membership.parent.as_deref().and_then(|id| self.items.get(id))
-            .filter(|parent| !stranded && matches!(parent.kind, ItemKind::Folder) && matches!(parent.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
-                && self.list_for(&parent.id).is_some());
-        if let Some(folder) = folder {
-            let neighbours: Vec<_> = self.children(&folder.id).into_iter().filter(|other| other.id != id).collect();
-            let before = neighbours.iter().rfind(|other| other.membership.order < item.membership.order);
-            let after = neighbours.iter().find(|other| other.membership.order >= item.membership.order);
-            item.membership.order = crate::order::key_between(before.map(|other| other.membership.order.as_str()), after.map(|other| other.membership.order.as_str()));
-        } else {
+        self.restore_item_in_profile(window, id, None)
+    }
+
+    pub fn restore_item_in_profile(&mut self, window: &str, id: &str, directory: Option<&str>) -> Result<Vec<Op>, EditError> {
+        if !self.archive_entry_exists(id) {
+            return Err(EditError(format!("item {id} is not an archived tab")));
+        }
+        let mut item = self.items[id].clone();
+        let stranded = self.item_profile_is_retired(id);
+        let profile = match directory {
+            Some(directory) if stranded && self.is_regular_profile(directory) => Some(Profile::from_directory(directory)),
+            None if !stranded => self.placement_profile(&item),
+            None if self.restore_profiles(id).is_some_and(|profiles| profiles.is_empty()) =>
+                return Err(EditError("No eligible space to restore into.".into())),
+            _ => return Err(EditError("Choose a live profile to restore this item.".into())),
+        };
+        let owner = if stranded { profile.as_ref().and_then(|p| self.logical_profile_id(p.directory())) } else { item.profile_id };
+        let space = self.restore_space(&item, owner, profile.as_ref(), stranded)
+            .ok_or_else(|| EditError("No eligible space to restore into.".into()))?;
+        let space_id = space.id.clone();
+        let new_profile = space.profile.clone();
+        self.place_restored_item(&mut item, space, stranded);
+        let now = self.lifecycle_time();
+        let mut ops = self.expand_ancestors(item.membership.parent.as_deref());
+        let mut next = self.clone();
+        next.set_item_profile(&mut item, &new_profile);
+        let rebind = stranded || item.profile_id != self.items[id].profile_id;
+        item.lifecycle = Lifecycle::Open;
+        item.archive = None;
+        item.lifecycle_changed_at = now;
+        ops.push(Op::Put(Record::Item(item)));
+        for (_, member, _) in self.outline_entries(id) {
+            if !self.ancestors(&member.id).take_while(|ancestor| ancestor.id != id)
+                .all(|ancestor| ancestor.profile_id == self.items[id].profile_id) { continue; }
+            let mut member = member.clone();
+            if rebind { self.set_item_profile(&mut member, &new_profile); }
+            if member.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(id)) {
+                member.lifecycle = Lifecycle::Unloaded;
+                member.archive = None;
+                member.lifecycle_changed_at = now;
+            }
+            if member != self.items[&member.id] { ops.push(Op::Put(Record::Item(member))); }
+        }
+        let outgoing = next.stamp_outgoing(window, Some(id), now);
+        for op in &ops { next.apply(op); }
+        let selected = if matches!(next.items[id].kind, ItemKind::Split { .. }) {
+            next.focused_member(window, id, |member| member.profile_id == next.items[id].profile_id)
+        } else { Some(id.into()) };
+        ops.extend(outgoing);
+        let mut local = Vec::new();
+        local.extend(next.flip_active(id, now));
+        let mut state = next.window_state(window);
+        next.set_shown_space(&mut state, &space_id);
+        state.select(selected);
+        state.changed_at = now;
+        local.push(Op::Put(Record::Window(state)));
+        local.push(Op::Put(Record::LastSelected { item: id.into(), at: now }));
+        for op in &local { next.apply(op); }
+        ops.extend(local);
+        *self = next;
+        Ok(ops)
+    }
+
+    fn restore_space(&self, item: &Item, owner: Option<crate::model::ProfileId>, profile: Option<&Profile>, stranded: bool) -> Option<&crate::model::Space> {
+        let exact = item.membership.parent.as_deref().filter(|_| !stranded)
+            .and_then(|parent| self.destination_space(item, parent, owner, profile, true));
+        let source = item.archive.as_ref().and_then(|info| info.source_today.as_deref())
+            .or_else(|| self.space_of(&item.id).map(|space| space.today.as_str()));
+        exact.or_else(|| self.fallback_today(item, owner, profile, source))
+    }
+
+    fn place_restored_item(&self, item: &mut Item, space: &crate::model::Space, stranded: bool) {
+        if stranded || item.membership.parent.as_deref().is_none_or(|parent|
+            self.destination_space(item, parent, item.profile_id, Some(&space.profile), true).is_none()) {
             item.membership.order = crate::order::key_between(None, self.children(&space.today).first().map(|item| item.membership.order.as_str()));
             item.membership.previous_parent = item.membership.parent.replace(space.today.clone());
         }
-        let former_profile_id = item.profile_id;
-        let new_profile = space.profile.clone();
-        self.set_item_profile(&mut item, &new_profile);
-        item.lifecycle = Lifecycle::Open;
-        item.archive = None;
-        item.lifecycle_changed_at = self.lifecycle_time();
-        let space_id = space.id.clone();
-        let mut ops = self.expand_ancestors(item.membership.parent.as_deref());
-        ops.extend(self.stamp_outgoing(window, Some(id), item.lifecycle_changed_at));
-        let mut state = self.window_state(window);
-        self.set_shown_space(&mut state, &space_id);
-        state.select(Some(id.into()));
-        state.changed_at = item.lifecycle_changed_at;
-        let descendants: HashSet<_> = if former_profile_id != item.profile_id {
-            self.outline_entries(id).into_iter().map(|(_, item, _)| item.id.as_str()).collect()
-        } else { HashSet::new() };
-        for member in self.items.values().filter(|member| member.id != id) {
-            let grouped = member.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(id));
-            let rebind = descendants.contains(member.id.as_str()) && member.profile_id == former_profile_id;
-            if !grouped && !rebind { continue; }
-            let mut member = member.clone();
-            self.set_item_profile(&mut member, &new_profile);
-            if grouped {
-                member.lifecycle = Lifecycle::Open;
-                member.lifecycle_changed_at = item.lifecycle_changed_at;
-                member.archive = None;
-            }
-            ops.push(Op::Put(Record::Item(member)));
-        }
-        ops.push(Op::Put(Record::Item(item)));
-        ops.push(Op::Put(Record::Window(state)));
-        for op in &ops { self.apply(op); }
-        if matches!(self.items[id].kind, ItemKind::Split { .. }) { ops.extend(self.select_item(window, id)?); }
-        ops.extend(self.stamp_selection(id, self.items[id].lifecycle_changed_at));
-        Ok(ops)
     }
 
     fn expand_ancestors<'a>(&'a self, mut parent: Option<&'a str>) -> Vec<Op> {
@@ -1254,10 +1306,11 @@ impl Workspace {
     // The load-side write the selection shares with the coordinator: an active row is
     // open, and so are its split members and the split ancestors it hangs in.
     pub(crate) fn flip_active(&mut self, id: &str, now: u64) -> Vec<Op> {
-        let Some(item) = self.items.get(id) else { return Vec::new() };
+        let Some(item) = self.items.get(id).filter(|_| !self.is_archived(id)) else { return Vec::new() };
         let mut loading = vec![item.clone()];
         if matches!(item.kind, ItemKind::Split { .. }) {
-            loading.extend(self.outline_entries(id).into_iter().map(|(_, item, _)| item.clone()));
+            loading.extend(self.outline_entries(id).into_iter().filter(|(_, member, _)| member.profile_id == item.profile_id)
+                .map(|(_, member, _)| member.clone()));
         }
         let mut parent = item.membership.parent.as_ref();
         while let Some(ancestor) = parent.and_then(|pid| self.items.get(pid)) {
@@ -1267,7 +1320,7 @@ impl Workspace {
         let mut ops = Vec::new();
         for mut item in loading {
             let before = item.clone();
-            if item.lifecycle == Lifecycle::Unloaded {
+            if item.lifecycle == Lifecycle::Unloaded && !self.is_archived(&item.id) {
                 item.lifecycle = Lifecycle::Open;
                 item.lifecycle_changed_at = now;
             }
@@ -1325,14 +1378,19 @@ impl Workspace {
             .ok_or_else(|| EditError(format!("unknown space {space}")))?;
         let outline = self.outline_entries(&today);
         let start = if let Some(anchor) = below {
-            outline.iter().position(|(depth, item, visible)| *depth == 0 && *visible && item.id == anchor
+            let mut view = self.clone();
+            view.repair_tree();
+            view.collapse_splits();
+            let valid = view.outline(&today).iter().any(|(depth, item)| *depth == 0 && item.id == anchor);
+            let root = valid.then(|| self.ancestors(anchor).find(|item| item.membership.parent.as_ref() == Some(&today))).flatten();
+            outline.iter().position(|(depth, item, visible)| *depth == 0 && *visible && Some(item.id.as_str()) == root.map(|item| item.id.as_str())
                 && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))
                 .ok_or_else(|| EditError(format!("item {anchor} is not a row in Today for {space}")))? + 1
         } else { 0 };
         let mut ids: Vec<Id> = outline.into_iter().skip(start)
             .filter(|(depth, _, visible)| below.is_none() || (*depth == 0 && *visible))
             .map(|(_, item, _)| item)
-            .filter(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
+            .filter(|item| !self.is_archived(&item.id))
             .filter(|item| !item.membership.parent.as_ref().and_then(|id| self.items.get(id)).is_some_and(|parent| matches!(parent.kind, ItemKind::Split { .. })))
             .filter(|item| match item.kind {
                 ItemKind::Tab { .. } => true,
@@ -1361,42 +1419,60 @@ impl Workspace {
 
     pub fn undo_clear_today(&mut self, window: &str, batch: &ClearTodayBatch, selected: Option<&str>) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
-        let today = self.spaces.iter().find(|space| space.id == batch.space)
-            .map(|space| space.today.clone()).ok_or_else(|| EditError(format!("unknown space {}", batch.space)))?;
         let now = self.lifecycle_time();
         let mut ops = Vec::new();
         for original in &batch.items {
             let Some(item) = self.items.get(&original.id) else { continue };
-            if item != original || item.lifecycle != Lifecycle::Archived || item.lifecycle_changed_at != batch.changed_at
-                || self.list_for(&item.id).map(|(root, _)| root) != Some(today.as_str()) { continue }
-            if let Some(parent) = item.membership.parent.as_ref().and_then(|id| self.items.get(id)) {
-                if matches!(parent.kind, ItemKind::Split { .. }) && parent.lifecycle == Lifecycle::Archived
-                    && !ops.iter().any(|op| matches!(op, Op::Put(Record::Item(restored)) if restored.id == parent.id)) { continue }
-            }
+            if item != original || item.lifecycle != Lifecycle::Archived || item.lifecycle_changed_at != batch.changed_at { continue; }
+            let profile = self.placement_profile(item);
+            let Some(space) = self.restore_space(item, item.profile_id, profile.as_ref(), false) else { continue };
             let mut item = item.clone();
+            self.place_restored_item(&mut item, space, false);
             item.lifecycle = Lifecycle::Unloaded;
             item.archive = None;
             item.lifecycle_changed_at = now;
+            for (_, member, _) in self.outline_entries(&item.id) {
+                let was_grouped = member.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(item.id.as_str()));
+                if was_grouped || (member.lifecycle == Lifecycle::Open && self.ancestors(&member.id).take_while(|ancestor| ancestor.id != item.id)
+                    .all(|ancestor| matches!(ancestor.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))) {
+                    let mut member = member.clone();
+                    member.lifecycle = Lifecycle::Unloaded;
+                    member.archive = None;
+                    member.lifecycle_changed_at = now;
+                    ops.push(Op::Put(Record::Item(member)));
+                }
+            }
+            ops.push(Op::Put(Record::LastSelected { item: item.id.clone(), at: now }));
             ops.push(Op::Put(Record::Item(item)));
         }
-        if let Some(id) = selected.filter(|id| ops.iter().any(|op| matches!(op, Op::Put(Record::Item(item)) if item.id == *id && matches!(item.kind, ItemKind::Tab { .. })))) {
+        let selected = selected.filter(|id| self.ancestors(id).any(|ancestor| ops.iter().any(|op|
+            matches!(op, Op::Put(Record::Item(restored)) if restored.id == ancestor.id))));
+        for op in &ops { self.apply(op); }
+        if let Some(id) = selected.filter(|id| self.is_selectable(id)) {
+            let space = self.space_of(id).unwrap().id.clone();
             let mut state = self.window_state(window);
-            self.set_shown_space(&mut state, &batch.space);
+            self.set_shown_space(&mut state, &space);
             state.select(Some(id.into()));
             state.changed_at = now;
-            ops.push(Op::Put(Record::Window(state)));
+            let op = Op::Put(Record::Window(state));
+            self.apply(&op);
+            ops.push(op);
         }
-        for op in &ops { self.apply(op); }
         Ok(ops)
     }
 
     fn finish_item(&mut self, id: &str, archive: bool, changed_at: u64) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
         let item = self.items.get(id).ok_or_else(|| EditError(format!("unknown item {id}")))?;
-        if !matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }) || !matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) {
+        if !matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }) || self.is_archived(id) {
             return Err(EditError(format!("item {id} is not an open tab or split")));
         }
         let (root, today) = self.list_for(id).ok_or_else(|| EditError(format!("item {id} is not a workspace tab or split")))?;
+        let space = self.space_of(id).unwrap();
+        if item.membership.parent.as_deref().is_none_or(|parent|
+            self.destination_space(item, parent, item.profile_id, Some(&space.profile), true).is_none()) {
+            return Err(EditError(format!("item {id} has no eligible archive path")));
+        }
         if !today && !archive && item.lifecycle == Lifecycle::Unloaded { return Err(EditError(format!("item {id} is already unloaded"))); }
         let today = today || archive;
         let outline = self.outline_entries(root);
@@ -1406,7 +1482,7 @@ impl Workspace {
             let depth = outline[position].0;
             changing.extend(outline[position + 1..].iter().take_while(|(d, _, _)| *d > depth).map(|(_, i, _)| i.id.clone()));
         }
-        {
+        if !today || self.is_private() {
             let mut parent = item.membership.parent.as_ref();
             while let Some(ancestor) = parent.and_then(|id| self.items.get(id)) {
                 if matches!(ancestor.kind, ItemKind::Split { .. }) && !self.outline_entries(&ancestor.id).iter().any(|(_, i, _)| {
@@ -1420,7 +1496,8 @@ impl Workspace {
                 parent = ancestor.membership.parent.as_ref();
             }
         }
-        let mut ops: Vec<_> = outline.iter().filter(|(_, item, _)| changing.contains(&item.id) && (item.lifecycle == Lifecycle::Open || (today && item.lifecycle == Lifecycle::Unloaded)))
+        let mut ops: Vec<_> = outline.iter().filter(|(_, item, _)| changing.contains(&item.id) && !self.is_archived(&item.id)
+            && (item.lifecycle == Lifecycle::Open || (today && item.lifecycle == Lifecycle::Unloaded)))
             .map(|(_, item, _)| {
                 if self.is_private() { return Op::Delete(crate::model::Kind::Item, item.id.clone()); }
                 let mut changed = (*item).clone();
@@ -1429,18 +1506,25 @@ impl Workspace {
                 if today {
                     changed.archive = Some(crate::model::ArchiveInfo {
                         profile: self.item_profile(id).cloned().unwrap_or_default(), source: "tabs".into(),
-                        group: matches!(self.items[id].kind, ItemKind::Split { .. }).then(|| id.to_string()),
+                        group: None, source_today: Some(space.today.clone()),
                     });
                 }
                 Op::Put(Record::Item(changed))
             }).collect();
-        ops.extend(self.history_purge_ops(&ops));
+        let purge = self.history_purge_ops(&ops);
+        if today && !self.is_private() {
+            ops.retain(|op| matches!(op, Op::Put(Record::Item(item)) if item.id == id));
+        }
+        ops.extend(purge);
         let mut windows: Vec<_> = self.windows.values().cloned().collect();
         windows.sort_by(|a, b| a.id.cmp(&b.id));
         let eligible = |item: &Item| !changing.contains(&item.id) && (today || item.lifecycle == Lifecycle::Open);
         for mut state in windows {
             let before = state.clone();
-            if state.selected.as_ref().is_some_and(|id| changing.contains(id)) {
+            if state.selected.as_ref().is_some_and(|selected| changing.contains(selected)
+                || self.items.get(selected).is_some_and(|item| matches!(item.kind, ItemKind::Split { .. })
+                    && self.ancestors(id).any(|ancestor| ancestor.id == *selected)
+                    && self.outline(selected).iter().all(|(_, pane)| !matches!(pane.kind, ItemKind::Tab { .. }) || changing.contains(&pane.id)))) {
                 let mut parent = state.selected.as_ref().and_then(|id| self.items.get(id)).and_then(|item| item.membership.parent.as_ref());
                 let mut split = None;
                 while let Some(ancestor) = parent.and_then(|id| self.items.get(id)) {
@@ -1697,7 +1781,8 @@ impl Workspace {
             for (_, item, _) in self.outline_entries(&space.today) {
                 if matches!(item.kind, ItemKind::Tab { .. }) && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
                 {
-                    match self.last_selected.get(&item.id) {
+                    if self.is_archived(&item.id) { continue; }
+                    match self.ancestors(&item.id).filter_map(|item| self.last_selected.get(&item.id)).max() {
                         None => ops.push(Op::Put(Record::LastSelected { item: item.id.clone(), at: now })),
                         Some(at) if !protected.contains(&item.id) && now.saturating_sub(*at) > threshold => expired.push(item.id.clone()),
                         _ => {},
@@ -1712,7 +1797,7 @@ impl Workspace {
         let mut done = HashSet::new();
         for id in expired {
             let group = next.outermost_split(&id).filter(|split| next.outline_entries(split).iter()
-                .filter(|(_, item, _)| matches!(item.kind, ItemKind::Tab { .. }) && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
+                .filter(|(_, item, _)| matches!(item.kind, ItemKind::Tab { .. }) && !next.is_archived(&item.id))
                 .all(|(_, item, _)| expired_set.contains(&item.id)));
             let target = group.unwrap_or(id);
             if done.insert(target.clone()) { ops.extend(next.finish_item(&target, true, next.lifecycle_time())?); }
@@ -1731,7 +1816,7 @@ impl Workspace {
         }
         let ops: Vec<_> = ids.into_iter().filter(|id| self.items.get(id).is_some_and(|i|
             matches!(i.kind, ItemKind::Tab { .. }) && matches!(i.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
-            && self.last_selected.get(id) != Some(&now))
+            && !self.is_archived(id) && self.last_selected.get(id) != Some(&now))
             .map(|item| Op::Put(Record::LastSelected { item, at: now })).collect();
         for op in &ops { self.apply(op); }
         ops

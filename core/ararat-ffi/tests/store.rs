@@ -50,10 +50,19 @@ fn logical_profile_ids_survive_registration_and_reopen_but_change_on_directory_r
     let shown_profile = disk.archive_display_profile("split-1").unwrap();
     let space = disk.spaces.iter().find(|space| space.profile == shown_profile).unwrap();
     first.show_space("w".into(), space.id.clone()).unwrap();
-    assert!(first.snapshot("w".into()).archive.iter().any(|entry| entry.id == "split-1"));
-    first.restore_item("w".into(), "split-1".into()).unwrap();
+    let snapshot = first.snapshot("w".into());
+    let entry = snapshot.archive.iter().find(|entry| entry.id == "split-1").unwrap();
+    assert_eq!(entry.tab_count, 2);
+    let candidates = entry.restore_profiles.as_ref().unwrap();
+    assert!(candidates.iter().any(|profile| profile.directory == shown_profile.directory()));
+    let chosen = &candidates.iter().find(|profile| profile.directory != shown_profile.directory()).unwrap().directory;
+    assert!(first.restore_item("w".into(), "split-1".into(), None).is_err());
+    assert!(first.restore_item("w".into(), "split-1".into(), Some("Missing".into())).is_err());
+    assert_eq!(first.snapshot("w".into()), snapshot);
+    let restored = first.restore_item("w".into(), "split-1".into(), Some(chosen.clone())).unwrap();
+    assert!(!restored.archive.iter().any(|entry| entry.id == "split-1"));
     let disk = Store::open(&path).unwrap().1;
-    let restored = disk.logical_profile_id(shown_profile.directory());
+    let restored = disk.logical_profile_id(chosen);
     for id in ["split-1", "tab-a", "tab-b"] { assert_eq!(disk.items[id].profile_id, restored); }
 }
 
@@ -223,7 +232,7 @@ fn profile_deletion_resumes_after_reopen_and_keeps_the_workspace_items_and_journ
     assert!(!db.is_regular_profile_registered("Default".into()));
     assert!(stale.begin_profile_deletion(preview).is_err());
     assert_eq!(db.route("https://old-rule.example".into()).destination, survivor);
-    assert!(db.restore_item("w".into(), "tab-spec".into()).is_err());
+    assert!(db.restore_item("w".into(), "tab-spec".into(), None).is_err());
     assert_eq!(db.history_admission("tab-spec".into()).stamp, 0);
     drop(db);
 
@@ -303,10 +312,11 @@ fn profile_deletion_keeps_the_surviving_history_of_a_restored_tab() {
     let saved_items = || conn.prepare("SELECT body FROM journal WHERE kind='item' AND id='tab-spec' ORDER BY seq").unwrap()
         .query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
     let before_restore = saved_items();
-    db.restore_item("w".into(), "tab-spec".into()).unwrap();
-    db.set_tab_url("w".into(), "tab-spec".into(), "https://survivor.example/".into()).unwrap();
+    assert!(db.restore_item("w".into(), "tab-spec".into(), None).is_err());
     db.begin_profile_deletion(db.preview_profile_deletion("Default".into()).unwrap()).unwrap();
     db.finish_profile_deletion("Default".into()).unwrap();
+    db.restore_item("w".into(), "tab-spec".into(), Some("Profile 1".into())).unwrap();
+    db.set_tab_url("w".into(), "tab-spec".into(), "https://survivor.example/".into()).unwrap();
     let saved = saved_items();
     assert_eq!(saved.len(), before_restore.len() + 2);
     assert_eq!(&saved[..before_restore.len()], before_restore.as_slice());
@@ -328,7 +338,7 @@ fn profile_deletion_preserves_other_profiles_archived_under_a_reassigned_space()
         let mut item = ws.items["tab-spec"].clone();
         item.id = id.into();
         item.lifecycle = Lifecycle::Archived;
-        item.archive = Some(ArchiveInfo { profile: CoreProfile::from_directory(directory), source: "tabs".into(), group: None });
+        item.archive = Some(ArchiveInfo { profile: CoreProfile::from_directory(directory), source: "tabs".into(), group: None, source_today: None });
         ws.items.insert(item.id.clone(), item);
     }
     disk.write_confirmed(ws.to_ops()).unwrap();
@@ -462,7 +472,7 @@ fn cancelled_close_is_flushed_and_does_not_release_a_history_purge() {
     assert!(store.live_settle_close(close.id));
     assert_eq!(store.pending_history_purges().unwrap().len(), 1);
     let prior_purge = store.pending_history_purges().unwrap()[0].id.clone();
-    store.restore_item("one".into(), item.clone()).unwrap();
+    store.restore_item("one".into(), item.clone(), None).unwrap();
     store.live_open("one".into(), item.clone(), "https://stay.example/".into()).unwrap();
     let close = store.live_archive(item.clone()).unwrap();
     assert_eq!(store.pending_history_purges().unwrap().iter().map(|purge| &purge.id).collect::<Vec<_>>(), vec![&prior_purge]);
@@ -709,12 +719,13 @@ fn a_surviving_split_with_an_unloaded_member_stays_selected_and_can_be_closed() 
 }
 
 #[test]
-fn split_layout_projects_nested_panes_and_persists_factors() {
+fn split_layout_collapses_nested_single_panes_and_persists_factors_on_their_original_slots() {
     use ararat_core::model::{ItemKind, Orientation};
     let path = fresh_db("split-layout");
     let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
     let mut nested = ws.items["tab-a"].clone();
     nested.id = "nested".into();
+    nested.membership.parent = Some("split-1".into());
     nested.kind = ItemKind::Split { orientation: Orientation::Vertical, width_factors: vec![] };
     ws.items.get_mut("tab-a").unwrap().membership.parent = Some("nested".into());
     ws.items.insert(nested.id.clone(), nested);
@@ -723,14 +734,17 @@ fn split_layout_projects_nested_panes_and_persists_factors() {
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
     let layout = store.split_layout("tab-a".into()).unwrap();
     assert_eq!(layout.kind, SplitPaneKind::SplitHorizontal);
-    let nested = layout.children.iter().find(|pane| pane.id == "nested").unwrap();
-    assert_eq!(nested.kind, SplitPaneKind::SplitVertical);
-    assert_eq!(nested.children[0].id, "tab-a");
-    let factors = layout.children.iter().map(|pane| SplitFactor { id: pane.id.clone(), factor: if pane.id == "nested" { 3.0 } else { 1.0 } }).collect();
+    assert!(layout.children.iter().any(|pane| pane.id == "tab-a" && pane.children.is_empty()));
+    assert!(layout.children.iter().all(|pane| pane.id != "nested"));
+    let factors = layout.children.iter().map(|pane| SplitFactor { id: pane.id.clone(), factor: if pane.id == "tab-a" { 3.0 } else { 1.0 } }).collect();
     store.set_split_factors("split-1".into(), factors).unwrap();
     drop(store);
     let layout = WorkspaceStore::open(path.display().to_string()).unwrap().split_layout("tab-b".into()).unwrap();
-    assert_eq!(layout.children.iter().find(|pane| pane.id == "nested").unwrap().factor, 0.75);
+    assert_eq!(layout.children.iter().find(|pane| pane.id == "tab-a").unwrap().factor, 0.75);
+    let disk = Store::open(&path).unwrap().1;
+    assert_eq!(disk.items["tab-a"].membership.parent.as_deref(), Some("nested"));
+    let ItemKind::Split { width_factors, .. } = &disk.items["split-1"].kind else { panic!() };
+    assert!(width_factors.contains(&("nested".into(), 3.0)));
 }
 
 #[test]
@@ -803,10 +817,11 @@ fn split_close_and_both_member_orders_leave_no_empty_selection_after_reopen() {
         assert!(closed.spaces[0].today.is_empty());
         assert_eq!(closed.selected_id, None);
         let (_, disk) = Store::open(&path).unwrap();
-        for id in ["split-1", "tab-a", "tab-b"] { assert_eq!(disk.items[id].lifecycle, ararat_core::model::Lifecycle::Closed); }
+        for id in ["tab-a", "tab-b"] { assert!(disk.is_archived(id)); }
+        assert_eq!(disk.is_archived("split-1"), index == 0);
         let conn = Connection::open(&path).unwrap();
         assert_eq!(conn.query_row("SELECT count(*) FROM journal WHERE kind = 'window'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-        assert_eq!(conn.query_row("SELECT count(*) FROM journal WHERE body LIKE '%Closed%'", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+        assert_eq!(conn.query_row("SELECT count(*) FROM journal WHERE body LIKE '%Closed%'", [], |r| r.get::<_, i64>(0)).unwrap(), if index == 0 { 1 } else { 2 });
         drop(store);
         assert_eq!(WorkspaceStore::open(path.display().to_string()).unwrap().snapshot("test".into()), closed);
     }
@@ -919,7 +934,7 @@ fn archive_and_restore_cross_the_boundary_and_persist() {
     let closed = store.close_item("test".into(), "tab-b".into()).unwrap();
     assert_eq!(closed.archive.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["tab-b", "tab-a"]);
     store.show_space("test".into(), "space-home".into()).unwrap();
-    let restored = store.restore_item("test".into(), "tab-a".into()).unwrap();
+    let restored = store.restore_item("test".into(), "tab-a".into(), None).unwrap();
     assert_eq!(restored.selected_id.as_deref(), Some("tab-a"));
     assert_eq!(restored.shown_space_id.as_deref(), Some("space-work"));
     assert_eq!(restored.spaces[0].today[0].id, "tab-a");
@@ -1051,7 +1066,7 @@ fn folder_archive_restore_keeps_order_and_survives_reopen() {
     store.archive_item("test".into(), "tab-a".into()).unwrap();
     drop(store);
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-    let snapshot = store.restore_item("test".into(), "tab-a".into()).unwrap();
+    let snapshot = store.restore_item("test".into(), "tab-a".into(), None).unwrap();
     let rows = &snapshot.spaces[0].pinned;
     let index = rows.iter().position(|row| row.id == "tab-a").unwrap();
     assert_eq!(rows[index - 1].id, "folder-docs");
@@ -1076,7 +1091,7 @@ fn folder_restore_fallbacks_and_missing_neighbours_cross_the_boundary() {
         }
         let (disk, _) = Store::open(&path).unwrap(); disk.write(ws.to_ops()); disk.flush().unwrap(); drop(disk);
         let store = WorkspaceStore::open(path.display().to_string()).unwrap();
-        let snapshot = store.restore_item("test".into(), "tab-a".into()).unwrap();
+        let snapshot = store.restore_item("test".into(), "tab-a".into(), None).unwrap();
         assert_eq!(snapshot.selected_id.as_deref(), Some("tab-a"));
         if ["deleted", "archived"].contains(&situation) { assert_eq!(snapshot.spaces[0].today[0].id, "tab-a"); }
         else { assert_eq!(snapshot.spaces[0].pinned.iter().find(|row| row.id == "tab-a").unwrap().depth, 1); }
@@ -1117,9 +1132,8 @@ fn space_edits_flush_complete_records_and_local_window_changes() {
     let (_, disk) = Store::open(&path).unwrap(); disk.check_tree().unwrap();
     assert_eq!(disk.items["folder-docs"].lifecycle, ararat_core::model::Lifecycle::Archived);
     assert_eq!(conn.query_row("SELECT count(*) FROM journal WHERE kind='space' AND id='space-work' AND body IS NULL", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
-    let restored = store.restore_item("one".into(), "tab-spec".into()).unwrap();
-    assert_eq!(restored.spaces[0].today[0].id, "tab-spec");
-    drop(store); assert_eq!(WorkspaceStore::open(path.display().to_string()).unwrap().snapshot("one".into()), restored);
+    assert!(store.restore_item("one".into(), "tab-spec".into(), None).is_err());
+    drop(store); assert_eq!(WorkspaceStore::open(path.display().to_string()).unwrap().snapshot("one".into()), deleted);
 }
 
 #[test]
@@ -2112,7 +2126,7 @@ fn archive_groups_and_clear_are_profile_scoped_and_persist_in_one_edit() {
     assert_eq!(archived.archive.len(), 1);
     assert_eq!(archived.archive[0].id, "split-1");
     assert_eq!(archived.archive[0].title, "A / B");
-    let restored = store.restore_item("one".into(), "split-1".into()).unwrap();
+    let restored = store.restore_item("one".into(), "split-1".into(), None).unwrap();
     assert!(restored.archive.is_empty());
     let layout = store.split_layout("split-1".into()).unwrap();
     assert_eq!(layout.children.iter().map(|pane| pane.id.as_str()).collect::<Vec<_>>(), ["tab-a", "tab-b"]);
