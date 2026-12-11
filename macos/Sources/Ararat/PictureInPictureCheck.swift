@@ -485,6 +485,11 @@ extension Runtime {
             let now = ProcessInfo.processInfo.systemUptime
             if pipResults["away_at"] == nil { pipResults["away_at"] = now }
             if variant == "av" {
+                if probe.isEmpty, browserCheckAttempts.isMultiple(of: 10) {
+                    tab.checkPipPlayback { json in
+                        FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) waiting sample=\(json)\n".utf8))
+                    }
+                }
                 guard probe["widget"] as? String == "AraratVideoOverlayWindow",
                       probe["opener"] as? String == tab.liveId else { return }
                 pipResults["automatic"] = probe

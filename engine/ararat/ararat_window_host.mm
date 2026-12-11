@@ -5402,6 +5402,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   const bool allow_pip_departure = ![self isClosing] && !closing_window_ && !closing_all_ &&
       !switching_for_close_ && !profile_before_unload_;
   base::WeakPtr<content::WebContents> pip_departure;
+  const bool pip_trace = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") == "pip";
+  if (pip_trace && !sync_pip && pip_selected_)
+    std::fprintf(stderr, "ararat-trace: pip-sync skipped card=%d split_frozen=%d active=%d hidden=%d remote=%d\n",
+                 card != nil, split_frozen_, active != nullptr, workspace_page_hidden_, workspace_remote_);
   NSMutableSet<NSValue*>* present = [NSMutableSet set];
   for (const auto& [name, window] : core_->windows()) {
    TabStripModel* strip = window->browser()->GetTabStripModel();
@@ -5425,8 +5429,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     if (sync_pip) {
       auto* helper = AutoPictureInPictureTabHelper::FromWebContents(contents);
       const bool departing = allow_pip_departure && !new_tab && contents == pip_selected_.get();
-      if (helper && helper->SetAraratPaneVisibility(presenting, departing))
-        pip_departure = contents->GetWeakPtr();
+      const bool departed = helper && helper->SetAraratPaneVisibility(presenting, departing);
+      if (departed) pip_departure = contents->GetWeakPtr();
+      if (pip_trace && contents == pip_selected_.get())
+        std::fprintf(stderr, "ararat-trace: pip-sync live=%s helper=%d presenting=%d departing=%d departed=%d audible=%d\n",
+                     identity->live_id.UTF8String ?: "-", helper != nullptr, presenting, departing, departed,
+                     contents->IsCurrentlyAudible());
     }
     const bool newly_presented = new_tab || contents->GetVisibility() == content::Visibility::HIDDEN;
     NSView* view = contents->GetNativeView().GetNativeNSView();
@@ -5468,8 +5476,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
   if (sync_pip)
     pip_selected_ = active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
-  if (pip_departure)
+  if (pip_departure) {
+    if (pip_trace) std::fprintf(stderr, "ararat-trace: pip-departure signaled\n");
     AutoPictureInPictureTabHelper::FromWebContents(pip_departure.get())->OnAraratPaneDeparture();
+  }
   for (NSValue* key in [tabs_.allKeys copy]) {
     if (![present containsObject:key]) {
       [tabs_[key] invalidate];

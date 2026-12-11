@@ -277,19 +277,19 @@ extension Runtime {
                     adapter.close(id: item, archive: false, expectedLive: tab.liveId)
                     try await expect("closed video fixture") { session(tab) == nil }
                 }
+                EngineSiteSettingsHost.apply(.board.replacing(.autoPictureInPicture, with: .block))
                 let handler = try await start(file, "av&document-handler")
                 try await select(videoOnly)
                 try await expect("site handler card ready") { card.source?.live == handler.liveId && popOut.isEnabled }
                 guard let handlerSession = session(handler) else { throw failure("missing handler session") }
-                let handlersBefore = pageState(handler)["handlers"] as? Int ?? 0
                 try press("Picture in Picture")
                 do {
                     try await expect("site handler pending once") {
-                        pageState(handler)["handlers"] as? Int == handlersBefore + 1 && !popOut.isEnabled &&
+                        pageState(handler)["handlers"] as? Int == 1 && !popOut.isEnabled &&
                             host.checkPictureInPictureWindow().isEmpty
                     }
                 } catch {
-                    throw failure("site handler pending once: handlers_before=\(handlersBefore) page=\(pageState(handler)) " +
+                    throw failure("site handler pending once: page=\(pageState(handler)) " +
                                   "pop_out=\(popOut.isEnabled) pip=\(host.checkPictureInPictureWindow())")
                 }
                 guard !adapter.performMediaAction(.enterPiP, session: handlerSession) else { throw failure("duplicate pending card request") }
@@ -311,13 +311,14 @@ extension Runtime {
                     let probe = host.checkPictureInPictureWindow()
                     return probe["opener"] as? String == videoOnly.liveId && probe["document"] as? Bool == false &&
                         pageState(videoOnly)["entries"] as? Int == 1 && pageState(handler)["documentExits"] as? Int == 1 &&
-                        pageState(handler)["handlers"] as? Int == handlersBefore + 1
+                        pageState(handler)["handlers"] as? Int == 1
                 }
                 try pageClick(videoOnly, y: 286)
                 try await expect("replacement window closed") { host.checkPictureInPictureWindow().isEmpty && pageState(videoOnly)["exits"] as? Int == 1 }
                 guard let handlerItem = handler.itemId else { throw failure("missing handler item") }
                 adapter.close(id: handlerItem, archive: false, expectedLive: handler.liveId)
                 try await expect("closed handler fixture") { session(handler) == nil }
+                EngineSiteSettingsHost.apply(.board)
                 for variant in ["silent", "muted"] {
                     let excluded = try await start(file, variant)
                     try await selectRow(away, "selected seed")
