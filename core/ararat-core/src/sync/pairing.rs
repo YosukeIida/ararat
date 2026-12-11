@@ -3,8 +3,8 @@ use hkdf::Hkdf;
 use opaque_ke::{
     CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
     ClientRegistrationFinishParameters, CredentialFinalization, CredentialRequest,
-    CredentialResponse, Identifiers, Ristretto255, ServerLogin, ServerLoginParameters,
-    ServerRegistration, ServerSetup, TripleDh,
+    CredentialResponse, Identifiers, Ristretto255, ServerLogin, ServerLoginStartParameters,
+    ServerRegistration, ServerSetup, key_exchange::tripledh::TripleDh,
 };
 use rand::{SeedableRng, rngs::StdRng};
 use sha2::Sha256;
@@ -26,7 +26,8 @@ struct Suite;
 
 impl CipherSuite for Suite {
     type OprfCs = Ristretto255;
-    type KeyExchange = TripleDh<Ristretto255, sha2_opaque::Sha512>;
+    type KeGroup = Ristretto255;
+    type KeyExchange = TripleDh;
     type Ksf = Argon2<'static>;
 }
 
@@ -84,8 +85,8 @@ impl Binding {
         }
     }
 
-    fn server(&self) -> ServerLoginParameters<'_, '_> {
-        ServerLoginParameters {
+    fn server(&self) -> ServerLoginStartParameters<'_, '_> {
+        ServerLoginStartParameters {
             context: Some(&self.context),
             identifiers: self.ids(),
         }
@@ -170,12 +171,8 @@ impl Sponsor {
             .login
             .take()
             .ok_or_else(|| invalid("Pairing attempt is unavailable"))?;
-        let binding = Binding::new(self.invitation.id);
         let result = attempt
-            .finish(
-                CredentialFinalization::deserialize(ke3).map_err(failure)?,
-                binding.server(),
-            )
+            .finish(CredentialFinalization::deserialize(ke3).map_err(failure)?)
             .map_err(failure)?;
         Ok(SponsorChannel {
             channel: Channel::new(self.invitation, Side::Sponsor, &result.session_key),
@@ -224,7 +221,6 @@ impl Joiner {
         let result = self
             .login
             .finish(
-                &mut rng()?,
                 self.code.as_bytes(),
                 CredentialResponse::deserialize(ke2).map_err(failure)?,
                 ClientLoginFinishParameters::new(

@@ -292,11 +292,18 @@ Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロ
 | [`chacha20poly1305` 0.10.1](https://docs.rs/crate/chacha20poly1305/0.10.1/source/Cargo.toml.orig) | XChaCha20-Poly1305 | MIT OR Apache-2.0 |
 | [`ed25519-dalek` 3.0.0](https://docs.rs/crate/ed25519-dalek/3.0.0) | Ed25519鍵生成，署名，厳密な検証 | BSD-3-Clause |
 | [`hpke` 0.15.2](https://docs.rs/crate/hpke/0.15.2) | X25519/HKDF-SHA256/ChaCha20-Poly1305による端末への鍵配送 | MIT OR Apache-2.0 |
-| [`opaque-ke` 5.0.0-pre.0](https://docs.rs/opaque-ke/5.0.0-pre.0/opaque_ke/)，[`argon2` 0.6.0](https://docs.rs/crate/argon2/0.6.0) | RFC 9807 OPAQUE-3DHとArgon2id KSF | MIT OR Apache-2.0 |
+| [`opaque-ke` 3.0.0](https://docs.rs/crate/opaque-ke/3.0.0)，[`argon2` 0.5.3](https://docs.rs/crate/argon2/0.5.3) | RFC 9807 OPAQUE-3DHとArgon2id KSF | MIT OR Apache-2.0 |
+| [`voprf` 0.5.0](https://docs.rs/crate/voprf/0.5.0) | OPAQUEのRistretto255-SHA512 OPRF | MIT |
 | [`getrandom` 0.4.3](https://docs.rs/crate/getrandom/0.4.3)，[`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OSの乱数と一時的な秘密値の消去 | MIT OR Apache-2.0 |
 | [`ciborium` 0.2.2](https://docs.rs/crate/ciborium/0.2.2/source/Cargo.toml) | CBOR．決定的な部分集合をプロトコルで検証する． | Apache-2.0 |
 
-各ライセンスはGPL-3.0と組み合わせられる．デュアルライセンスはMITを選び，求められる通知を同梱する．OPAQUEのプレリリース版はRUSTSEC-2026-0387の対象となったRustCryptoの依存経路を更新している．実装のlockfileを固定する前に，依存グラフのライセンスと脆弱性情報を確認し，HPKEではX25519に必要な機能に限定する．OPAQUEの選定構成でRFCのベクトルと照合し，Cloudflare Web CryptoとRustの厳密なEd25519検証で受理範囲が一致することを確かめる． [OPAQUEの依存更新](https://github.com/meta/opaque-ke#rustcrypto-api-migration)，[RustSecアドバイザリ](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+各ライセンスはGPL-3.0と組み合わせられる．デュアルライセンスはMITを選び，求められる通知を同梱する．実装のlockfileを固定する前に，依存グラフのライセンスと脆弱性情報を確認し，HPKEではX25519に必要な機能に限定する．OPAQUEの選定構成でRFCのベクトルと照合し，Cloudflare Web CryptoとRustの厳密なEd25519検証で受理範囲が一致することを確かめる．
+
+選定した構成はRFC 9807のRistretto255-SHA512のベクトルと一致する．§3のArgon2idパラメータと固定した入力を使うと，登録メッセージ，KE1–KE3，セッション鍵は`opaque-ke` 5.0.0-pre.0の出力とバイト単位で一致する． [RFC 9807付録C](https://www.rfc-editor.org/rfc/rfc9807.html#appendix-C)
+
+`core/`で`cargo audit`を実行すると，プロジェクトの[監査設定](../core/.cargo/audit.toml)が適用される．対応環境のmacOS arm64では`curve25519-dalek` 4.1.3のAVX-512バックエンドをビルドしないため，このバックエンドに限って影響するRUSTSEC-2026-0620を監査対象から除外する．`opaque-ke` 5の安定版が出た時点で更新し，固定したベクトルと照合したうえで除外設定を削除する． [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+
+安定版の`opaque-ke`と`voprf`は，`elliptic-curve` 0.13を通じて`crypto-bigint` 0.5.5に依存する．Ristretto255の群演算とスカラー演算には`curve25519-dalek`を使う．`cargo audit`では，lockfile上の`crypto-bigint` 0.5.5が引き続きRUSTSEC-2026-0387の該当バージョンとして報告される． [Ristretto255の実装](https://docs.rs/crate/voprf/0.5.0/source/src/group/ristretto.rs)，[RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
 
 - Marek Palatinus，Pavol Rusnak，Aaron Voisine，Sean Bowe（2013），[BIP 39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki)．
 - Hugo Krawczyk，Pasi Eronen（2010），[RFC 5869（HKDF）](https://www.rfc-editor.org/rfc/rfc5869.html)．

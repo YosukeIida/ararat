@@ -293,11 +293,18 @@ For **Remove device**, **Change recovery phrase** and `recover-rotate`, use `roo
 | [`chacha20poly1305` 0.10.1](https://docs.rs/crate/chacha20poly1305/0.10.1/source/Cargo.toml.orig) | XChaCha20-Poly1305 | MIT OR Apache-2.0 |
 | [`ed25519-dalek` 3.0.0](https://docs.rs/crate/ed25519-dalek/3.0.0) | Key generation, signing, strict verification | BSD-3-Clause |
 | [`hpke` 0.15.2](https://docs.rs/crate/hpke/0.15.2) | X25519/HKDF-SHA256/ChaCha20-Poly1305 device handoff | MIT OR Apache-2.0 |
-| [`opaque-ke` 5.0.0-pre.0](https://docs.rs/opaque-ke/5.0.0-pre.0/opaque_ke/), [`argon2` 0.6.0](https://docs.rs/crate/argon2/0.6.0) | RFC 9807 OPAQUE-3DH and Argon2id KSF | MIT OR Apache-2.0 |
+| [`opaque-ke` 3.0.0](https://docs.rs/crate/opaque-ke/3.0.0), [`argon2` 0.5.3](https://docs.rs/crate/argon2/0.5.3) | RFC 9807 OPAQUE-3DH and Argon2id KSF | MIT OR Apache-2.0 |
+| [`voprf` 0.5.0](https://docs.rs/crate/voprf/0.5.0) | Ristretto255-SHA512 OPRF used by OPAQUE | MIT |
 | [`getrandom` 0.4.3](https://docs.rs/crate/getrandom/0.4.3), [`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OS randomness and secret cleanup | MIT OR Apache-2.0 |
 | [`ciborium` 0.2.2](https://docs.rs/crate/ciborium/0.2.2/source/Cargo.toml) | CBOR codec with the deterministic subset above enforced by the protocol | Apache-2.0 |
 
-These permissive licenses allow combination with GPL-3.0. Choose MIT where dual-licensed and carry upstream notices as required. The OPAQUE prerelease updates the RustCrypto dependency path affected by RUSTSEC-2026-0387. Before pinning the implementation lockfile, verify license compatibility and advisories for the resolved tree, use only the X25519 feature set for HPKE, confirm RFC vectors with the selected OPAQUE suite, and validate that Cloudflare Web Crypto and the strict Rust Ed25519 verifier agree on accepted inputs. [OPAQUE dependency migration](https://github.com/meta/opaque-ke#rustcrypto-api-migration), [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0387.html).
+These permissive licenses allow combination with GPL-3.0. Choose MIT where dual-licensed and carry upstream notices as required. Before pinning the implementation lockfile, verify license compatibility and advisories for the resolved tree, use only the X25519 feature set for HPKE, confirm RFC vectors with the selected OPAQUE suite, and validate that Cloudflare Web Crypto and the strict Rust Ed25519 verifier agree on accepted inputs.
+
+The selected suite matches the RFC 9807 Ristretto255-SHA512 vectors. With §3’s Argon2id parameters and fixed inputs, the registration messages, KE1–KE3 and session key match `opaque-ke` 5.0.0-pre.0 byte for byte. [RFC 9807 Appendix C](https://www.rfc-editor.org/rfc/rfc9807.html#appendix-C).
+
+Run `cargo audit` from `core/` to use the project’s [audit configuration](../core/.cargo/audit.toml). The RUSTSEC-2026-0620 exception covers the AVX-512 backend of `curve25519-dalek` 4.1.3. The supported macOS arm64 build excludes that backend. Upgrade to `opaque-ke` 5 when it becomes stable, confirm the frozen vectors and remove the exception. [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
+
+Stable `opaque-ke` and `voprf` also resolve `crypto-bigint` 0.5.5 through `elliptic-curve` 0.13. The Ristretto255 suite uses `curve25519-dalek` for group and scalar arithmetic. The lockfile still matches RUSTSEC-2026-0387, which remains reportable by `cargo audit`. [Ristretto255 implementation](https://docs.rs/crate/voprf/0.5.0/source/src/group/ristretto.rs), [RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html).
 
 - Marek Palatinus, Pavol Rusnak, Aaron Voisine and Sean Bowe (2013), [BIP 39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki).
 - Hugo Krawczyk and Pasi Eronen (2010), [RFC 5869 (HKDF)](https://www.rfc-editor.org/rfc/rfc5869.html).
