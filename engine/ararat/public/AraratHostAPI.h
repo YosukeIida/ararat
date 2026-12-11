@@ -307,6 +307,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (nullable NSMenuItem*)pageTranslationItemForWindowHost:(id<ARWindowHostAPI>)host;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host performTabSwitcherKeyEquivalent:(NSEvent*)event;
 - (void)windowHost:(id<ARWindowHostAPI>)host
     savedFaviconsChangedForProfile:(NSString*)directory

@@ -6,12 +6,15 @@ import Translation
 
 @MainActor
 final class TranslationScreenCheck {
+    static let pageMenuPoint = NSPoint(x: 24, y: 24)
+
     var source = ""
     var target: Locale.Language?
     var fake = false
     var busy = false
     var images: [String: String] = [:]
     var rules: [TranslationSiteRule] = []
+    var menuDeadline: ContinuousClock.Instant?
     var observedConditions = Set<String>()
     var waitEvidence: [String: Any] = [:]
     let privateMarker = ProcessInfo.processInfo.environment["ARARAT_TRANSLATION_PRIVATE_MARKER"] ?? UUID().uuidString
@@ -37,15 +40,15 @@ final class TranslationScreenCheck {
         fake = true
     }
 
-    func select(_ prefix: String, sidebar: SidebarView, privateWindow: Bool) -> Bool {
+    func restoreFromPrivateAddressField(_ sidebar: SidebarView) -> Bool {
         guard !sidebar.translationButton.isHidden, sidebar.translationButton.window != nil else { return false }
         var selected = false
         let timer = Timer(timeInterval: 0.1, repeats: true) { timer in
             MainActor.assumeIsolated {
                 guard let menu = sidebar.translationMenu else { return }
                 timer.invalidate()
-                if let index = menu.items.firstIndex(where: { $0.title.hasPrefix(prefix) }),
-                   menu.items.contains(where: { $0.title == "Never offer for this site" }) == !privateWindow {
+                if let index = menu.items.firstIndex(where: { $0.title == "Show Original" }),
+                   menu.item(withTitle: "Never offer for this site") == nil {
                     menu.performActionForItem(at: index)
                     selected = true
                 }
@@ -66,17 +69,39 @@ extension Runtime {
             translationScreen = check
             Task { await check.choosePair() }
         }
-        guard let check = translationScreen, !check.busy, check.target != nil, let port = promptFixturePort else { return }
+        guard let check = translationScreen, !check.busy, let target = check.target, let port = promptFixturePort else { return }
         let url = "http://127.0.0.1:\(port)/translation?lang=\(check.source)"
         let child = children.first { $0.isPrivateWindow && $0.hasUsableHost }
         let current = browserCheckPhase >= 6 ? child : self
         let pageHost = current?.host
         let tab = (pageHost?.tabs() as? [any ARTabAPI])?.first { $0.itemId == pageHost?.activeItemId() }
         let evidence: [String: Any] = ["screen": "translation", "translator": check.fake ? "fixture" : "Apple installed",
-                                       "source": check.source, "target": check.target!.minimalIdentifier,
-                                       "images": check.images, "phase": browserCheckPhase]
+                                       "source": check.source, "target": target.minimalIdentifier,
+                                       "images": check.images, "phase": browserCheckPhase,
+                                       "page_context_item": linkMenuConfirmedTitle as Any? ?? NSNull(), "page_menu": linkMenuReadout]
         func fail(_ reason: String) {
             finishBrowserCheck(ok: false, values: evidence.merging(["error": reason]) { _, new in new })
+        }
+        let translateTitle = "Translate to " + Self.translationLanguageName(target)
+        func selectPageItem(_ title: String, on tab: any ARTabAPI) {
+            check.busy = true
+            watchLinkMenu(title: title)
+            check.menuDeadline = .now + .seconds(12)
+            sendLinkClick(tab, right: true, command: false, pointFromTop: TranslationScreenCheck.pageMenuPoint)
+            browserCheckPhase += 1
+            check.busy = false
+        }
+        if let deadline = check.menuDeadline {
+            if let selected = linkMenuConfirmedTitle {
+                let translationItems = linkMenuItems.filter { $0.hasPrefix("Translate to ") || $0 == "Show Original" }
+                guard selected == linkMenuTitle, translationItems == [selected] else {
+                    fail("unexpected page translation items"); return
+                }
+                check.menuDeadline = nil
+            } else {
+                if ContinuousClock.now >= deadline { fail("page context menu action timed out") }
+                return
+            }
         }
         switch browserCheckPhase {
         case 0:
@@ -99,14 +124,10 @@ extension Runtime {
                                   "title": tab?.title as Any? ?? NSNull(), "live": tab?.liveId as Any? ?? NSNull(),
                                   "expected_language": check.source,
                                   "source_language": tab?.translationSourceLanguage as Any? ?? NSNull()]
-            guard conditions.values.allSatisfy({ $0 }), let sidebar else { return }
+            guard conditions.values.allSatisfy({ $0 }), let tab else { return }
             check.observedConditions.removeAll()
             check.waitEvidence = [:]
-            check.busy = true
-            let selected = check.select("Translate to ", sidebar: sidebar, privateWindow: browserCheckPhase == 7)
-            check.busy = false
-            guard selected else { fail("translation menu"); return }
-            browserCheckPhase += 1
+            selectPageItem(translateTitle, on: tab)
         case 3, 8:
             guard tab?.title == "translation-drawn", let pageHost, let tab else { return }
             guard let screenshot = promptScreenScreenshot(pageHost.window(), name: "translation-\(browserCheckPhase)") else {
@@ -116,9 +137,13 @@ extension Runtime {
             pageHost.checkNavigate(tab.url + "#follow", disposition: "current")
             browserCheckPhase += 1
         case 4, 9:
-            guard tab?.title == "translation-below", let sidebar = current?.sidebar else { return }
+            guard tab?.title == "translation-below", let tab, let sidebar = current?.sidebar else { return }
+            if browserCheckPhase == 4 {
+                selectPageItem("Show Original", on: tab)
+                return
+            }
             check.busy = true
-            let selected = check.select("Show Original", sidebar: sidebar, privateWindow: browserCheckPhase == 9)
+            let selected = check.restoreFromPrivateAddressField(sidebar)
             check.busy = false
             guard selected else { fail("restore menu"); return }
             browserCheckPhase += 1
