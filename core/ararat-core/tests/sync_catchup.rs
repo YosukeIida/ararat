@@ -672,6 +672,78 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
     );
 }
 
+fn replacement_checkpoint(author: &[u8; 32], include_suffix: bool) -> (Epoch, Snapshot) {
+    use ararat_core::sync::roster::Replacement;
+    let (epoch, _, _, mut lineage) = fixture();
+    let mut state = State::default();
+    let first_key = Key::v1("future_item", "before-replacement");
+    let first = seal(
+        &state,
+        &epoch,
+        &B,
+        vec![Operation {
+            key: first_key,
+            verb: Verb::Put,
+            body: Some(b"true".to_vec()),
+        }],
+        NOW,
+    );
+    apply(&mut state, &epoch, &first, NOW);
+    if include_suffix {
+        let suffix = seal(
+            &state,
+            &epoch,
+            &B,
+            vec![Operation {
+                key: Key::v1("future_item", "after-replacement"),
+                verb: Verb::Put,
+                body: Some(b"true".to_vec()),
+            }],
+            NOW + 1,
+        );
+        apply(&mut state, &epoch, &suffix, NOW + 1);
+    }
+    let checkpoint = snapshot::seal(&epoch, &state, Purpose::Periodic, [99; 16], author).unwrap();
+    lineage.push(
+        epoch
+            .roster()
+            .self_replacement(
+                &B,
+                &[70; 32],
+                Replacement {
+                    seal: [71; 32],
+                    final_head: Some(end(&first)),
+                    handoff_hash: [72; 32],
+                },
+            )
+            .unwrap(),
+    );
+    (
+        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap(),
+        checkpoint,
+    )
+}
+
+#[test]
+fn periodic_checkpoint_requires_an_author_still_in_the_verified_roster() {
+    let (next, previous_author) = replacement_checkpoint(&B, false);
+    assert!(snapshot::verify(&next, &previous_author, NOW + 1).is_err());
+}
+
+#[test]
+fn an_active_checkpoint_author_may_retain_a_retired_dot_only_through_its_final_head() {
+    let (next, past_final) = replacement_checkpoint(&A, true);
+    assert!(snapshot::verify(&next, &past_final, NOW + 1).is_err());
+    let (next, at_final) = replacement_checkpoint(&A, false);
+    let verified = snapshot::verify(&next, &at_final, NOW + 1).unwrap();
+    assert!(
+        verified
+            .state()
+            .winners()
+            .contains_key(&Key::v1("future_item", "before-replacement"))
+    );
+}
+
 #[test]
 fn recovery_candidates_cross_retired_admissions_and_the_initiating_device() {
     use ararat_core::sync::roster::Replacement;

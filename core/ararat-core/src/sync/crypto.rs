@@ -193,19 +193,6 @@ impl Epoch {
         self.key(self.revision, device)
     }
 
-    pub(super) fn retired_head(&self, device: &Device) -> Option<Option<Head>> {
-        self.roster
-            .revisions
-            .iter()
-            .take(self.revision as usize)
-            .filter(|r| r.epoch == self.epoch())
-            .find_map(|r| {
-                r.replacement
-                    .filter(|(id, _)| id == device)
-                    .map(|(_, head)| head)
-            })
-    }
-
     pub(super) fn header_key(&self, header: &Header) -> Result<Device> {
         let revision = self.roster.revision(header.revision)?;
         if revision.epoch == header.epoch {
@@ -224,13 +211,15 @@ impl Epoch {
     }
 
     pub(super) fn check_sealed_head(&self, header: &Header, chain: Digest) -> Result<()> {
-        if let Coordinate::Log(seq) = header.coordinate
-            && let Some(final_head) = self.retired_head(&header.device)
-            && final_head.is_none_or(|final_head| {
-                seq > final_head.dot.seq || seq == final_head.dot.seq && chain != final_head.digest
-            })
-        {
-            return Err(invalid("Log exceeds the signed replacement final head"));
+        if let Coordinate::Log(seq) = header.coordinate {
+            self.roster.verify_replacement_head(Head {
+                dot: Dot {
+                    epoch: header.epoch,
+                    device: header.device,
+                    seq,
+                },
+                digest: chain,
+            })?;
         }
         Ok(())
     }
