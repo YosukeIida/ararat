@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::model::{Kind, LittleWindowDevice, Op, Profile, Record, Workspace};
+use crate::model::{Kind, LittleWindowDevice, Op, Profile, ProfileDeletionState, Record, Workspace};
 use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
 
 pub const BATCH_WINDOW: Duration = Duration::from_secs(1);
@@ -244,14 +244,14 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                             if !ws.is_deletion_fallback(&fallback) || ws.profile_deletion_rule_count(&target) != rule_count {
                                 return Err(StoreError("The affected profiles or routes changed. Confirm deletion again.".into()));
                             }
-                            vec![Op::Put(Record::ProfileDeletion { directory: target, fallback: Some(fallback) })]
+                            vec![Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Pending(fallback) })]
                         }
                         ProfileDeletionStep::Cancel { registered } => {
-                            if !matches!(ws.profile_deletions.get(&target), Some(Some(_))) {
+                            if !matches!(ws.profile_deletions.get(&target), Some(ProfileDeletionState::Pending(_))) {
                                 return Err(StoreError("No pending profile deletion.".into()));
                             }
                             vec![if registered { Op::Delete(Kind::ProfileDeletion, target) }
-                                else { Op::Put(Record::ProfileDeletion { directory: target, fallback: None }) }]
+                                else { Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Blocked }) }]
                         }
                         ProfileDeletionStep::Finish => crate::profile_deletion::purge(&tx, &ws, &target)?,
                     };

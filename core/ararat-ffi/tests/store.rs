@@ -52,6 +52,11 @@ fn profile_deletion_cancellation_keeps_data_and_releases_the_pending_slot() {
     db.create_space("w".into(), "Work".into(), "work".into()).unwrap();
     db.register_regular_profiles(vec!["First".into(), "Second".into()]).unwrap();
     db.rename_profile("w".into(), "First".into(), "Personal".into()).unwrap();
+    db.create_space_in_profile("w".into(), "First space".into(), "first-space".into(), "First".into()).unwrap();
+    db.show_space("w".into(), "first-space".into()).unwrap();
+    let archived = db.archive_little_window("w".into(), "First".into(), "https://cancelled.example/".into(), "Kept".into())
+        .unwrap().archive[0].id.clone();
+    db.live_delete_space("w".into(), "first-space".into()).unwrap();
     let stale = open();
     for registered in [true, false] {
         db.begin_profile_deletion(db.preview_profile_deletion("First".into()).unwrap()).unwrap();
@@ -60,6 +65,9 @@ fn profile_deletion_cancellation_keeps_data_and_releases_the_pending_slot() {
         let reopened = open();
         assert!(reopened.pending_profile_deletion().is_none());
         assert_eq!(reopened.is_regular_profile_registered("First".into()), registered);
+        assert!(reopened.finish_profile_deletion("First".into()).is_err());
+        assert!(Store::open(&path).unwrap().1.items.contains_key(&archived));
+        assert!(!reopened.snapshot("w".into()).archive.iter().any(|row| row.id == archived));
         assert!(stale.begin_profile_deletion(stale.preview_profile_deletion("First".into()).unwrap()).is_err());
         let conn = Connection::open(&path).unwrap();
         let body: String = conn.query_row("SELECT body FROM records WHERE kind = 'profile_name' AND id = 'First'", [], |row| row.get(0)).unwrap();
@@ -101,7 +109,7 @@ fn profile_deletion_rejects_the_preview_fallback_after_it_loses_its_last_space()
 }
 
 #[test]
-fn profile_deletion_resumes_after_reopen_and_removes_only_its_records_and_journal_bodies() {
+fn profile_deletion_resumes_after_reopen_and_keeps_the_workspace_items_and_journal() {
     use ararat_ffi::{ArchiveAfter, Destination, MatchStyle, Rule, UrlCondition};
     let path = fresh_db("profile-deletion");
     let open = || WorkspaceStore::open(path.display().to_string()).unwrap();
@@ -127,6 +135,8 @@ fn profile_deletion_resumes_after_reopen_and_removes_only_its_records_and_journa
         db.add_rule("w".into(), rule).unwrap();
     }
     db.archive_little_window("w".into(), "Profile 1".into(), "https://keep.example/".into(), "keep".into()).unwrap();
+    let closed = db.create_tab("w".into(), "https://closed.example/".into()).unwrap().selected_id.unwrap();
+    db.close_item("w".into(), closed.clone()).unwrap();
     db.select_item("w".into(), "tab-spec".into()).unwrap();
     db.set_folder_collapsed("w".into(), "folder-docs".into(), true).unwrap();
     db.live_delete_space("w".into(), "space-work".into()).unwrap();
@@ -159,7 +169,9 @@ fn profile_deletion_resumes_after_reopen_and_removes_only_its_records_and_journa
     let journals = |id: &str| conn.prepare("SELECT seq,body FROM journal WHERE id=?1 AND body IS NOT NULL ORDER BY seq").unwrap()
         .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
     let keep = journals("keep-rule");
-    assert!(!keep.is_empty() && !journals("tab-spec").is_empty());
+    let retained: Vec<_> = ["tab-spec", "split-1", "tab-a", "tab-b", "space-work", "today-work", "pin-work", "folder-docs"]
+        .into_iter().map(|id| (id, journals(id))).collect();
+    assert!(!keep.is_empty() && retained.iter().all(|(_, entries)| !entries.is_empty()));
     conn.execute_batch("CREATE TRIGGER fail_profile_finish BEFORE DELETE ON records WHEN old.kind='profile_name'
         BEGIN SELECT RAISE(ABORT,'injected deletion failure'); END").unwrap();
     assert!(db.finish_profile_deletion("Default".into()).is_err());
@@ -187,21 +199,28 @@ fn profile_deletion_resumes_after_reopen_and_removes_only_its_records_and_journa
     let snapshot = db.snapshot("w".into());
     assert_eq!(snapshot.profiles.len(), 1);
     assert_eq!((snapshot.profiles[0].directory.as_str(), snapshot.profiles[0].name.as_str()), ("Profile 1", "Same name"));
-    assert_eq!(snapshot.archive.len(), 1);
-    assert_eq!(snapshot.archive[0].url, "https://keep.example/");
+    assert!(snapshot.archive.iter().any(|row| row.url == "https://keep.example/"));
+    assert!(snapshot.archive.iter().any(|row| row.id == closed && row.url == "https://closed.example/"));
+    assert!(snapshot.archive.iter().any(|row| row.id == "tab-spec" && row.url == "https://docs.example.com/spec"));
+    assert!(snapshot.archive.iter().any(|row| row.id == "split-1" && row.tab_count == 2));
+    assert!(!snapshot.archive.iter().any(|row| row.id == "tab-a" || row.id == "tab-b"));
     assert_eq!(db.routing().default, survivor);
     assert_eq!(db.routing().rules.len(), 1);
     assert_eq!(journals("keep-rule"), keep);
-    for id in ["tab-spec", "split-1", "tab-a", "tab-b", "space-work", "today-work", "pin-work", "folder-docs", "old-rule", "incoming"] {
-        assert!(journals(id).is_empty(), "retained journal body for {id}");
+    for (id, entries) in retained {
+        assert_eq!(journals(id), entries, "changed retained journal for {id}");
     }
+    assert!(journals("old-rule").is_empty() && journals("incoming").is_empty());
+    assert_eq!(conn.query_row("SELECT count(*) FROM journal WHERE kind='item' AND body IS NULL", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(conn.query_row("SELECT body FROM records WHERE kind='profile_deletion' AND id='Default'", [], |row| row.get::<_, String>(0)).unwrap(), "true");
     let (_, ws) = Store::open(&path).unwrap();
     ws.check_tree().unwrap();
-    assert!(!ws.items.contains_key("folder-docs") && !ws.items.contains_key("pin-work"));
-    assert!(ws.items.contains_key("pin-home") && ws.folder_collapsed.is_empty());
+    assert_eq!(ws.items["tab-spec"].membership.parent.as_deref(), Some("folder-docs"));
+    assert_eq!(ws.items["folder-docs"].membership.parent.as_deref(), Some("pin-work"));
+    assert!(ws.items.contains_key("pin-home"));
     assert!(ws.history_purges.values().all(|(p, _, _)| p.directory() != "Default"));
     assert!(ws.history_profiles.values().all(|p| p.directory() != "Default"));
-    assert!(!ws.last_selected.contains_key("tab-spec") && ws.archive_after.is_empty());
+    assert!(ws.last_selected.contains_key("tab-spec") && ws.archive_after.is_empty());
 }
 
 #[test]
@@ -211,23 +230,21 @@ fn profile_deletion_keeps_the_surviving_history_of_a_restored_tab() {
     db.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     db.live_delete_space("w".into(), "space-work".into()).unwrap();
     let conn = Connection::open(&path).unwrap();
-    let before_restore: i64 = conn.query_row("SELECT max(seq) FROM journal", [], |r| r.get(0)).unwrap();
+    let saved_items = || conn.prepare("SELECT body FROM journal WHERE kind='item' AND id='tab-spec' ORDER BY seq").unwrap()
+        .query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    let before_restore = saved_items();
     db.restore_item("w".into(), "tab-spec".into()).unwrap();
     db.set_tab_url("w".into(), "tab-spec".into(), "https://survivor.example/".into()).unwrap();
     db.begin_profile_deletion(db.preview_profile_deletion("Default".into()).unwrap()).unwrap();
     db.finish_profile_deletion("Default".into()).unwrap();
-    let old: i64 = conn.query_row("SELECT count(*) FROM journal WHERE id='tab-spec' AND body IS NOT NULL AND seq <= ?1",
-        [before_restore], |r| r.get(0)).unwrap();
-    assert_eq!(old, 0);
-    let mut stmt = conn.prepare("SELECT body FROM journal WHERE kind='item' AND id='tab-spec' ORDER BY seq").unwrap();
-    let saved = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-    assert_eq!(saved.len(), 3); // Restore, URL edit, and removal of the old parent reference.
-    assert!(saved.iter().all(|body| !body.contains("folder-docs")));
-    assert!(saved[1..].iter().all(|body| body.contains("https://survivor.example/")));
+    let saved = saved_items();
+    assert_eq!(saved.len(), before_restore.len() + 2);
+    assert_eq!(&saved[..before_restore.len()], before_restore.as_slice());
+    assert!(saved.last().unwrap().contains("https://survivor.example/"));
     let (_, ws) = Store::open(&path).unwrap();
     ws.check_tree().unwrap();
     assert_eq!(ws.items["tab-spec"].membership.parent.as_deref(), Some("today-home"));
-    assert!(ws.items["tab-spec"].membership.previous_parent.is_none());
+    assert_eq!(ws.items["tab-spec"].membership.previous_parent.as_deref(), Some("folder-docs"));
 }
 
 #[test]
@@ -252,16 +269,19 @@ fn profile_deletion_preserves_other_profiles_archived_under_a_reassigned_space()
     db.finish_profile_deletion("Default".into()).unwrap();
     let (_, ws) = Store::open(&path).unwrap();
     ws.check_tree().unwrap();
-    assert!(!ws.items.contains_key("folder-docs"));
-    assert_eq!(ws.items["named-archive"].membership.parent.as_deref(), Some("today-home"));
-    assert_eq!(ws.items["space-free-archive"].membership.parent.as_deref(), Some("pin-work"));
+    assert_eq!(ws.items["folder-docs"].membership.parent.as_deref(), Some("pin-work"));
+    assert_eq!(ws.items["named-archive"].membership.parent.as_deref(), Some("folder-docs"));
+    assert_eq!(ws.items["space-free-archive"].membership.parent.as_deref(), Some("folder-docs"));
     assert_eq!(ws.archive_profile("space-free-archive").unwrap().directory(), "Empty");
+    assert!(!db.snapshot("w".into()).archive.iter().any(|row| row.id == "space-free-archive"));
     db.begin_profile_deletion(db.preview_profile_deletion("Empty".into()).unwrap()).unwrap();
     db.finish_profile_deletion("Empty".into()).unwrap();
     let (_, ws) = Store::open(&path).unwrap();
     ws.check_tree().unwrap();
-    assert!(!ws.items.contains_key("pin-work") && !ws.items.contains_key("space-free-archive"));
-    assert!(ws.items.contains_key("named-archive"));
+    assert!(ws.items.contains_key("pin-work"));
+    let archive = db.snapshot("w".into()).archive;
+    assert!(archive.iter().any(|row| row.id == "space-free-archive"));
+    assert!(archive.iter().any(|row| row.id == "named-archive"));
 }
 
 #[test]

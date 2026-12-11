@@ -138,7 +138,7 @@ impl Live {
         self.map.get(item).cloned()
     }
 
-    pub fn forget_deleted_items(&mut self, items: &std::collections::HashSet<Id>) {
+    pub fn forget_items(&mut self, items: &std::collections::HashSet<Id>) {
         for id in items {
             if let Some(live) = self.map.remove(id) {
                 self.reverse.remove(&live);

@@ -112,6 +112,7 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     #expect(sheet.messageText == "Delete profile ‘Work’ from this Mac?")
     #expect(sheet.informativeText.contains("Profile directory: Profile 1"))
     #expect(sheet.informativeText.contains("3 rules owned by or targeting this profile"))
+    #expect(sheet.informativeText.contains("Archived tabs move to a remaining profile’s Archive."))
     #expect(sheet.informativeText.contains("Saved files stay. This cannot be undone."))
     #expect(sheet.window.defaultButtonCell?.title == "Cancel")
     #expect(sheet.buttons.last?.hasDestructiveAction == true)

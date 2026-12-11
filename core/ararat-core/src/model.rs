@@ -41,6 +41,22 @@ pub struct ProfileName {
     pub user_renamed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileDeletionState {
+    Pending(Id),
+    Blocked,
+    Confirmed,
+}
+
+impl ProfileDeletionState {
+    pub fn fallback(&self) -> Option<&Id> {
+        match self {
+            Self::Pending(fallback) => Some(fallback),
+            Self::Blocked | Self::Confirmed => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebStoreExtension {
     pub id: String,
@@ -293,8 +309,7 @@ pub struct Workspace {
     pub spaces: Vec<Space>,
     pub profile_names: HashMap<Id, ProfileName>,
     pub web_store_extensions: HashMap<Id, Arc<[WebStoreExtension]>>,
-    // A completed deletion retains the ID so imports and late engine callbacks cannot register it again.
-    pub profile_deletions: HashMap<Id, Option<Id>>,
+    pub profile_deletions: HashMap<Id, ProfileDeletionState>,
     pub items: HashMap<Id, Item>,
     // Where links from other apps go, synced with the workspace (architecture 8.4): one record
     // per rule (topic.8.3 merges per record), and the default destination when it differs from
@@ -360,7 +375,7 @@ impl Kind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
-    ProfileDeletion { directory: Id, fallback: Option<Id> },
+    ProfileDeletion { directory: Id, state: ProfileDeletionState },
     KeyBinding { command: String, key: Option<crate::key_bindings::KeyCombination> },
     FolderState { item: Id, collapsed: bool },
     SectionState { space: Id, collapsed: bool },
@@ -435,7 +450,8 @@ impl Record {
 
     pub fn body(&self) -> String {
         match self {
-            Record::ProfileDeletion { fallback, .. } => serde_json::to_string(fallback),
+            Record::ProfileDeletion { state: ProfileDeletionState::Confirmed, .. } => Ok("true".into()),
+            Record::ProfileDeletion { state, .. } => serde_json::to_string(&state.fallback()),
             Record::KeyBinding { key, .. } => serde_json::to_string(key),
             Record::ArchiveAfter { value, .. } => serde_json::to_string(value),
             Record::LastSelected { at, .. } => serde_json::to_string(at),
@@ -463,7 +479,11 @@ impl Record {
 
     pub fn parse(kind: Kind, id: &str, body: &str) -> serde_json::Result<Record> {
         Ok(match kind {
-            Kind::ProfileDeletion => Record::ProfileDeletion { directory: id.into(), fallback: serde_json::from_str(body)? },
+            Kind::ProfileDeletion => Record::ProfileDeletion { directory: id.into(), state: if body == "true" {
+                ProfileDeletionState::Confirmed
+            } else {
+                serde_json::from_str::<Option<Id>>(body)?.map_or(ProfileDeletionState::Blocked, ProfileDeletionState::Pending)
+            } },
             Kind::KeyBinding => Record::KeyBinding { command: id.into(), key: serde_json::from_str(body)? },
             Kind::FolderState => Record::FolderState { item: id.into(), collapsed: serde_json::from_str(body)? },
             Kind::SectionState => Record::SectionState { space: id.into(), collapsed: serde_json::from_str(body)? },
@@ -745,7 +765,7 @@ impl Workspace {
             Op::Put(Record::HistoryProfile { item, profile }) => { self.history_profiles.insert(item.clone(), profile.clone()); },
             Op::Delete(Kind::HistoryProfile, id) => { self.history_profiles.remove(id); },
             Op::Put(Record::ProfileName { directory, value }) => { self.profile_names.insert(directory.clone(), value.clone()); },
-            Op::Put(Record::ProfileDeletion { directory, fallback }) => { self.profile_deletions.insert(directory.clone(), fallback.clone()); },
+            Op::Put(Record::ProfileDeletion { directory, state }) => { self.profile_deletions.insert(directory.clone(), state.clone()); },
             Op::Delete(Kind::ProfileDeletion, id) => { self.profile_deletions.remove(id); },
             Op::Delete(Kind::ProfileName, id) => { self.profile_names.remove(id); },
             Op::Put(Record::WebStoreExtensions { directory, extensions }) => {
@@ -772,8 +792,8 @@ impl Workspace {
             .chain(self.web_store_extensions.iter().map(|(directory, extensions)| Record::WebStoreExtensions {
                 directory: directory.clone(), extensions: extensions.clone(),
             }))
-            .chain(self.profile_deletions.iter().map(|(directory, fallback)| Record::ProfileDeletion {
-                directory: directory.clone(), fallback: fallback.clone(),
+            .chain(self.profile_deletions.iter().map(|(directory, state)| Record::ProfileDeletion {
+                directory: directory.clone(), state: state.clone(),
             }))
             .map(Op::Put).collect()
     }
@@ -787,7 +807,7 @@ impl Workspace {
             !self.profile_deletions.contains_key(s.rule.profile.directory()) && !blocked(&s.rule.destination)).collect();
         rules.sort_by(|a, b| (&a.order, &a.rule.id).cmp(&(&b.order, &b.rule.id)));
         let default = if blocked(&self.routing_default) {
-            self.profile_deletions.values().flatten().next().map(|id| Destination::LittleWindow(Profile::from_directory(id)))
+            self.profile_deletions.values().find_map(ProfileDeletionState::fallback).map(|id| Destination::LittleWindow(Profile::from_directory(id)))
                 .unwrap_or(Destination::Space(crate::routing::SpaceTarget::MostRecent))
         } else { self.routing_default.clone() };
         crate::routing::Routing {

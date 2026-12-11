@@ -177,8 +177,11 @@ final class ProfileDeleteCheck {
                                                   url: website + directory.replacingOccurrences(of: " ", with: "-"), title: title)
             }
         }
+        let targetArchive = try require(snapshot.archive.first { $0.title == "Target archive" }, "target Archive entry")
         runtime.switchWorkspaceSpace(keep)
         try await wait("survivor space selected") { runtime.snapshot.shownSpaceId == keep }
+        let survivorArchive = try require(snapshot.archive.first { $0.title == "Survivor archive" }, "surviving Archive entry")
+        try fixture.recordArchive([targetArchive, survivorArchive])
         let edited = try await boundedReply("delete source Space") { workspace.deleteSpace(id: originalSpace.id, completion: $0) }.get()
         runtime.showWorkspaceEdit(edited)
         try await wait("Default has no spaces") { snapshot.spaces.map(\.id) == [keep] }
@@ -246,7 +249,6 @@ final class ProfileDeleteCheck {
             stalePasswords.snapshot { state, _ in done(state) }
         }
         try record("stale_passwords_invalidated", staleState == .failed && absent())
-        try record("archive_cleanup", snapshot.archive.map(\.title) == ["Survivor archive"])
         try await verifyNoRecreation()
         try await verifySurvivor()
     }
@@ -375,7 +377,7 @@ final class ProfileDeleteCheck {
         let routing = try store { $0.routing() }
         try record("routes_cleaned", routing.rules.map(\.id) == ["unrelated"]
             && routing.default == .littleWindow(.named(survivor)))
-        try record("only_survivor_archive", snapshot.archive.map(\.title) == ["Survivor archive"])
+        try record("archive_preserved", fixture.preservesArchive(snapshot.archive))
         try await settingsPane("profiles")
         try await wait("Profiles removes both deleted IDs") {
             probe?.profiles.map(\.directory) == [survivor] && probe?.profileDeleteEnabled(survivor) == false
@@ -583,6 +585,7 @@ final class ProfileDeleteCheck {
         let profile = try require(snapshot.profiles.first { $0.directory == directory }, "confirmation profile")
         try record("confirmation_" + directory, text.contains("Delete profile ‘\(profile.name)’ from this Mac?")
             && text.contains { $0.contains("Air Traffic Control: \(rules)") && $0.contains("Saved files stay")
+                && $0.contains("Archived tabs move to a remaining profile’s Archive.")
                 && (directory != uncreated || $0.components(separatedBy: .newlines).contains("Profile directory: " + directory)) }
             && alert.defaultButtonCell?.title == "Cancel")
         if cancelWithReturn {

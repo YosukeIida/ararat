@@ -2,7 +2,7 @@
 // the core's internal representation.
 
 use ararat_core::import;
-use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Record, SidebarTree, Space, Workspace};
+use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, ProfileDeletionState, Record, SidebarTree, Space, Workspace};
 use ararat_core::storage::{ProfileDeletionStep, Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -253,7 +253,7 @@ impl WorkspaceStore {
             || (imported.routing_default != Default::default() && blocked_destination(&imported.routing_default)) {
             return Err(CoreError::Import { message: "This workspace refers to a deleted profile.".into() });
         }
-        if let Some(fallback) = workspace.profile_deletions.values().flatten().next()
+        if let Some(fallback) = workspace.profile_deletions.values().find_map(ProfileDeletionState::fallback)
             && !imported.spaces.iter().any(|s| s.profile.directory() == fallback)
             && !workspace.spaces.iter().any(|s| s.profile.directory() == fallback && !imported.spaces.iter().any(|i| i.id == s.id)) {
             return Err(CoreError::Import { message: "This import replaces a space needed to finish deleting a profile.".into() });
@@ -347,8 +347,8 @@ impl WorkspaceStore {
     }
 
     pub fn pending_profile_deletion(&self) -> Option<PendingProfileDeletion> {
-        self.workspace.lock().unwrap().profile_deletions.iter().find_map(|(directory, fallback)| {
-            fallback.clone().map(|fallback| PendingProfileDeletion { directory: directory.clone(), fallback })
+        self.workspace.lock().unwrap().profile_deletions.iter().find_map(|(directory, state)| {
+            state.fallback().map(|fallback| PendingProfileDeletion { directory: directory.clone(), fallback: fallback.clone() })
         })
     }
 
@@ -368,10 +368,10 @@ impl WorkspaceStore {
     pub fn finish_profile_deletion(&self, directory: String) -> Result<(), CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        if matches!(workspace.profile_deletions.get(&directory), Some(None)) { return Ok(()); }
-        let ops = self.store.delete_profile(directory, ProfileDeletionStep::Finish)?;
-        let deleted_items = workspace.apply_profile_deletion(ops);
-        self.live.lock().unwrap().forget_deleted_items(&deleted_items);
+        if matches!(workspace.profile_deletions.get(&directory), Some(ProfileDeletionState::Confirmed)) { return Ok(()); }
+        let ops = self.store.delete_profile(directory.clone(), ProfileDeletionStep::Finish)?;
+        let affected = workspace.apply_profile_deletion(&directory, ops);
+        self.live.lock().unwrap().forget_items(&affected);
         Ok(())
     }
 
@@ -2208,7 +2208,7 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
             *grouped_tabs.entry(group).or_default() += 1;
         }
     }
-    let archive = view.archive().into_iter().filter(|item| view.archive_profile(&item.id) == profile).map(|item| {
+    let archive = view.archive().into_iter().filter(|item| view.archive_display_profile(&item.id) == profile).map(|item| {
         let members: Vec<_> = tree.archived_members(&item.id).into_iter()
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
         let (title, url) = match &item.kind {

@@ -414,8 +414,10 @@ temporary directory for each case. It creates three fixture profiles,
 including a workspace registration with no Chromium directory. The live
 case verifies the Settings refusals, duplicate names and confirmation,
 beforeunload refusal, download hold and cancellation, and window closure.
-It verifies the deleted IDs stay absent after search, external routing,
-Arc data-only import, and restart. It reads the surviving profile's
+It verifies that the deleted profiles stay unregistered after search, external routing,
+Arc data-only import, and restart. The `archive_preserved` result checks the
+original IDs and URLs of both seeded Archive entries in the surviving profile's
+Archive. It reads the surviving profile's
 fixture cookie, password, and extension, and checks the saved download.
 The mixed-window fixture waits for the target page's loopback GET and
 matches its live tab ID in the regular Default browser. The live case
@@ -428,8 +430,8 @@ Four more launches stop with SIGKILL after the intent is saved, after
 Chromium windows and history writes have drained, after Chromium
 unregisters the target, and after the workspace commits deletion. The runner
 requires the expected checkpoint and signal status before relaunching
-the same fixture. It checks the resulting workspace, Chromium registry,
-and directory cleanup after every relaunch.
+the same fixture. It checks the resulting workspace, `archive_preserved`,
+Chromium registry, and directory cleanup after every relaunch.
 
 The runner keeps the output and trace for each launch under `exit/`.
 On a check failure or step timeout, the result records the case, step,

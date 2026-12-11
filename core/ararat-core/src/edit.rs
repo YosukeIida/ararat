@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Profile, Record, Settings, SplitSide, WindowState, Workspace};
+use crate::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Profile, ProfileDeletionState, Record, Settings, SplitSide, WindowState, Workspace};
 
 pub const HISTORY_LIMIT: usize = 50;
 
@@ -803,7 +803,7 @@ impl Workspace {
             .ok_or_else(|| EditError(format!("unknown space {id}")))?;
         if self.spaces.len() == 1 { return Err(EditError("cannot delete the last space".into())); }
         let space = &self.spaces[index];
-        if self.profile_deletions.values().flatten().any(|fallback| fallback == space.profile.directory())
+        if self.profile_deletions.values().filter_map(ProfileDeletionState::fallback).any(|fallback| fallback == space.profile.directory())
             && !self.spaces.iter().any(|s| s.id != space.id && s.profile == space.profile) {
             return Err(EditError("This space is needed to finish deleting a profile.".into()));
         }
@@ -978,7 +978,7 @@ impl Workspace {
     pub fn archive(&self) -> Vec<&crate::model::Item> {
         let mut items: Vec<_> = self.items.values().filter(|item|
             matches!(item.lifecycle, Lifecycle::Closed | Lifecycle::Archived)
-            && !self.item_profile_is_blocked(&item.id)
+            && (!self.item_profile_is_blocked(&item.id) || self.archive_display_profile(&item.id).is_some())
             && (matches!(item.kind, ItemKind::Tab { .. }) || item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(item.id.as_str())))
             && !item.archive.as_ref().and_then(|info| info.group.as_ref()).is_some_and(|group| group != &item.id
                 && self.items.get(group).is_some_and(|root| matches!(root.lifecycle, Lifecycle::Closed | Lifecycle::Archived)))).collect();
@@ -1014,12 +1014,22 @@ impl Workspace {
             .or_else(|| self.item_profile(id)).or_else(|| self.history_profiles.get(id))
     }
 
+    pub fn archive_display_profile(&self, id: &str) -> Option<&Profile> {
+        let owner = self.archive_profile(id)?;
+        match self.profile_deletions.get(owner.directory()) {
+            None => Some(owner),
+            Some(ProfileDeletionState::Confirmed) => self.spaces.iter()
+                .find(|space| self.is_regular_profile(space.profile.directory())).map(|space| &space.profile),
+            Some(_) => None,
+        }
+    }
+
     pub fn item_profile_is_blocked(&self, id: &str) -> bool {
         !self.profile_deletions.is_empty() && self.archive_profile(id).is_some_and(|p| self.profile_deletions.contains_key(p.directory()))
     }
 
     pub fn clear_archive(&mut self, profile: &Profile) -> Result<Vec<Op>, EditError> {
-        let ids: Vec<_> = self.archive().into_iter().filter(|item| self.archive_profile(&item.id) == Some(profile))
+        let ids: Vec<_> = self.archive().into_iter().filter(|item| self.archive_display_profile(&item.id) == Some(profile))
             .map(|item| item.id.clone()).collect();
         let mut ops = Vec::new();
         for id in ids { ops.extend(self.delete_archive_item(&id)?); }
@@ -1071,11 +1081,17 @@ impl Workspace {
     pub fn restore_item(&mut self, window: &str, id: &str) -> Result<Vec<Op>, EditError> {
         let mut item = self.archive().into_iter().find(|item| item.id == id).cloned()
             .ok_or_else(|| EditError(format!("item {id} is not an archived tab")))?;
-        let space = self.space_of(id)
-            .or_else(|| self.shown_space(window).and_then(|id| self.spaces.iter().find(|space| space.id == id)))
-            .ok_or_else(|| EditError("no space to restore into".into()))?;
+        let shown = self.shown_space(window).and_then(|id| self.spaces.iter().find(|space| space.id == id));
+        let stranded = self.item_profile_is_blocked(id);
+        let space = if stranded {
+            let profile = self.archive_display_profile(id);
+            shown.filter(|space| Some(&space.profile) == profile)
+                .or_else(|| self.spaces.iter().find(|space| Some(&space.profile) == profile))
+        } else {
+            self.space_of(id).or(shown)
+        }.ok_or_else(|| EditError("no space to restore into".into()))?;
         let folder = item.membership.parent.as_deref().and_then(|id| self.items.get(id))
-            .filter(|parent| matches!(parent.kind, ItemKind::Folder) && matches!(parent.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
+            .filter(|parent| !stranded && matches!(parent.kind, ItemKind::Folder) && matches!(parent.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
                 && self.list_for(&parent.id).is_some());
         if let Some(folder) = folder {
             let neighbours: Vec<_> = self.children(&folder.id).into_iter().filter(|other| other.id != id).collect();
@@ -1433,7 +1449,7 @@ impl Workspace {
                 Op::Delete(crate::model::Kind::Item, id) => (self.items.get(id)?, self.lifecycle_time()),
                 _ => return None,
             };
-            if !matches!(item.kind, ItemKind::Tab { .. }) { return None; }
+            if !matches!(item.kind, ItemKind::Tab { .. }) || self.item_profile_is_blocked(&item.id) { return None; }
             let profile = self.item_profile(&item.id).or_else(|| self.history_profiles.get(&item.id))?.clone();
             let random = std::collections::hash_map::RandomState::new();
             let id = format!("{:016x}{:016x}", random.hash_one(0u8), random.hash_one(1u8));

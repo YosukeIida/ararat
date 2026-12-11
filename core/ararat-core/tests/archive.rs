@@ -1,6 +1,6 @@
 mod fixtures;
 
-use ararat_core::{model::{Lifecycle, Op, Record}, storage::Store};
+use ararat_core::{model::{ItemKind, Lifecycle, Op, Profile, Record, SidebarTree}, storage::{ProfileDeletionStep, Store}};
 
 fn workspace() -> ararat_core::model::Workspace {
     let mut ws = fixtures::arc_workspace_with_open_tabs();
@@ -236,6 +236,62 @@ fn clear_archive_deletes_whole_groups_only_in_the_requested_profile_and_replays(
     for id in ["split-1", "tab-a", "tab-b"] { assert!(!ws.items.contains_key(id)); }
     assert_eq!(ws.archive().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["tab-mail"]);
     assert!(ws.clear_archive(&profile).unwrap().is_empty());
+}
+
+#[test]
+fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
+    let mut ws = split_workspace();
+    let mut inner = ws.items["split-1"].clone();
+    inner.id = "inner".into();
+    inner.membership.parent = Some("split-1".into());
+    inner.membership.order = ws.items["tab-b"].membership.order.clone();
+    let mut third = ws.items["tab-b"].clone();
+    third.id = "third".into();
+    third.membership.parent = Some(inner.id.clone());
+    third.membership.order = ararat_core::order::key_between(Some(&third.membership.order), None);
+    ws.items.get_mut("tab-b").unwrap().membership.parent = Some(inner.id.clone());
+    if let ItemKind::Split { width_factors, .. } = &mut inner.kind {
+        *width_factors = vec![("tab-b".into(), 0.4), (third.id.clone(), 0.6)];
+    }
+    if let ItemKind::Split { width_factors, .. } = &mut ws.items.get_mut("split-1").unwrap().kind {
+        *width_factors = vec![("tab-a".into(), 0.3), (inner.id.clone(), 0.7)];
+    }
+    ws.items.insert(inner.id.clone(), inner);
+    ws.items.insert(third.id.clone(), third);
+    ws.show_space("one", "space-work").unwrap();
+    ws.close_item("split-1").unwrap();
+    ws.delete_space("space-work").unwrap();
+
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("profile-deletion-archive.sqlite");
+    for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
+    let (store, _) = Store::open(&path).unwrap();
+    store.write_confirmed(ws.to_ops()).unwrap();
+    let survivor = Profile::Named("Profile 1".into());
+    store.delete_profile("Default".into(), ProfileDeletionStep::Begin { fallback: "Profile 1".into(), rule_count: 0 }).unwrap();
+    assert!(!Store::open(&path).unwrap().1.archive().iter().any(|item| item.id == "split-1"));
+    store.delete_profile("Default".into(), ProfileDeletionStep::Finish).unwrap();
+    drop(store);
+
+    let (_, mut reopened) = Store::open(&path).unwrap();
+    assert_eq!(reopened.items, ws.items);
+    assert_eq!(reopened.archive_profile("split-1"), Some(&Profile::Default));
+    assert_eq!(reopened.archive_display_profile("split-1"), Some(&survivor));
+    assert_eq!(reopened.archive().iter().filter(|item| item.archive.as_ref().unwrap().group.as_deref() == Some("split-1"))
+        .map(|item| item.id.as_str()).collect::<Vec<_>>(), ["split-1"]);
+    assert_eq!(SidebarTree::new(&reopened).archived_members("split-1").iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        ["tab-a", "inner", "tab-b", "third"]);
+
+    let mut cleared = reopened.clone();
+    cleared.clear_archive(&survivor).unwrap();
+    assert!(cleared.history_purges.is_empty());
+    for id in ["split-1", "tab-a", "inner", "tab-b", "third"] { assert!(!cleared.items.contains_key(id)); }
+
+    reopened.restore_item("one", "split-1").unwrap();
+    assert_eq!(reopened.items["split-1"].membership.parent.as_deref(), Some("today-home"));
+    for id in ["tab-a", "inner", "tab-b", "third"] {
+        assert_eq!(reopened.items[id].lifecycle, Lifecycle::Open);
+        assert_eq!(reopened.items[id].membership, ws.items[id].membership);
+    }
 }
 
 #[test]

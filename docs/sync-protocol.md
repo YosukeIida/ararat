@@ -119,6 +119,8 @@ Apply architecture §6.1 repair on a derived view. One `item` register carries i
 
 Freeze schema-1 defaults, fields and validators in golden vectors. Reject unknown fields and invalid values in supported schemas. Preserve unsupported kinds and versions verbatim, including tombstones and causal metadata, in SQLite and snapshots. An unfamiliar version blocks local writes to its logical (kind, ID). Unsupported envelopes pause the group. A logical profile ID is a random 16-byte ID minted when a device registers a profile. Each Mac binds logical IDs and regular Chromium directories one-to-one. A reused directory gets a fresh ID. Project confirmed deletion as the marker and suppress incidental item deletes from local profile cleanup. v1 requires ownership on every item and profile-scoped repair.
 
+Local deletion blocks the Chromium directory while deletion is pending. A successful local deletion commits its confirmation with local cleanup. Cancellation while the directory is unregistered leaves a local block without a confirmed deletion. The projector uses only the confirmed state for the shared marker. Receiving that marker changes shared visibility and derived Archive placement. Physical Chromium deletion requires local confirmation.
+
 Materialize the winning item through tree repair and local activity, independently of engine loading.
 
 | Kind | Key and projected body |
