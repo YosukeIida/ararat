@@ -99,7 +99,7 @@ lume clone ararat-base "$vm" --source-storage "$storage" --dest-storage "$storag
   fail "Failed to clone ararat-base as $vm. $cleanup"
 config_tmp=$(mktemp "$vm_dir/.config.XXXXXX") || fail "Failed to create a temporary config for $vm. $cleanup"
 trap 'rm -f -- "$config_tmp"' EXIT
-jq --slurpfile recorded "$identity" '.machineIdentifier = $recorded[0]' "$config" > "$config_tmp" ||
+jq --slurpfile recorded "$identity" '.machineIdentifier = $recorded[0] | .macAddress = "12:a8:f2:c6:5f:be"' "$config" > "$config_tmp" ||
   fail "Failed to set the machine identifier for $vm. $cleanup"
 mv -- "$config_tmp" "$config" || fail "Failed to install the config for $vm. $cleanup"
 
