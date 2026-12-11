@@ -693,6 +693,17 @@ extension Runtime {
                         step: (Int) -> Void, finish: () -> Void, capture: (String) -> Bool,
                         click: (NSView, NSPoint) -> Bool, row: (String) -> Row?, answerDialog: (Bool) -> Bool) {
         guard let sidebar else { return }
+        func storedParents() -> [String: String] {
+            let pairs: [(String, String)] = (captureCheckRows() ?? []).compactMap { row in
+                guard row.count == 3, row[0] == "item", let data = row[2].data(using: .utf8),
+                      let item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let membership = item["membership"] as? [String: Any],
+                      let parent = membership["parent"] as? String else { return nil }
+                return (row[1], parent)
+            }
+            return Dictionary(uniqueKeysWithValues: pairs)
+        }
+
         switch check.phase {
         case 0:
             guard let space = sidebarCheckShownSpace(), !space.today.isEmpty,
@@ -850,17 +861,15 @@ extension Runtime {
                   (host.tabs() as? [any ARTabAPI])?.contains(where: { $0.itemId == check.commandWId }) == true else { return }
             let others = check.seen.subtracting([check.commandWId])
             // Do not press from core state alone: its restore can precede main-queue delivery.
-            let restoredRow = check.clearSplitId.isEmpty
-                ? sidebar.rowCheckInfo(id: check.commandWId)?.unloaded == false
-                : sidebar.rowCheckInfo(id: check.clearSplitId) != nil
-            guard restoredRow,
+            guard sidebar.rowCheckInfo(id: check.commandWId)?.unloaded == false,
                   sidebar.todayDividerForCheck != nil else { note("wait=clear-stay-sidebar-restore"); return }
             check.report("divider_back_after_stay", true)
             check.report("clear_today_stay_keeps_only_refused_row", !others.isEmpty && others.allSatisfy { id in core.archive.contains { $0.id == id } })
-            let split = adapter?.session.queue.sync { adapter?.session.store?.splitLayout(itemId: check.commandWId) }
-            check.report("clear_today_stay_keeps_one_pane_split", split?.id == check.clearSplitId && split?.children.map(\.id) == [check.commandWId]
-                         && space.today.contains(where: { $0.id == check.clearSplitId && $0.kind == .split })
-                         && sidebar.rowCheckInfo(id: check.clearSplitId) != nil)
+            let layout = adapter?.session.queue.sync { adapter?.session.store?.splitLayout(itemId: check.commandWId) }
+            check.report("clear_today_stay_keeps_one_pane_split", !check.clearSplitId.isEmpty
+                         && storedParents()[check.commandWId] == check.clearSplitId && layout == nil
+                         && space.today.contains { $0.id == check.commandWId && $0.parentId == space.todayId }
+                         && sidebar.rowCheckInfo(id: check.clearSplitId) == nil)
             if !screen { host.expectCheckDialogs(3) }
             trace("action=clear-after-stay today=\(space.today.map(\.id)) live=\(host.tabs().count)")
             guard sidebar.pressClearToday(trace: trace) else { check.report("clear_archives", false); step(5); return }
@@ -878,16 +887,16 @@ extension Runtime {
                 note("wait=clear-live-tab-removal live=\(host.tabs().count)")
                 return
             }
-            let stored = captureCheckRows()
+            let archive = Set(core.archive.map(\.id))
+            let parents = storedParents()
             let archived = check.seen.allSatisfy { id in
-                if core.archive.contains(where: { $0.id == id }) { return true }
-                guard let row = stored?.first(where: { $0.count == 3 && $0[0] == "item" && $0[1] == id }),
-                      let data = row[2].data(using: .utf8),
-                      let item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                      ["Closed", "Archived"].contains(item["lifecycle"] as? String ?? ""),
-                      let archive = item["archive"] as? [String: Any],
-                      let group = archive["group"] as? String else { return false }
-                return core.archive.contains { $0.id == group }
+                var current: String? = id
+                var visited: Set<String> = []
+                while let item = current, visited.insert(item).inserted {
+                    if archive.contains(item) { return true }
+                    current = parents[item]
+                }
+                return false
             }
             check.report("clear_archives", archived)
             check.report("clear_after_stay_without_close_motion", !check.clearRequestedClose)
