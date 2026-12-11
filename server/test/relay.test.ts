@@ -51,6 +51,42 @@ test("the Ed25519 acceptance cases equal the Rust byte-vector test", async () =>
   expect(await validSignature(key, message, badS)).toBe(false);
 });
 
+test("recovery lookup serves the revision, roster hash and capsule from one committed row", async () => {
+  await reset();
+  const locator = fill(32, 83);
+  const recoveryKey = ed25519.getPublicKey(seed);
+  const roster: Value[] = Array(17).fill(null);
+  roster[3] = 2n;
+  roster[4] = 7n;
+  roster[10] = recoveryKey;
+  const entry = encode([roster, null, null]);
+  const tip = await hash(entry);
+  const capsule = encode([fill(24, 1), fill(1040, 2)]);
+  const relay = config.RELAY.getByName(config.DEPLOYMENT_GENERATION);
+  await runInDurableObject(relay, (_, { storage }) => {
+    const empty = encode([]).buffer;
+    storage.sql.exec("INSERT INTO sync_group VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      group.buffer, empty, empty, empty, tip.buffer, empty, entry.buffer, empty, empty,
+      locator.buffer, capsule.buffer);
+  });
+  const timestamp = now();
+  const nonce = fill(16, 18);
+  const path = "/v1/recovery/" + base64url(locator);
+  const message = ["ararat-sync/v1/request", "recovery-read", "GET", config.ORIGIN, path, locator,
+    null, timestamp, nonce, await hash(new Uint8Array())];
+  const headers = new Headers({
+    "Ararat-Auth-Time": String(timestamp),
+    "Ararat-Auth-Nonce": base64url(nonce),
+    "Ararat-Auth-Recovery-Read-Proof": base64url(ed25519.sign(encode(message), seed)),
+  });
+  const result = await SELF.fetch(config.ORIGIN + path, { headers });
+  expect(result.status).toBe(200);
+  expect(decode(new Uint8Array(await result.arrayBuffer()))).toEqual([group, 2n, tip, capsule, 7n]);
+  expect((await SELF.fetch(config.ORIGIN + "/v1/recovery/" + base64url(fill(32, 86)), { headers })).status).toBe(401);
+  headers.set("Ararat-Auth-Recovery-Read-Proof", base64url(fill(64, 1)));
+  expect((await SELF.fetch(config.ORIGIN + path, { headers })).status).toBe(401);
+});
+
 test("the Worker caps streamed bodies before handing requests to SQLite", async () => {
   const signature = base64url(fill(64, 1));
   const response = await SELF.fetch(config.ORIGIN + "/v1/groups", {
@@ -74,6 +110,7 @@ test("the Worker caps streamed bodies before handing requests to SQLite", async 
 });
 
 test("the Worker only serves canonical scoped reads and the SQLite read path writes zero rows", async () => {
+  await reset();
   const deviceKey = ed25519.getPublicKey(seed);
   const epochKey = ed25519.getPublicKey(epochSeed);
   const device = await hash(deviceKey);

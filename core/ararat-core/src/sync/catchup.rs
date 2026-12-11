@@ -32,6 +32,15 @@ pub struct Staged {
     pub(super) confirmed_recovery: bool,
 }
 
+impl Staged {
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+    pub fn checkpoint(&self) -> Digest {
+        self.checkpoint
+    }
+}
+
 pub struct VerifiedPrefix {
     pub state: State,
     pub frozen: Vec<Head>,
@@ -52,6 +61,23 @@ struct Fetched {
 }
 
 impl CatchUp<'_> {
+    pub fn fetch_initial(&self, client: &Client<'_>, device: Device) -> Result<Staged> {
+        self.fetch(
+            client,
+            Pins {
+                group: self.epoch.group(),
+                epoch: self.epoch.epoch(),
+                roster_revision: self.epoch.revision(),
+                roster_hash: self.epoch.roster_tip(),
+                base: self.epoch.base(),
+                heads: Vec::new(),
+                device,
+                generation: 0,
+            },
+            false,
+        )
+    }
+
     pub fn fetch(&self, client: &Client<'_>, pins: Pins, has_pending: bool) -> Result<Staged> {
         let scope = self.epoch;
         let pinned = scope.roster().revision(pins.roster_revision)?;

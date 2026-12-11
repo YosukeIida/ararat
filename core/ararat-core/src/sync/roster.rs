@@ -13,7 +13,7 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Member {
     pub sign: Device,
-    seal: Device,
+    pub(super) seal: Device,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub(super) struct Revision {
     pub base: Digest,
     pub cutoff: Vec<Head>,
     pub members: BTreeMap<Device, Member>,
-    verifiers: [Digest; 5],
+    pub(super) verifiers: [Digest; 5],
     pub predecessor: Option<Digest>,
     pub author: Device,
     pub replacement: Option<(Device, Option<Head>)>,

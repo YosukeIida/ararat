@@ -182,14 +182,14 @@ TLS at the fixed origin is required. Each proof signs `CBOR(["ararat-sync/v1/req
 
 Routes are under `/v1`. Success bodies use canonical CBOR. Log references use §4's chain digest. Other references use SHA-256 of the complete object unless stated otherwise.
 
-For device-authenticated requests, send `Ararat-Auth-Device`, `Ararat-Auth-Time`, `Ararat-Auth-Nonce`, and `Ararat-Auth-Device-Proof`. Send `Ararat-Auth-Epoch-Proof` when the route requires the epoch-read role. The epoch proof binds the same timestamp, nonce and body as the device proof. The timestamp is canonical unsigned decimal. The 32-byte device ID, 16-byte nonce and 64-byte signatures use unpadded base64url. Write the stream query in the order `device`, `after`, `limit`.
+For device-authenticated requests, send `Ararat-Auth-Device`, `Ararat-Auth-Time`, `Ararat-Auth-Nonce`, and `Ararat-Auth-Device-Proof`. Send `Ararat-Auth-Epoch-Proof` for the epoch-read role and `Ararat-Auth-Recovery-Admit-Proof` for the recovery-admit role. Both proofs bind the same timestamp, nonce and body as the device proof. The timestamp is canonical unsigned decimal. The 32-byte device ID, 16-byte nonce and 64-byte signatures use unpadded base64url. Write the stream query in the order `device`, `after`, `limit`.
 
 | Method and path | Body or result | Authorization |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`. | Public TLS. |
 | `POST /groups` | Genesis entry, offline provisioning proof, empty manifest and inline chunk, and capsule. Return group ID and roster digest. | Genesis device and owner provisioning signatures, one creation per generation. |
 | `GET /groups/{G}/bootstrap?after={rev}` | `[epoch, roster_tip, revisions, own_box, provisioning_proof]`. At most 16 revisions per page after the given one, with genesis starting at `after=0`. Former members receive a tip and chain capped at their first removing revision, and null box. | Current or former registered device key, or live provisional key. |
-| `GET /recovery/{locator}` | `[G, epoch, roster_tip, capsule]`. | Current recovery-read proof. |
+| `GET /recovery/{locator}` | `[G, epoch, roster_tip, capsule, roster_revision]`, from the same committed roster row. | Current recovery-read proof in `Ararat-Auth-Recovery-Read-Proof`, with the time and nonce headers. |
 | `POST /recovery/{locator}/prepare` | Register or renew `[G, epoch, expected_revision, D, sign_pub, seal_pub]` before a rotation lease exists. Return provisional expiry. | Incoming device and current recovery-admission transport proofs. |
 | `POST /recovery/{locator}/devices` | Recovery admission or rotation proposal, including signed roster, handoff(s) and for rotation the lease ID, staged manifest and capsule. Return committed revision and digest. | Live provisional device and current recovery-admission authorization. |
 | `POST /groups/{G}/membership` | Pairing admission, self-replacement or rotation proposal, including signed roster and handoff(s), and for rotation the lease ID, staged manifest and capsule. Return committed revision and digest. | Active device. Pairing add consumes the bound invitation. |
@@ -221,7 +221,7 @@ The [endpoint vectors](../core/ararat-core/tests/fixtures/sync-v1/endpoints.json
 | Endpoint or operation | Request and response tuples |
 |---|---|
 | Create and bootstrap | Create takes `[genesis_entry, provision, manifest, inline_chunk, capsule]` and returns `[G, roster_digest]`. The provisioning tuple is `[origin, deployment_generation, G, genesis_hash, operator_signature]` with the §3 signature domain. Bootstrap uses the same provision tuple. |
-| Recovery preparation | The initial request has the six fields above. A renewal under a rotation lease appends its lease ID. The response is `[expiry_unix_seconds]`. |
+| Recovery lookup and preparation | The appended lookup revision is an unverified hint for the six-field preparation request. After provisional registration, verify that both the revision and the hash match the signed bootstrap roster. Abort on mismatch and require a new recovery action. A renewal under a rotation lease appends its lease ID. The response is `[expiry_unix_seconds]`. |
 | Membership and recovery proposal | `[roster_entry, boxes, lease_or_null, manifest_or_null, capsule_or_null]`, where each box entry is `[D, box_bytes]` in device order. The response is `[revision, roster_digest]`. |
 | Snapshot staging and exclusive leases | Begin and acquire use the tuples above. Renewal, release and abort use `[action, lease_id]`, with actions `"renew"`, `"release"`, `"abort"` where authorized. Staging returns `[stage_id, expiry_unix_seconds]`. An exclusive grant or renewal returns `[lease_id, expiry_unix_seconds, active_checkpoint, heads]`. A committed chunk or periodic checkpoint returns a one-element array containing the object hash. Release and abort return `[]`. |
 | Log append and heads | Append returns `[epoch, D, seq, chain_digest]`. The query without a device or names returns `[heads, roster_hash, base_manifest_hash, active_checkpoint, acknowledgments]` with a §3 head vector. |

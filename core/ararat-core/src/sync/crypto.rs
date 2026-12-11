@@ -38,7 +38,7 @@ pub fn verify(public: &Device, value: &Value, signature: &[u8; 64]) -> Result<()
         .map_err(|_| invalid("Invalid sync signature"))
 }
 
-fn random<const N: usize>() -> Result<[u8; N]> {
+pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut value = [0; N];
     getrandom::fill(&mut value).map_err(|_| invalid("OS randomness unavailable"))?;
     Ok(value)
@@ -191,6 +191,13 @@ impl Epoch {
 
     pub(super) fn latest_key(&self, device: &Device) -> Result<Device> {
         self.key(self.revision, device)
+    }
+
+    pub(super) fn can_mark_initial_ready(&self, device: Device) -> bool {
+        digest(&self.roster.genesis_key) == device
+            || self.roster.revisions.iter().take(self.revision as usize)
+                .find(|revision| revision.recovery.is_some() && !revision.members.contains_key(&digest(&self.roster.genesis_key)))
+                .is_some_and(|revision| revision.author == device)
     }
 
     pub(super) fn header_key(&self, header: &Header) -> Result<Device> {
@@ -396,7 +403,7 @@ fn chain_digest(header: &Value, nonce: [u8; 24], sealed_hash: Digest, sig: [u8; 
     ])))
 }
 
-fn pad(payload: &[u8], limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn pad(payload: &[u8], limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     if payload.len() > limit - 4 {
         return Err(invalid("Sync payload exceeds its padded size limit"));
     }
@@ -409,7 +416,7 @@ fn pad(payload: &[u8], limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     Ok(padded)
 }
 
-fn unpad(padded: &[u8]) -> Result<&[u8]> {
+pub(super) fn unpad(padded: &[u8]) -> Result<&[u8]> {
     let (prefix, rest) = padded
         .split_first_chunk::<4>()
         .ok_or_else(|| invalid("Missing payload length"))?;
@@ -423,13 +430,13 @@ fn unpad(padded: &[u8]) -> Result<&[u8]> {
     Ok(&rest[..n])
 }
 
-fn encrypt(key: &[u8; 32], nonce: &[u8; 24], msg: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn encrypt(key: &[u8; 32], nonce: &[u8; 24], msg: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
     XChaCha20Poly1305::new(key.into())
         .encrypt(XNonce::from_slice(nonce), Payload { msg, aad })
         .map_err(|_| invalid("Sync encryption failed"))
 }
 
-fn decrypt(key: &[u8; 32], nonce: &[u8; 24], msg: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn decrypt(key: &[u8; 32], nonce: &[u8; 24], msg: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     XChaCha20Poly1305::new(key.into())
         .decrypt(XNonce::from_slice(nonce), Payload { msg, aad })
         .map(Zeroizing::new)
@@ -444,6 +451,12 @@ pub struct HandoffScope {
     pub device: Device,
     pub prior_roster: Digest,
     pub recipient: Device,
+}
+
+pub(super) fn sealing_public(secret: &[u8; 32]) -> Result<Device> {
+    let private = <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(secret)
+        .map_err(|_| invalid("Invalid device sealing key"))?;
+    Ok(X25519HkdfSha256::sk_to_pk(&private).to_bytes().into())
 }
 
 fn handoff_scope(scope: HandoffScope) -> (Vec<u8>, Vec<u8>) {

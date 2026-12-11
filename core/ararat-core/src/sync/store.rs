@@ -14,11 +14,15 @@ use super::{
     crypto::{self, Epoch, Sealed},
     invalid,
     merge::{Batch, State},
+    membership::AdmissionTarget,
     pins::{PinStorage, Pins},
     records::{self, Body, Edit, ItemState},
     roster::Roster,
     wire::{self, Clock, Coordinate, Device, Digest, Dot, Group, Head, Header, Key, Log, Verb},
 };
+
+mod initial_publish;
+pub use initial_publish::{InitialRole, Publication, PublicationStep};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sync_configuration (
@@ -74,6 +78,24 @@ CREATE TABLE IF NOT EXISTS sync_previous_local (
     revision BLOB PRIMARY KEY,
     records BLOB NOT NULL,
     intents BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_pair_anchor (
+    rendezvous BLOB PRIMARY KEY,
+    device BLOB NOT NULL,
+    target BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_initial_publish (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_initial_edit (
+    ordinal INTEGER PRIMARY KEY,
+    body BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_local_key (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (kind, id)
 ) WITHOUT ROWID;
 ";
 
@@ -212,7 +234,7 @@ fn save_clock(db: &Connection, clock: Clock) -> Result<()> {
 fn pending_keys(db: &Connection) -> Result<BTreeSet<Key>> {
     let mut scan = db.prepare_cached("SELECT intent FROM sync_outbox")?;
     let mut rows = scan.query([])?;
-    let mut keys = BTreeSet::new();
+    let mut keys = initial_publish::local_keys(db)?;
     while let Some(row) = rows.next()? {
         let raw: Vec<u8> = row.get(0)?;
         for edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
@@ -235,7 +257,7 @@ pub(crate) fn write(
     storage: Option<&dyn PinStorage>,
 ) -> Result<()> {
     if Scope::read(tx)?.is_none() {
-        return storage::write_ops(tx, ops, true);
+        return initial_publish::write_local(tx, ops, storage);
     }
     if is_fenced(tx)? {
         return storage::write_ops(tx, ops, true);
@@ -296,8 +318,11 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         after.apply(op);
     }
     storage::write_ops(tx, &corrections, false)?;
-    let before = records::project(&before)?;
-    let after = records::project(&after)?;
+    let local = initial_publish::local_keys(tx)?;
+    let mut before = records::project(&before)?;
+    let mut after = records::project(&after)?;
+    before.retain(|key, _| !local.contains(key));
+    after.retain(|key, _| !local.contains(key));
     let state = load_state(tx)?;
     let winning = state.winners();
     let prior_pending = pending_keys(tx)?;
@@ -357,6 +382,34 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
 }
 
 impl Store {
+    pub(crate) fn sync_pin_pairing(&self, target: AdmissionTarget, rendezvous: Group, device: Device) -> Result<()> {
+        self.sync_transaction(move |tx| {
+            let encoded = wire::encode(&target.value());
+            let prior = tx.query_row(
+                "SELECT device, target FROM sync_pair_anchor WHERE rendezvous = ?1",
+                [rendezvous], |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            ).optional()?;
+            if let Some((prior_device, prior_target)) = prior {
+                if prior_device != device || prior_target != encoded {
+                    return Err(invalid("A different lineage is already pinned for this invitation"));
+                }
+            } else {
+                tx.execute("INSERT INTO sync_pair_anchor VALUES (?1, ?2, ?3)", params![rendezvous, device, encoded])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn sync_paired_target(&self, rendezvous: Group, device: Device) -> Result<AdmissionTarget> {
+        self.sync_transaction(move |tx| {
+            let raw: Vec<u8> = tx.query_row(
+                "SELECT target FROM sync_pair_anchor WHERE rendezvous = ?1 AND device = ?2",
+                params![rendezvous, device], |row| row.get(0),
+            )?;
+            AdmissionTarget::parse(&wire::decode(&raw, 256)?)
+        })
+    }
+
     pub fn sync_enabled(&self) -> bool {
         self.sync_active.load(Ordering::Acquire)
     }
@@ -1220,14 +1273,15 @@ fn replace_local_cut(tx: &Transaction<'_>, state: &State, revision: Digest) -> R
         ],
     )?;
     let local = storage::load(tx)?;
+    let excluded = initial_publish::local_keys(tx)?;
     let winners = state.winners();
     let mut ops = Vec::new();
     for key in records::project(&local)?.keys() {
-        if !winners.contains_key(key) {
+        if !winners.contains_key(key) && !excluded.contains(key) {
             ops.extend(records::deletion(&local, key));
         }
     }
-    ops.extend(state.materialization(&local, &BTreeSet::new())?);
+    ops.extend(state.materialization(&local, &excluded)?);
     storage::write_ops(tx, &ops, false)?;
     tx.execute_batch(
         "DELETE FROM sync_outbox; DELETE FROM sync_selected;

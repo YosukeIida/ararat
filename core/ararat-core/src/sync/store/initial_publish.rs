@@ -1,0 +1,695 @@
+use std::{path::PathBuf, sync::Arc};
+
+use super::*;
+use crate::sync::{
+    initial::{self, Choices, Preview},
+    transport::Lease,
+};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum InitialRole {
+    Creator,
+    Joiner,
+}
+
+pub struct Publication {
+    pub role: InitialRole,
+    pub lease: Lease,
+    pub approval: Digest,
+    pub choices: Choices,
+    pub backup: PathBuf,
+    pub device: Device,
+}
+
+pub enum PublicationStep {
+    Append(Box<Sealed>),
+    AwaitingRenewal,
+    NeedsApproval(Box<Preview>),
+    Installed(Box<Workspace>),
+}
+
+#[derive(Serialize, Deserialize)]
+struct Publish {
+    preview: Preview,
+    role: InitialRole,
+    lease: Group,
+    cursor: usize,
+    guard: Option<Group>,
+    sealed: Option<Vec<u8>>,
+    expected: Vec<(Key, Vec<u8>)>,
+    choices: Choices,
+    backup: PathBuf,
+}
+
+impl Publish {
+    fn read(tx: &Connection) -> Result<Option<Self>> {
+        let body: Option<Vec<u8>> = tx
+            .query_row("SELECT body FROM sync_initial_publish", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        body.map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+            .transpose()
+    }
+
+    fn save(&self, tx: &Transaction<'_>) -> Result<()> {
+        tx.execute(
+            "INSERT OR REPLACE INTO sync_initial_publish VALUES (1, ?1)",
+            [serde_json::to_vec(self)?],
+        )?;
+        Ok(())
+    }
+
+    fn operations(&self) -> Vec<wire::Operation> {
+        self.preview
+            .batches
+            .get(self.cursor)
+            .cloned()
+            .unwrap_or_else(|| {
+                if self.role == InitialRole::Creator {
+                    vec![wire::Operation {
+                        key: Key::v1("initial_ready", "workspace"),
+                        verb: Verb::Create,
+                        body: Some(b"true".to_vec()),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            })
+    }
+}
+
+fn read_backup(path: &std::path::Path) -> Result<Workspace> {
+    let read = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    storage::load(&read)
+}
+
+fn follows_lease(lease: &Lease, staged: &Staged) -> bool {
+    lease.checkpoint == staged.checkpoint && lease.heads == staged.state.heads()
+}
+
+fn check_initial_stage(epoch: &Epoch, staged: &Staged, device: Device) -> Result<()> {
+    if staged.pins.group != epoch.group()
+        || staged.pins.epoch != epoch.epoch()
+        || staged.pins.device != device
+        || staged.roster != epoch.roster_tip()
+        || staged.confirmed_recovery
+    {
+        return Err(invalid(
+            "Initial publication requires a verified cut in the admitted incarnation",
+        ));
+    }
+    epoch.latest_key(&device)?;
+    Ok(())
+}
+
+impl Store {
+    pub fn sync_initial_preview(
+        &self,
+        epoch: &Epoch,
+        staged: &Staged,
+        backup: &std::path::Path,
+        choices: &Choices,
+    ) -> Result<Preview> {
+        if self.is_private() {
+            return Err(invalid("Private workspaces cannot contribute to sync"));
+        }
+        check_initial_stage(epoch, staged, staged.pins.device)?;
+        initial::preview(epoch.group(), &read_backup(backup)?, &staged.state, choices)
+    }
+
+    pub fn sync_initial_preflight(&self) -> Result<BTreeSet<Key>> {
+        self.sync_transaction(|tx| initial::preflight_local(&storage::load(tx)?))
+    }
+
+    pub fn sync_begin_initial(
+        &self,
+        epoch: Arc<Epoch>,
+        staged: Staged,
+        request: Publication,
+        now: u64,
+    ) -> Result<()> {
+        let platform = self
+            .pins
+            .clone()
+            .ok_or_else(|| invalid("Independent sync pins are required"))?;
+        self.sync_transaction(move |tx| {
+            let Publication {
+                role,
+                lease,
+                approval,
+                choices,
+                backup,
+                device,
+            } = request;
+            if Scope::read(tx)?.is_some() || Publish::read(tx)?.is_some() {
+                return Err(invalid(
+                    "The workspace already has a sync installation or publication",
+                ));
+            }
+            check_initial_stage(&epoch, &staged, device)?;
+            if lease.expires <= now / 1000 || !follows_lease(&lease, &staged) {
+                return Err(invalid("The frozen lease differs from the verified target"));
+            }
+            let backup_original = read_backup(&backup)?;
+            let preview =
+                initial::preview(epoch.group(), &backup_original, &staged.state, &choices)?;
+            if !preview.ready()
+                || preview.approved_content != approval
+                || initial::local_version(&records::project(&storage::load(tx)?)?)?
+                    != preview.local_version
+            {
+                return Err(invalid(
+                    "The local or remote inputs need a new preview approval",
+                ));
+            }
+            let ready = staged
+                .state
+                .winners()
+                .get(&Key::v1("initial_ready", "workspace"))
+                .is_some_and(|entry| entry.operation.body.as_deref() == Some(b"true"));
+            if (role == InitialRole::Joiner && !ready)
+                || (role == InitialRole::Creator
+                    && (ready || !epoch.can_mark_initial_ready(device)))
+            {
+                return Err(invalid(
+                    "The verified group is not ready for this initial publication role",
+                ));
+            }
+            let prior = platform.read()?;
+            let mut pins = if prior.is_some() {
+                let reserved = Pins::check(tx, Some(platform.as_ref()))?;
+                if staged.pins != reserved || reserved.device != device {
+                    return Err(invalid(
+                        "This workspace already has independent pins for a different writer",
+                    ));
+                }
+                reserved
+            } else {
+                staged.pins
+            };
+            pins.heads = staged.state.heads();
+            let progress = Publish {
+                expected: preview.remote.clone(),
+                preview,
+                role,
+                lease: lease.id,
+                cursor: 0,
+                guard: None,
+                sealed: None,
+                choices,
+                backup,
+            };
+            progress.save(tx)?;
+            pins.replace(tx, platform.as_ref(), prior.as_deref())?;
+            Ok(())
+        })
+    }
+
+    pub fn sync_initial_step(
+        &self,
+        epoch: Arc<Epoch>,
+        staged: Staged,
+        lease: Lease,
+        signing: zeroize::Zeroizing<[u8; 32]>,
+        now: u64,
+    ) -> Result<PublicationStep> {
+        let platform = self
+            .pins
+            .clone()
+            .ok_or_else(|| invalid("Independent sync pins are required"))?;
+        let result = self.sync_transaction(move |tx| {
+            let mut progress =
+                Publish::read(tx)?.ok_or_else(|| invalid("Initial publication has not begun"))?;
+            let pins = Pins::check(tx, Some(platform.as_ref()))?;
+            let device = crypto::digest(&crypto::public_key(&signing));
+            check_initial_stage(&epoch, &staged, device)?;
+            if Scope::read(tx)?.is_some() || pins != staged.pins {
+                return Err(invalid(
+                    "Initial publication writer no longer matches its pins",
+                ));
+            }
+            let mut reconciled = false;
+            if let Some(raw) = progress.sealed.as_ref() {
+                let attempt = Sealed::stored(raw.clone())?;
+                let Coordinate::Log(seq) = attempt.header.coordinate else {
+                    return Err(invalid("Invalid initial publication coordinate"));
+                };
+                let dot = Dot {
+                    epoch: attempt.header.epoch,
+                    device,
+                    seq,
+                };
+                let head = staged.state.head(&device);
+                if let Some(chain) = staged
+                    .links
+                    .get(&dot)
+                    .copied()
+                    .or_else(|| head.filter(|head| head.dot == dot).map(|head| head.digest))
+                {
+                    if chain != attempt.chain || head.is_none_or(|head| head.dot != dot) {
+                        return Err(invalid(
+                            "Verified stream conflicts with guarded publication",
+                        ));
+                    }
+                    let operations = progress.operations();
+                    let mut expected: records::Projection =
+                        std::mem::take(&mut progress.expected).into_iter().collect();
+                    for op in operations {
+                        if let Some(body) = op.body {
+                            expected.insert(op.key, body);
+                        }
+                    }
+                    progress.expected = expected.into_iter().collect();
+                    progress.cursor += 1;
+                    progress.sealed = None;
+                    progress.guard = None;
+                    reconciled = true;
+                } else if head.is_some_and(|head| head.dot.seq >= seq) {
+                    return Err(invalid("Guarded append is missing verified ancestry"));
+                } else if progress.guard != Some(lease.id)
+                    || attempt.header.checkpoint != Some(staged.checkpoint)
+                {
+                    let prior = staged
+                        .checkpoint_cutoff
+                        .iter()
+                        .find(|head| head.dot.device == device);
+                    if attempt.header.checkpoint == Some(staged.checkpoint)
+                        || prior.map_or(0, |head| head.dot.seq) != seq - 1
+                        || prior.map(|head| head.digest) != attempt.header.previous
+                    {
+                        return Ok(PublicationStep::AwaitingRenewal);
+                    }
+                    progress.sealed = None;
+                    progress.guard = None;
+                    reconciled = true;
+                }
+            }
+            let mut pins = pins;
+            pins.heads = staged.state.heads();
+            if reconciled {
+                progress.save(tx)?;
+            }
+            let current = initial::remote_records(&staged.state);
+            let expected = progress.expected.iter().cloned().collect();
+            if initial::local_version(&current)? != initial::local_version(&expected)? {
+                let preview = initial::preview_with_mapping(
+                    epoch.group(),
+                    &read_backup(&progress.backup)?,
+                    &staged.state,
+                    &progress.choices,
+                    Some(&progress.preview.mapping),
+                )?;
+                if reconciled {
+                    pins.write(tx, platform.as_ref())?;
+                }
+                return Ok(PublicationStep::NeedsApproval(Box::new(preview)));
+            }
+            if lease.expires <= now / 1000 {
+                if reconciled {
+                    pins.write(tx, platform.as_ref())?;
+                }
+                return Ok(PublicationStep::AwaitingRenewal);
+            }
+            if progress.lease != lease.id && !follows_lease(&lease, &staged) {
+                return Err(invalid("Renewed lease differs from the verified cut"));
+            }
+            if progress.cursor > progress.preview.batches.len() {
+                let workspace = install_initial(tx, &epoch, &staged, &progress, device, now)?;
+                pins.write(tx, platform.as_ref())?;
+                return Ok(PublicationStep::Installed(Box::new(workspace)));
+            }
+            if let Some(raw) = &progress.sealed {
+                return Ok(PublicationStep::Append(Box::new(Sealed::stored(
+                    raw.clone(),
+                )?)));
+            }
+            let state = &staged.state;
+            let prior = state.head(&device);
+            let sequence = prior
+                .map_or(Some(1), |head| head.dot.seq.checked_add(1))
+                .ok_or_else(|| invalid("Initial stream sequence exhausted"))?;
+            let clock = state.high_water().advance(None, now, device)?;
+            let mut operations = Vec::new();
+            for operation in progress.operations() {
+                let current = current.get(&operation.key);
+                let edit = Edit::between(operation.key, current.cloned(), operation.body)?;
+                operations.push(edit.operation(
+                    operation.verb,
+                    clock,
+                    current.map(Vec::as_slice),
+                )?);
+            }
+            let log = Log {
+                base: staged.checkpoint,
+                dependencies: state.heads(),
+                clock,
+                operations,
+            };
+            let attempt = epoch.seal(
+                Header {
+                    group: epoch.group(),
+                    epoch: epoch.epoch(),
+                    device,
+                    coordinate: Coordinate::Log(sequence),
+                    previous: prior.map(|head| head.digest),
+                    revision: epoch.revision(),
+                    name: [0; 32],
+                    checkpoint: Some(staged.checkpoint),
+                    guard: Some(lease.id),
+                },
+                &wire::encode(&log.value()),
+                &signing,
+            )?;
+            let mut checked = state.clone();
+            checked.admit(&epoch, epoch.open(&attempt.raw, &attempt.header.name)?, now)?;
+            progress.lease = lease.id;
+            progress.guard = Some(lease.id);
+            progress.sealed = Some(attempt.raw.clone());
+            progress.save(tx)?;
+            pins.write(tx, platform.as_ref())?;
+            Ok(PublicationStep::Append(Box::new(attempt)))
+        })?;
+        if matches!(result, PublicationStep::Installed(_)) {
+            self.sync_active.store(true, Ordering::Release);
+        }
+        Ok(result)
+    }
+
+    pub fn sync_reapprove_initial(
+        &self,
+        epoch: Arc<Epoch>,
+        staged: Staged,
+        lease: Lease,
+        approval: Digest,
+        choices: Choices,
+        now: u64,
+    ) -> Result<()> {
+        let platform = self
+            .pins
+            .clone()
+            .ok_or_else(|| invalid("Independent sync pins are required"))?;
+        self.sync_transaction(move |tx| {
+            let mut progress =
+                Publish::read(tx)?.ok_or_else(|| invalid("No publication awaits approval"))?;
+            let mut pins = Pins::check(tx, Some(platform.as_ref()))?;
+            check_initial_stage(&epoch, &staged, pins.device)?;
+            if staged.pins != pins
+                || progress.sealed.is_some()
+                || !follows_lease(&lease, &staged)
+                || lease.expires <= now / 1000
+            {
+                return Err(invalid(
+                    "Reconcile the previous append and freeze the new preview before approving",
+                ));
+            }
+            let preview = initial::preview_with_mapping(
+                epoch.group(),
+                &read_backup(&progress.backup)?,
+                &staged.state,
+                &choices,
+                Some(&progress.preview.mapping),
+            )?;
+            if !preview.ready() || preview.approved_content != approval {
+                return Err(invalid("Owner approval is for a different preview"));
+            }
+            progress.expected = preview.remote.clone();
+            progress.preview = preview;
+            progress.choices = choices;
+            progress.lease = lease.id;
+            progress.cursor = 0;
+            progress.save(tx)?;
+            pins.heads = staged.state.heads();
+            pins.write(tx, platform.as_ref())
+        })
+    }
+
+    pub fn sync_cancel_initial(&self) -> Result<()> {
+        let platform = self.pins.clone();
+        self.sync_transaction(move |tx| {
+            let Some(progress) = Publish::read(tx)? else {
+                return Ok(());
+            };
+            if progress.cursor != 0 || progress.sealed.is_some() {
+                return Err(invalid(
+                    "A guarded append must be reconciled before cancelling publication",
+                ));
+            }
+            let platform = platform
+                .as_deref()
+                .ok_or_else(|| invalid("Independent sync pins are required"))?;
+            let pins = Pins::check(tx, Some(platform))?;
+            tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit;")?;
+            pins.write(tx, platform)
+        })
+    }
+}
+
+pub(super) fn write_local(
+    tx: &Transaction<'_>,
+    ops: &[Op],
+    platform: Option<&dyn PinStorage>,
+) -> Result<()> {
+    let publishing: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_initial_publish)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !publishing {
+        return storage::write_ops(tx, ops, true);
+    }
+    let before = records::project(&storage::load(tx)?)?;
+    storage::write_ops(tx, ops, true)?;
+    let after = records::project(&storage::load(tx)?)?;
+    let changed: BTreeSet<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|key| before.get(*key) != after.get(*key))
+        .cloned()
+        .collect();
+    let edits = changed
+        .into_iter()
+        .map(|key| {
+            let mut edit = Edit::between(
+                key.clone(),
+                before.get(&key).cloned(),
+                after.get(&key).cloned(),
+            )?;
+            if key.kind == "last_selected" && edit.after.is_some() {
+                edit.stamp = Some(Stamp(platform.and_then(PinStorage::clock)));
+            }
+            Ok(edit)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !edits.is_empty() {
+        tx.execute(
+            "INSERT INTO sync_initial_edit (body) VALUES (?1)",
+            [serde_json::to_vec(&edits)?],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn local_keys(tx: &Connection) -> Result<BTreeSet<Key>> {
+    let mut rows = tx.prepare_cached("SELECT kind, id FROM sync_local_key")?;
+    let keys = rows
+        .query_map([], |row| {
+            let (kind, id): (String, String) = (row.get(0)?, row.get(1)?);
+            Ok(Key::v1(&kind, &id))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(keys)
+}
+
+fn install_initial(
+    tx: &Transaction<'_>,
+    epoch: &Epoch,
+    staged: &Staged,
+    progress: &Publish,
+    device: Device,
+    now: u64,
+) -> Result<Workspace> {
+    use crate::model::{Kind, ProfileId};
+    let local = storage::load(tx)?;
+    let mapping = &progress.preview.mapping;
+    let mut pending = progress.preview.local_only.clone();
+    let mut ordinary = tx.prepare_cached("SELECT body FROM sync_initial_edit ORDER BY ordinal")?;
+    let intents: Vec<Vec<u8>> = ordinary
+        .query_map([], |row| row.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for raw in intents {
+        let mut mapped = Vec::new();
+        for intent in serde_json::from_slice::<Vec<Edit>>(&raw)? {
+            let stamp = intent.stamp.clone();
+            let (key, before, after) = remap_edit(mapping, intent)?;
+            if !progress.preview.local_only.contains(&key) {
+                pending.insert(key.clone());
+                let mut edit = Edit::between(key, before, after)?;
+                edit.stamp = stamp;
+                mapped.push(edit);
+            }
+        }
+        if !mapped.is_empty() {
+            tx.execute(
+                "INSERT INTO sync_outbox (intent) VALUES (?1)",
+                [serde_json::to_vec(&mapped)?],
+            )?;
+        }
+    }
+    for key in &progress.preview.local_only {
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
+            params![key.kind, key.id],
+        )?;
+    }
+    let mut ops = Vec::new();
+    for directory in local
+        .profile_bindings
+        .iter()
+        .filter_map(|(directory, old)| {
+            mapping
+                .profiles
+                .contains_key(&wire::hex(&old.0))
+                .then_some(directory)
+        })
+    {
+        ops.push(Op::Delete(Kind::ProfileBinding, directory.clone()));
+    }
+    for (directory, old) in &local.profile_bindings {
+        if let Some(new) = mapping.profiles.get(&wire::hex(&old.0)) {
+            ops.push(Op::Put(Record::ProfileBinding {
+                directory: directory.clone(),
+                profile_id: ProfileId(wire::unhex(new)?),
+            }));
+        }
+    }
+    for (id, directory) in &progress.choices.directories {
+        if local.profile_bindings.contains_key(directory) {
+            return Err(invalid(
+                "A confirmed empty profile became occupied during publication",
+            ));
+        }
+        ops.push(Op::Put(Record::ProfileBinding {
+            directory: directory.clone(),
+            profile_id: ProfileId(wire::unhex(id)?),
+        }));
+    }
+    let winners = staged.state.winners();
+    let remote_profiles = winners.keys().filter(|key| {
+        key.kind == "profile_name" && !winners.contains_key(&Key::v1("profile_deletion", &key.id))
+    });
+    let mut bindings = local.clone();
+    for op in &ops {
+        bindings.apply(op);
+    }
+    for key in remote_profiles {
+        let profile_id = ProfileId(wire::unhex(&key.id)?);
+        if !bindings
+            .profile_bindings
+            .values()
+            .any(|existing| *existing == profile_id)
+        {
+            return Err(invalid(
+                "Every remote profile needs an explicit existing or empty local binding",
+            ));
+        }
+    }
+    let projected = records::project(&local)?;
+    for (key, body) in &projected {
+        let (placed, owned) = mapping.record(key, body)?;
+        let removed = (key != &placed
+            || records::entity(&key.kind)
+                && !winners.contains_key(&placed)
+                && !pending.contains(&placed))
+            && key.kind != "profile_name";
+        if removed {
+            ops.extend(records::deletion(&local, key));
+        }
+        if pending.contains(&placed)
+            && (key != &placed || progress.preview.local_only.contains(&placed))
+            && let Some(body) = records::parse(&placed, &owned)?
+        {
+            ops.extend(records::materialize(&bindings, &placed, body, now)?);
+        }
+    }
+    for op in local.to_ops() {
+        let Op::Put(record) = op else {
+            continue;
+        };
+        match record {
+            Record::Window(_)
+            | Record::FolderState { .. }
+            | Record::SectionState { .. }
+            | Record::HistoryProfile { .. } => {
+                let kind = record.kind();
+                let prior = record.id();
+                let remapped = mapping.local_record(record);
+                if remapped.id() != prior {
+                    ops.push(Op::Delete(kind, prior));
+                }
+                ops.push(Op::Put(remapped));
+            }
+            Record::Item(mut item)
+                if !matches!(item.kind, ItemKind::Container)
+                    && (progress
+                        .preview
+                        .original_exclusions
+                        .contains(&Key::v1("item", &item.id))
+                        || item.archive.is_some()) =>
+            {
+                let old_id = item.id.clone();
+                mapping.remap_item(&mut item)?;
+                if progress
+                    .preview
+                    .local_only
+                    .contains(&Key::v1("item", &item.id))
+                {
+                    if old_id != item.id {
+                        ops.push(Op::Delete(Kind::Item, old_id));
+                    }
+                    ops.push(Op::Put(Record::Item(item)));
+                }
+            }
+            _ => {}
+        }
+    }
+    storage::write_ops(tx, &ops, false)?;
+    let base = storage::load(tx)?;
+    storage::write_ops(tx, &staged.state.materialization(&base, &pending)?, false)?;
+    let view = storage::load(tx)?;
+    rebase_intents(tx, &view, &staged.state, now)?;
+    tx.execute(
+        "INSERT INTO sync_configuration VALUES (1, ?1, ?2, NULL)",
+        params![
+            serde_json::to_string(&Scope::new(epoch, device))?,
+            serde_json::to_string(&staged.state.high_water())?
+        ],
+    )?;
+    install_cut(tx, staged, epoch, device)?;
+    tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit;")?;
+    storage::load(tx)
+}
+
+type MappedEdit = (Key, Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn remap_edit(mapping: &initial::Mapping, edit: Edit) -> Result<MappedEdit> {
+    let before = edit
+        .before
+        .as_deref()
+        .map(|body| mapping.record(&edit.key, body))
+        .transpose()?;
+    let after = edit
+        .after
+        .as_deref()
+        .map(|body| mapping.record(&edit.key, body))
+        .transpose()?;
+    let key = after
+        .as_ref()
+        .or(before.as_ref())
+        .map_or(edit.key, |(key, _)| key.clone());
+    Ok((
+        key,
+        before.map(|(_, body)| body),
+        after.map(|(_, body)| body),
+    ))
+}

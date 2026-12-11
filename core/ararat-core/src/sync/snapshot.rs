@@ -60,6 +60,19 @@ impl Verified {
     }
 }
 
+pub(super) fn seal_genesis(group: Group, secret: &[u8; 32], id: Group, seed: &[u8; 32]) -> Result<Snapshot> {
+    Build {
+        group,
+        epoch: 1,
+        revision: 1,
+        purpose: Purpose::Genesis,
+        roster: None,
+        base: None,
+        keys: &BlobKeys::new(secret, group, 1),
+        floor: Clock::default(),
+    }.seal(&State::default(), id, seed)
+}
+
 pub fn seal(
     epoch: &Epoch,
     state: &State,

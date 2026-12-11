@@ -182,14 +182,14 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 
 全ルートは `/v1` 配下に置く．成功時の本文は正準CBORとする．ログの参照には§4のチェーンダイジェストを使い，ほかは対象のバイト列全体のSHA-256を使う．
 
-端末認証には `Ararat-Auth-Device`，`Ararat-Auth-Time`，`Ararat-Auth-Nonce`，`Ararat-Auth-Device-Proof` を送る．epochの読み取り権限が必要な経路では `Ararat-Auth-Epoch-Proof` も送り，端末の署名と同じ時刻・nonce・本文を束縛する．時刻は正準な符号なし10進数とし，32バイトの端末ID，16バイトのnonce，64バイトの署名はパディングなしのbase64urlとする．ストリームを取得するクエリは `device`，`after`，`limit` の順に書く．
+端末認証には `Ararat-Auth-Device`，`Ararat-Auth-Time`，`Ararat-Auth-Nonce`，`Ararat-Auth-Device-Proof` を送る．epochの読み取り権限には `Ararat-Auth-Epoch-Proof`，復旧時の端末登録権限には `Ararat-Auth-Recovery-Admit-Proof` を用いる．いずれも端末の署名と同じ時刻・nonce・本文を束縛する．時刻は正準な符号なし10進数とし，32バイトの端末ID，16バイトのnonce，64バイトの署名はパディングなしのbase64urlとする．ストリームを取得するクエリは `device`，`after`，`limit` の順に書く．
 
 | メソッドとパス | 本文または応答 | 認可 |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`． | 公開TLS． |
 | `POST /groups` | 初期メンバー表，オフラインの作成用証明，空のマニフェストとインラインのチャンク，カプセルを受け，グループIDとメンバー表のダイジェストを返す． | 初代端末と運用者の署名．世代につき作成1回． |
 | `GET /groups/{G}/bootstrap?after={rev}` | `[epoch, roster_tip, revisions, own_box, provisioning_proof]`．一度に後続16件まで，`after=0` は初代から返す．退役端末には最初の削除までの表を返し，配送データはnullとする． | 有効・退役の登録済み端末鍵か，有効期限内の仮登録端末鍵． |
-| `GET /recovery/{locator}` | `[G, epoch, roster_tip, capsule]`． | 現行の復旧読み取り用署名． |
+| `GET /recovery/{locator}` | 同じ確定済みレコードから `[G, epoch, roster_tip, capsule, roster_revision]` を返す． | 時刻とnonceのヘッダー，および `Ararat-Auth-Recovery-Read-Proof` に入れた現行の復旧読み取り用署名． |
 | `POST /recovery/{locator}/prepare` | 鍵更新リースの取得前に `[G, epoch, expected_revision, D, sign_pub, seal_pub]` で仮登録または更新し，期限を返す． | 候補端末と現在の復旧用端末登録鍵のリクエスト署名． |
 | `POST /recovery/{locator}/devices` | 署名済みの復旧参加・鍵更新の提案，配送データ，更新時のリースID・マニフェスト・カプセルを受け，確定リビジョンとハッシュを返す． | 有効期限内の仮登録端末と現在の復旧用端末登録鍵の署名． |
 | `POST /groups/{G}/membership` | 署名済みのペアリング参加・自身の交代・鍵更新の提案と配送データ，更新時のリースID・マニフェスト・カプセルを受け，確定リビジョンとハッシュを返す． | 有効な端末．ペアリング参加では署名が束縛した招待を消費する． |
@@ -220,7 +220,7 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 | 経路・操作 | 要求と応答のタプル |
 |---|---|
 | 作成とbootstrap | 作成は `[genesis_entry, provision, manifest, inline_chunk, capsule]` を受け，`[G, roster_digest]` を返す．作成用証明は `[origin, deployment_generation, G, genesis_hash, operator_signature]` とし，§3のドメインで署名する．bootstrapも同じ証明を返す． |
-| 復旧の仮登録 | 初回は上表の6要素で要求する．鍵更新リース中の更新は末尾にリースIDを加える．応答は `[expiry_unix_seconds]` とする． |
+| 復旧の照会と仮登録 | 照会の末尾にあるリビジョン番号は，6要素の仮登録要求を作るための未検証の値とする．仮登録後は署名済みのメンバー表を検証し，照会時の番号とハッシュの両方が一致しなければ復旧を中止する．別の番号で試すには復旧操作をやり直す．鍵更新リース中の更新は末尾にリースIDを加える．応答は `[expiry_unix_seconds]` とする． |
 | メンバー変更と復旧提案 | `[roster_entry, boxes, lease_or_null, manifest_or_null, capsule_or_null]` とする．`boxes` は端末順の `[D, box_bytes]` とする．応答は `[revision, roster_digest]` である． |
 | スナップショット仮置きと排他リース | 開始と取得は上表のタプルを使う．更新，解放，中止は `[action, lease_id]` とし，認可された操作に応じて `"renew"`，`"release"`，`"abort"` を渡す．仮置きは `[stage_id, expiry_unix_seconds]` を返す．排他リースの取得と更新は `[lease_id, expiry_unix_seconds, active_checkpoint, heads]` を返す．チャンクと定期チェックポイントの確定はオブジェクトハッシュ1要素の配列，解放と中止は `[]` を返す． |
 | ログ追記とヘッド | 追記は `[epoch, D, seq, chain_digest]` を返す．端末も名前も指定しない問い合わせは§3のヘッドベクトルを使い，`[heads, roster_hash, base_manifest_hash, active_checkpoint, acknowledgments]` を返す． |

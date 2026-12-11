@@ -17,6 +17,7 @@ export interface Env {
 export type Route =
   | { kind: "time"; target: string }
   | { kind: "create"; target: string }
+  | { kind: "recovery"; target: string; locator: Bytes }
   | { kind: "bootstrap"; target: string; group: Bytes; after: bigint }
   | { kind: "append"; target: string; group: Bytes; epoch: bigint; name: Bytes }
   | { kind: "blob"; target: string; group: Bytes; epoch: bigint; name: Bytes }
@@ -35,7 +36,11 @@ export function route(request: Request, origin: string): Route {
   const method = request.method;
   if (method === "GET" && target === "/v1/time") return { kind: "time", target };
   if (method === "POST" && target === "/v1/groups") return { kind: "create", target };
-  if (target.startsWith("/v1/recovery/")) throw new HttpError(401);
+  if (target.startsWith("/v1/recovery/")) {
+    const lookup = /^\/v1\/recovery\/([A-Za-z0-9_-]+)$/.exec(target);
+    requireThat(method === "GET" && lookup, 401);
+    return { kind: "recovery", target, locator: id(lookup[1], 32, 401) };
+  }
 
   const scope = /^\/v1\/groups\/([A-Za-z0-9_-]+)\/(bootstrap|epochs\/([^/]+)\/(blobs|snapshots)(?:\/([A-Za-z0-9_-]+))?)$/.exec(url.pathname);
   requireThat(scope, 404);
@@ -77,6 +82,17 @@ export interface Proof {
 export function fresh(timestamp: bigint) {
   const current = now();
   requireThat(timestamp + 120n >= current && timestamp <= current + 120n, 401);
+}
+
+export function recoveryReadProof(request: Request) {
+  const header = (name: string) => request.headers.get(name) ?? "";
+  const timestamp = decimal(header("Ararat-Auth-Time"), 0n, 401);
+  fresh(timestamp);
+  return {
+    timestamp,
+    nonce: id(header("Ararat-Auth-Nonce"), 16, 401),
+    signature: id(header("Ararat-Auth-Recovery-Read-Proof"), 64, 401),
+  };
 }
 
 export function proof(request: Request, needsEpoch: boolean): Proof {

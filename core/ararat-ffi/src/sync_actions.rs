@@ -1,0 +1,915 @@
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use ararat_core::sync::{
+    InitialRole, Publication, PublicationStep, Result as SyncResult,
+    catchup::{CatchUp, Staged},
+    crypto::{Epoch, epoch_key},
+    initial::{Choices, Preview},
+    membership::{AdmissionTarget, Candidate, DeviceKeys, EpochSecrets, Genesis},
+    pairing::{Joiner, JoinerChannel, Sponsor, SponsorChannel},
+    roster::Roster,
+    snapshot::{self, Purpose},
+    transport::{Client, Lease},
+    wire::{self, Device},
+};
+use zeroize::Zeroizing;
+
+use crate::{CoreError, Platform, SyncPlatform, WorkspaceSnapshot, WorkspaceStore, sync_fixed};
+
+fn invalid(message: &str) -> CoreError {
+    CoreError::Store {
+        message: message.into(),
+    }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(data: &str) -> Result<T, CoreError> {
+    serde_json::from_str(data).map_err(|err| invalid(&err.to_string()))
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> Result<String, CoreError> {
+    serde_json::to_string(value).map_err(|err| invalid(&err.to_string()))
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncGenesisAction {
+    genesis: Genesis,
+    backup: PathBuf,
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncGroupAction {
+    epoch: Arc<Epoch>,
+    secrets: EpochSecrets,
+    device: Arc<SyncDeviceAction>,
+    origin: String,
+    operator: Device,
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncDeviceAction {
+    keys: DeviceKeys,
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncLeaseAction {
+    lease: Mutex<Lease>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncInitialPreview {
+    pub approval: Vec<u8>,
+    pub readiness: bool,
+    pub preview_json: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncInitialApproval {
+    pub backup: String,
+    pub approval: Vec<u8>,
+    pub choices: String,
+    pub creator: bool,
+}
+
+#[derive(uniffi::Enum)]
+pub enum SyncPublicationStep {
+    Sent,
+    NeedsLease,
+    NeedsApproval { preview: SyncInitialPreview },
+    Installed { snapshot: WorkspaceSnapshot },
+}
+
+fn summary(preview: &Preview) -> Result<SyncInitialPreview, CoreError> {
+    Ok(SyncInitialPreview {
+        approval: preview.approved_content.to_vec(),
+        readiness: preview.ready(),
+        preview_json: to_json(&serde_json::json!({
+            "heads": preview.heads,
+            "added": preview.added,
+            "matched_spaces": preview.matched_spaces,
+            "conflicts": preview.conflicts,
+            "local_only": preview.local_only,
+            "too_large": preview.too_large,
+            "markers": preview.markers,
+            "rebound": preview.rebound,
+        }))?,
+    })
+}
+
+#[uniffi::export]
+impl WorkspaceStore {
+    pub fn initial_sync_preflight(&self) -> Result<String, CoreError> {
+        to_json(&self.store.sync_initial_preflight()?)
+    }
+
+    pub fn initial_sync_backup(&self, path: String) -> Result<(), CoreError> {
+        self.admit(true)?;
+        self.store.sync_backup(path.into())?;
+        Ok(())
+    }
+
+    pub fn prepare_sync_genesis(
+        &self,
+        origin: String,
+        generation: Vec<u8>,
+        backup: String,
+        choices: String,
+    ) -> Result<Arc<SyncGenesisAction>, CoreError> {
+        self.admit(true)?;
+        let generation = sync_fixed(generation)?;
+        let choices: Choices = parse_json(&choices)?;
+        let backup = PathBuf::from(backup);
+        let local = self.store.sync_backup(backup.clone())?;
+        let preview =
+            ararat_core::sync::initial::preview([0; 16], &local, &Default::default(), &choices)?;
+        if !preview.ready() {
+            return Err(invalid(
+                "Resolve preflight exclusions before creating a group.",
+            ));
+        }
+        Ok(Arc::new(SyncGenesisAction {
+            genesis: Genesis::generate(origin, generation)?,
+            backup,
+        }))
+    }
+
+    pub fn pinned_pairing_target(
+        &self,
+        rendezvous: Vec<u8>,
+        candidate_id: Vec<u8>,
+    ) -> Result<Vec<u8>, CoreError> {
+        let target = self
+            .store
+            .sync_paired_target(sync_fixed(rendezvous)?, sync_fixed(candidate_id)?)?;
+        Ok(wire::encode(&target.value()))
+    }
+}
+
+#[uniffi::export]
+impl SyncGenesisAction {
+    pub fn provision_request(&self) -> Vec<u8> {
+        wire::encode(&self.genesis.request.value())
+    }
+
+    pub fn backup_path(&self) -> String {
+        self.backup.to_string_lossy().into_owned()
+    }
+
+    pub fn confirm_provision(
+        &self,
+        operator_key: Vec<u8>,
+        proof: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Arc<SyncGroupAction>, CoreError> {
+        let operator = sync_fixed(operator_key)?;
+        let genesis = &self.genesis;
+        let signature = genesis.request.import_signature(&operator, &proof)?;
+        let platform = Platform(platform);
+        let client = Client::new(
+            &platform,
+            &genesis.request.origin,
+            genesis.request.group,
+            genesis.request.generation,
+            genesis.keys.signing.clone(),
+        )?;
+        let seconds = client.time()?;
+        if let Err(error) = client.create(genesis, &operator, &signature, seconds) {
+            let existing = client.bootstrap(seconds, &operator).map_err(|_| error)?;
+            if existing.revisions.first() != Some(&genesis.roster) {
+                return Err(invalid("The relay already hosts a different genesis."));
+            }
+        }
+        Ok(Arc::new(SyncGroupAction {
+            epoch: Arc::new(genesis.epoch()?),
+            secrets: EpochSecrets {
+                content: genesis.secrets.content.clone(),
+                recovery: genesis.secrets.recovery.clone(),
+            },
+            device: Arc::new(SyncDeviceAction {
+                keys: DeviceKeys {
+                    signing: genesis.keys.signing.clone(),
+                    sealing: genesis.keys.sealing.clone(),
+                },
+            }),
+            origin: genesis.request.origin.clone(),
+            operator,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl SyncDeviceAction {
+    #[uniffi::constructor]
+    pub fn generate() -> Result<Arc<Self>, CoreError> {
+        Ok(Arc::new(Self {
+            keys: DeviceKeys::generate()?,
+        }))
+    }
+
+    pub fn candidate(&self) -> Result<Vec<u8>, CoreError> {
+        Ok(wire::encode(&self.keys.candidate()?.value()))
+    }
+
+    pub fn finish_pairing(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        origin: String,
+        generation: Vec<u8>,
+        operator: Vec<u8>,
+        rendezvous: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Arc<SyncGroupAction>, CoreError> {
+        let target = workspace
+            .store
+            .sync_paired_target(sync_fixed(rendezvous)?, self.keys.candidate()?.id)?;
+        let generation = sync_fixed(generation)?;
+        let operator = sync_fixed(operator)?;
+        let platform = Platform(platform);
+        let client = Client::new(
+            &platform,
+            &origin,
+            target.group,
+            generation,
+            self.keys.signing.clone(),
+        )?;
+        let bootstrap = client.bootstrap(client.time()?, &operator)?;
+        let roster = Arc::new(Roster::verify(
+            &bootstrap.revisions,
+            target.group,
+            generation,
+            target.genesis,
+        )?);
+        let handoff = bootstrap
+            .handoff
+            .ok_or_else(|| invalid("The approved admission handoff is unavailable."))?;
+        let secrets = target.open_handoff(&self.keys, &roster, &handoff)?;
+        let epoch = Epoch::from_roster(roster, bootstrap.epoch, &secrets.content)?;
+        if epoch.roster_tip() != bootstrap.tip {
+            return Err(invalid("Bootstrap does not end at the verified roster."));
+        }
+        Ok(Arc::new(SyncGroupAction {
+            epoch: Arc::new(epoch),
+            secrets,
+            origin,
+            operator,
+            device: Arc::new(SyncDeviceAction {
+                keys: DeviceKeys {
+                    signing: self.keys.signing.clone(),
+                    sealing: self.keys.sealing.clone(),
+                },
+            }),
+        }))
+    }
+}
+
+impl SyncGroupAction {
+    fn client<'a>(&self, platform: &'a Platform) -> SyncResult<Client<'a>> {
+        Client::new(
+            platform,
+            &self.origin,
+            self.epoch.group(),
+            self.epoch.generation(),
+            self.device.keys.signing.clone(),
+        )
+    }
+
+    fn stage(
+        &self,
+        client: &Client<'_>,
+        store: &WorkspaceStore,
+    ) -> Result<(Staged, u64), CoreError> {
+        let seconds = client.time()?;
+        let millis = seconds
+            .checked_mul(1000)
+            .ok_or_else(|| invalid("Relay time overflow."))?;
+        let read_seed = epoch_key(
+            &self.secrets.content,
+            self.epoch.group(),
+            self.epoch.epoch(),
+            "relay",
+        );
+        let catchup = CatchUp {
+            epoch: &self.epoch,
+            previous: None,
+            read_seed: &read_seed,
+            relay_millis: millis,
+            recovery_approval: None,
+        };
+        let stage = if let Some(pins) = store.store.independent_pins()? {
+            catchup.fetch(client, pins, true)?
+        } else {
+            catchup.fetch_initial(client, self.device.keys.candidate()?.id)?
+        };
+        Ok((stage, millis))
+    }
+}
+
+#[uniffi::export]
+impl SyncGroupAction {
+    pub fn recovery_phrase(&self) -> Result<String, CoreError> {
+        Ok(self.secrets.phrase()?.to_string())
+    }
+
+    pub fn initial_preview(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        backup: String,
+        choices: String,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<SyncInitialPreview, CoreError> {
+        let platform = Platform(platform);
+        let (staged, _) = self.stage(&self.client(&platform)?, &workspace)?;
+        summary(&workspace.store.sync_initial_preview(
+            &self.epoch,
+            &staged,
+            &PathBuf::from(backup),
+            &parse_json(&choices)?,
+        )?)
+    }
+
+    pub fn initial_acquire(
+        &self,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Arc<SyncLeaseAction>, CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        let lease = client.acquire_initial(self.epoch.roster_tip(), client.time()?)?;
+        Ok(Arc::new(SyncLeaseAction {
+            lease: Mutex::new(lease),
+        }))
+    }
+
+    pub fn initial_renew(
+        &self,
+        lease: Arc<SyncLeaseAction>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        let mut lease = lease.lease.lock().unwrap();
+        *lease = client.renew_initial(lease.id, client.time()?)?;
+        Ok(())
+    }
+
+    pub fn initial_release(
+        &self,
+        lease: Arc<SyncLeaseAction>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        Ok(client.release_initial(lease.lease.lock().unwrap().id, client.time()?)?)
+    }
+
+    pub fn initial_cancel(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        lease: Arc<SyncLeaseAction>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        workspace.store.sync_cancel_initial()?;
+        self.initial_release(lease, platform)
+    }
+
+    pub fn initial_begin(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        lease: Arc<SyncLeaseAction>,
+        approved: SyncInitialApproval,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        let (staged, now) = self.stage(&client, &workspace)?;
+        let lease = lease.lease.lock().unwrap().clone();
+        let request = Publication {
+            role: if approved.creator {
+                InitialRole::Creator
+            } else {
+                InitialRole::Joiner
+            },
+            lease: lease.clone(),
+            approval: sync_fixed(approved.approval)?,
+            choices: parse_json(&approved.choices)?,
+            backup: PathBuf::from(approved.backup),
+            device: self.device.keys.candidate()?.id,
+        };
+        let result = workspace
+            .store
+            .sync_begin_initial(self.epoch.clone(), staged, request, now);
+        if result.is_err() {
+            let _ = client.release_initial(lease.id, now / 1000);
+        }
+        Ok(result?)
+    }
+
+    pub fn initial_checkpoint(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        lease: Arc<SyncLeaseAction>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        let (staged, now) = self.stage(&client, &workspace)?;
+        let mut lease = lease.lease.lock().unwrap();
+        let mut id = [0; 16];
+        getrandom::fill(&mut id).map_err(|_| invalid("OS randomness unavailable."))?;
+        let snapshot = snapshot::seal(
+            &self.epoch,
+            staged.state(),
+            Purpose::Periodic,
+            id,
+            &self.device.keys.signing,
+        )?;
+        let hash =
+            client.publish_checkpoint(&snapshot, self.epoch.roster_tip(), lease.id, now / 1000)?;
+        lease.checkpoint = hash;
+        lease.heads = staged.state().heads();
+        Ok(())
+    }
+
+    pub fn initial_step(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        lease: Arc<SyncLeaseAction>,
+        window: String,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<SyncPublicationStep, CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        let (staged, now) = self.stage(&client, &workspace)?;
+        let lease = lease.lease.lock().unwrap().clone();
+        let mut local = workspace.workspace.lock().unwrap();
+        Ok(
+            match workspace.store.sync_initial_step(
+                self.epoch.clone(),
+                staged,
+                lease.clone(),
+                self.device.keys.signing.clone(),
+                now,
+            )? {
+                PublicationStep::Append(blob) => {
+                    drop(local);
+                    client.append(&blob, now / 1000)?;
+                    SyncPublicationStep::Sent
+                }
+                PublicationStep::NeedsApproval(preview) => {
+                    drop(local);
+                    client.release_initial(lease.id, now / 1000)?;
+                    SyncPublicationStep::NeedsApproval {
+                        preview: summary(&preview)?,
+                    }
+                }
+                PublicationStep::AwaitingRenewal => SyncPublicationStep::NeedsLease,
+                PublicationStep::Installed(installed) => {
+                    *local = *installed;
+                    *workspace.live.lock().unwrap() = ararat_core::live::Live::new();
+                    drop(local);
+                    client.release_initial(lease.id, now / 1000)?;
+                    SyncPublicationStep::Installed {
+                        snapshot: workspace.snapshot(window),
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn initial_reapprove(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        lease: Arc<SyncLeaseAction>,
+        approval: Vec<u8>,
+        choices: String,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let platform = Platform(platform);
+        let (staged, now) = self.stage(&self.client(&platform)?, &workspace)?;
+        let lease = lease.lease.lock().unwrap().clone();
+        Ok(workspace.store.sync_reapprove_initial(
+            self.epoch.clone(),
+            staged,
+            lease,
+            sync_fixed(approval)?,
+            parse_json(&choices)?,
+            now,
+        )?)
+    }
+
+    pub fn operator_key(&self) -> Vec<u8> {
+        self.operator.to_vec()
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncPairingSponsor {
+    state: Mutex<Sponsor>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncPairingInvitation {
+    pub sponsor: Arc<SyncPairingSponsor>,
+    pub rendezvous: Vec<u8>,
+    pub code: String,
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncPairingJoiner {
+    state: Mutex<Option<Joiner>>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncPairingStarted {
+    pub joiner: Arc<SyncPairingJoiner>,
+    pub ke1: Vec<u8>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncPairingFinished {
+    pub joiner: Arc<SyncJoinerChannel>,
+    pub ke3: Vec<u8>,
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncSponsorChannel {
+    state: Mutex<SponsorChannel>,
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncJoinerChannel {
+    state: Mutex<JoinerChannel>,
+}
+
+#[uniffi::export]
+pub fn create_sync_pairing(now: u64) -> Result<SyncPairingInvitation, CoreError> {
+    let (sponsor, code) = Sponsor::create(now)?;
+    Ok(SyncPairingInvitation {
+        rendezvous: sponsor.id().to_vec(),
+        code: code.to_string(),
+        sponsor: Arc::new(SyncPairingSponsor {
+            state: Mutex::new(sponsor),
+        }),
+    })
+}
+
+#[uniffi::export]
+pub fn start_sync_pairing(
+    rendezvous: Vec<u8>,
+    code: String,
+    expires: u64,
+    now: u64,
+) -> Result<SyncPairingStarted, CoreError> {
+    let (joiner, ke1) = Joiner::start(sync_fixed(rendezvous)?, Zeroizing::new(code), expires, now)?;
+    Ok(SyncPairingStarted {
+        joiner: Arc::new(SyncPairingJoiner {
+            state: Mutex::new(Some(joiner)),
+        }),
+        ke1,
+    })
+}
+
+#[uniffi::export]
+impl SyncPairingSponsor {
+    pub fn start(
+        &self,
+        ke1: Vec<u8>,
+        reserved_key: Vec<u8>,
+        now: u64,
+    ) -> Result<Vec<u8>, CoreError> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .start(&ke1, sync_fixed(reserved_key)?, now)?)
+    }
+
+    pub fn finish(&self, ke3: Vec<u8>, now: u64) -> Result<Arc<SyncSponsorChannel>, CoreError> {
+        Ok(Arc::new(SyncSponsorChannel {
+            state: Mutex::new(self.state.lock().unwrap().finish(&ke3, now)?),
+        }))
+    }
+}
+
+#[uniffi::export]
+impl SyncPairingJoiner {
+    pub fn finish(&self, ke2: Vec<u8>, now: u64) -> Result<SyncPairingFinished, CoreError> {
+        let joiner = self
+            .state
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| invalid("Pairing already completed."))?;
+        let (channel, ke3) = joiner.finish(&ke2, now)?;
+        Ok(SyncPairingFinished {
+            ke3,
+            joiner: Arc::new(SyncJoinerChannel {
+                state: Mutex::new(channel),
+            }),
+        })
+    }
+}
+
+#[uniffi::export]
+impl SyncSponsorChannel {
+    pub fn candidate(&self, payload: Vec<u8>, now: u64) -> Result<Vec<u8>, CoreError> {
+        let candidate = self
+            .state
+            .lock()
+            .unwrap()
+            .receive_candidate(&payload, now)?;
+        Ok(wire::encode(&candidate.value()))
+    }
+
+    pub fn confirm(
+        &self,
+        candidate: Vec<u8>,
+        group: Arc<SyncGroupAction>,
+        now: u64,
+    ) -> Result<Vec<u8>, CoreError> {
+        let candidate = Candidate::parse(&wire::decode(&candidate, 256)?)?;
+        Ok(self.state.lock().unwrap().confirm(
+            candidate,
+            AdmissionTarget::current(&group.epoch),
+            now,
+        )?)
+    }
+
+    pub fn admit(
+        &self,
+        payload: Vec<u8>,
+        group: Arc<SyncGroupAction>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Vec<u8>, CoreError> {
+        let platform = Platform(platform);
+        let client = group.client(&platform)?;
+        let now = client.time()?;
+        let proposal = self.state.lock().unwrap().admit(
+            &payload,
+            &group.epoch,
+            &group.secrets,
+            &group.device.keys,
+            now,
+        )?;
+        let (_, hash) = client.submit_membership(&proposal, now)?;
+        Ok(hash.to_vec())
+    }
+}
+
+#[uniffi::export]
+impl SyncJoinerChannel {
+    pub fn candidate(&self, device: Arc<SyncDeviceAction>, now: u64) -> Result<Vec<u8>, CoreError> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .send_candidate(device.keys.candidate()?, now)?)
+    }
+
+    pub fn target(&self, payload: Vec<u8>, now: u64) -> Result<Vec<u8>, CoreError> {
+        Ok(wire::encode(
+            &self
+                .state
+                .lock()
+                .unwrap()
+                .receive_target(&payload, now)?
+                .value(),
+        ))
+    }
+
+    pub fn confirm(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        device: Arc<SyncDeviceAction>,
+        target: Vec<u8>,
+        now: u64,
+    ) -> Result<Vec<u8>, CoreError> {
+        let target = AdmissionTarget::parse(&wire::decode(&target, 256)?)?;
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .admit(&workspace.store, target, &device.keys, now)?)
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct SyncRecoveryAction {
+    group: SyncGroupAction,
+    offer: ararat_core::sync::membership::RecoveryOffer,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncRecoverySelection {
+    pub lost: Vec<Vec<u8>>,
+    pub keep: Vec<Vec<u8>>,
+    pub cutoff_cbor: Option<Vec<u8>>,
+    pub reset_millis: Option<u64>,
+}
+
+#[uniffi::export]
+impl SyncDeviceAction {
+    pub fn start_recovery(
+        &self,
+        phrase: String,
+        origin: String,
+        generation: Vec<u8>,
+        operator: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Arc<SyncRecoveryAction>, CoreError> {
+        let phrase = Zeroizing::new(phrase);
+        let generation = sync_fixed(generation)?;
+        let operator = sync_fixed(operator)?;
+        let platform = Platform(platform);
+        let discovery = Client::new(
+            &platform,
+            &origin,
+            [0; 16],
+            generation,
+            self.keys.signing.clone(),
+        )?;
+        let seconds = discovery.time()?;
+        let offer = discovery.lookup_recovery(&phrase, seconds)?;
+        let client = Client::new(
+            &platform,
+            &origin,
+            offer.group,
+            generation,
+            self.keys.signing.clone(),
+        )?;
+        let epoch = client.begin_recovery(&offer, self.keys.candidate()?, &operator, seconds)?;
+        let group = SyncGroupAction {
+            epoch: Arc::new(epoch),
+            secrets: EpochSecrets {
+                content: offer.secrets.content.clone(),
+                recovery: offer.secrets.recovery.clone(),
+            },
+            device: Arc::new(SyncDeviceAction {
+                keys: DeviceKeys {
+                    signing: self.keys.signing.clone(),
+                    sealing: self.keys.sealing.clone(),
+                },
+            }),
+            origin,
+            operator,
+        };
+        Ok(Arc::new(SyncRecoveryAction { group, offer }))
+    }
+}
+
+impl SyncRecoveryAction {
+    fn finish(
+        &self,
+        client: &Client<'_>,
+        proposal: ararat_core::sync::membership::Proposal,
+        seconds: u64,
+    ) -> Result<Arc<SyncGroupAction>, CoreError> {
+        let submitted = client.submit_recovery(&self.offer, &proposal, seconds);
+        let expected = ararat_core::sync::crypto::digest(&proposal.roster);
+        let bootstrap = client.bootstrap(seconds, &self.group.operator)?;
+        if bootstrap.tip != expected {
+            submitted?;
+            return Err(invalid("Recovery commit could not be verified."));
+        }
+        let target = AdmissionTarget::current(&self.group.epoch);
+        let roster = Arc::new(Roster::verify(
+            &bootstrap.revisions,
+            target.group,
+            self.group.epoch.generation(),
+            target.genesis,
+        )?);
+        let handoff = bootstrap
+            .handoff
+            .ok_or_else(|| invalid("Recovery handoff is unavailable."))?;
+        let secrets = target.open_handoff(&self.group.device.keys, &roster, &handoff)?;
+        let epoch = Epoch::from_roster(roster, bootstrap.epoch, &secrets.content)?;
+        if epoch.roster_tip() != expected {
+            return Err(invalid(
+                "Recovery bootstrap is outside the committed epoch.",
+            ));
+        }
+        Ok(Arc::new(SyncGroupAction {
+            epoch: Arc::new(epoch),
+            secrets,
+            device: self.group.device.clone(),
+            origin: self.group.origin.clone(),
+            operator: self.group.operator,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl SyncRecoveryAction {
+    pub fn recovery_candidates(&self, named_lost: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, CoreError> {
+        let lost = named_lost
+            .into_iter()
+            .map(sync_fixed)
+            .collect::<Result<Vec<_>, _>>()?;
+        let id = self.group.device.keys.candidate()?.id;
+        Ok(self
+            .group
+            .epoch
+            .roster()
+            .removal_candidates(&lost, id)?
+            .into_iter()
+            .map(|id| id.to_vec())
+            .collect())
+    }
+
+    pub fn add(&self, platform: Arc<dyn SyncPlatform>) -> Result<Arc<SyncGroupAction>, CoreError> {
+        let platform = Platform(platform);
+        let client = self.group.client(&platform)?;
+        let keys = &self.group.device.keys;
+        let admission = keys.admit(&AdmissionTarget::current(&self.group.epoch), None)?;
+        let proposal = ararat_core::sync::membership::Proposal::add(
+            &self.group.epoch,
+            &self.offer.secrets,
+            admission,
+            None,
+        )?;
+        self.finish(&client, proposal, client.time()?)
+    }
+
+    pub fn rotate(
+        &self,
+        selection: SyncRecoverySelection,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Arc<SyncGroupAction>, CoreError> {
+        use ararat_core::sync::membership::{Proposal, RecoveryRotation, RecoverySelection};
+        let platform = Platform(platform);
+        let client = self.group.client(&platform)?;
+        let seconds = client.time()?;
+        let mut snapshot_id = [0; 16];
+        getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
+        let lease = client.acquire_recovery_rotation(&self.offer, snapshot_id, seconds)?;
+        let now = seconds
+            .checked_mul(1000)
+            .ok_or_else(|| invalid("Relay time overflow."))?;
+        let epoch = &self.group.epoch;
+        let read_seed = epoch_key(
+            &self.offer.secrets.content,
+            self.offer.group,
+            self.offer.epoch,
+            "relay",
+        );
+        let catchup = CatchUp {
+            epoch,
+            previous: None,
+            read_seed: &read_seed,
+            relay_millis: now,
+            recovery_approval: None,
+        };
+        let keys = &self.group.device.keys;
+        let id = keys.candidate()?.id;
+        let lost = selection
+            .lost
+            .into_iter()
+            .map(sync_fixed)
+            .collect::<Result<Vec<_>, _>>()?;
+        let keep = selection
+            .keep
+            .into_iter()
+            .map(sync_fixed)
+            .collect::<Result<Vec<_>, _>>()?;
+        let floor = selection.reset_millis.map(|millis| wire::Clock {
+            millis,
+            counter: 0,
+            device: id,
+        });
+        if floor.is_some_and(|floor| floor.millis > now.saturating_add(300_000)) {
+            return Err(invalid("The confirmed clock floor is ahead of relay time."));
+        }
+        let state = if let Some(cutoff) = selection.cutoff_cbor {
+            let cut =
+                catchup.verified_prefix(&client, &wire::decode_heads(&cutoff)?, floor.is_some())?;
+            if cut.frozen != lease.heads {
+                return Err(invalid("The frozen recovery heads changed."));
+            }
+            cut.state
+        } else {
+            let cut = catchup.fetch_initial(&client, id)?;
+            if cut.state().heads() != lease.heads || cut.checkpoint() != lease.checkpoint {
+                return Err(invalid("The frozen recovery target changed."));
+            }
+            cut.state().clone()
+        };
+        let proposal = Proposal::recover_rotate(RecoveryRotation {
+            epoch,
+            secrets: &self.offer.secrets,
+            candidate: keys,
+            selection: RecoverySelection {
+                lost: &lost,
+                keep: &keep,
+            },
+            lease: lease.id,
+            snapshot_id,
+            cut: &state,
+            frozen: &lease.heads,
+            floor,
+        })?;
+        let seconds = client.time()?;
+        client.prepare_recovery(&self.offer, keys.candidate()?, Some(lease.id), seconds)?;
+        self.finish(&client, proposal, seconds)
+    }
+}

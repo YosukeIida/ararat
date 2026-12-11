@@ -11,6 +11,7 @@ use ararat_core::{
     sync::{
         catchup::CatchUp,
         crypto::{Epoch, derive, digest, public_key, sign, verify},
+        membership::EpochSecrets,
         snapshot::{self, Snapshot},
         transport::{Client as SyncClient, Request, Response, Transport},
         wire::*,
@@ -508,6 +509,20 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     let bootstrapped = sync.bootstrap(0, &public_key(&operator)).unwrap();
     assert_eq!(bootstrapped.tip, epoch.roster_tip());
     assert_eq!(bootstrapped.revisions.len(), 1);
+    let phrase = EpochSecrets {
+        content: Zeroizing::new(CONTENT),
+        recovery: Zeroizing::new(RECOVERY),
+    }
+    .phrase()
+    .unwrap();
+    let recovery = sync.lookup_recovery(&phrase, 0).unwrap();
+    assert_eq!(recovery.claimed_revision, 1);
+    assert_eq!(recovery.tip, bootstrapped.tip);
+    assert!(
+        recovery
+            .verify_roster(expected_generation, &bootstrapped.revisions)
+            .is_ok()
+    );
     origin.sync_mark_sent(sent.header.name).unwrap();
     sync.append(&sent, 0).unwrap();
     let staged = CatchUp {

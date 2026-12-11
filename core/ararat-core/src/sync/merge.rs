@@ -316,9 +316,9 @@ impl State {
             }
             if op.key.schema == 1
                 && op.key.kind == "initial_ready"
-                && scope.key(1, &batch.head.dot.device).is_err()
+                && !scope.can_mark_initial_ready(batch.head.dot.device)
             {
-                return Err(invalid("Initial-ready requires the genesis author"));
+                return Err(invalid("Initial-ready requires the genesis author or its confirmed recovery replacement"));
             }
             match &op.body {
                 Some(body) => {

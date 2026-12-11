@@ -1,14 +1,17 @@
 pub mod catchup;
 pub mod clock;
 pub mod crypto;
+pub mod initial;
 pub mod merge;
+pub mod membership;
+pub mod pairing;
 pub mod pins;
 pub mod records;
 pub mod roster;
 pub mod snapshot;
 pub mod transport;
 pub mod wire;
-pub use store::{Pending, WriterState};
+pub use store::{InitialRole, Pending, Publication, PublicationStep, WriterState};
 pub(crate) mod store;
 
 pub use crate::storage::StoreError as Error;

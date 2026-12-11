@@ -1,9 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { blob, genesis } from "./objects";
-import { authenticate, bodyLimit, deployment, fresh, proof, route, type Env, type Proof } from "./routes";
+import { authenticate, bodyLimit, deployment, fresh, proof, recoveryReadProof, route, type Env, type Proof } from "./routes";
 import {
   HttpError, binary, boundedBody, cbor, decode, equal, failure, fromKey,
-  hash, now, raw, requireThat, u64key, uint, type Bytes,
+  hash, now, raw, requireThat, tuple, u64key, uint, validSignature, type Bytes,
 } from "./wire";
 
 interface Group extends Record<string, SqlStorageValue> {
@@ -19,6 +19,13 @@ interface Log extends Record<string, SqlStorageValue> {
   seq: ArrayBuffer;
   name: ArrayBuffer;
   chain: ArrayBuffer;
+}
+
+interface RecoveryRow extends Record<string, SqlStorageValue> {
+  group_id: ArrayBuffer;
+  roster_hash: ArrayBuffer;
+  entry: ArrayBuffer;
+  capsule: ArrayBuffer;
 }
 
 type Query = <T extends Record<string, SqlStorageValue>>(
@@ -110,6 +117,28 @@ export class Relay extends DurableObject<Env> {
       const target = route(request, scope.origin);
       operation = target.kind;
       requireThat(target.kind !== "time", 404);
+      if (target.kind === "recovery") {
+        const load = () => sql<RecoveryRow>(
+          "SELECT group_id, roster_hash, entry, capsule FROM sync_group WHERE locator = ?",
+          target.locator.buffer,
+        )[0];
+        const row = load();
+        requireThat(row, 401);
+        const auth = recoveryReadProof(request);
+        const statement = tuple(tuple(decode(bytes(row.entry)), 3)[0], 17);
+        const message = [
+          "ararat-sync/v1/request", "recovery-read", "GET", scope.origin, target.target, target.locator,
+          null, auth.timestamp, auth.nonce, await hash(new Uint8Array()),
+        ];
+        requireThat(await validSignature(binary(statement[10], 32), message, auth.signature), 401);
+        await this.limitAuthenticated(scope.key);
+        fresh(auth.timestamp);
+        const committed = load();
+        requireThat(committed && equal(bytes(committed.roster_hash), bytes(row.roster_hash)), 401);
+        const active = tuple(tuple(decode(bytes(committed.entry)), 3)[0], 17);
+        return cbor([bytes(committed.group_id), uint(active[3], 1n), bytes(committed.roster_hash),
+          bytes(committed.capsule), uint(active[4], 1n)]);
+      }
       const reading = request.method === "GET";
       const auth = proof(request, reading && target.kind !== "bootstrap");
       const body = await boundedBody(request, bodyLimit(target));

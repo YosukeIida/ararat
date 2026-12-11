@@ -8,6 +8,8 @@ license.workspace = true
 test-counts = []
 
 [dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+bip39 = { version = "=2.2.2", features = ["zeroize"] }
 chacha20poly1305 = "=0.10.1"
 ciborium = "=0.2.2"
 ed25519-dalek = "=3.0.0"
@@ -15,9 +17,12 @@ getrandom = "0.4.3"
 hkdf = "=0.12.4"
 hmac = "=0.12.1"
 hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "chacha", "x25519"] }
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+opaque-ke = { version = "=5.0.0-pre.0", default-features = false, features = ["argon2", "ristretto255"] }
+rand = { version = "=0.10.5", default-features = false, features = ["std_rng"] }
+rusqlite = { version = "0.41.1", features = ["backup", "bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "=0.10.9"
+sha2-opaque = { package = "sha2", version = "=0.11.0" }
 url = "2"
 zeroize = "=1.8.2"

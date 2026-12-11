@@ -200,6 +200,10 @@ pub(super) fn heads(value: &Value) -> Result<Vec<Head>> {
     Ok(heads)
 }
 
+pub fn decode_heads(raw: &[u8]) -> Result<Vec<Head>> {
+    heads(&decode(raw, 2048)?)
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Clock {
     pub millis: u64,

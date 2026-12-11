@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+mod sync_actions;
+
 uniffi::setup_scaffolding!();
 
 #[uniffi::export]

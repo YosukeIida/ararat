@@ -22,7 +22,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
@@ -210,6 +210,31 @@ impl Store {
                 Ok(output)
             });
             let _ = reply.send(result);
+        })));
+        result.recv().expect("storage writer stopped")
+    }
+
+    pub fn sync_backup(&self, path: std::path::PathBuf) -> Result<Workspace, StoreError> {
+        if self.is_private() { return Err(StoreError("Sync is unavailable in private workspaces".into())); }
+        let (reply, result) = mpsc::channel();
+        self.send(Msg::Sync(Box::new(move |source| {
+            let copied = source.and_then(|source| {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                options.open(&path)?;
+                let mut target = Connection::open(&path)?;
+                {
+                    let backup = rusqlite::backup::Backup::new(source, &mut target)?;
+                    backup.run_to_completion(128, Duration::from_millis(10), None)?;
+                }
+                load(&target)
+            });
+            let _ = reply.send(copied);
         })));
         result.recv().expect("storage writer stopped")
     }

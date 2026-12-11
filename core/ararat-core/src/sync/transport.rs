@@ -4,6 +4,11 @@ use super::{
     Result,
     crypto::{self, Sealed},
     invalid,
+    membership::{
+        Candidate, EpochSecrets, Genesis, OperatorAction, OperatorStatement, Proposal,
+        RecoveryOffer,
+    },
+    snapshot::Snapshot,
     wire::*,
 };
 
@@ -11,6 +16,7 @@ use super::{
 pub enum Method {
     Get,
     Put,
+    Post,
 }
 
 impl Method {
@@ -18,6 +24,7 @@ impl Method {
         match self {
             Self::Get => "GET",
             Self::Put => "PUT",
+            Self::Post => "POST",
         }
     }
 }
@@ -54,6 +61,14 @@ pub struct Bootstrap {
     pub handoff: Option<Vec<u8>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Lease {
+    pub id: Group,
+    pub expires: u64,
+    pub checkpoint: Digest,
+    pub heads: Vec<Head>,
+}
+
 pub struct Client<'a> {
     transport: &'a dyn Transport,
     origin: String,
@@ -63,10 +78,34 @@ pub struct Client<'a> {
     relay_clock: Option<&'a dyn Fn() -> Result<u64>>,
 }
 
-pub(super) struct Auth<'a> {
-    pub seconds: u64,
-    pub epoch: Option<u64>,
-    pub read_key: Option<&'a [u8; 32]>,
+#[derive(Clone, Copy)]
+struct Auth<'a> {
+    seconds: u64,
+    epoch: Option<u64>,
+    read_key: Option<&'a [u8; 32]>,
+    recovery: Option<RecoveryAuth<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct RecoveryAuth<'a> {
+    locator: Digest,
+    seed: &'a [u8; 32],
+    read_only: bool,
+}
+
+impl<'a> Auth<'a> {
+    fn recovery(seconds: u64, offer: &RecoveryOffer, seed: &'a [u8; 32]) -> Self {
+        Self {
+            seconds,
+            epoch: None,
+            read_key: None,
+            recovery: Some(RecoveryAuth {
+                locator: EpochSecrets::locator(&offer.secrets.recovery),
+                seed,
+                read_only: false,
+            }),
+        }
+    }
 }
 
 impl<'a> Client<'a> {
@@ -77,13 +116,7 @@ impl<'a> Client<'a> {
         generation: Group,
         signing: Zeroizing<[u8; 32]>,
     ) -> Result<Self> {
-        let url = url::Url::parse(origin).map_err(|_| invalid("Invalid relay origin"))?;
-        if url.origin().ascii_serialization() != origin
-            || !(url.scheme() == "https"
-                || url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
-        {
-            return Err(invalid("Sync requires a pinned HTTPS or loopback origin"));
-        }
+        validate_origin(origin)?;
         Ok(Self {
             transport,
             origin: origin.into(),
@@ -116,6 +149,322 @@ impl<'a> Client<'a> {
         number(seconds)
     }
 
+    pub fn create(
+        &self,
+        genesis: &Genesis,
+        operator: &Device,
+        signature: &[u8; 64],
+        seconds: u64,
+    ) -> Result<()> {
+        if genesis.request.group != self.group
+            || genesis.request.origin != self.origin
+            || genesis.request.generation != self.generation
+            || genesis.keys.candidate()?.sign != crypto::public_key(&self.signing)
+        {
+            return Err(invalid("Staged genesis does not match the relay client"));
+        }
+        let body = genesis.create_body(operator, signature)?;
+        let raw = self.execute(
+            Method::Post,
+            "/v1/groups",
+            body,
+            256,
+            Some(Auth {
+                seconds,
+                epoch: None,
+                read_key: None,
+                recovery: None,
+            }),
+        )?;
+        let expected = array([bytes(self.group), bytes(crypto::digest(&genesis.roster))]);
+        if raw != encode(&expected) {
+            return Err(invalid(
+                "Relay creation acknowledgment contradicts staged genesis",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn acquire_initial(&self, roster: Digest, seconds: u64) -> Result<Lease> {
+        self.request_lease(
+            array([text("initial"), bytes(roster), Value::Null]),
+            seconds,
+        )
+    }
+
+    pub fn renew_initial(&self, id: Group, seconds: u64) -> Result<Lease> {
+        let lease = self.request_lease(array([text("renew"), bytes(id)]), seconds)?;
+        if lease.id != id {
+            return Err(invalid("Relay changed the lease during renewal"));
+        }
+        Ok(lease)
+    }
+
+    pub fn release_initial(&self, id: Group, seconds: u64) -> Result<()> {
+        let path = format!("{}/exclusive-lease", self.group_route());
+        let raw = self.execute(
+            Method::Post,
+            &path,
+            encode(&array([text("release"), bytes(id)])),
+            128,
+            Some(Auth {
+                seconds,
+                epoch: None,
+                read_key: None,
+                recovery: None,
+            }),
+        )?;
+        if raw != encode(&array([])) {
+            return Err(invalid("Invalid lease release receipt"));
+        }
+        Ok(())
+    }
+
+    fn request_lease(&self, body: Value, seconds: u64) -> Result<Lease> {
+        self.request_lease_with(
+            body,
+            Auth {
+                seconds,
+                epoch: None,
+                read_key: None,
+                recovery: None,
+            },
+        )
+    }
+
+    fn request_lease_with(&self, body: Value, auth: Auth<'_>) -> Result<Lease> {
+        let path = format!("{}/exclusive-lease", self.group_route());
+        let raw = self.execute(Method::Post, &path, encode(&body), 1024, Some(auth))?;
+        let value = decode(&raw, 1024)?;
+        let [id, expires, checkpoint, frozen] = tuple(&value)?;
+        let expires = natural(expires)?;
+        if expires <= auth.seconds {
+            return Err(invalid("Relay issued an expired lease"));
+        }
+        Ok(Lease {
+            id: fixed(id)?,
+            expires,
+            checkpoint: fixed(checkpoint)?,
+            heads: heads(frozen)?,
+        })
+    }
+
+    pub fn submit_membership(&self, proposal: &Proposal, seconds: u64) -> Result<(u64, Digest)> {
+        let path = format!("{}/membership", self.group_route());
+        self.proposal_receipt(
+            self.execute(
+                Method::Post,
+                &path,
+                encode(&proposal.value()),
+                256,
+                Some(Auth {
+                    seconds,
+                    epoch: None,
+                    read_key: None,
+                    recovery: None,
+                }),
+            )?,
+            proposal,
+        )
+    }
+
+    fn proposal_receipt(&self, raw: Vec<u8>, proposal: &Proposal) -> Result<(u64, Digest)> {
+        let exact = decode(&raw, 256)?;
+        let [revision, hash] = tuple(&exact)?;
+        let hash = fixed(hash)?;
+        let value = decode(&proposal.roster, CHUNK_LIMIT)?;
+        let [statement, _, _] = tuple(&value)?;
+        let revision = natural(revision)?;
+        if hash != crypto::digest(&proposal.roster)
+            || revision != natural(&tuple::<17>(statement)?[4])?
+        {
+            return Err(invalid("Membership receipt names a different roster entry"));
+        }
+        Ok((revision, hash))
+    }
+
+    pub fn publish_checkpoint(
+        &self,
+        snapshot: &Snapshot,
+        roster: Digest,
+        lease: Group,
+        seconds: u64,
+    ) -> Result<Digest> {
+        let manifest = decode(&snapshot.manifest, CHUNK_LIMIT)?;
+        let [statement, _] = tuple(&manifest)?;
+        let snapshot_id = fixed::<16>(&tuple::<11>(statement)?[4])?;
+        let body = encode(&array([bytes(snapshot_id), bytes(roster), bytes(lease)]));
+        let auth = Auth {
+            seconds,
+            epoch: None,
+            read_key: None,
+            recovery: None,
+        };
+        let scope = self.group_route();
+        let raw = self.execute(
+            Method::Post,
+            &format!("{scope}/snapshot-stage"),
+            body,
+            128,
+            Some(auth),
+        )?;
+        let response = decode(&raw, 128)?;
+        let [stage, expires] = tuple(&response)?;
+        let stage = fixed::<16>(stage)?;
+        if natural(expires)? <= seconds {
+            return Err(invalid("Expired checkpoint stage"));
+        }
+        self.upload_snapshot_chunks(snapshot, stage, auth)?;
+        let body = encode(&array([bytes(stage), bytes(&snapshot.manifest)]));
+        let raw = self.execute(
+            Method::Post,
+            &format!("{scope}/snapshots"),
+            body,
+            128,
+            Some(auth),
+        )?;
+        let hash = crypto::digest(&snapshot.manifest);
+        if raw != encode(&array([bytes(hash)])) {
+            return Err(invalid("Relay committed a different checkpoint"));
+        }
+        Ok(hash)
+    }
+
+    fn upload_snapshot_chunks(
+        &self,
+        snapshot: &Snapshot,
+        stage: Group,
+        auth: Auth<'_>,
+    ) -> Result<()> {
+        for (index, chunk) in snapshot.chunks.iter().enumerate() {
+            let path = format!(
+                "{}/snapshot-stage/{}/{index}",
+                self.group_route(),
+                base64url(&stage)
+            );
+            let raw = self.execute(Method::Put, &path, chunk.clone(), 128, Some(auth))?;
+            if raw != encode(&array([bytes(crypto::digest(chunk))])) {
+                return Err(invalid("Relay stored a different checkpoint chunk"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn lookup_recovery(&self, phrase: &str, seconds: u64) -> Result<RecoveryOffer> {
+        let entropy = EpochSecrets::entropy(phrase)?;
+        let locator = EpochSecrets::locator(&entropy);
+        let seed = EpochSecrets::recovery_key(&entropy, "read");
+        let path = format!("/v1/recovery/{}", base64url(&locator));
+        let raw = self.execute(
+            Method::Get,
+            &path,
+            Vec::new(),
+            2048,
+            Some(Auth {
+                seconds,
+                epoch: None,
+                read_key: None,
+                recovery: Some(RecoveryAuth {
+                    locator,
+                    seed: &seed,
+                    read_only: true,
+                }),
+            }),
+        )?;
+        RecoveryOffer::open(entropy, &raw)
+    }
+
+    pub fn prepare_recovery(
+        &self,
+        offer: &RecoveryOffer,
+        candidate: Candidate,
+        lease: Option<Group>,
+        seconds: u64,
+    ) -> Result<u64> {
+        if offer.group != self.group || candidate.sign != crypto::public_key(&self.signing) {
+            return Err(invalid(
+                "Recovery registration does not match the candidate client",
+            ));
+        }
+        let seed = EpochSecrets::recovery_key(&offer.secrets.recovery, "admit");
+        let auth = Auth::recovery(seconds, offer, &seed);
+        let path = format!(
+            "/v1/recovery/{}/prepare",
+            base64url(&EpochSecrets::locator(&offer.secrets.recovery))
+        );
+        let mut body = vec![
+            bytes(offer.group),
+            uint(offer.epoch),
+            uint(offer.claimed_revision),
+            bytes(candidate.id),
+            bytes(candidate.sign),
+            bytes(candidate.seal),
+        ];
+        body.extend(lease.map(bytes));
+        let raw = self.execute(Method::Post, &path, encode(&array(body)), 128, Some(auth))?;
+        let value = decode(&raw, 128)?;
+        let [expires] = tuple(&value)?;
+        let expires = natural(expires)?;
+        if expires <= seconds {
+            return Err(invalid("Relay granted an expired provisional registration"));
+        }
+        Ok(expires)
+    }
+
+    pub fn begin_recovery(
+        &self,
+        offer: &RecoveryOffer,
+        candidate: Candidate,
+        operator: &Device,
+        seconds: u64,
+    ) -> Result<crypto::Epoch> {
+        self.prepare_recovery(offer, candidate, None, seconds)?;
+        let bootstrap = self.bootstrap(seconds, operator)?;
+        let epoch = offer.verify_roster(self.generation, &bootstrap.revisions)?;
+        if bootstrap.tip != epoch.roster_tip() || bootstrap.epoch != epoch.epoch() {
+            return Err(invalid("Recovery lookup and signed bootstrap disagree"));
+        }
+        Ok(epoch)
+    }
+
+    pub fn submit_recovery(
+        &self,
+        offer: &RecoveryOffer,
+        proposal: &Proposal,
+        seconds: u64,
+    ) -> Result<(u64, Digest)> {
+        let seed = EpochSecrets::recovery_key(&offer.secrets.recovery, "admit");
+        let auth = Auth::recovery(seconds, offer, &seed);
+        if let Some(rotation) = &proposal.rotation {
+            self.upload_snapshot_chunks(&rotation.snapshot, rotation.lease, auth)?;
+        }
+        let path = format!(
+            "/v1/recovery/{}/devices",
+            base64url(&EpochSecrets::locator(&offer.secrets.recovery))
+        );
+        let raw = self.execute(
+            Method::Post,
+            &path,
+            encode(&proposal.value()),
+            256,
+            Some(auth),
+        )?;
+        self.proposal_receipt(raw, proposal)
+    }
+
+    pub fn acquire_recovery_rotation(
+        &self,
+        offer: &RecoveryOffer,
+        snapshot: Group,
+        seconds: u64,
+    ) -> Result<Lease> {
+        let seed = EpochSecrets::recovery_key(&offer.secrets.recovery, "admit");
+        self.request_lease_with(
+            array([text("rotation"), bytes(offer.tip), bytes(snapshot)]),
+            Auth::recovery(seconds, offer, &seed),
+        )
+    }
+
     pub fn bootstrap(&self, seconds: u64, operator: &Device) -> Result<Bootstrap> {
         let mut revisions = Vec::new();
         let mut handoff = None;
@@ -132,6 +481,7 @@ impl<'a> Client<'a> {
                     seconds,
                     epoch: None,
                     read_key: None,
+                    recovery: None,
                 }),
             )?;
             let value = decode(&raw, LOG_LIMIT)?;
@@ -175,17 +525,14 @@ impl<'a> Client<'a> {
                 {
                     return Err(invalid("Provisioning proof does not match the bootstrap"));
                 }
-                crypto::verify(
-                    operator,
-                    &array([
-                        text("ararat-sync/v1/provision"),
-                        origin.clone(),
-                        generation.clone(),
-                        group.clone(),
-                        genesis.clone(),
-                    ]),
-                    &fixed(signature)?,
-                )?;
+                OperatorStatement {
+                    kind: OperatorAction::Provision,
+                    origin: self.origin.clone(),
+                    generation: self.generation,
+                    group: self.group,
+                    roster: Some(fixed(genesis)?),
+                }
+                .verify(operator, &fixed(signature)?)?;
                 return Ok(Bootstrap {
                     epoch: scope.0,
                     tip: scope.1,
@@ -233,6 +580,7 @@ impl<'a> Client<'a> {
                 seconds,
                 epoch: Some(epoch),
                 read_key: Some(read_key),
+                recovery: None,
             }),
         )
     }
@@ -347,6 +695,7 @@ impl<'a> Client<'a> {
                 seconds,
                 epoch: Some(sealed.header.epoch),
                 read_key: None,
+                recovery: None,
             }),
         )?;
         let expected = match sealed.header.coordinate {
@@ -388,7 +737,11 @@ impl<'a> Client<'a> {
                     text(method.as_str()),
                     text(&self.origin),
                     text(target),
-                    bytes(device),
+                    bytes(
+                        auth.recovery
+                            .filter(|_| target.starts_with("/v1/recovery/"))
+                            .map_or(device, |recovery| recovery.locator),
+                    ),
                     auth.epoch.map_or(Value::Null, uint),
                     uint(seconds),
                     bytes(nonce),
@@ -396,14 +749,29 @@ impl<'a> Client<'a> {
                 ])
             };
             headers.extend([
-                ("Ararat-Auth-Device".into(), base64url(&device)),
                 ("Ararat-Auth-Time".into(), seconds.to_string()),
                 ("Ararat-Auth-Nonce".into(), base64url(&nonce)),
-                (
-                    "Ararat-Auth-Device-Proof".into(),
-                    base64url(&crypto::sign(&self.signing, &message("device"))),
-                ),
             ]);
+            if !auth.recovery.is_some_and(|recovery| recovery.read_only) {
+                headers.extend([
+                    ("Ararat-Auth-Device".into(), base64url(&device)),
+                    (
+                        "Ararat-Auth-Device-Proof".into(),
+                        base64url(&crypto::sign(&self.signing, &message("device"))),
+                    ),
+                ]);
+            }
+            if let Some(recovery) = auth.recovery {
+                let (role, header) = if recovery.read_only {
+                    ("recovery-read", "Ararat-Auth-Recovery-Read-Proof")
+                } else {
+                    ("recovery-admit", "Ararat-Auth-Recovery-Admit-Proof")
+                };
+                headers.push((
+                    header.into(),
+                    base64url(&crypto::sign(recovery.seed, &message(role))),
+                ));
+            }
             if let Some(seed) = auth.read_key {
                 headers.push((
                     "Ararat-Auth-Epoch-Proof".into(),
@@ -429,6 +797,17 @@ impl<'a> Client<'a> {
         }
         Ok(response.body)
     }
+}
+
+pub(super) fn validate_origin(origin: &str) -> Result<()> {
+    let url = url::Url::parse(origin).map_err(|_| invalid("Invalid relay origin"))?;
+    if url.origin().ascii_serialization() != origin
+        || !(url.scheme() == "https"
+            || url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+    {
+        return Err(invalid("Sync requires a pinned HTTPS or loopback origin"));
+    }
+    Ok(())
 }
 
 pub fn base64url(input: &[u8]) -> String {

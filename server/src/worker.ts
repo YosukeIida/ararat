@@ -1,4 +1,4 @@
-import { bodyLimit, deployment, proof, route, type Env } from "./routes";
+import { bodyLimit, deployment, proof, recoveryReadProof, route, type Env } from "./routes";
 import { HttpError, boundedBody, cbor, failure, now, requireThat } from "./wire";
 
 export { Relay } from "./relay";
@@ -15,7 +15,8 @@ export default {
         return cbor([now(), scope.generation]);
       }
       const reading = request.method === "GET";
-      proof(request, reading && target.kind !== "bootstrap");
+      if (target.kind === "recovery") recoveryReadProof(request);
+      else proof(request, reading && target.kind !== "bootstrap");
       const body = await boundedBody(request, bodyLimit(target));
       const forwarded = new Request(request.url, {
         method: request.method, headers: request.headers, body: reading ? null : body,
