@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,9 @@ thread_local! {
 }
 
 pub type Id = String;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ProfileId(pub [u8; 16]);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Profile {
@@ -39,6 +42,22 @@ pub struct ProfileName {
     pub name: String,
     #[serde(default)]
     pub user_renamed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileDeletionState {
+    Pending(Id),
+    Blocked,
+    Confirmed,
+}
+
+impl ProfileDeletionState {
+    pub fn fallback(&self) -> Option<&Id> {
+        match self {
+            Self::Pending(fallback) => Some(fallback),
+            Self::Blocked | Self::Confirmed => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,11 +176,15 @@ pub struct ArchiveInfo {
     pub profile: Profile,
     pub source: String,
     pub group: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_today: Option<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
     pub membership: Membership,
     pub title: Option<String>,
     pub kind: ItemKind,
@@ -292,9 +315,10 @@ pub struct Workspace {
     pub history_profiles: HashMap<Id, Profile>,
     pub spaces: Vec<Space>,
     pub profile_names: HashMap<Id, ProfileName>,
+    pub profile_bindings: HashMap<Id, ProfileId>,
+    pub retired_profiles: HashSet<ProfileId>,
     pub web_store_extensions: HashMap<Id, Arc<[WebStoreExtension]>>,
-    // A completed deletion retains the ID so imports and late engine callbacks cannot register it again.
-    pub profile_deletions: HashMap<Id, Option<Id>>,
+    pub profile_deletions: HashMap<Id, ProfileDeletionState>,
     pub items: HashMap<Id, Item>,
     // Where links from other apps go, synced with the workspace (architecture 8.4): one record
     // per rule (topic.8.3 merges per record), and the default destination when it differs from
@@ -306,6 +330,8 @@ pub struct Workspace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     ProfileDeletion,
+    ProfileBinding,
+    RetiredProfile,
     KeyBinding,
     Space,
     Item,
@@ -331,6 +357,8 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::ProfileDeletion => "profile_deletion",
+            Kind::ProfileBinding => "profile_binding",
+            Kind::RetiredProfile => "retired_profile",
             Kind::KeyBinding => "key_binding",
             Kind::Space => "space",
             Kind::Item => "item",
@@ -354,13 +382,15 @@ impl Kind {
     }
 
     pub fn parse(s: &str) -> Option<Kind> {
-        [Kind::ProfileDeletion, Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
+        [Kind::ProfileDeletion, Kind::ProfileBinding, Kind::RetiredProfile, Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
-    ProfileDeletion { directory: Id, fallback: Option<Id> },
+    ProfileDeletion { directory: Id, state: ProfileDeletionState },
+    ProfileBinding { directory: Id, profile_id: ProfileId },
+    RetiredProfile(ProfileId),
     KeyBinding { command: String, key: Option<crate::key_bindings::KeyCombination> },
     FolderState { item: Id, collapsed: bool },
     SectionState { space: Id, collapsed: bool },
@@ -386,6 +416,8 @@ impl Record {
     pub fn kind(&self) -> Kind {
         match self {
             Record::ProfileDeletion { .. } => Kind::ProfileDeletion,
+            Record::ProfileBinding { .. } => Kind::ProfileBinding,
+            Record::RetiredProfile(_) => Kind::RetiredProfile,
             Record::KeyBinding { .. } => Kind::KeyBinding,
             Record::ArchiveAfter { .. } => Kind::ArchiveAfter,
             Record::LastSelected { .. } => Kind::LastSelected,
@@ -411,6 +443,8 @@ impl Record {
     pub fn id(&self) -> Id {
         match self {
             Record::ProfileDeletion { directory, .. } => directory.clone(),
+            Record::ProfileBinding { directory, .. } => directory.clone(),
+            Record::RetiredProfile(profile_id) => serde_json::to_string(profile_id).expect("profile IDs serialise"),
             Record::KeyBinding { command, .. } => command.clone(),
             Record::ArchiveAfter { profile, .. } => profile_id(profile),
             Record::LastSelected { item, .. } => item.clone(),
@@ -435,7 +469,10 @@ impl Record {
 
     pub fn body(&self) -> String {
         match self {
-            Record::ProfileDeletion { fallback, .. } => serde_json::to_string(fallback),
+            Record::ProfileDeletion { state: ProfileDeletionState::Confirmed, .. } => Ok("true".into()),
+            Record::ProfileDeletion { state, .. } => serde_json::to_string(&state.fallback()),
+            Record::ProfileBinding { profile_id, .. } => serde_json::to_string(profile_id),
+            Record::RetiredProfile(_) => Ok("true".into()),
             Record::KeyBinding { key, .. } => serde_json::to_string(key),
             Record::ArchiveAfter { value, .. } => serde_json::to_string(value),
             Record::LastSelected { at, .. } => serde_json::to_string(at),
@@ -463,7 +500,13 @@ impl Record {
 
     pub fn parse(kind: Kind, id: &str, body: &str) -> serde_json::Result<Record> {
         Ok(match kind {
-            Kind::ProfileDeletion => Record::ProfileDeletion { directory: id.into(), fallback: serde_json::from_str(body)? },
+            Kind::ProfileDeletion => Record::ProfileDeletion { directory: id.into(), state: if body == "true" {
+                ProfileDeletionState::Confirmed
+            } else {
+                serde_json::from_str::<Option<Id>>(body)?.map_or(ProfileDeletionState::Blocked, ProfileDeletionState::Pending)
+            } },
+            Kind::ProfileBinding => Record::ProfileBinding { directory: id.into(), profile_id: serde_json::from_str(body)? },
+            Kind::RetiredProfile => Record::RetiredProfile(serde_json::from_str(id)?),
             Kind::KeyBinding => Record::KeyBinding { command: id.into(), key: serde_json::from_str(body)? },
             Kind::FolderState => Record::FolderState { item: id.into(), collapsed: serde_json::from_str(body)? },
             Kind::SectionState => Record::SectionState { space: id.into(), collapsed: serde_json::from_str(body)? },
@@ -538,10 +581,10 @@ impl<'a> SidebarTree<'a> {
         let mut members = Vec::new();
         let mut stack: Vec<_> = self.children(root).iter().rev().copied().collect();
         while let Some(item) = stack.pop() {
-            if item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(root)) {
+            if item.profile_id == self.workspace.items[root].profile_id {
                 members.push(item);
+                stack.extend(self.children(&item.id).iter().rev().copied());
             }
-            stack.extend(self.children(&item.id).iter().rev().copied());
         }
         members
     }
@@ -578,6 +621,7 @@ impl Workspace {
     pub fn is_regular_profile(&self, directory: &str) -> bool {
         Profile::regular_directory(directory) && self.profile_names.contains_key(directory)
             && !self.profile_deletions.contains_key(directory)
+            && self.logical_profile_id(directory).is_none_or(|id| !self.retired_profiles.contains(&id))
     }
 
     pub fn profile_directories(&self) -> Vec<&str> {
@@ -745,8 +789,12 @@ impl Workspace {
             Op::Put(Record::HistoryProfile { item, profile }) => { self.history_profiles.insert(item.clone(), profile.clone()); },
             Op::Delete(Kind::HistoryProfile, id) => { self.history_profiles.remove(id); },
             Op::Put(Record::ProfileName { directory, value }) => { self.profile_names.insert(directory.clone(), value.clone()); },
-            Op::Put(Record::ProfileDeletion { directory, fallback }) => { self.profile_deletions.insert(directory.clone(), fallback.clone()); },
+            Op::Put(Record::ProfileDeletion { directory, state }) => { self.profile_deletions.insert(directory.clone(), state.clone()); },
             Op::Delete(Kind::ProfileDeletion, id) => { self.profile_deletions.remove(id); },
+            Op::Put(Record::ProfileBinding { directory, profile_id }) => { self.profile_bindings.insert(directory.clone(), *profile_id); },
+            Op::Delete(Kind::ProfileBinding, directory) => { self.profile_bindings.remove(directory); },
+            Op::Put(Record::RetiredProfile(profile_id)) => { self.retired_profiles.insert(*profile_id); },
+            Op::Delete(Kind::RetiredProfile, _) => {},
             Op::Delete(Kind::ProfileName, id) => { self.profile_names.remove(id); },
             Op::Put(Record::WebStoreExtensions { directory, extensions }) => {
                 self.web_store_extensions.insert(directory.clone(), extensions.clone());
@@ -772,9 +820,13 @@ impl Workspace {
             .chain(self.web_store_extensions.iter().map(|(directory, extensions)| Record::WebStoreExtensions {
                 directory: directory.clone(), extensions: extensions.clone(),
             }))
-            .chain(self.profile_deletions.iter().map(|(directory, fallback)| Record::ProfileDeletion {
-                directory: directory.clone(), fallback: fallback.clone(),
+            .chain(self.profile_deletions.iter().map(|(directory, state)| Record::ProfileDeletion {
+                directory: directory.clone(), state: state.clone(),
             }))
+            .chain(self.profile_bindings.iter().map(|(directory, profile_id)| Record::ProfileBinding {
+                directory: directory.clone(), profile_id: *profile_id,
+            }))
+            .chain(self.retired_profiles.iter().copied().map(Record::RetiredProfile))
             .map(Op::Put).collect()
     }
 
@@ -787,7 +839,7 @@ impl Workspace {
             !self.profile_deletions.contains_key(s.rule.profile.directory()) && !blocked(&s.rule.destination)).collect();
         rules.sort_by(|a, b| (&a.order, &a.rule.id).cmp(&(&b.order, &b.rule.id)));
         let default = if blocked(&self.routing_default) {
-            self.profile_deletions.values().flatten().next().map(|id| Destination::LittleWindow(Profile::from_directory(id)))
+            self.profile_deletions.values().find_map(ProfileDeletionState::fallback).map(|id| Destination::LittleWindow(Profile::from_directory(id)))
                 .unwrap_or(Destination::Space(crate::routing::SpaceTarget::MostRecent))
         } else { self.routing_default.clone() };
         crate::routing::Routing {
@@ -842,7 +894,7 @@ impl Workspace {
 impl Item {
     pub(crate) fn container(id: Id, changed_at: u64) -> Self {
         Self {
-            id, membership: Membership { parent: None, order: crate::order::key_between(None, None), hlc: Hlc::default(), previous_parent: None },
+            id, profile_id: None, membership: Membership { parent: None, order: crate::order::key_between(None, None), hlc: Hlc::default(), previous_parent: None },
             title: None, kind: ItemKind::Container, lifecycle: Lifecycle::Open, lifecycle_changed_at: changed_at, archive: None,
         }
     }

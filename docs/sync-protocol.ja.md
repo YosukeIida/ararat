@@ -45,6 +45,8 @@ padded = u32be(payload_length) || payload || zero_padding_to_multiple_of_1024
 
 端末への鍵配送には，RFC 9180のbase modeでDHKEM(X25519, HKDF-SHA256)，HKDF-SHA256，ChaCha20-Poly1305を使う．`info = CBOR(["ararat-sync/v1/handoff", G, epoch, revision, D])`，`AAD = CBOR([previous_roster_hash, recipient_X25519_public_key])` とする．平文は `CBOR([R, E, genesis_signing_public_key])` とし，それぞれ32バイトのバイト列とする．最後の値は初期メンバー表に記載された公開鍵である．宛先ごとに新たにカプセル化する．配送データのダイジェストは署名済みのメンバー表に含める．不正な公開鍵と全ビットがゼロのDH出力はライブラリで拒否する．復旧カプセルは `CBOR([nonce, ciphertext])` とし，上記のXChaCha20-Poly1305のnonceとパディングの規則，復旧カプセル用の鍵，`AAD = CBOR(["ararat-sync/v1/capsule", locator, G, epoch])` を使う．平文は `CBOR([E, genesis_signing_public_key])` とする．新端末は認証したロケータ，グループ，epochとメンバー表の導出値を検証してから秘密を使う．
 
+HPKEの配送データは `CBOR([enc, ciphertext])` とする．どちらもバイト列として符号化する．
+
 ## 3. メンバー表と端末の参加
 
 公開メンバー表は署名付きの追記専用チェーンとする．各リビジョンを `[1, G, deployment_generation, epoch, revision, prior_hash, action, members, locator, epoch_read_pub, recovery_read_pub, recovery_admit_pub, capsule_hash, box_index, epoch_base, admission, recovery_override]` と符号化する．`members` は `[D, sign_pub, seal_pub]` をバイト列 `D` の昇順に並べる．`box_index` は当リビジョンで作った `[D, SHA256(box)]` の昇順リストとする．`epoch_base = [manifest_hash, cutoff]` とし，§4の署名済みマニフェストを指す．cutoffやヘッドのベクトルは `[epoch, D, seq, head_hash]` をepoch，端末IDの順で並べ，0の要素を省く．`admission` は追加があれば `[D, rendezvous_or_null, proof]` とし，交代ではこれに最終ヘッドを加え，なければnullとする．`recovery_override` は§5でオーナーが確認した復旧時に使い，通常はnullとする．表示名は暗号化する `device_label` に置く．
@@ -119,6 +121,10 @@ spaceとitemでは並行する値より明示的な削除を優先する．す�
 
 スキーマ1の既定値，フィールドと検証規則は固定ベクトルで定める．対応済みスキーマの未知フィールド，不正値は拒否する．未対応の種類・バージョンはtombstoneと因果情報も含めSQLiteとスナップショットに原形で保存する．未知のバージョンがあれば同じ論理キー（種類，ID）への書き込みを止める．未対応の外枠ではグループを停止する．論理プロファイルIDは，端末がプロファイルを登録するときに作る16バイトの乱数IDとする．各Macでは論理IDとChromiumの通常プロファイルのディレクトリを一対一に対応付ける．同じディレクトリ名が再利用されたら新しいIDを作る．確定した削除を削除レコードとして投影し，プロファイルのローカル消去に伴う項目削除は投影しない．v1は全項目に所有プロファイルを保持し，その範囲で修復する．
 
+ローカルで削除が進行している間はChromiumのディレクトリの利用を止める．削除に成功したときは，ローカルの後処理と同じトランザクションで削除完了を記録する．ディレクトリの登録解除後に取り消した場合は，端末内の利用停止だけが残る．同期する削除レコードは削除完了から生成する．削除レコードを受信した端末は，共有項目の表示とArchiveの表示先を更新する．Chromiumのディレクトリの消去には端末側の確認が要る．
+
+既存ストアの項目には，Archiveに記録された所有プロファイル，使用中の項目が属するspace，または候補が一つに定まる過去のルートから論理IDを割り当てる．所有者が定まらない項目は端末内に保持し，初回のプレビューにIDを表示して，所有者を指定するか同期対象から除外する．削除済みの論理IDは，Chromiumがディレクトリの再利用を確認した後も削除済みとする．表示先のプロファイルにspaceがなければ，端末のワークスペースのArchiveから項目を参照できるようにする．
+
 itemの競合で選ばれた値が本文，所属，明示的な状態を決める．修復後のツリーと利用時刻の判定で表示先を求める．同期上の状態はエンジンのロード状態と独立している．
 
 | 種類 | キーと送信する本文 |
@@ -134,9 +140,11 @@ itemの競合で選ばれた値が本文，所属，明示的な状態を決め�
 | `device_label` | 端末一覧のIDと表示名．権限は署名済みメンバー表で判断する． |
 | `initial_ready` | JSON trueを値に持つ `workspace` 1件．初代端末か確認済みの復旧で代わった端末が1回だけ作る．ログの依存関係は初回データの確定位置か復旧位置を含む． |
 
+[JSONベクトル](../core/ararat-core/tests/fixtures/sync-v1/records.json)で，schema 1のキー，フィールド名，既定値，列挙値，nullの使い方を固定する．論理プロファイルIDと端末IDはJSONでは固定幅の小文字16進数で表す．バイナリのタプルではバイト列のままとする．項目IDはレコードキーに置く．元のTodayはアーカイブ済み項目の `source_today` に保持し，値がなければnullにする．移動がなければ既存の移動HLCを保つ．HLCの初期値は全ビットがゼロの端末IDを使い，作成・移動した項目にはバッチのHLCを付ける．
+
 SQLiteトランザクション全体を，子孫とArchiveに表示するclosed行も含めて項目IDごとに投影する．移動，アンロード，アーカイブ，復元では共有IDを保つ．新規IDにはcreate，既存の値にはどちらの状態でもput，完全削除にはdelete，tombstoneからの復帰にはrestoreを使う．表示位置の導出はジャーナルに記録しない．
 
-**明示的なアーカイブと復元**．タブかsplitルートの状態をputで変更し，所属，順序，レイアウトを保つ．復元では同じバッチで同じIDのlast_selectedも更新する．所属を修復してsplitを畳む前に，本人またはコンテナまでの祖先がアーカイブ済みの項目をArchiveに表示する．入れ子のペインでURLが並行して編集されても継承は変わらない．子孫を個別にアーカイブしてあればルート復元後もArchiveに残る．v1の復元入口でも，元の親や元のTodayを含む宛先の経路全体を検証する．親が消失したときは元のToday，同一プロファイル内の利用可能なspaceのTodayの順に選ぶ．宛先がなければそのプロファイルのArchiveに残す．削除済みプロファイルの項目は，オーナーが有効なプロファイルを選び，復元で項目と子孫をそこへ移す．
+**明示的なアーカイブと復元**．タブかsplitルートの状態をputで変更し，所属，順序，レイアウトを保つ．復元では同じバッチで同じIDのlast_selectedも更新する．所属を修復してsplitを畳む前に，本人またはコンテナまでの祖先がアーカイブ済みの項目をArchiveに表示する．入れ子のペインでURLが並行して編集されても継承は変わらない．子孫を個別にアーカイブしてあればルート復元後もArchiveに残る．Coreは，所有プロファイル，space，コンテナ，祖先を含む宛先の経路全体を検証する．元の経路が無効なときは元のToday，同一プロファイル内の最初の利用可能なspaceのTodayの順に選ぶ．宛先がなければそのプロファイルのArchiveに残す．削除済みプロファイルの項目は，オーナーが有効なプロファイルを選び，復元で項目と子孫をそこへ移す．
 
 **自動アーカイブ**．Todayへの追加，選択，選択解除を，リレー時刻で補正した時計（§6）のUnix分で記録する．時刻取得前の利用記録には起動IDとmach_continuous_timeを保存する．同じ起動中に取得したリレーUTCから単調時計での経過時間を引き，Unix分に切り捨てる．取得前に再起動した場合は，利用時刻の上限として，再起動後に最初に取得したリレー時刻のUnix分を記録する．選択中は5分ごとに更新する．ピン留めと保存URLの編集も同じバッチで利用時刻を記録する．有効なTodayタブとその祖先のlast_selectedの最大値を使う．この経路に時刻未確定の利用記録があれば，最初の時刻取得まで，タイマーによるアーカイブとClearの対象から除く．利用記録がなければ追加時刻にも同じ規則を適用する．最大値が補正後の現在分からプロファイルのarchive_afterを引いた値より小さく，ローカルで選択されていなければArchiveに表示する．選択中のsplitでは全ペインを保護する．自動でArchiveに移った項目を開くと利用時刻を更新する．未来の分値は期限を遅らせる．ポリシー，選択保護，時計による判定が同じなら配置も一致する．
 
@@ -196,6 +204,21 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 受理時は上限内のチャンクを読みながらハッシュを求め，外枠，署名，認可範囲，座標，バイト数を検証し，名前，長さ，ダイジェストを1度だけ保存する．同一データの再送は冪等とする．公開時は上限内の制御本文と署名を検証し，仮置き行のインデックスを番号順に読み，名前とダイジェストをマニフェストに照合し，平文長から求めた外枠の規則を暗号文長が満たすことを確認する．確定するのは変更不可の行を指すポインタで，確定時に暗号文の読み出しや再ハッシュは行わない．未確定行は隠し，置き換え済みの枠はインデックスを使って32行ずつ回収する．通常のblobとスナップショットを読めるのは現行epochに限る．一括取得では先に保存済みの長さを確認し，blobを順に送信する．
 
 エラー本文は `[code, retry_after_seconds_or_null]` とする．認証不正は401，認可不足は403（bootstrapで検証可能な失効情報を取得できる），認可済みの対象がなければ404，epoch・ヘッド・リビジョン・リースの競合は409，本文サイズの超過は413，レート超過は `Retry-After` 付きの429，容量超過は507とする．未知のロケータと不正な復旧署名は同じエラーとする．グループ一覧は提供しない．クライアントは編集を端末に保持してジッター付きで待つ．放棄したペアリングのキュー・nonce・仮置きリースは期限で回収する．
+
+### エンドポイントのタプル形式
+
+[エンドポイントのベクトル](../core/ararat-core/tests/fixtures/sync-v1/endpoints.json)でワイヤ形式の型と順序を固定する．fixture内の `bytes` はCBORのバイト列を表す．制御用タプルに入れる署名済みオブジェクトは，正準CBOR全体をバイト列として渡す．単独の署名済みblobやマニフェストを返すときは，正準CBORのバイト列をそのまま本文にする．
+
+| 経路・操作 | 要求と応答のタプル |
+|---|---|
+| 作成とbootstrap | 作成は `[genesis_entry, provision, manifest, inline_chunk, capsule]` を受け，`[G, roster_digest]` を返す．作成用証明は `[origin, deployment_generation, G, genesis_hash, operator_signature]` とし，§3のドメインで署名する．bootstrapも同じ証明を返す． |
+| 復旧の仮登録 | 初回は上表の6要素で要求する．鍵更新リース中の更新は末尾にリースIDを加える．応答は `[expiry_unix_seconds]` とする． |
+| メンバー変更と復旧提案 | `[roster_entry, boxes, lease_or_null, manifest_or_null, capsule_or_null]` とする．`boxes` は端末順の `[D, box_bytes]` とする．応答は `[revision, roster_digest]` である． |
+| スナップショット仮置きと排他リース | 開始と取得は上表のタプルを使う．更新，解放，中止は `[action, lease_id]` とし，認可された操作に応じて `"renew"`，`"release"`，`"abort"` を渡す．仮置きは `[stage_id, expiry_unix_seconds]` を返す．排他リースの取得と更新は `[lease_id, expiry_unix_seconds, active_checkpoint, heads]` を返す．チャンクと定期チェックポイントの確定はオブジェクトハッシュ1要素の配列，解放と中止は `[]` を返す． |
+| ログ追記とヘッド | 追記は `[epoch, D, seq, chain_digest]` を返す．端末も名前も指定しない問い合わせは§3のヘッドベクトルを使い，`[heads, roster_hash, base_manifest_hash, active_checkpoint, acknowledgments]` を返す． |
+| 分離証明とepoch移行確認 | 証明のページは `[links, exclusion_or_null]` とする．リンクは `[header, nonce, sealed_hash, signature]` である．除外範囲は `[first_seq, last_seq, signed_rotation_roster_bytes]` とし，署名済みのcutoffと照合する．移行確認はグループとepochを含む経路に `[D, rotation_roster_hash, signature]` を送り，`[]` を受け取る． |
+| ペアリング | 招待作成は `[]` を受け，`[expiry_unix_seconds]` を返す．参加者の予約は `["reserve", sign_pub]` を受け，`[slot_token, expiry_unix_seconds]` を返す．送信は `["send", [role, ordinal, message_bytes]]` を受け，`[]` を返す．取得はキュー内のメッセージタプルを返す． |
+| 廃止 | `[statement, signature]` を返す．statementは§8の廃止署名用タプルである． |
 
 ### 割り当てと費用
 
@@ -259,10 +282,10 @@ Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロ
 | [`bip39` 2.2.2](https://docs.rs/crate/bip39/2.2.2) | BIP-39のエントロピーとチェックサム | CC0-1.0 |
 | [`hkdf` 0.12.4](https://docs.rs/crate/hkdf/0.12.4/source/Cargo.toml.orig)，[`hmac` 0.12.1](https://docs.rs/crate/hmac/0.12.1/source/Cargo.toml.orig)，[`sha2` 0.10.9](https://docs.rs/crate/sha2/0.10.9/source/Cargo.toml) | ラベル付きHKDF，HMAC，ダイジェスト | MIT OR Apache-2.0 |
 | [`chacha20poly1305` 0.10.1](https://docs.rs/crate/chacha20poly1305/0.10.1/source/Cargo.toml.orig) | XChaCha20-Poly1305 | MIT OR Apache-2.0 |
-| [`ed25519-dalek` 2.2.0](https://docs.rs/crate/ed25519-dalek/2.2.0/source/Cargo.toml.orig) | Ed25519鍵生成，署名，厳密な検証 | BSD-3-Clause |
-| [`hpke` 0.13.0](https://docs.rs/crate/hpke/0.13.0/source/Cargo.toml.orig) | X25519/HKDF-SHA256/ChaCha20-Poly1305による端末への鍵配送 | MIT OR Apache-2.0 |
+| [`ed25519-dalek` 3.0.0](https://docs.rs/crate/ed25519-dalek/3.0.0) | Ed25519鍵生成，署名，厳密な検証 | BSD-3-Clause |
+| [`hpke` 0.15.2](https://docs.rs/crate/hpke/0.15.2) | X25519/HKDF-SHA256/ChaCha20-Poly1305による端末への鍵配送 | MIT OR Apache-2.0 |
 | [`opaque-ke` 5.0.0-pre.0](https://docs.rs/opaque-ke/5.0.0-pre.0/opaque_ke/)，[`argon2` 0.6.0](https://docs.rs/crate/argon2/0.6.0) | RFC 9807 OPAQUE-3DHとArgon2id KSF | MIT OR Apache-2.0 |
-| [`getrandom` 0.3.4](https://docs.rs/crate/getrandom/0.3.4/source/Cargo.toml.orig)，[`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OSの乱数と一時的な秘密値の消去 | MIT OR Apache-2.0 |
+| [`getrandom` 0.4.3](https://docs.rs/crate/getrandom/0.4.3)，[`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OSの乱数と一時的な秘密値の消去 | MIT OR Apache-2.0 |
 | [`ciborium` 0.2.2](https://docs.rs/crate/ciborium/0.2.2/source/Cargo.toml) | CBOR．決定的な部分集合をプロトコルで検証する． | Apache-2.0 |
 
 各ライセンスはGPL-3.0と組み合わせられる．デュアルライセンスはMITを選び，求められる通知を同梱する．OPAQUEのプレリリース版はRUSTSEC-2026-0387の対象となったRustCryptoの依存経路を更新している．実装のlockfileを固定する前に，依存グラフのライセンスと脆弱性情報を確認し，HPKEではX25519に必要な機能に限定する．OPAQUEの選定構成でRFCのベクトルと照合し，Cloudflare Web CryptoとRustの厳密なEd25519検証で受理範囲が一致することを確かめる． [OPAQUEの依存更新](https://github.com/meta/opaque-ke#rustcrypto-api-migration)，[RustSecアドバイザリ](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)

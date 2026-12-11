@@ -138,7 +138,7 @@ impl Live {
         self.map.get(item).cloned()
     }
 
-    pub fn forget_deleted_items(&mut self, items: &std::collections::HashSet<Id>) {
+    pub fn forget_items(&mut self, items: &std::collections::HashSet<Id>) {
         for id in items {
             if let Some(live) = self.map.remove(id) {
                 self.reverse.remove(&live);
@@ -209,9 +209,9 @@ impl Live {
     /// entry for a command that was never sent.
     pub fn open(&mut self, workspace: &mut Workspace, item: &str, url: &str) -> Result<(Vec<Op>, Command), LiveError> {
         if workspace.item_profile_is_blocked(item) { return Err(LiveError("the tab's profile has been deleted".into())); }
-        let tab = workspace.items.get(item).filter(|i| matches!(i.kind, ItemKind::Tab { .. }))
+        workspace.items.get(item).filter(|i| matches!(i.kind, ItemKind::Tab { .. }))
             .ok_or_else(|| LiveError(format!("item {item} is not a tab")))?;
-        if !matches!(tab.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) {
+        if workspace.is_archived(item) {
             return Err(LiveError(format!("item {item} is not open or unloaded")));
         }
         if self.map.contains_key(item)
@@ -307,9 +307,16 @@ impl Live {
         self.pending.remove(command_id);
         let current = workspace.to_ops();
         let mut ops = Vec::new();
-        let destination = saved.space.as_ref().filter(|space| !workspace.spaces.iter().any(|entry| &entry.id == *space))
-            .and_then(|_| workspace.shown_space(saved.window.as_deref().unwrap_or("")).and_then(|id|
-                workspace.spaces.iter().find(|space| space.id == id)).map(|space| space.today.clone()));
+        let lost_space = saved.space.as_ref().is_some_and(|space| !workspace.spaces.iter().any(|entry| &entry.id == space));
+        let destination = lost_space.then(|| {
+            let row = workspace.items.get(&item)?;
+            let profile = workspace.placement_profile(row);
+            workspace.shown_space(saved.window.as_deref().unwrap_or("")).and_then(|id|
+                workspace.spaces.iter().find(|space| space.id == id &&
+                    workspace.destination_space(row, &space.today, row.profile_id, profile.as_ref(), true).is_some()))
+                .or_else(|| workspace.fallback_today(row, row.profile_id, profile.as_ref(), None))
+                .map(|space| space.today.clone())
+        }).flatten();
         for (expected, mut undo) in saved.undo {
             if saved.bulk {
                 if let Op::Put(Record::Window(before)) = &undo {
@@ -345,11 +352,39 @@ impl Live {
             let actual = current.iter().find(|op| matches!(op, Op::Put(record) if record.kind() == kind && record.id() == id));
             // A later edit must not be overwritten by the refused close's rollback.
             if actual == Some(&expected) || (actual.is_none() && matches!(expected, Op::Delete(..))) {
+                if let (Op::Put(Record::Item(root)), Op::Put(Record::Item(before))) = (&expected, &undo)
+                    && root.id != item && matches!(root.kind, ItemKind::Split { .. })
+                    && let Some(root_archive) = &root.archive
+                    && before.archive.is_none() {
+                    let others: Vec<_> = workspace.outline_entries(&root.id).into_iter().filter(|(_, row, _)| row.id != item
+                        && matches!(row.kind, ItemKind::Tab { .. })
+                        && workspace.ancestors(&row.id).take_while(|ancestor| ancestor.id != root.id)
+                            .all(|ancestor| matches!(ancestor.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)))
+                        .map(|(_, row, _)| row.clone()).collect();
+                    for mut row in others {
+                        let previous = Op::Put(Record::Item(row.clone()));
+                        let mut info = root_archive.clone();
+                        info.group = Some(root.id.clone());
+                        row.lifecycle = root.lifecycle;
+                        row.lifecycle_changed_at = root.lifecycle_changed_at;
+                        row.archive = Some(info);
+                        let op = Op::Put(Record::Item(row.clone()));
+                        for (command, (kind, pending)) in &self.pending {
+                            if *kind == CommandKind::Close && pending == &row.id
+                                && let Some(saved) = self.close_undo.get_mut(command) {
+                                saved.undo.push((op.clone(), previous.clone()));
+                            }
+                        }
+                        workspace.apply(&op);
+                        ops.push(op);
+                    }
+                }
                 workspace.apply(&undo);
                 ops.push(undo);
             }
         }
         if workspace.items.get(&item).is_some_and(|item| item.lifecycle == Lifecycle::Open)
+            && !workspace.is_archived(&item)
             && !self.map.contains_key(&item) && !self.reverse.contains_key(&saved.live) {
             self.map.insert(item.clone(), saved.live.clone());
             self.reverse.insert(saved.live.clone(), item);
@@ -495,12 +530,18 @@ impl Live {
     }
 
     fn close_archived(&mut self, workspace: &Workspace, before: &Workspace, ops: &[Op]) -> Vec<(Id, Command)> {
-        let items = ops.iter().filter_map(|op| match op {
-            Op::Put(Record::Item(item)) if item.lifecycle == Lifecycle::Archived && matches!(item.kind, ItemKind::Tab { .. }) => Some(item.id.clone()),
-            Op::Delete(crate::model::Kind::Item, id) if workspace.is_private()
-                && before.items.get(id).is_some_and(|item| matches!(item.kind, ItemKind::Tab { .. })) => Some(id.clone()),
-            _ => None,
-        }).collect();
+        let mut seen = HashSet::new();
+        let mut items = Vec::new();
+        for op in ops {
+            let id = match op {
+                Op::Put(Record::Item(item)) if workspace.is_archived(&item.id) => &item.id,
+                Op::Delete(crate::model::Kind::Item, id) if workspace.is_private() => id,
+                _ => continue,
+            };
+            items.extend(std::iter::once(id).chain(before.outline_entries(id).into_iter().map(|(_, item, _)| &item.id))
+                .filter(|id| self.map.contains_key(*id) && !before.is_archived(id)
+                    && (!workspace.items.contains_key(*id) || workspace.is_archived(id)) && seen.insert((*id).clone())).cloned());
+        }
         self.close_targets(workspace, before, ops, items)
     }
 
@@ -520,7 +561,7 @@ impl Live {
                 if matches!(ancestor.kind, ItemKind::Split { .. }) { ancestors.insert(ancestor.id.clone()); }
                 parent = ancestor.membership.parent.as_ref();
             }
-            let undo = inverse.iter().cloned().filter(|(expected, _)| match expected {
+            let mut undo: Vec<_> = inverse.iter().filter(|(expected, _)| match expected {
                 Op::Put(Record::Item(row)) => ancestors.contains(&row.id),
                 Op::Delete(crate::model::Kind::Item, row) => ancestors.contains(row),
                 Op::Put(Record::HistoryPurge { item: row, .. } | Record::HistoryProfile { item: row, .. }) => row == &item,
@@ -528,8 +569,12 @@ impl Live {
                 Op::Put(Record::LastSelected { item: row, .. }) => row == &item,
                 Op::Delete(crate::model::Kind::LastSelected, row) => row == &item,
                 _ => false,
-            }).collect();
+            }).cloned().collect();
             let space = before.space_of(&item).map(|space| space.id.clone());
+            if space.as_ref().is_some_and(|id| !workspace.spaces.iter().any(|space| &space.id == id))
+                && !undo.iter().any(|(expected, _)| matches!(expected, Op::Put(Record::Item(row)) if row.id == item)) {
+                undo.push((Op::Put(Record::Item(workspace.items[&item].clone())), Op::Put(Record::Item(before.items[&item].clone()))));
+            }
             self.close_undo.insert(command.id.clone(), CancelledClose { live: live.clone(), window, undo, bulk: true, space });
             self.pending.insert(command.id.clone(), (CommandKind::Close, item));
             targets.push((live, command));
@@ -662,7 +707,7 @@ impl Live {
                     match &tab.item {
                         Some(item) => match next.items.get(item) {
                             Some(existing) if matches!(existing.kind, ItemKind::Tab { .. })
-                                && matches!(existing.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
+                                && !next.is_archived(item)
                                 && !claimed_lives.contains(&tab.live_id) && !seen.contains(item) => {
                                 seen.insert(item.clone());
                                 claimed_lives.insert(tab.live_id.clone());
@@ -716,7 +761,7 @@ impl Live {
             }
             for item in &next.items.values().cloned().collect::<Vec<_>>() {
                 if matches!(item.kind, ItemKind::Tab { .. }) && matches!(item.lifecycle, Lifecycle::Open)
-                    && !seen.contains(&item.id) {
+                    && !seen.contains(&item.id) && !next.is_archived(&item.id) {
                     let mut changed = item.clone();
                     changed.lifecycle = Lifecycle::Unloaded;
                     changed.lifecycle_changed_at = next.lifecycle_time();
@@ -844,7 +889,7 @@ impl Live {
                 if pending_closes.contains(item) { continue; }
                 match next.items.get(item) {
                     Some(existing) if matches!(existing.kind, ItemKind::Tab { .. })
-                        && matches!(existing.lifecycle, Lifecycle::Open | Lifecycle::Unloaded) => {}
+                        && !next.is_archived(item) => {}
                     _ => {
                         if !outcome.commands.iter().any(|c| c.kind == CommandKind::Close && c.item == *item) {
                             let command = Command {
@@ -973,6 +1018,7 @@ impl Live {
             workspace.children(&today).last().map(|item| item.membership.order.as_str()), None);
         let item = Item {
             id: id.clone(),
+            profile_id: workspace.logical_profile_id(profile.directory()),
             membership: Membership { parent: Some(today), order, hlc: Default::default(), previous_parent: None },
             title: None,
             kind: ItemKind::Tab { url: String::new(), saved_title: None },

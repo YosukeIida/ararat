@@ -173,3 +173,13 @@ impl Workspace {
         ops
     }
 }
+
+pub(crate) fn validate_sync_binding(id: &str, key: Option<&KeyCombination>) -> crate::sync::Result<()> {
+    let command = command(id).map_err(|e| crate::storage::StoreError(e.0))?;
+    if let Some(key) = key {
+        let normalized = key.clone().validated(command.default_key.as_ref())
+            .map_err(|e| crate::storage::StoreError(e.0))?;
+        if &normalized != key { return Err(crate::storage::StoreError("Noncanonical key combination".into())); }
+    }
+    Ok(())
+}

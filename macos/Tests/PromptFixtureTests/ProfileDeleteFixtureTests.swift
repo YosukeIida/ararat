@@ -175,6 +175,12 @@ struct ProfileDeleteFixtureTests {
         args[2] = "--ararat-profiledelete-case=verify"
         let restart = try ProfileDeleteFixture(arguments: args)
         #expect(try ProfileDeleteFixture.prepareLaunch(arguments: args) == .verify)
+        let target = ArchiveEntry(id: "target", title: "Target", url: "https://target.example/", lifecycleChangedAt: 1, tabCount: 1)
+        let survivor = ArchiveEntry(id: "survivor", title: "Survivor", url: "https://survivor.example/", lifecycleChangedAt: 2, tabCount: 1)
+        try initial.recordArchive([target, survivor])
+        #expect(try restart.preservesArchive([survivor, target]))
+        #expect(try !restart.preservesArchive([survivor]))
+        #expect(try !restart.preservesArchive([survivor, target, target]))
         let pending: [ProfileDeleteFixture.Scenario] = [.intent, .drained, .unregistered]
         let finished: [ProfileDeleteFixture.Scenario] = [.finished, .live]
         for stage in pending {

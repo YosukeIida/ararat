@@ -1,0 +1,624 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::model::{Op, Workspace};
+
+use super::{
+    Result,
+    crypto::{Epoch, Opened},
+    invalid,
+    records::{self, Body, ItemBodyKind, ItemState, Target},
+    wire::{self, Clock, Coordinate, Device, Digest, Dot, Head, Key, Log, Operation, Value, Verb},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    pub head: Head,
+    pub log: Log,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub dot: Dot,
+    pub clock: Clock,
+    pub operation: Operation,
+    pub dependencies: Vec<Head>,
+}
+
+impl Entry {
+    fn observed_by(&self, other: &Self) -> bool {
+        self.dot.epoch == other.dot.epoch
+            && other
+                .dependencies
+                .iter()
+                .any(|head| head.dot.device == self.dot.device && head.dot.seq >= self.dot.seq)
+    }
+
+    fn rank(&self) -> (u64, u32, Device, u64) {
+        (
+            self.clock.millis,
+            self.clock.counter,
+            self.dot.device,
+            self.dot.seq,
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct State {
+    batches: BTreeMap<Dot, Batch>,
+    heads: BTreeMap<Device, Head>,
+    checkpoint_clock: Clock,
+}
+
+impl State {
+    pub fn head(&self, device: &Device) -> Option<Head> {
+        self.heads.get(device).copied()
+    }
+    pub fn heads(&self) -> Vec<Head> {
+        self.heads.values().copied().collect()
+    }
+    pub fn high_water(&self) -> Clock {
+        self.batches
+            .values()
+            .map(|batch| batch.log.clock)
+            .max()
+            .unwrap_or_default()
+            .max(self.checkpoint_clock)
+    }
+
+    pub(super) fn load_batch(&mut self, batch: Batch) {
+        let head = batch.head;
+        if self
+            .head(&head.dot.device)
+            .is_none_or(|prior| head.dot.seq > prior.dot.seq)
+        {
+            self.heads.insert(head.dot.device, head);
+        }
+        self.batches.insert(head.dot, batch);
+    }
+
+    fn at(&self, heads: &[Head]) -> BTreeMap<Key, Vec<Entry>> {
+        let mut entries: BTreeMap<_, Vec<Entry>> = BTreeMap::new();
+        let limits: BTreeMap<_, _> = heads
+            .iter()
+            .map(|head| ((head.dot.epoch, head.dot.device), head.dot.seq))
+            .collect();
+        for (dot, batch) in &self.batches {
+            if limits
+                .get(&(dot.epoch, dot.device))
+                .is_none_or(|seq| dot.seq > *seq)
+            {
+                continue;
+            }
+            for op in &batch.log.operations {
+                entries.entry(op.key.clone()).or_default().push(Entry {
+                    dot: *dot,
+                    clock: batch.log.clock,
+                    operation: op.clone(),
+                    dependencies: batch.log.dependencies.clone(),
+                });
+            }
+        }
+        entries
+    }
+
+    pub fn frontiers(&self) -> BTreeMap<Key, Vec<Entry>> {
+        self.at(&self.heads())
+            .into_iter()
+            .map(|(key, entries)| {
+                let max_activity = (key.schema == 1 && key.kind == "last_selected")
+                    .then(|| max_activity(&entries))
+                    .flatten()
+                    .map(|e| e.dot);
+                let frontier = entries
+                    .iter()
+                    .filter(|entry| {
+                        Some(entry.dot) == max_activity
+                            || !entries.iter().any(|other| entry.observed_by(other))
+                    })
+                    .cloned()
+                    .collect();
+                (key, frontier)
+            })
+            .collect()
+    }
+
+    pub(super) fn opaque_key(&self, key: &Key) -> bool {
+        self.batches
+            .values()
+            .flat_map(|batch| &batch.log.operations)
+            .any(|op| op.key.schema != 1 && op.key.kind == key.kind && op.key.id == key.id)
+    }
+
+    pub fn winners(&self) -> BTreeMap<Key, Entry> {
+        self.frontiers()
+            .into_iter()
+            .filter_map(|(key, entries)| winner(&key, &entries).cloned().map(|entry| (key, entry)))
+            .collect()
+    }
+
+    pub fn admit(
+        &mut self,
+        scope: &Epoch,
+        opened: Opened,
+        relay_millis: u64,
+    ) -> Result<Option<Batch>> {
+        let header = &opened.header;
+        if header.group != scope.group() || header.epoch != scope.epoch() {
+            return Err(invalid("Verified blob belongs to another sync scope"));
+        }
+        let Coordinate::Log(seq) = header.coordinate else {
+            return Err(invalid("Expected log blob"));
+        };
+        let dot = Dot {
+            epoch: header.epoch,
+            device: header.device,
+            seq,
+        };
+        if let Some(accepted) = self.batches.get(&dot) {
+            if accepted.head.digest == opened.chain {
+                return Ok(None);
+            }
+            return Err(invalid("Conflicting bytes for an admitted dot"));
+        }
+        let previous = self.head(&header.device);
+        if previous.map_or(Some(1), |head| head.dot.seq.checked_add(1)) != Some(seq)
+            || previous.map(|head| head.digest) != header.previous
+        {
+            return Err(invalid("Log predecessor or sequence mismatch"));
+        }
+        if header.checkpoint != Some(scope.base()) {
+            return Err(invalid("Log checkpoint scope mismatch"));
+        }
+        let log = Log::parse(&wire::decode(&opened.payload, wire::LOG_LIMIT - 4)?)?;
+        if log.base != scope.base()
+            || log.clock.device != header.device
+            || log.clock.millis > relay_millis.saturating_add(5 * 60_000)
+            || log
+                .dependencies
+                .iter()
+                .find(|head| head.dot.device == header.device)
+                .copied()
+                != previous
+        {
+            return Err(invalid("Invalid log base, clock or author dependency"));
+        }
+        if header.guard.is_some() && log.operations.iter().any(|op| op.verb == Verb::Delete) {
+            return Err(invalid("Guarded initial log contains a delete"));
+        }
+        let batch = Batch {
+            head: Head {
+                dot,
+                digest: opened.chain,
+            },
+            log,
+        };
+        self.validate(scope, &batch)?;
+        self.load_batch(batch.clone());
+        Ok(Some(batch))
+    }
+
+    pub(super) fn validate(&self, scope: &Epoch, batch: &Batch) -> Result<()> {
+        let log = &batch.log;
+        if log.clock <= self.checkpoint_clock {
+            return Err(invalid("Log clock precedes its epoch base"));
+        }
+        for head in &log.dependencies {
+            if head.dot.epoch != batch.head.dot.epoch {
+                return Err(invalid("Dependency outside log epoch"));
+            }
+            let dependency = self
+                .batches
+                .get(&head.dot)
+                .filter(|known| known.head == *head)
+                .ok_or_else(|| invalid("Missing or contradictory dependency"))?;
+            if (dependency.log.clock.millis, dependency.log.clock.counter)
+                >= (log.clock.millis, log.clock.counter)
+                || dependency.log.dependencies.iter().any(|prior| {
+                    !log.dependencies.iter().any(|carried| {
+                        carried.dot.device == prior.dot.device && carried.dot.seq >= prior.dot.seq
+                    })
+                })
+            {
+                return Err(invalid(
+                    "Log clock or causal cut does not include its dependencies",
+                ));
+            }
+        }
+        let history = self.at(&log.dependencies);
+        let old: BTreeMap<_, _> = history
+            .iter()
+            .filter_map(|(key, entries)| {
+                winner(key, entries)
+                    .and_then(|entry| entry.operation.body.as_deref())
+                    .map(|body| (key, body))
+            })
+            .collect();
+        let mut resulting = old.clone();
+        for op in &log.operations {
+            records::validate_key(&op.key)?;
+            let before = old.contains_key(&op.key);
+            let seen = history.contains_key(&op.key);
+            if op.key.schema == 1 && records::entity(&op.key.kind) {
+                match op.verb {
+                    Verb::Create if !seen => {}
+                    Verb::Put | Verb::Delete if before => {}
+                    Verb::Restore if seen && !before => {}
+                    _ => return Err(invalid("Invalid entity verb at the author's causal cut")),
+                }
+            }
+            if op.key.schema == 1
+                && matches!(op.key.kind.as_str(), "profile_deletion" | "initial_ready")
+                && (op.verb != Verb::Create || seen)
+            {
+                return Err(invalid("Permanent marker may only be created once"));
+            }
+            if op.key.schema == 1
+                && op.key.kind == "device_label"
+                && wire::unhex::<32>(&op.key.id)? != batch.head.dot.device
+            {
+                return Err(invalid("Device labels must be written by their device"));
+            }
+            if op.key.schema == 1
+                && op.key.kind == "initial_ready"
+                && scope.key(1, &batch.head.dot.device).is_err()
+            {
+                return Err(invalid("Initial-ready requires the genesis author"));
+            }
+            match &op.body {
+                Some(body) => {
+                    records::parse(&op.key, body)?;
+                    resulting.insert(&op.key, body);
+                }
+                None => {
+                    resulting.remove(&op.key);
+                }
+            }
+        }
+        References::new(&resulting)?.validate(&log.operations, &old, log.clock)
+    }
+
+    pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
+        let mut projected = bindings_and_local_state.clone();
+        let ops = self.materialization(&projected, &BTreeSet::new())?;
+        for op in &ops {
+            projected.apply(op);
+        }
+        projected.repair_tree();
+        projected.collapse_splits();
+        Ok(projected)
+    }
+
+    pub(super) fn materialization(
+        &self,
+        local: &Workspace,
+        pending: &BTreeSet<Key>,
+    ) -> Result<Vec<Op>> {
+        let winning = self.winners();
+        let retired: BTreeSet<_> = winning
+            .keys()
+            .filter(|key| key.schema == 1 && key.kind == "profile_deletion")
+            .map(|key| key.id.as_str())
+            .collect();
+        let mut ops = Vec::new();
+        for (key, entry) in &winning {
+            if pending.contains(key) || key.schema != 1 {
+                continue;
+            }
+            match &entry.operation.body {
+                Some(body) => {
+                    if let Some(record) = records::parse(key, body)? {
+                        let deleted_profile = match &record {
+                            Body::Space(space) => retired.contains(space.profile.as_str()),
+                            Body::ProfileName(_) => retired.contains(key.id.as_str()),
+                            _ => false,
+                        };
+                        if deleted_profile {
+                            ops.extend(records::deletion(local, key));
+                        } else {
+                            ops.extend(records::materialize(
+                                local,
+                                key,
+                                record,
+                                entry.clock.millis,
+                            )?);
+                        }
+                    }
+                }
+                None => ops.extend(records::deletion(local, key)),
+            }
+        }
+        Ok(ops)
+    }
+
+    pub fn snapshot_value(&self, base: Option<Digest>) -> Value {
+        let mut retained = BTreeMap::<Dot, BTreeSet<Key>>::new();
+        for (key, entries) in self.frontiers() {
+            for entry in entries {
+                retained.entry(entry.dot).or_default().insert(key.clone());
+            }
+        }
+        wire::array([
+            wire::optional(base),
+            wire::array(self.heads.values().map(Head::value)),
+            self.high_water().value(),
+            wire::array(retained.into_iter().map(|(dot, keys)| {
+                let mut log = self.batches[&dot].log.clone();
+                log.operations.retain(|op| keys.contains(&op.key));
+                wire::array([
+                    wire::uint(dot.epoch),
+                    wire::bytes(dot.device),
+                    wire::uint(dot.seq),
+                    wire::bytes(wire::encode(&log.value())),
+                ])
+            })),
+        ])
+    }
+
+    pub(super) fn from_snapshot(
+        value: &Value,
+        source_base: Option<Digest>,
+        cutoff: &[Head],
+        epoch: &Epoch,
+        relay_millis: u64,
+    ) -> Result<Self> {
+        let [base, heads, high_water, groups] = wire::tuple(value)?;
+        if wire::maybe_fixed(base)? != source_base || wire::heads(heads)? != cutoff {
+            return Err(invalid("Snapshot cutoff or source base mismatch"));
+        }
+        let high_water = Clock::parse(high_water)?;
+        if high_water.millis > relay_millis.saturating_add(5 * 60_000) {
+            return Err(invalid("Snapshot clock is ahead of relay time"));
+        }
+        let mut state = Self {
+            heads: cutoff.iter().map(|head| (head.dot.device, *head)).collect(),
+            checkpoint_clock: high_water,
+            ..Self::default()
+        };
+        for group in wire::list(groups)? {
+            let [group_epoch, author, seq, raw] = wire::tuple(group)?;
+            let dot = Dot {
+                epoch: wire::natural(group_epoch)?,
+                device: wire::fixed(author)?,
+                seq: wire::natural(seq)?,
+            };
+            let head = state
+                .head(&dot.device)
+                .filter(|head| dot.epoch == head.dot.epoch && dot.seq <= head.dot.seq)
+                .ok_or_else(|| invalid("Retained dot outside snapshot cutoff"))?;
+            if state
+                .batches
+                .last_key_value()
+                .is_some_and(|(prior, _)| prior >= &dot)
+            {
+                return Err(invalid("Unsorted retained dots"));
+            }
+            epoch.key(epoch.revision(), &dot.device)?;
+            let log = Log::parse(&wire::decode(wire::binary(raw)?, wire::LOG_LIMIT - 4)?)?;
+            if Some(log.base) != source_base
+                || log.clock.device != dot.device
+                || log.clock > high_water
+                || log.operations.is_empty()
+                || log.dependencies.iter().any(|dep| {
+                    dep.dot.epoch != dot.epoch
+                        || state
+                            .head(&dep.dot.device)
+                            .is_none_or(|head| head.dot.seq < dep.dot.seq)
+                        || (dep.dot.device == dot.device && dep.dot.seq >= dot.seq)
+                })
+            {
+                return Err(invalid("Retained batch is outside the attested causal cut"));
+            }
+            for op in &log.operations {
+                records::validate_key(&op.key)?;
+                if let Some(body) = &op.body {
+                    records::parse(&op.key, body)?;
+                }
+            }
+            state.batches.insert(
+                dot,
+                Batch {
+                    head: Head {
+                        dot,
+                        digest: if head.dot == dot {
+                            head.digest
+                        } else {
+                            [0; 32]
+                        },
+                    },
+                    log,
+                },
+            );
+        }
+        if wire::encode(&state.snapshot_value(source_base)) != wire::encode(value) {
+            return Err(invalid("Snapshot contains non-frontier operations"));
+        }
+        Ok(state)
+    }
+}
+
+fn max_activity(entries: &[Entry]) -> Option<&Entry> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                serde_json::from_slice::<u64>(entry.operation.body.as_deref()?).ok()?,
+                entry,
+            ))
+        })
+        .max_by_key(|(at, entry)| (*at, entry.rank()))
+        .map(|(_, entry)| entry)
+}
+
+fn winner<'a>(key: &Key, entries: &'a [Entry]) -> Option<&'a Entry> {
+    if key.kind == "last_selected"
+        && key.schema == 1
+        && let Some(entry) = max_activity(entries)
+    {
+        return Some(entry);
+    }
+    entries
+        .iter()
+        .filter(|entry| !entries.iter().any(|other| entry.observed_by(other)))
+        .max_by_key(|entry| {
+            (
+                records::entity(&key.kind) && entry.operation.verb == Verb::Delete,
+                entry.rank(),
+            )
+        })
+}
+
+struct References {
+    spaces: BTreeMap<String, records::SpaceBody>,
+    items: BTreeMap<String, records::ItemBody>,
+    roots: BTreeMap<String, String>,
+    profiles: BTreeSet<String>,
+    retired: BTreeSet<String>,
+}
+
+impl References {
+    fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
+        let mut refs = Self {
+            spaces: BTreeMap::new(),
+            items: BTreeMap::new(),
+            roots: BTreeMap::new(),
+            profiles: BTreeSet::new(),
+            retired: BTreeSet::new(),
+        };
+        for (key, raw) in resulting {
+            match records::parse(key, raw)? {
+                Some(Body::Space(space)) => {
+                    for root in [&space.pinned, &space.today, &space.favorites] {
+                        if refs.roots.insert(root.clone(), key.id.clone()).is_some() {
+                            return Err(invalid("Two spaces claim the same root"));
+                        }
+                    }
+                    refs.spaces.insert(key.id.clone(), space);
+                }
+                Some(Body::Item(item)) => {
+                    refs.items.insert(key.id.clone(), item);
+                }
+                Some(Body::ProfileName(_)) => {
+                    refs.profiles.insert(key.id.clone());
+                }
+                Some(Body::ProfileDeletion(_)) => {
+                    refs.retired.insert(key.id.clone());
+                }
+                _ => {}
+            }
+        }
+        if refs.roots.keys().any(|root| refs.items.contains_key(root)) {
+            return Err(invalid("Item ID collides with a space root"));
+        }
+        Ok(refs)
+    }
+
+    fn target(&self, target: &Target, profile: Option<&str>) -> bool {
+        match target {
+            Target::MostRecent => true,
+            Target::Space { id } => self
+                .spaces
+                .get(id)
+                .is_some_and(|space| profile.is_none_or(|p| p == space.profile)),
+            Target::LittleWindow { profile } => {
+                self.profiles.contains(profile) && !self.retired.contains(profile)
+            }
+        }
+    }
+
+    fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
+        let mut child = &item.kind;
+        let mut visited = BTreeSet::from([id]);
+        let mut parent = item.membership.parent.as_deref();
+        while let Some(id) = parent {
+            if !visited.insert(id) {
+                return false;
+            }
+            if let Some(space) = self.roots.get(id).and_then(|root| self.spaces.get(root)) {
+                return space.profile == item.profile
+                    && (space.favorites != id || matches!(child, ItemBodyKind::Tab { .. }));
+            }
+            let Some(ancestor) = self
+                .items
+                .get(id)
+                .filter(|ancestor| ancestor.profile == item.profile)
+            else {
+                return false;
+            };
+            if !matches!(
+                (&ancestor.kind, child),
+                (ItemBodyKind::Folder, _)
+                    | (
+                        ItemBodyKind::Split { .. },
+                        ItemBodyKind::Split { .. } | ItemBodyKind::Tab { .. }
+                    )
+            ) {
+                return false;
+            }
+            child = &ancestor.kind;
+            parent = ancestor.membership.parent.as_deref();
+        }
+        child == &item.kind && item.state == ItemState::Archived
+    }
+
+    fn validate(
+        &self,
+        edits: &[Operation],
+        old: &BTreeMap<&Key, &[u8]>,
+        clock: Clock,
+    ) -> Result<()> {
+        for op in edits {
+            let Some(raw) = &op.body else { continue };
+            let prior = old
+                .get(&op.key)
+                .map(|body| records::parse(&op.key, body))
+                .transpose()?
+                .flatten();
+            let ok = match records::parse(&op.key, raw)? {
+                Some(Body::Space(space)) => {
+                    self.profiles.contains(&space.profile) && !self.retired.contains(&space.profile)
+                }
+                Some(Body::Item(item)) => {
+                    let former = match prior {
+                        Some(Body::Item(former)) => Some(former),
+                        _ => None,
+                    };
+                    let moved = former
+                        .as_ref()
+                        .is_none_or(|before| !item.same_placement(before));
+                    let ownership_changed = former
+                        .as_ref()
+                        .is_none_or(|before| before.profile != item.profile);
+                    let placement_changed = moved || ownership_changed;
+                    let clock_ok = if moved {
+                        item.membership.hlc.millis == clock.millis
+                            && item.membership.hlc.counter == clock.counter
+                            && item.membership.hlc.node == wire::hex(&clock.device)
+                    } else {
+                        former
+                            .as_ref()
+                            .is_some_and(|before| before.membership.hlc == item.membership.hlc)
+                    };
+                    clock_ok
+                        && (!ownership_changed
+                            || self.profiles.contains(&item.profile)
+                                && !self.retired.contains(&item.profile))
+                        && (!placement_changed || self.placement(&op.key.id, &item))
+                }
+                Some(Body::RoutingRule(rule)) => {
+                    self.profiles.contains(&rule.profile)
+                        && self.target(&rule.destination, Some(&rule.profile))
+                }
+                Some(Body::RoutingDefault(target)) => self.target(&target, None),
+                Some(Body::LastSelected(_)) => self.items.contains_key(&op.key.id),
+                _ => true,
+            };
+            if !ok {
+                return Err(invalid(
+                    "Invalid record reference or membership clock at author's cut",
+                ));
+            }
+        }
+        Ok(())
+    }
+}

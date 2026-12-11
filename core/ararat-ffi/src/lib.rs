@@ -2,7 +2,7 @@
 // the core's internal representation.
 
 use ararat_core::import;
-use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, Record, SidebarTree, Space, Workspace};
+use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, ProfileDeletionState, Record, SidebarTree, Space, Workspace};
 use ararat_core::storage::{ProfileDeletionStep, Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -152,6 +152,7 @@ impl WorkspaceStore {
     pub fn folder_drag_rows(&self, window_id: String, folder_id: String) -> Vec<Row> {
         let mut workspace = self.workspace.lock().unwrap().clone();
         workspace.repair_tree();
+        workspace.collapse_splits();
         if !workspace.items.get(&folder_id).is_some_and(|item| matches!(item.kind, ItemKind::Folder)) {
             return Vec::new();
         }
@@ -169,6 +170,8 @@ impl WorkspaceStore {
     pub fn split_layout(&self, item_id: String) -> Option<SplitPane> {
         let mut workspace = self.workspace.lock().unwrap().clone();
         workspace.repair_tree();
+        if workspace.is_archived(&item_id) { return None; }
+        workspace.collapse_splits();
         let id = workspace.outermost_split(&item_id)?;
         split_pane(&workspace, &id, 1.0)
     }
@@ -253,7 +256,7 @@ impl WorkspaceStore {
             || (imported.routing_default != Default::default() && blocked_destination(&imported.routing_default)) {
             return Err(CoreError::Import { message: "This workspace refers to a deleted profile.".into() });
         }
-        if let Some(fallback) = workspace.profile_deletions.values().flatten().next()
+        if let Some(fallback) = workspace.profile_deletions.values().find_map(ProfileDeletionState::fallback)
             && !imported.spaces.iter().any(|s| s.profile.directory() == fallback)
             && !workspace.spaces.iter().any(|s| s.profile.directory() == fallback && !imported.spaces.iter().any(|i| i.id == s.id)) {
             return Err(CoreError::Import { message: "This import replaces a space needed to finish deleting a profile.".into() });
@@ -264,7 +267,19 @@ impl WorkspaceStore {
             workspace.profile_names.get(directory).is_none_or(|current| !current.user_renamed
                 && current != value && explicit_names.contains(directory))
         });
+        let mut next = workspace.clone();
+        let directories = imported.profile_names.keys().cloned()
+            .chain(imported.spaces.iter().map(|space| space.profile.directory().into())).collect();
+        let mut ops = next.register_profile_bindings(directories, false)?;
+        ops.retain(|op| !matches!(op, Op::Put(Record::ProfileName { directory, .. }) if imported.profile_names.contains_key(directory)));
+        let rebound = import::bind_imported_items(&next, &mut imported);
         let live = self.live.lock().unwrap();
+        if imported.items.values().chain(rebound.iter().filter_map(|op| match op {
+            Op::Put(Record::Item(item)) => Some(item), _ => None,
+        })).any(|item| live.live_tab(&item.id).is_some() && workspace.items.get(&item.id)
+            .is_some_and(|before| before.profile_id != item.profile_id)) {
+            return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
+        }
         for item in imported.items.values_mut().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
             imported.last_selected.entry(item.id.clone()).or_insert(now);
             if let Some(current) = workspace.items.get(&item.id).filter(|current| current.lifecycle == Lifecycle::Open)
@@ -275,7 +290,9 @@ impl WorkspaceStore {
             }
         }
         drop(live);
-        let mut ops = imported.to_ops();
+        ops.extend(rebound.into_iter().filter(|op|
+            !matches!(op, Op::Put(Record::Item(item)) if imported.items.contains_key(&item.id))));
+        ops.extend(imported.to_ops());
         let initial_rule_id = ararat_core::storage::INITIAL_MEET_RULE_ID;
         if !report.missing_link_routing && report.link_routing_error.is_none()
             && workspace.routing_rules.contains_key(initial_rule_id)
@@ -283,14 +300,10 @@ impl WorkspaceStore {
         {
             ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
         }
-        for op in &ops {
-            workspace.apply(op);
-        }
-        self.store.write(ops);
-        let view = workspace.clone();
-        drop(workspace);
-        self.store.flush()?;
-        Ok(ImportResult { snapshot: snapshot(view, &window_id), report: report.into(), favicon_profiles })
+        for op in &ops { next.apply(op); }
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
+        Ok(ImportResult { snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
     }
 
     pub fn arc_favicon_backfill(&self, sidebar: String) -> Result<Vec<ArcFaviconProfile>, CoreError> {
@@ -314,14 +327,31 @@ impl WorkspaceStore {
     }
 
     pub fn register_regular_profiles(&self, directories: Vec<String>) -> Result<(), CoreError> {
+        self.reconcile_regular_profiles(directories, Vec::new())
+    }
+
+    pub fn reconcile_regular_profiles(&self, directories: Vec<String>, reused: Vec<String>) -> Result<(), CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.register_profiles(directories);
+        let mut next = workspace.clone();
+        let mut ops = next.register_profile_bindings(directories, false)?;
+        let reused = reused.into_iter().filter(|directory|
+            workspace.profile_deletions.get(directory) == Some(&ProfileDeletionState::Confirmed)).collect();
+        ops.extend(next.register_profile_bindings(reused, true)?);
         if !ops.is_empty() {
-            self.store.write_confirmed(ops.clone())?;
-            for op in &ops { workspace.apply(op); }
+            self.store.write_confirmed(ops)?;
+            *workspace = next;
         }
         Ok(())
+    }
+
+    pub fn logical_profile_id(&self, directory: String) -> Option<Vec<u8>> {
+        self.workspace.lock().unwrap().logical_profile_id(&directory).map(|id| id.0.to_vec())
+    }
+
+    pub fn unresolved_profile_items(&self) -> Vec<String> {
+        if self.private { return Vec::new(); }
+        self.workspace.lock().unwrap().unresolved_profile_items()
     }
 
     pub fn is_regular_profile_registered(&self, directory: String) -> bool {
@@ -334,6 +364,7 @@ impl WorkspaceStore {
         Ok(ProfileDeletionPreview {
             fallback: workspace.deletion_fallback(&directory)?,
             rule_count: workspace.profile_deletion_rule_count(&directory),
+            logical_profile_id: workspace.logical_profile_id(&directory).map(|id| id.0.to_vec()),
             directory,
         })
     }
@@ -341,19 +372,29 @@ impl WorkspaceStore {
     pub fn begin_profile_deletion(&self, preview: ProfileDeletionPreview) -> Result<(), CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
+        if workspace.logical_profile_id(&preview.directory).map(|id| id.0.to_vec()) != preview.logical_profile_id {
+            return Err(CoreError::Edit { message: "The logical profile changed. Confirm deletion again.".into() });
+        }
         let step = ProfileDeletionStep::Begin { fallback: preview.fallback, rule_count: preview.rule_count };
         for op in self.store.delete_profile(preview.directory, step)? { workspace.apply(&op); }
         Ok(())
     }
 
     pub fn pending_profile_deletion(&self) -> Option<PendingProfileDeletion> {
-        self.workspace.lock().unwrap().profile_deletions.iter().find_map(|(directory, fallback)| {
-            fallback.clone().map(|fallback| PendingProfileDeletion { directory: directory.clone(), fallback })
+        self.workspace.lock().unwrap().profile_deletions.iter().find_map(|(directory, state)| {
+            state.fallback().map(|fallback| PendingProfileDeletion { directory: directory.clone(), fallback: fallback.clone() })
         })
     }
 
     pub fn blocked_profile_directories(&self) -> Vec<String> {
         let mut directories: Vec<_> = self.workspace.lock().unwrap().profile_deletions.keys().cloned().collect();
+        directories.sort_unstable();
+        directories
+    }
+
+    pub fn confirmed_profile_directories(&self) -> Vec<String> {
+        let mut directories: Vec<_> = self.workspace.lock().unwrap().profile_deletions.iter()
+            .filter(|(_, state)| **state == ProfileDeletionState::Confirmed).map(|(directory, _)| directory.clone()).collect();
         directories.sort_unstable();
         directories
     }
@@ -368,10 +409,10 @@ impl WorkspaceStore {
     pub fn finish_profile_deletion(&self, directory: String) -> Result<(), CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        if matches!(workspace.profile_deletions.get(&directory), Some(None)) { return Ok(()); }
-        let ops = self.store.delete_profile(directory, ProfileDeletionStep::Finish)?;
-        let deleted_items = workspace.apply_profile_deletion(ops);
-        self.live.lock().unwrap().forget_deleted_items(&deleted_items);
+        if matches!(workspace.profile_deletions.get(&directory), Some(ProfileDeletionState::Confirmed)) { return Ok(()); }
+        let ops = self.store.delete_profile(directory.clone(), ProfileDeletionStep::Finish)?;
+        let affected = workspace.apply_profile_deletion(&directory, ops);
+        self.live.lock().unwrap().forget_items(&affected);
         Ok(())
     }
 
@@ -633,9 +674,9 @@ impl WorkspaceStore {
     pub fn archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.archive_item(&id)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let mut next = workspace.clone();
+        self.store.write_confirmed(next.archive_item(&id)?)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -643,9 +684,9 @@ impl WorkspaceStore {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
         let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
-            .map(|space| space.profile.clone()).ok_or_else(|| CoreError::Edit { message: "no shown profile".into() })?;
+            .map(|space| space.profile.clone());
         let mut next = workspace.clone();
-        self.store.write_confirmed(next.clear_archive(&profile)?)?;
+        self.store.write_confirmed(next.clear_archive(profile.as_ref())?)?;
         *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
@@ -660,30 +701,41 @@ impl WorkspaceStore {
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
-    pub fn restore_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
+    #[uniffi::method(default(profile = None))]
+    pub fn restore_item(&self, window_id: String, id: String, profile: Option<String>) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.restore_item(&window_id, &id)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let mut next = workspace.clone();
+        let ops = next.restore_item_in_profile(&window_id, &id, profile.as_deref())?;
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
     pub fn create_space(&self, window_id: String, name: String, space_id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.create_space(&window_id, &name, &space_id)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let directory = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
+            .map_or("Default", |space| space.profile.directory()).to_owned();
+        let mut next = workspace.clone();
+        let mut ops = next.register_profile_bindings(vec![directory], false)?;
+        ops.extend(next.create_space(&window_id, &name, &space_id)?);
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
     pub fn create_space_in_profile(&self, window_id: String, name: String, space_id: String, directory: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.create_space_in_profile_ops(&name, &space_id, &directory)?;
-        self.store.write_confirmed(ops.clone())?;
-        for op in &ops { workspace.apply(op); }
+        let mut next = workspace.clone();
+        if !next.is_regular_profile(&directory) { return Err(CoreError::Edit { message: "Unknown regular profile.".into() }); }
+        let mut ops = next.register_profile_bindings(vec![directory.clone()], false)?;
+        let space_ops = next.create_space_in_profile_ops(&name, &space_id, &directory)?;
+        for op in &space_ops { next.apply(op); }
+        ops.extend(space_ops);
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -1035,6 +1087,11 @@ impl WorkspaceStore {
         self.store.last_error()
     }
 
+    pub fn sync_pending(&self) -> Result<SyncPending, CoreError> {
+        let pending = self.store.sync_pending()?;
+        Ok(SyncPending { queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized, paused: pending.paused })
+    }
+
     // The live-tab coordinator (architecture 5.1/5.2). The commands and the transaction
     // application return the workspace ops they produced; the store writes each batch as
     // one transaction, and the lifecycle change of a close is flushed before the command
@@ -1110,9 +1167,12 @@ impl WorkspaceStore {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut live = self.live.lock().unwrap();
-        let (ops, commands) = live.archive_split(&mut workspace, &item)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let mut next = workspace.clone();
+        let mut next_live = live.clone();
+        let (ops, commands) = next_live.archive_split(&mut next, &item)?;
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
+        *live = next_live;
         Ok(commands.into_iter().map(|(live_id, command)| LiveCloseTarget { live_id, command: command.into() }).collect())
     }
 
@@ -1120,9 +1180,12 @@ impl WorkspaceStore {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut live = self.live.lock().unwrap();
-        let (ops, command) = live.archive(&mut workspace, &item)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let mut next = workspace.clone();
+        let mut next_live = live.clone();
+        let (ops, command) = next_live.archive(&mut next, &item)?;
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
+        *live = next_live;
         live.command_sent(&command);
         Ok(command.into())
     }
@@ -1182,7 +1245,9 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap();
         let mut next = workspace.clone();
         let ops = next.undo_clear_today(&window_id, &undo.batch, undo.selected.as_deref())?;
-        let restored_selection = undo.selected.as_ref().filter(|id| ops.iter().any(|op| matches!(op, ararat_core::model::Op::Put(ararat_core::model::Record::Item(item)) if &item.id == *id && item.lifecycle == Lifecycle::Unloaded))).cloned();
+        let restored_selection = undo.selected.as_ref().filter(|id| ops.iter().any(|op|
+            matches!(op, ararat_core::model::Op::Put(ararat_core::model::Record::Window(state))
+                if state.id == window_id && state.selected.as_ref() == Some(id)))).cloned();
         self.store.write_confirmed(ops)?;
         *workspace = next;
         let mut result = snapshot(workspace.clone(), &window_id);
@@ -1675,6 +1740,14 @@ pub struct SpaceSnapshot {
     pub today: Vec<Row>,
 }
 
+#[derive(uniffi::Record)]
+pub struct SyncPending {
+    pub queued: u64,
+    pub sealed: u64,
+    pub oversized: u64,
+    pub paused: bool,
+}
+
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct ArchiveEntry {
     pub id: String,
@@ -1682,6 +1755,8 @@ pub struct ArchiveEntry {
     pub url: String,
     pub lifecycle_changed_at: u64,
     pub tab_count: u32,
+    #[uniffi(default = None)]
+    pub restore_profiles: Option<Vec<WorkspaceProfile>>,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]
@@ -1811,6 +1886,7 @@ pub struct ProfileDeletionPreview {
     pub directory: String,
     pub fallback: String,
     pub rule_count: u64,
+    pub logical_profile_id: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -2200,31 +2276,31 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     #[cfg(test)]
     SNAPSHOTS.set(SNAPSHOTS.get() + 1);
     view.repair_tree();
-    let tree = SidebarTree::new(&view);
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
-    let mut grouped_tabs = HashMap::<&str, u32>::new();
-    for item in view.items.values().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
-        if let Some(group) = item.archive.as_ref().and_then(|info| info.group.as_deref()).filter(|group| *group != item.id.as_str()) {
-            *grouped_tabs.entry(group).or_default() += 1;
-        }
-    }
-    let archive = view.archive().into_iter().filter(|item| view.archive_profile(&item.id) == profile).map(|item| {
-        let members: Vec<_> = tree.archived_members(&item.id).into_iter()
+    let mut tree = None;
+    let archive = view.archive().into_iter().filter(|item| view.archive_visible_in(&item.id, profile)).map(|item| {
+        let members: Vec<_> = if matches!(item.kind, ItemKind::Split { .. }) {
+            tree.get_or_insert_with(|| SidebarTree::new(&view)).archived_members(&item.id)
+        } else { Vec::new() }.into_iter()
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
         let (title, url) = match &item.kind {
             ItemKind::Tab { url, .. } => (item.display_title().to_string(), url.clone()),
             _ => (members.iter().map(|(title, _)| *title).collect::<Vec<_>>().join(" / "), members.first().map(|(_, url)| url.to_string()).unwrap_or_default()),
         };
-        let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + grouped_tabs.get(item.id.as_str()).copied().unwrap_or_default();
-        ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at, tab_count }
+        let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + members.len() as u32;
+        let restore_profiles = view.restore_profiles(&item.id).map(|directories| directories.into_iter().map(|directory|
+            WorkspaceProfile { directory: directory.into(), name: view.profile_display_name(directory).into() }).collect());
+        ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at, tab_count, restore_profiles }
     }).collect();
+    view.collapse_splits();
+    let tree = SidebarTree::new(&view);
     // The window's current row, so a collapsed holder (folder or pinned section) keeps it
     // visible in this window's rows.
     let current = view.selected(window_id);
     let profiles = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
         directory: directory.into(), name: view.profile_display_name(directory).into(),
     }).collect();
-    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
 fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {
@@ -2503,7 +2579,7 @@ mod tests {
         let admission = store.history_admission(item.clone());
         assert_eq!(admission.purges, vec![first.clone()]);
         assert_eq!(admission.stamp, first.changed_at);
-        store.restore_item("one".into(), item.clone()).unwrap();
+        store.restore_item("one".into(), item.clone(), None).unwrap();
         assert!(store.history_admission(item.clone()).stamp > first.changed_at);
         store.archive_item("one".into(), item.clone()).unwrap();
         assert_eq!(store.pending_history_purges().unwrap().len(), 2);

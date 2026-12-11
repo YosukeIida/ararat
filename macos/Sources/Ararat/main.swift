@@ -2458,10 +2458,27 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   func restoreWorkspaceItem(_ id: String) {
     guard host?.isClosing() != true, host?.isClosingAll() != true else { return }
+    var directory: String?
+    if let profiles = snapshot.archive.first(where: { $0.id == id })?.restoreProfiles, !profiles.isEmpty {
+      let alert = NSAlert()
+      alert.messageText = "Choose a Profile to Restore Into"
+      let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+      for profile in profiles {
+        let title = profiles.filter { $0.name == profile.name }.count > 1
+          ? "\(profile.name) (\(profile.directory))" : profile.name
+        picker.addItem(withTitle: title)
+      }
+      picker.selectItem(at: 0)
+      alert.accessoryView = picker
+      alert.addButton(withTitle: "Restore")
+      alert.addButton(withTitle: "Cancel")
+      guard alert.runModal() == .alertFirstButtonReturn, profiles.indices.contains(picker.indexOfSelectedItem) else { return }
+      directory = profiles[picker.indexOfSelectedItem].directory
+    }
     selectionGeneration += 1
     workspace?.cancelPendingSpaceSwitches()
     let generation = selectionGeneration
-    workspace?.restore(id: id) { [weak self] result in
+    workspace?.restore(id: id, profile: directory) { [weak self] result in
       guard let self, self.selectionGeneration == generation else { return }
       if case .success = result { self.adapter?.invalidateSelection() }
       self.showAndSelect(result)

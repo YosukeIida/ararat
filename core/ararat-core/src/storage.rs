@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::model::{Kind, LittleWindowDevice, Op, Profile, Record, Workspace};
+use crate::model::{Kind, LittleWindowDevice, Op, Profile, ProfileDeletionState, Record, Workspace};
 use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
 
 pub const BATCH_WINDOW: Duration = Duration::from_secs(1);
@@ -20,7 +20,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 5;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS records (
     body TEXT NOT NULL,
     PRIMARY KEY (kind, id)
 ) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS profile_binding_id ON records(body) WHERE kind = 'profile_binding';
 CREATE TABLE IF NOT EXISTS journal (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -58,7 +59,10 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
+type SyncJob = Box<dyn FnOnce(Result<&mut Connection, StoreError>) + Send>;
+
 enum Msg {
+    Sync(SyncJob),
     Write(Vec<Op>),
     Flush(Vec<Op>, Sender<Result<(), StoreError>>),
     DeleteProfile { target: String, step: ProfileDeletionStep, reply: Sender<Result<Vec<Op>, StoreError>> },
@@ -89,7 +93,7 @@ impl Store {
         let mut conn = Connection::open(path)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
-        if !matches!(version, 2 | SCHEMA_VERSION) && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into())); }
+        if !matches!(version, 2..=SCHEMA_VERSION) && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into())); }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if mode != "wal" {
             return Err(StoreError(format!("journal_mode is {mode}, not wal")));
@@ -100,6 +104,7 @@ impl Store {
         if version < SCHEMA_VERSION {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(crate::sync::store::SCHEMA)?;
             let current_version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
             if current_version == 0 && let Some(enable_initial_shortcut) = browser_shortcut {
                 write_ops(&tx, &[Op::Put(Record::RoutingRule {
@@ -110,14 +115,14 @@ impl Store {
                         destination: Destination::Space(SpaceTarget::MostRecent),
                         profile: Profile::Default,
                     },
-                })])?;
+                })], true)?;
                 if !enable_initial_shortcut {
                     let record = Record::LittleWindowDevice(LittleWindowDevice { hot_key: None, ..LittleWindowDevice::default() });
                     tx.execute("INSERT OR IGNORE INTO records (kind, id, body) VALUES (?1, ?2, ?3)",
                         params![record.kind().as_str(), record.id(), record.body()])?;
                 }
             }
-            if current_version < SCHEMA_VERSION {
+            if current_version < 4 {
                 let ws = load(&tx)?;
                 let directories = std::iter::once("Default")
                     .chain(ws.spaces.iter().map(|s| s.profile.directory()))
@@ -128,9 +133,13 @@ impl Store {
                     .chain(ws.routing_rules.values().map(|s| &s.rule.destination).chain([&ws.routing_default])
                         .filter_map(|d| d.little_window_profile()).map(|p| p.directory()))
                     .chain(ws.items.values().filter_map(|i| i.archive.as_ref().map(|a| a.profile.directory())));
-                write_ops(&tx, &ws.register_profiles(directories.map(str::to_owned)))?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                write_ops(&tx, &ws.register_profiles(directories.map(str::to_owned)), true)?;
+                if current_version != 0 || browser_shortcut.is_some() {
+                    let ops = crate::profile_deletion::backfill_profile_ownership(&tx, load(&tx)?)?;
+                    write_ops(&tx, &ops, true)?;
+                }
             }
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         } else {
             conn.execute_batch(SCHEMA)?;
@@ -177,6 +186,24 @@ impl Store {
         done.recv().expect("storage writer stopped")
     }
 
+    pub(crate) fn is_private(&self) -> bool { self.tx.is_none() }
+
+    pub(crate) fn sync_transaction<T: Send + 'static>(&self,
+        apply: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreError> + Send + 'static) -> Result<T, StoreError> {
+        if self.is_private() { return Err(StoreError("Sync is unavailable in private workspaces".into())); }
+        let (reply, result) = mpsc::channel();
+        self.send(Msg::Sync(Box::new(move |conn| {
+            let result = conn.and_then(|conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let output = apply(&tx)?;
+                tx.commit()?;
+                Ok(output)
+            });
+            let _ = reply.send(result);
+        })));
+        result.recv().expect("storage writer stopped")
+    }
+
     // The last failed commit, cleared by the next successful one. The adapter shows it to the user.
     pub fn last_error(&self) -> Option<String> {
         self.error.lock().unwrap().clone()
@@ -198,7 +225,7 @@ impl Drop for Store {
     }
 }
 
-fn load(conn: &Connection) -> Result<Workspace, StoreError> {
+pub(crate) fn load(conn: &Connection) -> Result<Workspace, StoreError> {
     let mut workspace = Workspace::default();
     let mut stmt = conn.prepare("SELECT kind, id, body FROM records")?;
     let mut rows = stmt.query([])?;
@@ -233,6 +260,11 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
             Some(due) => rx.recv_timeout(due.saturating_duration_since(Instant::now())),
         };
         let result = match msg {
+            Ok(Msg::Sync(job)) => {
+                let result = commit(&mut conn, &mut pending, error, deletion_revision).map(|_| &mut conn);
+                job(result);
+                pending.is_empty()
+            }
             Ok(Msg::DeleteProfile { target, step, reply }) => {
                 let result = commit(&mut conn, &mut pending, error, deletion_revision).and_then(|_| {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -244,18 +276,18 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                             if !ws.is_deletion_fallback(&fallback) || ws.profile_deletion_rule_count(&target) != rule_count {
                                 return Err(StoreError("The affected profiles or routes changed. Confirm deletion again.".into()));
                             }
-                            vec![Op::Put(Record::ProfileDeletion { directory: target, fallback: Some(fallback) })]
+                            vec![Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Pending(fallback) })]
                         }
                         ProfileDeletionStep::Cancel { registered } => {
-                            if !matches!(ws.profile_deletions.get(&target), Some(Some(_))) {
+                            if !matches!(ws.profile_deletions.get(&target), Some(ProfileDeletionState::Pending(_))) {
                                 return Err(StoreError("No pending profile deletion.".into()));
                             }
                             vec![if registered { Op::Delete(Kind::ProfileDeletion, target) }
-                                else { Op::Put(Record::ProfileDeletion { directory: target, fallback: None }) }]
+                                else { Op::Put(Record::ProfileDeletion { directory: target, state: ProfileDeletionState::Blocked }) }]
                         }
                         ProfileDeletionStep::Finish => crate::profile_deletion::purge(&tx, &ws, &target)?,
                     };
-                    write_ops(&tx, &ops)?;
+                    crate::sync::store::write(&tx, &ops)?;
                     tx.execute("INSERT OR REPLACE INTO profile_deletion_revision VALUES (1, ?1)", [deletion_revision + 1])?;
                     tx.commit()?;
                     deletion_revision += 1;
@@ -320,26 +352,36 @@ fn check_deletion_revision(tx: &rusqlite::Transaction<'_>, expected: i64) -> Res
 fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_deletion_revision(&tx, deletion_revision)?;
-    write_ops(&tx, ops)?;
+    crate::sync::store::write(&tx, ops)?;
     tx.commit()?;
     Ok(())
 }
 
-fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op]) -> Result<(), StoreError> {
+pub(crate) fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op], journaled: bool) -> Result<(), StoreError> {
     {
         let mut put = tx.prepare_cached("INSERT OR REPLACE INTO records (kind, id, body) VALUES (?1, ?2, ?3)")?;
         let mut delete = tx.prepare_cached("DELETE FROM records WHERE kind = ?1 AND id = ?2")?;
         let mut journal = tx.prepare_cached("INSERT INTO journal (kind, id, body) VALUES (?1, ?2, ?3)")?;
         for op in ops {
+            if matches!(op, Op::Delete(Kind::RetiredProfile, _)) {
+                return Err(StoreError("A logical profile retirement is permanent.".into()));
+            }
             let (kind, id, body) = match op {
                 Op::Put(record) => (record.kind(), record.id(), Some(record.body())),
                 Op::Delete(kind, id) => (*kind, id.clone(), None),
             };
+            if kind == Kind::ProfileBinding && let Some(body) = &body {
+                let conflicts: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE
+                    (kind='profile_binding' AND ((id=?1 AND body<>?2) OR (id<>?1 AND body=?2)))
+                    OR (kind='retired_profile' AND id=?2))",
+                    params![id, body], |row| row.get(0))?;
+                if conflicts { return Err(StoreError("The logical profile or directory cannot be rebound.".into())); }
+            }
             match &body {
                 Some(body) => put.execute(params![kind.as_str(), id, body])?,
                 None => delete.execute(params![kind.as_str(), id])?,
             };
-            if !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion) {
+            if journaled && !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion | Kind::ProfileBinding | Kind::RetiredProfile) {
                 journal.execute(params![kind.as_str(), id, body])?;
             }
         }

@@ -1,0 +1,714 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::key_bindings::KeyCombination;
+use crate::model::{
+    ArchiveAfter, ArchiveInfo, Hlc, Item, ItemKind, Kind, Lifecycle, Look, Membership, Op,
+    Orientation, Profile, ProfileId, ProfileName, Record, Settings, Space, Workspace,
+};
+use crate::routing::{Destination, Rule, SpaceTarget, UrlCondition};
+
+use super::{
+    Result, invalid,
+    wire::{Clock, Key, Operation, Verb, hex, unhex},
+};
+
+pub type Projection = BTreeMap<Key, Vec<u8>>;
+
+pub type Minute = u64;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceBody {
+    pub order: String,
+    pub title: String,
+    pub profile: String,
+    pub icon: Option<String>,
+    pub look: Option<Look>,
+    pub pinned: String,
+    pub today: String,
+    pub favorites: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemState {
+    Live,
+    Archived,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ItemBodyKind {
+    Tab {
+        url: String,
+        saved_title: Option<String>,
+    },
+    Folder,
+    Split {
+        orientation: Orientation,
+        width_factors: Vec<(String, f64)>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemBody {
+    pub profile: String,
+    pub title: Option<String>,
+    pub kind: ItemBodyKind,
+    pub membership: Membership,
+    pub state: ItemState,
+    pub source_today: Option<String>,
+}
+
+impl ItemBody {
+    pub(super) fn same_placement(&self, other: &Self) -> bool {
+        let (a, b) = (&self.membership, &other.membership);
+        a.parent == b.parent && a.previous_parent == b.previous_parent && a.order == b.order
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Target {
+    MostRecent,
+    Space { id: String },
+    LittleWindow { profile: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleBody {
+    pub profile: String,
+    pub order: String,
+    pub conditions: Vec<UrlCondition>,
+    pub destination: Target,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Body {
+    ProfileName(ProfileName),
+    ProfileDeletion(bool),
+    Space(SpaceBody),
+    Item(ItemBody),
+    LastSelected(Minute),
+    RoutingRule(RuleBody),
+    RoutingDefault(Target),
+    KeyBinding(Option<KeyCombination>),
+    Settings(Settings),
+    ArchiveAfter(ArchiveAfter),
+    DeviceLabel(String),
+    InitialReady(bool),
+}
+
+fn exact<T: DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
+    let decoded: T = serde_json::from_slice(raw)?;
+    if serde_json::from_slice::<serde_json::Value>(raw)? != serde_json::to_value(&decoded)? {
+        return Err(invalid("Unknown or missing schema-1 JSON fields"));
+    }
+    Ok(decoded)
+}
+
+fn order(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 4096
+        && !s.ends_with('0')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub fn known(kind: &str) -> bool {
+    matches!(
+        kind,
+        "profile_name"
+            | "profile_deletion"
+            | "space"
+            | "item"
+            | "last_selected"
+            | "routing_rule"
+            | "routing_default"
+            | "key_binding"
+            | "settings"
+            | "archive_after"
+            | "device_label"
+            | "initial_ready"
+    )
+}
+
+pub(super) fn entity(kind: &str) -> bool {
+    matches!(kind, "space" | "item")
+}
+
+fn logical(s: &str) -> Result<ProfileId> {
+    Ok(ProfileId(unhex(s)?))
+}
+
+fn id(s: &str) -> Result<()> {
+    if s.is_empty() {
+        Err(invalid("Empty schema-1 reference"))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_target(target: &Target) -> Result<()> {
+    match target {
+        Target::MostRecent => Ok(()),
+        Target::Space { id: space } => id(space),
+        Target::LittleWindow { profile } => logical(profile).map(drop),
+    }
+}
+
+pub fn validate_key(key: &Key) -> Result<()> {
+    if key.schema != 1 || !known(&key.kind) {
+        return Ok(());
+    }
+    match key.kind.as_str() {
+        "profile_name" | "profile_deletion" | "archive_after" => {
+            logical(&key.id)?;
+        }
+        "device_label" => {
+            unhex::<32>(&key.id)?;
+        }
+        "settings" | "routing_default" | "initial_ready" if key.id != "workspace" => {
+            return Err(invalid("Invalid singleton ID"));
+        }
+        _ => id(&key.id)?,
+    }
+    Ok(())
+}
+
+pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
+    validate_key(key)?;
+    if key.schema != 1 || !known(&key.kind) {
+        serde_json::from_slice::<serde::de::IgnoredAny>(raw)?;
+        return Ok(None);
+    }
+    let body = match key.kind.as_str() {
+        "profile_name" => {
+            let value: ProfileName = exact(raw)?;
+            if value.name.trim().is_empty() {
+                return Err(invalid("Empty profile name"));
+            }
+            Body::ProfileName(value)
+        }
+        "profile_deletion" => {
+            if !exact::<bool>(raw)? {
+                return Err(invalid("Invalid profile deletion marker"));
+            }
+            Body::ProfileDeletion(true)
+        }
+        "space" => {
+            let value: SpaceBody = exact(raw)?;
+            logical(&value.profile)?;
+            id(&value.pinned)?;
+            id(&value.today)?;
+            if value.pinned == value.today
+                || value.favorites != Space::favorites_id(&key.id)
+                || value.pinned == value.favorites
+                || value.today == value.favorites
+                || !order(&value.order)
+                || value.title.trim().is_empty()
+                || value.look.as_ref().is_some_and(|look| !look.is_valid())
+                || value.icon.as_ref().is_some_and(|icon| {
+                    icon.trim().is_empty()
+                        || icon.len() > 64
+                        || icon.chars().any(|c| c.is_whitespace() || c.is_control())
+                })
+            {
+                return Err(invalid("Invalid schema-1 space"));
+            }
+            Body::Space(value)
+        }
+        "item" => {
+            let value: ItemBody = exact(raw)?;
+            logical(&value.profile)?;
+            let m = &value.membership;
+            unhex::<32>(&m.hlc.node)?;
+            if !order(&m.order)
+                || (value.state == ItemState::Live
+                    && (m.parent.is_none() || value.source_today.is_some()))
+                || value.source_today.as_ref().is_some_and(String::is_empty)
+                || m.parent
+                    .as_deref()
+                    .is_some_and(|parent| parent.is_empty() || parent == key.id)
+                || m.previous_parent.as_deref().is_some_and(str::is_empty)
+            {
+                return Err(invalid("Invalid schema-1 item membership"));
+            }
+            if let ItemBodyKind::Split { width_factors, .. } = &value.kind {
+                let mut ids = BTreeSet::new();
+                if width_factors.iter().any(|(id, weight)| {
+                    id.is_empty()
+                        || id == &key.id
+                        || !weight.is_finite()
+                        || *weight <= 0.0
+                        || !ids.insert(id)
+                }) {
+                    return Err(invalid("Invalid schema-1 split factors"));
+                }
+            }
+            Body::Item(value)
+        }
+        "last_selected" => Body::LastSelected(exact(raw)?),
+        "routing_rule" => {
+            let value: RuleBody = exact(raw)?;
+            logical(&value.profile)?;
+            check_target(&value.destination)?;
+            if !order(&value.order)
+                || value.conditions.is_empty()
+                || value
+                    .conditions
+                    .iter()
+                    .any(|condition| condition.text.trim().is_empty())
+            {
+                return Err(invalid("Invalid schema-1 routing rule"));
+            }
+            Body::RoutingRule(value)
+        }
+        "routing_default" => {
+            let value: Target = exact(raw)?;
+            check_target(&value)?;
+            Body::RoutingDefault(value)
+        }
+        "key_binding" => {
+            let value: Option<KeyCombination> = exact(raw)?;
+            crate::key_bindings::validate_sync_binding(&key.id, value.as_ref())?;
+            Body::KeyBinding(value)
+        }
+        "settings" => Body::Settings(exact(raw)?),
+        "archive_after" => Body::ArchiveAfter(exact(raw)?),
+        "device_label" => {
+            let value: String = exact(raw)?;
+            if value.trim().is_empty() {
+                return Err(invalid("Empty device label"));
+            }
+            Body::DeviceLabel(value)
+        }
+        "initial_ready" => {
+            if !exact::<bool>(raw)? {
+                return Err(invalid("Invalid initial-ready marker"));
+            }
+            Body::InitialReady(true)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(body))
+}
+
+fn project_target(target: Destination, bindings: &Workspace) -> Option<Target> {
+    Some(match target {
+        Destination::Space(SpaceTarget::MostRecent) => Target::MostRecent,
+        Destination::Space(SpaceTarget::Space(id)) => Target::Space { id },
+        Destination::LittleWindow(p) => Target::LittleWindow {
+            profile: hex(&bindings.logical_profile_id(p.directory())?.0),
+        },
+    })
+}
+
+fn project_space(space: Space, bindings: &Workspace) -> Option<SpaceBody> {
+    Some(SpaceBody {
+        order: space.order,
+        title: space.title,
+        profile: hex(&bindings.logical_profile_id(space.profile.directory())?.0),
+        icon: space.icon,
+        look: space.look,
+        pinned: space.pinned,
+        today: space.today,
+        favorites: Space::favorites_id(&space.id),
+    })
+}
+
+fn project_item(item: Item, workspace: &Workspace) -> Option<ItemBody> {
+    let kind = match item.kind {
+        ItemKind::Container => return None,
+        ItemKind::Folder => ItemBodyKind::Folder,
+        ItemKind::Tab { url, saved_title } => ItemBodyKind::Tab { url, saved_title },
+        ItemKind::Split {
+            orientation,
+            width_factors,
+        } => ItemBodyKind::Split {
+            orientation,
+            width_factors,
+        },
+    };
+    let inherited = item
+        .archive
+        .as_ref()
+        .and_then(|archive| archive.group.as_deref())
+        .is_some_and(|group| {
+            workspace
+                .ancestors(&item.id)
+                .skip(1)
+                .any(|ancestor| ancestor.id == group && workspace.is_archived(group))
+        });
+    let state = match item.lifecycle {
+        Lifecycle::Open | Lifecycle::Unloaded => ItemState::Live,
+        Lifecycle::Closed | Lifecycle::Archived if inherited => ItemState::Live,
+        Lifecycle::Closed | Lifecycle::Archived => ItemState::Archived,
+    };
+    let mut membership = item.membership;
+    if membership.hlc.node.is_empty() {
+        membership.hlc.node = hex(&[0; 32]);
+    }
+    let source_today = (state == ItemState::Archived)
+        .then(|| item.archive.and_then(|archive| archive.source_today))
+        .flatten();
+    Some(ItemBody {
+        profile: hex(&item.profile_id?.0),
+        title: item.title,
+        kind,
+        membership,
+        state,
+        source_today,
+    })
+}
+
+pub fn project(workspace: &Workspace) -> Result<Projection> {
+    let mut result = BTreeMap::new();
+    if workspace.is_private() {
+        return Ok(result);
+    }
+    let profile_key = |kind, profile: &Profile| {
+        workspace
+            .logical_profile_id(profile.directory())
+            .map(|profile| Key::v1(kind, &hex(&profile.0)))
+    };
+    for op in workspace.to_ops() {
+        let Op::Put(record) = op else { continue };
+        let id = record.id();
+        let (key, body) = match record {
+            Record::ProfileName { directory, value } => {
+                let Some(key) = profile_key("profile_name", &Profile::from_directory(&directory))
+                else {
+                    continue;
+                };
+                (key, Body::ProfileName(value))
+            }
+            Record::RetiredProfile(profile) => (
+                Key::v1("profile_deletion", &hex(&profile.0)),
+                Body::ProfileDeletion(true),
+            ),
+            Record::Space(space) => {
+                let Some(body) = project_space(space, workspace) else {
+                    continue;
+                };
+                (Key::v1("space", &id), Body::Space(body))
+            }
+            Record::Item(item) => {
+                let Some(body) = project_item(item, workspace) else {
+                    continue;
+                };
+                (Key::v1("item", &id), Body::Item(body))
+            }
+            Record::LastSelected { item, at }
+                if workspace.items.get(&item).is_some_and(|item| {
+                    item.profile_id.is_some() && !matches!(item.kind, ItemKind::Container)
+                }) =>
+            {
+                (
+                    Key::v1("last_selected", &item),
+                    Body::LastSelected(at / 60_000),
+                )
+            }
+            Record::ArchiveAfter { profile, value } => {
+                let Some(key) = profile_key("archive_after", &profile) else {
+                    continue;
+                };
+                (key, Body::ArchiveAfter(value))
+            }
+            Record::KeyBinding { key, .. } => (Key::v1("key_binding", &id), Body::KeyBinding(key)),
+            Record::Settings(settings) => {
+                (Key::v1("settings", "workspace"), Body::Settings(settings))
+            }
+            Record::RoutingRule { order, rule } => {
+                let Some(profile) = workspace.logical_profile_id(rule.profile.directory()) else {
+                    continue;
+                };
+                let Some(destination) = project_target(rule.destination, workspace) else {
+                    continue;
+                };
+                (
+                    Key::v1("routing_rule", &id),
+                    Body::RoutingRule(RuleBody {
+                        profile: hex(&profile.0),
+                        order,
+                        conditions: rule.conditions,
+                        destination,
+                    }),
+                )
+            }
+            Record::RoutingDefault { destination } => {
+                let Some(target) = project_target(destination, workspace) else {
+                    continue;
+                };
+                (
+                    Key::v1("routing_default", "workspace"),
+                    Body::RoutingDefault(target),
+                )
+            }
+            _ => continue,
+        };
+        result.insert(key, serde_json::to_vec(&body)?);
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Edit {
+    pub key: Key,
+    pub before: Option<Vec<u8>>,
+    pub after: Option<Vec<u8>>,
+    pub fields: Vec<String>,
+}
+
+impl Edit {
+    pub(super) fn between(
+        key: Key,
+        before: Option<Vec<u8>>,
+        after: Option<Vec<u8>>,
+    ) -> Result<Self> {
+        let object = |body: Option<&[u8]>| -> Result<serde_json::Value> {
+            body.map_or(Ok(serde_json::Value::Null), |body| {
+                Ok(serde_json::from_slice(body)?)
+            })
+        };
+        let old = object(before.as_deref())?;
+        let new = object(after.as_deref())?;
+        let fields = if let (Some(old), Some(new)) = (old.as_object(), new.as_object()) {
+            old.keys()
+                .chain(new.keys())
+                .filter(|field| old.get(*field) != new.get(*field))
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            key,
+            before,
+            after,
+            fields,
+        })
+    }
+
+    pub(super) fn operation(
+        &self,
+        verb: Verb,
+        clock: Clock,
+        current: Option<&[u8]>,
+    ) -> Result<Operation> {
+        let mut body = self.after.clone();
+        if let Some(raw) = &body
+            && let Some(Body::Item(mut item)) = parse(&self.key, raw)?
+        {
+            let before = self
+                .before
+                .as_deref()
+                .map(|before| parse(&self.key, before))
+                .transpose()?
+                .flatten();
+            if matches!(verb, Verb::Create | Verb::Restore)
+                || matches!(before, Some(Body::Item(before)) if !item.same_placement(&before))
+            {
+                item.membership.hlc = Hlc {
+                    millis: clock.millis,
+                    counter: clock.counter,
+                    node: hex(&clock.device),
+                };
+            } else if let Some(current) = current
+                && let Some(Body::Item(current)) = parse(&self.key, current)?
+            {
+                item.membership.hlc = current.membership.hlc;
+            }
+            body = Some(serde_json::to_vec(&item)?);
+        }
+        Ok(Operation {
+            key: self.key.clone(),
+            verb,
+            body,
+        })
+    }
+}
+
+fn local_profile(workspace: &Workspace, id: &str) -> Option<Profile> {
+    workspace
+        .bound_directory(logical(id).ok()?)
+        .map(Profile::from_directory)
+}
+
+fn local_target(workspace: &Workspace, target: Target) -> Option<Destination> {
+    Some(match target {
+        Target::MostRecent => Destination::Space(SpaceTarget::MostRecent),
+        Target::Space { id } => Destination::Space(SpaceTarget::Space(id)),
+        Target::LittleWindow { profile } => {
+            Destination::LittleWindow(local_profile(workspace, &profile)?)
+        }
+    })
+}
+
+pub(super) fn materialize(
+    workspace: &Workspace,
+    key: &Key,
+    body: Body,
+    changed: u64,
+) -> Result<Vec<Op>> {
+    let id = &key.id;
+    let record = match body {
+        Body::Item(body) => {
+            let profile_id = logical(&body.profile)?;
+            let kind = match body.kind {
+                ItemBodyKind::Tab { url, saved_title } => ItemKind::Tab { url, saved_title },
+                ItemBodyKind::Folder => ItemKind::Folder,
+                ItemBodyKind::Split {
+                    orientation,
+                    width_factors,
+                } => ItemKind::Split {
+                    orientation,
+                    width_factors,
+                },
+            };
+            let archive = (body.state == ItemState::Archived).then(|| ArchiveInfo {
+                profile: local_profile(workspace, &body.profile).unwrap_or_default(),
+                source: "tabs".into(),
+                group: None,
+                source_today: body.source_today,
+            });
+            let lifecycle = if archive.is_some() {
+                Lifecycle::Archived
+            } else if workspace.items.get(id).is_some_and(|local| {
+                local.lifecycle == Lifecycle::Open
+                    && local.kind == kind
+                    && local.profile_id == Some(profile_id)
+            }) {
+                Lifecycle::Open
+            } else {
+                Lifecycle::Unloaded
+            };
+            Record::Item(Item {
+                id: id.clone(),
+                profile_id: Some(profile_id),
+                kind,
+                title: body.title,
+                membership: body.membership,
+                lifecycle,
+                lifecycle_changed_at: changed,
+                archive,
+            })
+        }
+        Body::Space(body) => {
+            let Some(profile) = local_profile(workspace, &body.profile) else {
+                return Ok(Vec::new());
+            };
+            let profile_id = logical(&body.profile)?;
+            let roots = [&body.pinned, &body.today, &body.favorites]
+                .into_iter()
+                .map(|id| {
+                    Op::Put(Record::Item(Item {
+                        id: id.clone(),
+                        profile_id: Some(profile_id),
+                        kind: ItemKind::Container,
+                        title: None,
+                        membership: Membership {
+                            parent: None,
+                            previous_parent: None,
+                            order: "V".into(),
+                            hlc: Hlc::default(),
+                        },
+                        lifecycle: Lifecycle::Unloaded,
+                        lifecycle_changed_at: 0,
+                        archive: None,
+                    }))
+                });
+            return Ok(std::iter::once(Op::Put(Record::Space(Space {
+                id: id.clone(),
+                profile,
+                order: body.order,
+                title: body.title,
+                icon: body.icon,
+                look: body.look,
+                pinned: body.pinned.clone(),
+                today: body.today.clone(),
+                favorites: Some(body.favorites.clone()),
+            })))
+            .chain(roots)
+            .collect());
+        }
+        Body::ProfileName(value) => {
+            let Some(profile) = local_profile(workspace, id) else {
+                return Ok(Vec::new());
+            };
+            Record::ProfileName {
+                directory: profile.directory().into(),
+                value,
+            }
+        }
+        Body::ProfileDeletion(_) => Record::RetiredProfile(logical(id)?),
+        Body::LastSelected(at) => Record::LastSelected {
+            item: id.clone(),
+            at: at.saturating_mul(60_000),
+        },
+        Body::ArchiveAfter(value) => {
+            let Some(profile) = local_profile(workspace, id) else {
+                return Ok(Vec::new());
+            };
+            Record::ArchiveAfter { profile, value }
+        }
+        Body::KeyBinding(key) => Record::KeyBinding {
+            command: id.clone(),
+            key,
+        },
+        Body::Settings(settings) => Record::Settings(settings),
+        Body::RoutingDefault(target) => {
+            let Some(destination) = local_target(workspace, target) else {
+                return Ok(Vec::new());
+            };
+            Record::RoutingDefault { destination }
+        }
+        Body::RoutingRule(rule) => {
+            let Some(profile) = local_profile(workspace, &rule.profile) else {
+                return Ok(Vec::new());
+            };
+            let Some(destination) = local_target(workspace, rule.destination) else {
+                return Ok(Vec::new());
+            };
+            Record::RoutingRule {
+                order: rule.order,
+                rule: Rule {
+                    id: id.clone(),
+                    conditions: rule.conditions,
+                    destination,
+                    profile,
+                },
+            }
+        }
+        Body::InitialReady(_) | Body::DeviceLabel(_) => return Ok(Vec::new()),
+    };
+    Ok(vec![Op::Put(record)])
+}
+
+pub(super) fn deletion(workspace: &Workspace, key: &Key) -> Option<Op> {
+    let id = key.id.clone();
+    Some(match key.kind.as_str() {
+        "item" => Op::Delete(Kind::Item, id),
+        "space" => Op::Delete(Kind::Space, id),
+        "profile_name" => Op::Delete(
+            Kind::ProfileName,
+            local_profile(workspace, &id)?.directory().into(),
+        ),
+        "last_selected" => Op::Delete(Kind::LastSelected, id),
+        "archive_after" => Op::Delete(
+            Kind::ArchiveAfter,
+            crate::model::profile_id(&local_profile(workspace, &id)?),
+        ),
+        "key_binding" => Op::Delete(Kind::KeyBinding, id),
+        "settings" => Op::Delete(Kind::Settings, id),
+        "routing_default" => Op::Delete(Kind::RoutingDefault, id),
+        "routing_rule" => Op::Delete(Kind::RoutingRule, id),
+        _ => return None,
+    })
+}

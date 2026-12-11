@@ -71,20 +71,21 @@ fn deleting_archives_all_three_lists_and_switches_every_window() {
     ws.items.get_mut("tab-a").unwrap().lifecycle = Lifecycle::Unloaded;
     for window in ["one", "two"] { ws.show_space(window, "space-work").unwrap(); ws.select_item(window, "tab-spec").unwrap(); }
     ws.show_space("other", "space-home").unwrap();
+    ws.show_space("new", "space-work").unwrap();
+    ws.create_space("new", "Other", "other").unwrap();
     let before = ws.clone();
     replay(&mut ws, |ws| ws.delete_space("space-work").unwrap());
     for window in ["one", "two", "other"] { assert_eq!(ws.shown_space(window), Some("space-home")); }
     for window in ["one", "two"] { assert_eq!(ws.selected(window), None); assert!(ws.windows[window].history.is_empty()); }
     for id in ["folder-docs", "tab-spec", "split-1", "tab-a", "tab-b", "tab-mail"] {
-        assert_eq!(ws.items[id].lifecycle, Lifecycle::Archived);
+        assert!(ws.is_archived(id));
         assert_eq!(ws.items[id].membership, before.items[id].membership);
     }
     assert_eq!(ws.spaces[0].favorites, before.spaces[1].favorites);
     ws.check_tree().unwrap();
     assert_eq!(ws.archive().len(), 4);
     replay(&mut ws, |ws| ws.restore_item("one", "tab-spec").unwrap());
-    assert_eq!(ws.items["tab-spec"].membership.parent.as_deref(), Some("today-home"));
-    let last = ws.clone(); assert!(ws.delete_space("space-home").is_err()); assert_eq!(ws, last);
+    assert_eq!(ws.items["tab-spec"].membership.parent.as_deref(), Some("other:today"));
 }
 
 #[test]
@@ -144,6 +145,8 @@ fn orphaned_live_folders_keep_their_children_in_both_id_orders() {
     for (folder_id, child_id) in [("zz-folder", "aa-child"), ("aa-folder", "zz-child")] {
         for lifecycle in [Lifecycle::Open, Lifecycle::Unloaded, Lifecycle::Archived] {
             let mut ws = workspace();
+            ws.show_space("one", "space-work").unwrap();
+            ws.create_space("one", "Other", "other").unwrap();
             ws.delete_space("space-work").unwrap();
             let mut folder = ws.items["folder-docs"].clone();
             folder.id = folder_id.into();
@@ -157,11 +160,12 @@ fn orphaned_live_folders_keep_their_children_in_both_id_orders() {
             ws.repair_tree();
             ws.check_tree().unwrap();
             if lifecycle == Lifecycle::Archived {
-                assert_eq!(ws.items[child_id].membership.parent.as_deref(), Some("today-home"));
-            } else {
-                assert_eq!(ws.items[folder_id].membership.parent.as_deref(), Some("today-home"));
                 assert_eq!(ws.items[child_id].membership.parent.as_deref(), Some(folder_id));
-                assert!(ws.outline("today-home").iter().any(|(depth, item)| *depth == 1 && item.id == child_id));
+                assert!(ws.is_archived(child_id));
+            } else {
+                assert_eq!(ws.items[folder_id].membership.parent.as_deref(), Some("other:today"));
+                assert_eq!(ws.items[child_id].membership.parent.as_deref(), Some(folder_id));
+                assert!(ws.outline("other:today").iter().any(|(depth, item)| *depth == 1 && item.id == child_id));
             }
             assert!(ws.repair_tree().is_empty());
         }

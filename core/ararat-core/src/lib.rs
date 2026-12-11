@@ -10,3 +10,4 @@ pub mod tree;
 pub mod key_bindings;
 
 pub mod command_bar;
+pub mod sync;

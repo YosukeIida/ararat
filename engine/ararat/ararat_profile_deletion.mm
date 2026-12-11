@@ -292,6 +292,38 @@ bool AraratProfileDeletionCommitted(const base::FilePath& directory) {
   return names;
 }
 
+- (void)reconcileReusedDirectories:(NSArray<NSString*>*)confirmed
+                             commit:(BOOL (^)(NSArray<NSString*>*))commit {
+  auto* manager = g_browser_process->profile_manager();
+  auto* local_state = g_browser_process->local_state();
+  const auto& records = local_state->GetDict(prefs::kAraratProfileDeletions);
+  const auto& removing = local_state->GetList(prefs::kProfilesDeleted);
+  NSMutableArray<NSString*>* reused = [NSMutableArray array];
+  for (NSString* directory in confirmed) {
+    if (BadName(directory)) continue;
+    auto name = base::SysNSStringToUTF8(directory);
+    auto path = manager->user_data_dir().Append(name);
+    if (!Blocked(path) || removing.contains(name) || HasDirectoryAlias(manager, path) ||
+        !RegularEntry(manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(path))) continue;
+    std::string identity;
+    if (Identify(path, &identity) != Disk::kDirectory) continue;
+    if (auto* record = records.FindDict(name)) {
+      auto* retired_identity = record->FindString("identity");
+      if (!record->FindBool("marked").value_or(false) || !retired_identity ||
+          *retired_identity == identity) continue;
+    }
+    [reused addObject:directory];
+  }
+  if (!reused.count || !commit(reused)) return;
+  ScopedDictPrefUpdate saved(local_state, prefs::kAraratProfileDeletions);
+  for (NSString* directory in reused) {
+    auto name = base::SysNSStringToUTF8(directory);
+    CancelAraratProfileRemoval(manager->user_data_dir().Append(name), false);
+    [forbidden removeObject:Key(directory)];
+    saved->Remove(name);
+  }
+}
+
 - (void)finish:(NSString*)error result:(ARProfileDeletionResult)result {
   if (result == ARProfileDeletionResultBlocked)
     blocked_directory_ = base::SysUTF8ToNSString(target_.BaseName().value());
