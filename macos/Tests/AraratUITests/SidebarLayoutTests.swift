@@ -756,3 +756,35 @@ func translationButtonReflectsTheAvailableActionAndAccessibleState() {
     sidebar.showTranslation([], status: nil)
     #expect(button.isHidden)
 }
+
+@Test @MainActor func dockButtonTabMovesThroughTheKeyViewLoopInsteadOfTheContentView() throws {
+    final class FocusableDockButton: SidebarDockButton {
+        override var canBecomeKeyView: Bool { true }
+    }
+    final class KeyConsumingContent: NSView {
+        var keys = 0
+        override func keyDown(with event: NSEvent) { keys += 1 }
+    }
+    _ = NSApplication.shared
+    let content = KeyConsumingContent(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+    let buttons = (0..<3).map { FocusableDockButton(frame: NSRect(x: 10 + $0 * 40, y: 8, width: 30, height: 24)) }
+    buttons.forEach(content.addSubview)
+    buttons[0].nextKeyView = buttons[1]
+    buttons[1].nextKeyView = buttons[2]
+    let window = NSWindow(contentRect: content.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = content
+    defer { window.contentView = nil }
+    func tab(_ flags: NSEvent.ModifierFlags) throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+        window.firstResponder?.keyDown(with: event)
+    }
+    #expect(window.makeFirstResponder(buttons[0]))
+    try tab([])
+    #expect(window.firstResponder === buttons[1])
+    try tab(.shift)
+    #expect(window.firstResponder === buttons[0])
+    #expect(content.keys == 0)
+    try tab(.control)
+    #expect(window.firstResponder === buttons[0])
+    #expect(content.keys == 1)
+}

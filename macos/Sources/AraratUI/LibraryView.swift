@@ -627,8 +627,12 @@ class SidebarDockButton: NSButton {
     var previousTarget: (() -> NSView?)?
     var previousFocus: (() -> Void)?
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 48 && event.modifierFlags.contains(.shift), let previousFocus { previousFocus() }
-        else { super.keyDown(with: event) }
+        guard event.keyCode == 48, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+            return super.keyDown(with: event)
+        }
+        if !event.modifierFlags.contains(.shift) { window?.selectNextKeyView(self) }
+        else if let previousFocus { previousFocus() }
+        else { window?.selectPreviousKeyView(self) }
     }
     override var previousValidKeyView: NSView? { previousTarget?() ?? super.previousValidKeyView }
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }

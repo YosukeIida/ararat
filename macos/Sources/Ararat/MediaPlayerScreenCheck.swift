@@ -347,7 +347,18 @@ extension Runtime {
                     throw failure("cannot focus preceding control; check guest Keyboard navigation")
                 }
                 try key(48)
-                try await expect("Tab focuses Pause") { window.firstResponder === pause }
+                do {
+                    try await expect("Tab focuses Pause") { window.firstResponder === pause }
+                } catch {
+                    @MainActor func name(_ responder: NSResponder?) -> String {
+                        guard let responder else { return "nil" }
+                        let label = (responder as? NSView)?.accessibilityLabel() ?? ""
+                        return String(describing: type(of: responder)) + (label.isEmpty ? "" : " " + label)
+                    }
+                    throw failure("Tab focuses Pause: preceding=\(name(preceding)) " +
+                                  "next=\(name(preceding.nextValidKeyView)) responder=\(name(window.firstResponder)) " +
+                                  "key=\(window.isKeyWindow)")
+                }
                 try key(49)
                 try await expect("Space pauses playback and retains card") { card.source?.playing == false && pageState(first)["paused"] as? Bool == true }
                 try await checkMute(first, playing: false)
