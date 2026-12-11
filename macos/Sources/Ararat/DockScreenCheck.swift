@@ -16,6 +16,7 @@ final class DockScreenCheck {
     // can run inside the capture before the image path exists.
     var capturing = false
     var otherWindow: NSWindow?
+    var initialTint: NSColor?
     var folderCount = 0
     var selectedSpace = ""
     // p4checks: the space the dock menu deletes, its neighbour (the space the sidebar and the
@@ -121,6 +122,10 @@ extension Runtime {
         let current = session.queue.sync { session.store?.snapshot(windowId: windowID) }
         guard let current else { return }
         let window = host.window()
+        func tintMatchesInitial() -> Bool {
+            let rendering = container.lookCheckRendering()
+            return check.initialTint != nil && rendering.color == check.initialTint && rendering.alpha == 0.5 && rendering.vibrancy
+        }
         func end(_ name: String, _ ok: Bool) {
             check.report(name, ok)
             if !ok { check.stop(); finishBrowserCheck(ok: false, values: dockCheckDiagnostics(screen: screen)) }
@@ -319,23 +324,25 @@ extension Runtime {
             check.report("minimum_docked", abs(window.contentMinSize.width - (sidebar.bounds.width + 250)) < 0.01)
             browserCheckPhase = 12
         case 12:
-            guard container.spaceTintVisible, !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { return }
-            check.report("tint_initial", true)
-            guard screen else { browserCheckPhase = 8; return }
+            guard container.spaceTintVisible else { return }
+            guard screen else { check.report("tint_initial", true); browserCheckPhase = 8; return }
+            guard CheckWindowWait.keyWindowReady(window.isKeyWindow), window.isMainWindow else { return }
+            check.initialTint = container.lookCheckRendering().color
+            check.report("tint_initial", tintMatchesInitial())
             FileHandle.standardError.write(Data("ararat-trace: dock switch window inactive\n".utf8))
             let other = NSWindow(contentRect: NSRect(x: 50, y: 50, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
             check.otherWindow = other
             other.makeKeyAndOrderFront(nil)
             browserCheckPhase = 7
         case 7:
-            guard !window.isMainWindow else { return }
-            check.report("tint_inactive", container.inactiveSidebarFlatForCheck)
+            guard !window.isMainWindow, check.otherWindow?.isKeyWindow == true else { return }
+            check.report("tint_inactive", tintMatchesInitial())
             FileHandle.standardError.write(Data("ararat-trace: dock switch window active\n".utf8))
             window.makeKeyAndOrderFront(nil)
             browserCheckPhase += 1
         case 8:
-            guard !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { return }
-            if screen { check.report("tint_active", container.spaceTintVisible) }
+            guard !screen || (CheckWindowWait.keyWindowReady(window.isKeyWindow) && window.isMainWindow) else { return }
+            if screen { check.report("tint_active", tintMatchesInitial()) }
             FileHandle.standardError.write(Data("ararat-trace: dock toggle sidebar\n".utf8))
             container.toggleSidebar()
             container.layoutSubtreeIfNeeded()
