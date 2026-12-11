@@ -6,6 +6,8 @@ import Translation
 
 @MainActor
 final class TranslationScreenCheck {
+    static let pageMenuPoint = NSPoint(x: 24, y: 24)
+
     var source = ""
     var target: Locale.Language?
     var fake = false
@@ -85,7 +87,7 @@ extension Runtime {
             check.busy = true
             watchLinkMenu(title: title)
             check.menuDeadline = .now + .seconds(12)
-            sendLinkClick(tab, right: true, command: false, pointFromTop: NSPoint(x: 4, y: 120))
+            sendLinkClick(tab, right: true, command: false, pointFromTop: TranslationScreenCheck.pageMenuPoint)
             browserCheckPhase += 1
             check.busy = false
         }
