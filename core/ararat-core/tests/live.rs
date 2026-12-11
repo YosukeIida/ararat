@@ -7,6 +7,7 @@ use ararat_core::storage::Store;
 
 fn tab(ws: &mut Workspace, id: &str, parent: &str, url: &str) {
     ws.items.insert(id.into(), Item {
+        profile_id: None,
         id: id.into(),
         membership: Membership { parent: Some(parent.into()), order: id.into(), hlc: Default::default(), previous_parent: None },
         title: None,

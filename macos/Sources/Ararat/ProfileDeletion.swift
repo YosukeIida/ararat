@@ -81,6 +81,9 @@ final class ProfileDeletion: ObservableObject {
 
     func confirm(_ preview: ProfileDeletionPreview) throws {
         guard pending == nil else { throw CoreError.Store(message: "Another profile deletion is pending.") }
+        guard try withStore({ $0.logicalProfileId(directory: preview.directory) }) == preview.logicalProfileId else {
+            throw CoreError.Store(message: "The logical profile changed. Confirm deletion again.")
+        }
         try run(PendingProfileDeletion(directory: preview.directory, fallback: preview.fallback), preview: preview)
     }
 
@@ -99,6 +102,20 @@ final class ProfileDeletion: ObservableObject {
             } catch {
                 reportRegistryError(error)
             }
+        }
+        let confirmed = (try? withStore { $0.confirmedProfileDirectories() }) ?? []
+        if !confirmed.isEmpty {
+            var reuseError: Error?
+            engine.reconcileReusedDirectories(confirmed) { [self] reused in
+                do {
+                    try withStore { try $0.reconcileRegularProfiles(directories: [], reused: reused) }
+                    return true
+                } catch {
+                    reuseError = error
+                    return false
+                }
+            }
+            if let reuseError { reportRegistryError(reuseError) }
         }
         guard let pending else { return }
         do {

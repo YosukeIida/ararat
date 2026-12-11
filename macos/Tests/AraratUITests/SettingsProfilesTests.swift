@@ -94,7 +94,7 @@ func profileDeletionConfirmationUsesTheDisplayedPreviewAndDefaultsToCancel() thr
     let window = try #require(controller.window)
     defer { window.contentViewController = nil }
     let states = CurrentValueSubject<SettingsProfileDeletionState, Never>(.idle)
-    let preview = ProfileDeletionPreview(directory: named.directory, fallback: normal.directory, ruleCount: 3)
+    let preview = ProfileDeletionPreview(directory: named.directory, fallback: normal.directory, ruleCount: 3, logicalProfileId: nil)
     var requested: [String] = []
     var confirmed: [ProfileDeletionPreview] = []
     var cancels = 0

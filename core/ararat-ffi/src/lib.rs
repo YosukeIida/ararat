@@ -264,7 +264,19 @@ impl WorkspaceStore {
             workspace.profile_names.get(directory).is_none_or(|current| !current.user_renamed
                 && current != value && explicit_names.contains(directory))
         });
+        let mut next = workspace.clone();
+        let directories = imported.profile_names.keys().cloned()
+            .chain(imported.spaces.iter().map(|space| space.profile.directory().into())).collect();
+        let mut ops = next.register_profile_bindings(directories, false)?;
+        ops.retain(|op| !matches!(op, Op::Put(Record::ProfileName { directory, .. }) if imported.profile_names.contains_key(directory)));
+        let rebound = import::bind_imported_items(&next, &mut imported);
         let live = self.live.lock().unwrap();
+        if imported.items.values().chain(rebound.iter().filter_map(|op| match op {
+            Op::Put(Record::Item(item)) => Some(item), _ => None,
+        })).any(|item| live.live_tab(&item.id).is_some() && workspace.items.get(&item.id)
+            .is_some_and(|before| before.profile_id != item.profile_id)) {
+            return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
+        }
         for item in imported.items.values_mut().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
             imported.last_selected.entry(item.id.clone()).or_insert(now);
             if let Some(current) = workspace.items.get(&item.id).filter(|current| current.lifecycle == Lifecycle::Open)
@@ -275,7 +287,9 @@ impl WorkspaceStore {
             }
         }
         drop(live);
-        let mut ops = imported.to_ops();
+        ops.extend(rebound.into_iter().filter(|op|
+            !matches!(op, Op::Put(Record::Item(item)) if imported.items.contains_key(&item.id))));
+        ops.extend(imported.to_ops());
         let initial_rule_id = ararat_core::storage::INITIAL_MEET_RULE_ID;
         if !report.missing_link_routing && report.link_routing_error.is_none()
             && workspace.routing_rules.contains_key(initial_rule_id)
@@ -283,14 +297,10 @@ impl WorkspaceStore {
         {
             ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
         }
-        for op in &ops {
-            workspace.apply(op);
-        }
-        self.store.write(ops);
-        let view = workspace.clone();
-        drop(workspace);
-        self.store.flush()?;
-        Ok(ImportResult { snapshot: snapshot(view, &window_id), report: report.into(), favicon_profiles })
+        for op in &ops { next.apply(op); }
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
+        Ok(ImportResult { snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
     }
 
     pub fn arc_favicon_backfill(&self, sidebar: String) -> Result<Vec<ArcFaviconProfile>, CoreError> {
@@ -314,14 +324,31 @@ impl WorkspaceStore {
     }
 
     pub fn register_regular_profiles(&self, directories: Vec<String>) -> Result<(), CoreError> {
+        self.reconcile_regular_profiles(directories, Vec::new())
+    }
+
+    pub fn reconcile_regular_profiles(&self, directories: Vec<String>, reused: Vec<String>) -> Result<(), CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.register_profiles(directories);
+        let mut next = workspace.clone();
+        let mut ops = next.register_profile_bindings(directories, false)?;
+        let reused = reused.into_iter().filter(|directory|
+            workspace.profile_deletions.get(directory) == Some(&ProfileDeletionState::Confirmed)).collect();
+        ops.extend(next.register_profile_bindings(reused, true)?);
         if !ops.is_empty() {
-            self.store.write_confirmed(ops.clone())?;
-            for op in &ops { workspace.apply(op); }
+            self.store.write_confirmed(ops)?;
+            *workspace = next;
         }
         Ok(())
+    }
+
+    pub fn logical_profile_id(&self, directory: String) -> Option<Vec<u8>> {
+        self.workspace.lock().unwrap().logical_profile_id(&directory).map(|id| id.0.to_vec())
+    }
+
+    pub fn unresolved_profile_items(&self) -> Vec<String> {
+        if self.private { return Vec::new(); }
+        self.workspace.lock().unwrap().unresolved_profile_items()
     }
 
     pub fn is_regular_profile_registered(&self, directory: String) -> bool {
@@ -334,6 +361,7 @@ impl WorkspaceStore {
         Ok(ProfileDeletionPreview {
             fallback: workspace.deletion_fallback(&directory)?,
             rule_count: workspace.profile_deletion_rule_count(&directory),
+            logical_profile_id: workspace.logical_profile_id(&directory).map(|id| id.0.to_vec()),
             directory,
         })
     }
@@ -341,6 +369,9 @@ impl WorkspaceStore {
     pub fn begin_profile_deletion(&self, preview: ProfileDeletionPreview) -> Result<(), CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
+        if workspace.logical_profile_id(&preview.directory).map(|id| id.0.to_vec()) != preview.logical_profile_id {
+            return Err(CoreError::Edit { message: "The logical profile changed. Confirm deletion again.".into() });
+        }
         let step = ProfileDeletionStep::Begin { fallback: preview.fallback, rule_count: preview.rule_count };
         for op in self.store.delete_profile(preview.directory, step)? { workspace.apply(&op); }
         Ok(())
@@ -354,6 +385,13 @@ impl WorkspaceStore {
 
     pub fn blocked_profile_directories(&self) -> Vec<String> {
         let mut directories: Vec<_> = self.workspace.lock().unwrap().profile_deletions.keys().cloned().collect();
+        directories.sort_unstable();
+        directories
+    }
+
+    pub fn confirmed_profile_directories(&self) -> Vec<String> {
+        let mut directories: Vec<_> = self.workspace.lock().unwrap().profile_deletions.iter()
+            .filter(|(_, state)| **state == ProfileDeletionState::Confirmed).map(|(directory, _)| directory.clone()).collect();
         directories.sort_unstable();
         directories
     }
@@ -643,9 +681,9 @@ impl WorkspaceStore {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
         let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
-            .map(|space| space.profile.clone()).ok_or_else(|| CoreError::Edit { message: "no shown profile".into() })?;
+            .map(|space| space.profile.clone());
         let mut next = workspace.clone();
-        self.store.write_confirmed(next.clear_archive(&profile)?)?;
+        self.store.write_confirmed(next.clear_archive(profile.as_ref())?)?;
         *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
@@ -672,18 +710,27 @@ impl WorkspaceStore {
     pub fn create_space(&self, window_id: String, name: String, space_id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.create_space(&window_id, &name, &space_id)?;
-        self.store.write(ops);
-        self.store.flush()?;
+        let directory = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
+            .map_or("Default", |space| space.profile.directory()).to_owned();
+        let mut next = workspace.clone();
+        let mut ops = next.register_profile_bindings(vec![directory], false)?;
+        ops.extend(next.create_space(&window_id, &name, &space_id)?);
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
     pub fn create_space_in_profile(&self, window_id: String, name: String, space_id: String, directory: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.create_space_in_profile_ops(&name, &space_id, &directory)?;
-        self.store.write_confirmed(ops.clone())?;
-        for op in &ops { workspace.apply(op); }
+        let mut next = workspace.clone();
+        if !next.is_regular_profile(&directory) { return Err(CoreError::Edit { message: "Unknown regular profile.".into() }); }
+        let mut ops = next.register_profile_bindings(vec![directory.clone()], false)?;
+        let space_ops = next.create_space_in_profile_ops(&name, &space_id, &directory)?;
+        for op in &space_ops { next.apply(op); }
+        ops.extend(space_ops);
+        self.store.write_confirmed(ops)?;
+        *workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -1811,6 +1858,7 @@ pub struct ProfileDeletionPreview {
     pub directory: String,
     pub fallback: String,
     pub rule_count: u64,
+    pub logical_profile_id: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -2208,7 +2256,7 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
             *grouped_tabs.entry(group).or_default() += 1;
         }
     }
-    let archive = view.archive().into_iter().filter(|item| view.archive_display_profile(&item.id) == profile).map(|item| {
+    let archive = view.archive().into_iter().filter(|item| view.archive_visible_in(&item.id, profile)).map(|item| {
         let members: Vec<_> = tree.archived_members(&item.id).into_iter()
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
         let (title, url) = match &item.kind {

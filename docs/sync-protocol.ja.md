@@ -121,6 +121,8 @@ spaceとitemでは並行する値より明示的な削除を優先する．す�
 
 ローカルで削除が進行している間はChromiumのディレクトリの利用を止める．削除に成功したときは，ローカルの後処理と同じトランザクションで削除完了を記録する．ディレクトリの登録解除後に取り消した場合は，端末内の利用停止だけが残る．同期する削除レコードは削除完了から生成する．削除レコードを受信した端末は，共有項目の表示とArchiveの表示先を更新する．Chromiumのディレクトリの消去には端末側の確認が要る．
 
+既存ストアの項目には，Archiveに記録された所有プロファイル，使用中の項目が属するspace，または候補が一つに定まる過去のルートから論理IDを割り当てる．所有者が定まらない項目は端末内に保持し，初回のプレビューにIDを表示して，所有者を指定するか同期対象から除外する．削除済みの論理IDは，Chromiumがディレクトリの再利用を確認した後も削除済みとする．表示先のプロファイルにspaceがなければ，端末のワークスペースのArchiveから項目を参照できるようにする．
+
 itemの競合で選ばれた値が本文，所属，明示的な状態を決める．修復後のツリーと利用時刻の判定で表示先を求める．同期上の状態はエンジンのロード状態と独立している．
 
 | 種類 | キーと送信する本文 |
@@ -264,7 +266,7 @@ Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロ
 | [`ed25519-dalek` 2.2.0](https://docs.rs/crate/ed25519-dalek/2.2.0/source/Cargo.toml.orig) | Ed25519鍵生成，署名，厳密な検証 | BSD-3-Clause |
 | [`hpke` 0.13.0](https://docs.rs/crate/hpke/0.13.0/source/Cargo.toml.orig) | X25519/HKDF-SHA256/ChaCha20-Poly1305による端末への鍵配送 | MIT OR Apache-2.0 |
 | [`opaque-ke` 5.0.0-pre.0](https://docs.rs/opaque-ke/5.0.0-pre.0/opaque_ke/)，[`argon2` 0.6.0](https://docs.rs/crate/argon2/0.6.0) | RFC 9807 OPAQUE-3DHとArgon2id KSF | MIT OR Apache-2.0 |
-| [`getrandom` 0.3.4](https://docs.rs/crate/getrandom/0.3.4/source/Cargo.toml.orig)，[`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OSの乱数と一時的な秘密値の消去 | MIT OR Apache-2.0 |
+| [`getrandom` 0.4.3](https://docs.rs/crate/getrandom/0.4.3)，[`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OSの乱数と一時的な秘密値の消去 | MIT OR Apache-2.0 |
 | [`ciborium` 0.2.2](https://docs.rs/crate/ciborium/0.2.2/source/Cargo.toml) | CBOR．決定的な部分集合をプロトコルで検証する． | Apache-2.0 |
 
 各ライセンスはGPL-3.0と組み合わせられる．デュアルライセンスはMITを選び，求められる通知を同梱する．OPAQUEのプレリリース版はRUSTSEC-2026-0387の対象となったRustCryptoの依存経路を更新している．実装のlockfileを固定する前に，依存グラフのライセンスと脆弱性情報を確認し，HPKEではX25519に必要な機能に限定する．OPAQUEの選定構成でRFCのベクトルと照合し，Cloudflare Web CryptoとRustの厳密なEd25519検証で受理範囲が一致することを確かめる． [OPAQUEの依存更新](https://github.com/meta/opaque-ke#rustcrypto-api-migration)，[RustSecアドバイザリ](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)

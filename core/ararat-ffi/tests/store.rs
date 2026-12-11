@@ -8,6 +8,76 @@ use rusqlite::Connection;
 const FIXTURE: &str = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
 
 #[test]
+fn logical_profile_ids_survive_registration_and_reopen_but_change_on_directory_reuse() {
+    use ararat_core::model::ProfileId;
+    let path = fresh_db("logical-profile-reuse");
+    let first = WorkspaceStore::open(path.display().to_string()).unwrap();
+    let second = WorkspaceStore::open(fresh_db("logical-profile-other-store").display().to_string()).unwrap();
+    for store in [&first, &second] {
+        store.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
+        assert!(store.unresolved_profile_items().is_empty());
+    }
+    let original = first.logical_profile_id("Default".into()).unwrap();
+    assert_eq!(original.len(), 16);
+    assert_ne!(original, second.logical_profile_id("Default".into()).unwrap());
+    first.rename_profile("w".into(), "Default".into(), "Personal".into()).unwrap();
+    first.register_regular_profiles(vec!["Default".into(), "Default".into()]).unwrap();
+    drop(first);
+
+    let first = WorkspaceStore::open(path.display().to_string()).unwrap();
+    assert_eq!(first.logical_profile_id("Default".into()), Some(original.clone()));
+    first.live_delete_space("w".into(), "space-work".into()).unwrap();
+    let old_preview = first.preview_profile_deletion("Default".into()).unwrap();
+    first.begin_profile_deletion(old_preview.clone()).unwrap();
+    first.finish_profile_deletion("Default".into()).unwrap();
+    first.register_regular_profiles(vec!["Default".into()]).unwrap();
+    assert_eq!(first.logical_profile_id("Default".into()), None);
+    first.reconcile_regular_profiles(vec![], vec!["Default".into()]).unwrap();
+    let replacement = first.logical_profile_id("Default".into()).unwrap();
+    assert_ne!(replacement, original);
+    assert!(first.begin_profile_deletion(old_preview).is_err());
+    assert!(first.pending_profile_deletion().is_none());
+    let original = ProfileId(original.try_into().unwrap());
+    let replacement = ProfileId(replacement.try_into().unwrap());
+    first.create_space_in_profile("w".into(), "New Default".into(), "new-default".into(), "Default".into()).unwrap();
+    first.show_space("w".into(), "new-default".into()).unwrap();
+    let created = first.create_tab("w".into(), "https://new-default.example/".into()).unwrap().selected_id.unwrap();
+    let disk = Store::open(&path).unwrap().1;
+    assert!(disk.retired_profiles.contains(&original));
+    assert_eq!(disk.items[&created].profile_id, Some(replacement));
+    for id in ["split-1", "tab-a", "tab-b"] { assert_eq!(disk.items[id].profile_id, Some(original)); }
+
+    let shown_profile = disk.archive_display_profile("split-1").unwrap();
+    let space = disk.spaces.iter().find(|space| space.profile == shown_profile).unwrap();
+    first.show_space("w".into(), space.id.clone()).unwrap();
+    assert!(first.snapshot("w".into()).archive.iter().any(|entry| entry.id == "split-1"));
+    first.restore_item("w".into(), "split-1".into()).unwrap();
+    let disk = Store::open(&path).unwrap().1;
+    let restored = disk.logical_profile_id(shown_profile.directory());
+    for id in ["split-1", "tab-a", "tab-b"] { assert_eq!(disk.items[id].profile_id, restored); }
+}
+
+#[test]
+fn arc_space_rebind_updates_live_and_archived_descendants_in_one_install() {
+    let path = fresh_db("logical-profile-arc-rebind");
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    store.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
+    store.archive_item("w".into(), "split-1".into()).unwrap();
+    let rebound = FIXTURE.replacen("\"profile\": { \"default\": true }",
+        "\"profile\": { \"custom\": { \"_0\": { \"directoryBasename\": \"Profile 1\" } } }", 1)
+        .replace("pin-work", "pin-rebound");
+    store.import_arc_sidebar("w".into(), rebound, None, None, None, None, None).unwrap();
+    let disk = Store::open(&path).unwrap().1;
+    let new_owner = disk.logical_profile_id("Profile 1");
+    assert!(new_owner.is_some());
+    for id in ["split-1", "tab-a", "tab-b", "tab-spec", "pin-rebound"] { assert_eq!(disk.items[id].profile_id, new_owner); }
+    assert_eq!(disk.items["split-1"].membership.parent.as_deref(), Some("pin-rebound"));
+    assert_eq!(disk.items["split-1"].lifecycle, ararat_core::model::Lifecycle::Archived);
+    assert_eq!(disk.items["tab-spec"].lifecycle, ararat_core::model::Lifecycle::Unloaded);
+    assert!(store.snapshot("w".into()).archive.iter().any(|item| item.id == "split-1" && item.tab_count == 2));
+}
+
+#[test]
 fn web_store_extension_observations_cannot_recreate_a_deleted_or_forbidden_profile_record() {
     use ararat_ffi::{ObservedExtension, WebStoreExtension};
     let path = fresh_db("extension-profile-deletion");
@@ -489,7 +559,8 @@ fn store_failures_cross_the_ffi_boundary() {
     assert!(matches!(store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None), Err(CoreError::Store { .. })));
     assert!(store.last_error().is_some());
     blocker.execute_batch("ROLLBACK").unwrap();
-    store.flush().unwrap();
+    assert!(store.snapshot("test".into()).spaces.is_empty());
+    store.import_arc_sidebar("test".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
     assert_eq!(store.last_error(), None);
 }
 

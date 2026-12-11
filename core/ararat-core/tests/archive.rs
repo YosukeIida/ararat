@@ -1,6 +1,6 @@
 mod fixtures;
 
-use ararat_core::{model::{ItemKind, Lifecycle, Op, Profile, Record, SidebarTree}, storage::{ProfileDeletionStep, Store}};
+use ararat_core::{model::{ItemKind, Kind, Lifecycle, Op, Profile, ProfileId, Record, SidebarTree}, storage::{ProfileDeletionStep, Store}};
 
 fn workspace() -> ararat_core::model::Workspace {
     let mut ws = fixtures::arc_workspace_with_open_tabs();
@@ -230,12 +230,12 @@ fn clear_archive_deletes_whole_groups_only_in_the_requested_profile_and_replays(
     let profile = ws.archive_profile("split-1").unwrap().clone();
     ws.items.get_mut("tab-mail").unwrap().archive.as_mut().unwrap().profile = ararat_core::model::Profile::Named("other".into());
     let mut replay = ws.clone();
-    let ops = ws.clear_archive(&profile).unwrap();
+    let ops = ws.clear_archive(Some(&profile)).unwrap();
     for op in &ops { replay.apply(op); }
     assert_eq!(ws, replay);
     for id in ["split-1", "tab-a", "tab-b"] { assert!(!ws.items.contains_key(id)); }
     assert_eq!(ws.archive().iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["tab-mail"]);
-    assert!(ws.clear_archive(&profile).unwrap().is_empty());
+    assert!(ws.clear_archive(Some(&profile)).unwrap().is_empty());
 }
 
 #[test]
@@ -275,14 +275,14 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
     let (_, mut reopened) = Store::open(&path).unwrap();
     assert_eq!(reopened.items, ws.items);
     assert_eq!(reopened.archive_profile("split-1"), Some(&Profile::Default));
-    assert_eq!(reopened.archive_display_profile("split-1"), Some(&survivor));
+    assert_eq!(reopened.archive_display_profile("split-1"), Some(survivor.clone()));
     assert_eq!(reopened.archive().iter().filter(|item| item.archive.as_ref().unwrap().group.as_deref() == Some("split-1"))
         .map(|item| item.id.as_str()).collect::<Vec<_>>(), ["split-1"]);
     assert_eq!(SidebarTree::new(&reopened).archived_members("split-1").iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
         ["tab-a", "inner", "tab-b", "third"]);
 
     let mut cleared = reopened.clone();
-    cleared.clear_archive(&survivor).unwrap();
+    cleared.clear_archive(Some(&survivor)).unwrap();
     assert!(cleared.history_purges.is_empty());
     for id in ["split-1", "tab-a", "inner", "tab-b", "third"] { assert!(!cleared.items.contains_key(id)); }
 
@@ -292,6 +292,30 @@ fn confirmed_profile_deletion_keeps_a_nested_split_in_the_surviving_archive() {
         assert_eq!(reopened.items[id].lifecycle, Lifecycle::Open);
         assert_eq!(reopened.items[id].membership, ws.items[id].membership);
     }
+}
+
+#[test]
+fn retired_items_use_the_smallest_logical_profile_and_a_local_rescue_view() {
+    let mut ws = split_workspace();
+    for op in ws.register_profiles(["No space".into()]) { ws.apply(&op); }
+    for (directory, byte) in [("Default", 3), ("Profile 1", 2), ("No space", 1)] {
+        let op = ws.bind_profile(directory, ProfileId([byte; 16])).unwrap();
+        ws.apply(&op);
+    }
+    ws.items.get_mut("tab-a").unwrap().profile_id = Some(ProfileId([3; 16]));
+    ws.archive_item("tab-a").unwrap();
+    ws.delete_space("space-work").unwrap();
+    ws.apply(&Op::Put(Record::RetiredProfile(ProfileId([3; 16]))));
+    let named = Profile::Named("Profile 1".into());
+    assert_eq!(ws.archive_display_profile("tab-a"), Some(Profile::Named("No space".into())));
+    assert!(ws.archive_visible_in("tab-a", Some(&named)));
+
+    ws.apply(&Op::Put(Record::RetiredProfile(ProfileId([1; 16]))));
+    assert_eq!(ws.archive_display_profile("tab-a"), Some(named));
+    ws.apply(&Op::Put(Record::RetiredProfile(ProfileId([2; 16]))));
+    ws.apply(&Op::Delete(Kind::Space, "space-home".into()));
+    assert!(ws.archive_visible_in("tab-a", None));
+    assert_eq!(ws.items["tab-a"].profile_id, Some(ProfileId([3; 16])));
 }
 
 #[test]

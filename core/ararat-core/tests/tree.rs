@@ -126,6 +126,7 @@ fn random_damage_always_repairs_to_a_valid_tree() {
     for i in 0..40 {
         let id = format!("t{i}");
         let tab = Item {
+            profile_id: None,
             id: id.clone(),
             membership: Membership {
                 parent: Some("today-work".into()),

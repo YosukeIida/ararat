@@ -20,7 +20,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS records (
     body TEXT NOT NULL,
     PRIMARY KEY (kind, id)
 ) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS profile_binding_id ON records(body) WHERE kind = 'profile_binding';
 CREATE TABLE IF NOT EXISTS journal (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -89,7 +90,7 @@ impl Store {
         let mut conn = Connection::open(path)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
-        if !matches!(version, 2 | SCHEMA_VERSION) && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into())); }
+        if !matches!(version, 2..=SCHEMA_VERSION) && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into())); }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if mode != "wal" {
             return Err(StoreError(format!("journal_mode is {mode}, not wal")));
@@ -129,6 +130,10 @@ impl Store {
                         .filter_map(|d| d.little_window_profile()).map(|p| p.directory()))
                     .chain(ws.items.values().filter_map(|i| i.archive.as_ref().map(|a| a.profile.directory())));
                 write_ops(&tx, &ws.register_profiles(directories.map(str::to_owned)))?;
+                if current_version != 0 || browser_shortcut.is_some() {
+                    let ops = crate::profile_deletion::backfill_profile_ownership(&tx, load(&tx)?)?;
+                    write_ops(&tx, &ops)?;
+                }
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             tx.commit()?;
@@ -331,15 +336,25 @@ fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op]) -> Result<(), StoreErro
         let mut delete = tx.prepare_cached("DELETE FROM records WHERE kind = ?1 AND id = ?2")?;
         let mut journal = tx.prepare_cached("INSERT INTO journal (kind, id, body) VALUES (?1, ?2, ?3)")?;
         for op in ops {
+            if matches!(op, Op::Delete(Kind::RetiredProfile, _)) {
+                return Err(StoreError("A logical profile retirement is permanent.".into()));
+            }
             let (kind, id, body) = match op {
                 Op::Put(record) => (record.kind(), record.id(), Some(record.body())),
                 Op::Delete(kind, id) => (*kind, id.clone(), None),
             };
+            if kind == Kind::ProfileBinding && let Some(body) = &body {
+                let conflicts: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE
+                    (kind='profile_binding' AND ((id=?1 AND body<>?2) OR (id<>?1 AND body=?2)))
+                    OR (kind='retired_profile' AND id=?2))",
+                    params![id, body], |row| row.get(0))?;
+                if conflicts { return Err(StoreError("The logical profile or directory cannot be rebound.".into())); }
+            }
             match &body {
                 Some(body) => put.execute(params![kind.as_str(), id, body])?,
                 None => delete.execute(params![kind.as_str(), id])?,
             };
-            if !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion) {
+            if !matches!(kind, Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice | Kind::DownloadDevice | Kind::LastSelected | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion | Kind::ProfileBinding | Kind::RetiredProfile) {
                 journal.execute(params![kind.as_str(), id, body])?;
             }
         }

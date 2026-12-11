@@ -815,6 +815,7 @@ fn put_profiled_spaces(workspace: &mut Workspace) {
         })));
         for root in [format!("pin-{id}"), format!("today-{id}"), format!("{id}:favorites")] {
             workspace.apply(&Op::Put(Record::Item(Item {
+                profile_id: None,
                 id: root, membership: Membership { parent: None, order: "a".into(), hlc: Default::default(), previous_parent: None },
                 title: None, kind: ItemKind::Container, lifecycle: Lifecycle::Open, lifecycle_changed_at: 0, archive: None,
             })));
@@ -822,6 +823,7 @@ fn put_profiled_spaces(workspace: &mut Workspace) {
     }
     for (id, parent) in [("tab-p1a", "today-space-p1a"), ("tab-p1b", "today-space-p1b"), ("tab-d", "today-space-d")] {
         workspace.apply(&Op::Put(Record::Item(Item {
+            profile_id: None,
             id: id.into(), membership: Membership { parent: Some(parent.into()), order: "a".into(), hlc: Default::default(), previous_parent: None },
             title: None, kind: ItemKind::Tab { url: format!("https://{id}.example"), saved_title: None },
             lifecycle: Lifecycle::Open, lifecycle_changed_at: 0, archive: None,
@@ -839,6 +841,8 @@ fn put_profiled_spaces(workspace: &mut Workspace) {
 #[test]
 fn a_cross_profile_destination_is_refused_on_edit_and_matches_are_kept() {
     let (mut workspace, _) = arc_sidebar(SIDEBAR, None, None, None, None, None).unwrap();
+    workspace.register_profile_bindings(vec!["Default".into(), "Profile 1".into()], false).unwrap();
+    assert_ne!(workspace.logical_profile_id("Default"), workspace.logical_profile_id("Profile 1"));
     // space-work rides in the default profile, space-home in the named "Profile 1".
     let named_rule = Rule { id: "named-by-home".into(), conditions: vec![contains("home.example")],
         destination: space("space-home"), profile: Profile::Named("Profile 1".into()) };

@@ -98,7 +98,7 @@ impl Workspace {
         };
         let pane = next.fresh_id();
         let tab = crate::model::Item {
-            id: pane.clone(), title: None,
+            id: pane.clone(), profile_id: next.items[&split].profile_id, title: None,
             kind: ItemKind::Tab { url: NEW_TAB_PAGE.into(), saved_title: None },
             lifecycle: Lifecycle::Open, lifecycle_changed_at: now, archive: None,
             membership: crate::model::Membership {
@@ -223,7 +223,7 @@ impl Workspace {
         let parent = row.membership.parent.clone()
             .ok_or_else(|| EditError(format!("item {id} is not in a workspace list")))?;
         let mut ops = vec![Op::Put(Record::Item(crate::model::Item {
-            id: split.into(), title: None,
+            id: split.into(), profile_id: row.profile_id, title: None,
             kind: ItemKind::Split { orientation: crate::model::Orientation::Horizontal, width_factors: Vec::new() },
             lifecycle: Lifecycle::Open, lifecycle_changed_at: now, archive: None,
             membership: crate::model::Membership {
@@ -625,7 +625,7 @@ impl Workspace {
             .map(|(_, i, _)| i.clone()).collect();
         let (order, mut ops) = self.item_order(container, index, &selected)?;
         let folder = crate::model::Item {
-            id: id.into(), title: Some(name.into()), kind: ItemKind::Folder, lifecycle: Lifecycle::Open,
+            id: id.into(), profile_id: self.logical_profile_id(space.profile.directory()), title: Some(name.into()), kind: ItemKind::Folder, lifecycle: Lifecycle::Open,
             lifecycle_changed_at: self.lifecycle_time(), archive: None, membership: crate::model::Membership {
                 parent: Some(container.into()), previous_parent: Some(root.into()), hlc: Default::default(),
                 order,
@@ -665,8 +665,9 @@ impl Workspace {
     pub fn create_tab(&mut self, window: &str, url: &str) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
         let space_id = self.shown_space(window).ok_or_else(|| EditError("no space to create a tab in".into()))?.to_owned();
-        let today = self.spaces.iter().find(|space| space.id == space_id).map(|space| space.today.clone())
+        let space = self.spaces.iter().find(|space| space.id == space_id)
             .ok_or_else(|| EditError("no space to create a tab in".into()))?;
+        let today = space.today.clone();
         let id = loop {
             use std::hash::BuildHasher;
             let random = std::collections::hash_map::RandomState::new();
@@ -677,6 +678,7 @@ impl Workspace {
         let now = self.lifecycle_time();
         let item = crate::model::Item {
             id: id.clone(),
+            profile_id: self.logical_profile_id(space.profile.directory()),
             membership: crate::model::Membership { parent: Some(today), previous_parent: None, hlc: Default::default(), order },
             title: None,
             kind: ItemKind::Tab { url: url.into(), saved_title: None },
@@ -886,9 +888,12 @@ impl Workspace {
             id: id.into(), order: crate::order::key_between(self.spaces.last().map(|space| space.order.as_str()), None),
             title: name.into(), profile, icon: None, look: None, pinned: pinned.clone(), today: today.clone(), favorites: favorites.clone(),
         };
+        let owner = self.logical_profile_id(space.profile.directory());
         let mut ops = vec![Op::Put(Record::Space(space))];
         for id in [pinned, today].into_iter().chain(favorites) {
-            ops.push(Op::Put(Record::Item(crate::model::Item::container(id, changed_at))));
+            let mut root = crate::model::Item::container(id, changed_at);
+            root.profile_id = owner;
+            ops.push(Op::Put(Record::Item(root)));
         }
         Ok(ops)
     }
@@ -978,7 +983,7 @@ impl Workspace {
     pub fn archive(&self) -> Vec<&crate::model::Item> {
         let mut items: Vec<_> = self.items.values().filter(|item|
             matches!(item.lifecycle, Lifecycle::Closed | Lifecycle::Archived)
-            && (!self.item_profile_is_blocked(&item.id) || self.archive_display_profile(&item.id).is_some())
+            && (!self.item_profile_is_blocked(&item.id) || self.item_profile_is_retired(&item.id))
             && (matches!(item.kind, ItemKind::Tab { .. }) || item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(item.id.as_str())))
             && !item.archive.as_ref().and_then(|info| info.group.as_ref()).is_some_and(|group| group != &item.id
                 && self.items.get(group).is_some_and(|root| matches!(root.lifecycle, Lifecycle::Closed | Lifecycle::Archived)))).collect();
@@ -999,7 +1004,7 @@ impl Workspace {
             .and_then(|id| self.spaces.iter().find(|space| space.id == id))
             .ok_or_else(|| EditError("no space for Little Window profile".into()))?;
         let item = crate::model::Item {
-            id: self.fresh_id(), title: None,
+            id: self.fresh_id(), profile_id: self.logical_profile_id(profile.directory()), title: None,
             membership: crate::model::Membership { parent: Some(space.today.clone()), previous_parent: None,
                 order: crate::order::key_between(None, self.children(&space.today).first().map(|item| item.membership.order.as_str())), hlc: Default::default() },
             kind: ItemKind::Tab { url: url.into(), saved_title: (!title.is_empty()).then(|| title.into()) },
@@ -1014,22 +1019,48 @@ impl Workspace {
             .or_else(|| self.item_profile(id)).or_else(|| self.history_profiles.get(id))
     }
 
-    pub fn archive_display_profile(&self, id: &str) -> Option<&Profile> {
-        let owner = self.archive_profile(id)?;
-        match self.profile_deletions.get(owner.directory()) {
-            None => Some(owner),
-            Some(ProfileDeletionState::Confirmed) => self.spaces.iter()
-                .find(|space| self.is_regular_profile(space.profile.directory())).map(|space| &space.profile),
-            Some(_) => None,
+    fn item_profile_is_retired(&self, id: &str) -> bool {
+        match self.items.get(id).and_then(|item| item.profile_id) {
+            Some(owner) => self.retired_profiles.contains(&owner),
+            None => self.archive_profile(id).is_some_and(|profile|
+                self.profile_deletions.get(profile.directory()) == Some(&ProfileDeletionState::Confirmed)),
         }
     }
 
-    pub fn item_profile_is_blocked(&self, id: &str) -> bool {
-        !self.profile_deletions.is_empty() && self.archive_profile(id).is_some_and(|p| self.profile_deletions.contains_key(p.directory()))
+    pub fn archive_display_profile(&self, id: &str) -> Option<Profile> {
+        if self.item_profile_is_retired(id) {
+            return self.profile_bindings.iter().filter(|(directory, _)| self.is_regular_profile(directory))
+                .min_by_key(|(_, id)| *id).map(|(directory, _)| Profile::from_directory(directory))
+                .or_else(|| self.spaces.iter().find(|space| self.is_regular_profile(space.profile.directory()))
+                    .map(|space| space.profile.clone()));
+        }
+        if self.item_profile_is_blocked(id) { return None; }
+        if let Some(directory) = self.items.get(id).and_then(|item| self.bound_directory(item.profile_id?)) {
+            return Some(Profile::from_directory(directory));
+        }
+        self.archive_profile(id).cloned()
     }
 
-    pub fn clear_archive(&mut self, profile: &Profile) -> Result<Vec<Op>, EditError> {
-        let ids: Vec<_> = self.archive().into_iter().filter(|item| self.archive_display_profile(&item.id) == Some(profile))
+    pub fn archive_visible_in(&self, id: &str, profile: Option<&Profile>) -> bool {
+        let display = self.archive_display_profile(id);
+        if (display.is_none() || self.item_profile_is_retired(id))
+            && !self.spaces.iter().any(|space| Some(&space.profile) == display.as_ref()) {
+            return self.spaces.iter().find(|space| self.is_regular_profile(space.profile.directory()))
+                .or_else(|| self.spaces.first()).map(|space| &space.profile) == profile;
+        }
+        display.as_ref() == profile
+    }
+
+    pub fn item_profile_is_blocked(&self, id: &str) -> bool {
+        match self.items.get(id).and_then(|item| item.profile_id) {
+            Some(owner) => self.retired_profiles.contains(&owner) || self.bound_directory(owner)
+                .is_none_or(|directory| self.profile_deletions.contains_key(directory)),
+            None => !self.profile_deletions.is_empty() && self.archive_profile(id).is_some_and(|p| self.profile_deletions.contains_key(p.directory())),
+        }
+    }
+
+    pub fn clear_archive(&mut self, profile: Option<&Profile>) -> Result<Vec<Op>, EditError> {
+        let ids: Vec<_> = self.archive().into_iter().filter(|item| self.archive_visible_in(&item.id, profile))
             .map(|item| item.id.clone()).collect();
         let mut ops = Vec::new();
         for id in ids { ops.extend(self.delete_archive_item(&id)?); }
@@ -1085,8 +1116,9 @@ impl Workspace {
         let stranded = self.item_profile_is_blocked(id);
         let space = if stranded {
             let profile = self.archive_display_profile(id);
-            shown.filter(|space| Some(&space.profile) == profile)
-                .or_else(|| self.spaces.iter().find(|space| Some(&space.profile) == profile))
+            shown.filter(|space| Some(&space.profile) == profile.as_ref())
+                .or_else(|| self.spaces.iter().find(|space| Some(&space.profile) == profile.as_ref()))
+                .or_else(|| shown.filter(|space| self.is_regular_profile(space.profile.directory())))
         } else {
             self.space_of(id).or(shown)
         }.ok_or_else(|| EditError("no space to restore into".into()))?;
@@ -1102,6 +1134,9 @@ impl Workspace {
             item.membership.order = crate::order::key_between(None, self.children(&space.today).first().map(|item| item.membership.order.as_str()));
             item.membership.previous_parent = item.membership.parent.replace(space.today.clone());
         }
+        let former_profile_id = item.profile_id;
+        let new_profile = space.profile.clone();
+        self.set_item_profile(&mut item, &new_profile);
         item.lifecycle = Lifecycle::Open;
         item.archive = None;
         item.lifecycle_changed_at = self.lifecycle_time();
@@ -1112,12 +1147,20 @@ impl Workspace {
         self.set_shown_space(&mut state, &space_id);
         state.select(Some(id.into()));
         state.changed_at = item.lifecycle_changed_at;
-        for member in self.items.values().filter(|member| member.id != id
-            && member.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(id))) {
+        let descendants: HashSet<_> = if former_profile_id != item.profile_id {
+            self.outline_entries(id).into_iter().map(|(_, item, _)| item.id.as_str()).collect()
+        } else { HashSet::new() };
+        for member in self.items.values().filter(|member| member.id != id) {
+            let grouped = member.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(id));
+            let rebind = descendants.contains(member.id.as_str()) && member.profile_id == former_profile_id;
+            if !grouped && !rebind { continue; }
             let mut member = member.clone();
-            member.lifecycle = Lifecycle::Open;
-            member.lifecycle_changed_at = item.lifecycle_changed_at;
-            member.archive = None;
+            self.set_item_profile(&mut member, &new_profile);
+            if grouped {
+                member.lifecycle = Lifecycle::Open;
+                member.lifecycle_changed_at = item.lifecycle_changed_at;
+                member.archive = None;
+            }
             ops.push(Op::Put(Record::Item(member)));
         }
         ops.push(Op::Put(Record::Item(item)));
@@ -1460,15 +1503,18 @@ impl Workspace {
         ]).collect()
     }
 
-    pub(crate) fn list_for(&self, id: &str) -> Option<(&str, bool)> {
+    pub(crate) fn item_root(&self, id: &str) -> Option<&str> {
         let mut item = self.items.get(id)?;
         for _ in 0..self.items.len() {
             let Some(parent) = &item.membership.parent else { break };
             item = self.items.get(parent)?;
         }
-        if item.membership.parent.is_some() { return None; }
-        self.spaces.iter().find(|space| space.owns_root(&item.id))
-            .map(|space| (item.id.as_str(), space.today == item.id))
+        item.membership.parent.is_none().then_some(item.id.as_str())
+    }
+
+    pub(crate) fn list_for(&self, id: &str) -> Option<(&str, bool)> {
+        let root = self.item_root(id)?;
+        self.spaces.iter().find(|space| space.owns_root(root)).map(|space| (root, space.today == root))
     }
 
     // The selection's own test for "does this row belong to the space the window shows",

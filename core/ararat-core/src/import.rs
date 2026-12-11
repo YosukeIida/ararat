@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::model::{Appearance, Hlc, Id, Item, ItemKind, Lifecycle, Look, LookColor, Membership, Orientation, Profile, ProfileName, Space, Workspace};
+use crate::model::{Appearance, Hlc, Id, Item, ItemKind, Lifecycle, Look, LookColor, Membership, Op, Orientation, Profile, ProfileName, Record, Space, Workspace};
 use crate::order::key_between;
 use crate::routing::{Destination, MatchStyle, Rule, Routing, SpaceTarget, UrlCondition};
 
@@ -320,6 +320,36 @@ pub fn space_favicon_pages<'a>(workspace: &'a Workspace, space: &Space) -> Vec<&
         }).collect()
 }
 
+pub fn bind_imported_items(current: &Workspace, imported: &mut Workspace) -> Vec<Op> {
+    let owners: Vec<_> = imported.items.keys().filter_map(|id|
+        imported.space_of(id).map(|space| (id.clone(), space.profile.clone()))).collect();
+    for (id, profile) in owners {
+        current.set_item_profile(imported.items.get_mut(&id).unwrap(), &profile);
+    }
+    let rebinds: HashMap<_, _> = imported.spaces.iter().filter_map(|space| {
+        let former = current.spaces.iter().find(|old| old.id == space.id && old.profile != space.profile)?;
+        Some((former.id.as_str(), (former, space)))
+    }).collect();
+    current.items.values().filter_map(|item| {
+        let (former, destination) = rebinds.get(current.space_of(&item.id)?.id.as_str())?;
+        let matches_owner = item.profile_id.map_or_else(|| current.archive_profile(&item.id) == Some(&former.profile),
+            |owner| current.logical_profile_id(former.profile.directory()) == Some(owner));
+        if !matches_owner { return None; }
+        let mut moved = item.clone();
+        current.set_item_profile(&mut moved, &destination.profile);
+        let roots = [(&former.pinned, &destination.pinned), (&former.today, &destination.today)];
+        for parent in [&mut moved.membership.parent, &mut moved.membership.previous_parent] {
+            if let Some((_, new)) = roots.iter().find(|(old, _)| parent.as_ref() == Some(*old)) {
+                *parent = Some((*new).clone());
+            }
+        }
+        if matches!(moved.lifecycle, Lifecycle::Closed | Lifecycle::Archived) && imported.items.contains_key(&moved.id) {
+            imported.items.insert(moved.id.clone(), moved.clone());
+        }
+        Some(Op::Put(Record::Item(moved)))
+    }).collect()
+}
+
 fn arc_date(value: &Value, now: u64) -> Option<u64> {
     let millis = (value.as_f64()? + 978_307_200.0) * 1_000.0;
     (millis.is_finite() && millis >= 0.0 && millis <= now as f64 && millis < u64::MAX as f64)
@@ -423,6 +453,7 @@ fn item(id: String, obj: &Value, order: String) -> Result<Option<Item>> {
     };
     let lifecycle = if matches!(kind, ItemKind::Tab { .. }) { Lifecycle::Unloaded } else { Lifecycle::Open };
     Ok(Some(Item {
+        profile_id: None,
         membership: Membership {
             parent: obj["parentID"].as_str().map(str::to_string),
             order,

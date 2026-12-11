@@ -3,11 +3,72 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::Transaction;
 
 use crate::edit::EditError;
-use crate::model::{Id, Kind, Op, Profile, ProfileDeletionState, ProfileName, Record, Space, Workspace, profile_id};
+use crate::model::{Id, Item, ItemKind, Kind, Op, Profile, ProfileDeletionState, ProfileId, ProfileName, Record, Space, Workspace, profile_id};
 use crate::routing::{Destination, SpaceTarget};
 use crate::storage::StoreError;
 
 impl Workspace {
+    pub fn logical_profile_id(&self, directory: &str) -> Option<ProfileId> {
+        self.profile_bindings.get(directory).copied()
+    }
+
+    pub fn bound_directory(&self, id: ProfileId) -> Option<&str> {
+        self.profile_bindings.iter().find_map(|(directory, bound)| (*bound == id).then_some(directory.as_str()))
+    }
+
+    pub fn bind_profile(&self, directory: &str, id: ProfileId) -> Result<Op, EditError> {
+        if self.is_private() || !self.is_regular_profile(directory) || self.retired_profiles.contains(&id) {
+            return Err(EditError("The profile binding is unavailable.".into()));
+        }
+        if self.bound_directory(id).is_some_and(|bound| bound != directory)
+            || self.logical_profile_id(directory).is_some_and(|current| current != id) {
+            return Err(EditError("A logical profile and directory can have only one binding.".into()));
+        }
+        Ok(Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id: id }))
+    }
+
+    pub(crate) fn fresh_profile_id(&self) -> Result<ProfileId, EditError> {
+        loop {
+            let mut bytes = [0; 16];
+            getrandom::fill(&mut bytes).map_err(|error| EditError(format!("Could not generate a profile ID: {error}")))?;
+            let id = ProfileId(bytes);
+            if self.bound_directory(id).is_none() && !self.retired_profiles.contains(&id) { return Ok(id); }
+        }
+    }
+
+    pub fn register_profile_bindings(&mut self, directories: Vec<String>, verified_reuse: bool) -> Result<Vec<Op>, EditError> {
+        let mut ops = Vec::new();
+        for directory in directories.into_iter().filter(|directory| Profile::regular_directory(directory)) {
+            if verified_reuse && self.profile_deletions.get(&directory) == Some(&ProfileDeletionState::Confirmed) {
+                let op = Op::Delete(Kind::ProfileDeletion, directory.clone());
+                self.apply(&op);
+                ops.push(op);
+            }
+            for op in self.register_profiles([directory.clone()]) {
+                self.apply(&op);
+                ops.push(op);
+            }
+            if self.is_regular_profile(&directory) && self.logical_profile_id(&directory).is_none() {
+                let op = self.bind_profile(&directory, self.fresh_profile_id()?)?;
+                self.apply(&op);
+                ops.push(op);
+            }
+        }
+        Ok(ops)
+    }
+
+    pub fn unresolved_profile_items(&self) -> Vec<Id> {
+        let mut items: Vec<_> = self.items.values().filter(|item| item.profile_id.is_none()
+            && !matches!(item.kind, ItemKind::Container)).map(|item| item.id.clone()).collect();
+        items.sort();
+        items
+    }
+
+    pub fn set_item_profile(&self, item: &mut Item, profile: &Profile) {
+        item.profile_id = self.logical_profile_id(profile.directory());
+        if let Some(archive) = &mut item.archive { archive.profile = profile.clone(); }
+    }
+
     pub fn register_profiles(&self, directories: impl IntoIterator<Item = String>) -> Vec<Op> {
         let mut seen = HashSet::new();
         directories.into_iter().filter(|id| Profile::regular_directory(id)
@@ -61,7 +122,11 @@ impl Workspace {
     }
 
     fn profile_item_ids(&self, directory: &str) -> HashSet<Id> {
-        self.items.keys().filter(|id| self.archive_profile(id).is_some_and(|profile| profile.directory() == directory))
+        let logical = self.logical_profile_id(directory);
+        self.items.values().filter(|item| match item.profile_id {
+            Some(id) => Some(id) == logical,
+            None => self.archive_profile(&item.id).is_some_and(|profile| profile.directory() == directory),
+        }).map(|item| &item.id)
             .chain(self.history_profiles.iter().filter_map(|(id, profile)|
                 (profile.directory() == directory && !self.items.contains_key(id)).then_some(id)))
             .cloned().collect()
@@ -71,10 +136,14 @@ impl Workspace {
 #[derive(Default)]
 struct SpaceOwnership {
     spaces: HashMap<Id, Vec<(i64, Id)>>,
+    roots: HashMap<Id, HashSet<Id>>,
 }
 
 impl SpaceOwnership {
     fn add_space(&mut self, seq: i64, s: Space) {
+        for root in [Some(s.pinned), Some(s.today), s.favorites].into_iter().flatten() {
+            self.roots.entry(root).or_default().insert(s.profile.directory().into());
+        }
         let versions = self.spaces.entry(s.id).or_default();
         if versions.last().is_none_or(|(_, prior)| prior != s.profile.directory()) {
             versions.push((seq, s.profile.directory().into()));
@@ -107,6 +176,42 @@ impl SpaceOwnership {
             Destination::Space(SpaceTarget::MostRecent) => false,
         }
     }
+}
+
+pub(crate) fn backfill_profile_ownership(tx: &Transaction<'_>, mut ws: Workspace) -> Result<Vec<Op>, StoreError> {
+    let ownership = SpaceOwnership::read(tx, &ws)?;
+    let directories: HashSet<_> = ws.profile_names.keys().chain(ws.profile_deletions.keys()).cloned().collect();
+    let mut ops = Vec::new();
+    for directory in directories {
+        if ws.logical_profile_id(&directory).is_some() || !Profile::regular_directory(&directory) { continue; }
+        let profile_id = ws.fresh_profile_id().map_err(|e| StoreError(e.0))?;
+        let binding = Op::Put(Record::ProfileBinding { directory: directory.clone(), profile_id });
+        ws.apply(&binding);
+        if ws.profile_deletions.get(&directory) == Some(&ProfileDeletionState::Confirmed) {
+            ops.push(Op::Put(Record::RetiredProfile(profile_id)));
+        } else {
+            ops.push(binding);
+        }
+    }
+    for item in ws.items.values().filter(|item| item.profile_id.is_none()) {
+        let root = ws.item_root(&item.id);
+        let historical = root.and_then(|root| ownership.roots.get(root));
+        let directory = if let Some(archive) = &item.archive {
+            Some(archive.profile.directory())
+        } else if matches!(item.lifecycle, crate::model::Lifecycle::Open | crate::model::Lifecycle::Unloaded)
+            && let Some(space) = ws.space_of(&item.id) {
+            Some(space.profile.directory())
+        } else {
+            historical.filter(|candidates| candidates.len() == 1)
+                .and_then(|candidates| candidates.iter().next().map(String::as_str))
+        };
+        if let Some(id) = directory.and_then(|directory| ws.logical_profile_id(directory)) {
+            let mut item = item.clone();
+            item.profile_id = Some(id);
+            ops.push(Op::Put(Record::Item(item)));
+        }
+    }
+    Ok(ops)
 }
 
 pub(crate) fn purge(tx: &Transaction<'_>, ws: &Workspace, target: &str) -> Result<Vec<Op>, StoreError> {
@@ -148,6 +253,10 @@ pub(crate) fn purge(tx: &Transaction<'_>, ws: &Workspace, target: &str) -> Resul
     }
     ops.push(Op::Delete(Kind::WebStoreExtensions, target.into()));
     ops.push(Op::Delete(Kind::ProfileName, target.into()));
+    if let Some(id) = ws.logical_profile_id(target) {
+        ops.push(Op::Put(Record::RetiredProfile(id)));
+        ops.push(Op::Delete(Kind::ProfileBinding, target.into()));
+    }
 
     scrub_journal(tx, &ownership, target)?;
     ops.push(Op::Put(Record::ProfileDeletion { directory: target.into(), state: ProfileDeletionState::Confirmed }));

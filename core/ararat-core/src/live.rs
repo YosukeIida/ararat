@@ -973,6 +973,7 @@ impl Live {
             workspace.children(&today).last().map(|item| item.membership.order.as_str()), None);
         let item = Item {
             id: id.clone(),
+            profile_id: workspace.logical_profile_id(profile.directory()),
             membership: Membership { parent: Some(today), order, hlc: Default::default(), previous_parent: None },
             title: None,
             kind: ItemKind::Tab { url: String::new(), saved_title: None },

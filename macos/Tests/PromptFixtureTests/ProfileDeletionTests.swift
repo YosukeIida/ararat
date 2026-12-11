@@ -8,6 +8,7 @@ private final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     var blocked: [String] = []
     var fallback: String?
     var directories: [String] = []
+    var reused: [String] = []
     var requested: PendingProfileDeletion?
     var resuming = false
     var begin: (@MainActor () -> Bool)?
@@ -18,6 +19,12 @@ private final class StartupProfiles: NSObject, ARProfileDeletionAPI {
         self.fallback = fallback
     }
     func regularDirectories() -> [String] { directories }
+    func reconcileReusedDirectories(_ confirmed: [String], commit: @escaping @MainActor ([String]) -> Bool) {
+        MainActor.assumeIsolated {
+            let candidates = reused.filter { confirmed.contains($0) }
+            if !candidates.isEmpty, commit(candidates) { blocked.removeAll { candidates.contains($0) } }
+        }
+    }
     func deleteDirectory(_ directory: String, fallback: String, resume: Bool, begin: @escaping @MainActor () -> Bool,
                          progress: @escaping @MainActor (ARProfileDeletionPhase) -> Void,
                          completion: @escaping @MainActor (ARProfileDeletionResult, String?) -> Void) {
@@ -48,6 +55,7 @@ func profileDeletionResumesThePersistedIntentAtStartup() throws {
     let store = try WorkspaceStore.open(path: path)
     _ = try store.createSpace(windowId: "window", name: "Work", spaceId: "work")
     try store.registerRegularProfiles(directories: ["Unused"])
+    let original = try #require(store.logicalProfileId(directory: "Unused"))
     let preview = try store.previewProfileDeletion(directory: "Unused")
     try store.beginProfileDeletion(preview: preview)
 
@@ -68,6 +76,11 @@ func profileDeletionResumesThePersistedIntentAtStartup() throws {
     #expect(reopened.pending == nil)
     #expect(engine.blocked == ["Unused"])
     #expect(engine.fallback == "Default")
+    engine.reused = ["Unused"]
+    reopened.reconcileAtStartup { Issue.record("Unexpected reuse error: \($0)") }
+    let replacement = try #require(reopened.session.queue.sync { reopened.session.store?.logicalProfileId(directory: "Unused") })
+    #expect(replacement.count == 16 && replacement != original)
+    #expect(engine.blocked.isEmpty)
 }
 
 @Test @MainActor

@@ -121,6 +121,8 @@ Freeze schema-1 defaults, fields and validators in golden vectors. Reject unknow
 
 Local deletion blocks the Chromium directory while deletion is pending. A successful local deletion commits its confirmation with local cleanup. Cancellation while the directory is unregistered leaves a local block without a confirmed deletion. The projector uses only the confirmed state for the shared marker. Receiving that marker changes shared visibility and derived Archive placement. Physical Chromium deletion requires local confirmation.
 
+When upgrading an occupied local store, assign ownership from explicit Archive ownership, the current space of a live item, or an unambiguous historical root. Keep rows with ambiguous ownership local and list their IDs in the initial preview for resolution or explicit exclusion. A confirmed deletion retires the old logical ID even if Chromium later verifies reuse of the directory. If the surviving Archive's profile has no space, show the stranded entries in the local workspace's Archive so they remain accessible.
+
 Materialize the winning item through tree repair and local activity, independently of engine loading.
 
 | Kind | Key and projected body |
@@ -264,7 +266,7 @@ For **Remove device**, **Change recovery phrase** and `recover-rotate`, use `roo
 | [`ed25519-dalek` 2.2.0](https://docs.rs/crate/ed25519-dalek/2.2.0/source/Cargo.toml.orig) | Key generation, signing, strict verification | BSD-3-Clause |
 | [`hpke` 0.13.0](https://docs.rs/crate/hpke/0.13.0/source/Cargo.toml.orig) | X25519/HKDF-SHA256/ChaCha20-Poly1305 device handoff | MIT OR Apache-2.0 |
 | [`opaque-ke` 5.0.0-pre.0](https://docs.rs/opaque-ke/5.0.0-pre.0/opaque_ke/), [`argon2` 0.6.0](https://docs.rs/crate/argon2/0.6.0) | RFC 9807 OPAQUE-3DH and Argon2id KSF | MIT OR Apache-2.0 |
-| [`getrandom` 0.3.4](https://docs.rs/crate/getrandom/0.3.4/source/Cargo.toml.orig), [`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OS randomness and secret cleanup | MIT OR Apache-2.0 |
+| [`getrandom` 0.4.3](https://docs.rs/crate/getrandom/0.4.3), [`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OS randomness and secret cleanup | MIT OR Apache-2.0 |
 | [`ciborium` 0.2.2](https://docs.rs/crate/ciborium/0.2.2/source/Cargo.toml) | CBOR codec with the deterministic subset above enforced by the protocol | Apache-2.0 |
 
 These permissive licenses allow combination with GPL-3.0. Choose MIT where dual-licensed and carry upstream notices as required. The OPAQUE prerelease updates the RustCrypto dependency path affected by RUSTSEC-2026-0387. Before pinning the implementation lockfile, verify license compatibility and advisories for the resolved tree, use only the X25519 feature set for HPKE, confirm RFC vectors with the selected OPAQUE suite, and validate that Cloudflare Web Crypto and the strict Rust Ed25519 verifier agree on accepted inputs. [OPAQUE dependency migration](https://github.com/meta/opaque-ke#rustcrypto-api-migration), [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0387.html).
