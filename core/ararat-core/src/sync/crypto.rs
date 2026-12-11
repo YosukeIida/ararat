@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, convert::Infallible};
 
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
@@ -507,18 +507,21 @@ fn handoff_scope(scope: HandoffScope) -> (Vec<u8>, Vec<u8>) {
 
 struct Ephemeral(Option<Zeroizing<[u8; 32]>>);
 
-impl hpke::rand_core::RngCore for Ephemeral {
-    fn next_u32(&mut self) -> u32 {
+impl hpke::rand_core::TryRng for Ephemeral {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> std::result::Result<u32, Self::Error> {
         panic!("HPKE KEM requests a 32-byte seed")
     }
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> std::result::Result<u64, Self::Error> {
         panic!("HPKE KEM requests a 32-byte seed")
     }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> std::result::Result<(), Self::Error> {
         dest.copy_from_slice(&*self.0.take().expect("HPKE KEM requests one ephemeral seed"));
+        Ok(())
     }
 }
-impl hpke::rand_core::CryptoRng for Ephemeral {}
+impl hpke::rand_core::TryCryptoRng for Ephemeral {}
 
 pub fn seal_handoff(scope: HandoffScope, secrets: &[[u8; 32]; 3]) -> Result<Vec<u8>> {
     let recipient = <X25519HkdfSha256 as Kem>::PublicKey::from_bytes(&scope.recipient)
@@ -532,7 +535,7 @@ pub fn seal_handoff(scope: HandoffScope, secrets: &[[u8; 32]; 3]) -> Result<Vec<
         plaintext.extend_from_slice(secret);
     }
     let (key, sealed) =
-        hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256, _>(
+        hpke::single_shot_seal_with_rng::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
             &OpModeS::Base,
             &recipient,
             &info,

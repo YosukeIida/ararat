@@ -282,8 +282,8 @@ Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロ
 | [`bip39` 2.2.2](https://docs.rs/crate/bip39/2.2.2) | BIP-39のエントロピーとチェックサム | CC0-1.0 |
 | [`hkdf` 0.12.4](https://docs.rs/crate/hkdf/0.12.4/source/Cargo.toml.orig)，[`hmac` 0.12.1](https://docs.rs/crate/hmac/0.12.1/source/Cargo.toml.orig)，[`sha2` 0.10.9](https://docs.rs/crate/sha2/0.10.9/source/Cargo.toml) | ラベル付きHKDF，HMAC，ダイジェスト | MIT OR Apache-2.0 |
 | [`chacha20poly1305` 0.10.1](https://docs.rs/crate/chacha20poly1305/0.10.1/source/Cargo.toml.orig) | XChaCha20-Poly1305 | MIT OR Apache-2.0 |
-| [`ed25519-dalek` 2.2.0](https://docs.rs/crate/ed25519-dalek/2.2.0/source/Cargo.toml.orig) | Ed25519鍵生成，署名，厳密な検証 | BSD-3-Clause |
-| [`hpke` 0.13.0](https://docs.rs/crate/hpke/0.13.0/source/Cargo.toml.orig) | X25519/HKDF-SHA256/ChaCha20-Poly1305による端末への鍵配送 | MIT OR Apache-2.0 |
+| [`ed25519-dalek` 3.0.0](https://docs.rs/crate/ed25519-dalek/3.0.0) | Ed25519鍵生成，署名，厳密な検証 | BSD-3-Clause |
+| [`hpke` 0.15.2](https://docs.rs/crate/hpke/0.15.2) | X25519/HKDF-SHA256/ChaCha20-Poly1305による端末への鍵配送 | MIT OR Apache-2.0 |
 | [`opaque-ke` 5.0.0-pre.0](https://docs.rs/opaque-ke/5.0.0-pre.0/opaque_ke/)，[`argon2` 0.6.0](https://docs.rs/crate/argon2/0.6.0) | RFC 9807 OPAQUE-3DHとArgon2id KSF | MIT OR Apache-2.0 |
 | [`getrandom` 0.4.3](https://docs.rs/crate/getrandom/0.4.3)，[`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OSの乱数と一時的な秘密値の消去 | MIT OR Apache-2.0 |
 | [`ciborium` 0.2.2](https://docs.rs/crate/ciborium/0.2.2/source/Cargo.toml) | CBOR．決定的な部分集合をプロトコルで検証する． | Apache-2.0 |

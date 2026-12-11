@@ -283,8 +283,8 @@ For **Remove device**, **Change recovery phrase** and `recover-rotate`, use `roo
 | [`bip39` 2.2.2](https://docs.rs/crate/bip39/2.2.2) | BIP-39 entropy and checksum | CC0-1.0 |
 | [`hkdf` 0.12.4](https://docs.rs/crate/hkdf/0.12.4/source/Cargo.toml.orig), [`hmac` 0.12.1](https://docs.rs/crate/hmac/0.12.1/source/Cargo.toml.orig), [`sha2` 0.10.9](https://docs.rs/crate/sha2/0.10.9/source/Cargo.toml) | Labeled HKDF, HMAC and digests | MIT OR Apache-2.0 |
 | [`chacha20poly1305` 0.10.1](https://docs.rs/crate/chacha20poly1305/0.10.1/source/Cargo.toml.orig) | XChaCha20-Poly1305 | MIT OR Apache-2.0 |
-| [`ed25519-dalek` 2.2.0](https://docs.rs/crate/ed25519-dalek/2.2.0/source/Cargo.toml.orig) | Key generation, signing, strict verification | BSD-3-Clause |
-| [`hpke` 0.13.0](https://docs.rs/crate/hpke/0.13.0/source/Cargo.toml.orig) | X25519/HKDF-SHA256/ChaCha20-Poly1305 device handoff | MIT OR Apache-2.0 |
+| [`ed25519-dalek` 3.0.0](https://docs.rs/crate/ed25519-dalek/3.0.0) | Key generation, signing, strict verification | BSD-3-Clause |
+| [`hpke` 0.15.2](https://docs.rs/crate/hpke/0.15.2) | X25519/HKDF-SHA256/ChaCha20-Poly1305 device handoff | MIT OR Apache-2.0 |
 | [`opaque-ke` 5.0.0-pre.0](https://docs.rs/opaque-ke/5.0.0-pre.0/opaque_ke/), [`argon2` 0.6.0](https://docs.rs/crate/argon2/0.6.0) | RFC 9807 OPAQUE-3DH and Argon2id KSF | MIT OR Apache-2.0 |
 | [`getrandom` 0.4.3](https://docs.rs/crate/getrandom/0.4.3), [`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OS randomness and secret cleanup | MIT OR Apache-2.0 |
 | [`ciborium` 0.2.2](https://docs.rs/crate/ciborium/0.2.2/source/Cargo.toml) | CBOR codec with the deterministic subset above enforced by the protocol | Apache-2.0 |
