@@ -12,6 +12,10 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+if CommandLine.arguments.contains(SyncSettingsCheck.argument) {
+  exit(SyncSettingsCheck.main(arguments: CommandLine.arguments))
+}
+
 func fail(_ message: String) -> Never {
   if CommandLine.arguments.contains("--ararat-screen=mediaplayer") {
     var result = Runtime.mediaProgress.failure(message)
@@ -63,6 +67,10 @@ if isHelper {
   typealias ChromeMain = @convention(c) (Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
   let chromeMain = unsafeBitCast(symbol, to: ChromeMain.self)
   exit(chromeMain(CommandLine.argc, CommandLine.unsafeArgv))
+}
+
+if SyncPinsCheck.isRequested(CommandLine.arguments) {
+  exit(SyncPinsCheck.main(arguments: CommandLine.arguments, executable: startupExecutable.path))
 }
 
 let browserPerformance = CommandLine.arguments.contains(BrowserPerformanceCheck.argument)
@@ -1510,7 +1518,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let enableInitialShortcut = Bundle.main.bundleIdentifier != "net.iodine2.ararat.preview"
       try running.queue.sync {
         // Without the persisted workspace, restoration would lose its spaces and the registry that protects deleted profiles.
-        running.store = try running.store ?? WorkspaceStore.openBrowser(
+        running.store = try running.store ?? running.openRegularStore(
           path: path, enableInitialShortcut: enableInitialShortcut)
       }
       if session == nil { deletion.reconcileAtStartup(reportRegistryError: report) }
@@ -2842,6 +2850,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
                                preview: preview, keyBindings: keyBindings, airTraffic: airTraffic)
     }
     owner.settingsOwner = self
+    owner.settings?.setWorkspaceSync(adapter?.session.workspaceSync)
     owner.settings?.setArcImport(Runtime.onboardingEntryVisible ? { [weak self] in self?.openOnboarding() } : nil)
     let shownProfile = (spaceID ?? snapshot.shownSpaceId).flatMap { id in
       snapshot.spaces.first(where: { $0.id == id })?.profileName
@@ -3329,9 +3338,31 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func confirmClearArchive() {
-    guard Self.archiveActionsEnabled(self), archiveConfirmation == nil, let alert = Self.archiveDeleteAlert() else { return }
-    confirmArchiveDelete(alert) { [weak self] in
-      self?.workspace?.clearArchive { [weak self] result in self?.showArchiveDeleteResult(result) }
+    guard Self.archiveActionsEnabled(self), archiveConfirmation == nil, let workspace else { return }
+    workspace.previewClearArchive { [weak self] result in
+      guard let self, self.archiveConfirmation == nil, let alert = Self.archiveDeleteAlert() else { return }
+      switch result {
+      case .failure(let error): self.showArchiveDeleteResult(.failure(error))
+      case .success(let items):
+        if let items {
+          guard !items.isEmpty else { return }
+          let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
+          scroll.hasVerticalScroller = true
+          let list = NSTextView(frame: scroll.bounds)
+          list.isEditable = false
+          list.string = items.map(\.label).joined(separator: "\n")
+          scroll.documentView = list
+          alert.accessoryView = scroll
+          alert.informativeText = "The \(items.count) items shown here will be deleted."
+          self.confirmArchiveDelete(alert) { [weak self] in
+            self?.workspace?.clearArchive(items: items) { [weak self] in self?.showArchiveDeleteResult($0) }
+          }
+        } else {
+          self.confirmArchiveDelete(alert) { [weak self] in
+            self?.workspace?.clearArchive { [weak self] in self?.showArchiveDeleteResult($0) }
+          }
+        }
+      }
     }
   }
 

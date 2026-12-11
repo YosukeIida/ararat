@@ -1,16 +1,19 @@
 #![allow(dead_code)]
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use ararat_core::{
     model::{Op, ProfileId, ProfileName, Record, Workspace},
-    storage::Store,
+    storage::{Store, StoreError},
     sync::{
+        clock::{Reading, Sample},
         crypto::{Epoch, Sealed, digest, public_key},
         merge::State,
+        pins::PinStorage,
         snapshot::{self, Snapshot, Verified},
         wire::*,
     },
@@ -21,6 +24,54 @@ pub const CONTENT: [u8; 32] = [44; 32];
 pub const A: [u8; 32] = [45; 32];
 pub const B: [u8; 32] = [46; 32];
 pub const PROFILE: ProfileId = ProfileId([4; 16]);
+
+#[derive(Default)]
+pub struct MemoryPins {
+    pub slot: Mutex<Option<Vec<u8>>>,
+    pub fail_after_write: std::sync::atomic::AtomicBool,
+    pub reading: Mutex<Option<Reading>>,
+}
+
+impl PinStorage for MemoryPins {
+    fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.slot.lock().unwrap().clone())
+    }
+
+    fn compare_and_set(&self, expected: Option<&[u8]>, next: &[u8]) -> Result<(), StoreError> {
+        let mut slot = self.slot.lock().unwrap();
+        if slot.as_deref() != expected {
+            return Err(StoreError("Independent sync pins changed".into()));
+        }
+        *slot = Some(next.to_vec());
+        if self
+            .fail_after_write
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError(
+                "Interrupted after updating independent pins".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn clock(&self) -> Option<Reading> {
+        self.reading.lock().unwrap().clone()
+    }
+}
+
+pub fn pins(path: &Path) -> Arc<MemoryPins> {
+    static PINS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<MemoryPins>>>> = OnceLock::new();
+    PINS.get_or_init(Mutex::default)
+        .lock()
+        .unwrap()
+        .entry(path.into())
+        .or_default()
+        .clone()
+}
+
+pub fn reopen(path: &Path) -> (Store, Workspace) {
+    Store::open_pinned(path, None, pins(path)).unwrap()
+}
 
 pub fn device(seed: &[u8; 32]) -> Device {
     digest(&public_key(seed))
@@ -67,7 +118,7 @@ pub fn store(
     genesis: &Verified,
     directory: &str,
 ) -> (Store, Workspace) {
-    let (store, mut workspace) = Store::open(path).unwrap();
+    let (store, mut workspace) = reopen(path);
     let ops = vec![
         Op::Put(Record::ProfileName {
             directory: directory.into(),
@@ -86,6 +137,20 @@ pub fn store(
         workspace.apply(op);
     }
     store.enable_sync(epoch, device(seed), genesis).unwrap();
+    let reading = Reading {
+        boot: "fixture".into(),
+        monotonic_millis: 0,
+    };
+    *pins(path).reading.lock().unwrap() = Some(reading.clone());
+    store
+        .sync_record_sample(Sample {
+            reading,
+            relay_millis: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64,
+        })
+        .unwrap();
     (store, workspace)
 }
 

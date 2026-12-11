@@ -1,0 +1,1134 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::model::{ItemKind, LittleWindowOpenIn, ProfileId, Record, Settings, Space, Workspace};
+
+use super::{
+    Result,
+    crypto::digest,
+    invalid,
+    merge::State,
+    records::{self, Body, ItemBody, ItemBodyKind, Projection, Target},
+    wire::{self, Clock, Digest, Dot, Head, Key, LOG_LIMIT, Log, MAX_MEMBERS, Operation, Verb},
+};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Choice {
+    Local,
+    Remote,
+    KeepBoth,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Resolution {
+    pub key: Key,
+    pub field: String,
+    pub choice: Choice,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Choices {
+    pub profiles: BTreeMap<String, String>,
+    pub directories: BTreeMap<String, String>,
+    pub spaces: BTreeMap<String, String>,
+    pub values: Vec<Resolution>,
+    pub keep_local: BTreeSet<Key>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Conflict {
+    pub key: Key,
+    pub field: String,
+    pub local: Value,
+    pub remote: Value,
+    pub keep_both: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Mapping {
+    pub ids: BTreeMap<String, String>,
+    pub profiles: BTreeMap<String, String>,
+    #[serde(with = "record_profiles")]
+    pub record_profiles: BTreeMap<Key, String>,
+}
+
+mod record_profiles {
+    use super::{BTreeMap, Key};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        profiles: &BTreeMap<Key, String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        profiles.iter().collect::<Vec<_>>().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<Key, String>, D::Error> {
+        Ok(Vec::<(Key, String)>::deserialize(deserializer)?
+            .into_iter()
+            .collect())
+    }
+}
+
+impl Mapping {
+    pub fn id(&self, id: &str) -> String {
+        self.ids.get(id).cloned().unwrap_or_else(|| id.to_owned())
+    }
+
+    fn profile(&self, profile: &str) -> String {
+        self.profiles
+            .get(profile)
+            .cloned()
+            .unwrap_or_else(|| profile.to_owned())
+    }
+
+    fn record_profile(&self, record: &Key, profile: &str) -> String {
+        self.record_profiles
+            .get(record)
+            .cloned()
+            .unwrap_or_else(|| self.profile(profile))
+    }
+
+    fn option(&self, id: Option<String>) -> Option<String> {
+        id.map(|id| self.id(&id))
+    }
+
+    fn target(&self, target: Target) -> Target {
+        match target {
+            Target::Space { id } => Target::Space { id: self.id(&id) },
+            Target::LittleWindow { profile } => Target::LittleWindow {
+                profile: self.profile(&profile),
+            },
+            Target::MostRecent => Target::MostRecent,
+        }
+    }
+
+    pub(super) fn record(&self, key: &Key, raw: &[u8]) -> Result<(Key, Vec<u8>)> {
+        let mut key = key.clone();
+        let Some(body) = records::parse(&key, raw)? else {
+            return Ok((key, raw.to_vec()));
+        };
+        let body = match body {
+            Body::Space(mut body) => {
+                body.profile = self.record_profile(&key, &body.profile);
+                key.id = self.id(&key.id);
+                body.pinned = self.id(&body.pinned);
+                body.today = self.id(&body.today);
+                body.favorites = self.id(&body.favorites);
+                Body::Space(body)
+            }
+            Body::Item(mut body) => {
+                body.profile = self.record_profile(&key, &body.profile);
+                key.id = self.id(&key.id);
+                body.membership.parent = self.option(body.membership.parent);
+                body.membership.previous_parent = self.option(body.membership.previous_parent);
+                body.source_today = self.option(body.source_today);
+                if let ItemBodyKind::Split { width_factors, .. } = &mut body.kind {
+                    for (pane, _) in width_factors {
+                        *pane = self.id(pane);
+                    }
+                }
+                Body::Item(body)
+            }
+            Body::LastSelected(_) => {
+                key.id = self.id(&key.id);
+                body
+            }
+            Body::ProfileName(_) | Body::ArchiveAfter(_) | Body::ProfileDeletion(_) => {
+                key.id = self.profile(&key.id);
+                body
+            }
+            Body::RoutingRule(mut rule) => {
+                rule.profile = self.record_profile(&key, &rule.profile);
+                key.id = self.id(&key.id);
+                rule.destination = self.target(rule.destination);
+                Body::RoutingRule(rule)
+            }
+            Body::RoutingDefault(target) => Body::RoutingDefault(self.target(target)),
+            Body::Settings(mut settings) => {
+                if let LittleWindowOpenIn::Space(id) = &mut settings.little_window_open_in {
+                    *id = self.id(id);
+                }
+                Body::Settings(settings)
+            }
+            _ => body,
+        };
+        Ok((key, serde_json::to_vec(&body)?))
+    }
+
+    pub(super) fn local_record(&self, record: Record) -> Record {
+        match record {
+            Record::Window(mut window) => {
+                window.shown_space = self.option(window.shown_space);
+                window.selected = self.option(window.selected);
+                for id in window.history.iter_mut().chain(&mut window.space_history) {
+                    *id = self.id(id);
+                }
+                window.departure_selections = window
+                    .departure_selections
+                    .into_iter()
+                    .map(|(space, selected)| (self.id(&space), self.option(selected)))
+                    .collect();
+                window.selection_writes = Default::default();
+                Record::Window(window)
+            }
+            Record::FolderState { item, collapsed } => Record::FolderState {
+                item: self.id(&item),
+                collapsed,
+            },
+            Record::SectionState { space, collapsed } => Record::SectionState {
+                space: self.id(&space),
+                collapsed,
+            },
+            Record::HistoryProfile { item, profile } => Record::HistoryProfile {
+                item: self.id(&item),
+                profile,
+            },
+            other => other,
+        }
+    }
+
+    pub(super) fn remap_item(&self, item: &mut crate::model::Item) -> Result<()> {
+        if let Some(profile) = item.profile_id {
+            item.profile_id = Some(ProfileId(wire::unhex(
+                &self.record_profile(&Key::v1("item", &item.id), &wire::hex(&profile.0)),
+            )?));
+        }
+        item.id = self.id(&item.id);
+        item.membership.parent = self.option(item.membership.parent.take());
+        item.membership.previous_parent = self.option(item.membership.previous_parent.take());
+        if let ItemKind::Split { width_factors, .. } = &mut item.kind {
+            for (pane, _) in width_factors {
+                *pane = self.id(pane);
+            }
+        }
+        if let Some(archive) = &mut item.archive {
+            archive.group = self.option(archive.group.take());
+            archive.source_today = self.option(archive.source_today.take());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Preview {
+    pub local_version: Digest,
+    pub approved_content: Digest,
+    pub heads: Vec<Head>,
+    pub mapping: Mapping,
+    pub conflicts: Vec<Conflict>,
+    pub local_only: BTreeSet<Key>,
+    pub too_large: BTreeSet<Key>,
+    pub added: Vec<Key>,
+    pub matched_spaces: Vec<(String, String)>,
+    pub markers: Vec<Key>,
+    pub rebound: BTreeSet<Key>,
+    pub(super) source: Vec<(Key, Vec<u8>)>,
+    pub(super) batches: Vec<Vec<Operation>>,
+    pub(super) remote: Vec<(Key, Vec<u8>)>,
+    pub(super) original_exclusions: BTreeSet<Key>,
+}
+
+impl Preview {
+    pub fn mapping_choices(&self) -> serde_json::Value {
+        fn choices(records: &[(Key, Vec<u8>)]) -> serde_json::Value {
+            use serde_json::json;
+            let retired = records.iter().filter(|(key, _)| key.kind == "profile_deletion")
+                .map(|(key, _)| &key.id).collect::<BTreeSet<_>>();
+            let options = |kind| records.iter().filter(|(key, _)| key.kind == kind)
+                .filter_map(|(key, raw)| {
+                    if kind == "profile_name" && retired.contains(&key.id) { return None; }
+                    let value: Value = serde_json::from_slice(raw).ok()?;
+                    let label = value.get(if kind == "space" { "title" } else { "name" })?.as_str()?;
+                    Some(json!({ "id": key.id, "label": label }))
+                }).collect::<Vec<_>>();
+            json!({ "spaces": options("space"), "profiles": options("profile_name") })
+        }
+        serde_json::json!({ "local": choices(&self.source), "shared": choices(&self.remote) })
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.batches.len()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.conflicts.is_empty() && self.too_large.is_empty()
+    }
+}
+
+pub(super) fn local_version(records: &Projection) -> Result<Digest> {
+    let mut encoded = Vec::new();
+    for (key, raw) in records {
+        if key.kind == "last_selected" {
+            continue;
+        }
+        encoded.push((key, stable(key, raw)?));
+    }
+    Ok(digest(&serde_json::to_vec(&encoded)?))
+}
+
+fn stable(key: &Key, raw: &[u8]) -> Result<Value> {
+    if key.schema != 1 || !records::known(&key.kind) {
+        return Ok(Value::String(wire::hex(raw)));
+    }
+    if key.kind == "item" && key.schema == 1 {
+        let Some(Body::Item(mut body)) = records::parse(key, raw)? else {
+            return Err(invalid("Invalid shared item"));
+        };
+        body.membership.hlc = Default::default();
+        return Ok(serde_json::to_value(body)?);
+    }
+    Ok(serde_json::from_slice(raw)?)
+}
+
+fn fresh(id: &str, group: wire::Group, taken: &mut BTreeSet<String>) -> String {
+    for counter in 0u32.. {
+        let body = wire::encode(&wire::array([
+            wire::bytes(group),
+            wire::text(id),
+            wire::uint(counter.into()),
+        ]));
+        let value = format!("sync-{}", wire::hex(&digest(&body)[..16]));
+        if taken.insert(value.clone()) {
+            return value;
+        }
+    }
+    unreachable!()
+}
+
+pub(super) fn remote_records(state: &State) -> Projection {
+    state
+        .winners()
+        .into_iter()
+        .filter_map(|(key, entry)| entry.operation.body.clone().map(|body| (key, body)))
+        .collect()
+}
+
+pub fn preview(
+    group: wire::Group,
+    local: &Workspace,
+    remote: &State,
+    choices: &Choices,
+) -> Result<Preview> {
+    preview_with_mapping(group, local, remote, choices, None)
+}
+
+pub(super) fn preview_with_mapping(
+    group: wire::Group,
+    local: &Workspace,
+    remote: &State,
+    choices: &Choices,
+    prior: Option<&Mapping>,
+) -> Result<Preview> {
+    if local.is_private() {
+        return Err(invalid("Private workspaces cannot contribute to sync"));
+    }
+    let mut source = records::project(local)?;
+    for id in local.profile_bindings.values() {
+        let key = Key::v1("profile_name", &wire::hex(&id.0));
+        if let std::collections::btree_map::Entry::Vacant(entry) = source.entry(key) {
+            entry.insert(serde_json::to_vec(&crate::model::ProfileName {
+                name: "Default".into(),
+                user_renamed: false,
+            })?);
+        }
+    }
+    let shown = remote_records(remote);
+    let mut mapping = map_profiles(local, &shown, choices)?;
+    let local_spaces = spaces(&source)?;
+    let remote_spaces = spaces(&shown)?;
+    let local_items = items(&source)?;
+    let remote_items = items(&shown)?;
+    let local_owners = owners(&local_spaces, &local_items);
+    let remote_owners = owners(&remote_spaces, &remote_items);
+    let resolutions: BTreeMap<_, _> = choices
+        .values
+        .iter()
+        .map(|entry| ((entry.key.clone(), entry.field.as_str()), entry.choice))
+        .collect();
+    if resolutions.len() != choices.values.len() {
+        return Err(invalid("A preview resolution is duplicated"));
+    }
+    let mut occupied: BTreeSet<_> = local
+        .items
+        .keys()
+        .chain(local_spaces.keys())
+        .chain(remote_owners.keys())
+        .chain(remote_spaces.keys())
+        .cloned()
+        .collect();
+    occupied.extend(
+        remote
+            .frontiers()
+            .into_keys()
+            .filter(|key| matches!(key.kind.as_str(), "item" | "space" | "routing_rule"))
+            .map(|key| key.id),
+    );
+    let mut conflicts = Vec::new();
+    let implicit = preflight_batches(&source)?.1;
+    let mut original_exclusions = dependents(&source, &choices.keep_local)?;
+    for (id, item) in &local.items {
+        if !matches!(item.kind, ItemKind::Container) && !source.contains_key(&Key::v1("item", id)) {
+            original_exclusions.insert(Key::v1("item", id));
+        }
+    }
+    check_directories(local, &shown, choices, &mapping, &mut conflicts)?;
+    for key in source
+        .keys()
+        .filter(|key| !original_exclusions.contains(*key))
+    {
+        let loses_schema = remote.opaque_key(key);
+        let retired_binding = key.kind == "profile_name"
+            && shown.contains_key(&Key::v1("profile_deletion", &mapping.profile(&key.id)));
+        if loses_schema || retired_binding {
+            conflicts.push(Conflict {
+                key: key.clone(),
+                field: if loses_schema {
+                    "schema"
+                } else {
+                    "retired_profile"
+                }
+                .into(),
+                local: Value::String(key.id.clone()),
+                remote: Value::Null,
+                keep_both: false,
+            });
+        }
+    }
+    let mut matched = BTreeMap::new();
+    let mut local_rebind = BTreeMap::new();
+    let mut remote_rebind = BTreeMap::new();
+    for (id, space) in &local_spaces {
+        if original_exclusions.contains(&Key::v1("space", id)) {
+            continue;
+        }
+        let prior_space = prior
+            .and_then(|map| map.ids.get(id))
+            .filter(|mapped| remote_spaces.contains_key(*mapped));
+        let target = choices
+            .spaces
+            .get(id)
+            .or(prior_space)
+            .or_else(|| remote_spaces.contains_key(id).then_some(id));
+        if let Some(target) = target {
+            let body = remote_spaces
+                .get(target)
+                .ok_or_else(|| invalid("Chosen remote space is unavailable"))?;
+            let profile = mapping.profile(&space.profile);
+            let key = Key::v1("space", id);
+            if profile != body.profile {
+                match resolutions.get(&(key.clone(), "profile")) {
+                    Some(Choice::Remote) => {
+                        local_rebind.insert(id.clone(), body.profile.clone());
+                    }
+                    Some(Choice::Local) => {
+                        remote_rebind.insert(target.clone(), profile);
+                    }
+                    _ => {
+                        conflicts.push(Conflict {
+                            key,
+                            field: "profile".into(),
+                            local: Value::String(profile),
+                            remote: Value::String(body.profile.clone()),
+                            keep_both: false,
+                        });
+                        continue;
+                    }
+                }
+            }
+            matched.insert(id.clone(), target.clone());
+        }
+    }
+    if choices
+        .spaces
+        .keys()
+        .any(|id| !local_spaces.contains_key(id))
+    {
+        return Err(invalid("Chosen local space is unavailable"));
+    }
+    for (id, space) in &local_spaces {
+        let mapped = if let Some(target) = matched.get(id) {
+            target.clone()
+        } else if original_exclusions.contains(&Key::v1("space", id))
+            || remote.frontiers().contains_key(&Key::v1("space", id))
+            || remote_owners.contains_key(id)
+        {
+            fresh(id, group, &mut occupied)
+        } else {
+            id.clone()
+        };
+        if let Some(existing) = remote_spaces.get(&mapped) {
+            for (from, to) in [
+                (&space.today, &existing.today),
+                (&space.pinned, &existing.pinned),
+                (&space.favorites, &existing.favorites),
+            ] {
+                mapping.ids.insert(from.clone(), to.clone());
+            }
+        } else {
+            let favorites = Space::favorites_id(&mapped);
+            mapping.ids.insert(space.favorites.clone(), favorites);
+            for root in [&space.pinned, &space.today] {
+                let to = if original_exclusions.contains(&Key::v1("space", id))
+                    || remote_owners.contains_key(root)
+                {
+                    fresh(root, group, &mut occupied)
+                } else {
+                    root.clone()
+                };
+                mapping.ids.insert(root.clone(), to);
+            }
+        }
+        mapping.ids.insert(id.clone(), mapped);
+    }
+    let local_changes = rebind_keys(&local_rebind, &local_owners, &source)?;
+    mapping.record_profiles = local_changes
+        .into_iter()
+        .map(|(key, (_, profile))| (key, profile))
+        .collect();
+    let changed_remote = rebind_keys(&remote_rebind, &remote_owners, &shown)?;
+    let remote_mapping = Mapping {
+        record_profiles: changed_remote
+            .iter()
+            .map(|(key, (_, profile))| (key.clone(), profile.clone()))
+            .collect(),
+        ..Default::default()
+    };
+    let mut comparison = shown.clone();
+    for key in changed_remote.keys() {
+        comparison.insert(key.clone(), remote_mapping.record(key, &shown[key])?.1);
+    }
+    let deleted: BTreeSet<_> = remote
+        .winners()
+        .into_iter()
+        .filter(|(_, item)| item.operation.verb == Verb::Delete)
+        .map(|(key, _)| key)
+        .collect();
+    let mut collision_ids = BTreeSet::new();
+    for (id, item) in &local_items {
+        let key = Key::v1("item", id);
+        let keep_both = resolutions.get(&(key.clone(), "kind.url")) == Some(&Choice::KeepBoth);
+        if keep_both {
+            let Some(remote) = remote_items.get(id) else {
+                return Err(invalid("Keep both requires a matching remote tab"));
+            };
+            if !matches!((&item.kind, &remote.kind), (ItemBodyKind::Tab { url: a, .. }, ItemBodyKind::Tab { url: b, .. }) if a != b)
+            {
+                return Err(invalid("Keep both requires two different tab URLs"));
+            }
+        }
+        let collides = remote_owners.contains_key(id) || deleted.contains(&key);
+        let compatible = remote_items.get(id).is_some_and(|peer| {
+            std::mem::discriminant(&peer.kind) == std::mem::discriminant(&item.kind)
+                && inherited_archive(item, &local_items) == inherited_archive(peer, &remote_items)
+                && mapping.record_profile(&key, &item.profile)
+                    == remote_mapping.record_profile(&key, &peer.profile)
+                && local_owners.get(id).map(|space| mapping.id(space))
+                    == remote_owners.get(id).cloned()
+        });
+        if keep_both || original_exclusions.contains(&key) || collides && !compatible {
+            collision_ids.insert(id.clone());
+        }
+    }
+    for (id, item) in &local_items {
+        let mut parent = Some(id.as_str());
+        let mut seen = BTreeSet::new();
+        while let Some(related) = parent.filter(|value| seen.insert(*value)) {
+            if collision_ids.contains(related) {
+                let assigned = prior
+                    .and_then(|map| map.ids.get(id))
+                    .filter(|assigned| {
+                        *assigned != id && !deleted.contains(&Key::v1("item", assigned))
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| fresh(id, group, &mut occupied));
+                mapping.ids.insert(id.clone(), assigned);
+                break;
+            }
+            parent = if related == id {
+                item.membership.parent.as_deref()
+            } else {
+                local_items
+                    .get(related)
+                    .and_then(|item| item.membership.parent.as_deref())
+            };
+        }
+    }
+    for key in &original_exclusions {
+        if key.kind == "item" && !mapping.ids.contains_key(&key.id) {
+            mapping
+                .ids
+                .insert(key.id.clone(), fresh(&key.id, group, &mut occupied));
+        }
+    }
+    if mapping.ids.values().collect::<BTreeSet<_>>().len() != mapping.ids.len() {
+        return Err(invalid("A preview ID mapping is not injective"));
+    }
+    let mut remapped = Projection::new();
+    let mut local_only = BTreeSet::new();
+    for (key, body) in &source {
+        let (key_after, body) = mapping.record(key, body)?;
+        if original_exclusions.contains(key) {
+            local_only.insert(key_after);
+        } else if remapped.insert(key_after, body).is_some() {
+            return Err(invalid("Two local rows map to the same shared key"));
+        }
+    }
+    for key in &original_exclusions {
+        if !source.contains_key(key) && key.kind == "item" {
+            local_only.insert(Key::v1("item", &mapping.id(&key.id)));
+        }
+    }
+    let mut additions: Projection = changed_remote
+        .keys()
+        .map(|key| (key.clone(), comparison[key].clone()))
+        .collect();
+    let mut added = Vec::new();
+    for (key, value) in remapped {
+        if deleted.contains(&key)
+            && !matches!(
+                key.kind.as_str(),
+                "settings" | "key_binding" | "archive_after" | "routing_default"
+            )
+        {
+            continue;
+        }
+        if let Some(remote_raw) = comparison.get(&key) {
+            let left = stable(&key, &value)?;
+            let right = stable(&key, remote_raw)?;
+            if key.kind == "last_selected" {
+                if left.as_u64() > right.as_u64() {
+                    additions.insert(key, value);
+                }
+                continue;
+            }
+            let original_key = source
+                .keys()
+                .find(|candidate| {
+                    candidate.kind == key.kind
+                        && (candidate.id == key.id
+                            || mapping.ids.get(&candidate.id) == Some(&key.id)
+                            || mapping.profiles.get(&candidate.id) == Some(&key.id))
+                })
+                .unwrap_or(&key);
+            let default = if key.kind == "settings" {
+                serde_json::to_value(Settings::default())?
+            } else {
+                Value::Null
+            };
+            let merged = merge_value(
+                original_key,
+                "",
+                left,
+                right.clone(),
+                &default,
+                &resolutions,
+                &mut conflicts,
+            )?;
+            if merged != right {
+                additions.insert(key, serde_json::to_vec(&merged)?);
+            }
+        } else {
+            added.push(key.clone());
+            additions.insert(key, value);
+        }
+    }
+    let groups = changed_remote
+        .iter()
+        .map(|(key, (space, _))| (key.clone(), space.clone()))
+        .collect();
+    let (batches, mut too_large) = prepare_batches(&additions, &shown, &groups)?;
+    too_large.extend(implicit.difference(&original_exclusions).cloned());
+    let markers: BTreeSet<_> = shown
+        .keys()
+        .chain(additions.keys())
+        .filter(|key| key.kind == "profile_deletion")
+        .cloned()
+        .collect();
+    let stable_additions = additions
+        .iter()
+        .filter(|(key, _)| key.kind != "last_selected")
+        .map(|(key, raw)| Ok((key, stable(key, raw)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let remote_version = local_version(&shown)?;
+    let approved_content = digest(&serde_json::to_vec(&(
+        &mapping,
+        &choices.directories,
+        &stable_additions,
+        &conflicts,
+        &local_only,
+        &markers,
+        remote_version,
+    ))?);
+    let rebound = mapping
+        .record_profiles
+        .keys()
+        .chain(changed_remote.keys())
+        .cloned()
+        .collect();
+    Ok(Preview {
+        local_version: local_version(&records::project(local)?)?,
+        approved_content,
+        heads: remote.heads(),
+        mapping,
+        conflicts,
+        local_only,
+        too_large,
+        added,
+        matched_spaces: matched.into_iter().collect(),
+        markers: markers.into_iter().collect(),
+        rebound,
+        source: source.into_iter().collect(),
+        batches,
+        remote: shown.into_iter().collect(),
+        original_exclusions,
+    })
+}
+
+fn map_profiles(local: &Workspace, remote: &Projection, choices: &Choices) -> Result<Mapping> {
+    let local_ids: BTreeSet<_> = local
+        .profile_bindings
+        .values()
+        .map(|id| wire::hex(&id.0))
+        .collect();
+    let mut map = Mapping::default();
+    for (local_id, remote_id) in &choices.profiles {
+        if !local_ids.contains(local_id)
+            || !remote.contains_key(&Key::v1("profile_name", remote_id))
+            || remote.contains_key(&Key::v1("profile_deletion", remote_id))
+        {
+            return Err(invalid(
+                "Profile mapping requires an available local and remote profile",
+            ));
+        }
+        map.profiles.insert(local_id.clone(), remote_id.clone());
+    }
+    let resulting: Vec<_> = local_ids.iter().map(|id| map.profile(id)).collect();
+    if resulting.iter().collect::<BTreeSet<_>>().len() != resulting.len() {
+        return Err(invalid("Two logical profiles map to the same binding"));
+    }
+    Ok(map)
+}
+
+fn check_directories(
+    local: &Workspace,
+    remote: &Projection,
+    choices: &Choices,
+    mapping: &Mapping,
+    conflicts: &mut Vec<Conflict>,
+) -> Result<()> {
+    let bound: BTreeSet<_> = local
+        .profile_bindings
+        .values()
+        .map(|id| mapping.profile(&wire::hex(&id.0)))
+        .collect();
+    let mut used = BTreeSet::new();
+    for (id, directory) in &choices.directories {
+        if !remote.contains_key(&Key::v1("profile_name", id))
+            || remote.contains_key(&Key::v1("profile_deletion", id))
+            || bound.contains(id)
+            || local.profile_bindings.contains_key(directory)
+            || !used.insert(directory)
+            || directory.is_empty()
+            || directory == "."
+            || directory == ".."
+            || directory.contains(['/', '\\', '\0'])
+        {
+            return Err(invalid(
+                "Remote profiles require distinct empty local Chromium directories",
+            ));
+        }
+    }
+    for key in remote.keys().filter(|key| key.kind == "profile_name") {
+        if !bound.contains(&key.id)
+            && !choices.directories.contains_key(&key.id)
+            && !remote.contains_key(&Key::v1("profile_deletion", &key.id))
+        {
+            conflicts.push(Conflict {
+                key: key.clone(),
+                field: "directory".into(),
+                local: Value::Null,
+                remote: Value::String(key.id.clone()),
+                keep_both: false,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn spaces(records: &Projection) -> Result<BTreeMap<String, records::SpaceBody>> {
+    records
+        .iter()
+        .filter(|(key, _)| key.kind == "space" && key.schema == 1)
+        .map(|(key, raw)| {
+            let Some(Body::Space(space)) = records::parse(key, raw)? else {
+                return Err(invalid("Invalid space"));
+            };
+            Ok((key.id.clone(), space))
+        })
+        .collect()
+}
+
+fn items(records: &Projection) -> Result<BTreeMap<String, ItemBody>> {
+    records
+        .iter()
+        .filter(|(key, _)| key.kind == "item" && key.schema == 1)
+        .map(|(key, raw)| {
+            let Some(Body::Item(item)) = records::parse(key, raw)? else {
+                return Err(invalid("Invalid item"));
+            };
+            Ok((key.id.clone(), item))
+        })
+        .collect()
+}
+
+fn owners(
+    spaces: &BTreeMap<String, records::SpaceBody>,
+    items: &BTreeMap<String, ItemBody>,
+) -> BTreeMap<String, String> {
+    let mut owners = BTreeMap::new();
+    for (id, space) in spaces {
+        for root in [&space.today, &space.pinned, &space.favorites] {
+            owners.insert(root.clone(), id.clone());
+        }
+    }
+    for (id, item) in items {
+        let mut pending = item
+            .membership
+            .parent
+            .as_deref()
+            .or(item.source_today.as_deref());
+        let mut seen = BTreeSet::new();
+        while let Some(parent) = pending.filter(|parent| seen.insert(*parent)) {
+            if let Some(owner) = owners.get(parent) {
+                owners.insert(id.clone(), owner.clone());
+                break;
+            }
+            pending = items.get(parent).and_then(|item| {
+                item.membership
+                    .parent
+                    .as_deref()
+                    .or(item.source_today.as_deref())
+            });
+        }
+    }
+    owners
+}
+
+fn inherited_archive<'a>(mut item: &'a ItemBody, items: &'a BTreeMap<String, ItemBody>) -> bool {
+    let mut seen = BTreeSet::new();
+    while item.state != records::ItemState::Archived {
+        let Some(parent) = item
+            .membership
+            .parent
+            .as_deref()
+            .filter(|parent| seen.insert(*parent))
+            .and_then(|parent| items.get(parent))
+        else {
+            return false;
+        };
+        item = parent;
+    }
+    true
+}
+
+fn rebind_keys(
+    changes: &BTreeMap<String, String>,
+    owners: &BTreeMap<String, String>,
+    records: &Projection,
+) -> Result<BTreeMap<Key, (String, String)>> {
+    let mut rebound = BTreeMap::new();
+    if changes.is_empty() {
+        return Ok(rebound);
+    }
+    for (key, raw) in records {
+        let owner = match records::parse(key, raw)? {
+            Some(Body::Space(_)) => Some(key.id.clone()),
+            Some(Body::Item(_)) => owners.get(&key.id).cloned(),
+            Some(Body::RoutingRule(rule)) => match rule.destination {
+                Target::Space { id } => Some(id),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(space) = owner
+            && let Some(profile) = changes.get(&space)
+        {
+            rebound.insert(key.clone(), (space, profile.clone()));
+        }
+    }
+    Ok(rebound)
+}
+
+fn merge_value(
+    key: &Key,
+    field: &str,
+    local: Value,
+    remote: Value,
+    default: &Value,
+    resolutions: &BTreeMap<(Key, &str), Choice>,
+    conflicts: &mut Vec<Conflict>,
+) -> Result<Value> {
+    if local == remote {
+        return Ok(remote);
+    }
+    if !default.is_null() {
+        if local == *default {
+            return Ok(remote);
+        }
+        if remote == *default {
+            return Ok(local);
+        }
+    }
+    if let Some(value) = resolutions.get(&(key.clone(), field)) {
+        return match value {
+            Choice::Local => Ok(local),
+            Choice::Remote => Ok(remote),
+            Choice::KeepBoth => Err(invalid(
+                "Keep both is available only for differing tab URLs",
+            )),
+        };
+    }
+    let merge_fields = field.is_empty()
+        || field == "kind" && local.get("type") == Some(&Value::String("tab".into()));
+    if merge_fields && let (Some(left), Some(right)) = (local.as_object(), remote.as_object()) {
+        let mut merged = right.clone();
+        for (name, value) in left {
+            let other = right.get(name).cloned().unwrap_or(Value::Null);
+            let field = if field.is_empty() {
+                name.clone()
+            } else {
+                format!("{field}.{name}")
+            };
+            let default_value = default.get(name).unwrap_or(&Value::Null);
+            merged.insert(
+                name.clone(),
+                merge_value(
+                    key,
+                    &field,
+                    value.clone(),
+                    other,
+                    default_value,
+                    resolutions,
+                    conflicts,
+                )?,
+            );
+        }
+        return Ok(Value::Object(merged));
+    }
+    if (local.is_null() || remote.is_null()) && key.kind != "key_binding" && field != "membership" {
+        return Ok(if local.is_null() { remote } else { local });
+    }
+    conflicts.push(Conflict {
+        key: key.clone(),
+        field: field.into(),
+        local,
+        remote: remote.clone(),
+        keep_both: key.kind == "item" && field == "kind.url",
+    });
+    Ok(remote)
+}
+
+fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Key>> {
+    let mut excluded = roots.clone();
+    let spaces = spaces(records)?;
+    let items = items(records)?;
+    let owners = owners(&spaces, &items);
+    loop {
+        let count = excluded.len();
+        for (id, space) in &spaces {
+            if excluded.contains(&Key::v1("profile_name", &space.profile)) {
+                excluded.insert(Key::v1("space", id));
+            }
+        }
+        for (id, item) in &items {
+            let key = Key::v1("item", id);
+            let parent = item
+                .membership
+                .parent
+                .as_deref()
+                .map(|id| Key::v1("item", id));
+            let under_excluded = parent.as_ref().is_some_and(|key| excluded.contains(key))
+                || owners
+                    .get(id)
+                    .is_some_and(|owner| excluded.contains(&Key::v1("space", owner)))
+                || excluded.contains(&Key::v1("profile_name", &item.profile));
+            if under_excluded {
+                excluded.insert(key.clone());
+            }
+            if excluded.contains(&key)
+                && let Some(parent) = parent
+                && items
+                    .get(&parent.id)
+                    .is_some_and(|item| matches!(item.kind, ItemBodyKind::Split { .. }))
+            {
+                excluded.insert(parent);
+            }
+        }
+        for (key, raw) in records {
+            let target = match records::parse(key, raw)? {
+                Some(Body::RoutingRule(rule)) => Some(rule.destination),
+                Some(Body::RoutingDefault(target)) => Some(target),
+                Some(Body::Settings(settings)) => match settings.little_window_open_in {
+                    LittleWindowOpenIn::Space(id) => Some(Target::Space { id }),
+                    LittleWindowOpenIn::MostRecent => None,
+                },
+                _ => None,
+            };
+            let excludes_target = match target {
+                Some(Target::Space { id }) => excluded.contains(&Key::v1("space", &id)),
+                Some(Target::LittleWindow { profile }) => {
+                    excluded.contains(&Key::v1("profile_name", &profile))
+                }
+                _ => false,
+            };
+            if excludes_target
+                || key.kind == "last_selected" && excluded.contains(&Key::v1("item", &key.id))
+            {
+                excluded.insert(key.clone());
+            }
+        }
+        if excluded.len() == count {
+            break;
+        }
+    }
+    Ok(excluded)
+}
+
+pub(super) fn preflight_local(local: &Workspace) -> Result<BTreeSet<Key>> {
+    let records = records::project(local)?;
+    let (_, oversized) = preflight_batches(&records)?;
+    dependents(&records, &oversized)
+}
+
+fn preflight_batches(records: &Projection) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
+    prepare_batches(records, &Projection::new(), &BTreeMap::new())
+}
+
+fn prepare_batches(
+    records: &Projection,
+    previous: &Projection,
+    rebinds: &BTreeMap<Key, String>,
+) -> Result<(Vec<Vec<Operation>>, BTreeSet<Key>)> {
+    let items = items(records)?;
+    let depth_and_group = |id: &str| {
+        let mut depth = 0;
+        let mut root = id;
+        let mut parent = Some(id);
+        let mut seen = BTreeSet::new();
+        while let Some(next) = parent.filter(|value| seen.insert(*value)) {
+            depth += 1;
+            let Some(item) = items.get(next) else {
+                break;
+            };
+            if matches!(item.kind, ItemBodyKind::Split { .. }) {
+                root = next;
+            }
+            parent = item.membership.parent.as_deref();
+        }
+        (depth, root.to_owned())
+    };
+    let mut grouped = BTreeMap::<(u8, usize, String), Vec<Operation>>::new();
+    for (key, raw) in records {
+        let group = if let Some(space) = rebinds.get(key) {
+            (1, 0, space.clone())
+        } else {
+            match key.kind.as_str() {
+                "profile_name" | "profile_deletion" => (0, 0, key.id.clone()),
+                "space" => (1, 0, key.id.clone()),
+                "item" => {
+                    let (_, root) = depth_and_group(&key.id);
+                    let (depth, _) = depth_and_group(&root);
+                    (2, depth, root)
+                }
+                _ => (3, 0, key.id.clone()),
+            }
+        };
+        grouped.entry(group).or_default().push(Operation {
+            key: key.clone(),
+            verb: if !previous.contains_key(key)
+                && (records::entity(&key.kind) || key.kind == "profile_deletion")
+            {
+                Verb::Create
+            } else {
+                Verb::Put
+            },
+            body: Some(raw.clone()),
+        });
+    }
+    let overhead = wire::encode(
+        &Log {
+            base: [255; 32],
+            dependencies: (0..MAX_MEMBERS)
+                .map(|i| Head {
+                    dot: Dot {
+                        epoch: u64::MAX,
+                        device: [i as u8; 32],
+                        seq: u64::MAX,
+                    },
+                    digest: [255; 32],
+                })
+                .collect(),
+            clock: Clock {
+                millis: u64::MAX,
+                counter: u32::MAX,
+                device: [255; 32],
+            },
+            operations: Vec::new(),
+        }
+        .value(),
+    )
+    .len()
+        - 1;
+    let padding_fits = |size: usize, count: usize| {
+        let array_header = match count {
+            0..24 => 1,
+            24..=255 => 2,
+            256..=65_535 => 3,
+            _ => 5,
+        };
+        (overhead + array_header + size + 4).div_ceil(1024) * 1024 <= LOG_LIMIT
+    };
+    let mut batches = Vec::new();
+    let mut oversized = BTreeSet::new();
+    let mut batch: Vec<Operation> = Vec::new();
+    let mut batch_size = 0;
+    for (_, mut group) in grouped {
+        for operation in &mut group {
+            if operation.key.kind == "item"
+                && let Some(raw) = &operation.body
+                && let Some(Body::Item(mut item)) = records::parse(&operation.key, raw)?
+            {
+                item.membership.hlc = crate::model::Hlc {
+                    millis: u64::MAX,
+                    counter: u32::MAX,
+                    node: wire::hex(&[255; 32]),
+                };
+                operation.body = Some(serde_json::to_vec(&item)?);
+            }
+        }
+        let group_size = group.iter().map(|op| wire::encode(&op.value()).len()).sum();
+        if !padding_fits(group_size, group.len()) {
+            oversized.extend(group.into_iter().map(|op| op.key));
+            continue;
+        }
+        if !padding_fits(batch_size + group_size, batch.len() + group.len()) {
+            batches.push(std::mem::take(&mut batch));
+            batch_size = 0;
+        }
+        batch.extend(group);
+        batch_size += group_size;
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    for operation in batches.iter_mut().flatten() {
+        operation.body = records.get(&operation.key).cloned();
+    }
+    Ok((batches, oversized))
+}

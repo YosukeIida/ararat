@@ -6,7 +6,7 @@ import SwiftUI
 public final class SettingsModel: ObservableObject {
     enum Page: Hashable {
         case general, appearance, websites, tabs, shortcuts, airTraffic, spaces, littleWindow
-        case passwords, privacy, extensions, profiles, about
+        case passwords, privacy, extensions, profiles, sync, about
         case space(String), site(String, String)
     }
     struct Row: Identifiable, Equatable {
@@ -20,6 +20,7 @@ public final class SettingsModel: ObservableObject {
         var conflicting = false
     }
     @Published var snapshot: WorkspaceSnapshot
+    @Published var workspaceSync: WorkspaceSync?
     @Published var page: Page = .spaces
     @Published var query = "" { didSet { if query != oldValue { searchIndex = 0 } } }
     /// The result the search's arrows move and Return opens: the first one until an arrow moves
