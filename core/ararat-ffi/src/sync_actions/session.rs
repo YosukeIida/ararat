@@ -1,0 +1,529 @@
+use super::*;
+use ararat_core::sync::{pins::PinStorage, wire::Group};
+use zeroize::Zeroize;
+
+#[derive(uniffi::Record, Clone)]
+pub struct SyncDeployment {
+    pub origin: String,
+    pub generation: Vec<u8>,
+    pub operator: Vec<u8>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncDeviceStatus {
+    pub id: Vec<u8>,
+    pub revision: u64,
+    pub own: bool,
+    pub acknowledged: bool,
+    pub ack_expected: bool,
+    pub joined_with_phrase: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, zeroize::Zeroize)]
+#[zeroize(drop)]
+struct Credentials {
+    origin: String,
+    generation: Group,
+    group: Group,
+    genesis: Device,
+    operator: Device,
+    signing: Device,
+    sealing: Device,
+    content: Device,
+    recovery: Device,
+    epoch: u64,
+}
+
+impl Credentials {
+    fn read(bytes: Vec<u8>) -> Result<Self, CoreError> {
+        serde_json::from_slice(&Zeroizing::new(bytes))
+            .map_err(|_| invalid("Invalid sync credentials."))
+    }
+}
+
+#[uniffi::export]
+impl WorkspaceStore {
+    pub fn sync_install_count(&self) -> u64 {
+        self.sync_installs
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn sync_active(&self) -> bool {
+        self.store.sync_enabled()
+    }
+
+    pub fn sync_writer_progress(&self) -> Result<String, CoreError> {
+        use ararat_core::sync::WriterState::*;
+        Ok(match self.store.writer_state()? {
+            Some(Sealed | Uncertain) => "Awaiting storage receipt",
+            Some(Accepted) => "Storage accepted",
+            Some(Fenced) => "Writer fenced",
+            Some(Paused) => "Sync paused",
+            _ => "Independently verified",
+        }
+        .into())
+    }
+
+    pub fn sync_can_change_membership(&self) -> Result<bool, CoreError> {
+        use ararat_core::sync::WriterState::{Fenced, Paused};
+        Ok(self.store.sync_enabled()
+            && !matches!(self.store.writer_state()?, Some(Fenced | Paused)))
+    }
+
+    pub fn sync_pins_available(&self) -> Result<bool, CoreError> {
+        Ok(self.store.independent_pins()?.is_some())
+    }
+
+    pub fn sync_initial_lease(&self) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(self.store.sync_initial_lease()?.map(|id| id.to_vec()))
+    }
+}
+
+#[uniffi::export]
+impl SyncGroupAction {
+    pub fn credential_bytes(&self) -> Result<Vec<u8>, CoreError> {
+        let target = AdmissionTarget::current(&self.epoch);
+        let credentials = Credentials {
+            origin: self.origin.clone(),
+            generation: self.epoch.generation(),
+            group: target.group,
+            genesis: target.genesis,
+            operator: self.operator,
+            signing: *self.device.keys.signing,
+            sealing: *self.device.keys.sealing,
+            content: *self.secrets.content,
+            recovery: *self.secrets.recovery,
+            epoch: target.epoch,
+        };
+        serde_json::to_vec(&credentials).map_err(|_| invalid("Cannot encode sync credentials."))
+    }
+
+    pub fn epoch_number(&self) -> u64 {
+        self.epoch.epoch()
+    }
+
+    pub fn device_status(
+        &self,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Vec<SyncDeviceStatus>, CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        let id = self.device.keys.candidate()?.id;
+        let epoch = &self.epoch;
+        let seconds = client.time()?;
+        let seed = epoch_key(&self.secrets.content, epoch.group(), epoch.epoch(), "relay");
+        let acknowledgments = client.verified_acks(epoch, seconds, &seed)?;
+        Ok(epoch
+            .roster()
+            .active_devices()
+            .into_iter()
+            .map(|(member, revision)| SyncDeviceStatus {
+                id: member.to_vec(),
+                revision,
+                own: member == id,
+                acknowledged: acknowledgments.contains(&member),
+                ack_expected: epoch.expects_acknowledgment(&member),
+                joined_with_phrase: epoch.roster().admitted_by_recovery(&member),
+            })
+            .collect())
+    }
+
+    pub fn ack_epoch(&self, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
+        if self.epoch.epoch() == 1 {
+            return Ok(());
+        }
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        Ok(client.acknowledge(&self.epoch, client.time()?)?)
+    }
+
+    pub fn resume_initial(
+        &self,
+        id: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Arc<SyncLeaseAction>, CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        let seconds = client.time()?;
+        let lease = client
+            .renew_initial(sync_fixed(id)?, seconds)
+            .or_else(|_| client.acquire_initial(self.epoch.roster_tip(), seconds))?;
+        Ok(Arc::new(SyncLeaseAction {
+            lease: Mutex::new(lease),
+        }))
+    }
+
+    pub fn create_invitation(
+        &self,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<SyncPairingInvitation, CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        let seconds = client.time()?;
+        let mut invite = super::create_sync_pairing(seconds)?;
+        invite.expires = invite
+            .expires
+            .min(client.create_pair(sync_fixed(invite.rendezvous.clone())?, seconds)?);
+        Ok(invite)
+    }
+
+    pub fn pairing_inbox(
+        &self,
+        rendezvous: Vec<u8>,
+        ordinal: u64,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        Ok(client.poll_pair(sync_fixed(rendezvous)?, None, ordinal, client.time()?)?)
+    }
+
+    pub fn pairing_send(
+        &self,
+        rendezvous: Vec<u8>,
+        ordinal: u64,
+        payload: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let platform = Platform(platform);
+        let client = self.client(&platform)?;
+        Ok(client.send_pair(
+            sync_fixed(rendezvous)?,
+            None,
+            ordinal,
+            &payload,
+            client.time()?,
+        )?)
+    }
+
+    pub fn relay_seconds(&self, platform: Arc<dyn SyncPlatform>) -> Result<u64, CoreError> {
+        Ok(self.client(&Platform(platform))?.time()?)
+    }
+
+    pub fn removal_candidates(&self, lost: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, CoreError> {
+        let ids = device_ids(lost)?;
+        Ok(self
+            .epoch
+            .roster()
+            .removal_candidates(&ids, self.device.keys.candidate()?.id)?
+            .into_iter()
+            .map(|id| id.to_vec())
+            .collect())
+    }
+
+    pub fn rotate_phrase(
+        &self,
+        workspace: Arc<WorkspaceStore>,
+        lost: Vec<Vec<u8>>,
+        keep: Vec<Vec<u8>>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        use ararat_core::sync::membership::{DeviceRotation, Proposal, RecoverySelection};
+        if !workspace.sync_can_change_membership()? {
+            return Err(invalid(
+                "Membership changes require an active verified writer.",
+            ));
+        }
+        let lost = device_ids(lost)?;
+        let keep = device_ids(keep)?;
+        let adapter = Platform(platform);
+        let client = self.client(&adapter)?;
+        let mut snapshot_id = [0; 16];
+        getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
+        let seconds = client.time()?;
+        let lease = client.acquire_rotation(self.epoch.roster_tip(), snapshot_id, seconds)?;
+        let proposal = (|| {
+            let (staged, _) = self.stage(&client, &workspace)?;
+            if staged.state().heads() != lease.heads || staged.checkpoint() != lease.checkpoint {
+                return Err(invalid("The frozen rotation target changed."));
+            }
+            Ok(Proposal::rotate(DeviceRotation {
+                epoch: &self.epoch,
+                author: &self.device.keys,
+                selection: RecoverySelection {
+                    lost: &lost,
+                    keep: &keep,
+                },
+                lease: lease.id,
+                snapshot_id,
+                cut: staged.state(),
+            })?)
+        })();
+        let proposal = match proposal {
+            Ok(proposal) => proposal,
+            Err(error) => {
+                let _ = client.release_initial(lease.id, seconds);
+                return Err(error);
+            }
+        };
+        let sample = client.time()?;
+        let reading = adapter
+            .clock()
+            .ok_or_else(|| invalid("Continuous clock unavailable."))?;
+        let clock = ararat_core::sync::clock::Sample {
+            reading,
+            relay_millis: sample.saturating_mul(1000),
+        };
+        let timestamp = || {
+            adapter
+                .clock()
+                .and_then(|now| clock.now(&now))
+                .map(|now| now / 1000)
+                .ok_or_else(|| {
+                    ararat_core::storage::StoreError("Relay clock sample expired".into())
+                })
+        };
+        let client = client.with_relay_clock(&timestamp);
+        let committed = client.submit_membership(&proposal, sample);
+        let expected = ararat_core::sync::crypto::digest(&proposal.roster);
+        if client.bootstrap(sample, &self.operator)?.tip != expected {
+            committed?;
+            return Err(invalid("Rotation did not reach the verified roster."));
+        }
+        Ok(())
+    }
+}
+
+#[uniffi::export]
+pub fn sync_candidate_code(candidate: Vec<u8>) -> Result<String, CoreError> {
+    let candidate = Candidate::parse(&wire::decode(&candidate, 256)?)?;
+    Ok(wire::hex(&candidate.id))
+}
+
+fn device_ids(ids: Vec<Vec<u8>>) -> Result<Vec<Device>, CoreError> {
+    ids.into_iter().map(sync_fixed).collect()
+}
+
+#[uniffi::export]
+pub fn restore_sync_group(
+    bytes: Vec<u8>,
+    platform: Arc<dyn SyncPlatform>,
+) -> Result<Arc<SyncGroupAction>, CoreError> {
+    let credentials = Credentials::read(bytes)?;
+    let adapter = Platform(platform);
+    let client = Client::new(
+        &adapter,
+        &credentials.origin,
+        credentials.group,
+        credentials.generation,
+        Zeroizing::new(credentials.signing),
+    )?;
+    let bootstrap = client.bootstrap(client.time()?, &credentials.operator)?;
+    let roster = Arc::new(Roster::verify(
+        &bootstrap.revisions,
+        credentials.group,
+        credentials.generation,
+        credentials.genesis,
+    )?);
+    if bootstrap.epoch < credentials.epoch {
+        return Err(invalid("The relay returned an older epoch."));
+    }
+    let device = ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(
+        &credentials.signing,
+    ));
+    if !roster.active_devices().iter().any(|(id, _)| *id == device) {
+        return Err(invalid("Signed roster no longer admits this device"));
+    }
+    let secrets = if bootstrap.epoch == credentials.epoch {
+        EpochSecrets {
+            content: Zeroizing::new(credentials.content),
+            recovery: Zeroizing::new(credentials.recovery),
+        }
+    } else {
+        let handoff = bootstrap
+            .handoff
+            .ok_or_else(|| invalid("The verified epoch handoff is unavailable."))?;
+        let keys = roster.open_handoff(bootstrap.epoch, &device, &credentials.sealing, &handoff)?;
+        EpochSecrets {
+            content: Zeroizing::new(keys[1]),
+            recovery: Zeroizing::new(keys[0]),
+        }
+    };
+    let epoch = Epoch::from_roster(roster, bootstrap.epoch, &secrets.content)?;
+    if epoch.roster_tip() != bootstrap.tip {
+        return Err(invalid("Bootstrap does not match the signed roster."));
+    }
+    Ok(Arc::new(SyncGroupAction {
+        origin: credentials.origin.clone(),
+        operator: credentials.operator,
+        epoch: Arc::new(epoch),
+        secrets,
+        device: Arc::new(SyncDeviceAction {
+            keys: DeviceKeys {
+                signing: Zeroizing::new(credentials.signing),
+                sealing: Zeroizing::new(credentials.sealing),
+            },
+        }),
+    }))
+}
+
+#[uniffi::export]
+pub fn run_credential_sync(
+    workspace: Arc<WorkspaceStore>,
+    window: String,
+    bytes: Vec<u8>,
+    platform: Arc<dyn SyncPlatform>,
+) -> Result<WorkspaceSnapshot, CoreError> {
+    let credentials = Credentials::read(bytes)?;
+    workspace.run_sync_cycle(
+        window,
+        crate::SyncCycle {
+            origin: credentials.origin.clone(),
+            group: credentials.group.to_vec(),
+            generation: credentials.generation.to_vec(),
+            genesis_key: credentials.genesis.to_vec(),
+            operator: credentials.operator.to_vec(),
+            device_seed: credentials.signing.to_vec(),
+            epoch_secret: credentials.content.to_vec(),
+            sealing_secret: Some(credentials.sealing.to_vec()),
+            prior_secret: None,
+            recovery_approval: None,
+            reenrollment_approval: None,
+        },
+        platform,
+    )
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncReservedPairing {
+    pub slot: Vec<u8>,
+    pub expires: u64,
+    pub now: u64,
+}
+
+#[uniffi::export]
+impl SyncDeviceAction {
+    pub fn reserve_invitation(
+        &self,
+        deployment: SyncDeployment,
+        rendezvous: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<SyncReservedPairing, CoreError> {
+        let adapter = Platform(platform);
+        let client = self.pair_client(&adapter, &deployment)?;
+        let now = client.time()?;
+        let (slot, expires) =
+            client.reserve_pair(sync_fixed(rendezvous)?, self.keys.candidate()?.sign)?;
+        Ok(SyncReservedPairing {
+            slot: slot.to_vec(),
+            now,
+            expires,
+        })
+    }
+
+    pub fn send_pairing_start(
+        &self,
+        deployment: SyncDeployment,
+        rendezvous: Vec<u8>,
+        slot: Vec<u8>,
+        ke1: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let payload = wire::encode(&wire::array([
+            wire::bytes(self.keys.candidate()?.sign),
+            wire::bytes(ke1),
+        ]));
+        self.pairing_send(deployment, rendezvous, slot, 1, payload, platform)
+    }
+
+    pub fn pairing_send(
+        &self,
+        deployment: SyncDeployment,
+        rendezvous: Vec<u8>,
+        slot: Vec<u8>,
+        ordinal: u64,
+        payload: Vec<u8>,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<(), CoreError> {
+        let adapter = Platform(platform);
+        let client = self.pair_client(&adapter, &deployment)?;
+        Ok(client.send_pair(
+            sync_fixed(rendezvous)?,
+            Some(sync_fixed(slot)?),
+            ordinal,
+            &payload,
+            0,
+        )?)
+    }
+
+    pub fn pairing_inbox(
+        &self,
+        deployment: SyncDeployment,
+        rendezvous: Vec<u8>,
+        slot: Vec<u8>,
+        ordinal: u64,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        let adapter = Platform(platform);
+        let client = self.pair_client(&adapter, &deployment)?;
+        Ok(client.poll_pair(sync_fixed(rendezvous)?, Some(sync_fixed(slot)?), ordinal, 0)?)
+    }
+
+    pub fn pairing_seconds(
+        &self,
+        deployment: SyncDeployment,
+        platform: Arc<dyn SyncPlatform>,
+    ) -> Result<u64, CoreError> {
+        Ok(self.pair_client(&Platform(platform), &deployment)?.time()?)
+    }
+}
+
+impl SyncDeviceAction {
+    fn pair_client<'a>(
+        &self,
+        adapter: &'a Platform,
+        deployment: &SyncDeployment,
+    ) -> SyncResult<Client<'a>> {
+        let generation = deployment.generation.as_slice().try_into().map_err(|_| {
+            ararat_core::storage::StoreError("Invalid deployment generation".into())
+        })?;
+        Client::new(
+            adapter,
+            &deployment.origin,
+            [0; 16],
+            generation,
+            self.keys.signing.clone(),
+        )
+    }
+}
+
+#[uniffi::export]
+impl SyncPairingSponsor {
+    pub fn start_reserved(&self, payload: Vec<u8>, now: u64) -> Result<Vec<u8>, CoreError> {
+        let value = wire::decode(&payload, 4096)?;
+        let [key, ke1] = value
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(|| invalid("Invalid pairing message."))?
+        else {
+            return Err(invalid("Invalid pairing message."));
+        };
+        let key = key
+            .as_bytes()
+            .ok_or_else(|| invalid("Invalid pairing signing key."))?;
+        let ke1 = ke1
+            .as_bytes()
+            .ok_or_else(|| invalid("Invalid pairing message."))?;
+        self.start(ke1.clone(), key.clone(), now)
+    }
+}
+
+#[uniffi::export]
+impl SyncRecoveryAction {
+    pub fn recovery_devices(&self) -> Vec<SyncDeviceStatus> {
+        self.group
+            .epoch
+            .roster()
+            .active_devices()
+            .into_iter()
+            .map(|(id, revision)| SyncDeviceStatus {
+                id: id.to_vec(),
+                revision,
+                own: false,
+                acknowledged: false,
+                ack_expected: false,
+                joined_with_phrase: self.group.epoch.roster().admitted_by_recovery(&id),
+            })
+            .collect()
+    }
+}

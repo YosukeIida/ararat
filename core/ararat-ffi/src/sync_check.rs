@@ -67,7 +67,7 @@ impl WorkspaceStore {
         store.write_confirmed(ops.clone())?;
         for op in &ops { workspace.apply(op); }
         store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default() }))
     }
 
     pub fn sync_writer_state(&self) -> Result<Option<SyncWriterState>, CoreError> {

@@ -587,6 +587,41 @@ pub struct Rotation {
 }
 
 impl Proposal {
+    pub fn rotate(request: DeviceRotation<'_>) -> Result<Self> {
+        let DeviceRotation { epoch, author, selection, lease, snapshot_id, cut } = request;
+        let target = AdmissionTarget::current(epoch);
+        let initiator = author.candidate()?.id;
+        epoch.latest_key(&initiator)?;
+        let mut members = epoch.roster().tip().members.clone();
+        if selection.lost.iter().any(|id| !members.contains_key(id)) {
+            return Err(invalid("Removal must name an active device"));
+        }
+        let removals = epoch.roster().removal_candidates(selection.lost, initiator)?;
+        if selection.keep.iter().any(|id| !removals.contains(id) || selection.lost.contains(id)) {
+            return Err(invalid("Kept device is outside the confirmed removal choices"));
+        }
+        members.retain(|id, _| !removals.contains(id) || selection.keep.contains(id));
+        let secrets = EpochSecrets::generate()?;
+        let next_epoch = target.epoch.checked_add(1).ok_or_else(|| invalid("Epoch exhausted"))?;
+        let next_revision = target.revision + 1;
+        let snapshot = snapshot::seal_rotation(epoch, cut, &secrets.content, snapshot_id, &author.signing, None)?;
+        let capsule = secrets.capsule(target.group, next_epoch, target.genesis)?;
+        let boxes = members.iter().map(|(id, member)| Ok((
+            *id, handoff(target, next_epoch, next_revision, *id, member.seal, &secrets)?,
+        ))).collect::<Result<BTreeMap<_, _>>>()?;
+        let [locator, read, recovery_read, admit] = secrets.verifiers(target.group, next_epoch);
+        let roster = signed_roster(
+            RevisionDraft {
+                group: target.group, generation: epoch.generation(), epoch: next_epoch, revision: next_revision,
+                prior: Some(target.hash), action: "rotate", members: &members,
+                verifiers: [locator, read, recovery_read, admit, digest(&capsule)], boxes: &boxes,
+                base: digest(&snapshot.manifest), cutoff: &cut.heads(), admission: Value::Null, recovery: Value::Null,
+            }.value(),
+            "device", initiator, &author.signing,
+        );
+        Ok(Self { roster, boxes, rotation: Some(Rotation { lease, snapshot, capsule, secrets }) })
+    }
+
     pub fn value(&self) -> Value {
         let (lease, manifest, capsule) =
             self.rotation
@@ -837,6 +872,15 @@ pub struct RecoveryRotation<'a> {
     pub cut: &'a State,
     pub frozen: &'a [Head],
     pub floor: Option<Clock>,
+}
+
+pub struct DeviceRotation<'a> {
+    pub epoch: &'a Epoch,
+    pub author: &'a DeviceKeys,
+    pub selection: RecoverySelection<'a>,
+    pub lease: Group,
+    pub snapshot_id: Group,
+    pub cut: &'a State,
 }
 
 fn handoff(

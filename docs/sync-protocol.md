@@ -186,6 +186,8 @@ For device-authenticated requests, send `Ararat-Auth-Device`, `Ararat-Auth-Time`
 
 After reservation the joiner sends the 16-byte slot token in `Ararat-Pair-Slot` as unpadded base64url. The sponsor uses a device proof with the rendezvous ID as principal on both pairing paths.
 
+The first joiner message contains `CBOR([reserved_signing_key, KE1_bytes])` in its payload byte string. The relay checks the 32-byte key against the reservation, and the sponsor checks the authenticated candidate against that key. The OPAQUE messages themselves retain their v1 encoding.
+
 | Method and path | Body or result | Authorization |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`. | Public TLS. |

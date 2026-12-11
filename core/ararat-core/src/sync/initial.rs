@@ -235,6 +235,23 @@ pub struct Preview {
 }
 
 impl Preview {
+    pub fn mapping_choices(&self) -> serde_json::Value {
+        fn choices(records: &[(Key, Vec<u8>)]) -> serde_json::Value {
+            use serde_json::json;
+            let retired = records.iter().filter(|(key, _)| key.kind == "profile_deletion")
+                .map(|(key, _)| &key.id).collect::<BTreeSet<_>>();
+            let options = |kind| records.iter().filter(|(key, _)| key.kind == kind)
+                .filter_map(|(key, raw)| {
+                    if kind == "profile_name" && retired.contains(&key.id) { return None; }
+                    let value: Value = serde_json::from_slice(raw).ok()?;
+                    let label = value.get(if kind == "space" { "title" } else { "name" })?.as_str()?;
+                    Some(json!({ "id": key.id, "label": label }))
+                }).collect::<Vec<_>>();
+            json!({ "spaces": options("space"), "profiles": options("profile_name") })
+        }
+        serde_json::json!({ "local": choices(&self.source), "shared": choices(&self.remote) })
+    }
+
     pub fn remaining(&self) -> usize {
         self.batches.len()
     }

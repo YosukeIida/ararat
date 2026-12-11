@@ -1,0 +1,615 @@
+import AppKit
+import AraratKit
+import CoreImage.CIFilterBuiltins
+import LocalAuthentication
+import SwiftUI
+
+struct SyncRecordKey: Codable, Hashable, Sendable {
+    let kind: String
+    let schema: UInt32
+    let id: String
+
+    var label: String { "\(kind.replacingOccurrences(of: "_", with: " ").capitalized) \(id)" }
+}
+
+struct SyncSettingsChoices: Codable, Sendable {
+    struct Resolution: Codable, Sendable {
+        let key: SyncRecordKey
+        let field: String
+        let choice: String
+    }
+
+    var profiles: [String: String] = [:]
+    var directories: [String: String] = [:]
+    var spaces: [String: String] = [:]
+    var values: [Resolution] = []
+    var keepLocal: Set<SyncRecordKey> = []
+
+    enum CodingKeys: String, CodingKey {
+        case profiles, directories, spaces, values
+        case keepLocal = "keep_local"
+    }
+
+    mutating func resolve(key: SyncRecordKey, field: String, choice: String) {
+        values.removeAll { $0.key == key && $0.field == field }
+        if choice == "Exclude" {
+            keepLocal.insert(key)
+        } else {
+            values.append(.init(key: key, field: field, choice: choice))
+        }
+    }
+
+    func json() throws -> String {
+        String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
+    }
+}
+
+@MainActor
+final class SyncSettingsModel: ObservableObject {
+    @Published var status = WorkspaceSyncStatus()
+    @Published var busy = false
+    @Published var error: String?
+    @Published var preview: SyncInitialPreview?
+    @Published var choices = SyncSettingsChoices()
+    @Published var oversized: [SyncRecordKey] = []
+    @Published var provision: Data?
+    @Published var invite: WorkspaceSyncInvite?
+    @Published var pairApproval: String?
+    @Published var pairing = false
+    @Published var phrase: String?
+    @Published var recoveryDevices: [SyncDeviceStatus]?
+    @Published var candidates: [Data]?
+    @Published var lost: Set<Data> = []
+    @Published var keep: Set<Data> = []
+    @Published var recoveryMode = false
+    @Published var rootMode: RootMode?
+    @Published var mappingKind = "spaces"
+    @Published var localID = ""
+    @Published var sharedID = ""
+
+    enum RootMode: Hashable { case create, phrase, pairing }
+    private var auth: LAContext?
+    private var authID: UUID?
+    let sync: WorkspaceSync
+
+    init(sync: WorkspaceSync) { self.sync = sync }
+
+    func attach() {
+        sync.observe { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .status(let status): self.status = status
+            case .preview(let preview): self.preview = preview
+            case .sponsorApproval(let device), .joinApproval(let device): pairApproval = device
+            case .pairingFinished: closePairing()
+            case .phraseCreated: revealPhrase()
+            }
+        }
+    }
+
+    func detach() {
+        auth?.invalidate()
+        auth = nil
+        authID = nil
+        phrase = nil
+        sync.observe(nil)
+    }
+
+    func run<T: Sendable>(_ action: @escaping @Sendable (WorkspaceSync) throws -> T,
+                          accept: @escaping @MainActor (T) -> Void = { _ in }) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        sync.perform(action) { [weak self] result in
+            guard let self else { return }
+            self.busy = false
+            switch result {
+            case .success(let value): accept(value)
+            case .failure(CoreError.Store(let message)): self.error = message
+            case .failure(let error): self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func revealPhrase() {
+        let context = LAContext()
+        let id = UUID()
+        authID = id
+        auth = context
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Show the sync recovery phrase") { [weak self] valid, _ in
+            DispatchQueue.main.async {
+                guard let self, self.authID == id else { return }
+                self.auth = nil
+                if valid {
+                    self.run({ try $0.showPhrase() }) {
+                        if self.authID == id { self.phrase = $0 }
+                        self.authID = nil
+                    }
+                }
+                else { self.error = "Device authentication failed." }
+            }
+        }
+    }
+
+    func closePairing() {
+        pairing = false
+        invite = nil
+        pairApproval = nil
+    }
+
+    func refreshPreview() {
+        let choices = choices
+        run({ try $0.preview(choices: choices.json()) }) { self.preview = $0 }
+    }
+
+    func approvePreview() {
+        guard let preview else { return }
+        let choices = choices
+        run({ try $0.approvePreview(preview, choices: choices.json()) }) { self.preview = nil }
+    }
+
+}
+
+struct SyncSettingsPane: View {
+    private struct MappingOption: Identifiable {
+        let id: String
+        let label: String
+    }
+
+    @StateObject private var model: SyncSettingsModel
+    @State private var origin = "https://sync.iodine2.net"
+    @State private var generation = ""
+    @State private var operatorKey = ""
+    @State private var recoveryPhrase = ""
+    @State private var pairingLink = ""
+    @State private var pairingCode = ""
+    @State private var phraseStored = false
+
+    init(sync: WorkspaceSync) {
+        _model = StateObject(wrappedValue: SyncSettingsModel(sync: sync))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SettingsMetrics.cardGap) {
+            statusCard
+            if let preview = model.preview { previewCard(preview) }
+            else if let devices = model.recoveryDevices { recoveryCard(devices) }
+            else if model.status.active { deviceCard }
+            else if model.status.setupAvailable && !model.status.publishing {
+                card("First sync") { Button("Review Workspace Merge") { model.refreshPreview() } }
+            }
+            else if !model.status.publishing { setupCard }
+            if model.pairing { pairingCard }
+        }
+        .background { SettingsMarker(id: "sync-settings") }
+        .onAppear { model.attach() }
+        .onDisappear {
+            model.detach()
+            recoveryPhrase = ""
+            pairingCode = ""
+        }
+        .sheet(isPresented: Binding(get: { model.phrase != nil }, set: { if !$0 { model.phrase = nil } })) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Recovery phrase").font(.title2)
+                Text("Store these 24 words somewhere you can access if you lose every synced Mac.")
+                if let phrase = model.phrase {
+                    Text(phrase).font(.system(.body, design: .monospaced)).textSelection(.disabled)
+                        .accessibilityIdentifier("sync-recovery-words")
+                }
+                Toggle("I saved all 24 words in order", isOn: $phraseStored)
+                Button("Done") { model.phrase = nil }.disabled(!phraseStored).keyboardShortcut(.defaultAction)
+            }
+            .padding(24).frame(width: 480)
+            .onDisappear { phraseStored = false }
+        }
+    }
+
+    private var statusCard: some View {
+        card("Connection") {
+            Label(model.status.progress, systemImage: model.status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
+                .font(.headline)
+            if let last = model.status.lastVerified {
+                Text("Last verified \(last.formatted())").foregroundStyle(.secondary)
+            }
+            if let pending = model.status.pending {
+                Text("\(pending.queued) queued · \(pending.sealed) awaiting independent verification")
+                if pending.oversized > 0 { Text("\(pending.oversized) oversized edits are local only.") }
+                if pending.paused { Text("Sync is paused. Local edits are retained.") }
+            }
+            if model.status.pinsPresent == false {
+                Label("Independent rollback pins are missing. Verify the recovery choices before proceeding.",
+                      systemImage: "exclamationmark.triangle")
+            }
+            if model.busy { ProgressView().controlSize(.small).accessibilityLabel("Working") }
+            if let error = model.error ?? model.status.error {
+                Text(statusMessage(error)).foregroundStyle(.red).textSelection(.enabled)
+            }
+        }
+    }
+
+    private var setupCard: some View {
+        card("Set up sync") {
+            if model.rootMode == nil {
+                Button("Create a sync group") {
+                    model.rootMode = .create
+                    model.run({ try $0.preflight() }) { json in
+                        model.oversized = (try? JSONDecoder().decode([SyncRecordKey].self, from: Data(json.utf8))) ?? []
+                    }
+                }
+                .id("sync-create")
+                Button("Join with a recovery phrase") { model.rootMode = .phrase }
+                    .id("sync-join")
+                Button("Pair with another Mac") { model.rootMode = .pairing }
+            }
+            if let mode = model.rootMode {
+                if !model.pairing {
+                    TextField("Relay origin", text: $origin)
+                    TextField("Deployment generation", text: $generation)
+                    TextField("Operator public key", text: $operatorKey)
+                    if mode == .create { createControls }
+                    if mode == .phrase {
+                        SecureField("24-word recovery phrase", text: $recoveryPhrase)
+                        Button("Review recovery") {
+                            withDeployment { deployment in
+                                let phrase = recoveryPhrase
+                                recoveryPhrase = ""
+                                model.run({ try $0.recoveryPreview(phrase: phrase, deployment: deployment) }) {
+                                    model.recoveryDevices = $0
+                                    model.recoveryMode = true
+                                }
+                            }
+                        }
+                        .disabled(recoveryPhrase.isEmpty)
+                    }
+                    if mode == .pairing {
+                        TextField("Pairing link or rendezvous ID", text: $pairingLink)
+                        SecureField("Pairing code", text: $pairingCode)
+                        Button("Start pairing") {
+                            withDeployment { deployment in
+                                let link = pairingLink
+                                let code = pairingCode
+                                pairingCode = ""
+                                model.run({ try $0.joinPair(deployment: deployment, link: link, code: code) }) {
+                                    model.pairing = true
+                                }
+                            }
+                        }
+                        .disabled(pairingCode.isEmpty || pairingLink.isEmpty)
+                    }
+                    Button("Back") {
+                        recoveryPhrase = ""
+                        pairingCode = ""
+                        model.rootMode = nil
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var createControls: some View {
+        if !model.oversized.isEmpty {
+            Text("Select oversized records to keep on this Mac.")
+            ForEach(model.oversized, id: \.self) { key in
+                Toggle(key.label, isOn: Binding(get: { model.choices.keepLocal.contains(key) }, set: { keep in
+                    if keep { model.choices.keepLocal.insert(key) } else { model.choices.keepLocal.remove(key) }
+                }))
+            }
+        }
+        Button("Export public provisioning request…") {
+            withDeployment { deployment in
+                let choices = model.choices
+                model.run({ try $0.prepareCreate(deployment: deployment, choices: choices.json()) }) { request in
+                    model.provision = request
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "Ararat Sync Provisioning.cbor"
+                    if panel.runModal() == .OK, let url = panel.url {
+                        do { try request.write(to: url, options: .atomic) }
+                        catch { model.error = error.localizedDescription }
+                    }
+                }
+            }
+        }
+        .disabled(!Set(model.oversized).isSubset(of: model.choices.keepLocal))
+        if model.provision != nil {
+            Button("Import signed operator proof…") {
+                withDeployment { deployment in
+                    let panel = NSOpenPanel()
+                    panel.allowsMultipleSelection = false
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    let choices = model.choices
+                    model.run({
+                        let handle = try FileHandle(forReadingFrom: url)
+                        defer { try? handle.close() }
+                        let proof = try handle.read(upToCount: 4097) ?? Data()
+                        guard proof.count <= 4096 else { throw CoreError.Store(message: "The operator proof is too large.") }
+                        return try $0.importProof(proof, deployment: deployment, choices: choices.json())
+                    }) { model.preview = $0 }
+                }
+            }
+        }
+    }
+
+    private func previewCard(_ preview: SyncInitialPreview) -> some View {
+        let values = ((try? JSONSerialization.jsonObject(with: Data(preview.previewJson.utf8))) as? [String: Any]) ?? [:]
+        let conflicts = values["conflicts"] as? [[String: Any]] ?? []
+        let incoming = (values["added"] as? [Any])?.count ?? 0
+        let matched = (values["matched_spaces"] as? [Any])?.count ?? 0
+        let markers = (values["markers"] as? [Any])?.count ?? 0
+        let local = (values["local_only"] as? [Any])?.count ?? 0
+        let rebound = (values["rebound"] as? [Any])?.count ?? 0
+        let mapping = values["mapping_options"] as? [String: [String: [[String: String]]]] ?? [:]
+        return card("Review first sync") {
+            Text("\(incoming) additions · \(matched) matched spaces · \(rebound) reassigned · \(markers) deletion markers · \(local) local only")
+            if !conflicts.isEmpty { Text("Resolve each conflict, then update the preview.") }
+            ForEach(Array(conflicts.enumerated()), id: \.offset) { _, conflict in
+                if let key = recordKey(conflict["key"]), let field = conflict["field"] as? String {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(key.label) · \(field)").font(.headline)
+                        Text("This Mac: \(String(describing: conflict["local"] ?? ""))")
+                        Text("Shared: \(String(describing: conflict["remote"] ?? ""))")
+                        HStack {
+                            ForEach(["Local", "Remote"] + ((conflict["keep_both"] as? Bool == true) ? ["KeepBoth"] : []) + ["Exclude"], id: \.self) { choice in
+                                Button(conflictTitle(choice)) { model.choices.resolve(key: key, field: field, choice: choice) }
+                                    .tint(selected(key: key, field: field, choice: choice) ? .accentColor : nil)
+                            }
+                        }
+                    }
+                }
+            }
+            ForEach((values["too_large"] as? [Any] ?? []).compactMap(recordKey), id: \.self) { key in
+                Button("Keep \(key.label) on this Mac") { model.choices.keepLocal.insert(key) }
+            }
+            DisclosureGroup("Profile and space mapping") {
+                Picker("Map", selection: $model.mappingKind) {
+                    Text("Spaces").tag("spaces")
+                    Text("Profiles").tag("profiles")
+                    Text("Local directories").tag("directories")
+                }
+                .onChange(of: model.mappingKind) {
+                    model.localID = ""
+                    model.sharedID = ""
+                }
+                if model.mappingKind == "directories" {
+                    mappingPicker("Shared profile", options: options(mapping["shared"]?["profiles"]), selection: $model.localID)
+                    TextField("New local profile directory", text: $model.sharedID)
+                } else {
+                    mappingPicker("On this Mac", options: options(mapping["local"]?[model.mappingKind]), selection: $model.localID)
+                    mappingPicker("Shared", options: options(mapping["shared"]?[model.mappingKind]), selection: $model.sharedID)
+                }
+                Button("Update Mapping") {
+                    switch model.mappingKind {
+                    case "profiles": model.choices.profiles[model.localID] = model.sharedID
+                    case "directories": model.choices.directories[model.localID] = model.sharedID
+                    default: model.choices.spaces[model.localID] = model.sharedID
+                    }
+                    model.refreshPreview()
+                }
+                .disabled(model.localID.isEmpty || model.sharedID.isEmpty)
+            }
+            HStack {
+                Button("Update Preview") { model.refreshPreview() }
+                Button("Review Later") {
+                    model.run({ $0.closePreview() }) { model.preview = nil }
+                }.disabled(model.status.publishing)
+                Button("Enable Sync") { model.approvePreview() }
+                    .disabled(!preview.readiness)
+                    .accessibilityIdentifier("sync-approve-preview")
+            }
+        }
+    }
+
+    private var deviceCard: some View {
+        card("Devices") {
+            ForEach(model.status.devices, id: \.id) { device in
+                HStack {
+                    deviceLabel(device)
+                    Spacer()
+                    if device.own { Text("This Mac").foregroundStyle(.secondary) }
+                    else {
+                        Button("Remove…") { startRemoval([device.id]) }.disabled(!model.status.membershipAvailable)
+                    }
+                }
+            }
+            if model.status.devices.contains(where: \.ackExpected) {
+                DisclosureGroup("Survivor acknowledgments") {
+                    ForEach(model.status.devices.filter(\.ackExpected), id: \.id) { device in
+                        Label(deviceName(device.id), systemImage: device.acknowledged ? "checkmark.circle" : "clock")
+                    }
+                    Text("A Mac can still hold earlier data until it verifies the new epoch.")
+                }
+            }
+            HStack {
+                Button("Pair a Mac") {
+                    model.run({ try $0.invite() }) { model.invite = $0; model.pairing = true }
+                }
+                .disabled(!model.status.membershipAvailable)
+                Button("Show Recovery Phrase", action: model.revealPhrase)
+                Button("Change Recovery Phrase…") { startRemoval([]) }
+                    .disabled(!model.status.membershipAvailable)
+            }
+            if let candidates = model.candidates, !model.recoveryMode {
+                removalReview(model.status.devices, candidates: candidates)
+                Button("Confirm Rotation") {
+                    let lost = Array(model.lost)
+                    let keep = Array(model.keep)
+                    model.run({ try $0.rotate(lost: lost, keep: keep) }) {
+                        model.candidates = nil
+                        model.revealPhrase()
+                    }
+                }
+            }
+        }
+    }
+
+    private func recoveryCard(_ devices: [SyncDeviceStatus]) -> some View {
+        card("Recover workspace") {
+            Text("Name any lost Macs. Confirm the devices that will retain access before continuing.")
+            ForEach(devices, id: \.id) { device in
+                Toggle(isOn: Binding(get: { model.lost.contains(device.id) }, set: { lost in
+                    if lost { model.lost.insert(device.id) } else { model.lost.remove(device.id) }
+                    model.candidates = nil
+                })) { deviceLabel(device) }
+            }
+            if let candidates = model.candidates {
+                removalReview(devices, candidates: candidates)
+                Button("Confirm Recovery") {
+                    let lost = Array(model.lost)
+                    let keep = Array(model.keep)
+                    model.run({ try $0.confirmRecovery(lost: lost, keep: keep) }) {
+                        model.recoveryDevices = nil
+                        model.candidates = nil
+                        model.recoveryMode = false
+                        model.preview = $0
+                    }
+                }
+            } else {
+                Button("Review Devices") {
+                    let lost = Array(model.lost)
+                    model.run({ try $0.recoveryCandidates(lost: lost) }) { model.candidates = $0 }
+                }
+            }
+        }
+    }
+
+    private var pairingCard: some View {
+        card("Pair a Mac") {
+            if let invite = model.invite {
+                if let qr = qrCode(invite.link) {
+                    Image(nsImage: qr).interpolation(.none).resizable().frame(width: 132, height: 132)
+                        .accessibilityLabel("Pairing link QR code")
+                }
+                Text(invite.link).textSelection(.enabled)
+                Text(invite.code).font(.system(.title3, design: .monospaced))
+                Text("Expires at \(invite.expires.formatted(date: .omitted, time: .shortened)).")
+            }
+            if let identity = model.pairApproval {
+                Text("Verify that both Macs show this device ID before approving.")
+                Text(identity).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                Button("Approve Pairing") {
+                    model.run({ try $0.approvePairing() }) { model.pairApproval = nil }
+                }.accessibilityIdentifier("sync-approve-pairing")
+            } else {
+                Text("Waiting for the other Mac.")
+            }
+            Button("Cancel Pairing") {
+                model.run({ $0.stopPairing() }) { model.closePairing() }
+            }
+        }
+    }
+
+    @ViewBuilder private func removalReview(_ devices: [SyncDeviceStatus], candidates: [Data]) -> some View {
+        if !candidates.isEmpty {
+            Text("These devices lose access unless you choose to keep them. A listed device may be one of your Macs.")
+            ForEach(devices.filter { candidates.contains($0.id) }, id: \.id) { device in
+                if model.lost.contains(device.id) {
+                    deviceLabel(device)
+                } else {
+                    Toggle(isOn: Binding(get: { model.keep.contains(device.id) }, set: { keep in
+                        if keep { model.keep.insert(device.id) } else { model.keep.remove(device.id) }
+                    })) { deviceLabel(device) }
+                }
+            }
+        }
+    }
+
+    private func deviceLabel(_ device: SyncDeviceStatus) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(deviceName(device.id))
+            let date = model.status.firstVerified[device.id]?.formatted(date: .abbreviated, time: .omitted)
+            Text("Revision \(device.revision)" + (date.map { " · First verified " + $0 } ?? ""))
+                .font(.caption).foregroundStyle(.secondary)
+            if device.joinedWithPhrase { Text("Joined with recovery phrase").font(.caption) }
+        }
+    }
+
+    private func startRemoval(_ lost: [Data]) {
+        model.lost = Set(lost)
+        model.keep = []
+        model.run({ try $0.removalCandidates(lost: lost) }) { model.candidates = $0 }
+    }
+
+    private func card<Content: View>(_ heading: String, @ViewBuilder content: () -> Content) -> some View {
+        SettingsGroupCard(heading: heading) {
+            VStack(alignment: .leading, spacing: 10, content: content)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(model.busy)
+        }
+    }
+
+    private func withDeployment(_ action: (SyncDeployment) -> Void) {
+        guard let generation = decodeKey(generation, count: 16), let key = decodeKey(operatorKey, count: 32) else {
+            model.error = "Enter the deployment generation and operator public key in hexadecimal."
+            return
+        }
+        action(SyncDeployment(origin: origin, generation: generation, operator: key))
+    }
+
+    private func decodeKey(_ text: String, count: Int) -> Data? {
+        let bytes = Array(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        guard bytes.count == count * 2 else { return nil }
+        let values = stride(from: 0, to: bytes.count, by: 2).compactMap { index in
+            UInt8(String(decoding: bytes[index...index + 1], as: UTF8.self), radix: 16)
+        }
+        return values.count == count ? Data(values) : nil
+    }
+
+    private func recordKey(_ value: Any?) -> SyncRecordKey? {
+        guard let value, let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+        return try? JSONDecoder().decode(SyncRecordKey.self, from: data)
+    }
+
+    private func selected(key: SyncRecordKey, field: String, choice: String) -> Bool {
+        choice == "Exclude" ? model.choices.keepLocal.contains(key)
+            : model.choices.values.contains { $0.key == key && $0.field == field && $0.choice == choice }
+    }
+
+    private func options(_ values: [[String: String]]?) -> [MappingOption] {
+        (values ?? []).compactMap { value in
+            guard let id = value["id"], let label = value["label"] else { return nil }
+            return MappingOption(id: id, label: label)
+        }
+    }
+
+    private func mappingPicker(_ title: String, options: [MappingOption], selection: Binding<String>) -> some View {
+        Picker(title, selection: selection) {
+            Text("Choose…").tag("")
+            ForEach(options) { option in
+                Text(option.label + " · " + String(option.id.prefix(8))).tag(option.id)
+            }
+        }
+    }
+
+    private func conflictTitle(_ choice: String) -> String {
+        switch choice {
+        case "Local": "This Mac"
+        case "Remote": "Shared"
+        case "KeepBoth": "Keep Both"
+        default: "Keep Local Only"
+        }
+    }
+
+    private func deviceName(_ id: Data) -> String {
+        "Mac " + id.prefix(5).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func statusMessage(_ error: String) -> String {
+        switch error {
+        case "Relay returned HTTP 507": "Relay storage or write quota reached. Edits remain on this Mac."
+        case "Relay returned HTTP 429": "The relay is rate limiting sync. Edits are queued for retry."
+        case "Relay returned HTTP 401", "Relay returned HTTP 403":
+            "The relay denied authorization. Edits remain on this Mac."
+        case "Signed roster no longer admits this device":
+            "The signed roster confirms that this Mac was removed. Its local workspace is retained."
+        default: error
+        }
+    }
+
+    private func qrCode(_ value: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(value.utf8)
+        guard let output = filter.outputImage,
+              let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return NSImage(cgImage: image, size: output.extent.size)
+    }
+}

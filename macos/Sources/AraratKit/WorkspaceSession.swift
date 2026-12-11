@@ -10,6 +10,7 @@ public final class WorkspaceSession: @unchecked Sendable {
     public var store: WorkspaceStore?
     private let syncQueue = DispatchQueue(label: "Ararat.sync")
     private var syncPlatform: SyncPlatformAdapter?
+    public private(set) var workspaceSync: WorkspaceSync?
     public var purgeHistory: ((String, String, UInt64, @escaping (Bool) -> Void) -> Void)?
     public var finishCrashRecovery: (() -> Void)?
     public var restoringWindows: Set<String> = []
@@ -42,6 +43,11 @@ public final class WorkspaceSession: @unchecked Sendable {
         let platform = SyncPlatformAdapter(path: path)
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: enableInitialShortcut, platform: platform)
         syncPlatform = platform
+        workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path)) { [weak self] in
+            DispatchQueue.main.async {
+                self?.attachedAdapters().forEach { $0.refresh() }
+            }
+        }
         return store
     }
 

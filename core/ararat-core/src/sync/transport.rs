@@ -251,6 +251,10 @@ impl<'a> Client<'a> {
 
     pub fn submit_membership(&self, proposal: &Proposal, seconds: u64) -> Result<(u64, Digest)> {
         let path = format!("{}/membership", self.group_route());
+        let auth = Auth { seconds, epoch: None, read_key: None, recovery: None };
+        if let Some(rotation) = &proposal.rotation {
+            self.upload_snapshot_chunks(&rotation.snapshot, rotation.lease, auth)?;
+        }
         self.proposal_receipt(
             self.execute(
                 Method::Post,
@@ -266,6 +270,80 @@ impl<'a> Client<'a> {
             )?,
             proposal,
         )
+    }
+
+    pub fn acquire_rotation(&self, roster: Digest, snapshot: Group, seconds: u64) -> Result<Lease> {
+        self.request_lease(array([text("rotation"), bytes(roster), bytes(snapshot)]), seconds)
+    }
+
+    pub fn create_pair(&self, rendezvous: Group, seconds: u64) -> Result<u64> {
+        let path = format!("{}/pair/{}", self.group_route(), base64url(&rendezvous));
+        let result = self.signed_pair(Method::Post, &path, rendezvous, array([]), seconds)?;
+        let [expires] = tuple(&result)?;
+        natural(expires)
+    }
+
+    pub fn reserve_pair(&self, rendezvous: Group, sign: Device) -> Result<(Group, u64)> {
+        let result = self.slot_pair(Method::Post, rendezvous, None, array([text("reserve"), bytes(sign)]))?;
+        let [slot, expires] = tuple(&result)?;
+        Ok((fixed(slot)?, natural(expires)?))
+    }
+
+    pub fn send_pair(&self, rendezvous: Group, slot: Option<Group>, ordinal: u64, payload: &[u8], seconds: u64) -> Result<()> {
+        let role = if slot.is_some() { "joiner" } else { "sponsor" };
+        let body = array([text("send"), array([text(role), uint(ordinal), bytes(payload)])]);
+        let result = self.pair(Method::Post, rendezvous, slot, body, seconds)?;
+        let [] = tuple(&result)?;
+        Ok(())
+    }
+
+    pub fn poll_pair(&self, rendezvous: Group, slot: Option<Group>, ordinal: u64, seconds: u64) -> Result<Option<Vec<u8>>> {
+        let result = self.pair(Method::Get, rendezvous, slot, Value::Null, seconds)?;
+        let role = if slot.is_some() { "sponsor" } else { "joiner" };
+        let entries = list(&result)?;
+        if entries.len() > 8 { return Err(invalid("Pairing queue exceeds its limit")); }
+        for (index, entry) in entries.iter().enumerate() {
+            let [from, sequence, message] = tuple(entry)?;
+            let sequence = natural(sequence)?;
+            if string(from)? != role || sequence != index as u64 + 1 {
+                return Err(invalid("Pairing queue is out of order"));
+            }
+            if sequence == ordinal {
+                return Ok(Some(message.as_bytes().filter(|body| body.len() <= 4096)
+                    .ok_or_else(|| invalid("Invalid pairing payload"))?.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn pair(&self, method: Method, rendezvous: Group, slot: Option<Group>, body: Value, seconds: u64) -> Result<Value> {
+        if slot.is_some() {
+            self.slot_pair(method, rendezvous, slot, body)
+        } else {
+            self.signed_pair(method, &format!("/v1/pair/{}", base64url(&rendezvous)), rendezvous, body, seconds)
+        }
+    }
+
+    fn signed_pair(&self, method: Method, path: &str, rendezvous: Group, body: Value, seconds: u64) -> Result<Value> {
+        let body = if method == Method::Get { Vec::new() } else { encode(&body) };
+        let response = self.execute_request(method, path, body, 16 * 1024, Some(Auth {
+            seconds, epoch: None, read_key: None, recovery: None,
+        }), Some(rendezvous))?;
+        decode(&response, 16 * 1024)
+    }
+
+    fn slot_pair(&self, method: Method, rendezvous: Group, slot: Option<Group>, body: Value) -> Result<Value> {
+        let response = self.transport.execute(Request {
+            method,
+            url: format!("{}/v1/pair/{}", self.origin, base64url(&rendezvous)),
+            headers: slot.into_iter().map(|slot| ("Ararat-Pair-Slot".into(), base64url(&slot)))
+                .chain((method != Method::Get).then(|| ("Content-Type".into(), "application/cbor".into())))
+                .collect(),
+            body: if method == Method::Get { Vec::new() } else { encode(&body) },
+            response_limit: 16 * 1024,
+        })?;
+        if response.status != 200 { return Err(invalid(&format!("Relay returned HTTP {}", response.status))); }
+        decode(&response.body, 16 * 1024)
     }
 
     fn proposal_receipt(&self, raw: Vec<u8>, proposal: &Proposal) -> Result<(u64, Digest)> {
@@ -563,6 +641,50 @@ impl<'a> Client<'a> {
         })
     }
 
+    pub fn verified_acks(&self, epoch: &crypto::Epoch, seconds: u64, key: &[u8; 32]) -> Result<Vec<Device>> {
+        let path = format!("{}/blobs", self.epoch_route(epoch.epoch()));
+        let raw = self.read(&path, epoch.epoch(), seconds, key, 16 * 1024)?;
+        let value = decode(&raw, 16 * 1024)?;
+        let [_, roster, _, _, acks] = tuple(&value)?;
+        if fixed::<32>(roster)? != epoch.roster_tip() {
+            return Err(invalid("Acknowledgments are outside the verified roster"));
+        }
+        let (_, rotation) = epoch.epoch_base_revision();
+        let entries = list(acks)?;
+        if entries.len() > 8 || (epoch.epoch() == 1 && !entries.is_empty()) {
+            return Err(invalid("Invalid acknowledgment list"));
+        }
+        let mut verified = std::collections::BTreeSet::new();
+        for entry in entries {
+            let [id, hash, signature] = tuple(entry)?;
+            let id = fixed(id)?;
+            let key = rotation.members.get(&id).ok_or_else(|| invalid("Acknowledgment signer did not survive the rotation"))?;
+            if fixed::<32>(hash)? != rotation.hash || !verified.insert(id) {
+                return Err(invalid("Invalid acknowledgment scope"));
+            }
+            crypto::verify(&key.sign, &self.ack_statement(epoch.epoch(), rotation.hash, id), &fixed(signature)?)?;
+        }
+        Ok(verified.into_iter().collect())
+    }
+
+    pub fn acknowledge(&self, epoch: &crypto::Epoch, seconds: u64) -> Result<()> {
+        let (_, rotation) = epoch.epoch_base_revision();
+        let id = crypto::digest(&crypto::public_key(&self.signing));
+        if !rotation.members.contains_key(&id) {
+            return Ok(());
+        }
+        let signature = crypto::sign(&self.signing, &self.ack_statement(epoch.epoch(), rotation.hash, id));
+        let body = encode(&array([bytes(id), bytes(rotation.hash), bytes(signature)]));
+        let path = format!("{}/ack", self.epoch_route(epoch.epoch()));
+        let raw = self.execute(Method::Post, &path, body, 128, Some(Auth { seconds, epoch: Some(epoch.epoch()), read_key: None, recovery: None }))?;
+        let [] = tuple(&decode(&raw, 128)?)?;
+        Ok(())
+    }
+
+    fn ack_statement(&self, epoch: u64, rotation: Digest, id: Device) -> Value {
+        array([text("ararat-sync/v1/epoch-ack"), bytes(self.group), uint(epoch), bytes(rotation), bytes(id)])
+    }
+
     pub(super) fn read(
         &self,
         target: &str,
@@ -723,6 +845,18 @@ impl<'a> Client<'a> {
         cap: usize,
         auth: Option<Auth<'_>>,
     ) -> Result<Vec<u8>> {
+        self.execute_request(method, target, body, cap, auth, None)
+    }
+
+    fn execute_request(
+        &self,
+        method: Method,
+        target: &str,
+        body: Vec<u8>,
+        cap: usize,
+        auth: Option<Auth<'_>>,
+        pairing: Option<Group>,
+    ) -> Result<Vec<u8>> {
         let mut headers = Vec::new();
         if let Some(auth) = auth {
             let seconds = self.relay_clock.map_or(Ok(auth.seconds), |clock| clock())?;
@@ -738,9 +872,10 @@ impl<'a> Client<'a> {
                     text(&self.origin),
                     text(target),
                     bytes(
-                        auth.recovery
-                            .filter(|_| target.starts_with("/v1/recovery/"))
-                            .map_or(device, |recovery| recovery.locator),
+                        auth.recovery.filter(|_| target.starts_with("/v1/recovery/"))
+                            .map(|recovery| recovery.locator.to_vec())
+                            .or_else(|| pairing.map(|id| id.to_vec()))
+                            .unwrap_or_else(|| device.to_vec()),
                     ),
                     auth.epoch.map_or(Value::Null, uint),
                     uint(seconds),

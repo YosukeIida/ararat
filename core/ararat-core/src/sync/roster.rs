@@ -603,6 +603,16 @@ impl Roster {
         }
     }
 
+    pub fn active_devices(&self) -> Vec<(Device, u64)> {
+        self.tip().members.keys()
+            .filter_map(|id| self.admission_revision(id).map(|revision| (*id, revision)))
+            .collect()
+    }
+
+    pub fn admitted_by_recovery(&self, id: &Device) -> bool {
+        self.admissions.get(id).is_some_and(|(_, sponsor)| sponsor.is_none())
+    }
+
     pub fn open_handoff(
         &self,
         epoch: u64,

@@ -82,7 +82,13 @@ enum SettingsRegistry {
                      subtitle: "What Ararat keeps and what sites can see.", page: .privacy, rows: privacyRows),
         SettingsPane(id: .extensions, title: "Extensions", icon: "puzzlepiece.extension",
                      subtitle: "Added and managed per profile.", page: .extensions, rows: extensionsRows),
-        SettingsPane(id: .sync, title: "Sync", icon: "arrow.triangle.2.circlepath", subtitle: "", page: nil, rows: { _ in [] }),
+        SettingsPane(id: .sync, title: "Sync", icon: "arrow.triangle.2.circlepath",
+                     subtitle: "Share your workspace across Macs.", page: .sync, rows: { _ in
+            [
+                .init(id: "sync-create", pane: .sync, title: "Create a sync group", subtitle: ""),
+                .init(id: "sync-join", pane: .sync, title: "Join a sync group", subtitle: "Pairing or recovery phrase"),
+            ]
+        }),
         SettingsPane(id: .about, title: "About", icon: "info.circle", subtitle: "Version and updates.", page: .about, rows: aboutRows),
     ]
 
@@ -289,6 +295,7 @@ extension SettingsModel.Page {
         case .privacy: .privacy
         case .extensions: .extensions
         case .profiles: .profiles
+        case .sync: .sync
         case .about: .about
         case .spaces, .space: .spaces
         }

@@ -186,6 +186,8 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 
 予約後，参加者は16バイトのスロットトークンをパディングなしのbase64urlで `Ararat-Pair-Slot` に入れる．招待側は両方のペアリング経路で，待ち合わせIDをprincipalとする端末署名を使う．
 
+参加者の最初のメッセージは，ペイロードのバイト列に `CBOR([reserved_signing_key, KE1_bytes])` を入れる．リレーは32バイトの鍵を予約時の鍵と照合し，招待側は認証済みの端末候補をその鍵と照合する．OPAQUEメッセージ自体にはv1の符号化を使う．
+
 | メソッドとパス | 本文または応答 | 認可 |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`． | 公開TLS． |

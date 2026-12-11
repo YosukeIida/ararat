@@ -1,7 +1,7 @@
 import { same, values } from "./objects";
 import { authenticate, proof, type Proof, type Route } from "./routes";
 import { bind, bytes, matches, randomId, type GroupRow, type PairRow, type RelayStorage } from "./storage";
-import { base64url, binary, cbor, decode, encode, id, now, requireThat, tuple, uint, type Bytes } from "./wire";
+import { base64url, binary, cbor, decode, encode, equal, id, now, requireThat, tuple, uint, type Bytes } from "./wire";
 
 type PairTarget = Route & { pair: Bytes };
 type Limit = (device: string) => Promise<void>;
@@ -79,6 +79,11 @@ export async function mailbox(
     const sequence = uint(ordinal, 1n);
     const payload = binary(message);
     requireThat(payload.length > 0 && payload.length <= 4096, 413);
+    if (!auth && sequence === 1n) {
+      const [key, ke1] = tuple(decode(payload), 2);
+      requireThat(equal(binary(key, 32), bytes(row.join_key)), 403);
+      requireThat(binary(ke1).length > 0);
+    }
     const queue = values(decode(bytes(auth ? row.sponsor_queue : row.joiner_queue)), 8);
     if (sequence <= BigInt(queue.length)) {
       requireThat(same(queue[Number(sequence) - 1], post[1]), 409);

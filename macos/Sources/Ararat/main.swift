@@ -12,6 +12,10 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+if CommandLine.arguments.contains(SyncSettingsCheck.argument) {
+  exit(SyncSettingsCheck.main(arguments: CommandLine.arguments))
+}
+
 func fail(_ message: String) -> Never {
   if CommandLine.arguments.contains("--ararat-screen=mediaplayer") {
     var result = Runtime.mediaProgress.failure(message)
@@ -2846,6 +2850,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
                                preview: preview, keyBindings: keyBindings, airTraffic: airTraffic)
     }
     owner.settingsOwner = self
+    owner.settings?.setWorkspaceSync(adapter?.session.workspaceSync)
     owner.settings?.setArcImport(Runtime.onboardingEntryVisible ? { [weak self] in self?.openOnboarding() } : nil)
     let shownProfile = (spaceID ?? snapshot.shownSpaceId).flatMap { id in
       snapshot.spaces.first(where: { $0.id == id })?.profileName

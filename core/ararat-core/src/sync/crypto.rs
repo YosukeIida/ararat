@@ -145,6 +145,10 @@ impl Epoch {
         &self.roster
     }
 
+    pub fn expects_acknowledgment(&self, device: &Device) -> bool {
+        self.epoch() > 1 && self.epoch_base_revision().1.members.contains_key(device)
+    }
+
     fn current(&self) -> &Revision {
         &self.roster.revisions[self.revision as usize - 1]
     }

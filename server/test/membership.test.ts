@@ -22,7 +22,9 @@ test("the pair reservation binds the sponsor, joiner key, role and ordinal to on
   await result(await send("POST", target, null, reserve), 409);
   await result(await send("GET", target, null, undefined, { slot: fill(16, 90) }), 401);
 
-  const ke1 = ["joiner", 1n, fill(96, 5)];
+  const unrelated = encode([fill(32, 97), fill(96, 5)]);
+  await result(await send("POST", target, null, encode(["send", ["joiner", 1n, unrelated]]), { slot: token }), 403);
+  const ke1 = ["joiner", 1n, encode([incoming.sign, fill(96, 5)])];
   await result(await send("POST", target, null, encode(["send", ke1]), { slot: token }));
   await result(await send("POST", target, null, encode(["send", ["joiner", 3n, fill(64, 4)]]), { slot: token }), 409);
   await result(await send("POST", target, null, encode(["send", ["sponsor", 1n, fill(320, 3)]]), { slot: token }), 400);

@@ -7,8 +7,9 @@ use ararat_core::storage::{ProfileDeletionStep, Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-mod sync_actions;
+pub mod sync_actions;
 
 uniffi::setup_scaffolding!();
 
@@ -64,6 +65,7 @@ pub struct WorkspaceStore {
     workspace: Mutex<Workspace>,
     live: Mutex<ararat_core::live::Live>,
     private: bool,
+    sync_installs: AtomicU64,
 }
 
 #[derive(uniffi::Record)]
@@ -171,24 +173,24 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open(Path::new(&path))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0) }))
     }
 
     #[uniffi::constructor]
     pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0) }))
     }
 
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0) }))
     }
 
     #[uniffi::constructor]
     pub fn open_private(profile: Profile) -> Arc<Self> {
-        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true })
+        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0) })
     }
 
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
@@ -1292,14 +1294,20 @@ impl WorkspaceStore {
         let relay_millis = relay_now()?;
         {
             let mut workspace = self.workspace.lock().unwrap();
-            *workspace = if let Some(approval) = reenrollment {
+            let current = if let Some(approval) = reenrollment {
                 let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
                 self.store.sync_record_sample(sample.clone())?;
                 current
             } else {
                 self.store.install_sync(epoch.clone(), staged, relay_millis)?
             };
-            if let Some(current) = self.store.sync_advance_clear()? { *workspace = current; }
+            let changed = *workspace != current;
+            *workspace = current;
+            if changed { self.sync_installs.fetch_add(1, Ordering::Release); }
+            if let Some(current) = self.store.sync_advance_clear()? {
+                if !changed && *workspace != current { self.sync_installs.fetch_add(1, Ordering::Release); }
+                *workspace = current;
+            }
         }
         if self.store.writer_state()? != Some(WriterState::Accepted)
             && let Some(sealed) = self.store.seal_sync(epoch, signing, relay_millis)? {

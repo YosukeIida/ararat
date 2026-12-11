@@ -1,3 +1,6 @@
+mod session;
+pub use session::*;
+
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -94,6 +97,7 @@ fn summary(preview: &Preview) -> Result<SyncInitialPreview, CoreError> {
             "too_large": preview.too_large,
             "markers": preview.markers,
             "rebound": preview.rebound,
+            "mapping_options": preview.mapping_choices(),
         }))?,
     })
 }
@@ -468,7 +472,7 @@ impl SyncGroupAction {
                     *local = *installed;
                     *workspace.live.lock().unwrap() = ararat_core::live::Live::new();
                     drop(local);
-                    client.release_initial(lease.id, now / 1000)?;
+                    let _ = client.release_initial(lease.id, now / 1000);
                     SyncPublicationStep::Installed {
                         snapshot: workspace.snapshot(window),
                     }
@@ -513,6 +517,7 @@ pub struct SyncPairingInvitation {
     pub sponsor: Arc<SyncPairingSponsor>,
     pub rendezvous: Vec<u8>,
     pub code: String,
+    pub expires: u64,
 }
 
 #[derive(uniffi::Object)]
@@ -548,6 +553,7 @@ pub fn create_sync_pairing(now: u64) -> Result<SyncPairingInvitation, CoreError>
     Ok(SyncPairingInvitation {
         rendezvous: sponsor.id().to_vec(),
         code: code.to_string(),
+        expires: now.saturating_add(300),
         sponsor: Arc::new(SyncPairingSponsor {
             state: Mutex::new(sponsor),
         }),

@@ -104,6 +104,10 @@ fn check_initial_stage(epoch: &Epoch, staged: &Staged, device: Device) -> Result
 }
 
 impl Store {
+    pub fn sync_initial_lease(&self) -> Result<Option<Group>> {
+        self.sync_transaction(|tx| Ok(Publish::read(tx)?.map(|pending| pending.lease)))
+    }
+
     pub fn sync_initial_preview(
         &self,
         epoch: &Epoch,
