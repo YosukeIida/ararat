@@ -105,3 +105,7 @@ Measured on Arc 1.171.0 at 1× with tabs and a folder this measurement created a
 - The owner's check on screen, measured again for Ararat (2026-11-05, Arc 1.171.0, 1×): while a pinned row is renamed, the field takes the title's place in the row; the title label is not visible; the whole text is selected; the trailing control stays; and no tooltip opens over the renamed row, even after 1.5 s of hover.
 - The colour field of Edit Theme Color in the Look popover (2026-11-05, Arc 1.171.0, dark, 1×): the field's background is neutral grey RGB 42, 42, 42 (#2A2A2A); the lower part of the field is a translucent material. Light was not measured.
 - Next measurements: how long a dragged tab must rest on a collapsed folder before the folder opens; dragging onto another space's dock dot; the resting Favorites column count as the tile count varies at a fixed sidebar width.
+
+## 9. Command bar order (2026-12-11)
+
+- Not done: listing matching open tabs above the typed row, as Arc does. The owner decided on 2026-12-11 to keep the 2026-11-11 rule: Return with no row selected runs what was typed, and the typed row stays first. Architecture §7 (command bar) gives Ararat's order.
