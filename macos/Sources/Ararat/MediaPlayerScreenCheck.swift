@@ -281,9 +281,16 @@ extension Runtime {
                 try await select(videoOnly)
                 try await expect("site handler card ready") { card.source?.live == handler.liveId && popOut.isEnabled }
                 guard let handlerSession = session(handler) else { throw failure("missing handler session") }
+                let handlersBefore = pageState(handler)["handlers"] as? Int ?? 0
                 try press("Picture in Picture")
-                try await expect("site handler pending once") {
-                    pageState(handler)["handlers"] as? Int == 1 && !popOut.isEnabled && host.checkPictureInPictureWindow().isEmpty
+                do {
+                    try await expect("site handler pending once") {
+                        pageState(handler)["handlers"] as? Int == handlersBefore + 1 && !popOut.isEnabled &&
+                            host.checkPictureInPictureWindow().isEmpty
+                    }
+                } catch {
+                    throw failure("site handler pending once: handlers_before=\(handlersBefore) page=\(pageState(handler)) " +
+                                  "pop_out=\(popOut.isEnabled) pip=\(host.checkPictureInPictureWindow())")
                 }
                 guard !adapter.performMediaAction(.enterPiP, session: handlerSession) else { throw failure("duplicate pending card request") }
                 try pageClick(videoOnly, y: 286)
@@ -304,7 +311,7 @@ extension Runtime {
                     let probe = host.checkPictureInPictureWindow()
                     return probe["opener"] as? String == videoOnly.liveId && probe["document"] as? Bool == false &&
                         pageState(videoOnly)["entries"] as? Int == 1 && pageState(handler)["documentExits"] as? Int == 1 &&
-                        pageState(handler)["handlers"] as? Int == 1
+                        pageState(handler)["handlers"] as? Int == handlersBefore + 1
                 }
                 try pageClick(videoOnly, y: 286)
                 try await expect("replacement window closed") { host.checkPictureInPictureWindow().isEmpty && pageState(videoOnly)["exits"] as? Int == 1 }

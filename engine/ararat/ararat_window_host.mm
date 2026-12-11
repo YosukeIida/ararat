@@ -3253,6 +3253,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       [screen isEqualToString:@"errorpages"] || [screen isEqualToString:@"dialogs"] ||
       [screen isEqualToString:@"little-window"] || [screen isEqualToString:@"folder-upload"] ||
       [screen isEqualToString:@"password-prompt"] || [screen isEqualToString:@"translation"] ||
+      [screen isEqualToString:@"pip"] ||
       (([screen isEqualToString:@"profiles"] || [screen isEqualToString:@"links"] || [screen isEqualToString:@"extensions"]) &&
        command->HasSwitch("ararat-page-only-menu-check"));
   // A check that navigates after its last native tab closed has no browser to receive the
@@ -4071,7 +4072,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if ((IsProfileCheck() || check == "search-suggestions" || check == "profiledelete" ||
        (check == "webstore-fixture" &&
         base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-webstore-case") == "private") ||
-       screen == "tab-switcher" || screen == "translation") && browser_)
+       screen == "tab-switcher" || screen == "translation" || screen == "pip") && browser_)
     chrome::NewIncognitoWindow(browser_->GetProfile());
 }
 
