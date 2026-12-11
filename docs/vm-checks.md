@@ -236,11 +236,17 @@ Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`
 and exclude it from the failure count.
 
-Audio output hangs in the lume 0.6.0 guest itself. Creating a Core Audio
-output unit blocks in a call to the guest's `coreaudiod`, and a plain process
-outside Chromium blocks the same way (diagnosis closed 2026-12-11). Checks
-that play sound, such as the sidebar media card and automatic PiP with sound,
-cannot pass in the VM until the owner changes lume or the host.
+Core Audio output works in a fresh lume 0.6.0 guest with nothing installed:
+the default output is "Apple Virtual Sound Device", and both a native
+HALOutput process and `afplay` play (2026-12-11). An earlier hang, in which
+creating the output unit blocked in a call to the guest's `coreaudiod`, came
+with the BlackHole setup, where BlackHole was installed and selected as the
+default output. One clone without BlackHole also hung, so ordering or uptime
+may matter too; this is unproven. The host microphone permission was not the
+cause: the guest's Microphone permission query is denied at once, and lume
+never asked the host. A check that plays sound, such as the sidebar media
+card or automatic PiP with sound, runs on a fresh clone without BlackHole and
+leaves the default output as it is.
 
 ## Link Peek
 
