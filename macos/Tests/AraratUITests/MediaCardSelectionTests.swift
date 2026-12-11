@@ -52,6 +52,30 @@ extension MediaCardSelectionTests {
         #expect(card.isHidden && card.source == nil)
     }
 
+    @Test @MainActor func spaceActivatesMediaPlaybackOnce() throws {
+        let card = SidebarMediaCard()
+        class_addProtocol(CardTab.self, objc_getProtocol("ARTabAPI")!)
+        let tab = try #require(CardTab() as? any ARTabAPI)
+        card.update([source("live", 1)], tabs: [tab])
+        let buttons = card.subviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews).compactMap { $0 as? NSButton }
+        let pause = try #require(buttons.first { $0.accessibilityLabel() == "Pause" })
+        var actions: [ARTabMediaAction] = []
+        card.onAction = { action, _ in actions.append(action) }
+        func space(_ modifiers: NSEvent.ModifierFlags = [], repeat isRepeat: Bool = false) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: 0, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+                isARepeat: isRepeat, keyCode: 49))
+            pause.keyDown(with: event)
+        }
+        try space()
+        try space(repeat: true)
+        try space(.control)
+        try space(.shift)
+        pause.isEnabled = false
+        try space()
+        #expect(actions == [.pause])
+    }
+
     @Test @MainActor func retainedPausedSourceOffersUnmuteAndDisablesUnavailablePlayback() throws {
         let card = SidebarMediaCard()
         class_addProtocol(CardTab.self, objc_getProtocol("ARTabAPI")!)
