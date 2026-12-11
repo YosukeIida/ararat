@@ -234,6 +234,7 @@ public final class SidebarView: NSView {
         translationActions = actions
         translationButton.setAccessibilityValue(status)
         translationButton.toolTip = status ?? "Translate Page"
+        guard translationButton.isHidden != (actions.isEmpty || copyLinkButton.isHidden) else { return }
         updateTranslationButton()
         updateExtensionLayout()
     }
@@ -243,6 +244,14 @@ public final class SidebarView: NSView {
         translationButton.isHidden = hidden
         translationWidth.constant = hidden ? 0 : 24
         translationSpacing.constant = hidden ? 0 : -4
+    }
+
+    public var pageTranslationItem: NSMenuItem? {
+        guard !translationButton.isHidden, let (title, perform) = translationActions.first else { return nil }
+        return SidebarMenuItem(title) { [weak self] in
+            guard let self, !translationButton.isHidden, translationActions.first?.0 == title else { return }
+            perform()
+        }
     }
 
     @objc private func openTranslationMenu() {

@@ -4,6 +4,7 @@ import Foundation
 import ObjectiveC.runtime
 import Testing
 import Translation
+import WebKit
 @testable import Ararat
 
 @MainActor
@@ -124,6 +125,26 @@ extension PageTranslationTests {
         let deadline = ContinuousClock.now + .seconds(2)
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         try #require(condition())
+    }
+
+    @Test(.timeLimit(.minutes(1))) func pageMenuClickTargetsBlankAreaBeforeAndAfterScrolling() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 400), configuration: configuration)
+        webView.loadHTMLString(PromptFixtureServer.translationFixture(language: "vi"), baseURL: nil)
+        try await waitFor { webView.title == "translation-ready" && !webView.isLoading }
+
+        let point = TranslationScreenCheck.pageMenuPoint
+        let hits = try await webView.callAsyncJavaScript("""
+            const target = document.querySelector('#page-menu-target');
+            const hitsBlankArea = () => target !== null && document.elementFromPoint(x, y) === target &&
+                target.matches(':empty') && !target.isContentEditable &&
+                getComputedStyle(target).getPropertyValue('-webkit-user-select') === 'none';
+            const before = hitsBlankArea();
+            document.querySelector('#below').scrollIntoView();
+            return [before, scrollY > 0, hitsBlankArea()];
+            """, arguments: ["x": point.x, "y": point.y], contentWorld: .page)
+        #expect(hits as? [Bool] == [true, true, true])
     }
 
     @Test func switchDuringBeginReleasesStartedGeneration() async throws {

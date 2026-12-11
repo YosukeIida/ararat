@@ -9,6 +9,8 @@
 #ifdef __cplusplus
 
 #include <memory>
+#include <string>
+#include "base/functional/callback.h"
 #include "components/permissions/permission_prompt.h"
 
 namespace content { class WebContents; }
@@ -16,6 +18,7 @@ namespace content { class NavigationThrottleRegistry; }
 class GURL;
 extern bool (*g_ararat_adopt_link_peek)(content::WebContents*, const GURL&,
                                       std::unique_ptr<content::WebContents>&);
+extern base::OnceClosure (*g_ararat_page_translation)(content::WebContents*, std::u16string&);
 extern bool (*g_ararat_can_open_link_peek)(content::WebContents*, const GURL&);
 extern void (*g_ararat_add_passwords_navigation_throttle)(
     content::NavigationThrottleRegistry&);

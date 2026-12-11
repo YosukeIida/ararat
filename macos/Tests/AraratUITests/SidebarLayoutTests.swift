@@ -756,3 +756,26 @@ func translationButtonReflectsTheAvailableActionAndAccessibleState() {
     sidebar.showTranslation([], status: nil)
     #expect(button.isHidden)
 }
+
+@Test @MainActor
+func pageMenuUsesTheTranslationButtonsCurrentPrimaryAction() throws {
+    let sidebar = urlFieldSidebar(live: "https://example.com")
+    var performed: [String] = []
+    #expect(sidebar.pageTranslationItem == nil)
+    sidebar.showTranslation([
+        ("Translate to English", { performed.append("English") }),
+        ("Translate to French", { performed.append("French") })
+    ], status: nil)
+    let translate = try #require(sidebar.pageTranslationItem)
+    #expect(translate.title == "Translate to English")
+    NSApp.sendAction(translate.action!, to: translate.target, from: translate)
+    sidebar.showTranslation([("Show Original", { performed.append("original") })], status: "Page translated")
+    let restore = try #require(sidebar.pageTranslationItem)
+    #expect(restore.title == "Show Original")
+    NSApp.sendAction(translate.action!, to: translate.target, from: translate)
+    NSApp.sendAction(restore.action!, to: restore.target, from: restore)
+    sidebar.showTranslation([], status: nil)
+    NSApp.sendAction(restore.action!, to: restore.target, from: restore)
+    #expect(sidebar.pageTranslationItem == nil)
+    #expect(performed == ["English", "original"])
+}
