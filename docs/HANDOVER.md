@@ -61,6 +61,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Not run on the VM (owner checks by eye): system accent change for native focus rings, Glass over
   contrasting wallpapers, Increase Contrast, the brightest opaque dark Look and gradient Looks (unit
   tests cover the last two).
+- The sidebar keeps its Look when the window or app becomes inactive. The Dock screen check compares
+  the tint and material across a real window switch and its return. The VM run is pending.
 - Follow-ups: the history failure card lays out its title centred and its body without the icon inset;
   the downloads popover opens with a focus ring on Open in Library; aliaskey (a Chromium alias item keeps
   its key after the core command gives it away).

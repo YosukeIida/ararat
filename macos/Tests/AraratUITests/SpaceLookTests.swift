@@ -33,22 +33,6 @@ func unthemedDarkSidebarDrawsTheMeasuredBackdrop() throws {
 }
 
 @Test @MainActor
-func inactiveSidebarFlattensTheLookAndRestoresMaterialOnActivation() throws {
-    let panel = lookPanel()
-    let look = Look(colors: [LookColor(red: 0, green: 0, blue: 0, x: 0, y: 0),
-                             LookColor(red: 1, green: 0, blue: 0, x: 1, y: 1)],
-                    opacity: 0.5, grain: 0.4, glass: true, appearance: .light)
-    panel.updateLook(look, look, fraction: 0)
-    #expect(panel.gradient.colors?.count == 3 && panel.grain.opacity == 0.4)
-    panel.inactive = true
-    #expect(panel.vibrancy.isHidden && panel.grain.opacity == 0)
-    #expect(panel.gradient.colors == nil && panel.gradient.backgroundColor?.alpha == 1)
-    panel.inactive = false
-    #expect(panel.gradient.colors?.count == 3 && panel.grain.opacity == 0.4)
-    #expect(panel.gradient.backgroundColor == nil)
-}
-
-@Test @MainActor
 func autoLookUpdatesSidebarControlsAndSelectionOffscreen() throws {
     let panel = lookPanel()
     let row = Row(folderHasTabs: false, parentId: "today", siblingIndex: 0, collapsed: false, id: "tab",
