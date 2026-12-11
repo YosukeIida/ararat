@@ -95,6 +95,8 @@ Any supported restore/import fences the old incarnation even if anchors match. G
 
 The macOS adapter uses a non-synchronizable, device-only data-protection Keychain entry for the workspace path. The entry stays outside the SQLite backup. Automatic writer resume requires verification with the signed macOS build.
 
+Settings displays both writer IDs before replacement. Its additive preview uses a SQLite backup of the restored records. When independent pins survive, the client verifies ancestry before presenting the preview and again at the leased cut. Without pins it displays the rollback limitation. Approval begins guarded publication under the replacement identity. The backup retains the original records and unsent intents while the new anchor and publication state are saved together.
+
 ## 5. Device removal and epoch transition
 
 Before upload or retry, verify the reachable roster from the pin. Send only authorized current-epoch ciphertext. Surviving writers reconcile against the signed old cutoff and automatically rebase valid pending edits (§4). A removed writer keeps its local copy. The branch limit in §1 applies.
@@ -106,6 +108,8 @@ A provisional rotation lease binds the candidate's two keys, locator, epoch and 
 **Confirmed recovery.** Under the lease choose a verified, causally closed cutoff from the epoch base through the frozen heads. Exclude an invalid suffix and its dependents. Show the excluded ranges and any clock correction. With owner confirmation sign `CBOR(["ararat-sync/v1/recovery", G, prior_roster_hash, next_epoch, frozen_heads, cutoff, manifest_hash, floor_or_null])` with the current recovery-admission key. Encode `[frozen_heads, floor_or_null, signature]` in `recovery_override`. Verify the cutoff and manifest hash against `epoch_base`. Retain excluded ciphertext and proofs outside normal reads. A survivor verifies ancestry from any excluded pin to its signed frozen head and confirms before installation.
 
 To repair a future HLC, verify signatures, ancestry, AEAD and records through the chosen cut, lifting only the historical HLC bound. Preserve original bytes, dots and conflict order. Set the new manifest high-water and send clock floor to the signed `[reset_millis, 0, D]` within §6’s skew bound. A null floor inherits the verified high-water. Selection minutes survive unchanged. Each recovering Mac keeps its local copy and runs §7’s additive first-sync preview against the recovered workspace for owner confirmation. Preview independently supplied workspace backups the same way. Retired relay ciphertext, including a withheld suffix beyond the signed head, has no download path and can remain unrecoverable.
+
+The macOS client saves the signed rotation request and encrypted chunks before uploading. It keeps the writer authorization and acknowledged cursor in device-local Keychain. After a restart or an uncertain receipt, the client renews the same live lease and retries the same bytes with fresh request proofs. If the lease expires or the roster changes, review the current cut before starting a new stage. Settings verifies the chosen stream ends and shows excluded ranges and the exact relay clock floor before confirmation.
 
 After the stored chunk digests match the manifest index, the relay atomically commits the new base and active checkpoint, roster revision, capsule, locator and verifiers. Recheck the lease, previous roster hash and every frozen head in that transaction. A healthy relay then rejects old writes, old epoch read proofs, invitations and the old phrase. The remover verifies the committed revision before displaying the replacement phrase after an uncertain acknowledgment. Returning survivors verify intervening membership revisions with their existing device key, receive their latest handoff and verify the new state. Each survivor can sign `CBOR(["ararat-sync/v1/epoch-ack", G, epoch, rotation_roster_hash, D])` after installing that epoch and persisting its pins. A survivor can still be pending or on a withheld old branch. A removed device retrieves authenticated public evidence through its first removing revision (§3) and fences its writer.
 
@@ -188,6 +192,8 @@ After reservation the joiner sends the 16-byte slot token in `Ararat-Pair-Slot` 
 
 The first joiner message contains `CBOR([reserved_signing_key, KE1_bytes])` in its payload byte string. The relay checks the 32-byte key against the reservation, and the sponsor checks the authenticated candidate against that key. The OPAQUE messages themselves retain their v1 encoding.
 
+After the joiner confirms the target, macOS saves its candidate keys and exact final ciphertext in device-local Keychain before sending. It can resume transmission while the reservation is live and can recover a committed handoff by device signature after expiry. The temporary sponsor state still ends on restart.
+
 | Method and path | Body or result | Authorization |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`. | Public TLS. |
@@ -218,6 +224,8 @@ On chunk ingestion stream and hash bounded ciphertext, check the envelope, signa
 When an abandoned slot must be reclaimed before staging or uploading, the relay may reclaim one batch and return 409. Retry the same object with a fresh request proof while the roster and lease still match. Historical proof reads bind the path epoch and use the current relay-read key.
 
 Errors use `[code, retry_after_seconds_or_null]`. 401 is invalid authentication, 403 is insufficient authorization (bootstrap supplies any verifiable revocation), 404 is absent data on an authorized route, 409 is epoch/head/revision/lease conflict, 413 is body size, 429 is throttling with `Retry-After`, and 507 is quota. Unknown locators and invalid recovery proofs receive the same generic failure. No route enumerates groups. Clients back off with jitter, leaving edits local. Expire abandoned pairing mailboxes, nonces and staging leases.
+
+A request that advances bounded snapshot cleanup returns `[409, 0]`. Retry the same operation with a fresh transport proof. Ordinary conflicts return `[409, null]`.
 
 
 ### Frozen endpoint tuples

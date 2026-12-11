@@ -6,7 +6,7 @@ use super::{
     invalid,
     membership::{
         Candidate, EpochSecrets, Genesis, OperatorAction, OperatorStatement, Proposal,
-        RecoveryOffer,
+        RecoveryAuthorization, RecoveryOffer,
     },
     snapshot::Snapshot,
     wire::*,
@@ -45,6 +45,8 @@ pub struct Response {
 pub trait Transport {
     fn execute(&self, request: Request) -> Result<Response>;
 }
+
+pub const SNAPSHOT_CLEANUP: &str = "Relay is reclaiming snapshot storage";
 
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -276,6 +278,65 @@ impl<'a> Client<'a> {
         self.request_lease(array([text("rotation"), bytes(roster), bytes(snapshot)]), seconds)
     }
 
+    pub fn release_rotation(&self, id: Group, recovery: Option<&RecoveryAuthorization>, seconds: u64) -> Result<()> {
+        let seed = recovery.map(RecoveryAuthorization::admit_seed);
+        let auth = Self::rotation_auth(recovery.zip(seed.as_deref()), seconds);
+        let raw = self.execute(Method::Post, &format!("{}/exclusive-lease", self.group_route()),
+            encode(&array([text("release"), bytes(id)])), 128, Some(auth))?;
+        let [] = tuple(&decode(&raw, 128)?)?;
+        Ok(())
+    }
+
+    pub fn renew_rotation(
+        &self, lease: Group, candidate: Candidate, recovery: Option<&RecoveryAuthorization>, seconds: u64,
+    ) -> Result<()> {
+        let Some(recovery) = recovery else {
+            self.renew_initial(lease, seconds)?;
+            return Ok(());
+        };
+        let (group, epoch, revision, _) = recovery.scope();
+        if group != self.group || candidate.sign != crypto::public_key(&self.signing) {
+            return Err(invalid("Rotation renewal does not match the candidate"));
+        }
+        let seed = recovery.admit_seed();
+        let path = format!("/v1/recovery/{}/prepare", base64url(&recovery.locator()));
+        let body = encode(&array([bytes(group), uint(epoch), uint(revision), bytes(candidate.id),
+            bytes(candidate.sign), bytes(candidate.seal), bytes(lease)]));
+        let raw = self.execute(Method::Post, &path, body, 128,
+            Some(Self::rotation_auth(Some((recovery, &seed)), seconds)))?;
+        let value = decode(&raw, 128)?;
+        let [expiry] = tuple(&value)?;
+        if natural(expiry)? <= seconds { return Err(invalid("Relay returned an expired rotation registration")); }
+        Ok(())
+    }
+
+    pub fn put_rotation_chunk(
+        &self, lease: Group, index: usize, chunk: Vec<u8>, recovery: Option<&RecoveryAuthorization>, seconds: u64,
+    ) -> Result<()> {
+        let seed = recovery.map(RecoveryAuthorization::admit_seed);
+        self.upload_snapshot_chunk(lease, index, chunk, Self::rotation_auth(recovery.zip(seed.as_deref()), seconds))
+    }
+
+    pub fn commit_rotation(
+        &self, body: Vec<u8>, expected: Digest, revision: u64, recovery: Option<&RecoveryAuthorization>, seconds: u64,
+    ) -> Result<()> {
+        let seed = recovery.map(RecoveryAuthorization::admit_seed);
+        let route = recovery.map_or_else(|| format!("{}/membership", self.group_route()), |recovery|
+            format!("/v1/recovery/{}/devices", base64url(&recovery.locator())));
+        let raw = self.execute(Method::Post, &route, body, 256, Some(Self::rotation_auth(recovery.zip(seed.as_deref()), seconds)))?;
+        if raw != encode(&array([uint(revision), bytes(expected)])) {
+            return Err(invalid("Rotation receipt names a different roster entry"));
+        }
+        Ok(())
+    }
+
+    fn rotation_auth<'proof>(recovery: Option<(&RecoveryAuthorization, &'proof [u8; 32])>, seconds: u64) -> Auth<'proof> {
+        Auth {
+            seconds, epoch: None, read_key: None,
+            recovery: recovery.map(|(offer, seed)| RecoveryAuth { locator: offer.locator(), seed, read_only: false }),
+        }
+    }
+
     pub fn create_pair(&self, rendezvous: Group, seconds: u64) -> Result<u64> {
         let path = format!("{}/pair/{}", self.group_route(), base64url(&rendezvous));
         let result = self.signed_pair(Method::Post, &path, rendezvous, array([]), seconds)?;
@@ -379,13 +440,13 @@ impl<'a> Client<'a> {
             recovery: None,
         };
         let scope = self.group_route();
-        let raw = self.execute(
-            Method::Post,
-            &format!("{scope}/snapshot-stage"),
-            body,
-            128,
-            Some(auth),
-        )?;
+        let route = format!("{scope}/snapshot-stage");
+        let mut opened = self.execute(Method::Post, &route, body.clone(), 128, Some(auth));
+        for _ in 0..88 {
+            if !opened.as_ref().is_err_and(|error| error.0 == SNAPSHOT_CLEANUP) { break; }
+            opened = self.execute(Method::Post, &route, body.clone(), 128, Some(auth));
+        }
+        let raw = opened?;
         let response = decode(&raw, 128)?;
         let [stage, expires] = tuple(&response)?;
         let stage = fixed::<16>(stage)?;
@@ -415,15 +476,17 @@ impl<'a> Client<'a> {
         auth: Auth<'_>,
     ) -> Result<()> {
         for (index, chunk) in snapshot.chunks.iter().enumerate() {
-            let path = format!(
-                "{}/snapshot-stage/{}/{index}",
-                self.group_route(),
-                base64url(&stage)
-            );
-            let raw = self.execute(Method::Put, &path, chunk.clone(), 128, Some(auth))?;
-            if raw != encode(&array([bytes(crypto::digest(chunk))])) {
-                return Err(invalid("Relay stored a different checkpoint chunk"));
-            }
+            self.upload_snapshot_chunk(stage, index, chunk.clone(), auth)?;
+        }
+        Ok(())
+    }
+
+    fn upload_snapshot_chunk(&self, stage: Group, index: usize, chunk: Vec<u8>, auth: Auth<'_>) -> Result<()> {
+        let path = format!("{}/snapshot-stage/{}/{index}", self.group_route(), base64url(&stage));
+        let expected = encode(&array([bytes(crypto::digest(&chunk))]));
+        let raw = self.execute(Method::Put, &path, chunk, 128, Some(auth))?;
+        if raw != expected {
+            return Err(invalid("Relay stored a different checkpoint chunk"));
         }
         Ok(())
     }
@@ -928,6 +991,9 @@ impl<'a> Client<'a> {
             return Err(invalid("Relay body exceeds its route limit"));
         }
         if response.status != 200 {
+            if response.status == 409 && response.body == encode(&array([uint(409), uint(0)])) {
+                return Err(invalid(SNAPSHOT_CLEANUP));
+            }
             return Err(invalid(&format!("Relay returned HTTP {}", response.status)));
         }
         Ok(response.body)

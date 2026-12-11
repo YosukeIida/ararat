@@ -58,6 +58,12 @@ final class SyncSettingsModel: ObservableObject {
     @Published var pairing = false
     @Published var phrase: String?
     @Published var recoveryDevices: [SyncDeviceStatus]?
+    @Published var recoveryReplacement: WorkspaceRecoveryReview?
+    @Published var replacement: WorkspaceReplacementReview?
+    @Published var recoveryStreams: [SyncRecoveryStream] = []
+    @Published var recoveryCut: SyncRecoveryCut?
+    @Published var reviewCut = false
+    @Published var resetClock = false
     @Published var candidates: [Data]?
     @Published var lost: Set<Data> = []
     @Published var keep: Set<Data> = []
@@ -164,6 +170,7 @@ struct SyncSettingsPane: View {
     @State private var pairingLink = ""
     @State private var pairingCode = ""
     @State private var phraseStored = false
+    @State private var restoreConfirmation = false
 
     init(sync: WorkspaceSync) {
         _model = StateObject(wrappedValue: SyncSettingsModel(sync: sync))
@@ -172,14 +179,16 @@ struct SyncSettingsPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.cardGap) {
             statusCard
-            if let preview = model.preview { previewCard(preview) }
+            if model.status.rotating || model.status.replacing || model.status.resumingPairing {}
+            else if let preview = model.preview { previewCard(preview) }
             else if let devices = model.recoveryDevices { recoveryCard(devices) }
-            else if model.status.active { deviceCard }
             else if model.status.setupAvailable && !model.status.publishing {
                 card("First sync") { Button("Review Workspace Merge") { model.refreshPreview() } }
             }
+            else if let restored = model.status.restoredWriter { restoredCard(restored) }
+            else if model.status.active { deviceCard }
             else if !model.status.publishing { setupCard }
-            if model.pairing { pairingCard }
+            if model.pairing || model.status.resumingPairing { pairingCard }
         }
         .background { SettingsMarker(id: "sync-settings") }
         .onAppear { model.attach() }
@@ -187,6 +196,11 @@ struct SyncSettingsPane: View {
             model.detach()
             recoveryPhrase = ""
             pairingCode = ""
+        }
+        .confirmationDialog("Treat this workspace as a restored copy?", isPresented: $restoreConfirmation) {
+            Button("Fence Restored Writer") { model.run({ try $0.fenceRestoredCopy() }) }
+        } message: {
+            Text("The current writer will stop uploading. Review and approve a replacement before it can sync again.")
         }
         .sheet(isPresented: Binding(get: { model.phrase != nil }, set: { if !$0 { model.phrase = nil } })) {
             VStack(alignment: .leading, spacing: 16) {
@@ -248,18 +262,7 @@ struct SyncSettingsPane: View {
                     TextField("Operator public key", text: $operatorKey)
                     if mode == .create { createControls }
                     if mode == .phrase {
-                        SecureField("24-word recovery phrase", text: $recoveryPhrase)
-                        Button("Review recovery") {
-                            withDeployment { deployment in
-                                let phrase = recoveryPhrase
-                                recoveryPhrase = ""
-                                model.run({ try $0.recoveryPreview(phrase: phrase, deployment: deployment) }) {
-                                    model.recoveryDevices = $0
-                                    model.recoveryMode = true
-                                }
-                            }
-                        }
-                        .disabled(recoveryPhrase.isEmpty)
+                        phraseRecoveryControls
                     }
                     if mode == .pairing {
                         TextField("Pairing link or rendezvous ID", text: $pairingLink)
@@ -427,6 +430,7 @@ struct SyncSettingsPane: View {
                 Button("Change Recovery Phrase…") { startRemoval([]) }
                     .disabled(!model.status.membershipAvailable)
             }
+            Button("Re-enroll Restored Copy…") { restoreConfirmation = true }
             if let candidates = model.candidates, !model.recoveryMode {
                 removalReview(model.status.devices, candidates: candidates)
                 Button("Confirm Rotation") {
@@ -434,7 +438,6 @@ struct SyncSettingsPane: View {
                     let keep = Array(model.keep)
                     model.run({ try $0.rotate(lost: lost, keep: keep) }) {
                         model.candidates = nil
-                        model.revealPhrase()
                     }
                 }
             }
@@ -444,6 +447,11 @@ struct SyncSettingsPane: View {
     private func recoveryCard(_ devices: [SyncDeviceStatus]) -> some View {
         card("Recover workspace") {
             Text("Name any lost Macs. Confirm the devices that will retain access before continuing.")
+            if let review = model.recoveryReplacement, let old = review.replaced {
+                Text("Confirm the device being replaced and the fresh writer that will take its place.")
+                Text("Restored writer " + fullID(old)).textSelection(.enabled)
+                Text("Replacement writer " + fullID(review.replacement)).textSelection(.enabled)
+            }
             ForEach(devices, id: \.id) { device in
                 Toggle(isOn: Binding(get: { model.lost.contains(device.id) }, set: { lost in
                     if lost { model.lost.insert(device.id) } else { model.lost.remove(device.id) }
@@ -452,16 +460,24 @@ struct SyncSettingsPane: View {
             }
             if let candidates = model.candidates {
                 removalReview(devices, candidates: candidates)
+                if !model.lost.isEmpty {
+                    Toggle("Choose a verified prefix or correct the clock", isOn: $model.reviewCut)
+                        .onChange(of: model.reviewCut) { model.recoveryCut = nil }
+                    if model.reviewCut { recoveryCutControls }
+                }
                 Button("Confirm Recovery") {
                     let lost = Array(model.lost)
                     let keep = Array(model.keep)
-                    model.run({ try $0.confirmRecovery(lost: lost, keep: keep) }) {
+                    let cut = model.reviewCut && !lost.isEmpty ? model.recoveryCut : nil
+                    model.run({ try $0.confirmRecovery(lost: lost, keep: keep, cut: cut) }) {
                         model.recoveryDevices = nil
                         model.candidates = nil
                         model.recoveryMode = false
                         model.preview = $0
                     }
                 }
+                .disabled((!model.lost.isEmpty && model.reviewCut && model.recoveryCut == nil)
+                    || (model.recoveryReplacement?.replaced.map { !model.lost.contains($0) } ?? false))
             } else {
                 Button("Review Devices") {
                     let lost = Array(model.lost)
@@ -469,6 +485,94 @@ struct SyncSettingsPane: View {
                 }
             }
         }
+    }
+
+    private var phraseRecoveryControls: some View {
+        Group {
+            SecureField("24-word recovery phrase", text: $recoveryPhrase)
+            Button("Review Recovery") {
+                withDeployment { deployment in
+                    let phrase = recoveryPhrase
+                    recoveryPhrase = ""
+                    model.run({ try $0.recoveryPreview(phrase: phrase, deployment: deployment) }) { review in
+                        model.recoveryDevices = review.devices
+                        model.recoveryReplacement = review
+                        model.lost = []
+                        model.keep = []
+                        model.candidates = nil
+                        model.recoveryStreams = []
+                        model.recoveryCut = nil
+                        model.reviewCut = false
+                        model.resetClock = false
+                        model.recoveryMode = true
+                    }
+                }
+            }
+            .disabled(recoveryPhrase.isEmpty)
+        }
+    }
+
+    private func restoredCard(_ restored: SyncRestoredWriter) -> some View {
+        card("Restore sync") {
+            Text("Stored writer " + fullID(restored.device)).textSelection(.enabled)
+            if restored.pinsSurvived {
+                Text("The independent pins survived. The replacement must verify a history that reaches them.")
+            } else {
+                Text("The independent pins are missing. Recovery can verify the signed history it receives, but cannot detect a withheld later history. Your local copy is backed up for review.")
+            }
+            if let review = model.replacement {
+                Text("Replace " + fullID(review.old)).textSelection(.enabled)
+                Text("With " + fullID(review.new)).textSelection(.enabled)
+                Button("Confirm Writer Replacement") {
+                    model.run({ try $0.confirmRestoredReplacement() }) { model.replacement = nil }
+                }
+            } else {
+                Button("Review Replacement With This Mac’s Key") {
+                    model.run({ try $0.reviewRestoredReplacement() }) { model.replacement = $0 }
+                }
+                DisclosureGroup("Use the recovery phrase instead") {
+                    TextField("Relay origin", text: $origin)
+                    TextField("Deployment generation", text: $generation)
+                    TextField("Operator public key", text: $operatorKey)
+                    phraseRecoveryControls
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var recoveryCutControls: some View {
+        Button("Load Current Stream Heads") {
+            model.run({ try $0.recoveryStreams() }) {
+                model.recoveryStreams = $0
+                model.recoveryCut = nil
+            }
+        }
+        ForEach(Array(model.recoveryStreams.enumerated()), id: \.element.device) { index, stream in
+            TextField("\(deviceName(stream.device)) keep through (0–\(stream.head))",
+                value: Binding(get: { model.recoveryStreams[index].keepThrough }, set: {
+                    model.recoveryStreams[index].keepThrough = $0
+                    model.recoveryCut = nil
+                }), format: .number.grouping(.never))
+        }
+        Toggle("Reset the send clock to the verified relay time", isOn: $model.resetClock)
+            .onChange(of: model.resetClock) { model.recoveryCut = nil }
+        Button("Verify Recovery Cut") {
+            let streams = model.recoveryStreams
+            let reset = model.resetClock
+            model.run({ try $0.verifyRecoveryCut(streams: streams, reset: reset) }) { model.recoveryCut = $0 }
+        }
+        if let cut = model.recoveryCut {
+            ForEach(cut.streams.filter { $0.keepThrough < $0.head }, id: \.device) { stream in
+                Text("\(deviceName(stream.device)) excludes entries \(stream.keepThrough + 1) through \(stream.head).")
+            }
+            if let reset = cut.resetMillis {
+                Text("New clock floor \(Date(timeIntervalSince1970: Double(reset) / 1000).formatted()).")
+            }
+        }
+    }
+
+    private func fullID(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
     }
 
     private var pairingCard: some View {
@@ -492,7 +596,7 @@ struct SyncSettingsPane: View {
                 Text("Waiting for the other Mac.")
             }
             Button("Cancel Pairing") {
-                model.run({ $0.stopPairing() }) { model.closePairing() }
+                model.run({ try $0.cancelPairing() }) { model.closePairing() }
             }
         }
     }

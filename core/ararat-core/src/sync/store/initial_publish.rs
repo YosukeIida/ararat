@@ -104,6 +104,52 @@ fn check_initial_stage(epoch: &Epoch, staged: &Staged, device: Device) -> Result
 }
 
 impl Store {
+    pub fn sync_restored_device(&self) -> Result<Option<Device>> {
+        let platform = self.pins.clone();
+        self.sync_transaction(move |tx| {
+            let Some(scope) = Scope::read(tx)? else { return Ok(None); };
+            let platform = platform.as_deref().ok_or_else(|| invalid("Independent sync pins are unavailable"))?;
+            let independent = platform.read()?;
+            let restored = is_fenced(tx)? || independent.is_none() || independent != Pins::mirror(tx)?;
+            if !restored { return Ok(None); }
+            let pinned = independent.as_deref().map(Pins::decode).transpose()?;
+            if pinned.as_ref().is_some_and(|pins| pins.group != scope.group) {
+                return Err(invalid("The restored copy belongs to a different independently pinned group"));
+            }
+            Ok(Some(pinned.map_or(scope.device, |pins| pins.device)))
+        })
+    }
+
+    pub fn sync_check_restored_group(&self, epoch: &Epoch) -> Result<Device> {
+        let group = epoch.group();
+        let generation = epoch.generation();
+        let genesis = epoch.genesis_hash();
+        let device = self.sync_restored_device()?.ok_or_else(|| invalid("Re-enrollment requires a fenced writer"))?;
+        self.sync_transaction(move |tx| {
+            let old = Scope::read(tx)?.ok_or_else(|| invalid("Missing restored writer"))?;
+            if old.group != group || old.generation != generation || old.genesis != genesis {
+                return Err(invalid("Recovery belongs to a different restored workspace"));
+            }
+            Ok(device)
+        })
+    }
+
+    pub fn sync_reenrollment_cut(
+        &self, epoch: &Epoch, mut staged: Staged, device: Device, approval: Digest,
+    ) -> Result<Staged> {
+        let old = self.sync_check_restored_group(epoch)?;
+        if !epoch.roster().permits_reenrollment(old, device, approval) {
+            return Err(invalid("Signed membership does not replace the confirmed writer"));
+        }
+        staged.pins = Pins {
+            group: epoch.group(), epoch: epoch.epoch(), roster_revision: epoch.revision(),
+            roster_hash: epoch.roster_tip(), base: epoch.base(), heads: staged.state.heads(),
+            device, generation: staged.pins.generation,
+        };
+        staged.confirmed_recovery = false;
+        Ok(staged)
+    }
+
     pub fn sync_initial_lease(&self) -> Result<Option<Group>> {
         self.sync_transaction(|tx| Ok(Publish::read(tx)?.map(|pending| pending.lease)))
     }
@@ -126,6 +172,13 @@ impl Store {
         self.sync_transaction(|tx| initial::preflight_local(&storage::load(tx)?))
     }
 
+    pub fn sync_initial_backup_matches(&self, backup: PathBuf) -> Result<bool> {
+        let baseline = initial::local_version(&records::project(&read_backup(&backup)?)?)?;
+        self.sync_transaction(move |tx| {
+            Ok(initial::local_version(&records::project(&storage::load(tx)?)?)? == baseline)
+        })
+    }
+
     pub fn sync_begin_initial(
         &self,
         epoch: Arc<Epoch>,
@@ -133,10 +186,29 @@ impl Store {
         request: Publication,
         now: u64,
     ) -> Result<()> {
+        self.begin_publication(epoch, staged, request, None, now)
+    }
+
+    pub fn sync_begin_reenrollment(
+        &self, epoch: Arc<Epoch>, staged: Staged, request: Publication, proof: Digest, now: u64,
+    ) -> Result<()> {
+        let prior = self.independent_pins()?;
+        if prior.as_ref().is_some_and(|pins| pins != &staged.pins) {
+            return Err(invalid("Independent pins changed during re-enrollment"));
+        }
+        let staged = self.sync_reenrollment_cut(&epoch, staged, request.device, proof)?;
+        self.begin_publication(epoch, staged, request, Some((proof, prior)), now)
+    }
+
+    fn begin_publication(
+        &self, epoch: Arc<Epoch>, staged: Staged, request: Publication,
+        reenrollment: Option<(Digest, Option<Pins>)>, now: u64,
+    ) -> Result<()> {
         let platform = self
             .pins
             .clone()
             .ok_or_else(|| invalid("Independent sync pins are required"))?;
+        let replacing = reenrollment.is_some();
         self.sync_transaction(move |tx| {
             let Publication {
                 role,
@@ -146,7 +218,8 @@ impl Store {
                 backup,
                 device,
             } = request;
-            if Scope::read(tx)?.is_some() || Publish::read(tx)?.is_some() {
+            let existing = Scope::read(tx)?;
+            if existing.is_some() != reenrollment.is_some() || Publish::read(tx)?.is_some() {
                 return Err(invalid(
                     "The workspace already has a sync installation or publication",
                 ));
@@ -181,7 +254,27 @@ impl Store {
                 ));
             }
             let prior = platform.read()?;
-            let mut pins = if prior.is_some() {
+            let mut pins = if let Some((proof, expected)) = reenrollment {
+                let old = existing.ok_or_else(|| invalid("Missing restored writer"))?;
+                let pinned = prior.as_deref().map(Pins::decode).transpose()?;
+                let replaced = pinned.as_ref().map_or(old.device, |pins| pins.device);
+                if pinned != expected
+                    || pinned.as_ref().is_some_and(|pins| pins.group != old.group)
+                    || (!is_fenced(tx)? && prior.is_some() && prior == Pins::mirror(tx)?)
+                    || old.group != epoch.group() || old.generation != epoch.generation()
+                    || old.genesis != epoch.genesis_hash()
+                    || !epoch.roster().permits_reenrollment(replaced, device, proof)
+                {
+                    return Err(invalid("Restored writer or independent anchor changed"));
+                }
+                tx.execute_batch(
+                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox; DELETE FROM sync_log;
+                     DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
+                     DELETE FROM sync_clear; DELETE FROM sync_clear_cursor; DELETE FROM sync_selected;
+                     DELETE FROM sync_local_key;",
+                )?;
+                staged.pins
+            } else if prior.is_some() {
                 let reserved = Pins::check(tx, Some(platform.as_ref()))?;
                 if staged.pins != reserved || reserved.device != device {
                     return Err(invalid(
@@ -207,7 +300,9 @@ impl Store {
             progress.save(tx)?;
             pins.replace(tx, platform.as_ref(), prior.as_deref())?;
             Ok(())
-        })
+        })?;
+        if replacing { self.sync_active.store(false, Ordering::Release); }
+        Ok(())
     }
 
     pub fn sync_initial_step(

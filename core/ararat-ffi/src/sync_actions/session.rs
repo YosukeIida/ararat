@@ -1,5 +1,9 @@
+pub(super) mod rotation;
+pub use rotation::*;
+mod reenrollment;
+pub use reenrollment::*;
 use super::*;
-use ararat_core::sync::{pins::PinStorage, wire::Group};
+use ararat_core::sync::wire::Group;
 use zeroize::Zeroize;
 
 #[derive(uniffi::Record, Clone)]
@@ -147,7 +151,7 @@ impl SyncGroupAction {
         let seconds = client.time()?;
         let lease = client
             .renew_initial(sync_fixed(id)?, seconds)
-            .or_else(|_| client.acquire_initial(self.epoch.roster_tip(), seconds))?;
+            .or_else(|_| self.acquire_initial_lease(&platform, &client))?;
         Ok(Arc::new(SyncLeaseAction {
             lease: Mutex::new(lease),
         }))
@@ -211,13 +215,28 @@ impl SyncGroupAction {
             .collect())
     }
 
-    pub fn rotate_phrase(
-        &self,
-        workspace: Arc<WorkspaceStore>,
-        lost: Vec<Vec<u8>>,
-        keep: Vec<Vec<u8>>,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<(), CoreError> {
+
+}
+
+impl SyncGroupAction {
+    pub(super) fn acquire_initial_lease(&self, platform: &Platform, client: &Client<'_>) -> SyncResult<Lease> {
+        use ararat_core::sync::transport::SNAPSHOT_CLEANUP;
+        let clock = rotation::paced_clock(platform, client, u64::MAX, |_| Ok(()));
+        let paced = self.client(platform)?.with_relay_clock(&clock);
+        let seconds = client.time()?;
+        for _ in 0..88 {
+            match paced.acquire_initial(self.epoch.roster_tip(), seconds) {
+                Err(error) if error.0 == SNAPSHOT_CLEANUP => {}
+                result => return result,
+            }
+        }
+        paced.acquire_initial(self.epoch.roster_tip(), seconds)
+    }
+
+    fn prepare_device_rotation(
+        &self, workspace: &WorkspaceStore, lost: Vec<Vec<u8>>, keep: Vec<Vec<u8>>,
+        adapter: &Platform,
+    ) -> Result<(Lease, ararat_core::sync::membership::Proposal), CoreError> {
         use ararat_core::sync::membership::{DeviceRotation, Proposal, RecoverySelection};
         if !workspace.sync_can_change_membership()? {
             return Err(invalid(
@@ -226,14 +245,17 @@ impl SyncGroupAction {
         }
         let lost = device_ids(lost)?;
         let keep = device_ids(keep)?;
-        let adapter = Platform(platform);
-        let client = self.client(&adapter)?;
+        let client = self.client(adapter)?;
         let mut snapshot_id = [0; 16];
         getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
         let seconds = client.time()?;
         let lease = client.acquire_rotation(self.epoch.roster_tip(), snapshot_id, seconds)?;
         let proposal = (|| {
-            let (staged, _) = self.stage(&client, &workspace)?;
+            let lease_id = lease.id;
+            let candidate = self.device.keys.candidate()?;
+            let clock = rotation::paced_clock(adapter, &client, 1500, |now| client.renew_rotation(lease_id, candidate, None, now));
+            let paced = self.client(adapter)?.with_relay_clock(&clock);
+            let (staged, _) = self.stage(&paced, workspace)?;
             if staged.state().heads() != lease.heads || staged.checkpoint() != lease.checkpoint {
                 return Err(invalid("The frozen rotation target changed."));
             }
@@ -252,36 +274,13 @@ impl SyncGroupAction {
         let proposal = match proposal {
             Ok(proposal) => proposal,
             Err(error) => {
-                let _ = client.release_initial(lease.id, seconds);
+                if let Ok(now) = client.time() { let _ = client.release_initial(lease.id, now); }
                 return Err(error);
             }
         };
-        let sample = client.time()?;
-        let reading = adapter
-            .clock()
-            .ok_or_else(|| invalid("Continuous clock unavailable."))?;
-        let clock = ararat_core::sync::clock::Sample {
-            reading,
-            relay_millis: sample.saturating_mul(1000),
-        };
-        let timestamp = || {
-            adapter
-                .clock()
-                .and_then(|now| clock.now(&now))
-                .map(|now| now / 1000)
-                .ok_or_else(|| {
-                    ararat_core::storage::StoreError("Relay clock sample expired".into())
-                })
-        };
-        let client = client.with_relay_clock(&timestamp);
-        let committed = client.submit_membership(&proposal, sample);
-        let expected = ararat_core::sync::crypto::digest(&proposal.roster);
-        if client.bootstrap(sample, &self.operator)?.tip != expected {
-            committed?;
-            return Err(invalid("Rotation did not reach the verified roster."));
-        }
-        Ok(())
+        Ok((lease, proposal))
     }
+
 }
 
 #[uniffi::export]
@@ -393,6 +392,24 @@ pub struct SyncReservedPairing {
 
 #[uniffi::export]
 impl SyncDeviceAction {
+    pub fn pairing_credential(&self) -> Vec<u8> {
+        [self.keys.signing.as_slice(), self.keys.sealing.as_slice()].concat()
+    }
+
+    #[uniffi::constructor]
+    pub fn restore_pairing_credential(bytes: Vec<u8>) -> Result<Arc<Self>, CoreError> {
+        let bytes = Zeroizing::new(bytes);
+        let key: &[u8; 64] = bytes.as_slice().try_into()
+            .map_err(|_| invalid("Invalid pending pairing credential."))?;
+        let (signing, sealing) = key.split_at(32);
+        Ok(Arc::new(Self {
+            keys: DeviceKeys {
+                signing: Zeroizing::new(signing.try_into().unwrap()),
+                sealing: Zeroizing::new(sealing.try_into().unwrap()),
+            },
+        }))
+    }
+
     pub fn reserve_invitation(
         &self,
         deployment: SyncDeployment,

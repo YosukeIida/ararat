@@ -603,6 +603,10 @@ impl Roster {
         }
     }
 
+    pub fn admission_hash(&self, device: &Device) -> Option<Digest> {
+        self.admission_revision(device).and_then(|revision| self.revision(revision).ok()).map(|entry| entry.hash)
+    }
+
     pub fn active_devices(&self) -> Vec<(Device, u64)> {
         self.tip().members.keys()
             .filter_map(|id| self.admission_revision(id).map(|revision| (*id, revision)))

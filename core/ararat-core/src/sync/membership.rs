@@ -516,7 +516,23 @@ pub struct RecoveryOffer {
     capsule_hash: Digest,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, zeroize::ZeroizeOnDrop)]
+pub struct RecoveryAuthorization {
+    group: Group,
+    epoch: u64,
+    revision: u64,
+    tip: Digest,
+    entropy: [u8; 32],
+}
+
 impl RecoveryOffer {
+    pub fn authorization(&self) -> RecoveryAuthorization {
+        RecoveryAuthorization {
+            group: self.group, epoch: self.epoch, revision: self.claimed_revision,
+            tip: self.tip, entropy: *self.secrets.recovery,
+        }
+    }
+
     pub fn open(recovery: Zeroizing<[u8; 32]>, raw: &[u8]) -> Result<Self> {
         let value = decode(raw, 2048)?;
         let [group, epoch, tip, capsule, revision] = tuple(&value)?;
@@ -573,6 +589,12 @@ impl RecoveryOffer {
     }
 }
 
+impl RecoveryAuthorization {
+    pub(super) fn locator(&self) -> Digest { EpochSecrets::locator(&self.entropy) }
+    pub(super) fn admit_seed(&self) -> Zeroizing<[u8; 32]> { EpochSecrets::recovery_key(&self.entropy, "admit") }
+    pub(super) fn scope(&self) -> (Group, u64, u64, Digest) { (self.group, self.epoch, self.revision, self.tip) }
+}
+
 pub struct Proposal {
     pub roster: Vec<u8>,
     pub boxes: BTreeMap<Device, Vec<u8>>,
@@ -587,6 +609,19 @@ pub struct Rotation {
 }
 
 impl Proposal {
+    pub fn replace(
+        epoch: &Epoch, secrets: &EpochSecrets, old: &DeviceKeys, new: &DeviceKeys,
+        final_head: Option<Head>,
+    ) -> Result<Self> {
+        let target = AdmissionTarget::current(epoch);
+        let candidate = new.candidate()?;
+        let boxed = handoff(target, target.epoch, target.revision + 1, candidate.id, candidate.seal, secrets)?;
+        let roster = epoch.roster().self_replacement(&old.signing, &new.signing, super::roster::Replacement {
+            seal: candidate.seal, final_head, handoff_hash: digest(&boxed),
+        })?;
+        Ok(Self { roster, boxes: BTreeMap::from([(candidate.id, boxed)]), rotation: None })
+    }
+
     pub fn rotate(request: DeviceRotation<'_>) -> Result<Self> {
         let DeviceRotation { epoch, author, selection, lease, snapshot_id, cut } = request;
         let target = AdmissionTarget::current(epoch);

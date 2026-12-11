@@ -11,6 +11,8 @@ use super::{
     wire::*,
 };
 
+const CHECKPOINT_CONFLICT: &str = "Relay could not serve the active checkpoint";
+
 pub struct CatchUp<'a> {
     pub epoch: &'a Epoch,
     pub previous: Option<&'a Epoch>,
@@ -62,9 +64,24 @@ struct Fetched {
 
 impl CatchUp<'_> {
     pub fn fetch_initial(&self, client: &Client<'_>, device: Device) -> Result<Staged> {
-        self.fetch(
-            client,
-            Pins {
+        self.fetch(client, self.initial_pins(device), false)
+    }
+
+    pub fn fetch_reenrollment(
+        &self, client: &Client<'_>, pins: Option<Pins>, device: Device,
+    ) -> Result<Staged> {
+        let pins = pins.unwrap_or_else(|| self.initial_pins(device));
+        self.fetch(client, pins.clone(), false).or_else(|error| {
+            if matches!(error.0.as_str(), snapshot::RETIRED_CHECKPOINT_AUTHOR | CHECKPOINT_CONFLICT) {
+                self.fetch_checkpoint(client, pins, false, true)
+            } else {
+                Err(error)
+            }
+        })
+    }
+
+    fn initial_pins(&self, device: Device) -> Pins {
+        Pins {
                 group: self.epoch.group(),
                 epoch: self.epoch.epoch(),
                 roster_revision: self.epoch.revision(),
@@ -73,12 +90,16 @@ impl CatchUp<'_> {
                 heads: Vec::new(),
                 device,
                 generation: 0,
-            },
-            false,
-        )
+        }
     }
 
     pub fn fetch(&self, client: &Client<'_>, pins: Pins, has_pending: bool) -> Result<Staged> {
+        self.fetch_checkpoint(client, pins, has_pending, false)
+    }
+
+    fn fetch_checkpoint(
+        &self, client: &Client<'_>, pins: Pins, has_pending: bool, use_epoch_base: bool,
+    ) -> Result<Staged> {
         let scope = self.epoch;
         let pinned = scope.roster().revision(pins.roster_revision)?;
         if scope.group() != pins.group
@@ -98,14 +119,16 @@ impl CatchUp<'_> {
                 "Relay target is inconsistent with the verified roster",
             ));
         }
+        let checkpoint = if use_epoch_base { target.base } else { target.checkpoint };
         let Downloaded {
             verified,
             state,
             mut links,
             raw,
-        } = self.download(client, target.checkpoint, &target.heads, false, false)?;
+        } = self.download(client, checkpoint, &target.heads, use_epoch_base, false)?;
+        let checkpoint_heads = verified.state().heads();
         let pin_cut = if pins.epoch == scope.epoch() {
-            verified.cutoff().to_vec()
+            checkpoint_heads.clone()
         } else {
             scope.roster().epoch_cutoff(pins.epoch).to_vec()
         };
@@ -161,8 +184,8 @@ impl CatchUp<'_> {
             links,
             raw,
             roster: target.roster,
-            checkpoint: target.checkpoint,
-            checkpoint_cutoff: verified.cutoff().to_vec(),
+            checkpoint,
+            checkpoint_cutoff: checkpoint_heads,
             checkpoint_frontier: verified.state().frontier_digest(),
             confirmed_recovery: recovery.is_some(),
         })
@@ -210,7 +233,13 @@ impl CatchUp<'_> {
     ) -> Result<Downloaded> {
         let scope = self.epoch;
         let seconds = self.relay_millis / 1000;
-        let manifest = client.manifest(scope.epoch(), checkpoint, seconds, self.read_seed)?;
+        let manifest = client.manifest(scope.epoch(), checkpoint, seconds, self.read_seed).map_err(|error| {
+            if checkpoint != scope.base() && error.0 == "Relay returned HTTP 409" {
+                invalid(CHECKPOINT_CONFLICT)
+            } else {
+                error
+            }
+        })?;
         if digest(&manifest) != checkpoint {
             return Err(invalid("Relay returned a different checkpoint"));
         }
@@ -222,7 +251,8 @@ impl CatchUp<'_> {
             }
             chunks.push(bytes);
         }
-        let verified = snapshot::verify(scope, &Snapshot { manifest, chunks }, self.relay_millis)?;
+        let clock_bound = if lift_clock { u64::MAX } else { self.relay_millis };
+        let verified = snapshot::verify(scope, &Snapshot { manifest, chunks }, clock_bound)?;
         let mut state = verified.state().clone();
         let mut fetched = Vec::new();
         let mut total = 0;

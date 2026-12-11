@@ -666,6 +666,10 @@
     ],
     "hex": "82190194f6"
   },
+  "error-snapshot-cleanup.response": {
+    "value": [409, 0],
+    "hex": "8219019900"
+  },
   "empty.response": {
     "value": [],
     "hex": "80"

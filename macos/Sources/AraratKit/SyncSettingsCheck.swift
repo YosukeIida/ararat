@@ -8,17 +8,56 @@ public enum SyncSettingsCheck {
         private let transport: SyncPlatformAdapter
         private let lock = NSLock()
         private var pins: Data?
+        private var loseChunkReceipt = false
+        private var uncertainChunk: Data?
 
         init(path: String) { transport = SyncPlatformAdapter(path: path) }
 
         func clock() -> SyncClockReading? { transport.clock() }
-        func request(request: SyncHttpRequest) throws -> SyncHttpResponse { try transport.request(request: request) }
+        func request(request: SyncHttpRequest) throws -> SyncHttpResponse {
+            let response = try transport.request(request: request)
+            if response.status >= 400 {
+                let route = ["bootstrap", "exclusive-lease", "membership", "snapshot-stage", "prepare", "devices", "blobs"]
+                    .last { request.url.contains("/" + $0) } ?? "sync"
+                FileHandle.standardError.write(Data(("syncsettings relay " + route + " HTTP \(response.status)\n").utf8))
+            }
+            guard request.method == "PUT", request.url.contains("/snapshot-stage/"), response.status == 200 else { return response }
+            return try lock.withLock {
+                if loseChunkReceipt {
+                    loseChunkReceipt = false
+                    uncertainChunk = request.body
+                    return SyncHttpResponse(status: 429, body: Data())
+                }
+                if let uncertainChunk {
+                    guard uncertainChunk == request.body else {
+                        throw CoreError.Store(message: "A retried chunk changed its ciphertext.")
+                    }
+                    self.uncertainChunk = nil
+                }
+                return response
+            }
+        }
+        func loseNextChunkReceipt() { lock.withLock { loseChunkReceipt = true } }
         func pinRead() throws -> Data? { lock.withLock { pins } }
         func pinAdvance(expected: Data?, next: Data) throws {
             try lock.withLock {
                 guard pins == expected else { throw CoreError.Store(message: "Test pin mismatch.") }
                 pins = next
             }
+        }
+    }
+
+    private final class TestCredentials: SyncCredentialSlot {
+        private let lock = NSLock()
+        private var values: [SyncCredentialItem: Data] = [:]
+        let completedPair = DispatchSemaphore(value: 0)
+
+        func contains(_ item: SyncCredentialItem) -> Bool { lock.withLock { values[item] != nil } }
+        func read(_ item: SyncCredentialItem) throws -> Data? { lock.withLock { values[item] } }
+        func save(_ data: Data, as item: SyncCredentialItem) throws { lock.withLock { values[item] = data } }
+        func remove(_ item: SyncCredentialItem) throws {
+            lock.withLock { values[item] = nil }
+            if item == .pairing { completedPair.signal() }
         }
     }
 
@@ -62,6 +101,7 @@ public enum SyncSettingsCheck {
         proof.append(try operatorKey.signature(for: request))
         let sponsor = try genesis.confirmProvision(operatorKey: deployment.operator, proof: proof, platform: first.slot)
         try install(group: sponsor, profile: first, creator: true)
+        Thread.sleep(forTimeInterval: 61)
 
         let invitation = try sponsor.createInvitation(platform: first.slot)
         let candidate = try SyncDeviceAction.generate()
@@ -87,12 +127,27 @@ public enum SyncSettingsCheck {
         let confirmation = try required(candidate.pairingInbox(deployment: deployment, rendezvous: id, slot: reservation.slot, ordinal: 2, platform: second.slot))
         let target = try finished.joiner.target(payload: confirmation, now: timestamp)
         let admission = try finished.joiner.confirm(workspace: second.store, device: candidate, target: target, now: timestamp)
+        try second.store.initialSyncBackup(path: second.backup)
+        let savedPair = try WorkspaceSync.approvedPair(deployment: deployment, rendezvous: id, device: candidate,
+            reservation: reservation, message: admission, backup: second.backup)
         try candidate.pairingSend(deployment: deployment, rendezvous: id, slot: reservation.slot, ordinal: 4, payload: admission, platform: second.slot)
         let admitted = try required(sponsor.pairingInbox(rendezvous: id, ordinal: 4, platform: first.slot))
         _ = try channel.admit(payload: admitted, group: sponsor, platform: first.slot)
-        let joined = try candidate.finishPairing(workspace: second.store, origin: origin, generation: generation,
-                                                operator: deployment.operator, rendezvous: id, platform: second.slot)
-        try second.store.initialSyncBackup(path: second.backup)
+        let credentialSlot = TestCredentials()
+        try credentialSlot.save(savedPair, as: .pairing)
+        let storedPair: WorkspaceSync.SavedGroup
+        do {
+            let restarted = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
+                                          slot: credentialSlot, installed: {})
+            storedPair = try withExtendedLifetime(restarted) {
+                guard credentialSlot.completedPair.wait(timeout: .now() + 45) == .success,
+                      let keys = try credentialSlot.read(.group) else {
+                    throw CoreError.Store(message: "The restarted workspace did not finish its approved pairing.")
+                }
+                return try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: keys)
+            }
+        }
+        let joined = try restoreSyncGroup(bytes: storedPair.credentials, platform: second.slot)
         try install(group: joined, profile: second, creator: false)
         let names = Set(second.store.snapshot(windowId: "window").spaces.map(\.title))
         guard names.isSuperset(of: ["Shared check", "Second check"]),
@@ -102,10 +157,21 @@ public enum SyncSettingsCheck {
 
         let leftCredentials = try sponsor.credentialBytes()
         let rightCredentials = try joined.credentialBytes()
+        let lower = root.appendingPathComponent("lower.sqlite").path
+        try second.store.initialSyncBackup(path: lower)
+        let unpinnedCopy = root.appendingPathComponent("unpinned.sqlite").path
+        try first.store.initialSyncBackup(path: unpinnedCopy)
         Thread.sleep(forTimeInterval: 61)
         let latest = try restoreSyncGroup(bytes: leftCredentials, platform: first.slot)
         let oldPhrase = try latest.recoveryPhrase()
-        try latest.rotatePhrase(workspace: first.store, lost: [], keep: [], platform: first.slot)
+        let stage = root.appendingPathComponent("rotation").path
+        let job = try latest.beginRotationUpload(workspace: first.store, lost: [], keep: [], directory: stage, platform: first.slot)
+        first.slot.loseNextChunkReceipt()
+        do {
+            _ = try advanceSyncRotation(bytes: job, directory: stage, platform: first.slot)
+            throw CoreError.Store(message: "Missing simulated rotation receipt failure.")
+        } catch CoreError.Store(let message) where message == "Relay returned HTTP 429" {}
+        _ = try finishRotation(job, directory: stage, platform: first.slot)
         let rotated = try restoreSyncGroup(bytes: leftCredentials, platform: first.slot)
         guard rotated.epochNumber() == 2, try rotated.recoveryPhrase() != oldPhrase,
               try rotated.deviceStatus(platform: first.slot).allSatisfy({ $0.ackExpected && !$0.acknowledged }) else {
@@ -117,10 +183,90 @@ public enum SyncSettingsCheck {
         guard try rotated.deviceStatus(platform: first.slot).filter(\.acknowledged).count == 1 else {
             throw CoreError.Store(message: "The survivor acknowledgment did not verify.")
         }
-        try second.slot.pinAdvance(expected: second.slot.pinRead(), next: Data())
-        guard try !second.store.syncCanChangeMembership() else {
-            throw CoreError.Store(message: "A profile with a fenced writer can change membership.")
+        let checkpointLease = try survivor.initialAcquire(platform: second.slot)
+        try survivor.initialCheckpoint(workspace: second.store, lease: checkpointLease, platform: second.slot)
+        try survivor.initialRelease(lease: checkpointLease, platform: second.slot)
+        Thread.sleep(forTimeInterval: 61)
+        let restored = try WorkspaceStore.openPinnedBrowser(path: lower, enableInitialShortcut: false, platform: second.slot)
+        guard try restored.syncRestoredWriter()?.pinsSurvived == true, try !restored.syncCanChangeMembership() else {
+            throw CoreError.Store(message: "The lower restored copy is not fenced by its independent pins.")
         }
+        _ = try restored.createSpace(windowId: "window", name: "Restored local space", spaceId: "restored-local")
+        let restoredBackup = root.appendingPathComponent("restored-backup.sqlite").path
+        try restored.initialSyncBackup(path: restoredBackup)
+        let prior = try survivor.credentialBytes()
+        let review = try prepareSyncReplacement(workspace: restored, credentials: prior, platform: second.slot)
+        let replacement = try replaceSyncWriter(workspace: restored, credentials: prior, review: review, platform: second.slot)
+        let repeated = try replaceSyncWriter(workspace: restored, credentials: prior, review: review, platform: second.slot)
+        guard try replacement.credentialBytes() == repeated.credentialBytes() else {
+            throw CoreError.Store(message: "The committed replacement did not survive retry.")
+        }
+        let reenrollment = SyncEnrollmentPreview(backup: restoredBackup, choices: "{}", priorCredentials: prior)
+        let preview = try replacement.reenrollmentPreview(workspace: restored, review: reenrollment, platform: second.slot)
+        guard preview.readiness, try restored.syncRestoredWriter() != nil else {
+            throw CoreError.Store(message: "The restored copy changed before preview approval.")
+        }
+        let lease = try replacement.initialAcquire(platform: second.slot)
+        try replacement.beginReenrollment(workspace: restored, lease: lease, review: reenrollment,
+                                          approval: preview.approval, platform: second.slot)
+        try completePublication(group: replacement, profile: .init(store: restored, slot: second.slot, backup: restoredBackup), lease: lease)
+        let restoredNames = Set(restored.snapshot(windowId: "window").spaces.map(\.title))
+        guard restoredNames.isSuperset(of: ["Shared check", "Second check", "Restored local space"]),
+              try restored.syncRestoredWriter() == nil else {
+            throw CoreError.Store(message: "The restored copy did not install its additive union.")
+        }
+        Thread.sleep(forTimeInterval: 61)
+        let unpinnedSlot = TestSlot(path: unpinnedCopy)
+        let unpinned = try WorkspaceStore.openPinnedBrowser(path: unpinnedCopy, enableInitialShortcut: false, platform: unpinnedSlot)
+        guard try unpinned.syncRestoredWriter()?.pinsSurvived == false else {
+            throw CoreError.Store(message: "Fresh recovery did not disclose missing independent pins.")
+        }
+        let unpinnedBackup = root.appendingPathComponent("unpinned-backup.sqlite").path
+        try unpinned.initialSyncBackup(path: unpinnedBackup)
+        let fresh = try prepareSyncReplacement(workspace: unpinned, credentials: leftCredentials, platform: unpinnedSlot)
+        let reenrolled = try replaceSyncWriter(workspace: unpinned, credentials: leftCredentials, review: fresh, platform: unpinnedSlot)
+        let unpinnedReview = SyncEnrollmentPreview(backup: unpinnedBackup, choices: "{}", priorCredentials: nil)
+        let unpinnedPreview = try reenrolled.reenrollmentPreview(workspace: unpinned, review: unpinnedReview, platform: unpinnedSlot)
+        guard unpinnedPreview.readiness, try unpinnedSlot.pinRead() == nil else {
+            throw CoreError.Store(message: "Missing-pin recovery installed a writer before approval.")
+        }
+        let unpinnedLease = try reenrolled.initialAcquire(platform: unpinnedSlot)
+        try reenrolled.beginReenrollment(workspace: unpinned, lease: unpinnedLease, review: unpinnedReview,
+                                        approval: unpinnedPreview.approval, platform: unpinnedSlot)
+        try completePublication(group: reenrolled, profile: .init(store: unpinned, slot: unpinnedSlot, backup: unpinnedBackup),
+                                lease: unpinnedLease)
+        guard try unpinnedSlot.pinRead() != nil, try unpinned.syncRestoredWriter() == nil else {
+            throw CoreError.Store(message: "Fresh recovery did not install its new anchor.")
+        }
+
+        Thread.sleep(forTimeInterval: 61)
+        let recovery = try SyncDeviceAction.generate().startRecovery(phrase: reenrolled.recoveryPhrase(), origin: origin,
+            generation: generation, operator: deployment.operator, platform: unpinnedSlot)
+        var streams = try recovery.recoveryStreams(platform: unpinnedSlot)
+        for index in streams.indices { streams[index].keepThrough = 0 }
+        let cut = try recovery.verifyRecoveryCut(streams: streams, resetClock: true, platform: unpinnedSlot)
+        let recoveryStage = root.appendingPathComponent("recovery-rotation").path
+        let recoveryJob = try recovery.beginRecoveryUpload(
+            selection: SyncRecoverySelection(lost: [review.newDevice], keep: [], cutoffCbor: cut.cutoff,
+                                             resetMillis: cut.resetMillis, frozenCbor: cut.frozen),
+            directory: recoveryStage, platform: unpinnedSlot)
+        let recoveredBytes = try finishRotation(recoveryJob, directory: recoveryStage, platform: unpinnedSlot)
+        let recovered = try restoreSyncGroup(bytes: recoveredBytes, platform: unpinnedSlot)
+        guard recovered.epochNumber() == 3, cut.resetMillis != nil, !cut.streams.isEmpty else {
+            throw CoreError.Store(message: "The reviewed recovery cut and clock reset did not commit.")
+        }
+    }
+
+    private static func finishRotation(_ saved: Data, directory: String, platform: TestSlot) throws -> Data {
+        var job = saved
+        for _ in 0..<12 {
+            switch try advanceSyncRotation(bytes: job, directory: directory, platform: platform) {
+            case .progress(let next, _, _): job = next
+            case .finished(let credentials): return credentials
+            case .expired: throw CoreError.Store(message: "The fixture rotation expired.")
+            }
+        }
+        throw CoreError.Store(message: "The fixture rotation did not finish.")
     }
 
     private struct ProfileFixture {
@@ -160,9 +306,20 @@ public enum SyncSettingsCheck {
         try group.initialBegin(workspace: profile.store, lease: lease,
             approved: SyncInitialApproval(backup: profile.backup, approval: preview.approval, choices: choices, creator: creator),
             platform: profile.slot)
+        try completePublication(group: group, profile: profile, lease: lease)
+    }
+
+    private static func completePublication(group: SyncGroupAction, profile: ProfileFixture, lease: SyncLeaseAction) throws {
         for _ in 0..<12 {
             switch try group.initialStep(workspace: profile.store, lease: lease, window: "window", platform: profile.slot) {
-            case .installed: return
+            case .installed:
+                do {
+                    try group.initialRelease(lease: lease, platform: profile.slot)
+                } catch CoreError.Store(let message) where message == "Relay returned HTTP 429" {
+                    Thread.sleep(forTimeInterval: 61)
+                    try group.initialRelease(lease: lease, platform: profile.slot)
+                }
+                return
             case .sent: continue
             case .needsLease, .needsApproval: throw CoreError.Store(message: "Fixture initial publication changed.")
             }

@@ -103,11 +103,11 @@ test("competing lease requests freeze one cut and reclaim a canceled stage in in
   }));
   const before = await counters();
   const chunk = await signedBlob(a.author, 2n, 1n, [next, 0n], fill(32, 85), null, null);
-  await result(await stageChunk(a.author, id, 0, chunk.raw), 409);
+  expect(await result(await stageChunk(a.author, id, 0, chunk.raw), 409)).toEqual([409n, 0n]);
   const first = await counters();
   expect(first.chunks).toBe(1);
   expect(first.protection - before.protection).toBeLessThanOrEqual(70);
-  await result(await stageChunk(a.author, id, 0, chunk.raw), 409);
+  expect(await result(await stageChunk(a.author, id, 0, chunk.raw), 409)).toEqual([409n, 0n]);
   const second = await counters();
   expect(second.chunks).toBe(0);
   expect(second.protection - first.protection).toBeLessThanOrEqual(8);

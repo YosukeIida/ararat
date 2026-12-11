@@ -29,7 +29,7 @@ function reap(
   db.mutation(route, auth, Math.min(rows.length, 32) * 2 + Number(last), protection ? "protection" : "ordinary");
   for (const row of rows.slice(0, 32)) db.query("DELETE FROM snapshot_chunk WHERE snapshot_id = ? AND idx = ?", unused.snapshot, row.idx);
   if (last) db.query("DELETE FROM snapshot_cleanup WHERE snapshot = ?", unused.snapshot);
-  return cbor([409n, null], 409);
+  return cbor([409n, 0n], 409);
 }
 
 function freeSnapshotId(db: RelayStorage, id: Bytes) {
@@ -120,7 +120,7 @@ export function stageSnapshot(db: RelayStorage, group: GroupRow, target: Route, 
   if (db.get("SELECT slot FROM stage WHERE slot = 1")) {
     db.mutation(target, auth, 2);
     removeStage(db);
-    return cbor([409n, null], 409);
+    return cbor([409n, 0n], 409);
   }
   const cleaning = reap(db, target, auth, false);
   if (cleaning) return cleaning;

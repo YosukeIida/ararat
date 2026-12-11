@@ -61,6 +61,13 @@ pub struct SyncLeaseAction {
     lease: Mutex<Lease>,
 }
 
+#[uniffi::export]
+impl SyncLeaseAction {
+    pub fn lease_id(&self) -> Vec<u8> {
+        self.lease.lock().unwrap().id.to_vec()
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct SyncInitialPreview {
     pub approval: Vec<u8>,
@@ -112,6 +119,11 @@ impl WorkspaceStore {
         self.admit(true)?;
         self.store.sync_backup(path.into())?;
         Ok(())
+    }
+
+    pub fn initial_backup_matches(&self, path: String) -> Result<bool, CoreError> {
+        self.admit(true)?;
+        Ok(self.store.sync_initial_backup_matches(path.into())?)
     }
 
     pub fn prepare_sync_genesis(
@@ -339,7 +351,7 @@ impl SyncGroupAction {
     ) -> Result<Arc<SyncLeaseAction>, CoreError> {
         let platform = Platform(platform);
         let client = self.client(&platform)?;
-        let lease = client.acquire_initial(self.epoch.roster_tip(), client.time()?)?;
+        let lease = self.acquire_initial_lease(&platform, &client)?;
         Ok(Arc::new(SyncLeaseAction {
             lease: Mutex::new(lease),
         }))
@@ -362,9 +374,17 @@ impl SyncGroupAction {
         lease: Arc<SyncLeaseAction>,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<(), CoreError> {
-        let platform = Platform(platform);
-        let client = self.client(&platform)?;
-        Ok(client.release_initial(lease.lease.lock().unwrap().id, client.time()?)?)
+        self.release_initial_id(lease.lease_id(), platform)
+    }
+
+    pub fn release_initial_id(&self, id: Vec<u8>, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
+        let adapter = Platform(platform);
+        let client = self.client(&adapter)?;
+        match client.release_initial(sync_fixed(id)?, client.time()?) {
+            Ok(()) => Ok(()),
+            Err(error) if error.0 == "Relay returned HTTP 409" => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn initial_cancel(
@@ -712,6 +732,7 @@ pub struct SyncRecoverySelection {
     pub keep: Vec<Vec<u8>>,
     pub cutoff_cbor: Option<Vec<u8>>,
     pub reset_millis: Option<u64>,
+    pub frozen_cbor: Option<Vec<u8>>,
 }
 
 #[uniffi::export]
@@ -837,18 +858,23 @@ impl SyncRecoveryAction {
         self.finish(&client, proposal, client.time()?)
     }
 
-    pub fn rotate(
-        &self,
-        selection: SyncRecoverySelection,
-        platform: Arc<dyn SyncPlatform>,
-    ) -> Result<Arc<SyncGroupAction>, CoreError> {
+}
+
+impl SyncRecoveryAction {
+    fn prepare_rotation(
+        &self, selection: SyncRecoverySelection, client: &Client<'_>, adapter: &Platform,
+    ) -> Result<(Lease, ararat_core::sync::membership::Proposal), CoreError> {
         use ararat_core::sync::membership::{Proposal, RecoveryRotation, RecoverySelection};
-        let platform = Platform(platform);
-        let client = self.group.client(&platform)?;
         let seconds = client.time()?;
         let mut snapshot_id = [0; 16];
         getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
         let lease = client.acquire_recovery_rotation(&self.offer, snapshot_id, seconds)?;
+        let staged = (|| {
+        if let Some(frozen) = &selection.frozen_cbor
+            && wire::decode_heads(frozen)? != lease.heads
+        {
+            return Err(invalid("The frozen heads changed. Review the recovery cut again."));
+        }
         let now = seconds
             .checked_mul(1000)
             .ok_or_else(|| invalid("Relay time overflow."))?;
@@ -867,7 +893,13 @@ impl SyncRecoveryAction {
             recovery_approval: None,
         };
         let keys = &self.group.device.keys;
-        let id = keys.candidate()?.id;
+        let candidate = keys.candidate()?;
+        let id = candidate.id;
+        let author = self.offer.authorization();
+        let clock = session::rotation::paced_clock(adapter, client, 480, |now| {
+            client.renew_rotation(lease.id, candidate, Some(&author), now)
+        });
+        let paced = self.group.client(adapter)?.with_relay_clock(&clock);
         let lost = selection
             .lost
             .into_iter()
@@ -888,13 +920,13 @@ impl SyncRecoveryAction {
         }
         let state = if let Some(cutoff) = selection.cutoff_cbor {
             let cut =
-                catchup.verified_prefix(&client, &wire::decode_heads(&cutoff)?, floor.is_some())?;
+                catchup.verified_prefix(&paced, &wire::decode_heads(&cutoff)?, floor.is_some())?;
             if cut.frozen != lease.heads {
                 return Err(invalid("The frozen recovery heads changed."));
             }
             cut.state
         } else {
-            let cut = catchup.fetch_initial(&client, id)?;
+            let cut = catchup.fetch_initial(&paced, id)?;
             if cut.state().heads() != lease.heads || cut.checkpoint() != lease.checkpoint {
                 return Err(invalid("The frozen recovery target changed."));
             }
@@ -914,8 +946,16 @@ impl SyncRecoveryAction {
             frozen: &lease.heads,
             floor,
         })?;
-        let seconds = client.time()?;
-        client.prepare_recovery(&self.offer, keys.candidate()?, Some(lease.id), seconds)?;
-        self.finish(&client, proposal, seconds)
+            Ok(proposal)
+        })();
+        match staged {
+            Ok(proposal) => Ok((lease, proposal)),
+            Err(error) => {
+                if let Ok(now) = client.time() {
+                    let _ = client.release_rotation(lease.id, Some(&self.offer.authorization()), now);
+                }
+                Err(error)
+            }
+        }
     }
 }

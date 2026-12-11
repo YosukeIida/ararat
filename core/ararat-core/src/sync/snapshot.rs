@@ -8,6 +8,7 @@ use super::{
 
 const MAX_CHUNKS: usize = 900;
 const CHUNK_PAYLOAD: usize = CHUNK_LIMIT - 4;
+pub(super) const RETIRED_CHECKPOINT_AUTHOR: &str = "Periodic checkpoint author was removed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
@@ -256,7 +257,7 @@ pub fn verify(epoch: &Epoch, snapshot: &Snapshot, relay_millis: u64) -> Result<V
             (Purpose::Genesis, 1, 1)
         }
         "periodic" if base == Some(epoch.base()) => {
-            epoch.latest_key(&author)?;
+            epoch.latest_key(&author).map_err(|_| invalid(RETIRED_CHECKPOINT_AUTHOR))?;
             let revision = roster
                 .and_then(|hash| epoch.roster_revision(&hash))
                 .filter(|n| *n >= base_revision)
