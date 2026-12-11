@@ -339,6 +339,9 @@ extension Runtime {
                 try capture("playing")
                 guard try !button("Picture in Picture").isEnabled else { throw failure("PiP enabled") }
                 let pause = try button("Pause")
+                guard pause.canBecomeKeyView else {
+                    throw failure("Pause cannot take keyboard focus; launch with -AppleKeyboardUIMode 3")
+                }
                 guard let preceding = pause.previousValidKeyView, preceding !== pause,
                       window.makeFirstResponder(preceding), window.firstResponder === preceding else {
                     throw failure("cannot focus preceding control; check guest Keyboard navigation")
