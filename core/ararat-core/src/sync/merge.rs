@@ -433,6 +433,9 @@ impl State {
         if scope.heads.iter().any(|head| head.dot.epoch != cut_epoch) {
             return Err(invalid("Snapshot heads belong to another epoch"));
         }
+        for head in scope.heads {
+            scope.epoch.roster().verify_replacement_head(*head)?;
+        }
         let mut state = Self::default();
         state.set_checkpoint(cut_epoch, scope.hash, high_water, scope.heads.to_vec());
         let bound = |dot: Dot| {

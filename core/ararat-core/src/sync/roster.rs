@@ -327,6 +327,9 @@ impl Roster {
             let [manifest, cutoff] = tuple(base)?;
             let base = fixed(manifest)?;
             let cutoff = heads(cutoff)?;
+            for head in &cutoff {
+                roster.verify_replacement_head(*head)?;
+            }
             if prior.is_none() && !cutoff.is_empty()
                 || prior.is_some_and(|p| {
                     if action.rotation() {
@@ -511,6 +514,9 @@ impl Roster {
                     .ok_or_else(|| invalid("Recovery confirmation outside a recovery rotation"))?;
                 let [frozen_value, floor_value, approval] = tuple(confirmed)?;
                 let frozen = heads(frozen_value)?;
+                for head in &frozen {
+                    roster.verify_replacement_head(*head)?;
+                }
                 let floor = (!floor_value.is_null())
                     .then(|| Clock::parse(floor_value))
                     .transpose()?;
@@ -636,6 +642,29 @@ impl Roster {
             .iter()
             .find(|revision| revision.epoch == epoch.saturating_add(1))
             .map_or(&[], |revision| &revision.cutoff)
+    }
+
+    pub(super) fn verify_replacement_head(&self, head: Head) -> Result<()> {
+        let final_head = self
+            .revisions
+            .iter()
+            .filter(|revision| revision.epoch == head.dot.epoch)
+            .find_map(|revision| {
+                revision
+                    .replacement
+                    .filter(|(device, _)| *device == head.dot.device)
+                    .map(|(_, final_head)| final_head)
+            });
+        if final_head.is_some_and(|limit| {
+            limit.is_none_or(|limit| {
+                head.dot.seq > limit.dot.seq || head.dot.seq == limit.dot.seq && head != limit
+            })
+        }) {
+            return Err(invalid(
+                "Stream exceeds or contradicts the signed replacement final head",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn author_in_epoch(&self, epoch: u64, device: &Device) -> bool {

@@ -243,6 +243,7 @@ pub fn verify(epoch: &Epoch, snapshot: &Snapshot, relay_millis: u64) -> Result<V
             (Purpose::Genesis, 1, 1)
         }
         "periodic" if base == Some(epoch.base()) => {
+            epoch.latest_key(&author)?;
             let revision = roster
                 .and_then(|hash| epoch.roster_revision(&hash))
                 .filter(|n| *n >= base_revision)
