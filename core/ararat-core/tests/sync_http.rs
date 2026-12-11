@@ -11,7 +11,10 @@ use ararat_core::{
     sync::{
         catchup::CatchUp,
         crypto::{Epoch, derive, digest, public_key, sign, verify},
-        membership::EpochSecrets,
+        membership::{
+            AdmissionTarget, DeviceKeys, EpochSecrets, Proposal, RecoveryRotation,
+            RecoverySelection,
+        },
         snapshot::{self, Snapshot},
         transport::{Client as SyncClient, Request, Response, Transport},
         wire::*,
@@ -536,6 +539,90 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     .unwrap();
     origin.install_sync(epoch, staged, millis).unwrap();
     assert_eq!(origin.sync_pending().unwrap().sealed, 0);
+    if client.origin == LOOPBACK {
+        let keys = DeviceKeys::generate().unwrap();
+        let joiner = SyncClient::new(
+            &transport,
+            client.origin,
+            GROUP,
+            expected_generation,
+            keys.signing.clone(),
+        )
+        .unwrap()
+        .with_relay_clock(&relay_clock);
+        let operator_key = public_key(&operator);
+        let prepared = joiner
+            .begin_recovery(&recovery, keys.candidate().unwrap(), &operator_key, 0)
+            .unwrap();
+        let admission = keys
+            .admit(&AdmissionTarget::current(&prepared), None)
+            .unwrap();
+        let proposal = Proposal::add(&prepared, &recovery.secrets, admission, None).unwrap();
+        let (revision, tip) = joiner.submit_recovery(&recovery, &proposal, 0).unwrap();
+        assert_eq!(revision, 2);
+        let admitted = joiner.bootstrap(0, &operator_key).unwrap();
+        assert_eq!(admitted.tip, tip);
+        assert_eq!(admitted.revisions.len(), 2);
+        let registered = Epoch::verify_roster(
+            &admitted.revisions,
+            GROUP,
+            expected_generation,
+            public_key(&A),
+            &CONTENT,
+        )
+        .unwrap();
+        assert_eq!(registered.roster_tip(), tip);
+        assert_eq!(
+            joiner
+                .blob(1, sent.header.name, 0, &client.relay_seed)
+                .unwrap(),
+            downloaded
+        );
+
+        let keys = DeviceKeys::generate().unwrap();
+        let recovering = SyncClient::new(
+            &transport,
+            client.origin,
+            GROUP,
+            expected_generation,
+            keys.signing.clone(),
+        )
+        .unwrap()
+        .with_relay_clock(&relay_clock);
+        let offer = recovering.lookup_recovery(&phrase, 0).unwrap();
+        let prepared = recovering
+            .begin_recovery(&offer, keys.candidate().unwrap(), &operator_key, 0)
+            .unwrap();
+        let snapshot_id = [92; 16];
+        let lease = recovering
+            .acquire_recovery_rotation(&offer, snapshot_id, 0)
+            .unwrap();
+        assert_eq!(lease.heads.len(), 1);
+        assert_eq!(lease.heads[0].digest, sent.chain);
+        let proposal = Proposal::recover_rotate(RecoveryRotation {
+            epoch: &prepared,
+            secrets: &offer.secrets,
+            candidate: &keys,
+            selection: RecoverySelection {
+                lost: &[device(&A)],
+                keep: &[],
+            },
+            lease: lease.id,
+            snapshot_id,
+            cut: &Default::default(),
+            frozen: &lease.heads,
+            floor: Some(Clock {
+                millis,
+                counter: 0,
+                device: keys.candidate().unwrap().id,
+            }),
+        })
+        .unwrap();
+        let (revision, tip) = recovering.submit_recovery(&offer, &proposal, 0).unwrap();
+        assert_eq!(revision, 3);
+        assert_eq!(recovering.bootstrap(0, &operator_key).unwrap().tip, tip);
+        assert!(sync.lookup_recovery(&phrase, 0).is_err());
+    }
     peer.receive_sync(peer_epoch, sent.header.name, downloaded, millis)
         .unwrap();
     assert_eq!(peer.sync_pending().unwrap().queued, 0);

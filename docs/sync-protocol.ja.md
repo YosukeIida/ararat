@@ -184,6 +184,8 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 
 端末認証には `Ararat-Auth-Device`，`Ararat-Auth-Time`，`Ararat-Auth-Nonce`，`Ararat-Auth-Device-Proof` を送る．epochの読み取り権限には `Ararat-Auth-Epoch-Proof`，復旧時の端末登録権限には `Ararat-Auth-Recovery-Admit-Proof` を用いる．いずれも端末の署名と同じ時刻・nonce・本文を束縛する．時刻は正準な符号なし10進数とし，32バイトの端末ID，16バイトのnonce，64バイトの署名はパディングなしのbase64urlとする．ストリームを取得するクエリは `device`，`after`，`limit` の順に書く．
 
+予約後，参加者は16バイトのスロットトークンをパディングなしのbase64urlで `Ararat-Pair-Slot` に入れる．招待側は両方のペアリング経路で，待ち合わせIDをprincipalとする端末署名を使う．
+
 | メソッドとパス | 本文または応答 | 認可 |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`． | 公開TLS． |
@@ -210,6 +212,8 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 排他リースは用途，保有者，メンバー表を30分間固定し，延長できる（仮登録の延長は§5）．直前に追記があっても現在のヘッドで発行する．競合する定期仮置きは中止する．読み取りは続け，解放，期限切れ，確定まではほかの追記，メンバー表の変更，チェックポイント公開を拒否する．送信側はキューに保持して再試行する．初回公開の保有者だけが，署名済みのリースIDを持つ正の操作か空バッチでヘッドを進められる．受理済みの同一再送をリース期限より先に検査し，新しい追記では容量と後続ログの上限を検査する．保有者はリースを保ったまま検証済みの現ヘッドで定期チェックポイントを作成・公開できる．通常の定期仮置きには延長可能な30分の枠と§4のヘッド照合を使う． 受信側は削除かリセットを含むリース付き初回バッチを拒否する．
 
 受理時は上限内のチャンクを読みながらハッシュを求め，外枠，署名，認可範囲，座標，バイト数を検証し，名前，長さ，ダイジェストを1度だけ保存する．同一データの再送は冪等とする．公開時は上限内の制御本文と署名を検証し，仮置き行のインデックスを番号順に読み，名前とダイジェストをマニフェストに照合し，平文長から求めた外枠の規則を暗号文長が満たすことを確認する．確定するのは変更不可の行を指すポインタで，確定時に暗号文の読み出しや再ハッシュは行わない．未確定行は隠し，置き換え済みの枠はインデックスを使って32行ずつ回収する．通常のblobとスナップショットを読めるのは現行epochに限る．一括取得では先に保存済みの長さを確認し，blobを順に送信する．
+
+仮置きの開始やチャンクの受理に空き枠が必要な場合，リレーは不要になった行を1バッチ回収して409を返すことがある．メンバー表とリースの条件が有効なら，同じオブジェクトを新しい要求署名で再送する．過去の分離証明の取得には，経路のepochを署名で束縛し，現行のリレー読み取り鍵を使う．
 
 エラー本文は `[code, retry_after_seconds_or_null]` とする．認証不正は401，認可不足は403（bootstrapで検証可能な失効情報を取得できる），認可済みの対象がなければ404，epoch・ヘッド・リビジョン・リースの競合は409，本文サイズの超過は413，レート超過は `Retry-After` 付きの429，容量超過は507とする．未知のロケータと不正な復旧署名は同じエラーとする．グループ一覧は提供しない．クライアントは編集を端末に保持してジッター付きで待つ．放棄したペアリングのキュー・nonce・仮置きリースは期限で回収する．
 
@@ -252,7 +256,7 @@ Workers Freeの枠は1日10万Workerリクエスト，1リクエスト当たりC
 
 実装・レビュー後，オーナーが `server/` の `cf dev` でMiniflare/workerdを使ったリレー試験を行う．devshellのNodeと検証した公式npm版 `cf` を使う．オーナーのノートでは2026-12-05に `cf@1.0.0-rc.7` とNode 22.23.4の組み合わせを確認済みである．固定したCLIのオプションを確認し，`cf auth login --no-browser --scopes …` で必要なアカウント・ゾーン・Workers/DO・ルート/証明書の権限を指定する．`cf auth whoami` で対象を確認し，`cf deploy --dry-run` の後，レビューしたリビジョンから `cf deploy` する．[公式CLI](https://github.com/cloudflare/cf)
 
-Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロイ世代，運用者の公開鍵，通信の遮断設定，Custom Domainを設定に置く．本番の `workersDev` と `previewUrls` はfalseとする．DOのexport名は更新時も維持する．オーナーが対象ゾーンのCustom Domainを登録してTLSと試験用プロファイルの動作を確認する．OAuthの状態，作成用の秘密鍵，secretファイルはgitの外に保管する．Workerには運用者の公開鍵だけを渡す．将来運用用secretが必要ならbindingを宣言し，`cf deploy --secrets-file <outside-repo-path>` で渡す． [SQLite DOのexport設定](https://github.com/cloudflare/cloudflare-docs/blob/production/src/content/partials/workers/cloudflare-config.mdx)
+Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロイ世代，運用者の公開鍵，通信の遮断設定，Custom Domainを設定に置く．`SERVING=0` は設定中の世代への通信を遮断する．`RETIREMENT_NOTICES` には，base64urlのグループIDごとにbase64urlの署名済み廃止タプルを置く．設定中の世代の廃止通知がある場合も，その世代への通信を遮断する．本番の `workersDev` と `previewUrls` はfalseとする．DOのexport名は更新時も維持する．オーナーが対象ゾーンのCustom Domainを登録してTLSと試験用プロファイルの動作を確認する．OAuthの状態，作成用の秘密鍵，secretファイルはgitの外に保管する．Workerには運用者の公開鍵だけを渡す．将来運用用secretが必要ならbindingを宣言し，`cf deploy --secrets-file <outside-repo-path>` で渡す． [SQLite DOのexport設定](https://github.com/cloudflare/cloudflare-docs/blob/production/src/content/partials/workers/cloudflare-config.mdx)
 
 通常枠に達する前か，オーナーから廃止の指示を受けた時点で，最後に使える共有workspaceを検証・エクスポートし，各Macのローカルコピーを残す．明示的な確認を得て，運用者の鍵で `CBOR(["ararat-sync/v1/retire", origin, deployment_generation, G, last_roster_hash_or_null])` に署名する．通知を公開し，Workerの側で旧世代への通信を止める．DOとPITRの外にあるこの設定で旧グループ・ロケータへの全通信を遮断してから，運用者の保守操作で旧SQLite DOを消去する．署名済みの廃止通知と失効した世代はオーナーが管理するデプロイ状態に残す．クライアントは初期作成時に保存した運用者の公開鍵で通知を検証する．置き換え先は新しい世代，グループID，鍵とフレーズで作り，確認済みのエクスポートを通常ログとして加える．旧フレーズと旧オブジェクトを資格情報として取り込まない．
 

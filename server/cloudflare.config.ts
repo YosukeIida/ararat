@@ -37,6 +37,8 @@ export default defineConfig(({ mode }) => {
         OPERATOR_PUBLIC_KEY: bindings.text(staging
           ? "Ivwpd5Lwtv_Av8_bftsMCqFOAlo2XsDjQuhuOCnLdLY"
           : "IVL40Zt5HSRFMkLhXy6rbLfP-ntqXtMAl5YOBpiB2xI"),
+        SERVING: bindings.text("1"),
+        RETIREMENT_NOTICES: bindings.text("{}"),
         METRICS: bindings.text(staging ? "1" : "0"),
         RELAY: bindings.durableObject({ worker: name, exportName: "Relay" }),
         SOURCE_LIMIT: bindings.rateLimit({ namespace: "1", simple: { limit: 120, period: 60 } }),

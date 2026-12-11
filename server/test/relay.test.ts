@@ -65,9 +65,11 @@ test("recovery lookup serves the revision, roster hash and capsule from one comm
   const relay = config.RELAY.getByName(config.DEPLOYMENT_GENERATION);
   await runInDurableObject(relay, (_, { storage }) => {
     const empty = encode([]).buffer;
-    storage.sql.exec("INSERT INTO sync_group VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      group.buffer, empty, empty, empty, tip.buffer, empty, entry.buffer, empty, empty,
-      locator.buffer, capsule.buffer);
+    storage.sql.exec(`INSERT INTO sync_group (slot, group_id, epoch, revision, roster_hash, locator, read_key,
+      recovery_read, recovery_admit, capsule, provision, base_hash, checkpoint, metadata)
+      VALUES (1, ?, 2, 7, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      group.buffer, tip.buffer, locator.buffer, empty, recoveryKey.buffer, empty, capsule.buffer, empty, empty, empty);
+    storage.sql.exec("INSERT INTO roster VALUES (7, 2, ?, ?)", tip.buffer, entry.buffer);
   });
   const timestamp = now();
   const nonce = fill(16, 18);
@@ -124,12 +126,18 @@ test("the Worker only serves canonical scoped reads and the SQLite read path wri
   await runInDurableObject(relay, (_, { storage }) => {
     const sql = storage.sql;
     const placeholder = new Uint8Array().buffer;
-    sql.exec("INSERT INTO sync_group VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      group.buffer, device.buffer, deviceKey.buffer, epochKey.buffer, chain.buffer, chain.buffer,
-      placeholder, placeholder, placeholder, placeholder, placeholder);
+    sql.exec(`INSERT INTO sync_group (slot, group_id, epoch, revision, roster_hash, locator, read_key,
+      recovery_read, recovery_admit, capsule, provision, base_hash, checkpoint, metadata)
+      VALUES (1, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      group.buffer, chain.buffer, placeholder, epochKey.buffer, placeholder, placeholder, placeholder,
+      placeholder, chain.buffer, chain.buffer);
+    sql.exec("INSERT INTO device VALUES (?, ?, ?, 1, NULL)", device.buffer, deviceKey.buffer, placeholder);
     for (const sequence of [after, maximum]) {
-      sql.exec("INSERT INTO log VALUES (?, ?, ?, ?, 0)", u64key(sequence).buffer, name.buffer, chain.buffer, placeholder);
+      sql.exec("INSERT INTO log VALUES (1, ?, ?, ?, ?, ?)", device.buffer, u64key(sequence).buffer,
+        name.buffer, chain.buffer, placeholder);
     }
+    sql.exec("INSERT INTO stream_head VALUES (1, ?, ?, ?, ?)", device.buffer, u64key(maximum).buffer,
+      name.buffer, chain.buffer);
   });
   const changes = () => runInDurableObject(relay, (_, { storage }) =>
     storage.sql.exec<{ count: number }>("SELECT total_changes() AS count").one().count);
@@ -178,8 +186,12 @@ test("only authenticated requests consume the group rate limit", async () => {
   const relay = config.RELAY.getByName(config.DEPLOYMENT_GENERATION);
   await runInDurableObject(relay, (_, { storage }) => {
     const empty = encode([]).buffer;
-    storage.sql.exec("INSERT INTO sync_group VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      group.buffer, device.buffer, key.buffer, key.buffer, empty, empty, empty, empty, empty, empty, empty);
+    storage.sql.exec(`INSERT INTO sync_group (slot, group_id, epoch, revision, roster_hash, locator, read_key,
+      recovery_read, recovery_admit, capsule, provision, base_hash, checkpoint, metadata)
+      VALUES (1, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      group.buffer, empty, empty, key.buffer, empty, empty, empty, empty, empty, empty);
+    storage.sql.exec("INSERT INTO roster VALUES (1, 1, ?, ?)", empty, empty);
+    storage.sql.exec("INSERT INTO device VALUES (?, ?, ?, 1, NULL)", device.buffer, key.buffer, empty);
   });
   const target = `/v1/groups/${base64url(group)}/bootstrap?after=0`;
   const timestamp = now();
