@@ -664,7 +664,12 @@ final class PromptFixtureServer {
     let months = formatter.monthSymbols.joined(separator: ", ")
     return """
     <!doctype html><html lang="\(lang)"><meta charset="utf-8"><title>translation-ready</title>
-    <style>body{font:24px system-ui}input{position:fixed;right:8px;top:8px}</style>
+    <style>
+    body{font:24px system-ui;margin-left:48px}
+    input{position:fixed;right:8px;top:8px}
+    #page-menu-target{position:fixed;top:0;left:0;width:48px;height:48px;-webkit-user-select:none}
+    </style>
+    <div id="page-menu-target"></div>
     <article><p id="topText">\(months)</p><a href="#below">\(months)</a>
     <input value="fixture input" autofocus><div style="height:200vh"></div><p id="below">\(months)</p></article>
     <script>
@@ -674,6 +679,7 @@ final class PromptFixtureServer {
     if (marker) { topText.append(' ' + marker); below.append(' ' + marker); }
     const link = document.querySelector('a'), original = article.innerHTML, text = below.textContent;
     let y, clicked = false;
+    addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
     link.addEventListener('click', () => { clicked = true; });
     addEventListener('hashchange', () => { if (location.hash === '#follow') link.click(); });
     function frame() {

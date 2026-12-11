@@ -1762,6 +1762,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     sidebar.mediaCard.onReveal = { [weak self] source in self?.revealMediaSource(source) }
     adapter.onExtensionActionsChanged = { [weak self] in self?.refreshExtensionActions() }
+    adapter.onPageTranslationItem = { [weak self] in
+      self?.refreshTranslationOffer()
+      return self?.sidebar?.pageTranslationItem
+    }
     adapter.onWindowTitle = { [weak self] pageTitle in
       self.flatMap { Self.workspaceWindowTitle(pageTitle: pageTitle, snapshot: $0.snapshot) }
     }
@@ -3911,13 +3915,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
     NSApp.sendEvent(event)
   }
 
-  func sendLinkClick(_ tab: any ARTabAPI, right: Bool, command: Bool) {
+  func sendLinkClick(_ tab: any ARTabAPI, right: Bool, command: Bool, pointFromTop: NSPoint = NSPoint(x: 70, y: 70)) {
     let name = right ? "right" : "command"
     guard let view = tab.view, let window = view.window else {
       linkMouseDiagnostics[name] = ["view_attached": false]
       return
     }
-    let local = NSPoint(x: 70, y: view.isFlipped ? 70 : view.bounds.height - 70)
+    let local = NSPoint(x: pointFromTop.x, y: view.isFlipped ? pointFromTop.y : view.bounds.height - pointFromTop.y)
     let location = view.convert(local, to: nil)
     let root = window.contentView
     let point = root?.superview?.convert(location, from: nil) ?? location
@@ -3951,6 +3955,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     stopWatchingLinkMenu()
     linkMenuTitle = title
     linkMenuConfirmedTitle = nil
+    linkMenuItems = []
+    linkMenuNotifications = 0
+    linkMenuTargetIndex = -1
+    linkMenuTargetEnabled = false
     linkMenuKeys = []
     linkMenuObserver = NotificationCenter.default.addObserver(
       forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
@@ -4696,6 +4704,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
       if mode == "screen-translation", let check = translationScreen {
+        timeoutValues["page_menu"] = linkMenuReadout
         timeoutValues.merge(check.waitEvidence) { _, new in new }
       }
       if mode == "errorpages" || mode == "screen-errorpages" {

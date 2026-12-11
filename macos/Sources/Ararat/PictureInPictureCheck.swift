@@ -485,6 +485,11 @@ extension Runtime {
             let now = ProcessInfo.processInfo.systemUptime
             if pipResults["away_at"] == nil { pipResults["away_at"] = now }
             if variant == "av" {
+                if probe.isEmpty, browserCheckAttempts.isMultiple(of: 10) {
+                    tab.checkPipPlayback { json in
+                        FileHandle.standardError.write(Data("ararat-trace: pip phase=9 attempt=\(attempt) waiting sample=\(json)\n".utf8))
+                    }
+                }
                 guard probe["widget"] as? String == "AraratVideoOverlayWindow",
                       probe["opener"] as? String == tab.liveId else { return }
                 pipResults["automatic"] = probe
@@ -631,6 +636,7 @@ extension Runtime {
         case 21:
             host.checkCreateIncognito()
         case 22...25:
+            step("waiting for attached private browser in phase \(browserCheckPhase)")
             guard let privateHost = children.first(where: { $0.isPrivateWindow && $0.host != nil })?.host,
                   privateHost.isPrivateWindow(), privateHost.hasBrowser() else { return }
             let privateTabs = privateHost.tabs() as? [any ARTabAPI] ?? []
@@ -638,12 +644,22 @@ extension Runtime {
             let now = ProcessInfo.processInfo.systemUptime
             switch browserCheckPhase {
             case 22:
-                privateHost.window().makeKeyAndOrderFront(nil)
+                step("waiting for initial private tab before navigating to PiP fixture")
+                guard let initial = privateTabs.first, !initial.url.isEmpty, !initial.isLoading else { return }
                 privateHost.checkNavigate(url, disposition: "current")
             case 23:
+                let window = privateHost.window()
+                step("waiting for private PiP key window \(window.windowNumber), app key \(NSApp.keyWindow?.windowNumber.description ?? "none")")
+                guard CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow, retry: {
+                    if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+                    window.makeKeyAndOrderFront(nil)
+                }) else { return }
+                step("waiting for private PiP fixture: urls=\(privateTabs.map(\.url)) title=\(privateTab?.title ?? "missing") " +
+                     "loading=\(privateTab?.isLoading.description ?? "unknown")")
                 guard let privateTab, !privateTab.isLoading, privateTab.title == "pip-ready",
-                      privateHost.window().isKeyWindow, clickButton(y: 24, on: privateTab) else { return }
+                      clickButton(y: 24, on: privateTab) else { return }
             case 24:
+                step("waiting for private inline playback: title=\(privateTab?.title ?? "missing")")
                 guard let privateTab, privateTab.title == "video-inline-playing" else { return }
                 if pipResults["private_inline_at"] == nil { pipResults["private_inline_at"] = now }
                 step("waiting for audible playback before leaving the private tab")
