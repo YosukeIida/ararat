@@ -31,6 +31,41 @@ signing certificate.
    `lume ALL=(root) NOPASSWD: /bin/date`. A clone boots with the clock the
    base had at shutdown, and `vm-unit.sh start` sets it to the host's time
    before the suite runs.
+6. Install Cua Driver so an agent can drive guest apps through Accessibility.
+   The guest cannot reach the internet, so copy the app from the host's
+   `cua-driver` cask. On the host, zip it into a share and boot the base with it:
+
+   ```sh
+   ditto -c -k --keepParent "$(brew --prefix)/Caskroom/cua-driver/VERSION/cua-driver-rs-VERSION-darwin-arm64/CuaDriver.app" SHARE/CuaDriver.zip
+   lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display --shared-dir SHARE:ro
+   ```
+
+   In the guest, as `lume`, install it with telemetry off and open the grant flow:
+
+   ```sh
+   ditto -x -k "/Volumes/My Shared Files/SHARE_NAME/CuaDriver.zip" /tmp/cua
+   ditto /tmp/cua/CuaDriver.app /Applications/CuaDriver.app && rm -rf /tmp/cua
+   xattr -dr com.apple.quarantine /Applications/CuaDriver.app
+   mkdir -p ~/.local/bin ~/.cua-driver
+   ln -sf /Applications/CuaDriver.app/Contents/MacOS/cua-driver ~/.local/bin/cua-driver
+   printf '{"telemetry_enabled": false}\n' > ~/.cua-driver/config.json
+   caffeinate -u -t 2; open -a /Applications/CuaDriver.app --args permissions grant
+   ```
+
+   Grant the permissions from the host through the guest's VNC console with
+   `cua-driver permissions vnc shot FILE` and `cua-driver permissions vnc click X Y --label "WHAT IT APPROVES"` (a click
+   without `--label` is refused),
+   with `CUA_VNC_SERVER=127.0.0.1:PORT` and `CUA_VNC_PASSWORD` taken from `lume ls`.
+   For **Accessibility**, follow the prompt to System Settings, turn on CuaDriver
+   and enter the guest password. For **Screen & System Audio Recording**,
+   CuaDriver is not listed: add it with **+** by clicking through Macintosh HD →
+   Applications → CuaDriver (a typed path is not accepted), then **Quit & Reopen**.
+   `cua-driver permissions status` must report both on. Keep the permission mode
+   `standard`.
+
+   The daemon does not start at login in a clone. Run
+   `open -a /Applications/CuaDriver.app --args serve` before `cua-driver call`, and
+   pass the same `session` to every call, because element tokens belong to a session.
 
 ## Update `ararat-base`
 
