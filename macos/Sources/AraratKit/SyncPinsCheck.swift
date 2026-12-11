@@ -13,7 +13,8 @@ public struct SyncPinsCheck {
     public static let argument = "--ararat-check=" + mode
     public static let crashArgument = "--ararat-syncpins-crash="
     static let syncTables = ["sync_anchor", "sync_checkpoint", "sync_fence", "sync_time", "sync_clear",
-                             "sync_clear_cursor", "sync_selected", "sync_previous_local"]
+                             "sync_clear_cursor", "sync_selected", "sync_previous_local", "sync_pair_anchor",
+                             "sync_initial_publish", "sync_initial_edit", "sync_local_key"]
 
     struct Failure: Error, CustomStringConvertible {
         let description: String
@@ -201,9 +202,9 @@ public struct SyncPinsCheck {
                 let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
                 _ = try store.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
             }
-            try Self.downgrade(path)
+            let currentVersion = try Self.downgradeToSchema5(path)
             let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
-            let migrated = try Self.userVersion(path) == 6 && Self.syncTablesPresent(path)
+            let migrated = try Self.userVersion(path) == currentVersion && Self.syncTablesPresent(path)
             let kept = store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" }
             let disabled = try store.syncWriterState() == nil
             _ = try store.createSpaceInProfile(windowId: "w", name: "After", spaceId: "after", directory: "Default")
@@ -214,9 +215,10 @@ public struct SyncPinsCheck {
             let path = try database("migration-synced")
             let slot = platform(path)
             try fixture(path, slot)
-            try Self.downgrade(path)
+            let currentVersion = try Self.downgradeToSchema5(path)
             try slot.removePins()
-            return try verifyFenced(path, slot, lost: nil, pins: nil) && Self.userVersion(path) == 6
+            return try verifyFenced(path, slot, lost: nil, pins: nil)
+                && Self.userVersion(path) == currentVersion && Self.syncTablesPresent(path)
         }
 
         condition("rollback_older_keychain_fenced") {
@@ -282,9 +284,13 @@ public struct SyncPinsCheck {
         raw.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["generation"] as? Int
     }
 
-    static func downgrade(_ path: String) throws {
+    static func downgradeToSchema5(_ path: String) throws -> Int {
+        guard let currentVersion = try userVersion(path), currentVersion > 5 else {
+            throw Failure("expected a current database schema before downgrade")
+        }
         try execute(path, (syncTables.map { "DROP TABLE \($0);" } + ["PRAGMA user_version = 5;"]).joined())
         guard try userVersion(path) == 5, try !syncTablesPresent(path) else { throw Failure("downgrade to schema 5 failed") }
+        return currentVersion
     }
 
     static func userVersion(_ path: String) throws -> Int? {
