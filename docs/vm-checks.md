@@ -53,7 +53,8 @@ signing certificate.
    ```
 
    Grant the permissions from the host through the guest's VNC console with
-   `cua-driver permissions vnc shot FILE` and `cua-driver permissions vnc click X Y`,
+   `cua-driver permissions vnc shot FILE` and `cua-driver permissions vnc click X Y --label "WHAT IT APPROVES"` (a click
+   without `--label` is refused),
    with `CUA_VNC_SERVER=127.0.0.1:PORT` and `CUA_VNC_PASSWORD` taken from `lume ls`.
    For **Accessibility**, follow the prompt to System Settings, turn on CuaDriver
    and enter the guest password. For **Screen & System Audio Recording**,
