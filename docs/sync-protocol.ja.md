@@ -85,11 +85,17 @@ HPKEの配送データは `CBOR([enc, ciphertext])` とする．どちらもバ�
 
 受理ログの保存バイト数に1件128バイトを加えて保持上限に計上する．残った操作は元ログごとにまとめ，ラッパーは128バイト未満，本文は元のサイズ以下とする．初期状態にはラッパーがないため，tombstone，未対応レコード，復旧を含めて上限を維持できる．現epochの初期状態，定期チェックポイント，仮置きに1枠ずつ使う．鍵更新では定期チェックポイントの仮置きを中止し，公開済みの両スナップショットを読める状態で仮置き行を回収できる．参照の切り替えは原子的に行い，置き換えたチャンクは別に回収する．枠当たり1 MiBの追加分は外枠，ヘッダー，パディング，マニフェストに充てる（§8）．ログ，メンバー表，署名済みの鍵更新マニフェスト，tombstoneはグループの廃止まで保持する．退役したepochの暗号文は通常の読み取り経路から外す．
 
+定期チェックポイントの作成端末は，指定されたリビジョンと，同じepochの最新の検証済みメンバー表の両方で認可されていることを確認する．作成端末が交代した場合は，有効な端末が新たに署名したチェックポイントで通常の追随を再開する．接頭部からの復旧には引き続き署名済みのepoch初期状態を使える．チェックポイント，鍵更新のcutoff，復旧のヘッドベクトルでは，交代したストリームを署名済み最終ヘッドまでに制限し，最終位置のダイジェストも照合する．その範囲で保持したログは交代後も有効とする．
+
 ### バックアップからの復元と独立したチェックポイント
 
 writer_anchorは `[D, generation]` とする．送信キュー，送信状態，検証位置を永続化するたびにgenerationを増やし，この組をSQLiteにも保存する．カウンタは周回させない．対応するSQLiteの状態を確定する前に，独立したKeychainに `[G, epoch, roster_revision, roster_hash, base_manifest_hash, verified_vector, writer_anchor]` をまとめて書く．ベクトルには現行の各ログで検証済みの連続した最終位置とダイジェストを保存し，移行を検証するまで旧epochの確定位置を保持する．2つの書き込みは直列化する．クラッシュやバックアップ復元でアンカーが違えば旧incarnationを停止する．独立側の新しい位置は新incarnationに引き継ぎ，適用前にスナップショットと後続ログがそこへ到達することを確認する．通常の移行では署名済みcutoffが保存した位置を含み，同じチェーンにあることを確認する．例外は§5の確認済み復旧とする．独立側の位置を失っていれば，巻き戻り検出に初回参加と同じ限界があると表示し，置き換え前に確認を得る．
 
 サポート対象の復元・取り込みでは，アンカーが一致しても旧incarnationを停止する．新しい鍵を生成する．旧鍵をオーナーが管理している場合に限り自身を交代させる．旧鍵の紛失時や漏えい時は現フレーズのrecover-rotateで，満員時にも停止済みIDと新IDを1リビジョンで交代させる．両方のIDをオーナーに確認し，端末名から推定しない．再登録後，スナップショットと後続ログを検証してから書き込みを有効にする．復元したバックアップと未送信編集を保持し，追随後に加算型取り込みでプレビューする．既存の送信元を自動再開する経路では，macOSのアプリバックアップ・移行・巻き戻りから独立側のアンカーを保護できることを検証する．確認できない経路では再登録を必須とし，独立側の確定位置が残ったかを示して以前のローカルコピーを保持する．
+
+macOSではワークスペースのパスごとに，その端末だけで使う同期対象外のデータ保護Keychain項目に確定位置を記録する．この項目はSQLiteバックアップに含まれない．書き込みの自動再開は署名済みmacOSビルドで検証してから有効にする．
+
+設定画面は端末を交代する前に，新旧両方の端末IDを表示する．加算型のプレビューは復元したレコードのSQLiteバックアップを使う．独立した検証位置が残っていれば，プレビュー時とリース取得後のcutoffで履歴の連鎖を照合する．残っていなければ，提示された履歴より新しい履歴が隠されていても検知できないことを表示する．承認後は新しい端末IDでリース下の公開を始める．新しい検証位置と公開状態を保存する間も，元のレコードと未送信の編集をバックアップに保持する．
 
 ## 5. 端末の削除とepochの移行
 
@@ -103,6 +109,8 @@ writer_anchorは `[D, generation]` とする．送信キュー，送信状態，
 
 未来のHLCを補正するときは，過去のHLCの上限だけを解除し，cutoffまでの署名，連鎖，AEAD，レコードを検証する．元のバイト列，操作座標，競合の順序を保つ．新マニフェストの最大HLCと送信時計の下限を，§6のずれの範囲で署名した `[reset_millis, 0, D]` にそろえる．nullなら検証済みの最大HLCを引き継ぐ．選択時刻は保持する．復旧する各Macはローカルコピーを保ち，復旧先との加算型初回同期（§7）をプレビューしてオーナーの確認を得る．別途入手したworkspaceバックアップも同じ方法でプレビューする．旧epochの暗号文は，署名済みヘッドの先で隠されていた部分も含め，リレーから取得できず，復元不能な場合がある．
 
+macOSでは署名済みの鍵更新要求と暗号化済みチャンクを送信前に保存する．端末の認可情報と保存応答を確認した位置は端末ローカルのKeychainに置く．再起動後や応答が不明な場合は，有効な同じリースを更新し，新しいリクエスト署名で同じバイト列を再送する．期限切れやメンバー表の変更後は，現在のcutoffを確認してから仮置きをやり直す．設定画面は選んだ各ストリームの終点を検証し，除外範囲と時計の下限に使うリレー時刻を承認前に表示する．
+
 リレーは保存済みのチャンクのダイジェストをマニフェストに照合し，新しい初期状態と有効なチェックポイント，メンバー表，カプセル，ロケータ，検証鍵を原子的に確定する．同じトランザクションでリース，直前のメンバー表のハッシュ，全固定ヘッドを再検証する．確定後は旧epochへの書き込み，読み取り用署名，招待，旧フレーズを拒否する．応答を受け取れなかった場合は署名済みリビジョンを検証してから新しいフレーズを表示する．残留端末は既存の端末鍵でメンバー表を検証し，自端末宛ての最新鍵を受け取って新しい状態を検証する．新epochの適用と独立位置の保存後，`CBOR(["ararat-sync/v1/epoch-ack", G, epoch, rotation_roster_hash, D])` に署名して到達を示せる．端末によっては更新待ちか，更新を隠された旧分岐にいる場合がある．削除された端末は最初の削除リビジョンまでを取得して検証し，送信を停止する（§3）．
 
 ## 6. 競合の解決
@@ -110,6 +118,8 @@ writer_anchorは `[D, generation]` とする．送信キュー，送信状態，
 コアのHLC `(millis, counter, node)` をKulkarniらの更新則で進める．Unixミリ秒と周回しない32ビット符号なしカウンタを使う．端末IDは生のバイト順で比較し，コアでは固定長の小文字16進表記にする．親，順序，旧親を更新するときはバッチHLCを所属に付ける．名前だけ変えるときは移動HLCを維持する．各ログのHLCはepoch初期状態の下限と現epochで因果的に先行するログより大きくする．ローカルHLCを検証済みスナップショットの上限以上に初期化する．受理した操作の比較は受信側の時刻に依存しない．
 
 公開TLSの `GET /v1/time` で取得したUTCと単調時刻での経過時間から，HTTP署名時刻とHLCの上限を求める．暗号化する前にキューのHLCを確認する．時計の補正後は，未署名のHLCだけを§4で載せ直した後の依存関係を保ってキュー順に計算し直す．受信時はリレー時刻より5分を超えて先のバッチと，そのバッチに依存する末尾を隔離する．最後に検証した位置を保持し，隔離中の時刻と操作をmerge，HLCの更新，スナップショットから外す．新しい時刻で再検証するか，検証可能な接頭部から復旧する．スナップショットを使う前にHLCの上限と収録バッチのHLCにも同じ制限を当てる．§5の署名済みリセットは指定epochまでの過去のHLCを後続のチェックポイントでも認める．リセット後の下限と新しいHLCは制限内であることを確認する．署名済みログのHLCは変更しない．
+
+同じ起動中に取得した時刻サンプルを，HTTP署名とHLC検証には取得から5分間使う．端末内のArchive表示には，再起動までそのサンプルと単調時刻の経過時間を使える．
 
 ワイヤキーごとに因果的に極大な操作の集合を持つ．操作座標は `(epoch, D, seq)` とし，検証した依存ベクトルやepoch初期状態，そこへの連鎖で先行関係を決める．後続する操作で上書きされた値は操作の種類にかかわらず集合から外す．作成側が観測した状態に対する項目の `"create"` は未使用ID，`"put"` は有効な値を必要とする．`"restore"` は観測した削除に続けて全項目を同じIDで復元する．設定はリセット後に通常のputで再設定できる．参照先も同一バッチを適用した作成側の状態で検証するため，相手が同時にフォルダを削除しても，それを観測していない側での子の作成は有効である．
 
@@ -176,12 +186,20 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 
 全ルートは `/v1` 配下に置く．成功時の本文は正準CBORとする．ログの参照には§4のチェーンダイジェストを使い，ほかは対象のバイト列全体のSHA-256を使う．
 
+端末認証には `Ararat-Auth-Device`，`Ararat-Auth-Time`，`Ararat-Auth-Nonce`，`Ararat-Auth-Device-Proof` を送る．epochの読み取り権限には `Ararat-Auth-Epoch-Proof`，復旧時の端末登録権限には `Ararat-Auth-Recovery-Admit-Proof` を用いる．いずれも端末の署名と同じ時刻・nonce・本文を束縛する．時刻は正準な符号なし10進数とし，32バイトの端末ID，16バイトのnonce，64バイトの署名はパディングなしのbase64urlとする．ストリームを取得するクエリは `device`，`after`，`limit` の順に書く．
+
+予約後，参加者は16バイトのスロットトークンをパディングなしのbase64urlで `Ararat-Pair-Slot` に入れる．招待側は両方のペアリング経路で，待ち合わせIDをprincipalとする端末署名を使う．
+
+参加者の最初のメッセージは，ペイロードのバイト列に `CBOR([reserved_signing_key, KE1_bytes])` を入れる．リレーは32バイトの鍵を予約時の鍵と照合し，招待側は認証済みの端末候補をその鍵と照合する．OPAQUEメッセージ自体にはv1の符号化を使う．
+
+macOSでは，参加者が接続先を確認したあと，候補端末の鍵と最後に送る暗号文を送信前に端末ローカルのKeychainへ保存する．予約が有効なら送信を再開できる．参加が確定していれば，予約の期限後も端末署名で配送データを取得できる．招待側の一時状態は再起動で破棄する．
+
 | メソッドとパス | 本文または応答 | 認可 |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`． | 公開TLS． |
 | `POST /groups` | 初期メンバー表，オフラインの作成用証明，空のマニフェストとインラインのチャンク，カプセルを受け，グループIDとメンバー表のダイジェストを返す． | 初代端末と運用者の署名．世代につき作成1回． |
 | `GET /groups/{G}/bootstrap?after={rev}` | `[epoch, roster_tip, revisions, own_box, provisioning_proof]`．一度に後続16件まで，`after=0` は初代から返す．退役端末には最初の削除までの表を返し，配送データはnullとする． | 有効・退役の登録済み端末鍵か，有効期限内の仮登録端末鍵． |
-| `GET /recovery/{locator}` | `[G, epoch, roster_tip, capsule]`． | 現行の復旧読み取り用署名． |
+| `GET /recovery/{locator}` | 同じ確定済みレコードから `[G, epoch, roster_tip, capsule, roster_revision]` を返す． | 時刻とnonceのヘッダー，および `Ararat-Auth-Recovery-Read-Proof` に入れた現行の復旧読み取り用署名． |
 | `POST /recovery/{locator}/prepare` | 鍵更新リースの取得前に `[G, epoch, expected_revision, D, sign_pub, seal_pub]` で仮登録または更新し，期限を返す． | 候補端末と現在の復旧用端末登録鍵のリクエスト署名． |
 | `POST /recovery/{locator}/devices` | 署名済みの復旧参加・鍵更新の提案，配送データ，更新時のリースID・マニフェスト・カプセルを受け，確定リビジョンとハッシュを返す． | 有効期限内の仮登録端末と現在の復旧用端末登録鍵の署名． |
 | `POST /groups/{G}/membership` | 署名済みのペアリング参加・自身の交代・鍵更新の提案と配送データ，更新時のリースID・マニフェスト・カプセルを受け，確定リビジョンとハッシュを返す． | 有効な端末．ペアリング参加では署名が束縛した招待を消費する． |
@@ -203,7 +221,11 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 
 受理時は上限内のチャンクを読みながらハッシュを求め，外枠，署名，認可範囲，座標，バイト数を検証し，名前，長さ，ダイジェストを1度だけ保存する．同一データの再送は冪等とする．公開時は上限内の制御本文と署名を検証し，仮置き行のインデックスを番号順に読み，名前とダイジェストをマニフェストに照合し，平文長から求めた外枠の規則を暗号文長が満たすことを確認する．確定するのは変更不可の行を指すポインタで，確定時に暗号文の読み出しや再ハッシュは行わない．未確定行は隠し，置き換え済みの枠はインデックスを使って32行ずつ回収する．通常のblobとスナップショットを読めるのは現行epochに限る．一括取得では先に保存済みの長さを確認し，blobを順に送信する．
 
+仮置きの開始やチャンクの受理に空き枠が必要な場合，リレーは不要になった行を1バッチ回収して409を返すことがある．メンバー表とリースの条件が有効なら，同じオブジェクトを新しい要求署名で再送する．過去の分離証明の取得には，経路のepochを署名で束縛し，現行のリレー読み取り鍵を使う．
+
 エラー本文は `[code, retry_after_seconds_or_null]` とする．認証不正は401，認可不足は403（bootstrapで検証可能な失効情報を取得できる），認可済みの対象がなければ404，epoch・ヘッド・リビジョン・リースの競合は409，本文サイズの超過は413，レート超過は `Retry-After` 付きの429，容量超過は507とする．未知のロケータと不正な復旧署名は同じエラーとする．グループ一覧は提供しない．クライアントは編集を端末に保持してジッター付きで待つ．放棄したペアリングのキュー・nonce・仮置きリースは期限で回収する．
+
+スナップショットの回収処理を一定件数進めた要求には `[409, 0]` を返す．クライアントは新しいリクエスト署名で同じ操作を再試行する．通常の競合には `[409, null]` を返す．
 
 ### エンドポイントのタプル形式
 
@@ -212,7 +234,7 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 | 経路・操作 | 要求と応答のタプル |
 |---|---|
 | 作成とbootstrap | 作成は `[genesis_entry, provision, manifest, inline_chunk, capsule]` を受け，`[G, roster_digest]` を返す．作成用証明は `[origin, deployment_generation, G, genesis_hash, operator_signature]` とし，§3のドメインで署名する．bootstrapも同じ証明を返す． |
-| 復旧の仮登録 | 初回は上表の6要素で要求する．鍵更新リース中の更新は末尾にリースIDを加える．応答は `[expiry_unix_seconds]` とする． |
+| 復旧の照会と仮登録 | 照会の末尾にあるリビジョン番号は，6要素の仮登録要求を作るための未検証の値とする．仮登録後は署名済みのメンバー表を検証し，照会時の番号とハッシュの両方が一致しなければ復旧を中止する．別の番号で試すには復旧操作をやり直す．鍵更新リース中の更新は末尾にリースIDを加える．応答は `[expiry_unix_seconds]` とする． |
 | メンバー変更と復旧提案 | `[roster_entry, boxes, lease_or_null, manifest_or_null, capsule_or_null]` とする．`boxes` は端末順の `[D, box_bytes]` とする．応答は `[revision, roster_digest]` である． |
 | スナップショット仮置きと排他リース | 開始と取得は上表のタプルを使う．更新，解放，中止は `[action, lease_id]` とし，認可された操作に応じて `"renew"`，`"release"`，`"abort"` を渡す．仮置きは `[stage_id, expiry_unix_seconds]` を返す．排他リースの取得と更新は `[lease_id, expiry_unix_seconds, active_checkpoint, heads]` を返す．チャンクと定期チェックポイントの確定はオブジェクトハッシュ1要素の配列，解放と中止は `[]` を返す． |
 | ログ追記とヘッド | 追記は `[epoch, D, seq, chain_digest]` を返す．端末も名前も指定しない問い合わせは§3のヘッドベクトルを使い，`[heads, roster_hash, base_manifest_hash, active_checkpoint, acknowledgments]` を返す． |
@@ -244,7 +266,7 @@ Workers Freeの枠は1日10万Workerリクエスト，1リクエスト当たりC
 
 実装・レビュー後，オーナーが `server/` の `cf dev` でMiniflare/workerdを使ったリレー試験を行う．devshellのNodeと検証した公式npm版 `cf` を使う．オーナーのノートでは2026-12-05に `cf@1.0.0-rc.7` とNode 22.23.4の組み合わせを確認済みである．固定したCLIのオプションを確認し，`cf auth login --no-browser --scopes …` で必要なアカウント・ゾーン・Workers/DO・ルート/証明書の権限を指定する．`cf auth whoami` で対象を確認し，`cf deploy --dry-run` の後，レビューしたリビジョンから `cf deploy` する．[公式CLI](https://github.com/cloudflare/cf)
 
-Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロイ世代，運用者の公開鍵，通信の遮断設定，Custom Domainを設定に置く．本番の `workersDev` と `previewUrls` はfalseとする．DOのexport名は更新時も維持する．オーナーが対象ゾーンのCustom Domainを登録してTLSと試験用プロファイルの動作を確認する．OAuthの状態，作成用の秘密鍵，secretファイルはgitの外に保管する．Workerには運用者の公開鍵だけを渡す．将来運用用secretが必要ならbindingを宣言し，`cf deploy --secrets-file <outside-repo-path>` で渡す． [SQLite DOのexport設定](https://github.com/cloudflare/cloudflare-docs/blob/production/src/content/partials/workers/cloudflare-config.mdx)
+Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロイ世代，運用者の公開鍵，通信の遮断設定，Custom Domainを設定に置く．`SERVING=0` は設定中の世代への通信を遮断する．`RETIREMENT_NOTICES` には，base64urlのグループIDごとにbase64urlの署名済み廃止タプルを置く．設定中の世代の廃止通知がある場合も，その世代への通信を遮断する．本番の `workersDev` と `previewUrls` はfalseとする．DOのexport名は更新時も維持する．オーナーが対象ゾーンのCustom Domainを登録してTLSと試験用プロファイルの動作を確認する．OAuthの状態，作成用の秘密鍵，secretファイルはgitの外に保管する．Workerには運用者の公開鍵だけを渡す．将来運用用secretが必要ならbindingを宣言し，`cf deploy --secrets-file <outside-repo-path>` で渡す． [SQLite DOのexport設定](https://github.com/cloudflare/cloudflare-docs/blob/production/src/content/partials/workers/cloudflare-config.mdx)
 
 通常枠に達する前か，オーナーから廃止の指示を受けた時点で，最後に使える共有workspaceを検証・エクスポートし，各Macのローカルコピーを残す．明示的な確認を得て，運用者の鍵で `CBOR(["ararat-sync/v1/retire", origin, deployment_generation, G, last_roster_hash_or_null])` に署名する．通知を公開し，Workerの側で旧世代への通信を止める．DOとPITRの外にあるこの設定で旧グループ・ロケータへの全通信を遮断してから，運用者の保守操作で旧SQLite DOを消去する．署名済みの廃止通知と失効した世代はオーナーが管理するデプロイ状態に残す．クライアントは初期作成時に保存した運用者の公開鍵で通知を検証する．置き換え先は新しい世代，グループID，鍵とフレーズで作り，確認済みのエクスポートを通常ログとして加える．旧フレーズと旧オブジェクトを資格情報として取り込まない．
 
@@ -284,11 +306,22 @@ Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロ
 | [`chacha20poly1305` 0.10.1](https://docs.rs/crate/chacha20poly1305/0.10.1/source/Cargo.toml.orig) | XChaCha20-Poly1305 | MIT OR Apache-2.0 |
 | [`ed25519-dalek` 3.0.0](https://docs.rs/crate/ed25519-dalek/3.0.0) | Ed25519鍵生成，署名，厳密な検証 | BSD-3-Clause |
 | [`hpke` 0.15.2](https://docs.rs/crate/hpke/0.15.2) | X25519/HKDF-SHA256/ChaCha20-Poly1305による端末への鍵配送 | MIT OR Apache-2.0 |
-| [`opaque-ke` 5.0.0-pre.0](https://docs.rs/opaque-ke/5.0.0-pre.0/opaque_ke/)，[`argon2` 0.6.0](https://docs.rs/crate/argon2/0.6.0) | RFC 9807 OPAQUE-3DHとArgon2id KSF | MIT OR Apache-2.0 |
+| [`opaque-ke` 3.0.0](https://docs.rs/crate/opaque-ke/3.0.0)，[`argon2` 0.5.3](https://docs.rs/crate/argon2/0.5.3) | RFC 9807 OPAQUE-3DHとArgon2id KSF | MIT OR Apache-2.0 |
+| [`voprf` 0.5.0](https://docs.rs/crate/voprf/0.5.0) | OPAQUEのRistretto255-SHA512 OPRF | MIT |
 | [`getrandom` 0.4.3](https://docs.rs/crate/getrandom/0.4.3)，[`zeroize` 1.8.2](https://docs.rs/crate/zeroize/1.8.2/source/Cargo.toml.orig) | OSの乱数と一時的な秘密値の消去 | MIT OR Apache-2.0 |
 | [`ciborium` 0.2.2](https://docs.rs/crate/ciborium/0.2.2/source/Cargo.toml) | CBOR．決定的な部分集合をプロトコルで検証する． | Apache-2.0 |
 
-各ライセンスはGPL-3.0と組み合わせられる．デュアルライセンスはMITを選び，求められる通知を同梱する．OPAQUEのプレリリース版はRUSTSEC-2026-0387の対象となったRustCryptoの依存経路を更新している．実装のlockfileを固定する前に，依存グラフのライセンスと脆弱性情報を確認し，HPKEではX25519に必要な機能に限定する．OPAQUEの選定構成でRFCのベクトルと照合し，Cloudflare Web CryptoとRustの厳密なEd25519検証で受理範囲が一致することを確かめる． [OPAQUEの依存更新](https://github.com/meta/opaque-ke#rustcrypto-api-migration)，[RustSecアドバイザリ](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+各ライセンスはGPL-3.0と組み合わせられる．デュアルライセンスはMITを選び，求められる通知を同梱する．実装のlockfileを固定する前に，依存グラフのライセンスと脆弱性情報を確認し，HPKEではX25519に必要な機能に限定する．OPAQUEの選定構成でRFCのベクトルと照合し，Cloudflare Web CryptoとRustの厳密なEd25519検証で受理範囲が一致することを確かめる．
+
+選定した構成はRFC 9807のRistretto255-SHA512のベクトルと一致する．§3のArgon2idパラメータと固定した入力を使うと，登録メッセージ，KE1–KE3，セッション鍵は`opaque-ke` 5.0.0-pre.0の出力とバイト単位で一致する． [RFC 9807付録C](https://www.rfc-editor.org/rfc/rfc9807.html#appendix-C)
+
+`core/`で`cargo audit`を実行すると，プロジェクトの[監査設定](../core/.cargo/audit.toml)が適用される．対応環境のmacOS arm64では`curve25519-dalek` 4.1.3のAVX-512バックエンドをビルドしないため，このバックエンドに限って影響するRUSTSEC-2026-0620を監査対象から除外する．`opaque-ke` 5の安定版が出た時点で更新し，固定したベクトルと照合したうえで除外設定を削除する． [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+
+`cargo tree -p ararat-ffi --target aarch64-apple-darwin -e normal -i crypto-bigint@0.5.5`で依存元をたどると，`opaque-ke` 3.0.0とその依存先の`voprf` 0.5.0はともに`elliptic-curve` 0.13.8を経由する．`elliptic-curve` 0.13が要求する`crypto-bigint` `^0.5`の範囲に修正版は含まれない．安定版の`opaque-ke` 4.0.1にも同じ依存関係がある． [4.0.1のマニフェスト](https://docs.rs/crate/opaque-ke/4.0.1/source/Cargo.toml)，[RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+
+ペアリングの`Sponsor`と`Joiner`は，OPRFにRistretto255-SHA512，3DHにRistretto255，KSFにArgon2id v1.3（64 MiB，3反復，4レーン，16バイトのゼロソルト）を使う．OPRFは`elliptic-curve`の`ExpandMsgXmd<Sha512>`でバイト列を展開し，Dalekの`RistrettoPoint`と`Scalar`で演算する．3DHも同じ型で公開鍵の生成とDiffie–Hellman演算を行う．この呼び出し経路に`crypto-bigint`の算術演算は含まれない． [暗号スイート](../core/ararat-core/src/sync/pairing.rs#L25)，[OPRFの群](https://github.com/meta/voprf/blob/v0.5.0/src/group/ristretto.rs#L29-L74)，[SHA-512による展開](https://github.com/RustCrypto/traits/blob/elliptic-curve-v0.13.8/elliptic-curve/src/hash2curve/hash2field/expand_msg/xmd.rs#L30-L85)，[3DHの群](https://github.com/meta/opaque-ke/blob/v3.0.0/src/key_exchange/group/ristretto255.rs#L31-L94)
+
+macOS arm64で`cargo build --release --locked -p ararat-ffi`を実行した．`nm -A -C target/release/libararat_ffi.a`で確認すると，`crypto_bigint`のシンボルは同クレートのオブジェクトに限られる．`nm -C target/release/libararat_ffi.dylib`にはペアリングとDalekのRistrettoのシンボルがあり，`crypto_bigint`のシンボルはない．この構成ではRUSTSEC-2026-0387を監査対象から除外する．`opaque-ke` 5の安定版などへの更新で該当する依存関係がなくなるか，`crypto-bigint` 0.7.9以降を使えるようになった時点で，固定したベクトルと照合し，除外設定を削除して`cargo audit`を実行する． [上流の依存関係の更新](https://github.com/meta/opaque-ke/blob/main/CHANGELOG.md#500-pre0-november-13-2026)
 
 - Marek Palatinus，Pavol Rusnak，Aaron Voisine，Sean Bowe（2013），[BIP 39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki)．
 - Hugo Krawczyk，Pasi Eronen（2010），[RFC 5869（HKDF）](https://www.rfc-editor.org/rfc/rfc5869.html)．

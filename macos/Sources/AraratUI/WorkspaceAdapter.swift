@@ -246,6 +246,14 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ try self.opened().clearArchive(windowId: self.windowID) }, completion: completion)
     }
 
+    public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]?>) {
+        enqueue({ try self.opened().syncClearArchivePreview(windowId: self.windowID) }, completion: completion)
+    }
+
+    public func clearArchive(items: [ClearArchiveItem], completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.opened().confirmSyncClearArchive(windowId: self.windowID, items: items) }, completion: completion)
+    }
+
     public func archiveLittleWindow(profile: String, url: String, title: String, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({ try self.opened().archiveLittleWindow(windowId: self.windowID, profile: profile, url: url, title: title) }, completion: completion)
     }

@@ -26,11 +26,12 @@ pub struct Entry {
 
 impl Entry {
     fn observed_by(&self, other: &Self) -> bool {
-        self.dot.epoch == other.dot.epoch
-            && other
-                .dependencies
-                .iter()
-                .any(|head| head.dot.device == self.dot.device && head.dot.seq >= self.dot.seq)
+        self.dot.epoch < other.dot.epoch
+            || self.dot.epoch == other.dot.epoch
+                && other
+                    .dependencies
+                    .iter()
+                    .any(|head| head.dot.device == self.dot.device && head.dot.seq >= self.dot.seq)
     }
 
     fn rank(&self) -> (u64, u32, Device, u64) {
@@ -45,9 +46,21 @@ impl Entry {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct State {
-    batches: BTreeMap<Dot, Batch>,
+    pub(super) batches: BTreeMap<Dot, Batch>,
     heads: BTreeMap<Device, Head>,
-    checkpoint_clock: Clock,
+    pub(super) epoch: u64,
+    pub(super) checkpoint: Option<Digest>,
+    pub(super) checkpoint_clock: Clock,
+    pub(super) checkpoint_heads: Vec<Head>,
+}
+
+pub(super) struct SnapshotCut<'a> {
+    pub base: Option<Digest>,
+    pub heads: &'a [Head],
+    pub epoch: &'a Epoch,
+    pub rotation: bool,
+    pub hash: Digest,
+    pub relay_millis: u64,
 }
 
 impl State {
@@ -60,6 +73,7 @@ impl State {
     pub fn high_water(&self) -> Clock {
         self.batches
             .values()
+            .filter(|batch| batch.head.dot.epoch == self.epoch)
             .map(|batch| batch.log.clock)
             .max()
             .unwrap_or_default()
@@ -68,13 +82,33 @@ impl State {
 
     pub(super) fn load_batch(&mut self, batch: Batch) {
         let head = batch.head;
-        if self
-            .head(&head.dot.device)
-            .is_none_or(|prior| head.dot.seq > prior.dot.seq)
+        self.epoch = self.epoch.max(head.dot.epoch);
+        if head.dot.epoch == self.epoch
+            && self
+                .head(&head.dot.device)
+                .is_none_or(|prior| head.dot.seq > prior.dot.seq)
         {
             self.heads.insert(head.dot.device, head);
         }
         self.batches.insert(head.dot, batch);
+    }
+
+    pub(super) fn basis(&self, scope: &Epoch) -> Digest {
+        self.checkpoint.unwrap_or_else(|| scope.base())
+    }
+
+    pub(super) fn set_checkpoint(
+        &mut self,
+        epoch: u64,
+        hash: Digest,
+        clock: Clock,
+        heads: Vec<Head>,
+    ) {
+        self.epoch = epoch;
+        self.checkpoint = Some(hash);
+        self.checkpoint_clock = clock;
+        self.heads = heads.iter().map(|head| (head.dot.device, *head)).collect();
+        self.checkpoint_heads = heads;
     }
 
     fn at(&self, heads: &[Head]) -> BTreeMap<Key, Vec<Entry>> {
@@ -84,9 +118,10 @@ impl State {
             .map(|head| ((head.dot.epoch, head.dot.device), head.dot.seq))
             .collect();
         for (dot, batch) in &self.batches {
-            if limits
-                .get(&(dot.epoch, dot.device))
-                .is_none_or(|seq| dot.seq > *seq)
+            if dot.epoch >= self.epoch
+                && limits
+                    .get(&(dot.epoch, dot.device))
+                    .is_none_or(|seq| dot.seq > *seq)
             {
                 continue;
             }
@@ -143,6 +178,15 @@ impl State {
         opened: Opened,
         relay_millis: u64,
     ) -> Result<Option<Batch>> {
+        self.admit_with_bound(scope, opened, Some(relay_millis))
+    }
+
+    pub(super) fn admit_with_bound(
+        &mut self,
+        scope: &Epoch,
+        opened: Opened,
+        relay_millis: Option<u64>,
+    ) -> Result<Option<Batch>> {
         let header = &opened.header;
         if header.group != scope.group() || header.epoch != scope.epoch() {
             return Err(invalid("Verified blob belongs to another sync scope"));
@@ -167,13 +211,13 @@ impl State {
         {
             return Err(invalid("Log predecessor or sequence mismatch"));
         }
-        if header.checkpoint != Some(scope.base()) {
+        if header.checkpoint != Some(self.basis(scope)) {
             return Err(invalid("Log checkpoint scope mismatch"));
         }
         let log = Log::parse(&wire::decode(&opened.payload, wire::LOG_LIMIT - 4)?)?;
-        if log.base != scope.base()
+        if log.base != self.basis(scope)
             || log.clock.device != header.device
-            || log.clock.millis > relay_millis.saturating_add(5 * 60_000)
+            || relay_millis.is_some_and(|now| log.clock.millis > now.saturating_add(5 * 60_000))
             || log
                 .dependencies
                 .iter()
@@ -203,9 +247,20 @@ impl State {
         if log.clock <= self.checkpoint_clock {
             return Err(invalid("Log clock precedes its epoch base"));
         }
+        if self.checkpoint_heads.iter().any(|floor| {
+            !log.dependencies.iter().any(|head| {
+                head.dot.device == floor.dot.device
+                    && (head.dot.seq > floor.dot.seq || head == floor)
+            })
+        }) {
+            return Err(invalid("Log dependencies precede the installed checkpoint"));
+        }
         for head in &log.dependencies {
             if head.dot.epoch != batch.head.dot.epoch {
                 return Err(invalid("Dependency outside log epoch"));
+            }
+            if self.checkpoint_heads.contains(head) {
+                continue;
             }
             let dependency = self
                 .batches
@@ -261,9 +316,9 @@ impl State {
             }
             if op.key.schema == 1
                 && op.key.kind == "initial_ready"
-                && scope.key(1, &batch.head.dot.device).is_err()
+                && !scope.can_mark_initial_ready(batch.head.dot.device)
             {
-                return Err(invalid("Initial-ready requires the genesis author"));
+                return Err(invalid("Initial-ready requires the genesis author or its confirmed recovery replacement"));
             }
             match &op.body {
                 Some(body) => {
@@ -332,6 +387,15 @@ impl State {
     }
 
     pub fn snapshot_value(&self, base: Option<Digest>) -> Value {
+        self.snapshot_value_at(base, self.high_water())
+    }
+
+    pub(super) fn frontier_digest(&self) -> Digest {
+        let value = self.snapshot_value(None);
+        super::crypto::digest(&wire::encode(&value.as_array().expect("snapshot tuple")[3]))
+    }
+
+    pub(super) fn snapshot_value_at(&self, base: Option<Digest>, floor: Clock) -> Value {
         let mut retained = BTreeMap::<Dot, BTreeSet<Key>>::new();
         for (key, entries) in self.frontiers() {
             for entry in entries {
@@ -341,7 +405,7 @@ impl State {
         wire::array([
             wire::optional(base),
             wire::array(self.heads.values().map(Head::value)),
-            self.high_water().value(),
+            floor.value(),
             wire::array(retained.into_iter().map(|(dot, keys)| {
                 let mut log = self.batches[&dot].log.clone();
                 log.operations.retain(|op| keys.contains(&op.key));
@@ -355,25 +419,35 @@ impl State {
         ])
     }
 
-    pub(super) fn from_snapshot(
-        value: &Value,
-        source_base: Option<Digest>,
-        cutoff: &[Head],
-        epoch: &Epoch,
-        relay_millis: u64,
-    ) -> Result<Self> {
+    pub(super) fn from_snapshot(value: &Value, scope: SnapshotCut<'_>) -> Result<Self> {
         let [base, heads, high_water, groups] = wire::tuple(value)?;
-        if wire::maybe_fixed(base)? != source_base || wire::heads(heads)? != cutoff {
+        if wire::maybe_fixed(base)? != scope.base || wire::heads(heads)? != scope.heads {
             return Err(invalid("Snapshot cutoff or source base mismatch"));
         }
         let high_water = Clock::parse(high_water)?;
-        if high_water.millis > relay_millis.saturating_add(5 * 60_000) {
+        let limit = scope.relay_millis.saturating_add(5 * 60_000);
+        if high_water.millis > limit {
             return Err(invalid("Snapshot clock is ahead of relay time"));
         }
-        let mut state = Self {
-            heads: cutoff.iter().map(|head| (head.dot.device, *head)).collect(),
-            checkpoint_clock: high_water,
-            ..Self::default()
+        let cut_epoch = scope.epoch.epoch() - u64::from(scope.rotation);
+        if scope.heads.iter().any(|head| head.dot.epoch != cut_epoch) {
+            return Err(invalid("Snapshot heads belong to another epoch"));
+        }
+        for head in scope.heads {
+            scope.epoch.roster().verify_replacement_head(*head)?;
+        }
+        let mut state = Self::default();
+        state.set_checkpoint(cut_epoch, scope.hash, high_water, scope.heads.to_vec());
+        let bound = |dot: Dot| {
+            let heads = if dot.epoch == cut_epoch {
+                scope.heads
+            } else {
+                scope.epoch.roster().epoch_cutoff(dot.epoch)
+            };
+            heads
+                .iter()
+                .find(|head| head.dot.device == dot.device && head.dot.epoch == dot.epoch)
+                .filter(|head| dot.seq <= head.dot.seq)
         };
         for group in wire::list(groups)? {
             let [group_epoch, author, seq, raw] = wire::tuple(group)?;
@@ -382,28 +456,27 @@ impl State {
                 device: wire::fixed(author)?,
                 seq: wire::natural(seq)?,
             };
-            let head = state
-                .head(&dot.device)
-                .filter(|head| dot.epoch == head.dot.epoch && dot.seq <= head.dot.seq)
-                .ok_or_else(|| invalid("Retained dot outside snapshot cutoff"))?;
-            if state
-                .batches
-                .last_key_value()
-                .is_some_and(|(prior, _)| prior >= &dot)
+            let head = bound(dot).ok_or_else(|| invalid("Retained dot outside snapshot cutoff"))?;
+            if dot.epoch > cut_epoch
+                || state
+                    .batches
+                    .last_key_value()
+                    .is_some_and(|(prior, _)| prior >= &dot)
+                || !scope.epoch.roster().author_in_epoch(dot.epoch, &dot.device)
             {
-                return Err(invalid("Unsorted retained dots"));
+                return Err(invalid("Unordered or unauthorized retained dot"));
             }
-            epoch.key(epoch.revision(), &dot.device)?;
             let log = Log::parse(&wire::decode(wire::binary(raw)?, wire::LOG_LIMIT - 4)?)?;
-            if Some(log.base) != source_base
-                || log.clock.device != dot.device
-                || log.clock > high_water
+            let lifted = scope
+                .epoch
+                .roster()
+                .historical_clock_allowed(dot.epoch, scope.epoch.epoch());
+            if log.clock.device != dot.device
+                || (!lifted && (log.clock > high_water || log.clock.millis > limit))
                 || log.operations.is_empty()
                 || log.dependencies.iter().any(|dep| {
                     dep.dot.epoch != dot.epoch
-                        || state
-                            .head(&dep.dot.device)
-                            .is_none_or(|head| head.dot.seq < dep.dot.seq)
+                        || bound(dep.dot).is_none_or(|head| dep.dot == head.dot && dep != head)
                         || (dep.dot.device == dot.device && dep.dot.seq >= dot.seq)
                 })
             {
@@ -430,8 +503,11 @@ impl State {
                 },
             );
         }
-        if wire::encode(&state.snapshot_value(source_base)) != wire::encode(value) {
+        if wire::encode(&state.snapshot_value_at(scope.base, high_water)) != wire::encode(value) {
             return Err(invalid("Snapshot contains non-frontier operations"));
+        }
+        if scope.rotation {
+            state.set_checkpoint(scope.epoch.epoch(), scope.hash, high_water, Vec::new());
         }
         Ok(state)
     }

@@ -85,7 +85,7 @@ fn confirmed_edits_and_ordered_intents_survive_restart_then_replicate_without_lo
         .unwrap()
         .unwrap();
     drop(origin);
-    let (origin, local_after_restart) = Store::open(&path_a).unwrap();
+    let (origin, local_after_restart) = reopen(&path_a);
     assert_eq!(
         local_after_restart.items[&split.split].lifecycle,
         Lifecycle::Closed
@@ -111,7 +111,7 @@ fn confirmed_edits_and_ordered_intents_survive_restart_then_replicate_without_lo
     assert_eq!(journal_count(&path_b), before);
     assert_eq!(peer.sync_pending().unwrap().queued, 0);
     drop(peer);
-    let (peer, replicated) = Store::open(&path_b).unwrap();
+    let (peer, replicated) = reopen(&path_b);
     assert_eq!(
         replicated.spaces[0].profile.directory(),
         "Independent Chromium Directory"
@@ -127,7 +127,7 @@ fn confirmed_edits_and_ordered_intents_survive_restart_then_replicate_without_lo
         peer.sync_state().unwrap().frontiers()
     );
 
-    let mut latest = Store::open(&path_a).unwrap().1;
+    let mut latest = reopen(&path_a).1;
     origin
         .write_confirmed(latest.restore_item("owner", &split.split).unwrap())
         .unwrap();
@@ -168,7 +168,7 @@ fn a_sqlite_failure_rolls_back_the_edit_and_intent_together() {
         .unwrap();
     assert!(store.write_confirmed(ops.clone()).is_err());
     assert_eq!(store.sync_pending().unwrap().queued, 0);
-    assert!(Store::open(&path).unwrap().1.spaces.is_empty());
+    assert!(reopen(&path).1.spaces.is_empty());
     db.execute_batch("DROP TRIGGER fail_sync;").unwrap();
     store.write_confirmed(ops).unwrap();
     assert_eq!(store.sync_pending().unwrap().queued, 1);
@@ -283,7 +283,7 @@ fn an_unfamiliar_version_blocks_the_logical_keys_local_edit_after_restart() {
         .receive_sync(epoch.clone(), sealed.header.name, sealed.raw, 30)
         .unwrap();
     drop(store);
-    let (store, mut workspace) = Store::open(&path).unwrap();
+    let (store, mut workspace) = reopen(&path);
     let ops = workspace.set_key_binding("new_tab", None).unwrap();
     assert!(
         store
@@ -374,7 +374,7 @@ fn only_an_authenticated_unknown_envelope_pauses_the_store() {
             .contains("Unsupported")
     );
     drop(store);
-    let (store, _) = Store::open(&path).unwrap();
+    let (store, _) = reopen(&path);
     assert!(store.sync_pending().unwrap().paused);
     assert!(store.sync_state().unwrap().heads().is_empty());
 }
