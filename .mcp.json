@@ -7,14 +7,6 @@
         "mcpbridge"
       ],
       "env": {}
-    },
-    "cua-driver": {
-      "type": "stdio",
-      "command": "/opt/homebrew/bin/cua-driver",
-      "args": [
-        "mcp"
-      ],
-      "env": {}
     }
   }
 }
