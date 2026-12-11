@@ -496,7 +496,7 @@ In the guest, copy `macos/Tests/AraratUITests/Fixtures/media-session.html` and t
 
 The check starts playback with HID clicks, compares the card with the fixture's playback and track counters, and checks the space dock's frame before and after presenting the card. It also exercises a silent source, two same-title sources, dismissal, and returning to a split in another space. Playing and paused sources must survive tab mute and unmute with the same generation and playback order. Stream end while muted, reload, renderer crash and close must invalidate stale commands. A same-document URL change must retain the session. The result contains the passed conditions and the paths of window captures and their accompanying view trees.
 
-The screen check also starts element-muted playback and verifies that the card stays hidden while playback advances. It uses Tab to focus Pause and Space to pause the source. Enable Keyboard navigation in the guest if Tab skips buttons.
+The screen check also starts element-muted playback in the foreground, then switches tabs and verifies that Chromium pauses it and that the card stays hidden. It uses Tab to focus Pause and Space to pause the source. Enable Keyboard navigation in the guest if Tab skips buttons.
 
 Check these cases separately in the VM:
 

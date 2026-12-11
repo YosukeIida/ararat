@@ -321,11 +321,15 @@ extension Runtime {
                 EngineSiteSettingsHost.apply(.board)
                 for variant in ["silent", "muted"] {
                     let excluded = try await start(file, variant)
+                    guard session(excluded) == nil else { throw failure(variant + " playback became a media candidate") }
                     try await selectRow(away, "selected seed")
                     guard let time = pageState(excluded)["time"] as? Int else { throw failure("missing playback time") }
+                    let pausesInBackground = variant == "muted"
                     try await expect(variant + " playback excluded in background") {
-                        host.activeItemId() == away.id && pageState(excluded)["paused"] as? Bool == false &&
-                            (pageState(excluded)["time"] as? Int ?? 0) > time && card.isHidden && session(excluded) == nil
+                        let page = pageState(excluded)
+                        return host.activeItemId() == away.id && card.isHidden && session(excluded) == nil &&
+                            page["paused"] as? Bool == pausesInBackground &&
+                            (pausesInBackground || (page["time"] as? Int ?? 0) > time)
                     }
                 }
                 let first = try await start(file, "tracks")
