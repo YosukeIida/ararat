@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::model::{Kind, LittleWindowDevice, Op, Profile, ProfileDeletionState, Record, Workspace};
 use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
+use crate::sync::pins::PinStorage;
 
 pub const BATCH_WINDOW: Duration = Duration::from_secs(1);
 pub const INITIAL_MEET_RULE_ID: &str = "ararat-default-google-meet";
@@ -20,7 +22,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
@@ -78,18 +80,24 @@ pub struct Store {
     tx: Option<Sender<Msg>>,
     error: Arc<Mutex<Option<String>>>,
     writer: Option<JoinHandle<()>>,
+    pub(crate) pins: Option<Arc<dyn PinStorage>>,
+    pub(crate) sync_active: AtomicBool,
 }
 
 impl Store {
     pub fn open(path: &Path) -> Result<(Store, Workspace), StoreError> {
-        Self::open_workspace(path, None)
+        Self::open_workspace(path, None, None)
     }
 
     pub fn open_browser(path: &Path, enable_initial_shortcut: bool) -> Result<(Store, Workspace), StoreError> {
-        Self::open_workspace(path, Some(enable_initial_shortcut))
+        Self::open_workspace(path, Some(enable_initial_shortcut), None)
     }
 
-    fn open_workspace(path: &Path, browser_shortcut: Option<bool>) -> Result<(Store, Workspace), StoreError> {
+    pub fn open_pinned(path: &Path, browser_shortcut: Option<bool>, pins: Arc<dyn PinStorage>) -> Result<(Store, Workspace), StoreError> {
+        Self::open_workspace(path, browser_shortcut, Some(pins))
+    }
+
+    fn open_workspace(path: &Path, browser_shortcut: Option<bool>, pins: Option<Arc<dyn PinStorage>>) -> Result<(Store, Workspace), StoreError> {
         let mut conn = Connection::open(path)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
@@ -147,19 +155,21 @@ impl Store {
         let read = conn.transaction()?;
         let workspace = load(&read)?;
         let deletion_revision = deletion_revision(&read)?;
+        let sync_active = read.query_row("SELECT EXISTS(SELECT 1 FROM sync_configuration)", [], |row| row.get(0))?;
         read.commit()?;
 
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let writer = {
             let error = error.clone();
-            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, deletion_revision))?
+            let pins = pins.clone();
+            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, deletion_revision, pins.as_deref()))?
         };
-        Ok((Store { tx: Some(tx), error, writer: Some(writer) }, workspace))
+        Ok((Store { tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { tx: None, error: Arc::new(Mutex::new(None)), writer: None }
+        Store { tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.
@@ -247,7 +257,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Workspace, StoreError> {
 
 // The deadline counts from the first unflushed op and later writes do not move it, so steady
 // editing still commits every BATCH_WINDOW.
-fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64) {
+fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>) {
     let mut pending = Vec::new();
     let mut due: Option<Instant> = None;
     let mut backoff = BATCH_WINDOW;
@@ -261,12 +271,12 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
         };
         let result = match msg {
             Ok(Msg::Sync(job)) => {
-                let result = commit(&mut conn, &mut pending, error, deletion_revision).map(|_| &mut conn);
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).map(|_| &mut conn);
                 job(result);
                 pending.is_empty()
             }
             Ok(Msg::DeleteProfile { target, step, reply }) => {
-                let result = commit(&mut conn, &mut pending, error, deletion_revision).and_then(|_| {
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).and_then(|_| {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     check_deletion_revision(&tx, deletion_revision)?;
                     let ws = load(&tx)?;
@@ -287,8 +297,8 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                         }
                         ProfileDeletionStep::Finish => crate::profile_deletion::purge(&tx, &ws, &target)?,
                     };
-                    crate::sync::store::write(&tx, &ops)?;
                     tx.execute("INSERT OR REPLACE INTO profile_deletion_revision VALUES (1, ?1)", [deletion_revision + 1])?;
+                    crate::sync::store::write(&tx, &ops, pins)?;
                     tx.commit()?;
                     deletion_revision += 1;
                     Ok(ops)
@@ -305,16 +315,16 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
             Ok(Msg::Flush(ops, ack)) => {
                 let queued = pending.len();
                 pending.extend(ops);
-                let result = commit(&mut conn, &mut pending, error, deletion_revision);
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins);
                 // Why not retry everything: a failed confirmed write must stay unapplied.
                 if result.is_err() { pending.truncate(queued); }
                 let drained = pending.is_empty();
                 let _ = ack.send(result);
                 drained
             }
-            Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error, deletion_revision).is_ok(),
+            Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error, deletion_revision, pins).is_ok(),
             Err(RecvTimeoutError::Disconnected) => {
-                let _ = commit(&mut conn, &mut pending, error, deletion_revision);
+                let _ = commit(&mut conn, &mut pending, error, deletion_revision, pins);
                 return;
             }
         };
@@ -328,11 +338,11 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
     }
 }
 
-fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: i64) -> Result<(), StoreError> {
+fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: i64, pins: Option<&dyn PinStorage>) -> Result<(), StoreError> {
     if pending.is_empty() {
         return Ok(());
     }
-    let result = write_batch(conn, pending, deletion_revision);
+    let result = write_batch(conn, pending, deletion_revision, pins);
     *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
     if result.is_ok() {
         pending.clear();
@@ -349,10 +359,10 @@ fn check_deletion_revision(tx: &rusqlite::Transaction<'_>, expected: i64) -> Res
     Ok(())
 }
 
-fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64) -> Result<(), StoreError> {
+fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64, pins: Option<&dyn PinStorage>) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_deletion_revision(&tx, deletion_revision)?;
-    crate::sync::store::write(&tx, ops)?;
+    crate::sync::store::write(&tx, ops, pins)?;
     tx.commit()?;
     Ok(())
 }

@@ -1,0 +1,1214 @@
+mod sync_support;
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use ararat_core::{
+    storage::StoreError,
+    sync::{
+        catchup::{CatchUp, Staged},
+        crypto::{Epoch, Sealed, digest, epoch_key, public_key, sign},
+        merge::State,
+        pins::Pins,
+        records::{self, Body, ItemBodyKind},
+        snapshot::{self, Purpose, Snapshot},
+        transport::{Client, Request, Response, Transport, base64url},
+        wire::*,
+    },
+};
+use zeroize::Zeroizing;
+
+use sync_support::*;
+
+const ORIGIN: &str = "https://sync.example.test";
+const NOW: u64 = 1_796_000_000_000;
+const RECOVERY_ADMIT: [u8; 32] = [47; 32];
+
+#[derive(Default)]
+struct Relay {
+    responses: BTreeMap<String, Vec<u8>>,
+}
+
+impl Transport for Relay {
+    fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(key, _)| key == "Ararat-Auth-Device-Proof")
+        );
+        self.responses
+            .get(&request.url)
+            .cloned()
+            .map(|body| Response { status: 200, body })
+            .ok_or_else(|| StoreError(format!("Unexpected endpoint {}", request.url)))
+    }
+}
+
+impl Relay {
+    fn insert(&mut self, path: &str, response: Vec<u8>) {
+        self.responses.insert(format!("{ORIGIN}{path}"), response);
+    }
+
+    fn fixture(epoch: &Epoch, target: &[Head], checkpoint: &Snapshot, logs: &[&Sealed]) -> Self {
+        let mut result = Self::default();
+        let prefix = format!(
+            "/v1/groups/{}/epochs/{}",
+            base64url(&epoch.group()),
+            epoch.epoch()
+        );
+        let manifest = digest(&checkpoint.manifest);
+        result.insert(
+            &format!("{prefix}/blobs"),
+            encode(&array([
+                array(target.iter().map(Head::value)),
+                bytes(epoch.roster_tip()),
+                bytes(epoch.base()),
+                bytes(manifest),
+                array([]),
+            ])),
+        );
+        result.insert(
+            &format!("{prefix}/snapshots/{}", base64url(&manifest)),
+            checkpoint.manifest.clone(),
+        );
+        for chunk in &checkpoint.chunks {
+            let value = decode(chunk, CHUNK_LIMIT + 512).unwrap();
+            let header = Header::parse(&value.as_array().unwrap()[0]).unwrap();
+            result.insert(
+                &format!("{prefix}/blobs/{}", base64url(&header.name)),
+                chunk.clone(),
+            );
+        }
+        for log in logs {
+            result.insert(
+                &format!("{prefix}/blobs/{}", base64url(&log.header.name)),
+                log.raw.clone(),
+            );
+        }
+        for head in target {
+            let entries: Vec<_> = logs
+                .iter()
+                .filter(|log| log.header.device == head.dot.device)
+                .collect();
+            for (index, _) in entries.iter().enumerate() {
+                let Coordinate::Log(start) = entries[index].header.coordinate else {
+                    unreachable!()
+                };
+                let row = |log: &Sealed| {
+                    let Coordinate::Log(seq) = log.header.coordinate else {
+                        unreachable!()
+                    };
+                    array([uint(seq), bytes(log.header.name), bytes(log.chain)])
+                };
+                result.insert(
+                    &format!(
+                        "{prefix}/blobs?device={}&after={}&limit=32",
+                        base64url(&head.dot.device),
+                        start - 1
+                    ),
+                    encode(&array([
+                        row(entries.last().unwrap()),
+                        array(entries[index..].iter().map(|entry| row(entry))),
+                    ])),
+                );
+            }
+        }
+        result
+    }
+
+    fn stage(&self, epoch: &Epoch, pins: Pins, pending: bool) -> Result<Staged, StoreError> {
+        self.stage_confirmed(epoch, pins, pending, None, &CONTENT)
+    }
+
+    fn stage_confirmed(
+        &self,
+        epoch: &Epoch,
+        pins: Pins,
+        pending: bool,
+        approval: Option<Digest>,
+        content: &[u8; 32],
+    ) -> Result<Staged, StoreError> {
+        let client = Client::new(self, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+        CatchUp {
+            epoch,
+            previous: None,
+            read_seed: &epoch_key(content, GROUP, epoch.epoch(), "relay"),
+            relay_millis: NOW,
+            recovery_approval: approval,
+        }
+        .fetch(&client, pins, pending)
+    }
+}
+
+fn signed_revision(statement: Vec<Value>, signer: Value, seed: &[u8; 32]) -> Vec<u8> {
+    let statement = array(statement);
+    let signature = sign(
+        seed,
+        &array([
+            text("ararat-sync/v1/roster"),
+            statement.clone(),
+            signer.clone(),
+        ]),
+    );
+    encode(&array([statement, signer, bytes(signature)]))
+}
+
+fn admit_candidate(statement: &mut [Value], candidate: &[u8; 32], rendezvous: Value) {
+    let id = device(candidate);
+    let key = public_key(candidate);
+    let seal = [49; 32];
+    let mut members = statement[7].as_array().unwrap().clone();
+    members.push(array([bytes(id), bytes(key), bytes(seal)]));
+    members.sort_by_key(|member| member.as_array().unwrap()[0].as_bytes().unwrap().clone());
+    statement[7] = array(members);
+    let proof = sign(
+        candidate,
+        &array([
+            text("ararat-sync/v1/admit"),
+            bytes(GROUP),
+            statement[5].clone(),
+            statement[4].clone(),
+            rendezvous.clone(),
+            bytes(id),
+            bytes(key),
+            bytes(seal),
+        ]),
+    );
+    statement[15] = array([bytes(id), rendezvous, bytes(proof)]);
+}
+
+fn recovery_fixture() -> (Arc<Epoch>, snapshot::Verified, Vec<Vec<u8>>) {
+    let (_, _, snapshot, mut lineage) = fixture();
+    let original = decode(&lineage[0], 4096).unwrap();
+    let mut genesis = original.as_array().unwrap()[0].as_array().unwrap().clone();
+    genesis[11] = bytes(public_key(&RECOVERY_ADMIT));
+    let signer = array([text("device"), bytes(device(&A))]);
+    lineage[0] = signed_revision(genesis.clone(), signer.clone(), &A);
+    genesis[4] = uint(2);
+    genesis[5] = bytes(digest(&lineage[0]));
+    genesis[6] = text("add");
+    genesis[13] = array([array([bytes(device(&B)), bytes([63; 32])])]);
+    admit_candidate(&mut genesis, &B, bytes([64; 16]));
+    lineage[1] = signed_revision(genesis, signer, &A);
+    let epoch = Arc::new(
+        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap(),
+    );
+    let verified = snapshot::verify(&epoch, &snapshot, NOW).unwrap();
+    (epoch, verified, lineage)
+}
+
+fn end(log: &Sealed) -> Head {
+    let Coordinate::Log(seq) = log.header.coordinate else {
+        unreachable!()
+    };
+    Head {
+        dot: Dot {
+            epoch: log.header.epoch,
+            device: log.header.device,
+            seq,
+        },
+        digest: log.chain,
+    }
+}
+
+fn seal_outbox(origin: &ararat_core::storage::Store, epoch: &Arc<Epoch>) -> Sealed {
+    origin
+        .seal_sync(epoch.clone(), Zeroizing::new(A), NOW)
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn interruption_after_advancing_the_frozen_target_leaves_sqlite_behind_and_fences() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("install-fault");
+    let (origin, _) = store(&path, &A, &epoch, &genesis, "Default");
+    let remote = seal(&State::default(), &epoch, &B, Vec::new(), NOW);
+    let relay = Relay::fixture(&epoch, &[end(&remote)], &snapshot, &[&remote]);
+    let before = origin.independent_pins().unwrap().unwrap();
+    let staged = relay.stage(&epoch, before.clone(), false).unwrap();
+    pins(&path)
+        .fail_after_write
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        origin
+            .install_sync(epoch, staged, NOW)
+            .unwrap_err()
+            .0
+            .contains("Interrupted")
+    );
+    drop(origin);
+    let (reopened, _) = reopen(&path);
+    assert!(reopened.sync_state().unwrap().heads().is_empty());
+    assert_eq!(
+        reopened.independent_pins().unwrap().unwrap().heads,
+        vec![end(&remote)]
+    );
+    assert_eq!(
+        reopened.writer_state().unwrap(),
+        Some(ararat_core::sync::WriterState::Fenced)
+    );
+}
+
+#[test]
+fn frozen_target_confirms_lost_ack_but_rejects_a_fork_and_a_stale_empty_head() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("frozen");
+    let (origin, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    origin
+        .write_confirmed(workspace.create_space("owner", "One", "one").unwrap())
+        .unwrap();
+    let sealed = seal_outbox(&origin, &epoch);
+    origin.sync_mark_sent(sealed.header.name).unwrap();
+    let fake = Relay::fixture(&epoch, &[end(&sealed)], &snapshot, &[&sealed]);
+    let staged = fake
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), true)
+        .unwrap();
+    origin.install_sync(epoch.clone(), staged, NOW).unwrap();
+    assert_eq!(origin.sync_pending().unwrap().sealed, 0);
+    assert_eq!(
+        origin.independent_pins().unwrap().unwrap().heads,
+        vec![end(&sealed)]
+    );
+    let stale = Relay::fixture(&epoch, &[], &snapshot, &[]);
+    assert!(
+        stale
+            .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
+            .is_err()
+    );
+
+    let (forked_writer, mut workspace) = store(&temporary("fork"), &A, &epoch, &genesis, "Default");
+    forked_writer
+        .write_confirmed(workspace.create_space("owner", "Two", "two").unwrap())
+        .unwrap();
+    let different = seal_outbox(&forked_writer, &epoch);
+    assert_ne!(different.chain, sealed.chain);
+    let stage = fake
+        .stage(
+            &epoch,
+            forked_writer.independent_pins().unwrap().unwrap(),
+            true,
+        )
+        .unwrap();
+    assert!(
+        forked_writer
+            .install_sync(epoch.clone(), stage, NOW)
+            .is_err()
+    );
+    assert_eq!(
+        forked_writer.writer_state().unwrap(),
+        Some(ararat_core::sync::WriterState::Fenced)
+    );
+    let (untracked, _) = store(&temporary("untracked-own"), &A, &epoch, &genesis, "Default");
+    let stage = fake
+        .stage(
+            &epoch,
+            untracked.independent_pins().unwrap().unwrap(),
+            false,
+        )
+        .unwrap();
+    assert!(untracked.install_sync(epoch, stage, NOW).is_err());
+    assert_eq!(
+        untracked.writer_state().unwrap(),
+        Some(ararat_core::sync::WriterState::Fenced)
+    );
+}
+
+#[test]
+fn checkpoint_rebase_reseals_only_after_proven_absence_and_preserves_concurrent_fields() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("checkpoint");
+    let (origin, mut local) = store(&path, &A, &epoch, &genesis, "Default");
+    origin
+        .write_confirmed(local.create_space("owner", "One", "one").unwrap())
+        .unwrap();
+    let first = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW)
+        .unwrap();
+    origin
+        .write_confirmed(
+            local
+                .create_tab("owner", "https://example.test/old")
+                .unwrap(),
+        )
+        .unwrap();
+    let id = local.selected("owner").unwrap().to_owned();
+    let second = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), second.header.name, second.raw, NOW)
+        .unwrap();
+    origin
+        .write_confirmed(local.set_tab_url(&id, "https://example.test/new").unwrap())
+        .unwrap();
+    let uncertain = seal_outbox(&origin, &epoch);
+    origin.sync_mark_sent(uncertain.header.name).unwrap();
+
+    let mut remote = origin.sync_state().unwrap();
+    let key = Key::v1("item", &id);
+    let raw = remote.winners()[&key].operation.body.clone().unwrap();
+    let Some(Body::Item(mut item)) = records::parse(&key, &raw).unwrap() else {
+        panic!("expected item");
+    };
+    let ItemBodyKind::Tab { saved_title, .. } = &mut item.kind else {
+        panic!("expected tab");
+    };
+    *saved_title = Some("Remote saved title".into());
+    let edit = Operation {
+        key: key.clone(),
+        verb: Verb::Put,
+        body: Some(serde_json::to_vec(&item).unwrap()),
+    };
+    let update = seal(&remote, &epoch, &B, vec![edit], NOW + 1);
+    apply(&mut remote, &epoch, &update, NOW + 1);
+    let checkpoint = snapshot::seal(&epoch, &remote, Purpose::Periodic, [19; 16], &B).unwrap();
+    let fake = Relay::fixture(&epoch, &remote.heads(), &checkpoint, &[]);
+    let stage = fake
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), true)
+        .unwrap();
+    origin.install_sync(epoch.clone(), stage, NOW + 1).unwrap();
+    let reissued = seal_outbox(&origin, &epoch);
+    assert_ne!(reissued.header.name, uncertain.header.name);
+    assert_eq!(reissued.header.coordinate, uncertain.header.coordinate);
+    assert_eq!(
+        reissued.header.checkpoint,
+        Some(digest(&checkpoint.manifest))
+    );
+    let installed = origin
+        .receive_sync(epoch, reissued.header.name, reissued.raw, NOW + 1)
+        .unwrap();
+    assert!(
+        matches!(&installed.items[&id].kind, ararat_core::model::ItemKind::Tab { url, saved_title }
+        if url == "https://example.test/new" && saved_title.as_deref() == Some("Remote saved title"))
+    );
+}
+
+#[test]
+fn verified_prefix_lifts_only_the_confirmed_historical_clock_bound() {
+    let (epoch, _, snapshot, _) = fixture();
+    let future = seal(&State::default(), &epoch, &B, Vec::new(), NOW + 300_001);
+    let fake = Relay::fixture(&epoch, &[end(&future)], &snapshot, &[&future]);
+    let client = Client::new(&fake, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let catchup = CatchUp {
+        epoch: &epoch,
+        previous: None,
+        read_seed: &epoch_key(&CONTENT, GROUP, 1, "relay"),
+        relay_millis: NOW,
+        recovery_approval: None,
+    };
+    assert!(
+        catchup
+            .verified_prefix(&client, &[end(&future)], false)
+            .is_err()
+    );
+    let prefix = catchup
+        .verified_prefix(&client, &[end(&future)], true)
+        .unwrap();
+    assert_eq!(prefix.frozen, vec![end(&future)]);
+    assert_eq!(prefix.state.high_water().millis, NOW + 300_001);
+}
+
+#[test]
+fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_copy() {
+    use ararat_core::sync::roster::RecoveryApproval;
+    let (epoch, genesis, mut lineage) = recovery_fixture();
+    let admit = RECOVERY_ADMIT;
+    let path = temporary("recovery-floor");
+    let (origin, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    origin
+        .write_confirmed(
+            workspace
+                .create_space("owner", "Before recovery", "first")
+                .unwrap(),
+        )
+        .unwrap();
+    let excluded = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(
+            epoch.clone(),
+            excluded.header.name,
+            excluded.raw.clone(),
+            NOW,
+        )
+        .unwrap();
+    origin
+        .write_confirmed(
+            workspace
+                .create_tab("owner", "https://example.test/pending")
+                .unwrap(),
+        )
+        .unwrap();
+    let uncertain = seal_outbox(&origin, &epoch);
+    origin.sync_mark_sent(uncertain.header.name).unwrap();
+
+    let mut cut = State::default();
+    let pending: Vec<u8> = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT intent FROM sync_outbox", [], |row| row.get(0))
+        .unwrap();
+    let future = seal(&cut, &epoch, &B, Vec::new(), NOW + 300_001);
+    apply(&mut cut, &epoch, &future, NOW + 300_001);
+    let candidate = [73; 32];
+    let floor = Clock {
+        millis: NOW,
+        counter: 0,
+        device: device(&candidate),
+    };
+    let secret = [74; 32];
+    let snapshot =
+        snapshot::seal_rotation(&epoch, &cut, &secret, [75; 16], &candidate, Some(floor)).unwrap();
+    let manifest = digest(&snapshot.manifest);
+    let mut frozen = vec![end(&future), end(&excluded)];
+    frozen.sort_by_key(|head| head.dot.device);
+    let old = decode(lineage.last().unwrap(), 4096).unwrap();
+    let mut statement = old.as_array().unwrap()[0].as_array().unwrap().clone();
+    statement[3] = uint(2);
+    statement[4] = uint(3);
+    statement[5] = bytes(epoch.roster_tip());
+    statement[6] = text("recover-rotate");
+    statement[7] = array(
+        statement[7]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|member| member.as_array().unwrap()[0] != bytes(device(&B)))
+            .cloned(),
+    );
+    admit_candidate(&mut statement, &candidate, Value::Null);
+    statement[8] = bytes([55; 32]);
+    statement[9] = bytes(public_key(&epoch_key(&secret, GROUP, 2, "relay")));
+    statement[10] = bytes([56; 32]);
+    statement[11] = bytes([57; 32]);
+    statement[12] = bytes([58; 32]);
+    statement[13] = array(
+        statement[7]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| array([member.as_array().unwrap()[0].clone(), bytes([59; 32])])),
+    );
+    statement[14] = array([bytes(manifest), array(cut.heads().iter().map(Head::value))]);
+    statement[16] = epoch
+        .roster()
+        .sign_recovery(
+            &RecoveryApproval {
+                frozen,
+                cutoff: cut.heads(),
+                manifest,
+                floor: Some(floor),
+            },
+            &admit,
+        )
+        .unwrap();
+    let signer = array([text("recovery"), bytes(public_key(&admit))]);
+    let mut altered = statement.clone();
+    let mut approval = altered[16].as_array().unwrap().clone();
+    approval[1] = Clock {
+        millis: NOW - 1,
+        ..floor
+    }
+    .value();
+    altered[16] = array(approval);
+    lineage.push(signed_revision(altered, signer.clone(), &admit));
+    assert!(Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &secret).is_err());
+    lineage.pop();
+    lineage.push(signed_revision(statement, signer, &admit));
+    let recovered = Arc::new(
+        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &secret).unwrap(),
+    );
+    assert_eq!(
+        snapshot::verify(&recovered, &snapshot, NOW)
+            .unwrap()
+            .state()
+            .high_water(),
+        floor
+    );
+    let relay = Relay::fixture(&recovered, &[], &snapshot, &[]);
+    let pins = origin.independent_pins().unwrap().unwrap();
+    assert!(
+        relay
+            .stage_confirmed(&recovered, pins.clone(), true, None, &secret)
+            .is_err()
+    );
+    let staged = relay
+        .stage_confirmed(
+            &recovered,
+            pins,
+            true,
+            Some(recovered.roster_tip()),
+            &secret,
+        )
+        .unwrap();
+    let installed = origin.install_sync(recovered.clone(), staged, NOW).unwrap();
+    assert!(installed.spaces.is_empty());
+    assert_eq!(origin.sync_pending().unwrap().queued, 0);
+    assert_eq!(origin.sync_pending().unwrap().sealed, 0);
+    let backup: (Vec<u8>, Vec<u8>) = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT records, intents FROM sync_previous_local WHERE revision = ?1",
+            [recovered.roster_tip()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        String::from_utf8(backup.0)
+            .unwrap()
+            .contains("Before recovery")
+    );
+    let intents: Vec<Vec<u8>> = serde_json::from_slice(&backup.1).unwrap();
+    assert_eq!(intents, vec![pending]);
+}
+
+#[test]
+fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
+    use ararat_core::sync::{crypto::public_key, roster::Replacement};
+    let (epoch, genesis, snapshot, mut lineage) = fixture();
+    let path = temporary("replacement");
+    let (local, mut workspace) = store(&path, &B, &epoch, &genesis, "Default");
+    local
+        .write_confirmed(
+            workspace
+                .create_space("owner", "Shared first", "first")
+                .unwrap(),
+        )
+        .unwrap();
+    let final_log = local
+        .seal_sync(epoch.clone(), Zeroizing::new(B), NOW)
+        .unwrap()
+        .unwrap();
+    local
+        .receive_sync(
+            epoch.clone(),
+            final_log.header.name,
+            final_log.raw.clone(),
+            NOW,
+        )
+        .unwrap();
+    let state = local.sync_state().unwrap();
+    let suffix = seal(&state, &epoch, &B, Vec::new(), NOW);
+    let replacement = [70; 32];
+    let proposed = epoch
+        .roster()
+        .self_replacement(
+            &B,
+            &replacement,
+            Replacement {
+                seal: [71; 32],
+                final_head: Some(end(&final_log)),
+                handoff_hash: [72; 32],
+            },
+        )
+        .unwrap();
+    lineage.push(proposed);
+    let next = Arc::new(
+        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap(),
+    );
+    assert_eq!(
+        next.roster()
+            .removal_candidates(&[device(&B)], device(&A))
+            .unwrap(),
+        vec![device(&replacement)]
+    );
+    assert!(next.open(&final_log.raw, &final_log.header.name).is_ok());
+    assert!(next.open(&suffix.raw, &suffix.header.name).is_err());
+    local
+        .write_confirmed(
+            workspace
+                .create_space("owner", "Local to preview", "pending")
+                .unwrap(),
+        )
+        .unwrap();
+    let relay = Relay::fixture(&next, &[end(&final_log)], &snapshot, &[&final_log]);
+    let staged = || {
+        relay
+            .stage(&next, local.independent_pins().unwrap().unwrap(), false)
+            .unwrap()
+    };
+    assert!(
+        local
+            .install_reenrollment(
+                next.clone(),
+                staged(),
+                device(&replacement),
+                next.roster_tip()
+            )
+            .is_err()
+    );
+    assert!(
+        local
+            .fence_removed_sync(next.roster(), next.roster_tip(), 1)
+            .unwrap()
+    );
+    assert!(
+        local
+            .install_reenrollment(next.clone(), staged(), device(&replacement), [0; 32])
+            .is_err()
+    );
+    let installed = local
+        .install_reenrollment(
+            next.clone(),
+            staged(),
+            device(&replacement),
+            next.roster_tip(),
+        )
+        .unwrap();
+    assert_eq!(installed.spaces.len(), 1);
+    assert_eq!(installed.spaces[0].title, "Shared first");
+    assert_eq!(
+        local.independent_pins().unwrap().unwrap().device,
+        device(&replacement)
+    );
+    assert!(
+        local
+            .seal_sync(next.clone(), Zeroizing::new(B), NOW)
+            .is_err()
+    );
+    assert!(
+        local
+            .seal_sync(next, Zeroizing::new(replacement), NOW)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn recovery_candidates_cross_retired_admissions_and_the_initiating_device() {
+    use ararat_core::sync::roster::Replacement;
+    let (_, _, mut lineage) = recovery_fixture();
+    let admit = RECOVERY_ADMIT;
+    let recovered = [50; 32];
+    let first_pair = [51; 32];
+    let replacement = [52; 32];
+    let second_pair = [53; 32];
+    for (signer, seed, candidate, rendezvous) in [
+        (
+            array([text("recovery"), bytes(public_key(&admit))]),
+            admit,
+            recovered,
+            Value::Null,
+        ),
+        (
+            array([text("device"), bytes(device(&recovered))]),
+            recovered,
+            first_pair,
+            bytes([7; 16]),
+        ),
+    ] {
+        let predecessor = lineage.last().unwrap();
+        let original = decode(predecessor, 4096).unwrap();
+        let mut statement = original.as_array().unwrap()[0].as_array().unwrap().clone();
+        statement[4] = uint(lineage.len() as u64 + 1);
+        statement[5] = bytes(digest(predecessor));
+        statement[6] = text("add");
+        statement[13] = array([array([bytes(device(&candidate)), bytes([61; 32])])]);
+        admit_candidate(&mut statement, &candidate, rendezvous);
+        lineage.push(signed_revision(statement, signer, &seed));
+    }
+    let roster =
+        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap();
+    let change = roster
+        .roster()
+        .self_replacement(
+            &first_pair,
+            &replacement,
+            Replacement {
+                seal: [62; 32],
+                final_head: None,
+                handoff_hash: [63; 32],
+            },
+        )
+        .unwrap();
+    let original = decode(&change, 4096).unwrap();
+    let mut statement = original.as_array().unwrap()[0].as_array().unwrap().clone();
+    lineage.push(change);
+    statement[4] = uint(lineage.len() as u64 + 1);
+    statement[5] = bytes(digest(lineage.last().unwrap()));
+    statement[6] = text("add");
+    statement[13] = array([array([bytes(device(&second_pair)), bytes([64; 32])])]);
+    admit_candidate(&mut statement, &second_pair, bytes([8; 16]));
+    let signer = array([text("device"), bytes(device(&replacement))]);
+    lineage.push(signed_revision(statement, signer, &replacement));
+    let roster =
+        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap();
+    let mut expected = vec![device(&recovered), device(&second_pair)];
+    expected.sort();
+    assert_eq!(
+        roster
+            .roster()
+            .removal_candidates(&[], device(&replacement))
+            .unwrap(),
+        expected
+    );
+    assert!(
+        roster
+            .roster()
+            .removal_candidates(&[device(&replacement)], device(&replacement))
+            .is_err()
+    );
+}
+
+#[test]
+fn rotation_installs_old_frontiers_and_rebases_a_pending_edit_to_sequence_one() {
+    use ararat_core::sync::crypto::{public_key, sign};
+    let (epoch, genesis, _, mut lineage) = fixture();
+    let path = temporary("rotation");
+    let (origin, mut local) = store(&path, &A, &epoch, &genesis, "Default");
+    origin
+        .write_confirmed(local.create_space("owner", "One", "one").unwrap())
+        .unwrap();
+    let first = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW)
+        .unwrap();
+    origin
+        .write_confirmed(
+            local
+                .create_tab("owner", "https://example.test/pending")
+                .unwrap(),
+        )
+        .unwrap();
+    let cut = origin.sync_state().unwrap();
+    let next_secret = [76; 32];
+    let replacement =
+        snapshot::seal_rotation(&epoch, &cut, &next_secret, [77; 16], &A, None).unwrap();
+    let old = decode(lineage.last().unwrap(), 4096).unwrap();
+    let old = old.as_array().unwrap();
+    let mut next = old[0].as_array().unwrap().clone();
+    next[3] = uint(2);
+    next[4] = uint(3);
+    next[5] = bytes(epoch.roster_tip());
+    next[6] = text("rotate");
+    next[8] = bytes([85; 32]);
+    next[9] = bytes(public_key(&epoch_key(&next_secret, GROUP, 2, "relay")));
+    next[10] = bytes([86; 32]);
+    next[11] = bytes([87; 32]);
+    next[12] = bytes([88; 32]);
+    let mut recipients = [device(&A), device(&B)];
+    recipients.sort();
+    next[13] = array(recipients.map(|id| array([bytes(id), bytes([89; 32])])));
+    next[14] = array([
+        bytes(digest(&replacement.manifest)),
+        array(cut.heads().iter().map(Head::value)),
+    ]);
+    next[15] = Value::Null;
+    let statement = array(next);
+    let signer = array([text("device"), bytes(device(&A))]);
+    let signature = sign(
+        &A,
+        &array([
+            text("ararat-sync/v1/roster"),
+            statement.clone(),
+            signer.clone(),
+        ]),
+    );
+    lineage.push(encode(&array([statement, signer, bytes(signature)])));
+    let rotated = Arc::new(
+        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &next_secret).unwrap(),
+    );
+    let fake = Relay::fixture(&rotated, &[], &replacement, &[]);
+    let stage = fake
+        .stage(&rotated, origin.independent_pins().unwrap().unwrap(), false)
+        .unwrap();
+    let workspace = origin.install_sync(rotated.clone(), stage, NOW).unwrap();
+    assert_eq!(workspace.spaces[0].title, "One");
+    let rebased = seal_outbox(&origin, &rotated);
+    assert_eq!(rebased.header.coordinate, Coordinate::Log(1));
+    assert_eq!(rebased.header.epoch, 2);
+    assert!(rebased.header.previous.is_none());
+    assert_eq!(rebased.header.checkpoint, Some(rotated.base()));
+}
+
+#[test]
+fn a_selected_tombstone_creates_one_local_replacement_across_replay_and_restart() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("selected");
+    let (origin, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    origin
+        .write_confirmed(workspace.create_space("owner", "One", "one").unwrap())
+        .unwrap();
+    let first = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), first.header.name, first.raw.clone(), NOW)
+        .unwrap();
+    origin
+        .write_confirmed(
+            workspace
+                .create_tab("owner", "https://example.test/selected")
+                .unwrap(),
+        )
+        .unwrap();
+    let id = workspace.selected("owner").unwrap().to_owned();
+    let tab = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), tab.header.name, tab.raw.clone(), NOW)
+        .unwrap();
+    let mut remote = origin.sync_state().unwrap();
+    let delete = seal(
+        &remote,
+        &epoch,
+        &B,
+        vec![Operation {
+            key: Key::v1("item", &id),
+            verb: Verb::Delete,
+            body: None,
+        }],
+        NOW + 1,
+    );
+    apply(&mut remote, &epoch, &delete, NOW + 1);
+    let relay = Relay::fixture(&epoch, &remote.heads(), &snapshot, &[&first, &tab, &delete]);
+    let staged = relay
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
+        .unwrap();
+    let installed = origin.install_sync(epoch.clone(), staged, NOW + 1).unwrap();
+    let replacement = installed.selected("owner").unwrap().to_owned();
+    assert_ne!(replacement, id);
+    assert!(!installed.items.contains_key(&id));
+    assert_eq!(origin.sync_pending().unwrap().queued, 1);
+    drop(origin);
+    let (origin, _) = reopen(&path);
+    let staged = relay
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
+        .unwrap();
+    let installed = origin.install_sync(epoch, staged, NOW + 2).unwrap();
+    assert_eq!(installed.selected("owner"), Some(replacement.as_str()));
+    assert_eq!(origin.sync_pending().unwrap().queued, 1);
+}
+
+#[test]
+fn a_selected_page_without_a_space_stays_pending_until_a_compatible_space_arrives() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("selected-waits");
+    let (origin, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    origin
+        .write_confirmed(workspace.create_space("owner", "One", "one").unwrap())
+        .unwrap();
+    let first = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), first.header.name, first.raw.clone(), NOW)
+        .unwrap();
+    origin
+        .write_confirmed(
+            workspace
+                .create_tab("owner", "https://example.test/waits")
+                .unwrap(),
+        )
+        .unwrap();
+    let tab_id = workspace.selected("owner").unwrap().to_owned();
+    let tab = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), tab.header.name, tab.raw.clone(), NOW)
+        .unwrap();
+    let mut remote = origin.sync_state().unwrap();
+    let delete = seal(
+        &remote,
+        &epoch,
+        &B,
+        vec![
+            Operation {
+                key: Key::v1("item", &tab_id),
+                verb: Verb::Delete,
+                body: None,
+            },
+            Operation {
+                key: Key::v1("space", &workspace.spaces[0].id),
+                verb: Verb::Delete,
+                body: None,
+            },
+        ],
+        NOW + 1,
+    );
+    apply(&mut remote, &epoch, &delete, NOW + 1);
+    let relay = Relay::fixture(&epoch, &remote.heads(), &snapshot, &[&first, &tab, &delete]);
+    let staged = relay
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
+        .unwrap();
+    let mut installed = origin.install_sync(epoch.clone(), staged, NOW + 1).unwrap();
+    assert!(installed.spaces.is_empty());
+    assert_eq!(origin.sync_pending().unwrap().queued, 0);
+    drop(origin);
+    installed.create_space("owner", "Two", "two").unwrap();
+    let key = Key::v1("space", &installed.spaces[0].id);
+    let body = records::project(&installed).unwrap()[&key].clone();
+    let create = seal(
+        &remote,
+        &epoch,
+        &B,
+        vec![Operation {
+            key,
+            verb: Verb::Create,
+            body: Some(body),
+        }],
+        NOW + 2,
+    );
+    apply(&mut remote, &epoch, &create, NOW + 2);
+    let (origin, _) = reopen(&path);
+    let relay = Relay::fixture(
+        &epoch,
+        &remote.heads(),
+        &snapshot,
+        &[&first, &tab, &delete, &create],
+    );
+    let staged = relay
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
+        .unwrap();
+    let installed = origin.install_sync(epoch, staged, NOW + 2).unwrap();
+    let selected = installed.selected("owner").unwrap();
+    assert_ne!(selected, tab_id);
+    assert_eq!(
+        installed.items[selected].membership.parent.as_deref(),
+        Some(installed.spaces[0].today.as_str())
+    );
+    assert_eq!(origin.sync_pending().unwrap().queued, 1);
+}
+
+#[test]
+fn an_edit_and_its_dependent_remain_local_after_their_shared_entity_is_deleted() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let (origin, mut local) = store(&temporary("dependent"), &A, &epoch, &genesis, "Default");
+    origin
+        .write_confirmed(local.create_space("owner", "One", "one").unwrap())
+        .unwrap();
+    let space = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), space.header.name, space.raw.clone(), NOW)
+        .unwrap();
+    origin
+        .write_confirmed(
+            local
+                .create_tab("owner", "https://example.test/original")
+                .unwrap(),
+        )
+        .unwrap();
+    let id = local.selected("owner").unwrap().to_string();
+    let first = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), first.header.name, first.raw.clone(), NOW)
+        .unwrap();
+    origin
+        .write_confirmed(
+            local
+                .set_tab_url(&id, "https://example.test/local")
+                .unwrap(),
+        )
+        .unwrap();
+    origin
+        .write_confirmed(local.rename_tab(&id, "Local title").unwrap())
+        .unwrap();
+    let mut remote = origin.sync_state().unwrap();
+    let deletion = seal(
+        &remote,
+        &epoch,
+        &B,
+        vec![Operation {
+            key: Key::v1("item", &id),
+            verb: Verb::Delete,
+            body: None,
+        }],
+        NOW + 1,
+    );
+    apply(&mut remote, &epoch, &deletion, NOW + 1);
+    let relay = Relay::fixture(
+        &epoch,
+        &remote.heads(),
+        &snapshot,
+        &[&space, &first, &deletion],
+    );
+    let staged = relay
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
+        .unwrap();
+    let workspace = origin.install_sync(epoch.clone(), staged, NOW + 1).unwrap();
+    assert_eq!(workspace.items[&id].title.as_deref(), Some("Local title"));
+    assert_eq!(
+        origin.writer_state().unwrap(),
+        Some(ararat_core::sync::WriterState::Paused)
+    );
+    assert!(origin.seal_sync(epoch, Zeroizing::new(A), NOW + 1).is_err());
+}
+
+#[test]
+fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacement() {
+    use ararat_core::{model::Membership, sync::records::ItemBody};
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("clear-large");
+    let (origin, mut fixture_workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    fixture_workspace
+        .create_space("owner", "Archive", "one")
+        .unwrap();
+    let root = fixture_workspace.spaces[0].today.clone();
+    let mut remote = State::default();
+    let foundation = records::project(&fixture_workspace)
+        .unwrap()
+        .into_iter()
+        .map(|(key, body)| Operation {
+            verb: if key.kind == "space" {
+                Verb::Create
+            } else {
+                Verb::Put
+            },
+            key,
+            body: Some(body),
+        })
+        .collect();
+    let initial = seal(&remote, &epoch, &B, foundation, NOW);
+    apply(&mut remote, &epoch, &initial, NOW);
+    for group in 0..10 {
+        let tabs = (group * 2000..(group + 1) * 2000)
+            .map(|number| {
+                let body = ItemBody {
+                    profile: hex(&PROFILE.0),
+                    title: None,
+                    kind: ItemBodyKind::Tab {
+                        url: "https://example.test/archive".into(),
+                        saved_title: None,
+                    },
+                    membership: Membership {
+                        parent: Some(root.clone()),
+                        order: "a".into(),
+                        hlc: ararat_core::model::Hlc {
+                            millis: NOW + group + 1,
+                            counter: 0,
+                            node: hex(&device(&B)),
+                        },
+                        previous_parent: None,
+                    },
+                    state: records::ItemState::Archived,
+                    source_today: Some(root.clone()),
+                };
+                Operation {
+                    key: Key::v1("item", &format!("archived-{number:05}")),
+                    verb: Verb::Create,
+                    body: Some(serde_json::to_vec(&body).unwrap()),
+                }
+            })
+            .collect();
+        let batch = seal(&remote, &epoch, &B, tabs, NOW + group + 1);
+        apply(&mut remote, &epoch, &batch, NOW + group + 1);
+    }
+    let checkpoint = snapshot::seal(&epoch, &remote, Purpose::Periodic, [91; 16], &B).unwrap();
+    let relay = Relay::fixture(&epoch, &remote.heads(), &checkpoint, &[]);
+    let staged = relay
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
+        .unwrap();
+    let workspace = origin
+        .install_sync(epoch.clone(), staged, NOW + 11)
+        .unwrap();
+    let frozen = origin
+        .sync_clear_preview(workspace, Some(&ararat_core::model::Profile::Default))
+        .unwrap();
+    assert_eq!(frozen.len(), 20_000);
+    origin.sync_freeze_clear(frozen.clone()).unwrap();
+    let first_page = origin.sync_advance_clear().unwrap().unwrap();
+    assert_eq!(first_page.archive().len(), 19_936);
+    drop(origin);
+
+    let (origin, _) = reopen(&path);
+    assert!(origin.sync_advance_clear().unwrap().is_none());
+    let first = seal_outbox(&origin, &epoch);
+    origin
+        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW + 11)
+        .unwrap();
+    let after_first = origin.sync_state().unwrap();
+    let replacement =
+        snapshot::seal(&epoch, &after_first, Purpose::Periodic, [92; 16], &B).unwrap();
+    let relay = Relay::fixture(&epoch, &after_first.heads(), &replacement, &[]);
+    let staged = relay
+        .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
+        .unwrap();
+    origin
+        .install_sync(epoch.clone(), staged, NOW + 12)
+        .unwrap();
+    assert_eq!(
+        origin
+            .sync_advance_clear()
+            .unwrap()
+            .unwrap()
+            .archive()
+            .len(),
+        19_872
+    );
+    let state = origin.sync_state().unwrap();
+    let mut remaining: Vec<_> = frozen
+        .iter()
+        .skip(64)
+        .map(|id| Operation {
+            key: Key::v1("item", id),
+            verb: Verb::Delete,
+            body: None,
+        })
+        .collect();
+    let unlisted = ItemBody {
+        profile: hex(&PROFILE.0),
+        title: None,
+        kind: ItemBodyKind::Tab {
+            url: "https://example.test/unlisted".into(),
+            saved_title: None,
+        },
+        membership: Membership {
+            parent: Some(root.clone()),
+            order: "b".into(),
+            hlc: ararat_core::model::Hlc {
+                millis: NOW + 100,
+                counter: 0,
+                node: hex(&device(&B)),
+            },
+            previous_parent: None,
+        },
+        state: records::ItemState::Archived,
+        source_today: Some(root),
+    };
+    remaining.push(Operation {
+        key: Key::v1("item", "unlisted"),
+        verb: Verb::Create,
+        body: Some(serde_json::to_vec(&unlisted).unwrap()),
+    });
+    let head = state.head(&device(&B)).unwrap();
+    let batch = epoch
+        .seal(
+            Header {
+                group: GROUP,
+                epoch: 1,
+                device: device(&B),
+                coordinate: Coordinate::Log(head.dot.seq + 1),
+                previous: Some(head.digest),
+                revision: epoch.revision(),
+                name: [0; 32],
+                checkpoint: Some(digest(&replacement.manifest)),
+                guard: None,
+            },
+            &encode(
+                &Log {
+                    base: digest(&replacement.manifest),
+                    dependencies: state.heads(),
+                    clock: Clock {
+                        millis: NOW + 100,
+                        counter: 0,
+                        device: device(&B),
+                    },
+                    operations: remaining,
+                }
+                .value(),
+            ),
+            &B,
+        )
+        .unwrap();
+    let installed = origin
+        .receive_sync(epoch, batch.header.name, batch.raw, NOW + 100)
+        .unwrap();
+    assert_eq!(
+        installed
+            .archive()
+            .into_iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["unlisted"]
+    );
+    assert!(origin.sync_advance_clear().unwrap().is_none());
+    let db = rusqlite::Connection::open(path).unwrap();
+    assert!(
+        !db.query_row("SELECT EXISTS(SELECT 1 FROM sync_clear_cursor)", [], |r| {
+            r.get::<_, bool>(0)
+        })
+        .unwrap()
+    );
+}

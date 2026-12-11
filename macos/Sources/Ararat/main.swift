@@ -1510,7 +1510,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let enableInitialShortcut = Bundle.main.bundleIdentifier != "net.iodine2.ararat.preview"
       try running.queue.sync {
         // Without the persisted workspace, restoration would lose its spaces and the registry that protects deleted profiles.
-        running.store = try running.store ?? WorkspaceStore.openBrowser(
+        running.store = try running.store ?? running.openRegularStore(
           path: path, enableInitialShortcut: enableInitialShortcut)
       }
       if session == nil { deletion.reconcileAtStartup(reportRegistryError: report) }
@@ -3325,9 +3325,31 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func confirmClearArchive() {
-    guard Self.archiveActionsEnabled(self), archiveConfirmation == nil, let alert = Self.archiveDeleteAlert() else { return }
-    confirmArchiveDelete(alert) { [weak self] in
-      self?.workspace?.clearArchive { [weak self] result in self?.showArchiveDeleteResult(result) }
+    guard Self.archiveActionsEnabled(self), archiveConfirmation == nil, let workspace else { return }
+    workspace.previewClearArchive { [weak self] result in
+      guard let self, self.archiveConfirmation == nil, let alert = Self.archiveDeleteAlert() else { return }
+      switch result {
+      case .failure(let error): self.showArchiveDeleteResult(.failure(error))
+      case .success(let items):
+        if let items {
+          guard !items.isEmpty else { return }
+          let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
+          scroll.hasVerticalScroller = true
+          let list = NSTextView(frame: scroll.bounds)
+          list.isEditable = false
+          list.string = items.map(\.label).joined(separator: "\n")
+          scroll.documentView = list
+          alert.accessoryView = scroll
+          alert.informativeText = "The \(items.count) items shown here will be deleted."
+          self.confirmArchiveDelete(alert) { [weak self] in
+            self?.workspace?.clearArchive(items: items) { [weak self] in self?.showArchiveDeleteResult($0) }
+          }
+        } else {
+          self.confirmArchiveDelete(alert) { [weak self] in
+            self?.workspace?.clearArchive { [weak self] in self?.showArchiveDeleteResult($0) }
+          }
+        }
+      }
     }
   }
 

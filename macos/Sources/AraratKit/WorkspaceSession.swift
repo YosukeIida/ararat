@@ -8,6 +8,8 @@ public final class WorkspaceSession: @unchecked Sendable {
     }
     public let queue = DispatchQueue(label: "Ararat.workspace")
     public var store: WorkspaceStore?
+    private let syncQueue = DispatchQueue(label: "Ararat.sync")
+    private var syncPlatform: SyncPlatformAdapter?
     public var purgeHistory: ((String, String, UInt64, @escaping (Bool) -> Void) -> Void)?
     public var finishCrashRecovery: (() -> Void)?
     public var restoringWindows: Set<String> = []
@@ -35,6 +37,26 @@ public final class WorkspaceSession: @unchecked Sendable {
     private var transferSerial: UInt64 = 0
 
     public init() {}
+
+    public func openRegularStore(path: String, enableInitialShortcut: Bool) throws -> WorkspaceStore {
+        let platform = SyncPlatformAdapter(path: path)
+        let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: enableInitialShortcut, platform: platform)
+        syncPlatform = platform
+        return store
+    }
+
+    public func sync(_ cycle: SyncCycle, window: String, completion: @escaping (Result<WorkspaceSnapshot, Error>) -> Void) {
+        queue.async {
+            guard let store = self.store, let platform = self.syncPlatform else {
+                DispatchQueue.main.async { completion(.failure(CoreError.Store(message: "Sync is unavailable."))) }
+                return
+            }
+            self.syncQueue.async {
+                let result = Result { try store.runSyncCycle(windowId: window, cycle: cycle, platform: platform) }
+                DispatchQueue.main.async { completion(result) }
+            }
+        }
+    }
 
     public func closeLiveTargets(_ targets: [LiveCloseTarget], report: (Error) -> Void) {
         precondition(Thread.isMainThread)

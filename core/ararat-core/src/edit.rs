@@ -706,6 +706,42 @@ impl Workspace {
         Ok(ops)
     }
 
+    pub(crate) fn recreate_sync_page(&mut self, mut page: crate::model::Item, windows: &[Id], now: u64) -> Result<Option<Vec<Op>>, EditError> {
+        let owner = page.profile_id;
+        let profile = self.placement_profile(&page);
+        let shown = windows.iter().find_map(|window| self.shown_space(window))
+            .and_then(|id| self.spaces.iter().find(|space| space.id == id)).map(|space| space.today.as_str());
+        let destination = self.fallback_today(&page, owner, profile.as_ref(), shown).or_else(|| {
+            if !owner.is_some_and(|id| self.retired_profiles.contains(&id)) { return None; }
+            self.spaces.iter().filter_map(|space| {
+                let id = self.logical_profile_id(space.profile.directory())?;
+                self.destination_space(&page, &space.today, Some(id), Some(&space.profile), true).map(|_| (id, space))
+            }).min_by_key(|(id, _)| *id).map(|(_, space)| space)
+        });
+        let Some(space) = destination else { return Ok(None); };
+        let space_id = space.id.clone();
+        let today = space.today.clone();
+        page.profile_id = self.logical_profile_id(space.profile.directory());
+        page.id = self.fresh_id();
+        let (order, mut ops) = self.item_order(&today, 0, &HashSet::new())?;
+        page.membership = crate::model::Membership { parent: Some(today), order, hlc: Default::default(), previous_parent: None };
+        page.lifecycle = Lifecycle::Open;
+        page.lifecycle_changed_at = now;
+        page.archive = None;
+        let new_id = page.id.clone();
+        ops.push(Op::Put(Record::Item(page)));
+        for window in windows {
+            let mut state = self.window_state(window);
+            state.shown_space = Some(space_id.clone());
+            state.select(Some(new_id.clone()));
+            state.changed_at = now;
+            ops.push(Op::Put(Record::Window(state)));
+        }
+        ops.push(Op::Put(Record::LastSelected { item: new_id, at: now }));
+        for op in &ops { self.apply(op); }
+        Ok(Some(ops))
+    }
+
     // The ⌘L commit: the current tab navigates to the edited URL.
     pub fn set_tab_url(&mut self, id: &str, url: &str) -> Result<Vec<Op>, EditError> {
         let mut item = self.items.get(id).filter(|i| matches!(i.kind, ItemKind::Tab { .. })
@@ -1765,8 +1801,7 @@ impl Workspace {
         self.commit_edit(vec![op])
     }
 
-    pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {
-        self.check_tree().map_err(EditError)?;
+    fn archive_selection_protection(&self) -> HashSet<Id> {
         let mut protected = HashSet::new();
         for id in self.windows.values().filter_map(|w| w.selected.as_ref()) {
             protected.insert(id.clone());
@@ -1774,6 +1809,35 @@ impl Workspace {
                 protected.extend(self.outline_entries(&split).into_iter().map(|(_, i, _)| i.id.clone()));
             }
         }
+        protected
+    }
+
+    pub(crate) fn derive_sync_archive(&self, now: u64, pending: &std::collections::BTreeSet<Id>) -> Result<Self, EditError> {
+        let mut view = self.clone();
+        view.repair_tree();
+        let protected = view.archive_selection_protection();
+        let mut expired = Vec::new();
+        for space in &view.spaces {
+            let threshold = view.archive_after.get(&space.profile).copied().unwrap_or_default().millis() / 60_000;
+            for (_, item, _) in view.outline_entries(&space.today) {
+                if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) ||
+                    protected.contains(&item.id) || view.ancestors(&item.id).any(|p| pending.contains(&p.id)) {
+                    continue;
+                }
+                let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).max()
+                    .copied().unwrap_or(item.lifecycle_changed_at) / 60_000;
+                if (now / 60_000).saturating_sub(last) > threshold {
+                    expired.push(item.id.clone());
+                }
+            }
+        }
+        view.archive_expired(expired, now)?;
+        Ok(view)
+    }
+
+    pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {
+        self.check_tree().map_err(EditError)?;
+        let protected = self.archive_selection_protection();
         let mut expired = Vec::new();
         let mut ops = Vec::new();
         for space in &self.spaces {
@@ -1793,16 +1857,22 @@ impl Workspace {
         if ops.is_empty() && expired.is_empty() { return Ok(ops); }
         let mut next = self.clone();
         for op in &ops { next.apply(op); }
+        ops.extend(next.archive_expired(expired, self.lifecycle_time())?);
+        *self = next;
+        Ok(ops)
+    }
+
+    fn archive_expired(&mut self, expired: Vec<Id>, now: u64) -> Result<Vec<Op>, EditError> {
+        let mut ops = Vec::new();
         let expired_set: HashSet<_> = expired.iter().cloned().collect();
         let mut done = HashSet::new();
         for id in expired {
-            let group = next.outermost_split(&id).filter(|split| next.outline_entries(split).iter()
-                .filter(|(_, item, _)| matches!(item.kind, ItemKind::Tab { .. }) && !next.is_archived(&item.id))
+            let group = self.outermost_split(&id).filter(|split| self.outline_entries(split).iter()
+                .filter(|(_, item, _)| matches!(item.kind, ItemKind::Tab { .. }) && !self.is_archived(&item.id))
                 .all(|(_, item, _)| expired_set.contains(&item.id)));
             let target = group.unwrap_or(id);
-            if done.insert(target.clone()) { ops.extend(next.finish_item(&target, true, next.lifecycle_time())?); }
+            if done.insert(target.clone()) { ops.extend(self.finish_item(&target, true, now)?); }
         }
-        *self = next;
         Ok(ops)
     }
 }

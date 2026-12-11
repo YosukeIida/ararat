@@ -462,6 +462,7 @@ pub struct Edit {
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
     pub fields: Vec<String>,
+    pub(super) stamp: Option<super::clock::Stamp>,
 }
 
 impl Edit {
@@ -493,6 +494,7 @@ impl Edit {
             before,
             after,
             fields,
+            stamp: None,
         })
     }
 
@@ -502,7 +504,7 @@ impl Edit {
         clock: Clock,
         current: Option<&[u8]>,
     ) -> Result<Operation> {
-        let mut body = self.after.clone();
+        let mut body = self.reapply(current)?;
         if let Some(raw) = &body
             && let Some(Body::Item(mut item)) = parse(&self.key, raw)?
         {
@@ -532,6 +534,56 @@ impl Edit {
             verb,
             body,
         })
+    }
+
+    pub(super) fn reapply(&self, current: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+        let (Some(old), Some(new), Some(current)) =
+            (self.before.as_deref(), self.after.as_deref(), current)
+        else {
+            return Ok(self.after.clone());
+        };
+        if self.fields.is_empty() || old == current {
+            return Ok(self.after.clone());
+        }
+        fn overlay(
+            old: &serde_json::Value,
+            new: &serde_json::Value,
+            current: &mut serde_json::Value,
+        ) {
+            match (old.as_object(), new.as_object(), current.as_object_mut()) {
+                (Some(old), Some(new), Some(current)) => {
+                    for field in old.keys().filter(|field| !new.contains_key(*field)) {
+                        current.remove(field);
+                    }
+                    for (field, value) in new {
+                        let Some(prior) = old.get(field) else {
+                            current.insert(field.clone(), value.clone());
+                            continue;
+                        };
+                        if prior == value {
+                            continue;
+                        }
+                        if field != "membership"
+                            && let Some(current) = current.get_mut(field)
+                        {
+                            overlay(prior, value, current);
+                        } else {
+                            current.insert(field.clone(), value.clone());
+                        }
+                    }
+                }
+                _ => *current = new.clone(),
+            }
+        }
+        let previous = serde_json::from_slice(old)?;
+        let desired = serde_json::from_slice(new)?;
+        let mut result = serde_json::from_slice(current)?;
+        overlay(&previous, &desired, &mut result);
+        let body = serde_json::to_vec(&result)?;
+        Ok(Some(match parse(&self.key, &body)? {
+            Some(typed) => serde_json::to_vec(&typed)?,
+            None => body,
+        }))
     }
 }
 

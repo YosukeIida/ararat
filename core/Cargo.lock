@@ -60,6 +60,7 @@ dependencies = [
  "ararat-core",
  "rusqlite",
  "uniffi",
+ "zeroize",
 ]
 
 [[package]]

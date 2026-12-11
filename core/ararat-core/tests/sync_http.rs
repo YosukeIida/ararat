@@ -7,10 +7,12 @@ use std::{
 };
 
 use ararat_core::{
-    storage::Store,
+    storage::{Store, StoreError},
     sync::{
+        catchup::CatchUp,
         crypto::{Epoch, derive, digest, public_key, sign, verify},
         snapshot::{self, Snapshot},
+        transport::{Client as SyncClient, Request, Response, Transport},
         wire::*,
     },
 };
@@ -25,6 +27,28 @@ use sync_support::*;
 const OPERATOR: [u8; 32] = [66; 32];
 const RECOVERY: [u8; 32] = [47; 32];
 const LOOPBACK: &str = "http://127.0.0.1:8787";
+
+struct CurlTransport<'a>(&'a str);
+
+impl Transport for CurlTransport<'_> {
+    fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        let route = request.url.strip_prefix(self.0).unwrap();
+        let headers: Vec<_> = request
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.clone()))
+            .collect();
+        let (status, body) = http(
+            self.0,
+            route,
+            request.method.as_str(),
+            &headers,
+            &request.body,
+        );
+        assert!(body.len() <= request.response_limit);
+        Ok(Response { status, body })
+    }
+}
 
 fn tuple<const N: usize>(value: &Value) -> &[Value; N] {
     value.as_array().unwrap().as_slice().try_into().unwrap()
@@ -469,6 +493,34 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     );
     let downloaded = successful(client.request("GET", &blob, &[], Some(1), 13, true));
     assert_eq!(downloaded, sent.raw);
+    let transport = CurlTransport(client.origin);
+    let relay_clock = || Ok(client.timestamp);
+    let sync = SyncClient::new(
+        &transport,
+        client.origin,
+        GROUP,
+        expected_generation,
+        Zeroizing::new(A),
+    )
+    .unwrap()
+    .with_relay_clock(&relay_clock);
+    assert!(sync.time().unwrap().abs_diff(client.timestamp) < 30);
+    let bootstrapped = sync.bootstrap(0, &public_key(&operator)).unwrap();
+    assert_eq!(bootstrapped.tip, epoch.roster_tip());
+    assert_eq!(bootstrapped.revisions.len(), 1);
+    origin.sync_mark_sent(sent.header.name).unwrap();
+    sync.append(&sent, 0).unwrap();
+    let staged = CatchUp {
+        epoch: &epoch,
+        previous: None,
+        read_seed: &client.relay_seed,
+        relay_millis: millis,
+        recovery_approval: None,
+    }
+    .fetch(&sync, origin.independent_pins().unwrap().unwrap(), true)
+    .unwrap();
+    origin.install_sync(epoch, staged, millis).unwrap();
+    assert_eq!(origin.sync_pending().unwrap().sealed, 0);
     peer.receive_sync(peer_epoch, sent.header.name, downloaded, millis)
         .unwrap();
     assert_eq!(peer.sync_pending().unwrap().queued, 0);

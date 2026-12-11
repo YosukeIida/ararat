@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, convert::Infallible};
+use std::{convert::Infallible, sync::Arc};
 
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
@@ -14,7 +14,11 @@ use hpke::{
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-use super::{Result, invalid, wire::*};
+use super::{
+    Result, invalid,
+    roster::{Revision, Roster},
+    wire::*,
+};
 
 pub fn digest(input: &[u8]) -> Digest {
     Sha256::digest(input).into()
@@ -48,48 +52,37 @@ pub fn derive(secret: &[u8; 32], salt: &[u8], info: Value) -> Zeroizing<[u8; 32]
     key
 }
 
-pub struct Epoch {
+pub fn epoch_key(
+    secret: &[u8; 32],
     group: Group,
-    generation: Group,
     epoch: u64,
-    base: Digest,
-    revisions: Vec<BTreeMap<Device, Member>>,
-    handoffs: BTreeMap<Device, (HandoffScope, Digest)>,
+    purpose: &str,
+) -> Zeroizing<[u8; 32]> {
+    derive(
+        secret,
+        b"ararat-sync/v1/epoch",
+        array([text(purpose), bytes(group), uint(epoch)]),
+    )
+}
+
+pub struct Epoch {
+    roster: Arc<Roster>,
+    revision: u64,
+    pub(super) keys: BlobKeys,
+}
+
+pub(super) struct BlobKeys {
     content: Zeroizing<[u8; 32]>,
     names: Zeroizing<[u8; 32]>,
-    roster_tip: Digest,
-    genesis_hash: Digest,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Member {
-    sign: Device,
-    seal: Device,
-}
-
-fn members(value: &Value) -> Result<BTreeMap<Device, Member>> {
-    let entries = list(value)?;
-    if entries.is_empty() || entries.len() > MAX_MEMBERS {
-        return Err(invalid("Invalid roster member count"));
-    }
-    let mut result = BTreeMap::new();
-    for entry in entries {
-        let [id, sign, seal] = tuple(entry)?;
-        let (id, sign, seal) = (fixed(id)?, fixed(sign)?, fixed(seal)?);
-        if id != digest(&sign)
-            || result
-                .last_key_value()
-                .is_some_and(|(previous, _)| previous >= &id)
-        {
-            return Err(invalid("Invalid roster member order or identity"));
+impl BlobKeys {
+    pub(super) fn new(secret: &[u8; 32], group: Group, epoch: u64) -> Self {
+        Self {
+            content: epoch_key(secret, group, epoch, "content"),
+            names: epoch_key(secret, group, epoch, "name"),
         }
-        VerifyingKey::from_bytes(&sign)
-            .ok()
-            .filter(|key| !key.is_weak())
-            .ok_or_else(|| invalid("Invalid member signing key"))?;
-        result.insert(id, Member { sign, seal });
     }
-    Ok(result)
 }
 
 impl Epoch {
@@ -100,200 +93,79 @@ impl Epoch {
         genesis: Device,
         secret: &[u8; 32],
     ) -> Result<Self> {
-        if entries.is_empty() || entries.len() > 512 {
-            return Err(invalid("Invalid roster revision count"));
-        }
-        let content = derive(
-            secret,
-            b"ararat-sync/v1/epoch",
-            array([text("content"), bytes(group), uint(1)]),
-        );
-        let names = derive(
-            secret,
-            b"ararat-sync/v1/epoch",
-            array([text("name"), bytes(group), uint(1)]),
-        );
-        let relay = derive(
-            secret,
-            b"ararat-sync/v1/epoch",
-            array([text("relay"), bytes(group), uint(1)]),
-        );
-        let mut base = None;
-        let mut previous = None;
-        let mut stable_fields = None;
-        let mut revisions: Vec<BTreeMap<Device, Member>> = Vec::new();
-        let mut handoffs = BTreeMap::new();
-        for (i, encoded) in entries.iter().enumerate() {
-            let entry = decode(encoded, CHUNK_LIMIT)?;
-            let [statement, signer, signature] = tuple(&entry)?;
-            let [
-                v,
-                g,
-                generation_value,
-                epoch,
-                rev,
-                prior,
-                action,
-                rows,
-                locator,
-                epoch_read,
-                recovery_read,
-                recovery_admit,
-                capsule,
-                boxes,
-                epoch_base,
-                admission,
-                recovery,
-            ] = tuple(statement)?;
-            version(v)?;
-            let revision = i as u64 + 1;
-            if fixed::<16>(g)? != group
-                || fixed::<16>(generation_value)? != generation
-                || number(epoch)? != 1
-                || number(rev)? != revision
-                || maybe_fixed(prior)? != previous
-                || !recovery.is_null()
-                || fixed::<32>(epoch_read)? != public_key(&relay)
-            {
-                return Err(invalid("Roster scope or predecessor mismatch"));
-            }
-            let fields = [
-                fixed::<32>(locator)?,
-                fixed(recovery_read)?,
-                fixed(recovery_admit)?,
-                fixed(capsule)?,
-            ];
-            let [manifest, cutoff] = tuple(epoch_base)?;
-            let manifest = fixed(manifest)?;
-            if !heads(cutoff)?.is_empty()
-                || base.is_some_and(|prior| prior != manifest)
-                || stable_fields.is_some_and(|prior| prior != fields)
-            {
-                return Err(invalid("Unexpected epoch-base or recovery change"));
-            }
-            base = Some(manifest);
-            stable_fields = Some(fields);
-            let [role, signer_id] = tuple(signer)?;
-            let signer_id = fixed(signer_id)?;
-            let next = members(rows)?;
-            let signer_key = if let Some(current) = revisions.last() {
-                if string(action)? != "add"
-                    || next.len() != current.len() + 1
-                    || current
-                        .iter()
-                        .any(|(id, member)| next.get(id) != Some(member))
-                {
-                    return Err(invalid("Invalid add-only roster delta"));
-                }
-                let [candidate, rendezvous, proof] = tuple(admission)?;
-                let candidate_id = fixed(candidate)?;
-                let candidate_key = next
-                    .get(&candidate_id)
-                    .filter(|_| !current.contains_key(&candidate_id))
-                    .ok_or_else(|| invalid("Unknown admission candidate"))?;
-                let rendezvous = maybe_fixed::<16>(rendezvous)?;
-                let [box_entry] = tuple(boxes)?;
-                let [address, box_hash] = tuple(box_entry)?;
-                if fixed::<32>(address)? != candidate_id {
-                    return Err(invalid("Handoff address mismatch"));
-                }
-                let prior_roster =
-                    previous.ok_or_else(|| invalid("Missing admission predecessor"))?;
-                handoffs.insert(
-                    candidate_id,
-                    (
-                        HandoffScope {
-                            group,
-                            epoch: 1,
-                            revision,
-                            device: candidate_id,
-                            prior_roster,
-                            recipient: candidate_key.seal,
-                        },
-                        fixed::<32>(box_hash)?,
-                    ),
-                );
-                verify(
-                    &candidate_key.sign,
-                    &array([
-                        text("ararat-sync/v1/admit"),
-                        bytes(group),
-                        optional(previous),
-                        uint(revision),
-                        optional(rendezvous),
-                        bytes(candidate_id),
-                        bytes(candidate_key.sign),
-                        bytes(candidate_key.seal),
-                    ]),
-                    &fixed(proof)?,
-                )?;
-                match string(role)? {
-                    "device" if rendezvous.is_some() => current
-                        .get(&signer_id)
-                        .map(|member| member.sign)
-                        .ok_or_else(|| invalid("Roster signer is not active"))?,
-                    "recovery" if rendezvous.is_none() && signer_id == fields[2] => signer_id,
-                    _ => return Err(invalid("Invalid admission signer")),
-                }
-            } else {
-                if string(action)? != "create"
-                    || string(role)? != "device"
-                    || signer_id != digest(&genesis)
-                    || next.len() != 1
-                    || next.get(&signer_id).is_none_or(|m| m.sign != genesis)
-                    || !admission.is_null()
-                    || !list(boxes)?.is_empty()
-                {
-                    return Err(invalid("Invalid signed genesis"));
-                }
-                genesis
-            };
-            verify(
-                &signer_key,
-                &array([
-                    text("ararat-sync/v1/roster"),
-                    statement.clone(),
-                    signer.clone(),
-                ]),
-                &fixed(signature)?,
-            )?;
-            previous = Some(digest(encoded));
-            revisions.push(next);
+        let roster = Arc::new(Roster::verify(entries, group, generation, genesis)?);
+        let epoch = roster.tip().epoch;
+        Self::from_roster(roster, epoch, secret)
+    }
+
+    pub fn from_roster(roster: Arc<Roster>, epoch: u64, secret: &[u8; 32]) -> Result<Self> {
+        let index = roster
+            .revisions
+            .iter()
+            .rposition(|r| r.epoch == epoch)
+            .ok_or_else(|| invalid("Epoch is missing from the verified roster"))?;
+        let relay = epoch_key(secret, roster.group, epoch, "relay");
+        if public_key(&relay) != roster.read_key(&roster.revisions[index]) {
+            return Err(invalid(
+                "Epoch secret does not match the verified relay key",
+            ));
         }
         Ok(Self {
-            group,
-            generation,
-            epoch: 1,
-            base: base.ok_or_else(|| invalid("Missing signed genesis"))?,
-            revisions,
-            handoffs,
-            content,
-            names,
-            roster_tip: previous.unwrap(),
-            genesis_hash: digest(&entries[0]),
+            keys: BlobKeys::new(secret, roster.group, epoch),
+            roster,
+            revision: index as u64 + 1,
         })
     }
 
     pub fn group(&self) -> Group {
-        self.group
+        self.roster.group
     }
     pub fn generation(&self) -> Group {
-        self.generation
+        self.roster.generation
     }
     pub fn epoch(&self) -> u64 {
-        self.epoch
+        self.current().epoch
     }
     pub fn base(&self) -> Digest {
-        self.base
+        self.current().base
     }
     pub fn roster_tip(&self) -> Digest {
-        self.roster_tip
+        self.current().hash
     }
     pub fn genesis_hash(&self) -> Digest {
-        self.genesis_hash
+        self.roster.revisions[0].hash
     }
     pub fn revision(&self) -> u64 {
-        self.revisions.len() as u64
+        self.revision
+    }
+    pub fn cutoff(&self) -> &[Head] {
+        &self.current().cutoff
+    }
+    pub fn roster(&self) -> &Roster {
+        &self.roster
+    }
+
+    fn current(&self) -> &Revision {
+        &self.roster.revisions[self.revision as usize - 1]
+    }
+
+    pub(super) fn epoch_base_revision(&self) -> (u64, &Revision) {
+        self.roster
+            .revisions
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.epoch == self.epoch())
+            .map(|(index, r)| (index as u64 + 1, r))
+            .expect("verified epoch contains its base")
+    }
+
+    pub(super) fn roster_revision(&self, hash: &Digest) -> Option<u64> {
+        self.roster
+            .revisions
+            .iter()
+            .take(self.revision as usize)
+            .position(|r| &r.hash == hash)
+            .map(|index| index as u64 + 1)
     }
 
     pub fn open_roster_handoff(
@@ -302,69 +174,79 @@ impl Epoch {
         secret: &[u8; 32],
         raw: &[u8],
     ) -> Result<Zeroizing<[[u8; 32]; 3]>> {
-        let (scope, expected_digest) = self
-            .handoffs
-            .get(device)
-            .ok_or_else(|| invalid("No signed handoff for this recipient"))?;
-        let opened = open_handoff(*scope, secret, raw, expected_digest)?;
-        let genesis = self.revisions[0]
-            .values()
-            .next()
-            .expect("verified genesis has one author");
-        if opened[2] != genesis.sign {
-            return Err(invalid("Handoff does not name the pinned genesis key"));
-        }
-        Ok(opened)
+        self.roster.open_handoff(self.epoch(), device, secret, raw)
     }
+
     pub(super) fn key(&self, revision: u64, device: &Device) -> Result<Device> {
-        let index = revision
-            .checked_sub(1)
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| invalid("Invalid roster revision"))?;
-        self.revisions
-            .get(index)
-            .and_then(|roster| roster.get(device))
-            .map(|m| m.sign)
-            .filter(|_| {
-                self.revisions
-                    .last()
-                    .is_some_and(|roster| roster.contains_key(device))
-            })
+        if revision > self.revision {
+            return Err(invalid("Blob names a future roster revision"));
+        }
+        self.roster
+            .revision(revision)?
+            .members
+            .get(device)
+            .map(|member| member.sign)
             .ok_or_else(|| invalid("Blob author not authorized by the roster"))
     }
 
-    fn name(&self, header: &Header) -> Digest {
-        let mut mac =
-            <Hmac<Sha256> as Mac>::new_from_slice(&*self.names).expect("32-byte HMAC key");
-        mac.update(&encode(&header.name_input()));
-        mac.finalize().into_bytes().into()
+    pub(super) fn latest_key(&self, device: &Device) -> Result<Device> {
+        self.key(self.revision, device)
     }
 
-    pub fn seal(&self, mut header: Header, payload: &[u8], seed: &[u8; 32]) -> Result<Sealed> {
-        let key = self.key(header.revision, &header.device)?;
+    pub(super) fn retired_head(&self, device: &Device) -> Option<Option<Head>> {
+        self.roster
+            .revisions
+            .iter()
+            .take(self.revision as usize)
+            .filter(|r| r.epoch == self.epoch())
+            .find_map(|r| {
+                r.replacement
+                    .filter(|(id, _)| id == device)
+                    .map(|(_, head)| head)
+            })
+    }
+
+    pub(super) fn header_key(&self, header: &Header) -> Result<Device> {
+        let revision = self.roster.revision(header.revision)?;
+        if revision.epoch == header.epoch {
+            return self.key(header.revision, &header.device);
+        }
+        let (base_revision, base) = self.epoch_base_revision();
+        if matches!(header.coordinate, Coordinate::Chunk { .. })
+            && header.revision + 1 == base_revision
+            && header.device == base.author
+        {
+            return self.key(base_revision, &header.device);
+        }
+        Err(invalid(
+            "Blob authorizing revision belongs to another epoch",
+        ))
+    }
+
+    pub(super) fn check_sealed_head(&self, header: &Header, chain: Digest) -> Result<()> {
+        if let Coordinate::Log(seq) = header.coordinate
+            && let Some(final_head) = self.retired_head(&header.device)
+            && final_head.is_none_or(|final_head| {
+                seq > final_head.dot.seq || seq == final_head.dot.seq && chain != final_head.digest
+            })
+        {
+            return Err(invalid("Log exceeds the signed replacement final head"));
+        }
+        Ok(())
+    }
+
+    pub fn seal(&self, header: Header, payload: &[u8], seed: &[u8; 32]) -> Result<Sealed> {
+        let key = self.header_key(&header)?;
+        self.latest_key(&header.device)?;
         if key != public_key(seed) {
             return Err(invalid("Blob signing key mismatch"));
         }
         self.check_header(&header)?;
-        let padded = pad(payload, header.coordinate.limit())?;
-        let nonce = random::<24>()?;
-        header.name = self.name(&header);
-        let header_value = header.value();
-        let sealed = encrypt(&self.content, &nonce, &padded, &encode(&header_value))?;
-        let sealed_hash = digest(&sealed);
-        let signature = sign(seed, &signature_input(&header_value, nonce, sealed_hash));
-        let chain = chain_digest(&header_value, nonce, sealed_hash, signature);
-        let raw = encode(&array([
-            header_value,
-            bytes(nonce),
-            bytes(sealed),
-            bytes(signature),
-        ]));
-        Ok(Sealed { header, chain, raw })
+        self.keys.seal(header, payload, seed)
     }
 
     fn check_header(&self, header: &Header) -> Result<()> {
-        if header.group != self.group || header.epoch != self.epoch {
+        if header.group != self.group() || header.epoch != self.epoch() {
             return Err(invalid("Blob outside authorized group or epoch"));
         }
         Header::parse(&header.value())?;
@@ -390,23 +272,89 @@ impl Epoch {
         }
         let sealed_hash = digest(sealed);
         verify(
-            &self.key(header.revision, &header.device)?,
+            &self.header_key(&header)?,
             &signature_input(header_value, nonce, sealed_hash),
             &signature,
         )?;
-        if &header.name != expected_name || header.name != self.name(&header) {
+        if &header.name != expected_name || header.name != self.keys.name(&header) {
             return Err(invalid("Blob name mismatch"));
         }
         if header_version != 1 {
             return Err(invalid("Unsupported sync envelope version"));
         }
-        let padded = decrypt(&self.content, &nonce, sealed, &encode(header_value))?;
+        let chain = chain_digest(header_value, nonce, sealed_hash, signature);
+        self.check_sealed_head(&header, chain)?;
+        let padded = decrypt(&self.keys.content, &nonce, sealed, &encode(header_value))?;
         let payload = unpad(&padded)?.to_vec();
         Ok(Opened {
             header,
             payload,
-            chain: chain_digest(header_value, nonce, sealed_hash, signature),
+            chain,
         })
+    }
+
+    pub(super) fn detached(&self, raw: &[u8]) -> Result<(Header, Head)> {
+        let value = decode(raw, 512)?;
+        let [header, nonce, ciphertext, signature] = tuple(&value)?;
+        let nonce = fixed(nonce)?;
+        let ciphertext = fixed(ciphertext)?;
+        let signature = fixed(signature)?;
+        let scope = Header::parse(header)?;
+        self.check_header(&scope)?;
+        let Coordinate::Log(seq) = scope.coordinate else {
+            return Err(invalid("Detached link is not a log"));
+        };
+        if self.keys.name(&scope) != scope.name {
+            return Err(invalid("Detached link has an invalid name"));
+        }
+        verify(
+            &self.header_key(&scope)?,
+            &signature_input(header, nonce, ciphertext),
+            &signature,
+        )?;
+        let digest = chain_digest(header, nonce, ciphertext, signature);
+        self.check_sealed_head(&scope, digest)?;
+        let head = Head {
+            dot: Dot {
+                epoch: scope.epoch,
+                device: scope.device,
+                seq,
+            },
+            digest,
+        };
+        Ok((scope, head))
+    }
+}
+
+impl BlobKeys {
+    fn name(&self, header: &Header) -> Digest {
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(&*self.names).expect("32-byte HMAC key");
+        mac.update(&encode(&header.name_input()));
+        mac.finalize().into_bytes().into()
+    }
+
+    pub(super) fn seal(
+        &self,
+        mut header: Header,
+        payload: &[u8],
+        seed: &[u8; 32],
+    ) -> Result<Sealed> {
+        let padded = pad(payload, header.coordinate.limit())?;
+        let nonce = random::<24>()?;
+        header.name = self.name(&header);
+        let header_value = header.value();
+        let sealed = encrypt(&self.content, &nonce, &padded, &encode(&header_value))?;
+        let sealed_hash = digest(&sealed);
+        let signature = sign(seed, &signature_input(&header_value, nonce, sealed_hash));
+        let chain = chain_digest(&header_value, nonce, sealed_hash, signature);
+        let raw = encode(&array([
+            header_value,
+            bytes(nonce),
+            bytes(sealed),
+            bytes(signature),
+        ]));
+        Ok(Sealed { header, chain, raw })
     }
 }
 
@@ -415,6 +363,23 @@ pub struct Sealed {
     pub header: Header,
     pub chain: Digest,
     pub raw: Vec<u8>,
+}
+
+impl Sealed {
+    pub(super) fn stored(raw: Vec<u8>) -> Result<Self> {
+        let value = decode(&raw, LOG_LIMIT + 512)?;
+        let [header, nonce, sealed, signature] = tuple(&value)?;
+        Ok(Self {
+            header: Header::parse(header)?,
+            chain: chain_digest(
+                header,
+                fixed(nonce)?,
+                digest(binary(sealed)?),
+                fixed(signature)?,
+            ),
+            raw,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -482,7 +447,7 @@ fn decrypt(key: &[u8; 32], nonce: &[u8; 24], msg: &[u8], aad: &[u8]) -> Result<Z
         .map_err(|_| invalid("Sync authentication failed"))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct HandoffScope {
     pub group: Group,
     pub epoch: u64,
