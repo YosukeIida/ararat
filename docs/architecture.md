@@ -328,6 +328,8 @@ Tag Preview releases on `develop`. For a Stable release, design merges `develop`
 
 Pass `--notes-file <file>` to `macos/scripts/release.sh` to append release notes to the installation instructions. The script keeps release files in the worktree's `.scratch/` and prints the output directory.
 
+Releases are signed with the owner's Developer ID Application certificate and notarized (owner decision, 2026-12-11). `macos/scripts/bundle-app.sh` signs inside out with hardened runtime when `ARARAT_SIGNING_IDENTITY` names that certificate or its SHA-1, and checks each part against the certificate's leaf hash. It embeds the Developer ID provisioning profile `~/.config/ararat/signing/<bundle ID>.provisionprofile` (`ARARAT_PROFILE_DIR` overrides the directory) and gives only the app executable `com.apple.application-identifier`, `com.apple.developer.team-identifier` and the keychain group `<team>.<bundle ID>.sync`. Helpers keep their engine entitlements. The script stops when the profile's team or app ID differs or the profile does not allow the keychain group. Without `ARARAT_SIGNING_IDENTITY` the bundle stays ad-hoc signed, so builders without the certificate can still bundle; `--release` requires it. `release.sh` then notarizes and staples the app with `macos/scripts/notarize.sh --keychain-profile "${ARARAT_NOTARY_PROFILE:-ararat-notary}"` before zipping it. The certificate, profiles and notarization credentials live only in the owner's login keychain and `~/.config/ararat/signing/`, never in the repository. Signing scripts never change the default keychain or the keychain search list.
+
 ## 13. Development process
 
 See `AGENTS.md`.

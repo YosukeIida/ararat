@@ -20,8 +20,9 @@ Preview の Settings からインポートする。
 Stable は **Latest** が付いたリリースから取得できる。Stable に入る前の変更を
 試す場合は、**Pre-release** が付いた Preview を選ぶ。[GitHub Releases](https://github.com/YosukeIida/ararat/releases)
 
-ZIP を展開し、アプリを `/Applications` に移動する。ad-hoc 署名ビルドは
-Apple の公証を受けていないため、Gatekeeper が起動をブロックする。ターミナルで
+ZIP を展開し、アプリを `/Applications` に移動する。リリースは Developer ID で
+署名され、Apple の公証を受けているため、追加の手順なしで起動できる。
+ad-hoc 署名の古いリリースは Gatekeeper が起動をブロックするため、ターミナルで
 隔離属性を削除する。
 
 ```sh

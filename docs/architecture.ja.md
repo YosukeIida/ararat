@@ -329,6 +329,8 @@ Preview のタグは `develop` に付ける。Stable をリリースするとき
 
 `macos/scripts/release.sh`に`--notes-file <file>`を渡すと，インストール手順の後にそのリリースの変更点を追記できる．スクリプトはリリース用のファイルをworktreeの`.scratch/`に保存し，出力先を表示する．
 
+リリースは，オーナーのDeveloper ID Application証明書で署名し，公証を受ける（オーナーの決定，2026-12-11）．`ARARAT_SIGNING_IDENTITY`にその証明書の名前かSHA-1を設定すると，`macos/scripts/bundle-app.sh`はhardened runtimeを付けて内側から順に署名し，各部品の署名を証明書のリーフのハッシュと照合する．Developer IDのprovisioning profile `~/.config/ararat/signing/<bundle ID>.provisionprofile`（ディレクトリは`ARARAT_PROFILE_DIR`で変更できる）を埋め込み，アプリの実行ファイルにだけ`com.apple.application-identifier`，`com.apple.developer.team-identifier`，キーチェーンのグループ`<team>.<bundle ID>.sync`を付ける．ヘルパーはエンジンのentitlementのままとする．profileのチームやApp IDが一致しない場合と，profileがキーチェーンのグループを許可しない場合は，スクリプトが停止する．`ARARAT_SIGNING_IDENTITY`が無ければバンドルはad-hoc署名のままとなり，証明書を持たないビルド者もバンドルを作れる．`--release`ではこの変数が必須である．`release.sh`は続けて`macos/scripts/notarize.sh --keychain-profile "${ARARAT_NOTARY_PROFILE:-ararat-notary}"`で公証とstapleを行い，その後にzipを作る．証明書，profile，公証の認証情報は，オーナーのlogin keychainと`~/.config/ararat/signing/`にだけ置き，リポジトリには入れない．署名のスクリプトは，既定のキーチェーンとキーチェーンの検索リストを変更しない．
+
 ## 13. 開発プロセス
 
 `AGENTS.md` を参照する。

@@ -1,7 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-usage() { printf 'usage: release.sh <tag> [--engine <Chromium.app>] [--notes-file <file>] [--dry-run]\n'; }
+usage() {
+  printf 'usage: release.sh <tag> [--engine <Chromium.app>] [--notes-file <file>] [--dry-run]\n'
+  printf 'Set ARARAT_SIGNING_IDENTITY; ARARAT_NOTARY_PROFILE names the notarytool keychain profile (default: ararat-notary).\n'
+}
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
 [[ "${1:-}" == -h || "${1:-}" == --help ]] && { usage; exit 0; }
@@ -42,7 +45,7 @@ done
 
 release_flag=--latest
 [[ "$release_channel" != preview ]] || release_flag=--prerelease
-printf -v notes '%s channel. Unzip the download and move `%s.app` to Applications. This build is ad-hoc signed. In Terminal, run `xattr -dr com.apple.quarantine "/Applications/%s.app"`.\n' "$channel_name" "$app_name" "$app_name"
+printf -v notes '%s channel. Unzip the download and move `%s.app` to Applications. This build is signed with Developer ID and notarized by Apple.\n' "$channel_name" "$app_name"
 if [[ -n "$extra_notes" ]]; then
   printf -v notes '%s\n%s\n' "$notes" "$extra_notes"
 fi
@@ -51,6 +54,8 @@ if [[ "$dry_run" == 1 ]]; then
     "$app_name" "$bundle_id" "$archive_name" "$app_name" "$release_version" "$release_flag" "$notes"
 fi
 
+[[ -n "${ARARAT_SIGNING_IDENTITY:-}" ]] || die "set ARARAT_SIGNING_IDENTITY to the Developer ID Application identity"
+notarize=("$scripts/notarize.sh" --keychain-profile "${ARARAT_NOTARY_PROFILE:-ararat-notary}")
 engine="$(cd -- "$engine" && pwd -P)" || die "engine app directory does not exist"
 [[ -d "$engine/Contents/MacOS" ]] || die "no engine app: $engine"
 cd -- "$scripts/../.."
@@ -88,6 +93,13 @@ ARARAT_VERSION="$release_version" \
   ARARAT_BUILD_VERSION="$(date -u +%Y%m%d%H%M)" \
   ARARAT_CORRESPONDING_SOURCE_URL="https://github.com/$repo/releases/download/$tag/${source_archive##*/}" \
   "$scripts/bundle-app.sh" --release "$engine" "$out"
+notarize+=("$out/$app_name.app")
+if [[ "$dry_run" == 1 ]]; then
+  printf '%q ' "${notarize[@]}"
+  printf '\n'
+else
+  "${notarize[@]}"
+fi
 ditto -c -k --keepParent "$out/$app_name.app" "$zip"
 
 publish=(gh release create "$tag" "$zip" "$source_archive" "$source_archive.sha256"
