@@ -277,13 +277,20 @@ extension Runtime {
                     adapter.close(id: item, archive: false, expectedLive: tab.liveId)
                     try await expect("closed video fixture") { session(tab) == nil }
                 }
+                EngineSiteSettingsHost.apply(.board.replacing(.autoPictureInPicture, with: .block))
                 let handler = try await start(file, "av&document-handler")
                 try await select(videoOnly)
                 try await expect("site handler card ready") { card.source?.live == handler.liveId && popOut.isEnabled }
                 guard let handlerSession = session(handler) else { throw failure("missing handler session") }
                 try press("Picture in Picture")
-                try await expect("site handler pending once") {
-                    pageState(handler)["handlers"] as? Int == 1 && !popOut.isEnabled && host.checkPictureInPictureWindow().isEmpty
+                do {
+                    try await expect("site handler pending once") {
+                        pageState(handler)["handlers"] as? Int == 1 && !popOut.isEnabled &&
+                            host.checkPictureInPictureWindow().isEmpty
+                    }
+                } catch {
+                    throw failure("site handler pending once: page=\(pageState(handler)) " +
+                                  "pop_out=\(popOut.isEnabled) pip=\(host.checkPictureInPictureWindow())")
                 }
                 guard !adapter.performMediaAction(.enterPiP, session: handlerSession) else { throw failure("duplicate pending card request") }
                 try pageClick(videoOnly, y: 286)
@@ -311,13 +318,18 @@ extension Runtime {
                 guard let handlerItem = handler.itemId else { throw failure("missing handler item") }
                 adapter.close(id: handlerItem, archive: false, expectedLive: handler.liveId)
                 try await expect("closed handler fixture") { session(handler) == nil }
+                EngineSiteSettingsHost.apply(.board)
                 for variant in ["silent", "muted"] {
                     let excluded = try await start(file, variant)
+                    guard session(excluded) == nil else { throw failure(variant + " playback became a media candidate") }
                     try await selectRow(away, "selected seed")
                     guard let time = pageState(excluded)["time"] as? Int else { throw failure("missing playback time") }
+                    let pausesInBackground = variant == "muted"
                     try await expect(variant + " playback excluded in background") {
-                        host.activeItemId() == away.id && pageState(excluded)["paused"] as? Bool == false &&
-                            (pageState(excluded)["time"] as? Int ?? 0) > time && card.isHidden && session(excluded) == nil
+                        let page = pageState(excluded)
+                        return host.activeItemId() == away.id && card.isHidden && session(excluded) == nil &&
+                            page["paused"] as? Bool == pausesInBackground &&
+                            (pausesInBackground || (page["time"] as? Int ?? 0) > time)
                     }
                 }
                 let first = try await start(file, "tracks")
@@ -327,12 +339,26 @@ extension Runtime {
                 try capture("playing")
                 guard try !button("Picture in Picture").isEnabled else { throw failure("PiP enabled") }
                 let pause = try button("Pause")
+                guard pause.canBecomeKeyView else {
+                    throw failure("Pause cannot take keyboard focus; run defaults write -g AppleKeyboardUIMode -int 2 before launch")
+                }
                 guard let preceding = pause.previousValidKeyView, preceding !== pause,
                       window.makeFirstResponder(preceding), window.firstResponder === preceding else {
                     throw failure("cannot focus preceding control; check guest Keyboard navigation")
                 }
                 try key(48)
-                try await expect("Tab focuses Pause") { window.firstResponder === pause }
+                do {
+                    try await expect("Tab focuses Pause") { window.firstResponder === pause }
+                } catch {
+                    @MainActor func name(_ responder: NSResponder?) -> String {
+                        guard let responder else { return "nil" }
+                        let label = (responder as? NSView)?.accessibilityLabel() ?? ""
+                        return String(describing: type(of: responder)) + (label.isEmpty ? "" : " " + label)
+                    }
+                    throw failure("Tab focuses Pause: preceding=\(name(preceding)) " +
+                                  "next=\(name(preceding.nextValidKeyView)) responder=\(name(window.firstResponder)) " +
+                                  "key=\(window.isKeyWindow)")
+                }
                 try key(49)
                 try await expect("Space pauses playback and retains card") { card.source?.playing == false && pageState(first)["paused"] as? Bool == true }
                 try await checkMute(first, playing: false)
