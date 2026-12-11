@@ -1,0 +1,23 @@
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { defineConfig, type Plugin } from "vite";
+import { encode } from "./src/wire.ts";
+
+const loopback = "http://127.0.0.1:8787";
+const canonicalPath: Plugin = {
+  name: "sync-canonical-path",
+  enforce: "pre",
+  configureServer(server) {
+    server.middlewares.use((request, response, next) => {
+      const target = request.url ?? "";
+      const url = new URL(loopback + (target.startsWith("/") ? target : "/"));
+      if (target === url.pathname + url.search) return next();
+      response.writeHead(404, { "Content-Type": "application/cbor", "Cache-Control": "no-store" });
+      response.end(encode([404n, null]));
+    });
+  },
+};
+
+export default defineConfig(({ mode }) => ({
+  plugins: [canonicalPath, cloudflare({ persistState: false, remoteBindings: mode === "staging-probe" })],
+  server: { host: "127.0.0.1", port: 8787, strictPort: true },
+}));

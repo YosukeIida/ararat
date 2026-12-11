@@ -176,6 +176,8 @@ TLS at the fixed origin is required. Each proof signs `CBOR(["ararat-sync/v1/req
 
 Routes are under `/v1`. Success bodies use canonical CBOR. Log references use §4's chain digest. Other references use SHA-256 of the complete object unless stated otherwise.
 
+For device-authenticated requests, send `Ararat-Auth-Device`, `Ararat-Auth-Time`, `Ararat-Auth-Nonce`, and `Ararat-Auth-Device-Proof`. Send `Ararat-Auth-Epoch-Proof` when the route requires the epoch-read role. The epoch proof binds the same timestamp, nonce and body as the device proof. The timestamp is canonical unsigned decimal. The 32-byte device ID, 16-byte nonce and 64-byte signatures use unpadded base64url. Write the stream query in the order `device`, `after`, `limit`.
+
 | Method and path | Body or result | Authorization |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`. | Public TLS. |

@@ -1,0 +1,135 @@
+import { runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { expect, test } from "vitest";
+
+import endpointFixtures from "../../core/ararat-core/tests/fixtures/sync-v1/endpoints.json";
+import type { Env } from "../src/routes";
+import {
+  base64url, decode, encode, hash, now, u64key, validSignature,
+  type Bytes, type Value,
+} from "../src/wire";
+
+const config = env as unknown as Env;
+const fill = (length: number, byte: number) => new Uint8Array(length).fill(byte);
+const group = fill(16, 42);
+const seed = fill(32, 45);
+const epochSeed = fill(32, 11);
+
+function unhex(hex: string): Bytes {
+  return Uint8Array.from(hex.match(/../g) ?? [], pair => Number.parseInt(pair, 16));
+}
+
+test("the deterministic decoder preserves u64 and rejects noncanonical forms", () => {
+  const maximum = 0xffff_ffff_ffff_ffffn;
+  expect(encode(maximum)).toEqual(unhex("1bffffffffffffffff"));
+  expect(decode(encode(maximum))).toBe(maximum);
+  for (const bad of ["1817", "1900ff", "1a0000ffff", "1b00000000ffffffff", "9fff", "810000",
+    "63c08000", "c001", "2001", "fa00000000", "5a01000000", "8500"]) {
+    expect(() => decode(unhex(bad))).toThrow();
+  }
+  for (const { hex } of Object.values(endpointFixtures)) {
+    const bytes = unhex(hex);
+    expect(encode(decode(bytes))).toEqual(bytes);
+  }
+});
+
+test("the Ed25519 acceptance cases equal the Rust byte-vector test", async () => {
+  const key = ed25519.getPublicKey(seed);
+  const message = 3n;
+  const signature = ed25519.sign(encode(message), seed);
+  expect(await validSignature(key, message, signature)).toBe(true);
+  expect(await validSignature(key, 4n, signature)).toBe(false);
+  const weak = new Uint8Array(32);
+  weak[0] = 1;
+  const weakR = signature.slice();
+  weakR.set(weak);
+  expect(await validSignature(key, message, weakR)).toBe(false);
+  expect(await validSignature(weak, message, signature)).toBe(false);
+  const badS = signature.slice();
+  badS.fill(255, 32);
+  expect(await validSignature(key, message, badS)).toBe(false);
+});
+
+test("the Worker caps streamed bodies before handing requests to SQLite", async () => {
+  const signature = base64url(fill(64, 1));
+  const response = await SELF.fetch(config.ORIGIN + "/v1/groups", {
+    method: "POST",
+    headers: {
+      "Ararat-Auth-Device": base64url(fill(32, 1)),
+      "Ararat-Auth-Time": String(now()),
+      "Ararat-Auth-Nonce": base64url(fill(16, 1)),
+      "Ararat-Auth-Device-Proof": signature,
+    },
+    body: new ReadableStream<Bytes>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024));
+        controller.enqueue(Uint8Array.of(1));
+        controller.close();
+      },
+    }),
+  });
+  expect(response.status).toBe(413);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+});
+
+test("the Worker only serves canonical scoped reads and the SQLite read path writes zero rows", async () => {
+  const deviceKey = ed25519.getPublicKey(seed);
+  const epochKey = ed25519.getPublicKey(epochSeed);
+  const device = await hash(deviceKey);
+  const relay = config.RELAY.getByName(config.DEPLOYMENT_GENERATION);
+  const origin = config.ORIGIN;
+  const base = `/v1/groups/${base64url(group)}/epochs/1/blobs`;
+  const name = fill(32, 51);
+  const chain = fill(32, 52);
+  const after = (1n << 63n) + 1n;
+  const maximum = 0xffff_ffff_ffff_ffffn;
+  await runInDurableObject(relay, (_, { storage }) => {
+    const sql = storage.sql;
+    const placeholder = new Uint8Array().buffer;
+    sql.exec("INSERT INTO sync_group VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      group.buffer, device.buffer, deviceKey.buffer, epochKey.buffer, chain.buffer, chain.buffer,
+      placeholder, placeholder, placeholder, placeholder, placeholder);
+    for (const sequence of [after, maximum]) {
+      sql.exec("INSERT INTO log VALUES (?, ?, ?, ?, 0)", u64key(sequence).buffer, name.buffer, chain.buffer, placeholder);
+    }
+  });
+  const changes = () => runInDurableObject(relay, (_, { storage }) =>
+    storage.sql.exec<{ count: number }>("SELECT total_changes() AS count").one().count);
+  const before = await changes();
+
+  const query = `?device=${base64url(device)}&after=${after}&limit=1`;
+  const send = async (target: string, epochProof = true, signedTarget = target, time = now()) => {
+    const nonce = fill(16, 34);
+    const body = await hash(new Uint8Array());
+    const scope: Value[] = ["GET", origin, signedTarget, device, 1n, time, nonce, body];
+    const headers = new Headers({
+      "Ararat-Auth-Device": base64url(device),
+      "Ararat-Auth-Time": String(time),
+      "Ararat-Auth-Nonce": base64url(nonce),
+      "Ararat-Auth-Device-Proof": base64url(ed25519.sign(encode(["ararat-sync/v1/request", "device", ...scope]), seed)),
+    });
+    if (epochProof) {
+      headers.set("Ararat-Auth-Epoch-Proof",
+        base64url(ed25519.sign(encode(["ararat-sync/v1/request", "epoch-read", ...scope]), epochSeed)));
+    }
+    return SELF.fetch(origin + target, { headers });
+  };
+  const accepted = await send(base + query);
+  const link: Value = [maximum, name, chain];
+  expect(accepted.status).toBe(200);
+  expect(accepted.headers.get("Cache-Control")).toBe("no-store");
+  expect(decode(new Uint8Array(await accepted.arrayBuffer()))).toEqual([link, [link]]);
+  expect((await send(base + query)).status).toBe(200);
+  expect((await send(base + query, false)).status).toBe(401);
+  expect((await send(base + query, true, base)).status).toBe(401);
+  expect((await send(base + query, true, base + query, now() - 121n)).status).toBe(401);
+  expect((await send(base + query + "&limit=1")).status).toBe(400);
+  expect((await send(base + query.replace("limit=1", "limit=01"))).status).toBe(400);
+  expect((await send(base + query.replace("limit=1", "limit=33"))).status).toBe(400);
+  expect((await send(base + query.replace(String(after), String(maximum + 1n)))).status).toBe(400);
+  expect((await send(base.replace("/epochs/1/", "/epochs/01/") + query)).status).toBe(400);
+  expect((await send(base.replace("/blobs", "/%62lobs") + query)).status).toBe(404);
+  expect((await SELF.fetch(origin + "/v1/recovery/unknown")).status).toBe(401);
+  expect(await changes()).toBe(before);
+});

@@ -176,6 +176,8 @@ SQLiteトランザクション全体を，子孫とArchiveに表示するclosed�
 
 全ルートは `/v1` 配下に置く．成功時の本文は正準CBORとする．ログの参照には§4のチェーンダイジェストを使い，ほかは対象のバイト列全体のSHA-256を使う．
 
+端末認証には `Ararat-Auth-Device`，`Ararat-Auth-Time`，`Ararat-Auth-Nonce`，`Ararat-Auth-Device-Proof` を送る．epochの読み取り権限が必要な経路では `Ararat-Auth-Epoch-Proof` も送り，端末の署名と同じ時刻・nonce・本文を束縛する．時刻は正準な符号なし10進数とし，32バイトの端末ID，16バイトのnonce，64バイトの署名はパディングなしのbase64urlとする．ストリームを取得するクエリは `device`，`after`，`limit` の順に書く．
+
 | メソッドとパス | 本文または応答 | 認可 |
 |---|---|---|
 | `GET /time` | `[unix_seconds, deployment_generation]`． | 公開TLS． |
