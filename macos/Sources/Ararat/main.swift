@@ -3938,6 +3938,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     stopWatchingLinkMenu()
     linkMenuTitle = title
     linkMenuConfirmedTitle = nil
+    linkMenuItems = []
+    linkMenuNotifications = 0
+    linkMenuTargetIndex = -1
+    linkMenuTargetEnabled = false
     linkMenuKeys = []
     linkMenuObserver = NotificationCenter.default.addObserver(
       forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
@@ -4683,6 +4687,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
       if mode == "screen-translation", let check = translationScreen {
+        timeoutValues["page_menu"] = linkMenuReadout
         timeoutValues.merge(check.waitEvidence) { _, new in new }
       }
       if mode == "errorpages" || mode == "screen-errorpages" {

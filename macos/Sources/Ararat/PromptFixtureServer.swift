@@ -674,6 +674,7 @@ final class PromptFixtureServer {
     if (marker) { topText.append(' ' + marker); below.append(' ' + marker); }
     const link = document.querySelector('a'), original = article.innerHTML, text = below.textContent;
     let y, clicked = false;
+    addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
     link.addEventListener('click', () => { clicked = true; });
     addEventListener('hashchange', () => { if (location.hash === '#follow') link.click(); });
     function frame() {

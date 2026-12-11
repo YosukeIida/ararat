@@ -234,6 +234,7 @@ public final class SidebarView: NSView {
         translationActions = actions
         translationButton.setAccessibilityValue(status)
         translationButton.toolTip = status ?? "Translate Page"
+        guard translationButton.isHidden != (actions.isEmpty || copyLinkButton.isHidden) else { return }
         updateTranslationButton()
         updateExtensionLayout()
     }
