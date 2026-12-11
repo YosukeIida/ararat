@@ -109,7 +109,7 @@ fn unpin_uses_the_supplied_time_and_today_reorders_preserve_it() {
         ws.move_item_at(id, "today-work", 0, false, now + 100).unwrap();
         for tab in &tabs { assert_eq!(ws.last_selected[*tab], now); }
         ws.auto_archive(now + 12 * H).unwrap(); for tab in &tabs { assert_eq!(ws.items[*tab].lifecycle, Lifecycle::Open); }
-        ws.auto_archive(now + 12 * H + 1).unwrap(); for tab in &tabs { assert_eq!(ws.items[*tab].lifecycle, Lifecycle::Archived); }
+        ws.auto_archive(now + 12 * H + 1).unwrap(); for tab in &tabs { assert!(ws.is_archived(tab)); }
     }
 }
 

@@ -159,6 +159,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
     public private(set) var crashedItems: Set<String> = []
     public var onSnapshot: (@MainActor (WorkspaceSnapshot) -> Void)?
+    public var onPageTranslationItem: (() -> NSMenuItem?)?
     public var onWindowTitle: ((String?) -> String?)?
     public var onTransaction: (@MainActor (LiveTransaction, Bool) -> Void)?
     public var canPublishSnapshot: (@MainActor () -> Bool)?
@@ -1192,6 +1193,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
               }) else { return }
         tracePrivate("close-successor open item=\(id)")
         select(id: id, url: url)
+    }
+
+    public func pageTranslationItem(forWindowHost host: any ARWindowHostAPI) -> NSMenuItem? {
+        onPageTranslationItem?()
     }
 
     public func pageCard(forWindowHost host: any ARWindowHostAPI) -> NSView { card }

@@ -40,6 +40,21 @@ TMPDIR="${TMPDIR:-/tmp}"; TMPDIR="${TMPDIR%/}"
 msg() { printf 'engine: %s\n' "$*"; }
 die() { printf 'engine: %s\n' "$*" >&2; exit 1; }
 
+check_gn_args() {
+  args_path="$(toml_get gn_args_path)"
+  [[ -n "$args_path" ]] || args_path="engine/args.gn"
+  args_file="$ARARAT_REPO_ROOT/$args_path"
+  [[ -r "$args_file" ]] || die "no args file: $args_file"
+  local sha expected
+  sha="$(shasum -a 256 -- "$args_file" | awk '{print $1}')"
+  expected="$(toml_get gn_args_sha256)"
+  if [[ -z "$expected" ]]; then
+    msg "no gn_args_sha256 recorded, skipping the args check"
+  elif [[ "$expected" != "$sha" ]]; then
+    die "engine/args.gn's bytes no longer match gn_args_sha256 in $ARARAT_BUILD_INPUTS"
+  fi
+}
+
 toml_get() {
   awk -F'=' -v key="$1" '
     /^[[:space:]]*#/ { next }

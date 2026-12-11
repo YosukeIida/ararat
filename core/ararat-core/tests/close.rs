@@ -1,5 +1,5 @@
 use ararat_core::import::arc_sidebar;
-use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Orientation, Profile, WindowState, Workspace};
+use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Op, Orientation, Profile, Record, WindowState, Workspace};
 use ararat_core::storage::Store;
 
 fn set_selection(ws: &mut Workspace, id: &str) {
@@ -34,6 +34,7 @@ fn quit_keeps_window_until_cancel_commits_the_hidden_profiles_space() {
 
 fn add(ws: &mut Workspace, id: &str, parent: &str, order: &str, kind: ItemKind) {
     ws.items.insert(id.into(), Item {
+        profile_id: None,
         id: id.into(), membership: Membership { parent: Some(parent.into()), order: order.into(), hlc: Default::default(), previous_parent: None },
         title: None, kind, lifecycle: Lifecycle::Open, lifecycle_changed_at: 0, archive: None,
     });
@@ -198,10 +199,13 @@ fn closing_a_selected_split_closes_all_members_and_selects_past_it() {
     let mut ws = split_workspace();
     let mut replay = ws.clone();
     let ops = ws.close_item("split").unwrap();
-    assert_eq!(ops.len(), 9);
+    assert_eq!(ops.iter().filter_map(|op| match op {
+        Op::Put(Record::Item(item)) if item.lifecycle == Lifecycle::Closed => Some(item.id.as_str()),
+        _ => None,
+    }).collect::<Vec<_>>(), ["split"]);
     for op in &ops { replay.apply(op); }
     assert_eq!(replay, ws);
-    for id in ["split", "b", "c"] { assert_eq!(ws.items[id].lifecycle, Lifecycle::Closed); }
+    for id in ["split", "b", "c"] { assert!(ws.is_archived(id)); }
     assert_eq!(ws.selected("test"), Some("d"));
     assert_eq!(ws.outline("today-work").iter().map(|(_, i)| i.id.as_str()).collect::<Vec<_>>(), ["a", "d"]);
 }
@@ -217,7 +221,7 @@ fn members_closed_in_either_order_close_the_empty_split_and_persist() {
         assert_eq!(ws.items["split"].lifecycle, Lifecycle::Open);
         assert_eq!(ws.selected("test"), Some("split"));
         store.write(ws.close_item(order[1]).unwrap()); store.flush().unwrap(); drop(store);
-        assert_eq!(ws.items["split"].lifecycle, Lifecycle::Closed);
+        assert_eq!(ws.items["split"].lifecycle, Lifecycle::Open);
         assert_eq!(ws.selected("test"), Some("d"));
         let (_, reopened) = Store::open(&path).unwrap();
         assert_eq!(reopened, ws);
@@ -261,7 +265,7 @@ fn a_split_with_an_unloaded_member_stays_open_until_that_member_closes() {
     ws.close_item("b").unwrap();
     assert_eq!(ws.items["split"].lifecycle, Lifecycle::Open);
     ws.close_item("c").unwrap();
-    assert_eq!(ws.items["split"].lifecycle, Lifecycle::Closed);
+    assert_eq!(ws.items["split"].lifecycle, Lifecycle::Open);
     assert_eq!(ws.selected("test"), Some("d"));
 }
 

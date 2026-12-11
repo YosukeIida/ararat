@@ -85,7 +85,7 @@ fn folders_and_split_members_expire_individually_and_selected_splits_protect_mem
     ws.windows.clear();
     let ops = ws.auto_archive(ArchiveAfter::Hours12.millis() + 100).unwrap();
     assert!(!ops.is_empty());
-    for id in ["tab-a", "tab-b", "split-1"] { assert_eq!(ws.items[id].lifecycle, Lifecycle::Archived); }
+    for id in ["tab-a", "tab-b", "split-1"] { assert!(ws.is_archived(id)); }
     assert_eq!(ws.items["folder-docs"].lifecycle, Lifecycle::Open);
     assert_eq!(ws.items["tab-spec"].lifecycle, Lifecycle::Open);
 }

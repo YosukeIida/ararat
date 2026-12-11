@@ -7,6 +7,7 @@ fn workspace() -> Workspace {
 
 fn add_tab(ws: &mut Workspace, id: &str, parent: &str, order: &str) {
     ws.items.insert(id.into(), Item {
+        profile_id: None,
         id: id.into(), membership: Membership { parent: Some(parent.into()), order: order.into(), hlc: Default::default(), previous_parent: None },
         title: None, kind: ItemKind::Tab { url: format!("https://{id}.example"), saved_title: None },
         lifecycle: Lifecycle::Open, lifecycle_changed_at: 0, archive: None,

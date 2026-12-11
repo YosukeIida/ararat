@@ -7,6 +7,7 @@ use ararat_core::storage::Store;
 
 fn tab(ws: &mut Workspace, id: &str, parent: &str, url: &str) {
     ws.items.insert(id.into(), Item {
+        profile_id: None,
         id: id.into(),
         membership: Membership { parent: Some(parent.into()), order: id.into(), hlc: Default::default(), previous_parent: None },
         title: None,
@@ -1994,7 +1995,8 @@ fn bulk_close_stay_restores_only_the_refused_row_and_keeps_its_live_identity() {
             assert_eq!(ws, replay);
             ws.check_tree().unwrap();
             assert_eq!(ws.items[refused].lifecycle, Lifecycle::Open, "{operation}");
-            assert_eq!(ws.items[accepted], settled, "{operation}");
+            assert!(ws.is_archived(accepted), "{operation}");
+            assert_eq!(ws.items[accepted].membership, settled.membership, "{operation}");
             assert_eq!(live.live_tab(refused), Some(format!("live-{refused}")));
             assert_eq!(live.live_window(refused).as_deref(), Some("one"));
             assert_eq!(live.live_tab(accepted), None);

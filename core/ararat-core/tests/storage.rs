@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use ararat_core::import::arc_sidebar;
-use ararat_core::model::{Kind, LittleWindowFrame, LittleWindowHotKey, Op, Record, Workspace};
+use ararat_core::model::{Kind, LittleWindowFrame, LittleWindowHotKey, Op, Profile, ProfileId, Record, Workspace};
 use ararat_core::storage::Store;
 use rusqlite::Connection;
 
@@ -214,6 +214,55 @@ fn version_two_registers_existing_profiles_once_and_preserves_display_names() {
     let (_, reopened) = Store::open(&path).unwrap();
     assert_eq!(ws, reopened);
     assert_eq!(conn.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0)).unwrap(), before);
+}
+
+#[test]
+fn version_three_assigns_known_owners_and_lists_ambiguous_archives_for_preview() {
+    let path = fresh_db("logical-profile-upgrade");
+    let (store, _) = Store::open(&path).unwrap();
+    let mut workspace = imported();
+    store.write_confirmed(workspace.to_ops()).unwrap();
+    let mut reassigned = workspace.spaces.iter().find(|space| space.id == "space-work").unwrap().clone();
+    reassigned.profile = Profile::Named("Profile 1".into());
+    store.write_confirmed(vec![Op::Put(Record::Space(reassigned))]).unwrap();
+    workspace.delete_space("space-work").unwrap();
+    let mut unknown = workspace.items["tab-spec"].clone();
+    unknown.id = "ambiguous".into();
+    unknown.archive = None;
+    unknown.membership.parent = Some("pin-work".into());
+    workspace.items.insert(unknown.id.clone(), unknown);
+    store.write_confirmed(workspace.to_ops()).unwrap();
+    store.write_confirmed(vec![Op::Delete(Kind::Space, "space-work".into())]).unwrap();
+    drop(store);
+
+    let conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", 3).unwrap();
+    let (_, upgraded) = Store::open(&path).unwrap();
+    let owner = upgraded.logical_profile_id("Default").unwrap();
+    let survivor = upgraded.logical_profile_id("Profile 1").unwrap();
+    assert_ne!(owner, survivor);
+    assert_eq!(upgraded.items["tab-spec"].profile_id, Some(owner));
+    assert_eq!(upgraded.items["pin-home"].profile_id, Some(survivor));
+    assert_eq!(upgraded.items["ambiguous"].profile_id, None);
+    assert_eq!(upgraded.unresolved_profile_items(), ["ambiguous"]);
+    assert!(upgraded.archive_visible_in("ambiguous", Some(&Profile::Named("Profile 1".into()))));
+    assert_eq!(Store::open(&path).unwrap().1, upgraded);
+}
+
+#[test]
+fn a_logical_profile_binding_is_unique_in_both_directions_even_with_two_writers() {
+    let path = fresh_db("profile-binding-uniqueness");
+    let (first, workspace) = Store::open(&path).unwrap();
+    let (second, _) = Store::open(&path).unwrap();
+    let id = ProfileId([1; 16]);
+    first.write_confirmed(vec![workspace.bind_profile("Default", id).unwrap()]).unwrap();
+    let bind = |directory: &str, profile_id| Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id });
+    assert!(second.write_confirmed(vec![bind("Default", ProfileId([2; 16]))]).is_err());
+    assert!(second.write_confirmed(vec![bind("Other", id)]).is_err());
+    let (_, reopened) = Store::open(&path).unwrap();
+    assert_eq!(reopened.logical_profile_id("Default"), Some(id));
+    assert_eq!(reopened.bound_directory(id), Some("Default"));
+    assert_eq!(reopened.logical_profile_id("Other"), None);
 }
 
 const CRASH_DB: &str = "ARARAT_CRASH_DB";

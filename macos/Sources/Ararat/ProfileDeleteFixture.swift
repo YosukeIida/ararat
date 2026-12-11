@@ -29,6 +29,7 @@ struct ProfileDeleteFixture {
     var profile: URL { root.appendingPathComponent("profile") }
     var database: URL { root.appendingPathComponent("db.sqlite") }
     var token: URL { root.appendingPathComponent("profiledelete-fixture") }
+    private var archiveEvidence: URL { root.appendingPathComponent("expected-archive.json") }
 
     struct Failure: Error, CustomStringConvertible {
         let description: String
@@ -92,6 +93,18 @@ struct ProfileDeleteFixture {
               let source = Scenario(rawValue: try String(contentsOf: token, encoding: .utf8)),
               source != .verify else { throw Failure("missing fixture from the first launch") }
         return source
+    }
+
+    func recordArchive(_ entries: [ArchiveEntry]) throws {
+        let urls = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0.url) })
+        try JSONEncoder().encode(urls).write(to: archiveEvidence, options: .withoutOverwriting)
+    }
+
+    func preservesArchive(_ entries: [ArchiveEntry]) throws -> Bool {
+        let expected = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: archiveEvidence))
+        return expected.count == 2 && expected.allSatisfy { id, url in
+            entries.filter { $0.id == id && $0.url == url }.count == 1
+        }
     }
 
     static func crashIfSelected(_ checkpoint: Scenario, scenario: Scenario?, directory: String) {

@@ -1762,6 +1762,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
     sidebar.mediaCard.onReveal = { [weak self] source in self?.revealMediaSource(source) }
     adapter.onExtensionActionsChanged = { [weak self] in self?.refreshExtensionActions() }
+    adapter.onPageTranslationItem = { [weak self] in
+      self?.refreshTranslationOffer()
+      return self?.sidebar?.pageTranslationItem
+    }
     adapter.onWindowTitle = { [weak self] pageTitle in
       self.flatMap { Self.workspaceWindowTitle(pageTitle: pageTitle, snapshot: $0.snapshot) }
     }
@@ -2458,10 +2462,27 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   func restoreWorkspaceItem(_ id: String) {
     guard host?.isClosing() != true, host?.isClosingAll() != true else { return }
+    var directory: String?
+    if let profiles = snapshot.archive.first(where: { $0.id == id })?.restoreProfiles, !profiles.isEmpty {
+      let alert = NSAlert()
+      alert.messageText = "Choose a Profile to Restore Into"
+      let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+      for profile in profiles {
+        let title = profiles.filter { $0.name == profile.name }.count > 1
+          ? "\(profile.name) (\(profile.directory))" : profile.name
+        picker.addItem(withTitle: title)
+      }
+      picker.selectItem(at: 0)
+      alert.accessoryView = picker
+      alert.addButton(withTitle: "Restore")
+      alert.addButton(withTitle: "Cancel")
+      guard alert.runModal() == .alertFirstButtonReturn, profiles.indices.contains(picker.indexOfSelectedItem) else { return }
+      directory = profiles[picker.indexOfSelectedItem].directory
+    }
     selectionGeneration += 1
     workspace?.cancelPendingSpaceSwitches()
     let generation = selectionGeneration
-    workspace?.restore(id: id) { [weak self] result in
+    workspace?.restore(id: id, profile: directory) { [weak self] result in
       guard let self, self.selectionGeneration == generation else { return }
       if case .success = result { self.adapter?.invalidateSelection() }
       self.showAndSelect(result)
@@ -3894,13 +3915,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
     NSApp.sendEvent(event)
   }
 
-  func sendLinkClick(_ tab: any ARTabAPI, right: Bool, command: Bool) {
+  func sendLinkClick(_ tab: any ARTabAPI, right: Bool, command: Bool, pointFromTop: NSPoint = NSPoint(x: 70, y: 70)) {
     let name = right ? "right" : "command"
     guard let view = tab.view, let window = view.window else {
       linkMouseDiagnostics[name] = ["view_attached": false]
       return
     }
-    let local = NSPoint(x: 70, y: view.isFlipped ? 70 : view.bounds.height - 70)
+    let local = NSPoint(x: pointFromTop.x, y: view.isFlipped ? pointFromTop.y : view.bounds.height - pointFromTop.y)
     let location = view.convert(local, to: nil)
     let root = window.contentView
     let point = root?.superview?.convert(location, from: nil) ?? location
@@ -3934,6 +3955,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     stopWatchingLinkMenu()
     linkMenuTitle = title
     linkMenuConfirmedTitle = nil
+    linkMenuItems = []
+    linkMenuNotifications = 0
+    linkMenuTargetIndex = -1
+    linkMenuTargetEnabled = false
     linkMenuKeys = []
     linkMenuObserver = NotificationCenter.default.addObserver(
       forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
@@ -4679,6 +4704,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
       if mode == "screen-translation", let check = translationScreen {
+        timeoutValues["page_menu"] = linkMenuReadout
         timeoutValues.merge(check.waitEvidence) { _, new in new }
       }
       if mode == "errorpages" || mode == "screen-errorpages" {

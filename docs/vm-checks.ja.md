@@ -113,7 +113,7 @@ ScreenCaptureKitは報告専用であり，タイミングの計測時は `--ara
 
 模擬Touch ID（`screen-passwords-touch-id`）にはdev-checkエンジンが必要である．リリースエンジンでは `engine-inapplicable` と報告し，失敗件数から除外する．
 
-何もインストールしていないlume 0.6.0のゲストでは，Core Audioの音声出力が動く．既定の出力は「Apple Virtual Sound Device」であり，ネイティブのHALOutputのプロセスも`afplay`も再生できる（2026-12-11）．以前の停止（出力ユニットの作成がゲストの`coreaudiod`への呼び出しで止まる）は，BlackHoleをインストールして既定の出力に選んだ環境で起きた．BlackHoleの無いクローンでも1回止まったため，操作の順序や起動からの時間も関係する可能性がある（未確定）．ホストのマイクの権限は原因ではない．ゲストのマイクの権限の問い合わせはすぐに拒否され，lumeはホストに権限を求めなかった．サイドバーのメディアカードや音声付きの自動PiPのように音を出す検査は，BlackHoleを入れない新しいクローンで，既定の出力を変えずに実行する．
+試験用のVMは，lume 0.10以降で動かす．`vm-unit.sh`は，すべてのクローンを`--audio-device null-output`で起動する．ゲストには音声の出力装置があり，アプリはそこへ再生できるが，音はホストに届かない．lumeの既定の，ホストにつないだ音声装置では，ゲストのChromiumの音声サービスが`OutputController::RecreateStream_Open`で1分以上止まった．このため音のある動画の再生位置が進まず，音声付きのPiPとメディアカードの検査は時間切れになった．`null-output`では，`RecreateStream_Open`の最長は74ミリ秒であった（2026-12-11）．BlackHoleは入れず，ゲストの既定の出力も変えない．
 
 ## リンクPeek
 

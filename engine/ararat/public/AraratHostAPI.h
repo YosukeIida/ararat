@@ -282,6 +282,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
                      keepState:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(BOOL registered))keepState
                     completion:(void (NS_SWIFT_MAIN_ACTOR ^)(NSString* _Nullable error))completion;
 - (NSArray<NSString*>*)regularDirectories;
+- (void)reconcileReusedDirectories:(NSArray<NSString*>*)confirmed
+                             commit:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(NSArray<NSString*>*))commit;
 - (void)deleteDirectory:(NSString*)directory fallback:(NSString*)fallback
                  resume:(BOOL)resume begin:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(void))begin
                progress:(void (NS_SWIFT_MAIN_ACTOR ^)(ARProfileDeletionPhase))progress
@@ -305,6 +307,7 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (nullable NSMenuItem*)pageTranslationItemForWindowHost:(id<ARWindowHostAPI>)host;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host performTabSwitcherKeyEquivalent:(NSEvent*)event;
 - (void)windowHost:(id<ARWindowHostAPI>)host
     savedFaviconsChangedForProfile:(NSString*)directory

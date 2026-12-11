@@ -236,17 +236,14 @@ Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`
 and exclude it from the failure count.
 
-Core Audio output works in a fresh lume 0.6.0 guest with nothing installed:
-the default output is "Apple Virtual Sound Device", and both a native
-HALOutput process and `afplay` play (2026-12-11). An earlier hang, in which
-creating the output unit blocked in a call to the guest's `coreaudiod`, came
-with the BlackHole setup, where BlackHole was installed and selected as the
-default output. One clone without BlackHole also hung, so ordering or uptime
-may matter too; this is unproven. The host microphone permission was not the
-cause: the guest's Microphone permission query is denied at once, and lume
-never asked the host. A check that plays sound, such as the sidebar media
-card or automatic PiP with sound, runs on a fresh clone without BlackHole and
-leaves the default output as it is.
+Test VMs run on lume 0.10 or later. `vm-unit.sh` starts every clone with
+`--audio-device null-output`: the guest keeps a sound device and apps play
+to it, but nothing reaches the host. With lume's default host-bridged sound
+device, Chromium's audio service in the guest stalled in
+`OutputController::RecreateStream_Open` for over a minute, so audible media
+never advanced and the audible PiP and media card checks timed out. With
+`null-output` the longest `RecreateStream_Open` was 74 ms (2026-12-11).
+Do not install BlackHole or change the guest's default output.
 
 ## Link Peek
 
@@ -414,8 +411,10 @@ temporary directory for each case. It creates three fixture profiles,
 including a workspace registration with no Chromium directory. The live
 case verifies the Settings refusals, duplicate names and confirmation,
 beforeunload refusal, download hold and cancellation, and window closure.
-It verifies the deleted IDs stay absent after search, external routing,
-Arc data-only import, and restart. It reads the surviving profile's
+It verifies that the deleted profiles stay unregistered after search, external routing,
+Arc data-only import, and restart. The `archive_preserved` result checks the
+original IDs and URLs of both seeded Archive entries in the surviving profile's
+Archive. It reads the surviving profile's
 fixture cookie, password, and extension, and checks the saved download.
 The mixed-window fixture waits for the target page's loopback GET and
 matches its live tab ID in the regular Default browser. The live case
@@ -428,8 +427,8 @@ Four more launches stop with SIGKILL after the intent is saved, after
 Chromium windows and history writes have drained, after Chromium
 unregisters the target, and after the workspace commits deletion. The runner
 requires the expected checkpoint and signal status before relaunching
-the same fixture. It checks the resulting workspace, Chromium registry,
-and directory cleanup after every relaunch.
+the same fixture. It checks the resulting workspace, `archive_preserved`,
+Chromium registry, and directory cleanup after every relaunch.
 
 The runner keeps the output and trace for each launch under `exit/`.
 On a check failure or step timeout, the result records the case, step,

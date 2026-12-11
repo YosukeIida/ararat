@@ -71,6 +71,18 @@ fn rejected_moves_and_folder_edits_are_atomic() {
     refused(&mut ws, |ws| ws.rename_folder("folder-docs", " \n")); refused(&mut ws, |ws| ws.rename_folder("tab-a", "No"));
     refused(&mut ws, |ws| ws.rename_tab("folder-docs", "No")); refused(&mut ws, |ws| ws.delete_folder("tab-a")); refused(&mut ws, |ws| ws.set_folder_collapsed("tab-a", true));
 }
+
+#[test]
+fn logical_ownership_does_not_allow_a_live_tab_to_be_moved_to_another_profile() {
+    let mut ws = fixtures::arc_workspace_with_open_tabs();
+    ws.register_profile_bindings(vec!["Default".into(), "Profile 1".into()], false).unwrap();
+    let owner = ws.logical_profile_id("Default");
+    ws.items.get_mut("tab-spec").unwrap().profile_id = owner;
+    refused(&mut ws, |ws| ws.move_item("tab-spec", "today-home", 0, false));
+    assert_eq!(ws.items["tab-spec"].profile_id, owner);
+    ws.move_item("tab-spec", "today-work", 0, false).unwrap();
+    assert_eq!(ws.items["tab-spec"].profile_id, owner);
+}
 #[test]
 fn creates_wraps_and_renames_folders_at_any_depth_in_order() {
     let mut ws = workspace(); edit(&mut ws, |ws| ws.create_folder("outer", " Outer ", "pin-work", 1, &[]).unwrap()); assert_eq!(ws.items["outer"].display_title(), "Outer");

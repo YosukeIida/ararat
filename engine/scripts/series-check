@@ -26,6 +26,8 @@ case "${1:-}" in
   *) die "unknown argument: $1" ;;
 esac
 
+check_gn_args
+
 if [[ "${1:-}" == --release ]]; then
   [[ -r "$ARARAT_MANIFEST" ]] ||
     die "missing engine/patch-state.sha256: run apply and commit the manifest"

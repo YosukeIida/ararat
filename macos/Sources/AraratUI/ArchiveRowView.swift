@@ -57,7 +57,6 @@ final class ArchiveRowView: NSView {
             button.navigate = { [weak self] event in self?.navigate(with: event) ?? false }
         }
         deleteButton.toolTip = "Delete Permanently"
-        restoreButton.toolTip = "Restore Tab"
         restoreButton.nextTarget = { [weak self] in self?.tabTarget?(false) }
         restoreButton.identifier = NSUserInterfaceItemIdentifier(entry.id)
         for view in [icon, title, address, deleteButton, restoreButton] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
@@ -97,7 +96,13 @@ final class ArchiveRowView: NSView {
         title.stringValue = entry.title
         address.stringValue = Self.displayURL(entry.url)
         deleteButton.setAccessibilityLabel("Delete archived tab \(entry.title)")
-        restoreButton.setAccessibilityLabel("Restore \(entry.title)")
+        if entry.restoreProfiles != nil {
+            restoreButton.toolTip = "Restore to a Profile"
+            restoreButton.setAccessibilityLabel("Choose a profile to restore \(entry.title)")
+        } else {
+            restoreButton.toolTip = "Restore Tab"
+            restoreButton.setAccessibilityLabel("Restore \(entry.title)")
+        }
         setAccessibilityLabel("\(entry.title), \(Self.displayURL(entry.url))")
         toolTip = entry.url
     }
