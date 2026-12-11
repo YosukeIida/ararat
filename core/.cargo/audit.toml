@@ -1,2 +1,7 @@
 [advisories]
-ignore = ["RUSTSEC-2026-0620"]
+ignore = [
+    "RUSTSEC-2026-0620",
+    # The arm64 release uses Dalek for v1 OPRF and 3DH arithmetic. No other archive member references crypto-bigint.
+    # Remove after a stable opaque-ke upgrade drops 0.5 or resolves >=0.7.9 and passes the frozen vectors.
+    "RUSTSEC-2026-0387",
+]

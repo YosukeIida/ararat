@@ -303,7 +303,11 @@ Worker，ローカルSQLite DOのbinding，レート制限のbinding，デプロ
 
 `core/`で`cargo audit`を実行すると，プロジェクトの[監査設定](../core/.cargo/audit.toml)が適用される．対応環境のmacOS arm64では`curve25519-dalek` 4.1.3のAVX-512バックエンドをビルドしないため，このバックエンドに限って影響するRUSTSEC-2026-0620を監査対象から除外する．`opaque-ke` 5の安定版が出た時点で更新し，固定したベクトルと照合したうえで除外設定を削除する． [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
 
-安定版の`opaque-ke`と`voprf`は，`elliptic-curve` 0.13を通じて`crypto-bigint` 0.5.5に依存する．Ristretto255の群演算とスカラー演算には`curve25519-dalek`を使う．`cargo audit`では，lockfile上の`crypto-bigint` 0.5.5が引き続きRUSTSEC-2026-0387の該当バージョンとして報告される． [Ristretto255の実装](https://docs.rs/crate/voprf/0.5.0/source/src/group/ristretto.rs)，[RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+`cargo tree -p ararat-ffi --target aarch64-apple-darwin -e normal -i crypto-bigint@0.5.5`で依存元をたどると，`opaque-ke` 3.0.0とその依存先の`voprf` 0.5.0はともに`elliptic-curve` 0.13.8を経由する．`elliptic-curve` 0.13が要求する`crypto-bigint` `^0.5`の範囲に修正版は含まれない．安定版の`opaque-ke` 4.0.1にも同じ依存関係がある． [4.0.1のマニフェスト](https://docs.rs/crate/opaque-ke/4.0.1/source/Cargo.toml)，[RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+
+ペアリングの`Sponsor`と`Joiner`は，OPRFにRistretto255-SHA512，3DHにRistretto255，KSFにArgon2id v1.3（64 MiB，3反復，4レーン，16バイトのゼロソルト）を使う．OPRFは`elliptic-curve`の`ExpandMsgXmd<Sha512>`でバイト列を展開し，Dalekの`RistrettoPoint`と`Scalar`で演算する．3DHも同じ型で公開鍵の生成とDiffie–Hellman演算を行う．この呼び出し経路に`crypto-bigint`の算術演算は含まれない． [暗号スイート](../core/ararat-core/src/sync/pairing.rs#L25)，[OPRFの群](https://github.com/meta/voprf/blob/v0.5.0/src/group/ristretto.rs#L29-L74)，[SHA-512による展開](https://github.com/RustCrypto/traits/blob/elliptic-curve-v0.13.8/elliptic-curve/src/hash2curve/hash2field/expand_msg/xmd.rs#L30-L85)，[3DHの群](https://github.com/meta/opaque-ke/blob/v3.0.0/src/key_exchange/group/ristretto255.rs#L31-L94)
+
+macOS arm64で`cargo build --release --locked -p ararat-ffi`を実行した．`nm -A -C target/release/libararat_ffi.a`で確認すると，`crypto_bigint`のシンボルは同クレートのオブジェクトに限られる．`nm -C target/release/libararat_ffi.dylib`にはペアリングとDalekのRistrettoのシンボルがあり，`crypto_bigint`のシンボルはない．この構成ではRUSTSEC-2026-0387を監査対象から除外する．`opaque-ke` 5の安定版などへの更新で該当する依存関係がなくなるか，`crypto-bigint` 0.7.9以降を使えるようになった時点で，固定したベクトルと照合し，除外設定を削除して`cargo audit`を実行する． [上流の依存関係の更新](https://github.com/meta/opaque-ke/blob/main/CHANGELOG.md#500-pre0-november-13-2026)
 
 - Marek Palatinus，Pavol Rusnak，Aaron Voisine，Sean Bowe（2013），[BIP 39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki)．
 - Hugo Krawczyk，Pasi Eronen（2010），[RFC 5869（HKDF）](https://www.rfc-editor.org/rfc/rfc5869.html)．
