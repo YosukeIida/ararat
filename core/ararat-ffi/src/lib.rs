@@ -1087,6 +1087,11 @@ impl WorkspaceStore {
         self.store.last_error()
     }
 
+    pub fn sync_pending(&self) -> Result<SyncPending, CoreError> {
+        let pending = self.store.sync_pending()?;
+        Ok(SyncPending { queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized, paused: pending.paused })
+    }
+
     // The live-tab coordinator (architecture 5.1/5.2). The commands and the transaction
     // application return the workspace ops they produced; the store writes each batch as
     // one transaction, and the lifecycle change of a close is flushed before the command
@@ -1733,6 +1738,14 @@ pub struct SpaceSnapshot {
     pub favorites: Vec<Row>,
     pub pinned: Vec<Row>,
     pub today: Vec<Row>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncPending {
+    pub queued: u64,
+    pub sealed: u64,
+    pub oversized: u64,
+    pub paused: bool,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]

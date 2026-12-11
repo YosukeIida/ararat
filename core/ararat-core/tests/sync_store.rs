@@ -1,0 +1,380 @@
+mod sync_support;
+
+use std::sync::Arc;
+
+use ararat_core::{
+    model::{DownloadDevice, ItemKind, Lifecycle},
+    storage::Store,
+    sync::{
+        records::{self, Body},
+        snapshot::{self, Purpose},
+        wire::{Key, unhex},
+    },
+};
+use rusqlite::Connection;
+use zeroize::Zeroizing;
+
+use sync_support::*;
+
+fn drain(
+    origin: &Store,
+    other: &Store,
+    epoch: &Arc<ararat_core::sync::crypto::Epoch>,
+    millis: u64,
+) {
+    while let Some(sealed) = origin
+        .seal_sync(epoch.clone(), Zeroizing::new(A), millis)
+        .unwrap()
+    {
+        other
+            .receive_sync(
+                epoch.clone(),
+                sealed.header.name,
+                sealed.raw.clone(),
+                millis,
+            )
+            .unwrap();
+        origin
+            .receive_sync(epoch.clone(), sealed.header.name, sealed.raw, millis)
+            .unwrap();
+    }
+}
+
+#[test]
+fn confirmed_edits_and_ordered_intents_survive_restart_then_replicate_without_local_side_effects() {
+    let (epoch, genesis, _, _) = fixture();
+    let path_a = temporary("first");
+    let path_b = temporary("second");
+    let (origin, mut local) = store(&path_a, &A, &epoch, &genesis, "Default");
+    let (peer, _) = store(
+        &path_b,
+        &B,
+        &epoch,
+        &genesis,
+        "Independent Chromium Directory",
+    );
+    let now = now_millis();
+    origin
+        .write_confirmed(local.create_space("owner", "Personal", "space").unwrap())
+        .unwrap();
+    origin
+        .write_confirmed(local.create_tab("owner", "https://example.test/a").unwrap())
+        .unwrap();
+    let a = local.selected("owner").unwrap().to_string();
+    origin
+        .write_confirmed(local.create_tab("owner", "https://example.test/b").unwrap())
+        .unwrap();
+    let b = local.selected("owner").unwrap().to_string();
+    let (ops, split) = local
+        .make_split(&a, &b, ararat_core::model::SplitSide::Right)
+        .unwrap();
+    origin.write_confirmed(ops).unwrap();
+    origin
+        .write_confirmed(local.close_item(&split.split).unwrap())
+        .unwrap();
+    origin
+        .write_confirmed(local.set_download_device(DownloadDevice {
+            directory: "/Users/private/downloads".into(),
+            ask_where_to_save: true,
+        }))
+        .unwrap();
+    assert_eq!(origin.sync_pending().unwrap().queued, 5);
+
+    let sealed = origin
+        .seal_sync(epoch.clone(), Zeroizing::new(A), now)
+        .unwrap()
+        .unwrap();
+    drop(origin);
+    let (origin, local_after_restart) = Store::open(&path_a).unwrap();
+    assert_eq!(
+        local_after_restart.items[&split.split].lifecycle,
+        Lifecycle::Closed
+    );
+    assert_eq!(origin.sync_pending().unwrap().sealed, 1);
+    assert_eq!(
+        origin
+            .seal_sync(epoch.clone(), Zeroizing::new(A), now)
+            .unwrap()
+            .unwrap()
+            .raw,
+        sealed.raw
+    );
+
+    let journal_count = |path: &std::path::Path| -> i64 {
+        Connection::open(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM journal", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = journal_count(&path_b);
+    drain(&origin, &peer, &epoch, now);
+    assert_eq!(journal_count(&path_b), before);
+    assert_eq!(peer.sync_pending().unwrap().queued, 0);
+    drop(peer);
+    let (peer, replicated) = Store::open(&path_b).unwrap();
+    assert_eq!(
+        replicated.spaces[0].profile.directory(),
+        "Independent Chromium Directory"
+    );
+    assert!(replicated.windows.is_empty());
+    assert!(replicated.history_purges.is_empty());
+    assert!(replicated.download_device.directory.is_empty());
+    assert_eq!(replicated.items[&a].lifecycle, Lifecycle::Unloaded);
+    assert!(replicated.is_archived(&a) && replicated.is_archived(&b));
+    assert_eq!(replicated.archive()[0].id, split.split);
+    assert_eq!(
+        origin.sync_state().unwrap().frontiers(),
+        peer.sync_state().unwrap().frontiers()
+    );
+
+    let mut latest = Store::open(&path_a).unwrap().1;
+    origin
+        .write_confirmed(latest.restore_item("owner", &split.split).unwrap())
+        .unwrap();
+    drain(&origin, &peer, &epoch, now);
+    let state = peer.sync_state().unwrap();
+    let dot = state.head(&device(&A)).unwrap().dot;
+    let stamps: Vec<_> = state
+        .frontiers()
+        .into_iter()
+        .filter(|(key, _)| key.kind == "last_selected")
+        .filter(|(_, entries)| entries.iter().any(|entry| entry.dot == dot))
+        .map(|(key, _)| key.id)
+        .collect();
+    assert_eq!(stamps, [split.split.clone()]);
+    let checkpoint = snapshot::seal(&epoch, &state, Purpose::Periodic, [13; 16], &A).unwrap();
+    let restored = snapshot::verify(&epoch, &checkpoint, now).unwrap();
+    assert_eq!(restored.state().frontiers(), state.frontiers());
+    assert_eq!(
+        restored.state().workspace(&replicated).unwrap(),
+        state.workspace(&replicated).unwrap()
+    );
+    assert!(state.workspace(&replicated).unwrap().archive().is_empty());
+    assert!(matches!(
+        state.workspace(&replicated).unwrap().items[&split.split].kind,
+        ItemKind::Split { .. }
+    ));
+}
+
+#[test]
+fn a_sqlite_failure_rolls_back_the_edit_and_intent_together() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("writer-failure");
+    let (store, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_sync BEFORE INSERT ON sync_outbox BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;").unwrap();
+    let ops = workspace
+        .create_space("owner", "Personal", "space")
+        .unwrap();
+    assert!(store.write_confirmed(ops.clone()).is_err());
+    assert_eq!(store.sync_pending().unwrap().queued, 0);
+    assert!(Store::open(&path).unwrap().1.spaces.is_empty());
+    db.execute_batch("DROP TRIGGER fail_sync;").unwrap();
+    store.write_confirmed(ops).unwrap();
+    assert_eq!(store.sync_pending().unwrap().queued, 1);
+}
+
+#[test]
+fn an_aggregate_split_larger_than_the_log_cap_remains_pending_and_local() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("oversized");
+    let (store, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    store
+        .write_confirmed(workspace.create_space("w", "Personal", "space").unwrap())
+        .unwrap();
+    let now = now_millis();
+    let sealed = store
+        .seal_sync(epoch.clone(), Zeroizing::new(A), now)
+        .unwrap()
+        .unwrap();
+    store
+        .receive_sync(epoch.clone(), sealed.header.name, sealed.raw, now)
+        .unwrap();
+    let mut ops = workspace
+        .create_tab(
+            "w",
+            &format!("https://example.test/{}", "a".repeat(550_000)),
+        )
+        .unwrap();
+    let a = workspace.selected("w").unwrap().to_string();
+    ops.extend(
+        workspace
+            .create_tab(
+                "w",
+                &format!("https://example.test/{}", "b".repeat(550_000)),
+            )
+            .unwrap(),
+    );
+    let b = workspace.selected("w").unwrap().to_string();
+    let (split_ops, split) = workspace
+        .make_split(&a, &b, ararat_core::model::SplitSide::Right)
+        .unwrap();
+    ops.extend(split_ops);
+    store.write_confirmed(ops).unwrap();
+    assert!(
+        store
+            .seal_sync(epoch.clone(), Zeroizing::new(A), now)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.sync_pending().unwrap().oversized, 1);
+    assert_eq!(store.sync_state().unwrap().heads()[0].dot.seq, 1);
+    assert!(
+        Store::open(&path)
+            .unwrap()
+            .1
+            .items
+            .contains_key(&split.split)
+    );
+}
+
+#[test]
+fn profile_registration_projects_a_logical_id_and_does_not_serialize_local_directory() {
+    let (epoch, genesis, _, _) = fixture();
+    let (store, workspace) = store(
+        &temporary("profile"),
+        &A,
+        &epoch,
+        &genesis,
+        "A directory with a private name",
+    );
+    let projection = records::project(&workspace).unwrap();
+    let (key, body) = projection.first_key_value().unwrap();
+    assert_eq!(key.kind, "profile_name");
+    assert_eq!(unhex::<16>(&key.id).unwrap(), PROFILE.0);
+    assert!(matches!(
+        records::parse(&Key::v1("profile_name", &key.id), body).unwrap(),
+        Some(Body::ProfileName(_))
+    ));
+    assert!(!std::str::from_utf8(body).unwrap().contains("private"));
+    assert_eq!(store.sync_pending().unwrap(), Default::default());
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+#[test]
+fn an_unfamiliar_version_blocks_the_logical_keys_local_edit_after_restart() {
+    use ararat_core::sync::wire::{Operation, Verb};
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("opaque-write");
+    let (store, _) = store(&path, &A, &epoch, &genesis, "Default");
+    let key = Key {
+        kind: "key_binding".into(),
+        schema: 2,
+        id: "new_tab".into(),
+    };
+    let sealed = seal(
+        &store.sync_state().unwrap(),
+        &epoch,
+        &B,
+        vec![Operation {
+            key: key.clone(),
+            verb: Verb::Delete,
+            body: None,
+        }],
+        30,
+    );
+    store
+        .receive_sync(epoch.clone(), sealed.header.name, sealed.raw, 30)
+        .unwrap();
+    drop(store);
+    let (store, mut workspace) = Store::open(&path).unwrap();
+    let ops = workspace.set_key_binding("new_tab", None).unwrap();
+    assert!(
+        store
+            .write_confirmed(ops)
+            .unwrap_err()
+            .0
+            .contains("newer schema")
+    );
+    assert!(
+        Store::open(&path)
+            .unwrap()
+            .1
+            .key_binding_overrides
+            .is_empty()
+    );
+    assert_eq!(
+        store.sync_state().unwrap().winners()[&key].operation.verb,
+        Verb::Delete
+    );
+    assert_eq!(store.sync_pending().unwrap(), Default::default());
+}
+
+#[test]
+fn private_edits_never_project_and_have_no_sync_store() {
+    let mut private = ararat_core::model::Workspace::private(Default::default());
+    private
+        .create_tab("private", "https://example.test/private")
+        .unwrap();
+    assert!(records::project(&private).unwrap().is_empty());
+    let (epoch, genesis, _, _) = fixture();
+    let private_store = Store::private();
+    assert!(
+        private_store
+            .enable_sync(&epoch, device(&A), &genesis)
+            .is_err()
+    );
+    assert_eq!(private_store.sync_pending().unwrap(), Default::default());
+}
+
+#[test]
+fn only_an_authenticated_unknown_envelope_pauses_the_store() {
+    use ararat_core::sync::{
+        crypto::{digest, sign},
+        wire::{LOG_LIMIT, array, bytes, decode, encode, text, uint},
+    };
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("unknown-version");
+    let (store, _) = store(&path, &A, &epoch, &genesis, "Default");
+    let sealed = seal(&store.sync_state().unwrap(), &epoch, &B, Vec::new(), 30);
+    let decoded = decode(&sealed.raw, LOG_LIMIT).unwrap();
+    let parts = decoded.as_array().unwrap();
+    let mut header = parts[0].as_array().unwrap().clone();
+    header[0] = uint(2);
+    let header = array(header);
+    let unsigned = encode(&array([
+        header.clone(),
+        parts[1].clone(),
+        parts[2].clone(),
+        parts[3].clone(),
+    ]));
+    assert!(
+        store
+            .receive_sync(epoch.clone(), sealed.header.name, unsigned, 30)
+            .is_err()
+    );
+    assert!(!store.sync_pending().unwrap().paused);
+
+    let signature = sign(
+        &B,
+        &array([
+            text("ararat-sync/v1/blob"),
+            header.clone(),
+            parts[1].clone(),
+            bytes(digest(parts[2].as_bytes().unwrap())),
+        ]),
+    );
+    let signed = encode(&array([
+        header,
+        parts[1].clone(),
+        parts[2].clone(),
+        bytes(signature),
+    ]));
+    assert!(
+        store
+            .receive_sync(epoch.clone(), sealed.header.name, signed, 30)
+            .unwrap_err()
+            .0
+            .contains("Unsupported")
+    );
+    drop(store);
+    let (store, _) = Store::open(&path).unwrap();
+    assert!(store.sync_pending().unwrap().paused);
+    assert!(store.sync_state().unwrap().heads().is_empty());
+}

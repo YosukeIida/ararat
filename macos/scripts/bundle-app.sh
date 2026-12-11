@@ -145,6 +145,7 @@ cp -- "$package_dir/../third_party/ardia/NOTICE" "$app/Contents/Resources/Ardia-
 cp -- "$package_dir/../third_party/cra/LICENSE" "$app/Contents/Resources/Cra-LICENSE.txt"
 cp -- "$package_dir/../third_party/yab/LICENSE" "$app/Contents/Resources/Yab-LICENSE.txt"
 cp -- "$package_dir/../third_party/yab/NOTICE" "$app/Contents/Resources/Yab-NOTICE.txt"
+cp -- "$package_dir/../third_party/rust-sync/NOTICE" "$app/Contents/Resources/Rust-Sync-NOTICE.txt"
 cp -- "$package_dir/.build/artifacts/sparkle/Sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 for language in en ja; do
   resources="$app/Contents/Resources/$language.lproj"

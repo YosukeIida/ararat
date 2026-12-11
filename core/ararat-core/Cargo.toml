@@ -8,8 +8,16 @@ license.workspace = true
 test-counts = []
 
 [dependencies]
+chacha20poly1305 = "=0.10.1"
+ciborium = "=0.2.2"
+ed25519-dalek = "=2.2.0"
 getrandom = "0.4.3"
+hkdf = "=0.12.4"
+hmac = "=0.12.1"
+hpke = { version = "=0.13.0", default-features = false, features = ["alloc", "x25519"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
+sha2 = "=0.10.9"
 url = "2"
+zeroize = "=1.8.2"
