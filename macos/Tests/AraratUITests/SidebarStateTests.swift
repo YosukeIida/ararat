@@ -307,7 +307,6 @@ private func windowedSidebar(selected: Bool = false, look: Look? = nil, windowWi
     let container = SidebarContainerView(sidebar: sidebar, page: NSView())
     container.applicationActive = { true }
     container.windowKey = { true }
-    container.windowMain = { true }
     container.pressedButtons = { 0 }
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: windowWidth, height: 720),
                           styleMask: [], backing: .buffered, defer: false)
@@ -370,42 +369,31 @@ func aWindowNarrowerThanTheRuleGrowsOnTheNextLayout() {
 }
 
 @Test @MainActor
-func sidebarFlattensItsLookWhenTheWindowOrAppDeactivates() {
-    let darkLook = Look(colors: [LookColor(red: 0.05, green: 0.05, blue: 0.05, x: 0.5, y: 0.5)],
-                        opacity: 1, grain: 0.5, glass: false, appearance: .auto)
-    let (window, sidebar, container, panel) = windowedSidebar(selected: true, look: darkLook)
+func nonMainSidebarKeepsItsGradientGrainAndMaterialAcrossAppActivation() throws {
+    let look = Look(colors: [LookColor(red: 0.05, green: 0.08, blue: 0.1, x: 0, y: 0),
+                             LookColor(red: 0.3, green: 0.2, blue: 0.1, x: 1, y: 1)],
+                    opacity: 0.5, grain: 0.4, glass: false, appearance: .light)
+    let (window, _, container, panel) = windowedSidebar(selected: true, look: look)
     defer { window.contentView = nil }
-    panel.systemAppearance = { NSAppearance(named: .aqua)! }
     panel.reduceTransparency = { false }
-    panel.updateLook(darkLook, darkLook, fraction: 0)
-    #expect(!panel.coating.isHidden)
-    #expect(sidebar.appearance == NSAppearance(named: .darkAqua))
-    #expect(!panel.vibrancy.isHidden)
-    #expect(panel.vibrancy.material == .sidebar)
-    #expect(panel.vibrancy.state == .active)
-    let color = panel.checkDrawnColor
-
-    container.windowMain = { false }
-    NotificationCenter.default.post(name: NSWindow.didResignMainNotification, object: window)
-    #expect(!panel.coating.isHidden)
-    #expect(panel.checkDrawnColor == color)
-    #expect(container.inactiveSidebarFlatForCheck)
-    #expect(sidebar.appearance == NSAppearance(named: .darkAqua))
-
-    container.windowMain = { true }
-    NotificationCenter.default.post(name: NSWindow.didBecomeMainNotification, object: window)
-    #expect(!panel.vibrancy.isHidden && panel.grain.opacity == 0.5)
-
-    container.applicationActive = { false }
-    NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
-    #expect(!panel.coating.isHidden)
-    #expect(panel.checkDrawnColor == color)
-    #expect(container.inactiveSidebarFlatForCheck)
-    #expect(sidebar.appearance == NSAppearance(named: .darkAqua))
+    panel.updateLook(look, look, fraction: 0)
+    #expect(!window.isMainWindow)
+    let colors = try #require(panel.gradient.colors as? [CGColor])
+    #expect(colors.count == 3 && colors.first != colors.last)
+    #expect(colors.allSatisfy { $0.alpha == 0.5 })
+    for active in [true, false, true] {
+        container.applicationActive = { active }
+        let notification = active ? NSApplication.didBecomeActiveNotification : NSApplication.didResignActiveNotification
+        NotificationCenter.default.post(name: notification, object: NSApp)
+        #expect(!panel.coating.isHidden)
+        #expect(panel.gradient.colors as? [CGColor] == colors)
+        #expect(panel.grain.opacity == 0.4)
+        #expect(!panel.vibrancy.isHidden && panel.vibrancy.state == .active)
+    }
 }
 
 @Test @MainActor
-func commandBarChildTakingKeyKeepsItsMainWindowLook() {
+func commandBarChildTakingKeyKeepsTheSidebarLook() {
     let look = Look(colors: [LookColor(red: 0.1, green: 0.2, blue: 0.3, x: 0.5, y: 0.5)],
                     opacity: 1, grain: 0.5, glass: false, appearance: .dark)
     let (window, _, container, panel) = windowedSidebar(selected: true, look: look)
@@ -422,7 +410,7 @@ func commandBarChildTakingKeyKeepsItsMainWindowLook() {
 }
 
 @Test @MainActor
-func sidebarHidesGlassOnDeactivationAndRestoresIt() throws {
+func nonMainSidebarKeepsGlassAcrossAppActivation() throws {
     guard #available(macOS 26.0, *) else { return }
     let look = Look(colors: [LookColor(red: 0, green: 0, blue: 1, x: 0.5, y: 0.5)],
                     opacity: 0, grain: 0.5, glass: true, appearance: .dark)
@@ -431,23 +419,15 @@ func sidebarHidesGlassOnDeactivationAndRestoresIt() throws {
     panel.reduceTransparency = { false }
     panel.updateLook(look, look, fraction: 0)
     let glass = try #require(panel.subviews.compactMap { $0 as? NSGlassEffectView }.first)
-    #expect(!glass.isHidden)
-    #expect(glass.style == .regular)
-    #expect(glass.appearance == NSAppearance(named: .darkAqua))
-
-    container.windowMain = { false }
-    NotificationCenter.default.post(name: NSWindow.didResignMainNotification, object: window)
-    #expect(glass.isHidden && container.inactiveSidebarFlatForCheck)
-
-    container.applicationActive = { false }
-    NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
-    container.windowMain = { true }
-    NotificationCenter.default.post(name: NSWindow.didBecomeMainNotification, object: window)
-    #expect(glass.isHidden && container.inactiveSidebarFlatForCheck)
-
-    container.applicationActive = { true }
-    NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-    #expect(glass.superview === panel && !glass.isHidden)
-    #expect(glass.style == .regular)
-    #expect(glass.appearance == NSAppearance(named: .darkAqua))
+    #expect(!window.isMainWindow)
+    for active in [true, false, true] {
+        container.applicationActive = { active }
+        let notification = active ? NSApplication.didBecomeActiveNotification : NSApplication.didResignActiveNotification
+        NotificationCenter.default.post(name: notification, object: NSApp)
+        #expect(glass.superview === panel && !glass.isHidden)
+        #expect(glass.style == .regular)
+        #expect(glass.appearance == NSAppearance(named: .darkAqua))
+        #expect(panel.vibrancy.isHidden)
+        #expect(panel.grain.opacity == 0.5)
+    }
 }

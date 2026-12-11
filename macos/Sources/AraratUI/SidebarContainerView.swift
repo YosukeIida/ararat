@@ -156,15 +156,15 @@ public final class SidebarContainerView: NSView {
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var applicationActive: () -> Bool = { NSApp.isActive }
     var windowKey: (() -> Bool)?
-    var windowMain: (() -> Bool)?
     var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
 
-    public func lookCheckRendering(reduced: Bool) -> (vibrancy: Bool, glass: Bool, grain: Float, alpha: CGFloat, color: NSColor?) {
-        panel.setCheckReduceTransparency(reduced)
+    public func lookCheckRendering(reduced: Bool? = nil) -> (vibrancy: Bool, glass: Bool, grain: Float, alpha: CGFloat, color: NSColor?) {
+        if let reduced { panel.setCheckReduceTransparency(reduced) }
         let glass: Bool
         if #available(macOS 26, *) { glass = panel.subviews.contains { $0 is NSGlassEffectView && !$0.isHidden } }
         else { glass = false }
-        return (!panel.vibrancy.isHidden, glass, panel.grain.opacity, panel.gradient.backgroundColor?.alpha ?? -1, panel.checkDrawnColor)
+        return (!panel.vibrancy.isHidden && panel.vibrancy.state == .active, glass, panel.grain.opacity,
+                panel.gradient.backgroundColor?.alpha ?? -1, panel.checkDrawnColor)
     }
 
     // U25d: the half of the page a dragged row is over, in this view's coordinates. Only the
@@ -207,9 +207,6 @@ public final class SidebarContainerView: NSView {
         return page.convert(page.bounds, to: nil)
     }
     public var spaceTintVisible: Bool { !panel.coating.isHidden }
-    public var inactiveSidebarFlatForCheck: Bool {
-        panel.vibrancy.isHidden && panel.gradient.colors == nil && panel.gradient.backgroundColor?.alpha == 1 && panel.grain.opacity == 0
-    }
     /// The look the sidebar is previewing while an editor drags, for the look check.
     public var lookPreviewForCheck: Look? { sidebar.lookPreviewForCheck }
     /// The sidebar panel's rect in screen coordinates, for the grain check's capture band.
@@ -830,8 +827,7 @@ public final class SidebarContainerView: NSView {
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: nil)
         }
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification,
-                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: window)
         }
         for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
@@ -869,7 +865,6 @@ public final class SidebarContainerView: NSView {
 
     @objc private func contextChanged() {
         let active = applicationActive()
-        panel.inactive = !(windowMain?() ?? (window?.isMainWindow == true)) || !active
         if !(windowKey?() ?? (window?.isKeyWindow == true)) || !active {
             shortcutKeys.removeAll()
             shortcutFlags = []
