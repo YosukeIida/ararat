@@ -65,6 +65,15 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         }
     }
 
+    func removePins() throws {
+        try lock.withLock {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw CoreError.Store(message: "Could not remove independent sync pins (\(status)).")
+            }
+        }
+    }
+
     func clock() -> SyncClockReading? {
         guard let boot, !boot.isEmpty else { return nil }
         var info = mach_timebase_info_data_t()
