@@ -91,3 +91,4 @@ ararat/peek-check-input-router.patch
 ararat/video-pip.patch
 ararat/translation-document-registration.patch
 ararat/media-card-pip.patch
+ararat/page-translation-menu.patch

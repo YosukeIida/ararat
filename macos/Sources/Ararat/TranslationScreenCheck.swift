@@ -74,7 +74,8 @@ extension Runtime {
         let tab = (pageHost?.tabs() as? [any ARTabAPI])?.first { $0.itemId == pageHost?.activeItemId() }
         let evidence: [String: Any] = ["screen": "translation", "translator": check.fake ? "fixture" : "Apple installed",
                                        "source": check.source, "target": check.target!.minimalIdentifier,
-                                       "images": check.images, "phase": browserCheckPhase]
+                                       "images": check.images, "phase": browserCheckPhase,
+                                       "page_context_item": linkMenuConfirmedTitle as Any? ?? NSNull()]
         func fail(_ reason: String) {
             finishBrowserCheck(ok: false, values: evidence.merging(["error": reason]) { _, new in new })
         }
@@ -99,16 +100,30 @@ extension Runtime {
                                   "title": tab?.title as Any? ?? NSNull(), "live": tab?.liveId as Any? ?? NSNull(),
                                   "expected_language": check.source,
                                   "source_language": tab?.translationSourceLanguage as Any? ?? NSNull()]
-            guard conditions.values.allSatisfy({ $0 }), let sidebar else { return }
+            guard conditions.values.allSatisfy({ $0 }), let sidebar, let tab else { return }
             check.observedConditions.removeAll()
             check.waitEvidence = [:]
             check.busy = true
-            let selected = check.select("Translate to ", sidebar: sidebar, privateWindow: browserCheckPhase == 7)
+            if browserCheckPhase == 2 {
+                let title = "Translate to " + Self.translationLanguageName(check.target!)
+                watchLinkMenu(title: title)
+                sendLinkClick(tab, right: true, command: false, pointFromTop: NSPoint(x: 4, y: 120))
+                check.busy = false
+                browserCheckPhase += 1
+                return
+            }
+            let selected = check.select("Translate to ", sidebar: sidebar, privateWindow: true)
             check.busy = false
             guard selected else { fail("translation menu"); return }
             browserCheckPhase += 1
         case 3, 8:
             guard tab?.title == "translation-drawn", let pageHost, let tab else { return }
+            if browserCheckPhase == 3 {
+                guard let selected = linkMenuConfirmedTitle,
+                      linkMenuItems.filter({ $0.hasPrefix("Translate to ") }) == [selected] else {
+                    fail("page context menu translation item"); return
+                }
+            }
             guard let screenshot = promptScreenScreenshot(pageHost.window(), name: "translation-\(browserCheckPhase)") else {
                 fail("translated page capture"); return
             }

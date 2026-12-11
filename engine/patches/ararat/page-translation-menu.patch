@@ -1,0 +1,109 @@
+diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
+index 7fa81c7..ce6a172 100644
+--- a/chrome/app/chrome_command_ids.h
++++ b/chrome/app/chrome_command_ids.h
+@@ -342,6 +342,7 @@
+ #define IDC_CONTENT_CONTEXT_OPENAVNEWTAB 50136
+ #define IDC_CONTENT_CONTEXT_PICTUREINPICTURE 50137
+ #define IDC_CONTENT_CONTEXT_ARARAT_OPEN_LINK_IN_PEEK 50138
++#define IDC_CONTENT_CONTEXT_ARARAT_PAGE_TRANSLATION 50139
+ // Media items.
+ #define IDC_CONTENT_CONTEXT_LOOP 50140
+ #define IDC_CONTENT_CONTEXT_CONTROLS 50141
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 8c03a81..946a2c3 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -1313,6 +1313,9 @@ bool RenderViewContextMenu::IsInProgressiveWebApp() const {
+           browser->GetType() == BrowserWindowInterface::TYPE_APP_POPUP);
+ }
+ 
++base::OnceClosure (*g_ararat_page_translation)(content::WebContents*,
++                                               std::u16string&) = nullptr;
++
+ void RenderViewContextMenu::InitMenu() {
+   RenderViewContextMenuBase::InitMenu();
+ 
+@@ -1327,6 +1330,12 @@ void RenderViewContextMenu::InitMenu() {
+                                       params_.selection_text.empty() &&
+                                       !params_.is_editable;
+     AppendPageItems();
++    if (g_ararat_page_translation) {
++      std::u16string title;
++      ararat_page_translation_ = g_ararat_page_translation(source_web_contents_, title);
++      if (ararat_page_translation_)
++        menu_model_.AddItem(IDC_CONTENT_CONTEXT_ARARAT_PAGE_TRANSLATION, title);
++    }
+   }
+ 
+   if (content_type_->SupportsGroup(ContextMenuContentType::ITEM_GROUP_LINK)) {
+@@ -1690,7 +1699,8 @@ std::u16string RenderViewContextMenu::GetImageSearchProviderName(
+ }
+ 
+ void RenderViewContextMenu::RecordUsedItem(int id) {
+-  if (id == IDC_CONTENT_CONTEXT_ARARAT_OPEN_LINK_IN_PEEK)
++  if (id == IDC_CONTENT_CONTEXT_ARARAT_OPEN_LINK_IN_PEEK ||
++      id == IDC_CONTENT_CONTEXT_ARARAT_PAGE_TRANSLATION)
+     return;
+   // Log general ID.
+ 
+@@ -1808,7 +1818,8 @@ void RenderViewContextMenu::RecordUsedItem(int id) {
+ }
+ 
+ void RenderViewContextMenu::RecordShownItem(int id, bool is_submenu) {
+-  if (id == IDC_CONTENT_CONTEXT_ARARAT_OPEN_LINK_IN_PEEK)
++  if (id == IDC_CONTENT_CONTEXT_ARARAT_OPEN_LINK_IN_PEEK ||
++      id == IDC_CONTENT_CONTEXT_ARARAT_PAGE_TRANSLATION)
+     return;
+   // The "RenderViewContextMenu.Shown" histogram is not recorded for submenus.
+   if (is_submenu) {
+@@ -3613,6 +3624,8 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+     case IDC_CONTENT_CONTEXT_PARTIAL_TRANSLATE:
+       return navigation_allowed;
+ 
++    case IDC_CONTENT_CONTEXT_ARARAT_PAGE_TRANSLATION:
++      return static_cast<bool>(ararat_page_translation_);
+     case IDC_CONTENT_CONTEXT_ARARAT_OPEN_LINK_IN_PEEK:
+       return navigation_allowed && g_ararat_can_open_link_peek &&
+              g_ararat_can_open_link_peek(source_web_contents_, params_.link_url) &&
+@@ -3956,6 +3969,10 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+   }
+ 
+   switch (id) {
++    case IDC_CONTENT_CONTEXT_ARARAT_PAGE_TRANSLATION:
++      if (ararat_page_translation_)
++        std::move(ararat_page_translation_).Run();
++      break;
+     case IDC_CONTENT_CONTEXT_ARARAT_OPEN_LINK_IN_PEEK: {
+       if (content::g_ararat_open_link_peek && g_ararat_can_open_link_peek &&
+           g_ararat_can_open_link_peek(source_web_contents_, params_.link_url) &&
+@@ -6115,6 +6132,8 @@ ToastController* RenderViewContextMenu::GetToastController() const {
+ }
+ 
+ bool RenderViewContextMenu::CanTranslate(bool menu_logging) {
++  if (g_ararat_page_translation)
++    return false;
+   ChromeTranslateClient* chrome_translate_client =
+       ChromeTranslateClient::FromWebContents(embedder_web_contents_);
+   return chrome_translate_client &&
+@@ -6123,6 +6142,8 @@ bool RenderViewContextMenu::CanTranslate(bool menu_logging) {
+ }
+ 
+ bool RenderViewContextMenu::CanPartiallyTranslate() {
++  if (g_ararat_page_translation)
++    return false;
+   ChromeTranslateClient* chrome_translate_client =
+       ChromeTranslateClient::FromWebContents(embedder_web_contents_);
+   return chrome_translate_client &&
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.h b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+index 545bcad..b33060a 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.h
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.h
+@@ -557,6 +557,7 @@ class RenderViewContextMenu
+   GURL current_url_;
+   GURL main_frame_url_;
+ 
++  base::OnceClosure ararat_page_translation_;
+   ui::SimpleMenuModel profile_link_submenu_model_;
+   std::vector<base::FilePath> profile_link_paths_;
+   bool multiple_profiles_open_;

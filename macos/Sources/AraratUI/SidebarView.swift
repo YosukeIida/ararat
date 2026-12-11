@@ -245,6 +245,14 @@ public final class SidebarView: NSView {
         translationSpacing.constant = hidden ? 0 : -4
     }
 
+    public var pageTranslationItem: NSMenuItem? {
+        guard !translationButton.isHidden, let (title, perform) = translationActions.first else { return nil }
+        return SidebarMenuItem(title) { [weak self] in
+            guard let self, !translationButton.isHidden, translationActions.first?.0 == title else { return }
+            perform()
+        }
+    }
+
     @objc private func openTranslationMenu() {
         guard !translationButton.isHidden else { return }
         let menu = itemMenu(translationActions.map { SidebarMenuItem($0.0, perform: $0.1) })

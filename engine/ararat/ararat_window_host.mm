@@ -1032,10 +1032,20 @@ static void AraratInstallAppFocusNotifications() {
   });
 }
 
+static ARWindowHost* AraratActiveHostFor(content::WebContents* source);
 static void AraratInstallPeekRouting();
 
 void AraratInstallWindowFactory() {
   AraratInstallPeekRouting();
+  g_ararat_page_translation = [](content::WebContents* source, std::u16string& title) -> base::OnceClosure {
+    ARWindowHost* host = AraratActiveHostFor(source);
+    id<ARWindowHostDelegate> delegate = host.delegate;
+    if (![delegate respondsToSelector:@selector(pageTranslationItemForWindowHost:)]) return {};
+    NSMenuItem* item = [delegate pageTranslationItemForWindowHost:host];
+    if (!item) return {};
+    title = base::SysNSStringToUTF16(item.title);
+    return base::BindOnce(^{ [NSApp sendAction:item.action to:item.target from:item]; });
+  };
   g_ararat_create_browser_window = &AraratCreateBrowserWindowForPendingHost;
   g_ararat_devtools_changed = [](content::WebContents* inspected, content::WebContents*) {
     for (auto* host : AraratHosts()) {
@@ -6217,7 +6227,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
 @end
 
-static ARWindowHost* AraratPeekHostFor(content::WebContents* source) {
+static ARWindowHost* AraratActiveHostFor(content::WebContents* source) {
   if (!source) return nil;
   for (auto* core : AraratHosts()) {
     auto* window = core->window();
@@ -6233,18 +6243,18 @@ static void AraratInstallPeekRouting() {
     const auto activation = params.disposition == WindowOpenDisposition::kNewWindow
         ? ARPeekActivationShiftClick
         : params.started_from_context_menu ? ARPeekActivationContextMenu : ARPeekActivationPrimaryClick;
-    return [AraratPeekHostFor(source) openPeekFrom:source params:params
+    return [AraratActiveHostFor(source) openPeekFrom:source params:params
                                         activation:activation created:nullptr];
   };
   g_ararat_adopt_link_peek = [](content::WebContents* source, const GURL& url,
                                 std::unique_ptr<content::WebContents>& created) -> bool {
     auto params = content::OpenURLParams::CreateBrowserInitiated(
         url, WindowOpenDisposition::kNewForegroundTab, ui::PAGE_TRANSITION_LINK);
-    return [AraratPeekHostFor(source) openPeekFrom:source params:params
+    return [AraratActiveHostFor(source) openPeekFrom:source params:params
                                         activation:ARPeekActivationPrimaryClick created:&created];
   };
   g_ararat_can_open_link_peek = [](content::WebContents* source, const GURL& url) -> bool {
-    return [AraratPeekHostFor(source) canOpenContextPeekFrom:source url:url];
+    return [AraratActiveHostFor(source) canOpenContextPeekFrom:source url:url];
   };
 }
 
