@@ -931,6 +931,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var tabSwitcher: TabSwitcher?
   var tabSwitcherScreenCheck: TabSwitcherScreenCheck?
   var commandBarConditions: [String: Bool] = [:]
+  var commandBarFrontPID: pid_t?
+  var commandBarAXCommits = 0
   var commandBarImages: [String: String] = [:]
   var commandBarCapturing = false
   var commandBarFixtureID: String?
@@ -1416,7 +1418,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
       if screenName == "look" { browserCheckMode = "screen-look" }
       if screenName == "space-wheel-motion" { browserCheckMode = "screen-space-wheel-motion" }
       if screenName == "dock" { browserCheckMode = "screen-dock" }
-      if screenName == "commandbar" { browserCheckMode = "screen-commandbar" }
+      if screenName == "commandbar" {
+        browserCheckMode = "screen-commandbar"
+        prepareCommandBarActivation()
+      }
       if screenName == "mediaplayer" { browserCheckMode = "screen-mediaplayer" }
       if screenName == "tab-switcher" { browserCheckMode = "screen-tab-switcher" }
       if screenName == "sidebar-rows" { browserCheckMode = "screen-sidebar-rows" }

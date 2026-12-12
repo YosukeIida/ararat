@@ -103,6 +103,29 @@ private func mountedBar(_ store: FakeCommandBarStore?, mode: CommandBarMode = .n
 }
 
 @Test @MainActor
+func commandBarAccessibilityValueAndConfirmOpenTheEnteredURL() throws {
+    let store = FakeCommandBarStore()
+    let url = "https://example.com/ax"
+    let row = barRow(url, target: .openUrl(url: url), url: url)
+    store.results[url] = CommandBarResult(rows: [row], privateWindow: false)
+    let (controller, view, window) = try mountedBar(store, mode: .editURL, prefill: "https://example.org/")
+    defer { window.orderOut(nil) }
+    var commits: [SuggestionTarget] = []
+    controller.onCommit = { suggestion, mode, force in
+        #expect(mode == .editURL && !force)
+        if let suggestion { commits.append(suggestion.target) }
+    }
+    view.field.setAccessibilityValue(url)
+    #expect(view.field.currentEditor()?.string == url)
+    #expect(controller.query == url)
+    #expect(controller.result.rows == [row])
+    #expect(view.field.accessibilityPerformConfirm())
+    #expect(!view.field.accessibilityPerformConfirm())
+    #expect(commits == [row.target])
+    #expect(!controller.isOpen)
+}
+
+@Test @MainActor
 func commandBarFocusIsSynchronous() throws {
     let controller = CommandBarController()
     let view = CommandBarView(controller: controller)
@@ -601,6 +624,7 @@ func returnAndArrowsGoToTheInputMethodWhileTextIsMarked() throws {
     // the bar — the coordinator does not consume them and nothing commits or moves.
     editor.setMarkedText("こん", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
     #expect(editor.hasMarkedText())
+    #expect(!view.field.accessibilityPerformConfirm())
     let delegate = try #require(view.field.delegate)
     #expect(delegate.control?(view.field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == false)
     #expect(!view.performKeyEquivalent(with: try barKeyEvent("\r", keyCode: 36, flags: .command)))
