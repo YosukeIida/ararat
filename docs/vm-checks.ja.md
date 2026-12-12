@@ -40,16 +40,18 @@
    caffeinate -u -t 2; open -a /Applications/CuaDriver.app --args permissions grant
    ```
 
-   ホストからゲストのVNCコンソールを通して許可を付ける．`lume ls`で得た値を`CUA_VNC_SERVER=127.0.0.1:PORT`と`CUA_VNC_PASSWORD`に設定し，`cua-driver permissions vnc shot FILE`と`cua-driver permissions vnc click X Y --label "許可する内容"`を使う．`--label`が無いとクリックは拒否される．「アクセシビリティ」は，案内に従って「システム設定」を開き，CuaDriverのスイッチをオンにして，ゲストのパスワードを入力する．「画面収録とシステムオーディオ録音」にはCuaDriverが表示されないため，「+」から「Macintosh HD」→「アプリケーション」→「CuaDriver」をクリックでたどって追加し（パスを入力しても追加されない），「終了して再度開く」を押す．`cua-driver permissions status`で両方がオンであることを確かめる．権限モードは`standard`のままにする．
+   ホストからゲストのVNCコンソールを通して許可を付ける．`lume ls`で得た値を`CUA_VNC_SERVER=127.0.0.1:PORT`と`CUA_VNC_PASSWORD`に設定し，`cua-driver permissions vnc shot FILE`と`cua-driver permissions vnc click X Y --label "許可する内容"`を使う．`--label`が無いとクリックは拒否される．「アクセシビリティ」は，案内に従って「システム設定」を開き，CuaDriverのスイッチをオンにして，ゲストのパスワードを入力する．「画面収録とシステムオーディオ録音」にはCuaDriverが表示されないため，「+」から「Macintosh HD」→「アプリケーション」→「CuaDriver」をクリックでたどって追加し（パスを入力しても追加されない），「終了して再度開く」を押す．`cua-driver permissions status`で両方がオンであることを確かめる．
 
-   クローンではログイン時に常駐の処理が起動しない．`cua-driver call`の前に`open -a /Applications/CuaDriver.app --args serve`を実行する．要素のトークンはsessionに属するため，呼び出しのたびに同じ`session`を渡す．
+   クローンではログイン時に常駐の処理が起動しない．`cua-driver call`の前に`open -a /Applications/CuaDriver.app --args serve --dangerously-bypass-approvals`を実行する．要素のトークンはsessionに属するため，呼び出しのたびに同じ`session`を渡す．このフラグは常駐を`unrestricted`モードで起動し，使い捨てのゲストではパスワード，プライバシーの許可，Gatekeeperのダイアログにも入力できる．`--permission-mode unrestricted`だけでは起動しない．モードは`cua-driver status`で確かめる．ホストのCua Driverは`standard`モードのままにする．
+7. ゲストの画面を1920×1080の等倍に保つ．チェックはこの画面を前提に窓の位置と大きさを測る．画面の事前確認は，等倍になるまで最長30秒待ち，それでも違えば失敗する．ゲストの画面は起動のたびに新しいUUIDになるため，macOSは毎回新しい画面として扱い，既定のモードを当てる．macOS 27.2.1の既定は960×540の2倍表示で，保存したモードは残らない．そこで，ログインのたびにモードを設定するLaunchAgentを置く．ホストで`swiftc -O -target arm64-apple-macos14.0 macos/scripts/vm-display-mode.swift -o SHARE/vm-display-mode`を実行して設定用のツールをコンパイルする．ゲストでは，これを`~/.local/bin/ararat-vm-display-mode`に置き，そのプログラム，`RunAtLoad`，出力先`/tmp/ararat-vm-display-mode.log`を書いた`~/Library/LaunchAgents/net.iodine2.ararat.vm-display-mode.plist`を作り，`sudo launchctl bootstrap gui/501 PLIST`で読み込む．macOSは「App Background Activity」の通知を，ベースで1回だけ出す．
 
 ## `ararat-base`の更新
 
 `ararat-base`はメンテナンス時に限って起動する．クローンはベースと同じ`machineIdentifier`を使い，macOSのApple Account初期設定画面が再び表示されるのを防ぐ．ベースを含め，AraratのVMは同時に1台までとする．ベースを起動する前に実行中のテストを終える．
 
 1. `ARARAT_VM_STORAGE`に，外付けAPFSボリューム上のLumeストレージの絶対パスを設定する（例 `/Volumes/PRO-G40/lume`）．`vm-unit.sh start`と同様に，`"$ARARAT_VM_STORAGE"/ararat-*/config.json`または`"$HOME"/.lume/ararat-*/config.json`に該当する各ファイルに対して`lsof -t`を実行する．起動途中も含め，Lumeの実行ロックを保持するプロセスがあればPIDが表示される．すべての確認で終了コードが1かつ出力が空であることを確かめてから，`lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`で起動する．
-2. ゲストでmacOSまたはテストに必要なソフトウェアを更新する．最初のクローン作成前とメンテナンス後に，ゲストの`/private/var/folders`に残るAraratの一時ディレクトリ，`~/ararat-favicons-*`，`~/results`の古いテスト結果を削除する．`/private/var/folders`内のシステムデータは保持する．
+   macOSの更新にはインターネットへの接続が必要だが，ホストでCloudflare WARPが動いているあいだは，LumeのNATからは届かない．Internet SharingがVMのサブネットをWARPのトンネルへNATせず，WARPが変換されていない送信を拒否するためである．更新するときは，repoのdevshellで`macos/scripts/vm-base-online.sh [共有するディレクトリ]`を使ってベースを起動する．このスクリプトは，ゲストの通信をgvproxy（ユーザー権限で動くゲートウェイ）に通す．gvproxyの通信はホストのソケットなので，WARPを通る．ゲストのSSHは`127.0.0.1:2232`（`ARARAT_BASE_SSH_PORT`）に転送され，`lume ssh`は使えない．クローンはNATのままで，外部には接続しない．
+2. ゲストでmacOSまたはテストに必要なソフトウェアを更新する．macOSを更新するときは，Appleのソフトウェアカタログから対象の版の`InstallAssistant.pkg`を取得し，それを置いたディレクトリを共有する．ゲストで`sudo installer -pkg InstallAssistant.pkg -target /`を実行し，展開されたアプリの`Contents/Resources/startosinstall --agreetolicense --nointeraction --forcequitapps --user lume --stdinpass`に標準入力から`lume`を渡す．ゲストは新しい版で再起動する．TCCの許可，`ararat-test-sign`の署名ID，ヘルパー，画面のLaunchAgentは残る．最初のクローン作成前とメンテナンス後に，ゲストの`/private/var/folders`に残るAraratの一時ディレクトリ，`~/ararat-favicons-*`，`~/results`の古いテスト結果を削除する．`/private/var/folders`内のシステムデータは保持する．
 3. ホストの別のシェルから`lume stop ararat-base --storage "$ARARAT_VM_STORAGE"`を実行する．停止後に`machineIdentifier`をホストのdesignディレクトリに記録する．
 
    ```sh
@@ -103,8 +105,7 @@ uv run --script macos/scripts/vm-display-preflight.py \
 ゲストで個別に確認するには、`lume` として `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app` を実行する。
 
 ゲストでAraratのローカルネットワーク設定を変更した場合は、`rm -rf ~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate` でゲートの記録を消去する。次回のチェックでは新しい証拠が必要になる。
-LANへのアクセスを許可する場合は、Araratのスイッチを入れる。macOS 26.4で未回答の状態に戻すには、
-回答前のゲストのスナップショットに戻すか、新しいゲストユーザーを使う。macOS 27.2以降では、
+LANへのアクセスを許可する場合は、Araratのスイッチを入れる。未回答の状態に戻すには、
 ローカルネットワーク設定から該当するアプリの項目を削除する。
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 

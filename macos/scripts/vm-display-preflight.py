@@ -92,6 +92,15 @@ if ! /usr/bin/awk '
   echo 'Display preflight requires the logged-in lume console.' >&2
   exit 1
 fi
+for _ in {{1..30}}; do
+  mode=$(/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); const s = $.NSScreen.mainScreen; `${{s.frame.size.width}}x${{s.frame.size.height}}@${{s.backingScaleFactor}}`')
+  [[ $mode == 1920x1080@1 ]] && break
+  sleep 1
+done
+if [[ $mode != 1920x1080@1 ]]; then
+  echo "Display preflight requires a 1920x1080 display at 1x, not $mode; install the vm-display-mode login agent in ararat-base." >&2
+  exit 1
+fi
 scratch=$(mktemp -d /private/tmp/ararat-display-preflight.XXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
 {stage}
