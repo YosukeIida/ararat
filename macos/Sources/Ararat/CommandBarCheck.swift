@@ -5,6 +5,39 @@ import AraratKit
 import AraratUI
 
 extension Runtime {
+  static func commandBarActivationTarget(_ windows: [[String: Any]], frontPID: pid_t?, ownPID: pid_t) -> pid_t? {
+    let owners = windows.compactMap { window -> pid_t? in
+      guard window[kCGWindowLayer as String] as? Int == 0,
+            let pid = window[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID else { return nil }
+      return pid
+    }
+    return owners.first(where: { $0 == frontPID }) ?? owners.first
+  }
+
+  func prepareCommandBarActivation() {
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+      as? [[String: Any]] ?? []
+    commandBarFrontPID = Self.commandBarActivationTarget(windows,
+      frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, ownPID: getpid())
+    for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(commandBarActivationChanged(_:)), name: name, object: NSApp)
+    }
+    for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification] {
+      NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(commandBarActivationChanged(_:)), name: name, object: nil)
+    }
+    traceCommandBarActivation("before-activate")
+  }
+
+  @objc private func commandBarActivationChanged(_ notification: Notification) {
+    let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+    traceCommandBarActivation("\(notification.name.rawValue) event_pid=\(app?.processIdentifier ?? getpid())")
+  }
+
+  private func traceCommandBarActivation(_ event: String) {
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    FileHandle.standardError.write(Data("ararat-trace: commandbar activation phase=\(browserCheckPhase) event=\(event) own_pid=\(getpid()) target_pid=\(commandBarFrontPID ?? -1) front_pid=\(front ?? -1) app_active=\(NSApp.isActive) key=\(NSApp.keyWindow?.windowNumber ?? -1)\n".utf8))
+  }
+
   static func commandBarBehindFrontApp(_ windows: [[String: Any]], frontPID: pid_t, panel: Int, parent: Int) -> Bool {
     let normal = windows.filter { $0[kCGWindowLayer as String] as? Int == 0 }
     guard let front = normal.firstIndex(where: { $0[kCGWindowOwnerPID as String] as? pid_t == frontPID }),
@@ -42,6 +75,8 @@ extension Runtime {
             "host_window": host?.window().windowNumber as Any? ?? NSNull(),
             "host_key": host?.window().isKeyWindow ?? false,
             "app_active": NSApp.isActive,
+            "front_pid": NSWorkspace.shared.frontmostApplication?.processIdentifier as Any? ?? NSNull(),
+            "target_pid": commandBarFrontPID as Any? ?? NSNull(),
             "first_responder": keyWindow?.firstResponder.map { String(describing: type(of: $0)) } as Any? ?? NSNull(),
             "switcher_open": tabSwitcher?.isOpen ?? false,
             "switcher_rows": tabSwitcher?.rows.count ?? 0,
@@ -268,6 +303,7 @@ extension Runtime {
       commandBarConditions["url_click"] = presenter.controller.mode == .editURL
       capture("edit-url", presenter.panel)
       if screen {
+        traceCommandBarActivation("before-deactivate")
         NSApp.deactivate()
         step(15, "deactivate before AX")
         return
@@ -276,12 +312,25 @@ extension Runtime {
       step(18, "finish URL click")
     case 15:
       guard commandPresenter == nil else { return }
-      commandBarConditions["app_switch"] = true
-      if NSApp.isActive { NSApp.deactivate() }
       step(150, "panel dismissed on deactivation")
+      guard let pid = commandBarFrontPID, let target = NSRunningApplication(processIdentifier: pid) else {
+        traceCommandBarActivation("no-target")
+        step(18, "missing foreground application with a normal window")
+        return
+      }
+      traceCommandBarActivation("panel-dismissed")
+      if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+        NSApp.yieldActivation(to: target)
+        let accepted = target.activate(from: .current, options: [])
+        traceCommandBarActivation("request accepted=\(accepted)")
+      }
     case 150:
-      guard !NSApp.isActive, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return }
-      commandBarFrontPID = pid
+      guard let pid = commandBarFrontPID, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        if browserCheckAttempts.isMultiple(of: 20) { traceCommandBarActivation("waiting") }
+        return
+      }
+      traceCommandBarActivation("target-front")
+      commandBarConditions["app_switch"] = true
       openCommandBar(.editURL)
       step(16, "open background URL field")
     case 151:
@@ -317,7 +366,7 @@ extension Runtime {
     case 17:
       guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == commandBarSearchID }),
             tab.url == axURL, !tab.isLoading else { return }
-      commandBarConditions["ax_confirm"] = commandBarConditions["ax_confirm"] != false && !NSApp.isActive && commandPresenter == nil
+      commandBarConditions["ax_confirm"] = commandBarConditions["ax_confirm"] != false && commandPresenter == nil
         && NSWorkspace.shared.frontmostApplication?.processIdentifier == commandBarFrontPID
       commandBarAXCommits += 1
       if commandBarAXCommits <= 6 {
