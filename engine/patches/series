@@ -93,3 +93,4 @@ ararat/translation-document-registration.patch
 ararat/media-card-pip.patch
 ararat/page-translation-menu.patch
 ararat/bindings-generation-pool.patch
+ararat/web-accessibility.patch
