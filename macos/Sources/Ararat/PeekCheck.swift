@@ -1634,10 +1634,10 @@ final class PeekCheck {
                 imp_removeBlock(hook)
             }
         }
-        if let button = expectedView as? NSButton, nativeHit(at: point, in: window) === button {
+        NSApp.sendEvent(event)
+        if receivers.isEmpty, let button = expectedView as? NSButton, nativeHit(at: point, in: window) === button {
+            result["dispatch"] = "direct_fallback"
             button.mouseDown(with: event)
-        } else {
-            NSApp.sendEvent(event)
         }
         result["mouse_down_receivers"] = receivers
         result["first_responder_after"] = window.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull()

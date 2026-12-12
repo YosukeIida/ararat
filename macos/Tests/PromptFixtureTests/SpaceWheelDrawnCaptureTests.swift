@@ -112,12 +112,27 @@ func drawnFrameTimesUseTheSamplesPresentationTimeInTheHostClock() throws {
 }
 
 
+@Test @MainActor
+func undecodableOnsetDoesNotTurnLandingIntoFirstMotion() throws {
+    let step = SpaceWheelDrawnCapture.Switch(time: 0, source: 4, target: 3, pitch: 173)
+    let landing = drawnPixels(source: 4, target: 3, pitch: 173, width: 157, offset: 0)
+    let report = SpaceWheelDrawnCapture.report([
+        drawnFrame(time: 0.065, pixels: Array(repeating: 210, count: 157)),
+        drawnFrame(time: 0.432, pixels: landing)
+    ], switches: [step])
+    let result = try #require(report.switches.first)
+    #expect(result["event_to_first_motion_ms"] is NSNull)
+    #expect(result["first_undecodable_ms"] as? Double == 65)
+    #expect(report.conditions["first_motion_within_120ms"] == false)
+    #expect(report.conditions["landed"] == true)
+}
+
 @Test
-func onePixelOutputKeepsTheWholeFourPointPatternStripWidth() {
+func capturePreservesThePatternStripAtNativeHeight() {
     let source = CGRect(x: 10, y: 20, width: 224, height: 4)
     let configuration = SpaceWheelDrawnCapture.configuration(width: 224, sourceRect: source)
     #expect(configuration.sourceRect == source)
-    #expect(configuration.width == 224 && configuration.height == 1)
+    #expect(configuration.width == 224 && configuration.height == 4)
     #expect(!configuration.preservesAspectRatio)
 }
 

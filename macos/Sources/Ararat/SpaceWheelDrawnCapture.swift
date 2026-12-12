@@ -213,19 +213,26 @@ final class SpaceWheelDrawnCapture: NSObject, SCStreamOutput, SCStreamDelegate, 
             let end = switches.indices.contains(index + 1) ? switches[index + 1].time : .infinity
             let from = Double((step.target - step.source) * step.pitch)
             var frames: [SpaceWheelMotionCurve.Frame] = []
+            var firstUndecodable: Double?
             for sample in samples where sample.time >= step.time && sample.time < end {
-                guard let offset = SpaceWheelDrawnPattern.offset(pixels: sample.pixels, source: step.source, target: step.target, pitch: step.pitch) else { continue }
+                guard let offset = SpaceWheelDrawnPattern.offset(pixels: sample.pixels, source: step.source, target: step.target, pitch: step.pitch) else {
+                    if frames.isEmpty && firstUndecodable == nil { firstUndecodable = sample.time - step.time }
+                    continue
+                }
                 if frames.isEmpty && abs(offset - from) <= 2 { continue }
                 frames.append(.init(t: sample.time - step.time, offset: offset))
             }
             var verdict = SpaceWheelMotionCurve.conditions(frames: frames, from: from, pitch: Double(step.pitch))
-            verdict["first_motion_within_120ms"] = frames.first.map { $0.t <= firstMotionLimit } ?? false
+            let onset = firstUndecodable == nil ? frames.first : nil
+            if onset == nil { verdict["first_frame_full_offset"] = false }
+            verdict["first_motion_within_120ms"] = onset.map { $0.t <= firstMotionLimit } ?? false
             if index + 1 < switches.count { verdict.removeValue(forKey: "landed") }
             conditions.merge(verdict) { $0 && $1 }
             let value: [String: Any] = ["trace": "space-wheel-drawn", "switch": index + 1,
                 "start": step.time, "pitch": step.pitch, "clock": "sample-pts-in-host-clock",
-                "first_drawn_change": frames.first.map { step.time + $0.t } as Any? ?? NSNull(),
-                "event_to_first_motion_ms": frames.first.map { $0.t * 1000 } as Any? ?? NSNull(),
+                "first_undecodable_ms": firstUndecodable.map { $0 * 1000 } as Any? ?? NSNull(),
+                "first_drawn_change": onset.map { step.time + $0.t } as Any? ?? NSNull(),
+                "event_to_first_motion_ms": onset.map { $0.t * 1000 } as Any? ?? NSNull(),
                 "first_motion_limit_ms": firstMotionLimit * 1000,
                 "source": step.source, "target": step.target, "conditions": verdict,
                 "samples": frames.map { ["t": $0.t, "offset": $0.offset] }]
@@ -250,8 +257,7 @@ final class SpaceWheelDrawnCapture: NSObject, SCStreamOutput, SCStreamDelegate, 
         let configuration = SCStreamConfiguration()
         configuration.sourceRect = sourceRect
         configuration.width = width
-        configuration.height = 1
-        // Why not preserve aspect ratio: a four-point strip compressed to one pixel would also shrink the barcode horizontally.
+        configuration.height = Int(sourceRect.height)
         configuration.preservesAspectRatio = false
         configuration.showsCursor = false
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 240)
