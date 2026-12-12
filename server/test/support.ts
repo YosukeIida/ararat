@@ -167,7 +167,7 @@ export async function append(sender: Device, epoch: bigint, value: { name: Bytes
 }
 
 export async function paced<T>(run: (advance: (seconds: number) => void) => Promise<T>) {
-  let seconds = Number(now());
+  let seconds = Date.UTC(2026, 0, 1, 12) / 1000;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => seconds * 1000);
   const group = vi.spyOn(config.GROUP_LIMIT, "limit").mockResolvedValue({ success: true });
   const source = vi.spyOn(config.SOURCE_LIMIT, "limit").mockResolvedValue({ success: true });
