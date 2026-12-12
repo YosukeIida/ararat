@@ -11,7 +11,7 @@ func windowButtonsUseMeasuredCentresInEitherTitlebarCoordinateSystem() {
             let titlebar: NSView = flipped ? FlippedTitlebar() : NSView()
             titlebar.frame = NSRect(x: 4, y: height - 40, width: 1092, height: 40)
             root.addSubview(titlebar)
-            let frames = BrowserWindow.buttonFrames(windowHeight: height)
+            let frames = WindowChrome.buttonFrames(windowHeight: height)
             #expect(frames.count == 3)
             for (frame, x) in zip(frames, [CGFloat(19.5), 42.5, 65.5]) {
                 let local = titlebar.convert(frame, from: root)
@@ -26,6 +26,47 @@ func windowButtonsUseMeasuredCentresInEitherTitlebarCoordinateSystem() {
             titlebar.removeFromSuperview()
         }
     }
+}
+
+@Test @MainActor
+func littleWindowButtonsAlignWithTheBarAndMainWindow() throws {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: LittleWindowMetrics.defaultSize),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.titlebarAppearsTransparent = true
+    window.titleVisibility = .hidden
+    let content = try #require(window.contentView)
+    let theme = try #require(content.superview)
+    let bar = LittleWindowBarView()
+    content.addSubview(bar)
+    NSLayoutConstraint.activate([
+        bar.topAnchor.constraint(equalTo: content.topAnchor),
+        bar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+        bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        bar.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight),
+    ])
+    func check() throws {
+        window.layoutIfNeeded()
+        window.update()
+        let main = WindowChrome.buttonFrames(windowHeight: window.frame.height)
+        for (type, expected) in zip(WindowChrome.types, main) {
+            let button = try #require(window.standardWindowButton(type))
+            let frame = button.convert(button.bounds, to: nil)
+            #expect(frame.midX == expected.midX)
+            #expect(window.frame.height - frame.midY == LittleWindowMetrics.barHeight / 2)
+            for y in [frame.minY + 0.25, frame.midY, frame.maxY - 0.25] {
+                let hit = theme.hitTest(NSPoint(x: frame.midX, y: y))
+                #expect(hit === button || hit?.isDescendant(of: button) == true)
+            }
+        }
+    }
+    try check()
+    window.setContentSize(NSSize(width: 720, height: 480))
+    try check()
+    window.title = "Page title"
+    try check()
 }
 
 private final class FlippedTitlebar: NSView {

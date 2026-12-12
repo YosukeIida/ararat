@@ -10,6 +10,7 @@ import AraratUI
 @MainActor
 final class LittleWindowCheckState {
     static let names = ["seed", "window_created", "bar_geometry", "dark_bar", "profile_chip",
+                        "lights_centered", "lights_after_resize", "lights_after_title",
                         "open_disabled", "profile_menu", "space_menu", "space_search",
                         "default_destination", "command_bar_key", "command_bar_width",
                         "command_bar_navigates", "origin_unchanged", "open_enabled", "copy_link", "extensions_button",
@@ -54,6 +55,21 @@ final class LittleWindowCheckState {
     func mark(_ name: String, _ value: Bool = true) {
         conditions[name] = value
         FileHandle.standardError.write(Data("ararat-trace: little-window \(name)=\(value)\n".utf8))
+    }
+
+    func checkLights(_ name: String, in window: NSWindow, bar: LittleWindowBarView) {
+        window.layoutIfNeeded()
+        window.update()
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        let frames = types.compactMap { type -> NSRect? in
+            guard let button = window.standardWindowButton(type), button.window === window,
+                  !button.isHiddenOrHasHiddenAncestor else { return nil }
+            return bar.convert(button.bounds, from: button)
+        }
+        details[name] = frames.map { ["x": $0.midX, "y": $0.midY] }
+        mark(name, frames.count == 3 && zip(frames, [CGFloat(19.5), 42.5, 65.5]).allSatisfy { frame, x in
+            abs(frame.midX - x) <= 0.5 && abs(frame.midY - bar.bounds.midY) <= 0.5
+        })
     }
 
     func wait(_ name: String, _ value: @autoclosure () -> String) {
@@ -184,6 +200,7 @@ extension Runtime {
             check.details["bar"] = ["height": barFrame.height, "width": barFrame.width, "content": content.width]
             check.details["card"] = ["minY": cardFrame.minY, "maxY": cardFrame.maxY, "barMinY": barFrame.minY]
             check.mark("window_created")
+            check.checkLights("lights_centered", in: popup, bar: bar)
             check.mark("bar_geometry", abs(barFrame.height - LittleWindowMetrics.barHeight) <= 0.5
                        && abs(barFrame.width - content.width) <= 1
                        && abs(barFrame.maxY - content.maxY) <= 1
@@ -377,6 +394,11 @@ extension Runtime {
             // The frame survives a reopen: set one, close, reopen from the menu command.
             if let window = popupWindow() {
                 window.setFrame(check.targetFrame, display: true)
+                check.checkLights("lights_after_resize", in: window, bar: controller.bar)
+                let title = window.title
+                window.title = title + " (check)"
+                check.checkLights("lights_after_title", in: window, bar: controller.bar)
+                window.title = title
                 let frame = window.frame
                 check.details["set_frame"] = ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height]
                 controller.saveFrame()

@@ -461,7 +461,28 @@ public final class LittleWindowBarView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didUpdateNotification, NSWindow.didResizeNotification,
+                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification,
+                     NSWindow.didExitFullScreenNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(layoutWindowButtons), name: name, object: window)
+            }
+        }
+        layoutWindowButtons()
+    }
+
+    @objc private func layoutWindowButtons() {
+        guard let window, !window.styleMask.contains(.fullScreen) else { return }
+        WindowChrome.layout(window: window, lights: nil, centerFromTop: LittleWindowMetrics.barHeight / 2)
+    }
+
     public override func hitTest(_ point: NSPoint) -> NSView? {
+        if let button = WindowChrome.button(at: point, in: self) { return button }
         let target = super.hitTest(point)
         return target === address || target === glyph ? self : target
     }

@@ -18,11 +18,11 @@ final class SidebarWindowButtons: NSView {
 
     init(window: NSWindow) {
         browserWindow = window
-        super.init(frame: NSRect(x: 12.5, y: 16.5, width: 60, height: 14))
+        super.init(frame: NSRect(x: WindowChrome.leading, y: 16.5, width: 60, height: 14))
         wantsLayer = true
-        for (index, type) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+        for (index, type) in WindowChrome.types.enumerated() {
             guard let button = NSWindow.standardWindowButton(type, for: window.styleMask.subtracting(.fullScreen)) else { continue }
-            button.frame = NSRect(x: CGFloat(index) * 23, y: 0, width: 14, height: 14)
+            button.frame = NSRect(x: CGFloat(index) * WindowChrome.pitch, y: 0, width: 14, height: 14)
             button.target = self
             button.action = [#selector(closeWindow), #selector(minimizeWindow), #selector(zoomWindow)][index]
             addSubview(button)
