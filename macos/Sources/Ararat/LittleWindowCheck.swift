@@ -46,8 +46,8 @@ final class LittleWindowCheckState {
     func cleanup() -> Bool {
         var terminated = true
         if let priorEditors, let app = editors.first(where: { editor in
-            if let textEditPID { return editor.processIdentifier == textEditPID }
-            return !priorEditors.contains(editor.processIdentifier)
+            let pid = editor.processIdentifier
+            return !priorEditors.contains(pid) && (textEditPID == nil || textEditPID == pid)
         }) {
             terminated = app.terminate()
             if !terminated { details["cleanup_error"] = "TextEdit rejected termination" }
