@@ -50,8 +50,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   full suites).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
-- split-focus phase 12 `single_after_split` (ring publication order) is a separate race; organize
-  phase 2 fails about 1 in 5 (pin row never selected).
 - split-commands phase 28 (add split key tab, selected and active differ) was seen in p5split-2 and
   sfsingle r2 and not reproduced since; a failed click selection leaves the old split unreclaimed until
   the next key change.
