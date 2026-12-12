@@ -27,6 +27,11 @@ final class WindowDragCheckState {
         var point: String
         var delta: NSPoint
         var movesWindow: Bool
+
+        func anchor(frameUnchanged: Bool, movedFull: Bool, movedFromHandOver: Bool) -> String {
+            if !movesWindow && frameUnchanged { return "none" }
+            return movedFull ? "full" : (movedFromHandOver ? "hand_over" : "none")
+        }
     }
 
     static let names = ["seed", "post_permission", "regions", "frame_stable", "points_inside_screen", "header_point",
@@ -290,7 +295,8 @@ extension Runtime {
                                         "before": ["x": check.frameBefore.origin.x, "y": check.frameBefore.origin.y],
                                         "expected": ["x": full.x, "y": full.y],
                                         "expected_from_hand_over": ["x": handOver.x, "y": handOver.y],
-                                        "anchor": movedFull ? "full" : (movedFromHandOver ? "hand_over" : "none"),
+                                        "anchor": step.anchor(frameUnchanged: after == check.frameBefore,
+                                                              movedFull: movedFull, movedFromHandOver: movedFromHandOver),
                                         "after": ["x": after.origin.x, "y": after.origin.y],
                                         "delta": ["x": check.dragDelta.x, "y": check.dragDelta.y]]
             restore()
