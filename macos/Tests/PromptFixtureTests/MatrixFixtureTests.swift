@@ -665,6 +665,73 @@ func privateTabRequestedBeforeInitialStripSurvivesAdoption(commandBar: Bool, ini
     #expect(fake.opened == [command])
 }
 
+enum PrivateTabHold: CaseIterable {
+    case otherWindow, emptyStrip, staleSelection, shutdown
+}
+
+@Test(arguments: PrivateTabHold.allCases) @MainActor
+func privateTabRequestsWaitForOwnInitialTabs(_ scenario: PrivateTabHold) async throws {
+    let session = WorkspaceSession()
+    let store = WorkspaceStore.openPrivate(profile: .default)
+    session.queue.sync { session.store = store }
+    let window = "private"
+    let engine = try EngineAdapter(path: ":memory:", windowID: window, card: NSView(), private: true, session: session)
+    let (fake, host) = matrixFake()
+    engine.attach(host)
+    defer { engine.shutdown() }
+    var staleItem: String?
+    var applied: UInt64?
+    engine.onTransaction = { transaction, accepted in
+        if let staleItem {
+            #expect(session.queue.sync { store.liveTab(item: staleItem) } == nil)
+        }
+        if accepted { applied = transaction.rev }
+    }
+    engine.windowHost(host, didReceiveTransaction: ["off_the_record": true, "epoch": 1, "rev": 0, "cause": "Engine", "strips": []])
+    try await matrixWait { applied == 0 }
+    let url = "https://private.example/request"
+    let space = session.queue.sync { store.snapshot(windowId: window).shownSpaceId }
+    if scenario == .staleSelection {
+        let staleURL = "https://private.example/stale"
+        let stale = try session.queue.sync { try store.createTab(windowId: window, url: staleURL) }
+        staleItem = stale.selectedId
+        engine.select(id: try #require(staleItem), url: staleURL)
+        engine.invalidateSelection()
+    }
+    engine.openCommandURL(url, expectedSpace: space, profile: "Default")
+    if scenario == .otherWindow || scenario == .emptyStrip {
+        if scenario == .otherWindow {
+            let other = MatrixFakeTab(item: "", live: "other", profile: "Default", owner: fake)
+            other.itemId = nil
+            fake.entries = [other]
+        }
+        engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: scenario == .otherWindow ? "other" : window,
+            epoch: 1, rev: 1, command: nil, offTheRecord: true))
+        try await matrixWait { applied == 1 }
+        let before = session.queue.sync { store.snapshot(windowId: window) }
+        #expect(!before.spaces.flatMap(\.today).contains { $0.url == url })
+    } else if scenario == .shutdown {
+        engine.shutdown()
+        engine.attach(host)
+    }
+    let initial = MatrixFakeTab(item: "", live: "initial", profile: "Default", owner: fake)
+    initial.itemId = nil
+    fake.entries = [initial]
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: window, epoch: 1, rev: 2, command: nil, offTheRecord: true))
+    try await matrixWait { applied == 2 }
+    let after = session.queue.sync { store.snapshot(windowId: window) }
+    let requested = after.spaces.flatMap(\.today).filter { $0.url == url }
+    if scenario == .shutdown {
+        #expect(requested.isEmpty)
+        #expect(fake.opened.isEmpty)
+    } else {
+        try await matrixWait { !fake.opened.isEmpty }
+        #expect(requested.count == 1)
+        #expect(fake.opened.count == 1)
+        #expect(fake.active == requested.first?.id)
+    }
+}
+
 enum InitialTabStrip: CaseIterable {
     case snapshotFirst, stripFirst, command, rejected
 }
