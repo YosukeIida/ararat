@@ -5,6 +5,14 @@ import AraratKit
 import AraratUI
 
 extension Runtime {
+  static func commandBarBehindFrontApp(_ windows: [[String: Any]], frontPID: pid_t, panel: Int, parent: Int) -> Bool {
+    let normal = windows.filter { $0[kCGWindowLayer as String] as? Int == 0 }
+    guard let front = normal.firstIndex(where: { $0[kCGWindowOwnerPID as String] as? pid_t == frontPID }),
+          let bar = normal.firstIndex(where: { $0[kCGWindowNumber as String] as? Int == panel }),
+          let host = normal.firstIndex(where: { $0[kCGWindowNumber as String] as? Int == parent }) else { return false }
+    return front < bar && bar < host
+  }
+
   var commandBarConditionNames: [String] {
     ["search_first", "search_return", "settings_second", "history", "private_history", "open_url_first", "return_opens_url", "recent_space", "force_reload", "switch_previous", "switch_cancel", "url_click"]
   }
@@ -12,7 +20,8 @@ extension Runtime {
   func commandBarCheckResult(screen: Bool) -> [String: Any] {
     var conditions = Dictionary(uniqueKeysWithValues: commandBarConditionNames.map { ($0, commandBarConditions[$0] == true) })
     if screen {
-      for name in ["marked_text", "marked_commands", "marked_commit", "ax_query", "ax_confirm"] { conditions[name] = commandBarConditions[name] == true }
+      for name in ["marked_text", "marked_commands", "marked_commit", "app_switch", "ax_query", "ax_confirm",
+                   "background_reopen", "background_order"] { conditions[name] = commandBarConditions[name] == true }
       conditions["capture"] = ["search", "settings", "open-url", "recent", "edit-url", "tab-switcher"]
         .allSatisfy { commandBarImages[$0] != nil }
     }
@@ -45,7 +54,14 @@ extension Runtime {
   func commandBarCheckTick(_ host: any ARWindowHostAPI, screen: Bool) {
     guard !commandBarCapturing, let port = promptFixturePort, let adapter, let workspace else { return }
     let url = "http://127.0.0.1:\(port)/keyboard"
-    let axURL = url + "?ax=1"
+    let axURL = url + "?ax=\(commandBarAXCommits + 1)"
+    func checkOrder(_ panel: NSPanel) {
+      let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        as? [[String: Any]] ?? []
+      guard let pid = commandBarFrontPID else { return }
+      commandBarConditions["background_order"] = commandBarConditions["background_order"] != false
+        && Self.commandBarBehindFrontApp(windows, frontPID: pid, panel: panel.windowNumber, parent: host.window().windowNumber)
+    }
     func capture(_ name: String, _ window: NSWindow?) {
       guard screen, let window, window.isVisible else { return }
       commandBarCapturing = true
@@ -67,11 +83,12 @@ extension Runtime {
       } else { presenter.controller.update(query: text) }
       return true
     }
-    func key(_ code: UInt16, chars: String, flags: NSEvent.ModifierFlags = [], type: NSEvent.EventType = .keyDown, post: Bool = false) {
+    func key(_ code: UInt16, chars: String, flags: NSEvent.ModifierFlags = [], type: NSEvent.EventType = .keyDown, post: Bool = false, panel: NSPanel? = nil) {
       guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
-        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: (NSApp.keyWindow ?? host.window()).windowNumber,
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: (panel ?? NSApp.keyWindow ?? host.window()).windowNumber,
         context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
-      if post { NSApp.postEvent(event, atStart: false) } else { NSApp.sendEvent(event) }
+      if let panel { panel.sendEvent(event) }
+      else if post { NSApp.postEvent(event, atStart: false) } else { NSApp.sendEvent(event) }
     }
     switch browserCheckPhase {
     case 0:
@@ -247,24 +264,43 @@ extension Runtime {
       step(14, "click URL field")
     case 14:
       guard let presenter = commandPresenter else { return }
+      if screen, let opened = presenter.controller.openedAt, Date().timeIntervalSince(opened) < CommandBarController.resignGrace { return }
       commandBarConditions["url_click"] = presenter.controller.mode == .editURL
       capture("edit-url", presenter.panel)
-      presenter.close()
       if screen {
         NSApp.deactivate()
         step(15, "deactivate before AX")
         return
       }
+      presenter.close()
       step(18, "finish URL click")
     case 15:
+      guard commandPresenter == nil else { return }
+      commandBarConditions["app_switch"] = true
+      if NSApp.isActive { NSApp.deactivate() }
+      step(150, "panel dismissed on deactivation")
+    case 150:
       guard !NSApp.isActive, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return }
       commandBarFrontPID = pid
       openCommandBar(.editURL)
       step(16, "open background URL field")
+    case 151:
+      guard let presenter = commandPresenter, let opened = presenter.controller.openedAt,
+            Date().timeIntervalSince(opened) >= CommandBarController.resignGrace,
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == commandBarFrontPID else { return }
+      checkOrder(presenter.panel)
+      key(7, chars: "x", panel: presenter.panel)
+      NSApp.deactivate()
+      step(152, "deactivate during background input")
+    case 152:
+      guard let presenter = commandPresenter, !presenter.panel.isKeyWindow, presenter.controller.isOpen,
+            presenter.controller.query == "x", presenter.panel.isVisible else { return }
+      step(16, "background panel stayed open")
     case 16:
       guard let presenter = commandPresenter, presenter.controller.hasStore,
             let screenHeight = NSScreen.screens.first?.frame.maxY else { return }
       let field = presenter.view.field
+      checkOrder(presenter.panel)
       let frame = presenter.panel.convertToScreen(field.convert(field.bounds, to: nil))
       let app = AXUIElementCreateApplication(getpid())
       var element: AXUIElement?
@@ -272,7 +308,8 @@ extension Runtime {
       guard let element else { step(18, "AX hit failed \(hit.rawValue)"); return }
       let set = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, axURL as CFString)
       let bar = presenter.controller
-      commandBarConditions["ax_query"] = NSWorkspace.shared.frontmostApplication?.processIdentifier == commandBarFrontPID
+      commandBarConditions["ax_query"] = commandBarConditions["ax_query"] != false
+        && NSWorkspace.shared.frontmostApplication?.processIdentifier == commandBarFrontPID
         && set == .success && bar.query == axURL
         && bar.result.rows.first?.target == .openUrl(url: axURL)
       let confirm = AXUIElementPerformAction(element, kAXConfirmAction as CFString)
@@ -280,8 +317,15 @@ extension Runtime {
     case 17:
       guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == commandBarSearchID }),
             tab.url == axURL, !tab.isLoading else { return }
-      commandBarConditions["ax_confirm"] = !NSApp.isActive && commandPresenter == nil
+      commandBarConditions["ax_confirm"] = commandBarConditions["ax_confirm"] != false && !NSApp.isActive && commandPresenter == nil
         && NSWorkspace.shared.frontmostApplication?.processIdentifier == commandBarFrontPID
+      commandBarAXCommits += 1
+      if commandBarAXCommits <= 6 {
+        openCommandBar(.editURL)
+        step(151, "reopen after commit \(commandBarAXCommits)")
+        return
+      }
+      commandBarConditions["background_reopen"] = true
       step(18, "AX opened URL")
     case 18:
       let result = commandBarCheckResult(screen: screen)

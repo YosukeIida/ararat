@@ -17,6 +17,7 @@ public final class CommandBarPresenter: NSObject, NSWindowDelegate {
     private let hintGroups = [NSStackView(), NSStackView()]
     private let visible: Bool
     private var restoreFocus = true
+    private var backgroundFrontPID: pid_t?
     /// U27h: a fixed width means a Little Window's own bar; nil keeps the browser windows' cap.
     private let fixedWidth: CGFloat?
     public var onClose: () -> Void = {}
@@ -86,8 +87,21 @@ public final class CommandBarPresenter: NSObject, NSWindowDelegate {
         }
         controller.open(mode: mode, prefill: prefill, store: nil)
         guard visible, let parent else { return }
+        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() {
+            backgroundFrontPID = pid
+            panel.isFloatingPanel = false
+            panel.level = .normal
+            panel.collectionBehavior.remove(.moveToActiveSpace)
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(frontApplicationChanged),
+                name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        }
         parent.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
+        if backgroundFrontPID != nil {
+            panel.order(.above, relativeTo: parent.windowNumber)
+            panel.makeKey()
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+        }
         view.focusField()
     }
 
@@ -149,25 +163,36 @@ public final class CommandBarPresenter: NSObject, NSWindowDelegate {
 
     public var faviconStoreChanged: ((_ profile: String, _ hosts: Set<String>) -> Void)?
 
+    @objc private func frontApplicationChanged() {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != backgroundFrontPID else { return }
+        if pid == getpid() { backgroundFrontPID = nil }
+        else { close(restoreFocus: false) }
+    }
+
     private func finish() {
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didActivateApplicationNotification, object: nil)
         _ = view.faviconImages([], {})
         backdrop.removeFromSuperview()
         if panel.parent != nil { parent?.removeChildWindow(panel) }
         if visible {
             panel.orderOut(nil)
-            if restoreFocus { parent?.makeKeyAndOrderFront(nil) }
+            if restoreFocus, backgroundFrontPID == nil { parent?.makeKeyAndOrderFront(nil) }
         }
+        backgroundFrontPID = nil
         onClose()
     }
 
     public func windowDidResignKey(_ notification: Notification) {
         guard visible, controller.isOpen else { return }
+        if let backgroundFrontPID, !NSApp.isActive,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == backgroundFrontPID { return }
         restoreFocus = false
         guard controller.panelDidResignKey() else { return }
         restoreFocus = true
         DispatchQueue.main.async { [weak self] in
             guard let self, self.controller.isOpen else { return }
-            self.panel.makeKeyAndOrderFront(nil)
+            if self.backgroundFrontPID == nil { self.panel.makeKeyAndOrderFront(nil) }
+            else { self.panel.makeKey() }
         }
     }
 }
