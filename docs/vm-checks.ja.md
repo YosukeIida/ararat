@@ -19,6 +19,29 @@
    設定済みのゲストディスクを保存し、以後のテストでも `ararat-test-sign` の署名IDを維持する。
 4. テストユーザーの画面ロックを無効にする．ベースゲストで `vm-local-network-setup.sh` を `vm-run-in-console.sh` と同じディレクトリに置き，`lume` として `bash vm-local-network-setup.sh --prepare-console` を実行する．
    コマンドはスクリーンセーバーを無効にし、スクリーンセーバーと画面ロックがともに無効であることを確認する。
+5. `lume`がパスワードなしで時刻を設定できるようにする．`lume ALL=(root) NOPASSWD: /bin/date`を書いた`/etc/sudoers.d/ararat-date`を，モード0440で置く．クローンはベースを停止したときの時刻で起動し，`vm-unit.sh start`がスイートの実行前にホストの時刻に合わせる．
+6. agentがゲストのアプリをアクセシビリティ経由で操作できるように，Cua Driverを入れる．ゲストはインターネットに接続できないため，ホストの`cua-driver`のcaskからアプリを写す．ホストで共有ディレクトリにzipを作り，それを付けてベースを起動する．
+
+   ```sh
+   ditto -c -k --keepParent "$(brew --prefix)/Caskroom/cua-driver/VERSION/cua-driver-rs-VERSION-darwin-arm64/CuaDriver.app" SHARE/CuaDriver.zip
+   lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display --shared-dir SHARE:ro
+   ```
+
+   ゲストで`lume`として，テレメトリを無効にして入れ，許可の画面を開く．
+
+   ```sh
+   ditto -x -k "/Volumes/My Shared Files/SHARE_NAME/CuaDriver.zip" /tmp/cua
+   ditto /tmp/cua/CuaDriver.app /Applications/CuaDriver.app && rm -rf /tmp/cua
+   xattr -dr com.apple.quarantine /Applications/CuaDriver.app
+   mkdir -p ~/.local/bin ~/.cua-driver
+   ln -sf /Applications/CuaDriver.app/Contents/MacOS/cua-driver ~/.local/bin/cua-driver
+   printf '{"telemetry_enabled": false}\n' > ~/.cua-driver/config.json
+   caffeinate -u -t 2; open -a /Applications/CuaDriver.app --args permissions grant
+   ```
+
+   ホストからゲストのVNCコンソールを通して許可を付ける．`lume ls`で得た値を`CUA_VNC_SERVER=127.0.0.1:PORT`と`CUA_VNC_PASSWORD`に設定し，`cua-driver permissions vnc shot FILE`と`cua-driver permissions vnc click X Y --label "許可する内容"`を使う．`--label`が無いとクリックは拒否される．「アクセシビリティ」は，案内に従って「システム設定」を開き，CuaDriverのスイッチをオンにして，ゲストのパスワードを入力する．「画面収録とシステムオーディオ録音」にはCuaDriverが表示されないため，「+」から「Macintosh HD」→「アプリケーション」→「CuaDriver」をクリックでたどって追加し（パスを入力しても追加されない），「終了して再度開く」を押す．`cua-driver permissions status`で両方がオンであることを確かめる．権限モードは`standard`のままにする．
+
+   クローンではログイン時に常駐の処理が起動しない．`cua-driver call`の前に`open -a /Applications/CuaDriver.app --args serve`を実行する．要素のトークンはsessionに属するため，呼び出しのたびに同じ`session`を渡す．
 
 ## `ararat-base`の更新
 
