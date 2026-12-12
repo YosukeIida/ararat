@@ -134,3 +134,35 @@ func wheelSpringAllowsOneMatchingPreCommitSlot() {
     #expect(missing.inconclusive.contains("first_frame_moving"))
     #expect(missing.missed == 1)
 }
+
+@Test
+func wheelSpringRequiresAnOnTimePresentationReadForMissingOnset() {
+    typealias Refresh = SpaceWheelMotionCurve.Refresh
+    let spring = SpaceWheelMotionCurve.Spring(from: -173, response: 0.25, damping: 0.88,
+                                             duration: 0.4, halfPixel: 0.5)
+    let period = 1.0 / 60
+    let late = Refresh(slot: 0.038, read: 0.039, period: period, offset: -130)
+    let first = Refresh(slot: 0.005, read: 0.006, period: period, offset: -171)
+    let second = Refresh(slot: 0.022, read: 0.023, period: period, offset: -155)
+    let held = Refresh(slot: first.slot, read: first.read, period: period, offset: spring.from)
+    let stale = Refresh(slot: first.slot, read: first.read, period: period, offset: 0)
+    let delayed = Refresh(slot: first.slot, read: 0.034, period: period, offset: -136)
+    func check(_ onset: [Refresh]) -> Double? {
+        spring.verdict([late], preCommitOffset: 0, onset: onset).firstMovingSlot
+    }
+    #expect(check([first, second]) == first.slot)
+    #expect(check([stale, second]) == second.slot)
+    #expect(check([stale]) == nil)
+    #expect(check([second]) == nil)
+    #expect(check([delayed, second]) == nil)
+    let stalled = spring.verdict([late], preCommitOffset: 0, onset: [held, second])
+    #expect(stalled.conditions["first_frame_moving"] == false)
+    #expect(stalled.missed == 0)
+    let heldBeforeSubmit = spring.verdict([late], preCommitOffset: spring.from, onset: [held, second])
+    #expect(heldBeforeSubmit.conditions["first_frame_moving"] == false)
+    let missing = spring.verdict([late], onset: [delayed, second])
+    #expect(missing.inconclusive.contains("first_frame_moving"))
+    #expect(missing.missed == 2)
+    #expect(missing.observed == 1)
+    #expect(spring.verdict([held, second], onset: [first]).conditions["first_frame_moving"] == false)
+}

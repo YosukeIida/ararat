@@ -2683,6 +2683,9 @@ public final class SidebarView: NSView {
         if let trace {
             trace.transaction(stage: "after-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
                               disableActions: CATransaction.disableActions())
+            if let layer = pageView.layer, let origin = scrollPages.first(where: { $0.0 === pageView })?.1 {
+                trace.observeOnset(layer: layer, origin: origin)
+            }
             let number = trace.switches
             DispatchQueue.main.async { [weak trace] in
                 guard let trace, trace.switches == number else { return }
@@ -2712,6 +2715,9 @@ public final class SidebarView: NSView {
               let trace = wheelMotionTrace, trace.displayLink == nil else { return }
         trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay(_:)))
         trace.displayLink?.add(to: .main, forMode: .common)
+        if SpaceWheelMotionTrace.diagnosesLayers, let screen = window?.screen {
+            trace.onsetProbe = WheelOnsetProbe(screen: screen)
+        }
     }
 
     @objc private func sampleWheelMotionDisplay(_ link: CADisplayLink) {

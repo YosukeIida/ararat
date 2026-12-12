@@ -278,10 +278,16 @@ A full VM gate requires `0 missing` and a pass for every applicable check.
 The wheel checks report a **presentation-layer approximation** of the spring.
 They corroborate the intended refresh cadence with the window's
 `CADisplayLink` timestamps and sample Core Animation presentation offsets.
+If the main run loop misses the first slot, a second display link on a
+separate thread supplies up to two earlier samples from the same screen.
+The first read must fall within the first period, with the existing 0.5 ms
+clock tolerance. The trace records these samples in `onset_probe` with
+`slot` and `read` in seconds from spring start and offsets relative to the page origin.
 Jump limits use the spring's expected displacement over each observed
 interval, allowing one refresh period of timing uncertainty at each endpoint.
 At onset, an observed slot that exactly matches the presentation value
-sampled before the spring transaction was submitted is treated as pre-start.
+sampled before the spring transaction was submitted is treated as pre-start
+only if it differs from the spring's starting position by more than half a pixel.
 The check assumes this slot still shows the old frame. A one-slot flash of
 the destination space at rest would produce the same sample. The check accepts
 this ambiguity because content, geometry, and the spring share a single
