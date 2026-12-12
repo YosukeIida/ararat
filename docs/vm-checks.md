@@ -71,12 +71,28 @@ signing certificate.
    and enter the guest password. For **Screen & System Audio Recording**,
    CuaDriver is not listed: add it with **+** by clicking through Macintosh HD →
    Applications → CuaDriver (a typed path is not accepted), then **Quit & Reopen**.
-   `cua-driver permissions status` must report both on. Keep the permission mode
-   `standard`.
+   `cua-driver permissions status` must report both on.
 
    The daemon does not start at login in a clone. Run
-   `open -a /Applications/CuaDriver.app --args serve` before `cua-driver call`, and
-   pass the same `session` to every call, because element tokens belong to a session.
+   `open -a /Applications/CuaDriver.app --args serve --dangerously-bypass-approvals`
+   before `cua-driver call`, and pass the same `session` to every call, because
+   element tokens belong to a session. The flag starts the daemon in
+   `unrestricted` mode, which can type into password, privacy and Gatekeeper
+   prompts in the disposable guest; `--permission-mode unrestricted` alone does
+   not start it. `cua-driver status` reports the mode. Keep the host's Cua Driver
+   in `standard` mode.
+7. Keep the guest display at 1920×1080 at 1x. The checks measure window frames
+   against that screen, and the display preflight waits up to 30 seconds for it
+   and then fails. The guest display gets a new UUID on every boot, so macOS
+   treats it as a new display and applies its default, which on macOS 27.2.1 is
+   960×540 at 2x; a saved mode does not survive. A login agent sets the mode on
+   every boot instead. On the host, compile the setter with
+   `swiftc -O -target arm64-apple-macos14.0 macos/scripts/vm-display-mode.swift -o SHARE/vm-display-mode`.
+   In the guest, copy it to `~/.local/bin/ararat-vm-display-mode`, write
+   `~/Library/LaunchAgents/net.iodine2.ararat.vm-display-mode.plist` with that
+   program, `RunAtLoad` and its output in `/tmp/ararat-vm-display-mode.log`, and
+   load it with `sudo launchctl bootstrap gui/501 PLIST`. macOS shows an
+   **App Background Activity** notice once, in the base only.
 
 ## Update `ararat-base`
 
@@ -94,7 +110,22 @@ booting the base.
    Proceed only when every check exits with status 1 and produces no output.
    Then run
    `lume run ararat-base --storage "$ARARAT_VM_STORAGE" --no-display`.
-2. Update macOS or the test prerequisites in the guest. Before the first clone
+   A macOS update needs the internet, which the Lume NAT cannot reach while
+   Cloudflare WARP runs on the host: Internet Sharing does not NAT the VM subnet
+   onto WARP's tunnel, and WARP rejects the untranslated packets. For an update,
+   boot the base with `macos/scripts/vm-base-online.sh [SHARED_DIR]` in the repo
+   devshell instead. It routes the guest through gvproxy, a user-mode gateway
+   whose connections are host sockets that WARP carries, and forwards guest SSH
+   to `127.0.0.1:2232` (`ARARAT_BASE_SSH_PORT`); `lume ssh` cannot reach the
+   guest this way. Clones keep the NAT and stay offline.
+2. Update macOS or the test prerequisites in the guest. For a macOS update,
+   share the folder holding the `InstallAssistant.pkg` of the target version
+   from the Apple software catalog, then in the guest run
+   `sudo installer -pkg InstallAssistant.pkg -target /` and the app's
+   `Contents/Resources/startosinstall --agreetolicense --nointeraction --forcequitapps --user lume --stdinpass`
+   with `lume` on standard input. The guest restarts into the new version; the
+   TCC grants, the `ararat-test-sign` identity, the helper and the display login
+   agent survive. Before the first clone
    and after maintenance, remove old Ararat test scratch directories under
    `/private/var/folders`, `~/ararat-favicons-*`, and old test results in `~/results`
    from the guest. Preserve system data under `/private/var/folders`.
@@ -229,9 +260,7 @@ To run the gate manually as `lume` in the guest, use
 If you change Ararat's Local Network decision in the guest, clear the gate
 records with `rm -rf ~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate`
 so the next check requires fresh evidence. To allow Ararat to reach the LAN
-again, turn its switch on. To return to the unanswered state on
-macOS 26.4, restore a guest snapshot taken before the
-decision or use a fresh guest user. On macOS 27.2 and newer, remove the app
+again, turn its switch on. To return to the unanswered state, remove the app
 entry in Local Network settings.
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
