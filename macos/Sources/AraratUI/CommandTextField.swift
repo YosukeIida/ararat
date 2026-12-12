@@ -31,7 +31,7 @@ public final class CommandTextField {
     }
 
     private static func makeField(controller: CommandBarController, coordinator: Coordinator) -> NSTextField {
-        let field = NSTextField()
+        let field = CommandField()
         let cell = CommandFieldCell(textCell: controller.fieldText)
         cell.editor.onMarkedTextChange = { [weak coordinator] text in
             coordinator?.editorTextDidChange(text)
@@ -129,6 +129,22 @@ public final class CommandTextField {
                 return false
             }
         }
+    }
+}
+
+@MainActor
+private final class CommandField: NSTextField {
+    override func setAccessibilityValue(_ value: Any?) {
+        guard let text = value as? String else { return }
+        stringValue = text
+        (delegate as? CommandTextField.Coordinator)?.editorTextDidChange(text)
+    }
+
+    override func accessibilityPerformConfirm() -> Bool {
+        guard let controller = (delegate as? CommandTextField.Coordinator)?.controller,
+              controller.isOpen, (currentEditor() as? NSTextView)?.hasMarkedText() != true else { return false }
+        controller.commit(forceNewTab: false)
+        return true
     }
 }
 

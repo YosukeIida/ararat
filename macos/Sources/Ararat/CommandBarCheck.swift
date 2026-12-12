@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AraratEngineAPI
 import AraratKit
 import AraratUI
@@ -11,7 +12,7 @@ extension Runtime {
   func commandBarCheckResult(screen: Bool) -> [String: Any] {
     var conditions = Dictionary(uniqueKeysWithValues: commandBarConditionNames.map { ($0, commandBarConditions[$0] == true) })
     if screen {
-      for name in ["marked_text", "marked_commands", "marked_commit"] { conditions[name] = commandBarConditions[name] == true }
+      for name in ["marked_text", "marked_commands", "marked_commit", "ax_query", "ax_confirm"] { conditions[name] = commandBarConditions[name] == true }
       conditions["capture"] = ["search", "settings", "open-url", "recent", "edit-url", "tab-switcher"]
         .allSatisfy { commandBarImages[$0] != nil }
     }
@@ -44,6 +45,7 @@ extension Runtime {
   func commandBarCheckTick(_ host: any ARWindowHostAPI, screen: Bool) {
     guard !commandBarCapturing, let port = promptFixturePort, let adapter, let workspace else { return }
     let url = "http://127.0.0.1:\(port)/keyboard"
+    let axURL = url + "?ax=1"
     func capture(_ name: String, _ window: NSWindow?) {
       guard screen, let window, window.isVisible else { return }
       commandBarCapturing = true
@@ -248,6 +250,40 @@ extension Runtime {
       commandBarConditions["url_click"] = presenter.controller.mode == .editURL
       capture("edit-url", presenter.panel)
       presenter.close()
+      if screen {
+        NSApp.deactivate()
+        step(15, "deactivate before AX")
+        return
+      }
+      step(18, "finish URL click")
+    case 15:
+      guard !NSApp.isActive, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return }
+      commandBarFrontPID = pid
+      openCommandBar(.editURL)
+      step(16, "open background URL field")
+    case 16:
+      guard let presenter = commandPresenter, presenter.controller.hasStore,
+            let screenHeight = NSScreen.screens.first?.frame.maxY else { return }
+      let field = presenter.view.field
+      let frame = presenter.panel.convertToScreen(field.convert(field.bounds, to: nil))
+      let app = AXUIElementCreateApplication(getpid())
+      var element: AXUIElement?
+      let hit = AXUIElementCopyElementAtPosition(app, Float(frame.midX), Float(screenHeight - frame.midY), &element)
+      guard let element else { step(18, "AX hit failed \(hit.rawValue)"); return }
+      let set = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, axURL as CFString)
+      let bar = presenter.controller
+      commandBarConditions["ax_query"] = NSWorkspace.shared.frontmostApplication?.processIdentifier == commandBarFrontPID
+        && set == .success && bar.query == axURL
+        && bar.result.rows.first?.target == .openUrl(url: axURL)
+      let confirm = AXUIElementPerformAction(element, kAXConfirmAction as CFString)
+      step(confirm == .success ? 17 : 18, "AX set \(set.rawValue) confirm \(confirm.rawValue)")
+    case 17:
+      guard let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == commandBarSearchID }),
+            tab.url == axURL, !tab.isLoading else { return }
+      commandBarConditions["ax_confirm"] = !NSApp.isActive && commandPresenter == nil
+        && NSWorkspace.shared.frontmostApplication?.processIdentifier == commandBarFrontPID
+      step(18, "AX opened URL")
+    case 18:
       let result = commandBarCheckResult(screen: screen)
       finishBrowserCheck(ok: (result["failed_conditions"] as? [String])?.isEmpty == true, values: result)
     default: break

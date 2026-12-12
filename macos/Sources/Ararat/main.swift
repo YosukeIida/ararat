@@ -931,6 +931,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var tabSwitcher: TabSwitcher?
   var tabSwitcherScreenCheck: TabSwitcherScreenCheck?
   var commandBarConditions: [String: Bool] = [:]
+  var commandBarFrontPID: pid_t?
   var commandBarImages: [String: String] = [:]
   var commandBarCapturing = false
   var commandBarFixtureID: String?
