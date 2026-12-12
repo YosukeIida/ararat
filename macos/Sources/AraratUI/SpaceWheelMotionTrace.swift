@@ -314,6 +314,10 @@ final class SpaceWheelMotionTrace {
             FileHandle.standardError.write(Data([10]))
         }
         self.start = nil
+        if !Self.diagnosesLayers { stopSampling() }
+    }
+
+    func stopSampling() {
         displayLink?.invalidate()
         displayLink = nil
     }

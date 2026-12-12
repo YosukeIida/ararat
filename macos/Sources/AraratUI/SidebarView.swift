@@ -147,7 +147,7 @@ public final class SidebarView: NSView {
         libraryButton.refreshAccent()
     }
     var wheelMotionTrace = SpaceWheelMotionTrace.enabled ? SpaceWheelMotionTrace() : nil
-    var wheelDrawnRow = CommandLine.arguments.contains("--ararat-screen=space-wheel-motion") ? SpaceWheelDrawnRow() : nil
+    var wheelDrawnRow: SpaceWheelDrawnRow?
     private(set) var lookSampling: CADisplayLink?
     private var libraryLookSpaceID: String?
     private var creationLookSpaceID: String?
@@ -460,6 +460,9 @@ public final class SidebarView: NSView {
         self.snapshot = snapshot
         self.favoriteIconText = favoriteIconText
         self.isScrollPreview = previewIndex != nil
+        if previewIndex == nil, CommandLine.arguments.contains("--ararat-screen=space-wheel-motion") {
+            wheelDrawnRow = SpaceWheelDrawnRow()
+        }
         self.selectedID = Self.sidebarSelection(snapshot)
         self.spaceIndex = previewIndex ?? snapshot.spaces.firstIndex { $0.id == snapshot.shownSpaceId } ?? 0
         super.init(frame: .zero)
@@ -1635,6 +1638,7 @@ public final class SidebarView: NSView {
             if !isScrollPreview { clearScrollPresentation() }
             preparedScrollPreviews.removeAll()
             wheelMotionTrace?.finish("window-detached")
+            wheelMotionTrace?.stopSampling()
             lookSampling?.invalidate()
             lookSampling = nil
             return
@@ -2679,6 +2683,11 @@ public final class SidebarView: NSView {
         if let trace {
             trace.transaction(stage: "after-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
                               disableActions: CATransaction.disableActions())
+            let number = trace.switches
+            DispatchQueue.main.async { [weak trace] in
+                guard let trace, trace.switches == number else { return }
+                trace.mark("main-queue-after-submit")
+            }
         }
     }
 
@@ -2695,10 +2704,14 @@ public final class SidebarView: NSView {
             guard let trace, trace.switches == switchNumber else { return }
             trace.finish("trace-deadline")
         }
-        if SpaceWheelMotionTrace.samplesMotion, window != nil {
-            trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay(_:)))
-            trace.displayLink?.add(to: .main, forMode: .common)
-        }
+        startWheelMotionSampling()
+    }
+
+    private func startWheelMotionSampling() {
+        guard SpaceWheelMotionTrace.samplesMotion, window != nil,
+              let trace = wheelMotionTrace, trace.displayLink == nil else { return }
+        trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay(_:)))
+        trace.displayLink?.add(to: .main, forMode: .common)
     }
 
     @objc private func sampleWheelMotionDisplay(_ link: CADisplayLink) {
@@ -2738,12 +2751,14 @@ public final class SidebarView: NSView {
     // Why a timer sample as well: VM displays may never deliver display-link callbacks.
     public func checkSampleSpaceWheelMotion() {
         guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion") else { return }
+        startWheelMotionSampling()
         sampleWheelMotion(source: "check-timer")
     }
 
     public func checkFinishSpaceWheelMotion() {
         guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion") else { return }
         wheelMotionTrace?.finish("check-complete")
+        wheelMotionTrace?.stopSampling()
     }
 
     public var checkSpaceWheelMotionCounts: [String: Int] {
@@ -2939,6 +2954,11 @@ public final class SidebarView: NSView {
         page.layer?.masksToBounds = true
         page.setAccessibilityHidden(true)
         page.addSubview(preview)
+        if let row = wheelDrawnRow {
+            let marker = SpaceWheelDrawnRow(frame: row.convert(row.bounds, to: spaceViewport))
+            marker.space = index
+            page.addSubview(marker)
+        }
         spaceViewport.addSubview(page, positioned: .below, relativeTo: spaceColumn)
         scrollPreviews.append(preview)
         return preview
