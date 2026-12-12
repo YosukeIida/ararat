@@ -44,10 +44,10 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured);
   a focused tile loses focus when the column count changes.
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
-- Little Window: after a profile switch, Manage on its extensions opens the origin window's profile's
-  page; two overlapping profile switches could leave two windows; a refused reopen is silent; Manage
-  has no VM condition (Swift regression only). page-only-popup phase 42 fails now and then (3 of 31
-  full suites).
+- Little Window: Manage now opens the extension page in the Little Window's profile in the origin
+  window. Verify `manage_extension_profile` in `screen-little-window@windows` on the VM.
+  Two overlapping profile switches could leave two windows. A refused reopen is silent.
+  page-only-popup phase 42 fails now and then (3 of 31 full suites).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
 - split-focus phase 12 `single_after_split` (ring publication order) is a separate race; organize

@@ -20,7 +20,7 @@ final class LittleWindowCheckState {
                         "drag_post_permission", "drag_regions", "drag_points_inside_screen",
                         "bar_gap_drag", "bar_address_drag", "copy_drag_keeps_frame"]
     static let screens = ["capture_bar", "capture_profile_menu", "capture_space_menu", "capture_command_bar",
-                          "external_window_order", "external_window_key"]
+                          "manage_extension_profile", "external_window_order", "external_window_key"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -33,6 +33,7 @@ final class LittleWindowCheckState {
     var originURL = ""
     var originNavigation: UInt = 0
     var pageURL = ""
+    var manageURL = ""
     var textEditPID: pid_t?
     var priorEditors: [pid_t]?
     var editors: [NSRunningApplication] {
@@ -126,7 +127,6 @@ final class LittleWindowCheckState {
                                      "failed_conditions": names.filter { conditions[$0] != true },
                                      "wait": waitName, "images": images, "details": details]
         if screen { result["unverified"] = [
-            "The profile switch reopens the page in the chosen profile (the check lists the menu only)",
             "A Little Window with no extensions: the Extensions popover opens empty",
             "The hover and pressed fills (no cursor in the VM)",
         ] }
@@ -637,6 +637,38 @@ extension Runtime {
             check.details["profile_switch"] = details
             check.mark("profile_switch", host.profileDirectory() == "Default"
                        && controller.profileName == "Profile 1" && tab.url == check.pageURL)
+            if screen {
+                controller.bar.checkClickExtensions()
+                browserCheckPhase = 34
+            } else {
+                browserCheckPhase = 36
+            }
+        case 34:
+            guard let controller = controller(), let panel = controller.checkExtensionPanel,
+                  let id = panel.checkItems.first else {
+                if phaseTicks() > 60 { finish(); return }
+                wait("Profile 1 extension"); return
+            }
+            check.manageURL = "chrome://extensions/?id=" + id
+            guard panel.checkManage(id) else { finish(); return }
+            controller.closeMenus()
+            browserCheckPhase = 35
+        case 35:
+            guard let page = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.url == check.manageURL }),
+                  let item = page.itemId, let space = snapshot.spaces.first(where: { space in
+                      space.today.contains { $0.id == item }
+                  }) else {
+                if phaseTicks() > 120 { finish(); return }
+                wait("extension management tab"); return
+            }
+            check.details["manage_extension_profile"] = ["url": page.url, "space": space.id,
+                                                        "profile": space.profileName, "host": host.profileDirectory()]
+            check.mark("manage_extension_profile", space.profileName == "Profile 1"
+                       && host.profileDirectory() == "Profile 1" && snapshot.shownSpaceId == space.id
+                       && popupTab()?.url == check.pageURL)
+            browserCheckPhase = 36
+        case 36:
+            guard let controller = controller(), let tab = popupTab() else { finish(); return }
             // p4checks: the bar's own Open button (onOpen → performOpenIn), not ⌘O's monitor.
             check.openButtonLive = tab.liveId
             FileHandle.standardError.write(Data("ararat-trace: little-window press the Open button \(controller.bar.checkOpenTitle)\n".utf8))

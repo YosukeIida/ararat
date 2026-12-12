@@ -390,8 +390,8 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     }
 
     @objc private func menuManageExtension(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        origin?.manageExtension(id)
+        guard let id = sender.representedObject as? String, let host = popup.host else { return }
+        origin?.manageExtension(id, from: host)
     }
 
     @objc private func menuRemoveExtension(_ sender: NSMenuItem) {
@@ -798,6 +798,12 @@ final class LittleWindowExtensionsPanel: NSView {
     var checkWidth: CGFloat { 152 }
     var checkHeight: CGFloat { 44 }
     var checkItems: [String] { row.items.map(\.id) }
+    func checkManage(_ id: String) -> Bool {
+        guard let button = row.checkButton(id), let menu = button.menuProvider?(button.item, button),
+              let item = menu.item(withTitle: "Manage Extension"), item.isEnabled,
+              let action = item.action else { return false }
+        return NSApp.sendAction(action, to: item.target, from: item)
+    }
     func checkClick(_ id: String) {
         guard let button = row.checkButton(id), let item = row.items.first(where: { $0.id == id }) else { return }
         onOpen?(item, button)
