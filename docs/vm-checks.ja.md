@@ -129,11 +129,12 @@ HIDイベントを送信する直前に記録する。キーウィンドウ待�
 
 W4 +catx では，design が起動前に `/usr/bin/log stream --signpost --style ndjson --predicate 'subsystem == "Ararat"'` を開始し，ケースごとに保存する．
 `--ararat-trace-space-scroll` を付けたときだけ記録する `SpaceWheel` の `space-reply-matched` と `main-queue-after-submit` を，プロセスと切替番号で対応付ける．
-入力再生の直前に Ararat 本体を対象に `/usr/bin/sample "$pid" 4 1 -mayDie -file "$O/$n.stacks.txt"` を実行する．
+時刻と合否は signpost だけを取る回（`+log`）で確認する．標本の採取で処理が一時停止し，計測区間の長さが変わる可能性がある．
+別の回（`+sig`）で，ブラウザ検査の開始時に Ararat 本体を対象に `/usr/bin/sample "$pid" 8 1 -mayDie -file "$O/$n.stacks.txt"` を実行する．
 メインスレッドの集計スタックは参考に限る．各時刻に実行した関数は特定できない．標準エラーの `start + marks[].t` はホスト時計の秒数である．
 `space-reply-end` は completion を実行した後の snapshot 応答処理の末尾，`replay-end` は各入力の再生処理の末尾を示す．
 `before-timers`，`before-sources`，`before-waiting-start`，`before-waiting-end`，`after-waiting` で時間がかかった区間を特定する．
-`before-waiting` と `exit` では，ホストで観測した Core Animation の実行順序を挟む 1999999 と 2000001 で状態を記録する．
+wheel-motion の標本採取が有効な場合だけ，`before-waiting` と `exit` で，ホストで観測した Core Animation の実行順序を挟む 1999999 と 2000001 で状態を記録する．
 実行順序は OS によって変わり得る．`transaction_open` が true から false に変われば，その間にトランザクションが閉じたと分かる．
 記録の欠落，状態不明，開いたままの場合は送信時刻を確定できない．これらの記録は合否に使わない．
 

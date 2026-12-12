@@ -294,14 +294,17 @@ For W4 +catx with `--ararat-trace-space-scroll`, design starts
 `/usr/bin/log stream --signpost --style ndjson --predicate 'subsystem == "Ararat"'`
 before launch and saves the output per case. Match the two `SpaceWheel` events
 (`space-reply-matched` and `main-queue-after-submit`) by process and switch number.
-Just before replay, run `/usr/bin/sample "$pid" 4 1 -mayDie -file "$O/$n.stacks.txt"`
-on the Ararat process. Use the aggregate main-thread stacks as context only.
+Use the signpost-only run (`+log`) for timing and the verdict. Sampling can pause
+the process and change the interval being measured. In a separate run (`+sig`),
+start `/usr/bin/sample "$pid" 8 1 -mayDie -file "$O/$n.stacks.txt"` on the Ararat
+process when the browser check starts. Use aggregate main-thread stacks as context only.
 They cannot identify which function ran at a particular timestamp. In stderr,
 `start + marks[].t` gives host seconds. `space-reply-end` marks the end of the
 snapshot callback after completion, and `replay-end` ends each replay block.
 Use `before-timers`, `before-sources`, `before-waiting-start`,
 `before-waiting-end` and `after-waiting` to locate the gap.
-At both `before-waiting` and `exit`, orders 1999999 and 2000001 bracket the
+When wheel-motion sampling is enabled, the observers at orders 1999999 and
+2000001 run at both `before-waiting` and `exit`. Their orders bracket the
 host's observed Core Animation observer order.
 A change in `transaction_open` from true to false bounds transaction closure.
 The order can vary by OS. Missing marks, unknown state or an open transaction

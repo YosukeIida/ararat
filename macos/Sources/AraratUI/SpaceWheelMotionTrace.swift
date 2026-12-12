@@ -274,7 +274,7 @@ final class SpaceWheelMotionTrace {
         transactions = []
         submitOutermost = nil
         mark("switch", detail: detail)
-        if SpaceScrollTrace.enabled { observeRunLoop() }
+        if SpaceScrollTrace.enabled && Self.diagnosesLayers { observeRunLoop() }
     }
 
     private func observeRunLoop() {
