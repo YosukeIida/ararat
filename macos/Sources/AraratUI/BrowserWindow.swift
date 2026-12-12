@@ -23,27 +23,47 @@ public final class BrowserWindow: NSWindow {
         super.layoutIfNeeded()
         WindowChrome.layout(window: self, lights: sidebarLights)
     }
-
-    static func buttonFrames(windowHeight: CGFloat) -> [NSRect] {
-        [19.5, 42.5, 65.5].map { x in
-            NSRect(x: x - 7, y: windowHeight - 23.5 - 7, width: 14, height: 14)
-        }
-    }
 }
 
 @MainActor
 enum WindowChrome {
-    static func layout(window: NSWindow, lights: SidebarWindowButtons?) {
+    static let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    static let leading: CGFloat = 12.5
+    static let pitch: CGFloat = 23
+
+    static func buttonFrames(windowHeight: CGFloat, centerFromTop: CGFloat = 23.5) -> [NSRect] {
+        types.indices.map { index in
+            NSRect(x: leading + CGFloat(index) * pitch, y: windowHeight - centerFromTop - 7, width: 14, height: 14)
+        }
+    }
+
+    static func button(at point: NSPoint, in view: NSView) -> NSButton? {
+        let local = view.convert(point, from: view.superview)
+        if !view.isHiddenOrHasHiddenAncestor, view.bounds.contains(local), let window = view.window {
+            for type in types {
+                guard let button = window.standardWindowButton(type), button.window === window,
+                      !button.isHiddenOrHasHiddenAncestor else { continue }
+                if view.convert(button.bounds, from: button).contains(local) { return button }
+            }
+        }
+        return nil
+    }
+
+    static func layout(window: NSWindow, lights: SidebarWindowButtons?, centerFromTop: CGFloat = 23.5) {
         let fullScreen = window.styleMask.contains(.fullScreen)
         lights?.isHidden = fullScreen || lights?.sidebarHidden == true
         let host = window.standardWindowButton(.closeButton)?.window ?? window
-        for (type, target) in zip([NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton],
-                                 BrowserWindow.buttonFrames(windowHeight: host.frame.height)) {
+        let frames = buttonFrames(windowHeight: host.frame.height, centerFromTop: centerFromTop)
+        for (type, target) in zip(types, frames) {
             guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
             // Keep the standard buttons at full alpha, hidden while the sidebar's lights stand in.
-            button.alphaValue = 1
-            button.isHidden = !fullScreen && lights != nil
-            if !fullScreen { button.frame = parent.convert(target, from: nil) }
+            if button.alphaValue != 1 { button.alphaValue = 1 }
+            let hidden = !fullScreen && lights != nil
+            if button.isHidden != hidden { button.isHidden = hidden }
+            if !fullScreen {
+                let frame = parent.convert(target, from: nil)
+                if button.frame != frame { button.frame = frame }
+            }
         }
     }
 }

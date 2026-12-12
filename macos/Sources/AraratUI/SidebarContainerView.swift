@@ -413,14 +413,7 @@ public final class SidebarContainerView: NSView {
     }
 
     override public func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        if !isHiddenOrHasHiddenAncestor, bounds.contains(local), let window {
-            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                guard let button = window.standardWindowButton(type), button.window === window,
-                      !button.isHiddenOrHasHiddenAncestor else { continue }
-                if convert(button.bounds, from: button).contains(local) { return button }
-            }
-        }
+        if let button = WindowChrome.button(at: point, in: self) { return button }
         guard let hit = super.hitTest(point) else { return nil }
         // P4: the traffic lights' own row, the frame around the page card and a private
         // window's black backdrop behind the card are the window's title bar, so a press in
@@ -616,7 +609,7 @@ public final class SidebarContainerView: NSView {
         let inset: CGFloat = docked ? 0 : SidebarMetrics.floatingInset
         let panelFrame = NSRect(x: x, y: inset, width: width, height: max(0, bounds.height - inset * 2))
         panel.frame = panel.superview?.convert(panelFrame, from: self) ?? panelFrame
-        windowButtons?.frame.origin = NSPoint(x: 12.5, y: panel.bounds.height - 30.5)
+        windowButtons?.frame.origin = NSPoint(x: WindowChrome.leading, y: panel.bounds.height - 30.5)
         header.frame = NSRect(x: 0, y: panel.bounds.height - 36, width: width, height: 24)
         let pageX: CGFloat = docked ? width : SidebarMetrics.cardInset
         page.frame = NSRect(x: pageX, y: SidebarMetrics.cardInset,
