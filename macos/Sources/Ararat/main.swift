@@ -11421,6 +11421,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   }
 
   func shutdown() {
+    if !Launcher.browserCheckFinished, let littleWindowCheck {
+      _ = littleWindowCheck.cleanup()
+      Launcher.teardownFailure = true
+    }
     commandPresenter?.close(restoreFocus: false)
     siteOverlay?.removeFromSuperview()
     siteOverlay = nil
@@ -11597,7 +11601,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {
@@ -11664,6 +11668,10 @@ let checksPassed = MainActor.assumeIsolated {
     fail("engine exited before media player check completed (code \(result))")
   }
   if let runtime = Launcher.runtime {
+    if let check = runtime.littleWindowCheck {
+      _ = check.cleanup()
+      return false
+    }
     if runtime.browserCheckMode == "incognito" {
       var failure: [String: Any] = ["check": "incognito", "ok": false, "error": "engine exited before check completed", "exit": 1]
       failure.merge(incognitoResultIdentity(check: "incognito", arguments: CommandLine.arguments)) { _, new in new }
