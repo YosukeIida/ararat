@@ -356,7 +356,7 @@ After the U19 rehearsal on a separate branch and build root, the owner chose Chr
 
 Each phase ends with a working build and a sandwich review.
 
-U17a's two-run `--ararat-check=relaunch|crash` checks: in the native exit, relaunch passed, but crash read a clean prior exit; the subsequent change to wait for the profile preferences commit has not yet been run against the engine (ours).
+U17a's two-run `--ararat-check=relaunch|crash` checks pass in the exit checks on macOS 26.4 and 27.2.1: crash reads the prior exit as a crash (`last_exit_crashed`) and restores the history, URL and space (2026-12-13, develop b63a02cf).
 
 U17b's `history-clear` and `history-purge` checks passed in the native exit; the off-the-record writer guard is unverified (ours).
 

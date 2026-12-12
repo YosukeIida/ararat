@@ -357,7 +357,7 @@ U19で別のブランチとビルドルートを使ってリベースを試し�
 
 各 phase は、動作するビルドとサンドイッチ型のレビューで終える。
 
-U17a の 2 回起動の `--ararat-check=relaunch|crash` 検査：native exit では relaunch は通ったが、crash は前回が正常終了だったと読み取った。その後の profile preferences の commit 完了を待つ修正は、エンジンでは未実行である（我々の規則）。
+U17a の 2 回起動の `--ararat-check=relaunch|crash` 検査は、macOS 26.4 と 27.2.1 の終了検査で通った。crash は前回の終了をクラッシュと読み取り（`last_exit_crashed`）、履歴、URL、space を復元した（2026-12-13、develop b63a02cf）。
 
 U17b の `history-clear` と `history-purge` の検査は native exit で通った。off-the-record の writer を拒否する guard は未検証である（我々の規則）。
 
