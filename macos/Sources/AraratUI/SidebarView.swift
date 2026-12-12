@@ -2681,6 +2681,7 @@ public final class SidebarView: NSView {
         }
         CATransaction.commit()
         if let trace {
+            trace.submitOutermost = SpaceWheelMotionTrace.isOutermostAfterCommit()
             trace.transaction(stage: "after-submit", layer: pageView.layer, hostTime: CACurrentMediaTime(),
                               disableActions: CATransaction.disableActions())
             if let layer = pageView.layer, let origin = scrollPages.first(where: { $0.0 === pageView })?.1 {
