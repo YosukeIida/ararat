@@ -174,10 +174,14 @@ func systemPasswordSubmissionMapsToFailedOrUnverified() {
     let required = SettingsScreenCheck.conditionNames(mode).filter { $0 != "password_unlocks" }
     let passed = Dictionary(uniqueKeysWithValues: required.map { ($0, true) })
 
+    var accepted = PasswordsAuthPrompt.Result()
+    let closed = accepted.recordSubmission(.submitted, waitForClose: { true })
+    #expect(closed && accepted.actionError == nil && accepted.inputRefusal == nil)
+
     var rejected = PasswordsAuthPrompt.Result()
     let closedAfterSubmission = rejected.recordSubmission(.submitted, waitForClose: { false })
     #expect(!closedAfterSubmission)
-    #expect(rejected.actionError?.contains("stayed open after AXPress") == true)
+    #expect(rejected.actionError?.contains("stayed open after submission") == true)
     #expect(rejected.inputRefusal == nil)
     var conditions = passed
     conditions["password_unlocks"] = false

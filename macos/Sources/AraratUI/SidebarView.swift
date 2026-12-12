@@ -1635,6 +1635,7 @@ public final class SidebarView: NSView {
             if !isScrollPreview { clearScrollPresentation() }
             preparedScrollPreviews.removeAll()
             wheelMotionTrace?.finish("window-detached")
+            wheelMotionTrace?.stopSampling()
             lookSampling?.invalidate()
             lookSampling = nil
             return
@@ -2695,10 +2696,14 @@ public final class SidebarView: NSView {
             guard let trace, trace.switches == switchNumber else { return }
             trace.finish("trace-deadline")
         }
-        if SpaceWheelMotionTrace.samplesMotion, window != nil {
-            trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay(_:)))
-            trace.displayLink?.add(to: .main, forMode: .common)
-        }
+        startWheelMotionSampling()
+    }
+
+    private func startWheelMotionSampling() {
+        guard SpaceWheelMotionTrace.samplesMotion, window != nil,
+              let trace = wheelMotionTrace, trace.displayLink == nil else { return }
+        trace.displayLink = displayLink(target: self, selector: #selector(sampleWheelMotionDisplay(_:)))
+        trace.displayLink?.add(to: .main, forMode: .common)
     }
 
     @objc private func sampleWheelMotionDisplay(_ link: CADisplayLink) {
@@ -2738,12 +2743,14 @@ public final class SidebarView: NSView {
     // Why a timer sample as well: VM displays may never deliver display-link callbacks.
     public func checkSampleSpaceWheelMotion() {
         guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion") else { return }
+        startWheelMotionSampling()
         sampleWheelMotion(source: "check-timer")
     }
 
     public func checkFinishSpaceWheelMotion() {
         guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion") else { return }
         wheelMotionTrace?.finish("check-complete")
+        wheelMotionTrace?.stopSampling()
     }
 
     public var checkSpaceWheelMotionCounts: [String: Int] {

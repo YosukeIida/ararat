@@ -252,6 +252,10 @@ final class PeekCheck {
             let privateWindow = privateHost.window()
             try await waitForFocus("new private workspace is key", window: { privateWindow }, tab: { nil })
             conditions["new_private_workspace_is_key"] = true
+            try await wait("private workspace adopted its initial tab") {
+                guard let item = privateHost.activeItemId(), child.snapshot.selectedId == item else { return false }
+                return tabs(privateHost).contains { $0.itemId == item && !$0.isLoading }
+            }
             let privateURL = sourceURL + "?private=1"
             let privateItem = try await create(privateURL, in: child)
             let privateTab = try await select(privateItem, url: privateURL, in: child)
@@ -1630,7 +1634,11 @@ final class PeekCheck {
                 imp_removeBlock(hook)
             }
         }
-        NSApp.sendEvent(event)
+        if let button = expectedView as? NSButton, nativeHit(at: point, in: window) === button {
+            button.mouseDown(with: event)
+        } else {
+            NSApp.sendEvent(event)
+        }
         result["mouse_down_receivers"] = receivers
         result["first_responder_after"] = window.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull()
         mouseDownTraces.append(result)
