@@ -870,6 +870,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
       child.root = self
       child.isPrivateWindow = true
       child.privatePointer = profilePointer
+      if let initial = session.queue.sync(execute: { session.store?.snapshot(windowId: child.windowID) }) {
+        child.snapshot = initial
+      }
       do { try child.start(session: session, privateProfile: profile) }
       catch { report(error); PrivateWorkspaces.release(pointer: profilePointer); return fallback("private-child-start") }
       guard let host = child.host else {
