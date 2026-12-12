@@ -279,13 +279,26 @@ func siteControlsContentOmitsFullPageWhenTheConstantDropsIt() throws {
     #expect(content.actionTitles == ["Screenshot a region"])
 }
 
-@Test func automaticPictureInPictureUsesEnginePermissionRow() throws {
+@Test @MainActor
+func automaticPictureInPictureUsesEnginePermissionRow() throws {
     var row = permissionRow(type: "auto-picture-in-picture", setting: nil)
     row["defaultSetting"] = ["kind": "content", "value": "ask"]
-    let state = try #require(SiteState(["document": "1", "origin": "https://video.test", "permissions": [row]]))
+    row["siteSpecificBlock"] = false
+    let state = try #require(SiteState(["document": "1", "origin": "https://127.0.0.1:49688",
+                                        "security": "secure", "permissions": [row]]))
     let permission = try #require(state.permissions.first)
     #expect(permission.displayName == "Automatic picture-in-picture")
     #expect(permission.iconName == "pip")
     #expect(permission.current?.title == "Ask")
     #expect(!permission.isExplicit)
+    let content = SiteControlsContent(model: state, includesFullPage: true)
+    content.setFrameSize(content.preferredSize)
+    content.layoutSubtreeIfNeeded()
+    #expect(content.checkPermissionRows.map(\.type) == [SitePermissionKind.autoPictureInPicture.rawValue])
+    #expect(content.bounds.width == 262)
+    #expect(content.bounds.height.truncatingRemainder(dividingBy: 8) == 0)
+    #expect(content.actionFrames == [
+        NSRect(x: 16, y: 16, width: 111, height: 48),
+        NSRect(x: 135, y: 16, width: 111, height: 48),
+    ])
 }

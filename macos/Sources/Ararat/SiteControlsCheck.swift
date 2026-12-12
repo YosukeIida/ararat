@@ -10,7 +10,7 @@ import AraratUI
 @MainActor
 final class SiteControlsCheck {
     static let common = ["fixture", "seed", "secure_page", "secure_security", "chain",
-                         "actions", "action_row", "popover_geometry", "footer_pill",
+                         "actions", "action_row", "popover_geometry", "initial_permission_rows", "footer_pill",
                          "insecure_pill", "internal_footer", "permission_prompt", "permission_row",
                          "blocked_dot", "dot_same_origin", "dot_cleared_on_navigation", "dot_restored", "tab_switch_dot",
                          "permission_change", "permission_reset", "menu_items",
@@ -198,11 +198,13 @@ extension Runtime {
                        && row.equalWidth && row.iconOnly && row.tooltipsMatch)
             let size = controls.checkContentSize
             let frames = controls.checkActionFrames
-            let rows = controls.checkPermissionRows
+            let types = controls.checkPermissionRows.map(\.type)
+            FileHandle.standardError.write(Data("ararat-trace: site-controls size=\(size) actions=\(frames) permissions=\(types)\n".utf8))
             let padded = frames.first.map { $0.minX == controls.checkPadding } == true
                 && frames.last.map { abs($0.maxX - (262 - controls.checkPadding)) < 0.5 } == true
             check.mark("popover_geometry", size.width == 262 && isGrid(size.height) && padded
-                       && controls.checkPadding == 16 && controls.checkGap == 16 && rows.isEmpty)
+                       && controls.checkPadding == 16 && controls.checkGap == 16)
+            check.mark("initial_permission_rows", types == [SitePermissionKind.autoPictureInPicture.rawValue])
             // P4: the footer is the security pill and the All Site Settings… link.
             check.mark("footer_pill", controls.checkFooterTitle == "Secure" && controls.checkFooterEnabled
                        && controls.checkFooterFrame.height == 24 && controls.checkPillStyle == .secure
