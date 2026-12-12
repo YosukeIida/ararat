@@ -285,7 +285,8 @@ clock tolerance. The trace records these samples in `onset_probe` with
 `slot` and `read` in seconds from spring start and offsets relative to the page origin.
 The trace sets `probe_missed_early_slot` when the first probe read missed its target.
 Probe samples count only when `submit_outermost` is true. The check reads the
-private `CATransaction.currentState` immediately after commit. An enclosing
+private `CATransaction.currentState` immediately after commit, the one check-only
+private read allowed by the private API rule in architecture.md section 7. An enclosing
 transaction (false) or unknown state (null) leaves a missing main onset
 inconclusive. Even an outermost commit does not prove the frame reached the screen.
 On both paths, if the spring curve predicts at most half a pixel of motion
