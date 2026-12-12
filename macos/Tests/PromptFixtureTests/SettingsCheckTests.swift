@@ -86,7 +86,7 @@ func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover() throws {
 }
 
 @Test @MainActor
-func shortcutFallbackCannotPassWithOnlyDownstreamConditions() {
+func shortcutCheckRequiresRecordButtonPress() {
     var conditions = Dictionary(uniqueKeysWithValues: SettingsScreenCheck.conditionNames(.shortcuts).map { ($0, true) })
     for pressed in [nil, false, true] as [Bool?] {
         conditions["record_button_pressed"] = pressed

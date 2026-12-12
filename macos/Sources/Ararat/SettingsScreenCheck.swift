@@ -781,9 +781,6 @@ extension Runtime {
                 if check.conditions["rows"] != true {
                     check.report("rows", rows.allSatisfy { $0.frame.height >= 54 })
                 }
-                // p4checks: record a key in Settings, then press it in the browser window. The
-                // record button is pressed through the UI: the window's AX tree first, else a
-                // real click on the row's record face; the direct model call is the last resort.
                 check.shortcutKeyBefore = probe.shortcutKey("toggle_sidebar")
                 check.shortcutSidebarBefore = (root ?? self).container?.sidebarState ?? ""
                 check.panePhaseStart = browserCheckAttempts
@@ -791,15 +788,12 @@ extension Runtime {
                 check.details["shortcut_press"] = ["pressed": press.pressed, "way": press.way]
                 if !press.tree.isEmpty { check.details["shortcut_ax_tree"] = press.tree }
                 if let click = press.tree.last, click.hasPrefix("click ") { trace(click) }
-                if press.pressed {
-                    trace("record button UI attempt through \(press.way) for toggle_sidebar (before \(check.shortcutKeyBefore.map { "\($0.key)" } ?? "nil"))")
-                } else {
-                    check.report("record_button_pressed", false)
-                    check.details["shortcut_press_fallback"] = true
-                    check.details["shortcut_press_fallback_reason"] = "no_ui_path"
-                    trace("neither the AX tree nor a click reached the record button; calling the model")
-                    probe.beginShortcutRecording("toggle_sidebar")
+                guard press.pressed else {
+                    trace("neither the AX tree nor a click reached the record button")
+                    end("record_button_pressed", false)
+                    return
                 }
+                trace("record button UI attempt through \(press.way) for toggle_sidebar (before \(check.shortcutKeyBefore.map { "\($0.key)" } ?? "nil"))")
                 step(20)
                 return
             case .spaces:
@@ -898,29 +892,24 @@ extension Runtime {
                 return
             }
             guard mode == .shortcuts else { finish(); return }
-            if check.details["shortcut_press_fallback"] == nil,
-               check.conditions["record_button_pressed"] == nil,
-               probe.shortcutRecordingCommand == "toggle_sidebar" {
-                check.report("record_button_pressed", true)
+            let recording = probe.shortcutRecordingCommand
+            if check.conditions["record_button_pressed"] == nil {
+                if recording == "toggle_sidebar" {
+                    check.report("record_button_pressed", true)
+                } else if browserCheckAttempts - check.panePhaseStart > 20 {
+                    trace("record button did not start toggle_sidebar recording: recording=\(recording ?? "nil")")
+                    end("record_button_pressed", false)
+                    return
+                }
             }
-            let ready = probe.shortcutRecordingCommand == "toggle_sidebar"
+            let ready = recording == "toggle_sidebar"
                 && probe.shortcutRecorderPresent && probe.shortcutRecorderIsFirstResponder
             guard ready else {
-                // shortcut: the UI press may start no recording; keep downstream checks running until the VM press path is fixed.
-                if probe.shortcutRecordingCommand == nil,
-                   browserCheckAttempts - check.panePhaseStart > 20,
-                   check.details["shortcut_press_fallback"] == nil {
-                    check.details["shortcut_press_fallback"] = true
-                    check.details["shortcut_press_fallback_reason"] = "no_recording_after_press"
-                    check.report("record_button_pressed", false)
-                    FileHandle.standardError.write(Data("ararat-trace: shortcuts the UI press did not start the recording; calling the model\n".utf8))
-                    probe.beginShortcutRecording("toggle_sidebar")
-                }
                 if browserCheckAttempts - check.panePhaseStart > 120 {
                     check.report("recorder_opened", false); finish()
                     return
                 }
-                note("the recorder is not ready: recording=\(probe.shortcutRecordingCommand ?? "nil") present=\(probe.shortcutRecorderPresent) first=\(probe.shortcutRecorderIsFirstResponder)")
+                note("the recorder is not ready: recording=\(recording ?? "nil") present=\(probe.shortcutRecorderPresent) first=\(probe.shortcutRecorderIsFirstResponder)")
                 return
             }
             check.report("recorder_opened", true)
