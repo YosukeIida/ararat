@@ -97,18 +97,20 @@ finish_attempt() {
 }
 
 check_guest_alerts() (
-  local scratch="$1"
+  local scratch="$1" launch_status=0
+  local race='^Unable to block on (application \(GetProcessPID\(\) returned [0-9]+\)|applications \(initial call to kevent\(\) failed: No such process\))$'
   mkdir -m 700 "$scratch"
   : > "$scratch/result"
   : > "$scratch/error"
-  if ! run_helper --check-alerts "$scratch" 2>"$scratch/launch-error" ||
-     [[ $(<"$scratch/result") != 'No on-screen system alert' ]]; then
+  run_helper --check-alerts "$scratch" 2>"$scratch/launch-error" || launch_status=$?
+  if [[ $(<"$scratch/result") != 'No on-screen system alert' || -f "$scratch/console-timeout" ]] ||
+     /usr/bin/grep -Eq ' helper-exit status=[1-9]' "$scratch/timeline" ||
+     { (( launch_status != 0 )) && ! /usr/bin/grep -Eq "$race" "$scratch/launch-error"; }; then
     /bin/cat "$scratch/launch-error" "$scratch/error" >&2
     echo 'Guest alert check did not confirm a clear screen.' >&2
     exit 1
   fi
-  # A fast helper can exit before open -W obtains its PID.
-  /usr/bin/sed '/^Unable to block on application (GetProcessPID() returned [0-9][0-9]*)$/d' "$scratch/launch-error" >&2
+  /usr/bin/sed -E "/$race/d" "$scratch/launch-error" >&2
 )
 
 record_uuid_cache() {
@@ -473,21 +475,45 @@ NEW
   [[ $(record_uuid_cache "$uuid" "$scratch/cache") == uuid_cache=match$'\n'* ]]
   [[ $(record_uuid_cache "$other" "$scratch/cache") == uuid_cache=no-text-match$'\n'* ]]
   (
-    export TMPDIR="$scratch"
-    warning='Unable to block on application (GetProcessPID() returned 18446744073709551016)'
-    launch_status=0
-    run_helper() {
-      printf '%s\n' "$warning" 'Other launch diagnostic.' >&2
-      printf '%s\n' 'No on-screen system alert' > "$2/result"
-      return "$launch_status"
-    }
-    [[ $(check_guest_alerts "$scratch/alert-ok" 2>&1) == 'Other launch diagnostic.' ]]
-    launch_status=1
-    if check_guest_alerts "$scratch/alert-failed" 2>"$scratch/alert-error"; then
-      echo 'Guest alert self-test accepted a failed launch.' >&2
-      exit 1
-    fi
-    /usr/bin/grep -Fxq "$warning" "$scratch/alert-error"
+    cat > "$console_runner" <<'CONSOLE'
+set -eu
+directory=$ARARAT_CONSOLE_TRACE_DIR
+(
+  printf '%s\n' "$result" > "$directory/result"
+  if [[ -n "$helper_status" ]]; then
+    echo "1.000000 helper-exit status=$helper_status helper_pid=42" >> "$directory/timeline"
+  fi
+)
+printf '%s\n' "$warning" 'Other launch diagnostic.' >&2
+exit "$open_status"
+CONSOLE
+    export result helper_status open_status warning
+    for scenario in kevent pid normal alert empty helper launch; do
+      result='No on-screen system alert'
+      helper_status=0
+      open_status=1
+      warning='Unable to block on applications (initial call to kevent() failed: No such process)'
+      case "$scenario" in
+        pid) warning='Unable to block on application (GetProcessPID() returned 18446744073709551016)'; helper_status='' ;;
+        normal) open_status=0 ;;
+        alert) result='On-screen system alert' ;;
+        empty) result='' ;;
+        helper) helper_status=1 ;;
+        launch) warning='Unable to launch application' ;;
+      esac
+      status=0
+      check_guest_alerts "$scratch/alert-$scenario" 2>"$scratch/alert-error" || status=$?
+      case "$scenario" in
+        kevent|pid|normal)
+          [[ $status == 0 && $(<"$scratch/alert-error") == 'Other launch diagnostic.' ]] ||
+            { cat "$scratch/alert-error" >&2; exit 1; }
+          ;;
+        *)
+          [[ $status == 1 ]] || { echo "Guest alert self-test accepted $scenario." >&2; exit 1; }
+          /usr/bin/grep -Fxq "$warning" "$scratch/alert-error" || exit 1
+          ;;
+      esac
+    done
   )
   /usr/bin/ruby -e 'print [0xfeedfacf, 0x0100000c, 0, 2, 1, 24, 0, 0, 0x1b, 24].pack("V*"),
     [ARGV.fetch(0).delete("-")].pack("H*")' "$uuid" > "$scratch/Ararat"
