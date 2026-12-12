@@ -612,15 +612,57 @@ func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
 }
 
 @MainActor
-private func matrixTransaction(_ fake: MatrixFakeHost, window: String, epoch: UInt64, rev: UInt64, command: String?, crashedItem: String? = nil) -> [String: Any] {
+private func matrixTransaction(_ fake: MatrixFakeHost, window: String, epoch: UInt64, rev: UInt64, command: String?, crashedItem: String? = nil, offTheRecord: Bool = false) -> [String: Any] {
     let tabs: [[String: Any]] = fake.entries.map { tab in
-        ["off_the_record": false, "profile": tab.profile, "live_id": tab.liveId, "item": tab.itemId as Any? ?? NSNull(),
+        ["off_the_record": offTheRecord, "profile": tab.profile, "live_id": tab.liveId, "item": tab.itemId as Any? ?? NSNull(),
          "opener": NSNull(), "url": NSNull(), "title": NSNull(), "navigated": false, "crashed": tab.itemId != nil && tab.itemId == crashedItem]
     }
-    return ["off_the_record": false, "epoch": NSNumber(value: epoch), "rev": NSNumber(value: rev),
+    return ["off_the_record": offTheRecord, "epoch": NSNumber(value: epoch), "rev": NSNumber(value: rev),
             "cause": command.map { ["Command": $0] } as Any? ?? "Engine",
             "strips": [["window": window, "tabs": tabs,
                          "active": fake.entries.first(where: { $0.itemId == fake.active })?.liveId as Any? ?? NSNull()]]]
+}
+
+@Test(arguments: [false, true], [false, true]) @MainActor
+func privateTabRequestedBeforeInitialStripSurvivesAdoption(commandBar: Bool, initialActive: Bool) async throws {
+    let session = WorkspaceSession()
+    let store = WorkspaceStore.openPrivate(profile: .default)
+    session.queue.sync { session.store = store }
+    let window = "private"
+    let engine = try EngineAdapter(path: ":memory:", windowID: window, card: NSView(), private: true, session: session)
+    let (fake, host) = matrixFake()
+    fake.deferOpen = true
+    engine.attach(host)
+    defer { engine.shutdown() }
+    let url = "https://private.example/first"
+    if commandBar {
+        let space = session.queue.sync { store.snapshot(windowId: window).shownSpaceId }
+        engine.openCommandURL(url, expectedSpace: space, profile: "Default")
+    } else {
+        let created = try session.queue.sync { try store.createTab(windowId: window, url: url) }
+        engine.select(id: try #require(created.selectedId), url: url)
+    }
+    engine.windowHost(host, didReceiveTransaction: ["off_the_record": true, "epoch": 1, "rev": 0, "cause": "Engine", "strips": []])
+    let initial = MatrixFakeTab(item: "", live: "initial", profile: "Default", owner: fake)
+    initial.itemId = nil
+    fake.entries = [initial]
+    var transaction = matrixTransaction(fake, window: window, epoch: 1, rev: 1, command: nil, offTheRecord: true)
+    var strip = try #require((transaction["strips"] as? [[String: Any]])?.first)
+    strip["active"] = initialActive ? initial.liveId as Any : NSNull()
+    transaction["strips"] = [strip]
+    transaction["cause"] = "Chrome"
+    engine.windowHost(host, didReceiveTransaction: transaction)
+    try await matrixWait { initial.itemId != nil && !fake.opened.isEmpty }
+    let command = try #require(fake.opened.first)
+    let item = try #require(fake.pendingOpens[command])
+    try #require(engine.windowHost(host, shouldOpenCommand: command, itemId: item))
+    fake.entries.append(MatrixFakeTab(item: item, live: command, profile: "Default", owner: fake))
+    fake.active = item
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: window, epoch: 1, rev: 2, command: command, offTheRecord: true))
+    let snapshot = session.queue.sync { store.snapshot(windowId: window) }
+    #expect(snapshot.selectedId == item)
+    #expect(snapshot.spaces.flatMap(\.today).filter { $0.url == url }.map(\.id) == [item])
+    #expect(fake.opened == [command])
 }
 
 enum InitialTabStrip: CaseIterable {

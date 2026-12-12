@@ -42,6 +42,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private var selectionClosed: Bool { closeStateLock.withLock { closeStarted } }
     private func setSelectionClosed(_ closed: Bool) { closeStateLock.withLock { closeStarted = closed } }
     private var selectionGeneration = 0
+    private var initialPrivateRequests: [(generation: Int?, work: DispatchWorkItem)]?
     private var selectionRequest: (item: String, space: String?, url: String, wholeSplit: Bool, restoring: Bool, generation: Int, command: String?, resolved: Bool, activated: Bool)?
     private var deferredSelection: (() -> Void)?
     private var restoringSelection = false
@@ -290,6 +291,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public init(path: String, windowID: String, card: NSView, seedCheck: Bool = false, seedSingleCheck: Bool = false, seedLinkCheck: Bool = false, seedProfiles: Bool = false, seedSplitCheck: Bool = false, seedSplitCommands: Bool = false, seedToastSplit: Bool = false, seedOrganize: Bool = false, seedDock: Bool = false, seedSidebar: Bool = false, seedLittleWindow: Bool = false, seedSettings: Bool = false, seedWebsites: Bool = false, profileCheckURL: String = "about:blank", singleCheckURL: String? = nil, requireExisting: Bool = false, private isPrivate: Bool = false, session: WorkspaceSession = WorkspaceSession()) throws {
         self.session = session
         self.isPrivate = isPrivate
+        initialPrivateRequests = isPrivate ? [] : nil
         self.windowID = windowID
         self.card = card
         super.init()
@@ -672,6 +674,25 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         session.finishedRestoring(window: windowID)
     }
 
+    private func enqueueTabRequest(generation: Int? = nil, _ work: @escaping () -> Void) {
+        precondition(Thread.isMainThread)
+        let request = DispatchWorkItem(block: work)
+        if initialPrivateRequests != nil {
+            initialPrivateRequests?.append((generation, request))
+        } else {
+            queue.async(execute: request)
+        }
+    }
+
+    private func releasePrivateRequests() {
+        guard let requests = initialPrivateRequests else { return }
+        initialPrivateRequests = nil
+        guard !selectionClosed else { return }
+        for request in requests where request.generation == nil || request.generation == selectionGeneration {
+            queue.async(execute: request.work)
+        }
+    }
+
     public func select(id: String, url: String, restoring: RestorationCandidate? = nil, wholeSplit: Bool = true, source: String = #fileID, line: UInt = #line) {
         precondition(Thread.isMainThread)
         tracePrivate("select item=\(id) whole=\(wholeSplit) generation=\(selectionGeneration) displayed=\(displayedSelection ?? "nil") active=\(host?.activeItemId() ?? "nil") lone=\(loneSplitPane ?? "nil")")
@@ -698,7 +719,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         invalidateSelection()
         let generation = selectionGeneration
         selectionRequest = (id, space, url, wholeSplit, restoring != nil, generation, nil, false, false)
-        queue.async {
+        enqueueTabRequest(generation: generation) { [weak self] in
+            guard let self else { return }
             func abandon() {
                 self.tracePrivate("select abandoned item=\(id) generation=\(generation)")
                 DispatchQueue.main.async {
@@ -1011,7 +1033,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
 
     public func openCommandURL(_ url: String, expectedSpace: String?, profile: String) {
-        queue.async {
+        enqueueTabRequest { [weak self] in
+            guard let self else { return }
             do {
                 guard let store = self.store else { return }
                 let current = store.snapshot(windowId: self.windowID)
@@ -1470,6 +1493,13 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     for adopted in outcome.adopted {
                         self.tab(adopted.liveId)?.itemId = adopted.item
                     }
+                    if outcome.applied && transaction.offTheRecord {
+                        for (adapter, _) in selections where adapter.initialPrivateRequests != nil {
+                            if transaction.strips.contains(where: { $0.window == adapter.windowID }) {
+                                adapter.releasePrivateRequests()
+                            }
+                        }
+                    }
                     for command in outcome.commands where command.kind == .close { self.execute(command) }
                     if case .command(let id) = transaction.cause {
                         self.restoringSplitCommands.remove(id)
@@ -1516,6 +1546,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     public func shutdown() {
         precondition(Thread.isMainThread)
+        initialPrivateRequests = nil
         closeSuccessors.removeAll()
         setSelectionClosed(true)
         for view in failureViews.values { view.uncover(restoreFocus: false); view.removeFromSuperview() }
