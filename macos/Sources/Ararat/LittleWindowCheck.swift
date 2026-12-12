@@ -34,9 +34,32 @@ final class LittleWindowCheckState {
     var originNavigation: UInt = 0
     var pageURL = ""
     var textEditPID: pid_t?
+    var priorEditors: [pid_t]?
+    var editors: [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit")
+    }
     var externalCount = 0
     var readOrderAfter: TimeInterval = 0
     let document = FileManager.default.temporaryDirectory.appendingPathComponent("little-window-\(UUID()).txt")
+
+    func cleanup() -> Bool {
+        var terminated = true
+        if let priorEditors, let app = editors.first(where: { editor in
+            if let textEditPID { return editor.processIdentifier == textEditPID }
+            return !priorEditors.contains(editor.processIdentifier)
+        }) {
+            terminated = app.terminate()
+            if !terminated { details["cleanup_error"] = "TextEdit rejected termination" }
+        }
+        guard FileManager.default.fileExists(atPath: document.path) else { return terminated }
+        do {
+            try FileManager.default.removeItem(at: document)
+            return terminated
+        } catch {
+            details["cleanup_error"] = error.localizedDescription
+            return false
+        }
+    }
 
     func open(_ app: String, _ item: String) throws {
         let process = Process()
@@ -656,6 +679,7 @@ extension Runtime {
             do {
                 if littleWindows.isEmpty {
                     try "Little Window".write(to: check.document, atomically: true, encoding: .utf8)
+                    check.priorEditors = check.editors.map(\.processIdentifier)
                 }
                 try check.open("TextEdit", check.document.path)
                 browserCheckPhase = 31

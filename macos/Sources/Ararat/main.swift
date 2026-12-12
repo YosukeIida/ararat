@@ -694,7 +694,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let owner = root ?? self
     for window in [owner] + owner.children where window !== self { window.adapter?.refresh() }
   }
-  var externalURLs: [(url: String, untrusted: Bool, previousPID: pid_t?)] = []
+  var externalURLs: [(url: String, untrusted: Bool, candidate: LittleWindowFront.Candidate?)] = []
   var openingExternalURL = false
   var atcRoutingCheck: ATCRoutingCheck?
   var passwordsStoreCheck: PasswordsStoreCheck?
@@ -721,9 +721,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
   }
 
-  func openURLs(_ urls: [(url: String, untrusted: Bool)], previousPID: pid_t? = nil) {
+  func openURLs(_ urls: [(url: String, untrusted: Bool)], candidate: LittleWindowFront.Candidate? = nil) {
     let owner = root ?? self
-    owner.externalURLs.append(contentsOf: urls.enumerated().map { ($1.url, $1.untrusted, $0 == 0 ? previousPID : nil) })
+    owner.externalURLs.append(contentsOf: urls.enumerated().map { ($1.url, $1.untrusted, $0 == 0 ? candidate : nil) })
     owner.openNextExternalURL()
   }
 
@@ -764,8 +764,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
         do { target = recent.hasUsableHost ? recent : try openRegularWindow(space: current.shownSpaceId) }
         catch { report(error); done(); return }
         target.openLittleWindow(url: entry.url, profile: profile, external: true, untrusted: entry.untrusted) { new in
-          if let previousPID = entry.previousPID, let new {
-            LittleWindowFront.restore(self, previousPID: previousPID, new: new)
+          if let candidate = entry.candidate, let new {
+            Launcher.littleWindowFront.restore(self, candidate: candidate, new: new)
           }
           done()
         }
@@ -10422,7 +10422,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       self.pipMouseMonitor = nil
     }
     let cleanupSucceeded = historyPurgeCheck?.cleanup() ?? true
-    let ok = ok && cleanupSucceeded && (host?.checkDialogIntegrity() ?? true)
+    let littleWindowCleanupSucceeded = littleWindowCheck?.cleanup() ?? true
+    let ok = ok && cleanupSucceeded && littleWindowCleanupSucceeded && (host?.checkDialogIntegrity() ?? true)
     let focus = CheckWindowWait.resultContext(keyWindowTimedOut: keyWindowTimedOut)
 
     if promptScreenSeeded, let tab = (host?.tabs() as? [any ARTabAPI])?.first {
@@ -11559,7 +11560,7 @@ var callbacks = AraratCallbacks(
       if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") }) {
         FileHandle.standardError.write(Data("ararat-trace: external-open ready=\(Launcher.runtime != nil) urls=\(urls.map { "\($0.url) untrusted=\($0.untrusted)" })\n".utf8))
       }
-      if let runtime = Launcher.runtime { runtime.openURLs(urls, previousPID: Launcher.littleWindowFront.takePreviousPID()) }
+      if let runtime = Launcher.runtime { runtime.openURLs(urls, candidate: Launcher.littleWindowFront.takeCandidate()) }
       else { Launcher.pendingURLs.append(contentsOf: urls) }
     }
   },

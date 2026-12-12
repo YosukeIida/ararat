@@ -3,9 +3,11 @@ import AppKit
 @MainActor
 final class LittleWindowFront: NSObject {
     typealias Entry = (pid: pid_t, number: Int)
+    typealias Candidate = (pid: pid_t, generation: UInt)
 
     var previousPID: pid_t?
     private var activation: TimeInterval?
+    private var generation: UInt = 0
 
     func start() {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(switched(_:)),
@@ -33,12 +35,19 @@ final class LittleWindowFront: NSObject {
         activation = mouseDown ? nil : time
     }
 
-    func cancel() { activation = nil }
+    func cancel() {
+        activation = nil
+        generation &+= 1
+    }
 
-    func takePreviousPID(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> pid_t? {
-        defer { cancel() }
-        guard let activation, now - activation < 1 else { return nil }
-        return previousPID
+    func takeCandidate(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Candidate? {
+        defer { activation = nil }
+        guard let activation, now - activation < 1, let previousPID else { return nil }
+        return (previousPID, generation)
+    }
+
+    func canRestore(_ candidate: Candidate, active: Bool) -> Bool {
+        active && generation == candidate.generation
     }
 
     static func stack() -> [Entry] {
@@ -58,11 +67,12 @@ final class LittleWindowFront: NSObject {
         return (stack[index].number, move)
     }
 
-    static func restore(_ owner: Runtime, previousPID: pid_t, new: NSWindow) {
+    func restore(_ owner: Runtime, candidate: Candidate, new: NSWindow) {
+        guard canRestore(candidate, active: NSApp.isActive) else { return }
         let pages = owner.windowTree.flatMap { runtime in
             [runtime.host?.window()].compactMap { $0 } + runtime.littleWindows.compactMap(\.window)
         }
-        guard let plan = plan(stack(), previousPID: previousPID, pages: Set(pages.map(\.windowNumber)),
+        guard let plan = Self.plan(Self.stack(), previousPID: candidate.pid, pages: Set(pages.map(\.windowNumber)),
                               new: new.windowNumber) else { return }
         for number in plan.move {
             pages.first { $0.windowNumber == number }?.order(.below, relativeTo: plan.anchor)
