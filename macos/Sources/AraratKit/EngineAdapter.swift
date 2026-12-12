@@ -1495,7 +1495,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     }
                     if outcome.applied && transaction.offTheRecord {
                         for (adapter, _) in selections where adapter.initialPrivateRequests != nil {
-                            if transaction.strips.contains(where: { $0.window == adapter.windowID }) {
+                            if transaction.strips.contains(where: { $0.window == adapter.windowID && !$0.tabs.isEmpty }) {
                                 adapter.releasePrivateRequests()
                             }
                         }
