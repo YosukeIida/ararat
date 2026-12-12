@@ -297,6 +297,10 @@ func automaticPictureInPictureUsesEnginePermissionRow() throws {
     #expect(content.checkPermissionRows.map(\.type) == [SitePermissionKind.autoPictureInPicture.rawValue])
     #expect(content.bounds.width == 262)
     #expect(content.bounds.height.truncatingRemainder(dividingBy: 8) == 0)
+    let permissions = try #require(content.sectionFrames.last)
+    #expect(permissions.minY == 80)
+    let footerGap = content.footerFrame.minY - 8 - permissions.maxY
+    #expect((16..<24).contains(footerGap))
     #expect(content.actionFrames == [
         NSRect(x: 16, y: 16, width: 111, height: 48),
         NSRect(x: 135, y: 16, width: 111, height: 48),

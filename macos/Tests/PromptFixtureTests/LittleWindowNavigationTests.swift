@@ -148,6 +148,36 @@ func littleWindowCommandBarSessionFailureClosesThePendingCommit() async throws {
     #expect(!host.value.isVisible && !bar.panel.isVisible)
 }
 
+@Test(arguments: [true, false]) @MainActor
+func settingsManageOpensOnlyAfterShowingTheProfileSpace(succeeds: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = WorkspaceSession()
+    let runtime = Runtime(windowID: "origin")
+    runtime.adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin",
+                                        card: NSView(), seedLittleWindow: true, session: session)
+    let workspace = WorkspaceAdapter(windowID: "origin", session: succeeds ? session : WorkspaceSession())
+    runtime.workspace = workspace
+    runtime.snapshot = try session.queue.sync { try #require(session.store).snapshot(windowId: "origin") }
+    #expect(runtime.snapshot.shownSpaceId == "little-work")
+    if !succeeds {
+        try session.queue.sync { try #require(session.store).showSpace(windowId: "origin", spaceId: "named") }
+    }
+    let before = try #require(runtime.snapshot.spaces.first { $0.id == "named" })
+    runtime.manageExtensionFromSettings(profile: "Profile 1", id: "extension-id")
+    await withCheckedContinuation { done in
+        workspace.snapshot { _ in done.resume() }
+    }
+    let snapshot = try session.queue.sync { try #require(session.store).snapshot(windowId: "origin") }
+    let after = try #require(snapshot.spaces.first { $0.id == "named" })
+    #expect(snapshot.shownSpaceId == "named")
+    #expect(after.todayCount == before.todayCount + (succeeds ? 1 : 0))
+    if succeeds {
+        #expect(after.today.first { $0.id == snapshot.selectedId }?.url == "chrome://extensions/?id=extension-id")
+    }
+}
+
 @Test(arguments: ["Default", "Profile 1"]) @MainActor
 func managingAnExtensionOpensAnOriginTabAndKeepsTheLittleWindowPage(profile: String) async throws {
     _ = NSApplication.shared

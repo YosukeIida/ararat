@@ -59,7 +59,10 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     }
 
     public var isShown: Bool { popover.isShown }
-    public var checkContentSize: NSSize { popover.contentSize }
+    public var checkContentSize: NSSize {
+        content?.layoutSubtreeIfNeeded()
+        return content?.bounds.size ?? .zero
+    }
 
     public func present(relativeTo rect: NSRect, of view: NSView, model: SiteState) {
         self.model = model
@@ -170,8 +173,7 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     public var checkFooterEnabled: Bool { content?.footerEnabled ?? false }
     public var checkFooterFrame: NSRect { content?.footerFrame ?? .zero }
     public var checkActionFrames: [NSRect] { content?.actionFrames ?? [] }
-    public var checkPadding: CGFloat { SiteControlsContent.padding }
-    public var checkGap: CGFloat { SiteControlsContent.gap }
+    public var checkSectionFrames: [NSRect] { content?.sectionFrames ?? [] }
 
     public func checkChoosePermission(row: Int, item: Int) -> Bool {
         content?.checkChoosePermission(row: row, item: item) ?? false
@@ -230,6 +232,7 @@ final class SiteControlsContent: NSView {
     private var permissionPopups: [NSPopUpButton] = []
 
     var actionTitles: [String] { actions.compactMap { $0.accessibilityLabel() } }
+    var sectionFrames: [NSRect] { stack.arrangedSubviews.map { convert($0.bounds, from: $0) } }
     var actionFrames: [NSRect] { actions.map { convert($0.bounds, from: $0) }.sorted { $0.minX < $1.minX } }
     var actionTooltips: [String?] { actions.map(\.toolTip) }
     var footerTitle: String { pill.title }
