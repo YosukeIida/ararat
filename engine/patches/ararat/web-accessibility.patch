@@ -1,0 +1,82 @@
+--- a/chrome/browser/chrome_browser_application_mac.mm
++++ b/chrome/browser/chrome_browser_application_mac.mm
+@@ -6,6 +6,8 @@
+ 
+ #include <Carbon/Carbon.h>  // for <HIToolbox/Events.h>
+ 
++#include "ararat/core/ararat_hooks.h"
++
+ #include "base/apple/call_with_eh_frame.h"
+ #include "base/apple/foundation_util.h"
+ #include "base/check.h"
+@@ -140,6 +142,8 @@
+       _scoped_accessibility_mode_voiceover;
+   std::unique_ptr<content::ScopedAccessibilityMode>
+       _scoped_accessibility_mode_general;
++  std::unique_ptr<content::ScopedAccessibilityMode>
++      _scoped_accessibility_mode_manual;
+ }
+ 
+ + (void)initialize {
+@@ -506,6 +510,20 @@
+   if ([attribute isEqualToString:@"AXEnhancedUserInterface"]) {
+     [self enableScreenReaderCompleteModeAfterDelay:[value boolValue]];
+   }
++  if (g_ararat_add_browser_main_extra_parts &&
++      [attribute isEqualToString:@"AXManualAccessibility"]) {
++    if ([base::apple::ObjCCast<NSNumber>(value) boolValue]) {
++      if (!_scoped_accessibility_mode_manual) {
++        _scoped_accessibility_mode_manual =
++            content::BrowserAccessibilityState::GetInstance()
++                ->CreateScopedModeForProcess(ui::kAXModeComplete |
++                                             ui::AXMode::kFromPlatform);
++      }
++    } else {
++      _scoped_accessibility_mode_manual.reset();
++    }
++    return;
++  }
+   return [super accessibilitySetValue:value forAttribute:attribute];
+ }
+ 
+--- a/chrome/browser/chrome_browser_application_mac_browsertest.mm
++++ b/chrome/browser/chrome_browser_application_mac_browsertest.mm
+@@ -4,8 +4,10 @@
+ 
+ #import "chrome/browser/chrome_browser_application_mac.h"
+ 
++#include "ararat/core/ararat_hooks.h"
+ #import "base/apple/foundation_util.h"
+ #import "base/apple/scoped_objc_class_swizzler.h"
++#include "base/auto_reset.h"
+ #import "base/mac/mac_util.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+@@ -172,6 +174,27 @@
+   EXPECT_TRUE(super_was_called);
+ }
+ 
++IN_PROC_BROWSER_TEST_F(ChromeBrowserAppMacBrowserTest,
++                       AraratEnablesWebAccessibilityForAssistiveClients) {
++  base::AutoReset ararat(
++      &g_ararat_add_browser_main_extra_parts, +[](ChromeBrowserMainParts*) {});
++  ASSERT_TRUE(BrowserAccessibilityDisabled());
++
++  RequestAppAccessibilityRole();
++  const ui::AXMode role_mode = base::mac::MacOSVersion() >= 14'00'00
++                                   ? ui::AXMode::kNativeAPIs
++                                   : ui::kAXModeBasic;
++  EXPECT_TRUE(BrowserIsInAccessibilityMode(role_mode));
++
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++  [NSApp accessibilitySetValue:@YES forAttribute:@"AXManualAccessibility"];
++  EXPECT_TRUE(BrowserIsInAccessibilityMode(ui::kAXModeComplete));
++  [NSApp accessibilitySetValue:@NO forAttribute:@"AXManualAccessibility"];
++#pragma clang diagnostic pop
++  EXPECT_TRUE(BrowserIsInAccessibilityMode(role_mode));
++}
++
+ // Tests how BrowserCrApplication responds to VoiceOver activations.
+ IN_PROC_BROWSER_TEST_F(ChromeBrowserAppMacBrowserTest,
+                        RespondToVoiceOverStateChanges) {
