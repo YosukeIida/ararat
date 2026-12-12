@@ -2,8 +2,8 @@ import AppKit
 
 /// What a double-click on a window's title bar does, from the system's setting
 /// (`AppleActionOnDoubleClick`: "Maximize", "Minimize" or "None"). macOS 15's "Fill" is an unknown
-/// value here and reads as zoom: filling the screen needs AppKit's private `_zoomFill:`, and no
-/// private API is used; Arc fills, so this is a known difference (design, 2026-11-16).
+/// value here and reads as zoom: filling the screen needs AppKit's private `_zoomFill:`, and product
+/// behavior uses no private API; Arc fills, so this is a known difference (design, 2026-11-16).
 enum WindowDoubleClickAction: Equatable {
     case zoom
     case minimize

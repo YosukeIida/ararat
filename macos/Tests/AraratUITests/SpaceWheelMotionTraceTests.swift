@@ -134,3 +134,80 @@ func wheelSpringAllowsOneMatchingPreCommitSlot() {
     #expect(missing.inconclusive.contains("first_frame_moving"))
     #expect(missing.missed == 1)
 }
+
+@Test
+func wheelSpringRequiresAnOnTimePresentationReadForMissingOnset() {
+    typealias Refresh = SpaceWheelMotionCurve.Refresh
+    let spring = SpaceWheelMotionCurve.Spring(from: -173, response: 0.25, damping: 0.88,
+                                             duration: 0.4, halfPixel: 0.5)
+    let period = 1.0 / 60
+    let late = Refresh(slot: 0.038, read: 0.039, period: period, offset: -130)
+    let first = Refresh(slot: 0.005, read: 0.006, period: period, offset: -171)
+    let second = Refresh(slot: 0.022, read: 0.023, period: period, offset: -155)
+    let held = Refresh(slot: first.slot, read: first.read, period: period, offset: spring.from)
+    let stale = Refresh(slot: first.slot, read: first.read, period: period, offset: 0)
+    let delayed = Refresh(slot: first.slot, read: 0.034, period: period, offset: -136)
+    func check(_ onset: [Refresh]) -> Double? {
+        spring.verdict([late], preCommitOffset: 0, onset: onset, submitOutermost: true).firstMovingSlot
+    }
+    #expect(check([first, second]) == first.slot)
+    for outermost in [false, nil] {
+        let nested = spring.verdict([late], onset: [first, second], submitOutermost: outermost)
+        #expect(nested.inconclusive.contains("first_frame_moving"))
+        #expect(nested.firstMovingSlot == nil)
+        #expect(spring.verdict([first, second], submitOutermost: outermost).firstMovingSlot == first.slot)
+    }
+    #expect(check([stale, second]) == second.slot)
+    #expect(check([stale]) == nil)
+    #expect(check([second]) == nil)
+    #expect(check([delayed, second]) == nil)
+    let stalled = spring.verdict([late], preCommitOffset: 0, onset: [held, second], submitOutermost: true)
+    #expect(stalled.conditions["first_frame_moving"] == false)
+    #expect(stalled.missed == 0)
+    let heldBeforeSubmit = spring.verdict([late], preCommitOffset: spring.from, onset: [held, second], submitOutermost: true)
+    #expect(heldBeforeSubmit.conditions["first_frame_moving"] == false)
+    let missing = spring.verdict([late], onset: [delayed, second], submitOutermost: true)
+    #expect(missing.inconclusive.contains("first_frame_moving"))
+    #expect(missing.missed == 2)
+    #expect(missing.observed == 1)
+    #expect(spring.verdict([held, second], onset: [first], submitOutermost: true).conditions["first_frame_moving"] == false)
+}
+
+@Test
+func wheelSpringCannotDecideMotionBeforeHalfAPixel() {
+    typealias Refresh = SpaceWheelMotionCurve.Refresh
+    let spring = SpaceWheelMotionCurve.Spring(from: -173, response: 0.25, damping: 0.88,
+                                             duration: 0.4, halfPixel: 0.5)
+    let period = 1.0 / 60
+    let early = Refresh(slot: 0.00054, read: 0.00064, period: period, offset: spring.from)
+    let next = Refresh(slot: early.slot + period, read: early.read + period, period: period, offset: -161)
+    #expect(spring.verdict([early]).inconclusive.contains("first_frame_moving"))
+    #expect(spring.verdict([early, next]).firstMovingSlot == next.slot)
+    #expect(spring.verdict([next], onset: [early], submitOutermost: true).firstMovingSlot == next.slot)
+    let held = Refresh(slot: early.slot, read: 0.004, period: period, offset: spring.from)
+    #expect(spring.verdict([held, next]).conditions["first_frame_moving"] == false)
+}
+
+@Test
+func wheelSpringRecognizesEnclosingTransactions() async {
+    let results: [Bool?] = await withCheckedContinuation { continuation in
+        Thread.detachNewThread {
+            func submit() -> Bool? {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                CATransaction.commit()
+                return SpaceWheelMotionTrace.isOutermostAfterCommit()
+            }
+            let outermost = submit()
+            CATransaction.begin()
+            let explicit = submit()
+            CATransaction.commit()
+            let layer = CALayer()
+            layer.opacity = 0.5
+            let implicit = submit()
+            CATransaction.flush()
+            continuation.resume(returning: [outermost, explicit, implicit])
+        }
+    }
+    #expect(results == [true, false, false])
+}

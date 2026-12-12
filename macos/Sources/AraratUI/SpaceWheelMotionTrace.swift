@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 public enum SpaceWheelMotionCurve {
     public static let jumpTimingTolerance = "one refresh per endpoint"
@@ -30,6 +31,8 @@ public enum SpaceWheelMotionCurve {
         let read: Double
         let period: Double
         let offset: Double
+
+        var initialMisses: Int { max(0, Int(floor((slot - 0.0005) / period))) }
     }
 
     struct Spring {
@@ -51,17 +54,33 @@ public enum SpaceWheelMotionCurve {
             return from * exp(-decay * t) * (cos(frequency * t) + decay / frequency * sin(frequency * t))
         }
 
-        func verdict(_ frames: [Refresh], preCommitOffset: Double? = nil)
-            -> (conditions: [String: Bool], inconclusive: Set<String>, missed: Int, repeats: Int,
+        private func canResolveMotion(at read: Double) -> Bool {
+            abs(position(min(read, .pi / frequency)) - from) > halfPixel
+        }
+
+        func verdict(_ main: [Refresh], preCommitOffset: Double? = nil, onset: [Refresh] = [],
+                     submitOutermost: Bool? = nil)
+            -> (conditions: [String: Bool], inconclusive: Set<String>, observed: Int, missed: Int, repeats: Int,
               preStart: (offset: Double, until: Double)?, firstMovingSlot: Double?) {
-            guard let first = frames.first else {
-                return ([:], ["first_frame_moving", "no_jump", "no_hitch"], 0, 0, nil, nil)
+            var frames = main
+            if submitOutermost == true, let next = main.first, next.initialMisses > 0,
+               let first = onset.first, first.slot > 0, first.initialMisses == 0,
+               first.read < first.period + 0.0005 {
+                let prefix = onset.prefix(2).prefix { frame in
+                    frame.slot <= frame.read && frame.read < frame.slot + frame.period &&
+                        frame.slot < next.slot - next.period / 2 && frame.read < next.slot
+                }
+                frames.insert(contentsOf: prefix, at: 0)
             }
-            let initialMisses = max(0, Int(floor((first.slot - 0.0005) / first.period)))
-            let preStart = initialMisses == 0 && preCommitOffset == first.offset
-            let firstNew = preStart ? frames.dropFirst().first : first
-            let missingOnset = initialMisses > 0 || (preStart && !(firstNew.map {
-                $0.slot - first.slot <= 1.5 * first.period
+            guard let first = frames.first else {
+                return ([:], ["first_frame_moving", "no_jump", "no_hitch"], 0, 0, 0, nil, nil)
+            }
+            let initialMisses = first.initialMisses
+            let preStart = initialMisses == 0 && preCommitOffset == first.offset && abs(first.offset - from) > halfPixel
+            let skipFirst = preStart || !canResolveMotion(at: first.read)
+            let firstNew = skipFirst ? frames.dropFirst().first : first
+            let missingOnset = initialMisses > 0 || (skipFirst && !(firstNew.map {
+                $0.slot - first.slot <= 1.5 * first.period && canResolveMotion(at: $0.read)
             } ?? false))
             var missed = initialMisses
             var repeats = 0
@@ -111,10 +130,75 @@ public enum SpaceWheelMotionCurve {
             } else {
                 inconclusive.insert("no_jump")
             }
-            return (conditions, inconclusive, missed, repeats,
+            return (conditions, inconclusive, frames.count, missed, repeats,
                     preStart ? firstNew.map { (offset: first.offset, until: $0.read) } : nil,
                     conditions["first_frame_moving"] == true ? firstNew?.slot : nil)
         }
+    }
+}
+
+final class WheelOnsetProbe: NSObject, Sendable {
+    private struct Target {
+        let layer: CALayer
+        let origin: Double
+        let start: Double
+    }
+
+    private struct State {
+        var target: Target?
+        var frames: [SpaceWheelMotionCurve.Refresh] = []
+        var missedEarlySlot = false
+        var stopped = false
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    @MainActor
+    init(screen: NSScreen) {
+        super.init()
+        nonisolated(unsafe) let link = screen.displayLink(target: self, selector: #selector(sample(_:)))
+        Thread.detachNewThread { [self] in
+            link.add(to: .current, forMode: .default)
+            while !state.withLockUnchecked({ $0.stopped }) {
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.1))
+            }
+            link.invalidate()
+        }
+    }
+
+    func observe(_ layer: CALayer, origin: Double, start: Double) {
+        state.withLockUnchecked { $0.target = Target(layer: layer, origin: origin, start: start) }
+    }
+
+    @objc private func sample(_ link: CADisplayLink) {
+        guard let page = state.withLockUnchecked({ $0.target }), link.duration > 0 else { return }
+        let slot = link.timestamp - page.start
+        guard slot > 0, slot <= 2 * link.duration + 0.0005,
+              let offset = page.layer.presentation()?.transform.m41 else { return }
+        let read = CACurrentMediaTime() - page.start
+        state.withLockUnchecked { state in
+            guard state.target?.start == page.start else { return }
+            guard read < link.targetTimestamp - page.start else {
+                if state.frames.isEmpty { state.missedEarlySlot = true }
+                return
+            }
+            state.frames.append(.init(slot: slot, read: read, period: link.duration, offset: offset - page.origin))
+        }
+    }
+
+    func finish() -> (frames: [SpaceWheelMotionCurve.Refresh], missedEarlySlot: Bool) {
+        state.withLockUnchecked { state in
+            state.target = nil
+            defer {
+                state.frames.removeAll()
+                state.missedEarlySlot = false
+            }
+            return (state.frames, state.missedEarlySlot)
+        }
+    }
+
+    func stop() {
+        state.withLockUnchecked { $0.stopped = true }
     }
 }
 
@@ -133,6 +217,7 @@ final class SpaceWheelMotionTrace {
     var switches = 0
     var sampleCounts: [String: Int] = [:]
     var displayLink: CADisplayLink?
+    var onsetProbe: WheelOnsetProbe?
     var schedule: (TimeInterval, @escaping @MainActor @Sendable () -> Void) -> Void = { delay, action in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
     }
@@ -141,6 +226,21 @@ final class SpaceWheelMotionTrace {
     private var landing: Double?
     private var previousTarget: Double?
     private var firstRefreshPage: String?
+    var submitOutermost: Bool?
+
+    nonisolated static func isOutermostAfterCommit() -> Bool? {
+        let selector = NSSelectorFromString("currentState")
+        guard let method = class_getClassMethod(CATransaction.self, selector),
+              let encoding = method_getTypeEncoding(method), String(cString: encoding) == "I16@0:8" else { return nil }
+        typealias State = @convention(c) (AnyClass, Selector) -> UInt32
+        let state = unsafeBitCast(method_getImplementation(method), to: State.self)
+        switch state(CATransaction.self, selector) {
+        case 0: return true
+        case 1, 2: return false
+        default: return nil
+        }
+    }
+
     private var transactions: [[String: Any]] = []
     private(set) var conditions: [String: Bool] = [:]
     private(set) var inconclusive: Set<String> = []
@@ -151,6 +251,11 @@ final class SpaceWheelMotionTrace {
         animation = (.init(from: from, response: response, damping: damping,
                            duration: duration, halfPixel: 0.5 / scale), time - start)
         mark("animation-start", detail: "from=\(from) response=\(response) damping=\(damping) duration=\(duration)")
+    }
+
+    func observeOnset(layer: CALayer, origin: Double) {
+        guard let start, let animation else { return }
+        onsetProbe?.observe(layer, origin: origin, start: start + animation.time)
     }
 
     func begin(_ detail: String) {
@@ -165,6 +270,7 @@ final class SpaceWheelMotionTrace {
         previousTarget = nil
         firstRefreshPage = nil
         transactions = []
+        submitOutermost = nil
         mark("switch", detail: detail)
     }
 
@@ -256,6 +362,8 @@ final class SpaceWheelMotionTrace {
     func finish(_ reason: String) {
         guard let start else { return }
         mark("trace-end", detail: reason)
+        let probe = onsetProbe?.finish()
+        let onset = probe?.frames ?? []
         var verdict: [String: Bool] = [:]
         var refreshCounts: [String: Int] = [:]
         var preStart: (offset: Double, until: Double)?
@@ -271,7 +379,8 @@ final class SpaceWheelMotionTrace {
                 return offset - origin
             }()
             if Self.samplesMotion {
-                let result = animation.spring.verdict(refreshes, preCommitOffset: preCommitOffset)
+                let result = animation.spring.verdict(refreshes, preCommitOffset: preCommitOffset,
+                                                      onset: onset, submitOutermost: submitOutermost)
                 verdict = result.conditions
                 preStart = result.preStart
                 firstMovingSlotMs = result.firstMovingSlot.map { $0 * 1000 }
@@ -279,7 +388,7 @@ final class SpaceWheelMotionTrace {
                 if inconclusiveConditions.contains("first_frame_moving") {
                     sampleCounts["onset_gaps", default: 0] += 1
                 }
-                refreshCounts = ["observed": refreshes.count, "missed_samples": result.missed,
+                refreshCounts = ["observed": result.observed, "missed_samples": result.missed,
                                  "suspected_hitches": result.repeats]
             }
             let frames: [(frame: SpaceWheelMotionCurve.Frame, normalizedOffset: Double?)] = samples.compactMap { sample in
@@ -304,6 +413,10 @@ final class SpaceWheelMotionTrace {
         }
         let value: [String: Any] = ["trace": "space-wheel-motion", "switch": switches, "conditions": verdict,
                                     "start": start, "samples": samples, "marks": marks, "refresh_counts": refreshCounts,
+                                    "submit_outermost": submitOutermost as Any? ?? NSNull(),
+                                    "probe_missed_early_slot": probe?.missedEarlySlot as Any? ?? NSNull(),
+                                    "onset_probe": onset.map { ["slot": $0.slot, "read": $0.read,
+                                                                 "period": $0.period, "offset": $0.offset] },
                                     "frame_evidence": "presentation-layer approximation", "sampling": Self.samplesMotion,
                                     "first_moving_slot_ms": firstMovingSlotMs as Any? ?? NSNull(),
                                     "jump_timing_tolerance": SpaceWheelMotionCurve.jumpTimingTolerance,
@@ -318,6 +431,8 @@ final class SpaceWheelMotionTrace {
     }
 
     func stopSampling() {
+        onsetProbe?.stop()
+        onsetProbe = nil
         displayLink?.invalidate()
         displayLink = nil
     }
