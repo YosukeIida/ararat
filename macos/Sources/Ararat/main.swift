@@ -151,6 +151,7 @@ enum Launcher {
   static var teardownDeadline: TeardownDeadline?
   static var teardownFailure = false
   @MainActor static var runtime: Runtime?
+  @MainActor static let littleWindowFront = LittleWindowFront()
   @MainActor static var pendingURLs: [(url: String, untrusted: Bool)] = []
   /// U27h: set just before the engine creates a Little Window's popup Browser. The create_host
   /// callback runs on the root Runtime whichever window asked, so the request lives here.
@@ -693,7 +694,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let owner = root ?? self
     for window in [owner] + owner.children where window !== self { window.adapter?.refresh() }
   }
-  var externalURLs: [(url: String, untrusted: Bool)] = []
+  var externalURLs: [(url: String, untrusted: Bool, candidate: LittleWindowFront.Candidate?)] = []
   var openingExternalURL = false
   var atcRoutingCheck: ATCRoutingCheck?
   var passwordsStoreCheck: PasswordsStoreCheck?
@@ -720,9 +721,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
   }
 
-  func openURLs(_ urls: [(url: String, untrusted: Bool)]) {
+  func openURLs(_ urls: [(url: String, untrusted: Bool)], candidate: LittleWindowFront.Candidate? = nil) {
     let owner = root ?? self
-    owner.externalURLs.append(contentsOf: urls)
+    owner.externalURLs.append(contentsOf: urls.enumerated().map { ($1.url, $1.untrusted, $0 == 0 ? candidate : nil) })
     owner.openNextExternalURL()
   }
 
@@ -757,12 +758,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
           do { target = try openRegularWindow(space: id) }
           catch { report(error); done(); return }
         }
-        target.openExternalSpace(entry, space: id, profile: profile, deadline: .now() + 10, completion: done)
+        target.openExternalSpace((entry.url, entry.untrusted), space: id, profile: profile, deadline: .now() + 10, completion: done)
       case .littleWindow(let profile):
         let target: Runtime
         do { target = recent.hasUsableHost ? recent : try openRegularWindow(space: current.shownSpaceId) }
         catch { report(error); done(); return }
-        target.openLittleWindow(url: entry.url, profile: profile, external: true, untrusted: entry.untrusted, completion: done)
+        target.openLittleWindow(url: entry.url, profile: profile, external: true, untrusted: entry.untrusted) { new in
+          if let candidate = entry.candidate, let new {
+            Launcher.littleWindowFront.restore(self, candidate: candidate, new: new)
+          }
+          done()
+        }
       }
     }
   }
@@ -2737,8 +2743,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   /// window exists (a profile switch must not lose the page when the open is refused).
   func openLittleWindow(url: String? = nil, profile: String? = nil, frame: NSRect? = nil,
                         replacing: LittleWindowController? = nil, external: Bool = false, untrusted: Bool = false,
-                        completion: @escaping () -> Void = {}) {
-    guard !isPrivateWindow, let host, hasUsableHost, let adapter = workspace else { completion(); return }
+                        completion: @escaping (NSWindow?) -> Void = { _ in }) {
+    guard !isPrivateWindow, let host, hasUsableHost, let adapter = workspace else { completion(nil); return }
     let name = profile ?? host.profileDirectory()
     func create(_ rect: NSRect) {
       attemptLittleWindow(url: url, profile: name, frame: LittleWindowController.clampedFrame(rect),
@@ -2768,17 +2774,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
   /// profile's Browser into the host without switching what the window shows.
   private func attemptLittleWindow(url: String?, profile: String, frame: NSRect,
                                    replacing: LittleWindowController?, external: Bool, untrusted: Bool, deadline: DispatchTime,
-                                   completion: @escaping () -> Void) {
+                                   completion: @escaping (NSWindow?) -> Void) {
     guard let host, hasUsableHost, isRegisteredProfile(profile) else {
       Launcher.pendingLittleWindow = nil
-      completion()
+      completion(nil)
       return
     }
     Launcher.pendingLittleWindow = (self, frame, url, profile, replacing)
     let accepted = host.openLittleWindow(url ?? "about:blank", profile: profile, frame: frame, external: external, untrusted: untrusted)
-    if accepted, Launcher.pendingLittleWindow == nil { completion(); return }
+    if accepted, Launcher.pendingLittleWindow == nil { completion(littleWindows.last?.window); return }
     Launcher.pendingLittleWindow = nil
-    guard DispatchTime.now() < deadline else { completion(); return }
+    guard DispatchTime.now() < deadline else { completion(nil); return }
     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
       self?.attemptLittleWindow(url: url, profile: profile, frame: frame,
                                 replacing: replacing, external: external, untrusted: untrusted, deadline: deadline, completion: completion)
@@ -4739,7 +4745,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "screen-tab-switcher", let check = tabSwitcherScreenCheck {
       timeoutValues.merge(check.result()) { _, new in new }
     }
-    let limit = mode == "screen-pip" ? 1500 : ["screen-mediaplayer", "screen-translation", PeekCheck.mode, "screen-tab-switcher", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
+    let limit = mode == "screen-pip" ? 1500 : ["screen-mediaplayer", "screen-translation", PeekCheck.mode, "screen-tab-switcher", "screen-little-window", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
       if mode == "screen-translation", let check = translationScreen {
@@ -10419,7 +10425,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       self.pipMouseMonitor = nil
     }
     let cleanupSucceeded = historyPurgeCheck?.cleanup() ?? true
-    let ok = ok && cleanupSucceeded && (host?.checkDialogIntegrity() ?? true)
+    let littleWindowCleanupSucceeded = littleWindowCheck?.cleanup() ?? true
+    let ok = ok && cleanupSucceeded && littleWindowCleanupSucceeded && (host?.checkDialogIntegrity() ?? true)
     let focus = CheckWindowWait.resultContext(keyWindowTimedOut: keyWindowTimedOut)
 
     if promptScreenSeeded, let tab = (host?.tabs() as? [any ARTabAPI])?.first {
@@ -11417,6 +11424,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   }
 
   func shutdown() {
+    if !Launcher.browserCheckFinished, let littleWindowCheck {
+      _ = littleWindowCheck.cleanup()
+      Launcher.teardownFailure = true
+    }
     commandPresenter?.close(restoreFocus: false)
     siteOverlay?.removeFromSuperview()
     siteOverlay = nil
@@ -11480,6 +11491,7 @@ var callbacks = AraratCallbacks(
         if let appMenu = NSApp.mainMenu?.items.first?.submenu {
           AppUpdates.install(in: appMenu, owner: NSApp.delegate, info: Bundle.main.infoDictionary ?? [:])
         }
+        Launcher.littleWindowFront.start()
         LittleWindowGlobalShortcut.install(value)
         value.openURLs(Launcher.pendingURLs)
         Launcher.pendingURLs.removeAll()
@@ -11555,7 +11567,7 @@ var callbacks = AraratCallbacks(
       if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") }) {
         FileHandle.standardError.write(Data("ararat-trace: external-open ready=\(Launcher.runtime != nil) urls=\(urls.map { "\($0.url) untrusted=\($0.untrusted)" })\n".utf8))
       }
-      if let runtime = Launcher.runtime { runtime.openURLs(urls) }
+      if let runtime = Launcher.runtime { runtime.openURLs(urls, candidate: Launcher.littleWindowFront.takeCandidate()) }
       else { Launcher.pendingURLs.append(contentsOf: urls) }
     }
   },
@@ -11592,7 +11604,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {
@@ -11659,6 +11671,10 @@ let checksPassed = MainActor.assumeIsolated {
     fail("engine exited before media player check completed (code \(result))")
   }
   if let runtime = Launcher.runtime {
+    if let check = runtime.littleWindowCheck {
+      _ = check.cleanup()
+      return false
+    }
     if runtime.browserCheckMode == "incognito" {
       var failure: [String: Any] = ["check": "incognito", "ok": false, "error": "engine exited before check completed", "exit": 1]
       failure.merge(incognitoResultIdentity(check: "incognito", arguments: CommandLine.arguments)) { _, new in new }
