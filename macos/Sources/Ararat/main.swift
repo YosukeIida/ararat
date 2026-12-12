@@ -2556,6 +2556,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           if selectRow && shown { self.selectWorkspaceRow(current) }
           self.sidebar?.showSpaceWithoutNotification(id: id)
           completion(generation)
+          if SpaceWheelMotionCheck.tracesScroll { self.sidebar?.traceSpaceWheelMotion("space-reply-end") }
         }
       }
     }
