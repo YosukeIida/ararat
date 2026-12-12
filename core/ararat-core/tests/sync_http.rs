@@ -30,6 +30,7 @@ use sync_support::*;
 
 const OPERATOR: [u8; 32] = [66; 32];
 const RECOVERY: [u8; 32] = [47; 32];
+const STAGING_ORIGIN: &str = "https://ararat-sync-staging.invalid";
 const LOOPBACK: &str = "http://127.0.0.1:8787";
 
 struct CurlTransport<'a>(&'a str);
@@ -42,13 +43,7 @@ impl Transport for CurlTransport<'_> {
             .iter()
             .map(|(name, value)| (name.as_str(), value.clone()))
             .collect();
-        let (status, body) = http(
-            self.0,
-            route,
-            request.method.as_str(),
-            &headers,
-            &request.body,
-        );
+        let (status, body) = http(route, request.method.as_str(), &headers, &request.body);
         assert!(body.len() <= request.response_limit);
         Ok(Response { status, body })
     }
@@ -77,13 +72,8 @@ fn base64url(input: &[u8]) -> String {
     encoded
 }
 
-fn http(
-    origin: &str,
-    route: &str,
-    method: &str,
-    headers: &[(&str, String)],
-    body: &[u8],
-) -> (u16, Vec<u8>) {
+fn http(route: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> (u16, Vec<u8>) {
+    assert!(route.starts_with('/'));
     let mut command = Command::new("curl");
     command.args([
         "--silent",
@@ -99,7 +89,7 @@ fn http(
         "--write-out",
         "%{http_code}",
         "--url",
-        &format!("{origin}{route}"),
+        &format!("{LOOPBACK}{route}"),
     ]);
     for (key, value) in headers {
         command.args(["--header", &format!("{key}: {value}")]);
@@ -174,7 +164,7 @@ impl Client {
                 base64url(&sign(&self.relay_seed, &statement("epoch-read"))),
             ));
         }
-        http(LOOPBACK, target, method, &headers, body)
+        http(target, method, &headers, body)
     }
 }
 
@@ -300,10 +290,22 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     let (origin, expected_generation, operator) =
         match std::env::var("ARARAT_SYNC_SCENARIO").as_deref() {
             Ok("local") => (LOOPBACK, GENERATION, OPERATOR),
-            Ok("staging") => ("https://ararat-sync-staging.invalid", [44; 16], [67; 32]),
+            Ok("staging") => (STAGING_ORIGIN, [44; 16], [67; 32]),
             _ => panic!("Run the local or staging script in server/"),
         };
-    let time = successful(http(LOOPBACK, "/v1/time", "GET", &[], &[]));
+    if origin == LOOPBACK {
+        SyncClient::new(
+            &CurlTransport(STAGING_ORIGIN),
+            STAGING_ORIGIN,
+            GROUP,
+            expected_generation,
+            Zeroizing::new(A),
+        )
+        .unwrap()
+        .time()
+        .unwrap();
+    }
+    let time = successful(http("/v1/time", "GET", &[], &[]));
     let time = decode(&time, 1024).unwrap();
     let [timestamp, generation] = tuple(&time);
     assert_eq!(
