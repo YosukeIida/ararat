@@ -6,7 +6,7 @@ Put host working directories that outlive the command under the worktree's gitig
 
 ## Way of working
 
-Work by pstack (`~/.claude/plugins/marketplaces/cursor-plugins/pstack/`). Each unit picks its playbook from `skills/poteto-mode/SKILL.md` and reads the playbook file and the principle `SKILL.md` files it applies. A seat that cannot load the plugin reads those files by path. The playbooks for pull requests (opening a PR, shipping, babysit) do not apply: units merge into `develop` without pull requests.
+Work by pstack (`~/.claude/plugins/marketplaces/cursor-plugins/pstack/`). Each unit picks its playbook from `skills/poteto-mode/SKILL.md` and reads the playbook file and the principle `SKILL.md` files it applies. A seat that cannot load the plugin reads those files by path. The playbooks for pull requests (opening a PR, shipping, babysit) do not apply: units merge into `develop` without pull requests. Every envelope to an implementation or review seat opens with `Read ~/.claude/plugins/marketplaces/cursor-plugins/pstack/skills/poteto-mode/worker.md before anything else.`, and its PR rules do not apply here.
 
 ## Other projects
 
