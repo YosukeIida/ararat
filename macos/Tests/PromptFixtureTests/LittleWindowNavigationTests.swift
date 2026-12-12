@@ -17,13 +17,15 @@ import Testing
     var navigated: [String] = []
     var pageURL = "https://example.test/"
     var opened: [String] = []
+    var openedProfiles: [String] = []
     var closing = true
     var closeRequests = 0
     @objc(close) func close() { closeRequests += 1 }
     @objc(window) func window() -> NSWindow { value }
     @objc(isClosing) func isClosing() -> Bool { closing }
     @objc(isClosingAll) func isClosingAll() -> Bool { false }
-    @objc(profileDirectory) func profileDirectory() -> String { "Default" }
+    var profile = "Default"
+    @objc(profileDirectory) func profileDirectory() -> String { profile }
     @objc func isPrivateWindow() -> Bool { false }
     @objc(faviconForPageURL:profileDirectory:completion:)
     func favicon(_ url: String, profile: String, completion: @escaping (NSImage?) -> Void) -> Bool { false }
@@ -38,6 +40,7 @@ import Testing
     @objc(openURL:commandId:itemId:profile:external:untrusted:historyStamp:)
     func openURL(_ url: String, commandId: String, itemId: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
         opened.append(url)
+        openedProfiles.append(profile)
         return true
     }
 }
@@ -145,34 +148,39 @@ func littleWindowCommandBarSessionFailureClosesThePendingCommit() async throws {
     #expect(!host.value.isVisible && !bar.panel.isVisible)
 }
 
-@Test @MainActor
-func managingAnExtensionOpensAnOriginTabAndKeepsTheLittleWindowPage() async throws {
+@Test(arguments: ["Default", "Profile 1"]) @MainActor
+func managingAnExtensionOpensAnOriginTabAndKeepsTheLittleWindowPage(profile: String) async throws {
     _ = NSApplication.shared
     class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let session = WorkspaceSession()
-    let adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin", card: NSView(), seedCheck: true, session: session)
+    let adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin", card: NSView(), seedLittleWindow: true, session: session)
     let originHost = LittleWindowNavigationHost()
     originHost.closing = false
     let origin = Runtime(windowID: "origin")
     origin.host = originHost as? any ARWindowHostAPI
+    origin.workspace = WorkspaceAdapter(windowID: "origin", session: session)
     origin.adapter = adapter
     adapter.attach(origin.host!)
     origin.snapshot = try session.queue.sync { try #require(session.store).snapshot(windowId: "origin") }
 
     let popupHost = LittleWindowNavigationHost()
+    popupHost.profile = profile
     let popup = PopupHost()
     popup.rootView.addSubview(popup.card)
     popup.host = popupHost as? any ARWindowHostAPI
-    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default", frame: .zero, url: nil, commandBarVisible: false)
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: profile, frame: .zero, url: nil, commandBarVisible: false)
     defer { controller.close(); popup.littleWindow = nil }
     let item = NSMenuItem()
     item.representedObject = "extension-id"
     controller.perform(NSSelectorFromString("menuManageExtension:"), with: item)
     for _ in 0..<100 where originHost.opened.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
     #expect(originHost.opened == ["chrome://extensions/?id=extension-id"])
+    #expect(originHost.openedProfiles == [profile])
+    let shown = session.queue.sync { session.store?.snapshot(windowId: "origin").shownSpaceId }
+    #expect(shown == (profile == "Default" ? "little-work" : "named"))
     #expect(popupHost.pageURL == "https://example.test/")
 }
 

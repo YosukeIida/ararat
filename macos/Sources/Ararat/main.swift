@@ -2907,15 +2907,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
     // profile's space first when Settings is on another one (the engine opens a tab in the shown
     // space's profile only).
     owner.settings?.setExtensionSettings(host: EngineExtensionSettingsHost.shared) { [weak owner] profile, id in
-      guard let owner, let adapter = owner.adapter, let workspace = owner.workspace,
-            let space = owner.snapshot.spaces.first(where: { $0.profileName == profile }) else { return }
-      let url = "chrome://extensions/?id=" + id
-      let open = { adapter.openCommandURL(url, expectedSpace: space.id, profile: space.profileName) }
-      if owner.snapshot.shownSpaceId == space.id {
-        open()
-      } else {
-        workspace.showSpace(id: space.id) { _ in open() }
-      }
+      guard let owner, let space = owner.snapshot.spaces.first(where: { $0.profileName == profile }) else { return }
+      owner.openExtensionPage("chrome://extensions/?id=" + id, in: space)
     }
     // Its two switches reach a Little Window already open, as the Appearance switches reach the
     // sidebars.
@@ -3733,8 +3726,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   @objc func menuManageExtension(_ sender: NSMenuItem) {
-    guard let id = sender.representedObject as? String else { return }
-    manageExtension(id)
+    guard let id = sender.representedObject as? String, let host else { return }
+    manageExtension(id, from: host)
   }
 
   @objc func menuRemoveExtension(_ sender: NSMenuItem) {
@@ -3750,10 +3743,24 @@ final class Runtime: NSObject, NSMenuItemValidation {
     FileHandle.standardError.write(Data("ararat-trace: ext-pin id=\(identifier) pinned=\(pinned) result=\(result) before=\(before.map { "\($0)" } ?? "nil") after=\(after.map { "\($0)" } ?? "nil")\n".utf8))
   }
 
-  func manageExtension(_ identifier: String) {
-    guard hasUsableHost, let host, let url = adapter?.extensionManagementURL(identifier) else { return }
-    // Pass 3 review S1: the shown space's existing new-tab command path, captured at invocation.
-    adapter?.openCommandURL(url, expectedSpace: snapshot.shownSpaceId, profile: host.profileDirectory())
+  func manageExtension(_ identifier: String, from source: any ARWindowHostAPI) {
+    guard hasUsableHost, let url = source.extensionManagementURL(identifier) else { return }
+    let profile = source.profileDirectory()
+    let spaces = snapshot.spaces.filter { $0.profileName == profile }
+    guard let space = spaces.first(where: { $0.id == snapshot.shownSpaceId }) ?? spaces.first else { return }
+    openExtensionPage(url, in: space)
+  }
+
+  private func openExtensionPage(_ url: String, in space: SpaceSnapshot) {
+    guard let adapter else { return }
+    let open = { adapter.openCommandURL(url, expectedSpace: space.id, profile: space.profileName) }
+    if snapshot.shownSpaceId == space.id {
+      open()
+    } else {
+      workspace?.showSpace(id: space.id) { result in
+        if case .success = result { open() }
+      }
+    }
   }
 
   func removeExtension(_ identifier: String) {
