@@ -19,7 +19,8 @@ final class LittleWindowCheckState {
                         "profile_switch", "extension_fixture", "extension_row", "open_button",
                         "drag_post_permission", "drag_regions", "drag_points_inside_screen",
                         "bar_gap_drag", "bar_address_drag", "copy_drag_keeps_frame"]
-    static let screens = ["capture_bar", "capture_profile_menu", "capture_space_menu", "capture_command_bar"]
+    static let screens = ["capture_bar", "capture_profile_menu", "capture_space_menu", "capture_command_bar",
+                          "external_window_order", "external_window_key"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -32,6 +33,18 @@ final class LittleWindowCheckState {
     var originURL = ""
     var originNavigation: UInt = 0
     var pageURL = ""
+    var textEditPID: pid_t?
+    var externalCount = 0
+    var readOrderAfter: TimeInterval = 0
+    let document = FileManager.default.temporaryDirectory.appendingPathComponent("little-window-\(UUID()).txt")
+
+    func open(_ app: String, _ item: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-a", app, item]
+        try process.run()
+    }
+
     var archiveCountBeforePlaceholder = 0
     static func fixtureURL(port: UInt16) -> String { "http://127.0.0.1:\(port)/search?little-window" }
     var handoffLive = ""
@@ -639,6 +652,50 @@ extension Runtime {
                 self.browserCheckPhase = 27
             }
         case 27:
+            guard screen else { finish(); return }
+            do {
+                if littleWindows.isEmpty {
+                    try "Little Window".write(to: check.document, atomically: true, encoding: .utf8)
+                }
+                try check.open("TextEdit", check.document.path)
+                browserCheckPhase = 31
+            } catch {
+                check.details["open_error"] = error.localizedDescription
+                finish()
+            }
+        case 31:
+            guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == "com.apple.TextEdit",
+                  LittleWindowFront.stack().first?.pid == app.processIdentifier else { wait("TextEdit in front"); return }
+            check.textEditPID = app.processIdentifier
+            do {
+                check.externalCount += 1
+                try check.open(Bundle.main.bundlePath, check.pageURL + "&front=\(check.externalCount)")
+                browserCheckPhase = 32
+            } catch {
+                check.details["open_error"] = error.localizedDescription
+                finish()
+            }
+        case 32:
+            guard littleWindows.count == check.externalCount, let latest = littleWindows.last,
+                  latest.initialURL == check.pageURL + "&front=\(littleWindows.count)",
+                  latest.window?.isKeyWindow == true else { wait("external Little Window"); return }
+            check.readOrderAfter = ProcessInfo.processInfo.systemUptime + 3
+            browserCheckPhase = 33
+        case 33:
+            guard ProcessInfo.processInfo.systemUptime >= check.readOrderAfter else { return }
+            if littleWindows.count == 1 { browserCheckPhase = 27; return }
+            guard littleWindows.count == 2, let first = littleWindows.first?.window,
+                  let second = littleWindows.last?.window else { finish(); return }
+            let stack = LittleWindowFront.stack()
+            let numbers = stack.map(\.number)
+            let editor = stack.firstIndex { $0.pid == check.textEditPID }
+            check.details["external_stack"] = ["front_to_back": numbers, "first": first.windowNumber,
+                                               "second": second.windowNumber, "text_edit_index": editor ?? -1] as [String: Any]
+            if let editor, let old = numbers.firstIndex(of: first.windowNumber),
+               let new = numbers.firstIndex(of: second.windowNumber) {
+                check.mark("external_window_order", new < editor && editor < old)
+            }
+            check.mark("external_window_key", NSApp.isActive && second.isKeyWindow)
             finish()
         default:
             break
