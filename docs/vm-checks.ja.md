@@ -12,9 +12,12 @@
    新しいベースイメージで `ararat-test-sign` 証明書を作り直した場合は、`macos/scripts/vm-local-network-setup.sh` に固定したリーフ証明書のハッシュを更新する。
 2. ゲストのVNCコンソールで通常のテストユーザーとしてログインする。
    「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で、**＋** からヘルパーを追加し、スイッチをオンにする。
-3. 「システム設定」→「プライバシーとセキュリティ」→「画面収録とシステムオーディオ録音」で、`ararat-test-sign` で署名した開発用バンドル（`net.iodine2.ararat`）を追加し、スイッチをオンにする。
+3. 「システム設定」→「プライバシーとセキュリティ」の「アクセシビリティ」と「画面収録とシステムオーディオ録音」の両方で，ホストで`ARARAT_SIGNING_IDENTITY`にDeveloper ID Applicationの署名IDを設定してビルドした開発用バンドル（`net.iodine2.ararat`）を追加し，スイッチをオンにする．HIDのイベントを送る検査には，アクセシビリティの許可が必要である．
+   どちらかの一覧に別の署名の`net.iodine2.ararat`が既にあるときは，先にゲストで`sudo tccutil reset Accessibility net.iodine2.ararat`と`sudo tccutil reset ScreenCapture net.iodine2.ararat`を実行する．一覧にあるbundle IDを**＋**で追加し直しても，古い署名の要件が残り，検査は`CGPreflightPostEventAccess`と画面の取り込みで失敗する．
+   許可はチームのdesignated requirementに結び付くため、以後のDeveloper IDのビルドでも保たれる。
+   再署名するとprovisioning profileが許可するentitlementが外れるため、ゲストはバンドルを再署名せず、ランナーはad-hoc署名のバンドルを受け付けない。
    `vm-run-in-console.sh` から起動したランナーの画面収録には、この許可が必要である。
-   設定済みのゲストディスクを保存し、以後のテストでも両方の署名IDを維持する。
+   設定済みのゲストディスクを保存し、以後のテストでも `ararat-test-sign` の署名IDを維持する。
 4. テストユーザーの画面ロックを無効にする．ベースゲストで `vm-local-network-setup.sh` を `vm-run-in-console.sh` と同じディレクトリに置き，`lume` として `bash vm-local-network-setup.sh --prepare-console` を実行する．
    コマンドはスクリーンセーバーを無効にし、スクリーンセーバーと画面ロックがともに無効であることを確認する。
 5. `lume`がパスワードなしで時刻を設定できるようにする．`lume ALL=(root) NOPASSWD: /bin/date`を書いた`/etc/sudoers.d/ararat-date`を，モード0440で置く．クローンはベースを停止したときの時刻で起動し，`vm-unit.sh start`がスイートの実行前にホストの時刻に合わせる．

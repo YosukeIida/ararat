@@ -17,11 +17,22 @@ signing certificate.
 2. Sign in as the usual test user in the guest's VNC console. In
    **System Settings → Privacy & Security → Accessibility**, add the helper
    with **+** and turn it on.
-3. In **System Settings → Privacy & Security → Screen & System Audio Recording**,
-   add the dev bundle (`net.iodine2.ararat`) signed with `ararat-test-sign` and
-   turn it on. Screen capture by runners started with `vm-run-in-console.sh`
-   relies on this grant. Preserve the configured guest disk and both signing
-   identities across test runs.
+3. In **System Settings → Privacy & Security → Accessibility** and in
+   **Screen & System Audio Recording**, add a dev bundle (`net.iodine2.ararat`)
+   built on the host with `ARARAT_SIGNING_IDENTITY` set to the Developer ID
+   Application identity, and turn it on in both. Checks that post HID events
+   need the Accessibility grant. If either list already holds
+   `net.iodine2.ararat` from another signature, first run
+   `sudo tccutil reset Accessibility net.iodine2.ararat` and
+   `sudo tccutil reset ScreenCapture net.iodine2.ararat` in the guest: **+** on
+   a bundle ID that is already listed keeps the old code requirement, and the
+   checks then fail at `CGPreflightPostEventAccess` and at screen capture.
+   The grant follows the team's designated requirement, so later
+   Developer ID builds keep it. The guest does not re-sign the bundle, because
+   re-signing would drop the entitlements its provisioning profile allows, and
+   the runner rejects an ad-hoc bundle. Screen capture by runners started with
+   `vm-run-in-console.sh` relies on this grant. Preserve the configured guest
+   disk and the `ararat-test-sign` identity across test runs.
 4. Turn off screen lock for the test user. In the base guest, run
    `bash vm-local-network-setup.sh --prepare-console` as `lume` after staging it
    beside `vm-run-in-console.sh`. The command disables the screen saver and
