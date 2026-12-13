@@ -19,11 +19,42 @@ from screen_flow import Mock
 
 assert "const MIN = 0.05," in screen_flow.INDEX_JS
 screen_flow.INDEX_JS = screen_flow.INDEX_JS.replace("const MIN = 0.05,", "const MIN = 0.01,")
-ui = Path(__file__).resolve().parents[3] / "macos/Sources/AraratUI"
-metrics = dict(re.findall(r"static let (\w+): CGFloat = (\d+)", (ui / "OnboardingWindow.swift").read_text()))
-assert [metrics[k] for k in ("margin", "top", "buttonHeight", "buttonPadding", "dot")] == ["48", "44", "32", "16", "8"]
-assert "width: CGFloat = 380" in (ui / "LookPopover.swift").read_text()
-font = '-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif'
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from mock_components import (
+    CSS, SETTINGS_CSS, appearance, bottom_dock, box, header_button, navigation,
+    row as sidebar_row, settings_action, settings_appearance, settings_general, settings_header, settings_rail,
+    settings_space, settings_window, split_row, tile, window_lights,
+)
+from mock_tokens import FONT, RING, SETTINGS_TOKENS, UI, dimension, values
+
+source = (UI / "OnboardingWindow.swift").read_text()
+metrics = {k: int(v) for k, v in re.findall(r"static let (\w+): CGFloat = (\d+)", source)}
+for entry in values:
+    if entry["swift"].startswith("OnboardingMetrics.") and "expected" in entry:
+        name = entry["swift"].split(".")[1]
+        if name == "buttonPadding":
+            assert entry["source"] == "F-Onboarding.dc.html:39" and entry["selector"] == ".ob-btn"
+            assert (entry["css"], entry["expected"], metrics[name]) == ("0 14px", 14, 16)
+        else:
+            assert metrics[name] == entry["expected"]
+assert "NSSize(width: 640, height: 480)" in source
+assert metrics.items() >= dict(
+    margin=48, top=44, footerHeight=32, bottom=24, gap=8, titleSize=22, bodySize=13,
+    titleHeight=28, rowHeight=40, cardRadius=12, buttonHeight=32, buttonRadius=8,
+    buttonPadding=16, dot=8, columnGap=16,
+).items()
+look = (UI / "LookPopover.swift").read_text()
+width = dimension("LookPopover", "width")
+assert width == 380 and width - 2 * dimension("LookPopover", "contentPadding") == 340
+model = (UI / "LookEditorModel.swift").read_text()
+canvas = re.search(r"fieldCanvasSize = CGSize\(width: (\d+), height: (\d+)\)", model)
+field_width, field_height = map(int, canvas.groups())
+assert "fieldDotDiscRadius = min(fieldCanvasSize.width, fieldCanvasSize.height) / 2" in model
+disc = min(field_width, field_height) // 2
+handle = disc - int(re.search(r"fieldMaxRadius = fieldDotDiscRadius - (\d+)", model)[1])
+assert (field_width, field_height, disc, handle) == (340, 300, 150, 134)
+for layout in ("minHeight: 564", "width: 208", "width: 26, height: 26", "width: big ? 32 : 24"):
+    assert layout in look
 css = """
 .scene,.scene *{box-sizing:border-box}
 .scene{height:100%;position:relative;font-size:13px;line-height:1.32;background:#d7e1e4;color:#1d1d1f;display:flex;align-items:center;justify-content:center;isolation:isolate}
@@ -36,20 +67,15 @@ css = """
 .scene .line{display:flex;align-items:center;gap:8px}
 .scene .grow{flex:1}
 .scene .muted{color:#6e6e73}
-.scene .card{background:#f7f7f7;border-radius:12px;overflow:hidden}
+.scene .wizard .card{background:#f7f7f7;border-radius:12px;overflow:hidden}
 .scene .item{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 12px}
 .scene .item+.item{border-top:1px solid #00000014}
-.scene .btn{padding:0 16px;height:32px;display:inline-flex;align-items:center;justify-content:center;background:#00000012;border-radius:8px;font-weight:500;white-space:nowrap}
+.scene :is(.system,.wizard,.overwrite) .btn{padding:0 16px;height:32px;display:inline-flex;align-items:center;justify-content:center;background:#00000012;border-radius:8px;font-weight:500;white-space:nowrap}
 .scene .primary{background:#1d1d1f;color:white}
 .scene .wizard{width:640px;height:480px;padding:44px 48px 24px;display:flex;flex-direction:column}
-.scene .heading{font-size:22px;font-weight:650;line-height:28px;margin-bottom:8px}
+.scene .wizard .heading{font-size:22px;font-weight:650;line-height:28px;margin-bottom:8px}
 .scene .footer{position:absolute;left:48px;bottom:24px;width:544px;display:flex;align-items:center;gap:8px}
-.scene .lights{display:flex;gap:8px;align-items:center;height:28px}
-.scene .lights i,.scene .lights a,.scene .lights span{width:12px;height:12px;border-radius:50%;display:block;background:#ff605c}
-.scene .lights i+i,.scene .lights a+i{background:#ffbd44}
-.scene .lights i:last-child{background:#00ca4e}
-.scene .side{width:240px;height:100%;padding:8px;display:flex;flex-direction:column;gap:8px;position:relative}
-.scene .tab{display:flex;align-items:center;padding:0 8px;height:32px;gap:10px;border-radius:8px;font-weight:500}
+.scene .side{width:240px;height:100%;display:flex;flex-direction:column;position:relative}
 .scene .paper{flex:1;height:calc(100% - 20px);margin-right:10px;background:#fffefa;border-radius:12px;padding:50px 60px;color:#223836}
 .scene .menu{position:absolute;display:flex;flex-direction:column;background:#fafafa;color:#242425;padding:5px;width:188px;border-radius:10px;box-shadow:0 8px 24px #0003,0 0 0 1px #0002}
 .scene .menu>*{display:flex;align-items:center;min-height:32px;padding:5px 10px;border-radius:5px}
@@ -59,13 +85,9 @@ css = """
 .scene .tool{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;font-size:19px}
 .scene .chip{width:26px;height:26px;border-radius:50%;box-shadow:inset 0 0 0 1px #0002}
 .scene .point{position:absolute;border-radius:50%;border:2px solid white;box-shadow:0 2px 6px #0004;transform:translate(-50%,-50%)}
-.scene .prefs{display:flex;width:760px;height:540px;background:#f1f1f1}
-.scene .rail{width:180px;padding:12px;background:#e5e5e5}
-.scene .rail>div{height:26px;margin:2px 0;border-radius:7px;padding:4px 8px}
-.scene .pane{padding:12px 24px;flex:1;display:flex;flex-direction:column;gap:10px}
-.scene .pane .card{background:white}
-.scene .pane .item{min-height:52px}
-.scene .pane .card:has([aria-label="Edit space look"]){box-shadow:0 0 0 2px #5b92dc}
+.scene.sample .editor,.scene.sample .system,.scene.sample .menu{position:relative;left:auto!important;top:auto!important}
+.scene.sample .editor:before{display:none}
+.scene.sample{height:auto;background:none}
 .scene a.hot:not([data-kind="veil"],[data-kind="point"]){position:relative}
 .scene a.hot:not([data-kind="veil"])::after{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:44px;min-height:44px;width:100%;height:100%}
 .scene .system{z-index:5}
@@ -85,17 +107,21 @@ m = Mock(
     "look-import-onboarding",
     "Look and import",
     {"canvas": "#eef2f2", "fg": "#202626", "muted": "#526163", "accent": "#2f6f73", "border": "#c4cecf"},
-    font,
-    css,
+    FONT,
+    CSS + css + SETTINGS_CSS,
     "2026-12-13T14:57:00Z",
     size=(960, 680),
 )
 flows = []
+editors = {}
+editor_layers = {}
+windows = {}
+prompts = {}
 spacer = '<span class="grow"></span>'
 
 
 def hit(label, to, body="", cls="", style=""):
-    attrs = f'class="{cls}" style="{style}"'
+    attrs = f'data-name="{escape(label)}" class="{cls}" style="{style}"'
     content = body or escape(label)
     if not to:
         return f"<span {attrs}>{content}</span>"
@@ -105,10 +131,12 @@ def hit(label, to, body="", cls="", style=""):
 
 
 def inert(html):
-    return re.sub(r'<a class="hot" href="[^"]+"', "<span", html).replace("</a>", "</span>")
+    return re.sub(r'<a class="hot([^"]*)" href="[^"]+"', r'<span class="idle\1"', html).replace("</a>", "</span>")
 
 
 def screen(key, title, html, *omitted):
+    if 'data-name="System prompt"' in html:
+        prompts[key] = html[html.rindex('<div data-name="System prompt"'):]
     links = [
         (unescape(name), "#" + dest) + (("back",) if back == "1" else ())
         for dest, name, back in re.findall(r'href="#(\w+)" aria-label="([^"]+)" data-back="(.)"', html)
@@ -123,8 +151,17 @@ def veil(to, auto=False):
     return hit("(by itself)" if auto else "Dismiss", to if auto else "~" + to, " ", "veil")
 
 
-def lights(to=""):
-    return '<div class="lights">' + (hit("Close window", "~" + to, " ") if to else "<i></i>") + "<i></i><i></i></div>"
+def chrome(label, target, content, style, **options):
+    if target:
+        return hit(label, target, content or " ", style="display:flex;" + style)
+    return box(content, style, name=label)
+
+
+def lights(close):
+    def control(label, target, content, style):
+        return chrome(label, "~" + close if label == "Close window" else None, content, style)
+
+    return box(window_lights(control), "height:28px;align-items:center", name="Title bar")
 
 
 def icon(path, size=18):
@@ -132,148 +169,55 @@ def icon(path, size=18):
 
 
 mountain = icon("M2 19L10 5L14 12L17 8L23 19ZM7 11L10 12L12 9", 44)
-book = icon("M3 4H7V20H3ZM10 4V20M13 5L17 4L21 19L17 20Z")
 mark = f'<div style="display:grid;place-items:center;margin:0 auto 8px;width:64px;height:64px;background:linear-gradient(145deg,#173c41,#488b86);border-radius:16px;color:#fff">{mountain}</div>'
 
 
 def browser(tint="#c8dedf", dark=False, grain=5, floating=False, row="", dock=""):
-    ink = "#fff" if dark else "#1d1d1f"
-    side = f'<div class="side" style="color:{ink};background:{tint};'
+    side = f'<div class="side proto" data-name="Sidebar" style="{appearance(dark)}background:{tint};'
     if floating:
         side += "position:absolute;inset:5px auto 5px 5px;height:auto;border-radius:14px;box-shadow:0 6px 30px #0003;"
     side += '">'
     if grain:
         side += f'<div style="position:absolute;inset:0;pointer-events:none;background-image:var(--noise);opacity:{grain / 100}"></div>'
-    side += '<div class="line">' + lights() + spacer + "◫　‹　›　↻　•••</div>"
-    side += f'<div class="tab" style="background:rgba(255,255,255,{0.1 if dark else 0.55})">logbook.example{spacer}⧉　☷</div>'
-    side += (
-        '<div class="line">'
-        + "".join(
-            f'<div style="width:50px;height:40px;background:color-mix(in srgb,currentColor 8%,transparent);display:grid;place-items:center;border-radius:9px;font-size:18px">{s}</div>'
-            for s in "⚑◈✉"
-        )
-        + "</div>"
-    )
-    side += (
-        '<div class="line" style="padding:0 8px;height:32px"><b>⌄　Harbor</b>'
-        + spacer
-        + hit("Space menu", row, "•••")
-        + "</div>"
-    )
-    for i, s in enumerate(
-        [
-            "◇　Tide tables",
-            "⌄　Expedition",
-            "　　 ◇　Survey notes",
-            "◷　Calendar",
-            "＋　New Tab",
-            "◇　Harbor log",
-            "◉　Forecast",
-            "◌　Almanac",
-        ]
-    ):
-        if i == 4:
-            side += '<div class="line" style="font-size:11px"><hr style="flex:1;border:0;border-top:1px solid currentColor;opacity:.2">Clear</div>'
-        side += f'<div class="tab" style="background:{"#ffffff54" if i == 5 else "none"}">{s}</div>'
-    side += (
-        spacer
-        + '<div class="line" style="height:32px;padding:0 6px">'
-        + book
-        + spacer
-        + hit("Dock space menu", dock, "◈", style="font-size:21px")
-        + "　•"
-        + spacer
-        + "＋</div></div>"
-    )
+    buttons = window_lights(chrome)
+    for i, name in enumerate(("Toggle Sidebar", "Back", "Forward", "Reload", "More")):
+        buttons += header_button(chrome, name, None, gap=8 if i else 0, reason="Navigation in B")
+    side += navigation(chrome, buttons, "logbook.example")
+    favorites = "".join(tile(chrome, glyph, None, glyph, reason="Favourites in A") for glyph in "⚑◈✉")
+    side += box(favorites + box(style="flex:1"), "margin:0 8px;gap:8px", name="Favourites")
+    side += box("⌄　Harbor" + spacer + hit("Space menu", row, "•••"), "padding:0 16px;height:44px;align-items:center", "line", "Space name")
+    side += sidebar_row(chrome, "Tide tables", None, "◇")
+    side += sidebar_row(chrome, "Expedition", None, "⌄")
+    side += sidebar_row(chrome, "Survey notes", None, "◇", depth=1)
+    side += sidebar_row(chrome, "Calendar", None, "◷")
+    side += box("Clear", "justify-content:end;padding:8px 16px;font-size:11px", name="Divider")
+    side += sidebar_row(chrome, "New Tab", None, "＋")
+    side += sidebar_row(chrome, "Harbor log", None, "◇", selected=True)
+    side += split_row(chrome, [("Forecast", "Forecast", None), ("Almanac", "Almanac", None)], -1)
+    spaces = [("Dock space menu", dock, "◈", ""), ("Ridge", None, "•", "")]
+    side += spacer + bottom_dock(chrome, 240, spaces, 0, library=("Library", None), add=("Add", None)) + "</div>"
     paper = '<div class="paper"><div style="color:#54726d;font-weight:600;letter-spacing:2px;font-size:11px">FIELD NOTES　 /　 07</div><div style="font:40px Georgia;margin:24px 0">Harbor log</div><div style="height:198px;border-radius:10px;overflow:hidden;background:linear-gradient(#cbdddf,#ffe6bc 62%,#83acac 63%,#2f666b)"><svg viewBox="0 0 600 204"><circle cx="444" cy="72" r="31" fill="#fff4d6"/><path fill="#557675" d="M0 48L140 88L184 68L320 120L0 132ZM600 72L470 126H600Z"/><path fill="#274b50" d="M0 77L258 128L0 138ZM600 96L480 132L600 136ZM355 140h55l-11 8h-38z"/><path fill="#fff" d="M382 83v51h-31zM386 102v32h19z"/></svg></div><div style="font:23px Georgia;margin:26px 0 12px">North pier</div>Low tide exposed the old landing just after sunrise.</div>'
     return f'<div class="line" style="width:100%;height:100%;gap:0;background:{tint}">{side}{paper}</div>'
 
 
 def item(name, control="", note=""):
-    return f'<div class="item"><div class="grow">{name}<div class="muted" style="font-size:11px">{note}</div></div>{control}</div>'
+    return f'<div data-name="List row" class="item"><div class="grow">{name}<div class="muted" style="font-size:11px">{note}</div></div>{control}</div>'
 
 
 def prefs(pane, button="", swatch="#2f6f73", available=True, default=False):
-    rail = lights() + '<div style="background:#0001;margin:12px 0">⌕　Search</div>'
-    for i, name in enumerate(
-        [
-            "General",
-            "Appearance",
-            "Websites",
-            "Tabs",
-            "Shortcuts",
-            "Air Traffic Control",
-            "Spaces",
-            "Profiles",
-            "Little Window",
-            "Passwords",
-            "Privacy",
-            "Extensions",
-            "About",
-        ]
-    ):
-        active = name == pane or (name == "Spaces" and pane == "Harbor")
-        rail += f'<div style="background:{"#c5d8f5" if active else "none"};margin-top:{9 if i in (3, 9, 12) else 2}px">{"⚙◒◎◫⌨↗◇♙▣⚿▤◧ⓘ"[i]}　{name}</div>'
+    key = "Spaces" if pane == "Harbor" else pane
+    search = settings_action("⌕　Search", "!Settings in E", "find", "Search settings")
+    rail = settings_rail(key, search, interactive=False)
+    header = settings_header(key, hero="Harbor", sub="7 tabs · Studio") if key == "Spaces" else settings_header(key)
     if pane == "General":
-        rows = [
-            item(
-                "Default browser",
-                "" if default else "Make Default",
-                "Ararat is your default browser" if default else "Ararat opens links from other apps",
-            ),
-            item("When Ararat opens", "Restore windows and tabs ⌄")
-            + item(
-                "Warn before quitting",
-                '<span style="padding:2px 3px 2px 16px;background:#2376de;color:#fff;border-radius:12px">●</span>',
-            ),
-            item("Show search suggestions", "○", "Sends typed searches to your default search engine."),
-        ]
-        if available:
-            rows.append(
-                item(
-                    "Import from Arc",
-                    hit("Import…", button, cls="btn"),
-                    "Bring your spaces, pinned and unpinned tabs, folders, favourites, and profile names.",
-                )
-            )
-        rows += ['<div class="item">Downloads</div>' + item("Save downloads to", "Downloads ⌄")]
+        body = settings_general(default=default, import_target=button if available else None)
     elif pane == "Appearance":
-        rows = [
-            item(
-                "Theme",
-                "System　 Light　 Dark",
-                "Pages and settings follow it; a space’s Look can override the sidebar",
-            )
-            + hit("Look", button, item("Look", "›", "Customize each space in Spaces"), style="display:block"),
-            item("New Tab row", "●", "Show “New Tab” under Today")
-            + item("Tooltips", "●")
-            + item("Sidebar width", "240 pt"),
-        ]
+        body = settings_appearance(look_target=button, look_label="Look")
     else:
-        rows = [
-            item("Name", "Harbor", "This space"),
-            item("Icon", "◈", "This space"),
-            item(
-                "Look",
-                hit(
-                    "Edit space look",
-                    button,
-                    " ",
-                    style=f"display:block;width:24px;height:24px;border-radius:50%;background:{swatch}",
-                ),
-                "Colour and texture · This space",
-            ),
-            item("Profile", "Studio", "This space"),
-        ]
-    return (
-        '<div class="box prefs"><div class="rail">'
-        + rail
-        + '</div><div class="pane"><div style="height:40px;font-size:19px">‹　›</div><div class="line" style="font-size:22px;font-weight:600"><span style="font-size:42px;color:#436886">◈</span>'
-        + pane
-        + "</div>"
-        + "".join(f'<div class="card">{x}</div>' for x in rows)
-        + "</div></div>"
-    )
+        cards = settings_space("Harbor", second="Ridge", highlight=True, look_target=button,
+                               swatch=swatch, look_label="Edit space look")
+        body = f'<div class="compact"><div class="spacecards">{cards}</div></div>'
+    return box(settings_window(rail, header, body), "border-radius:12px;overflow:hidden", name="Settings")
 
 
 noise = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1.4 0 0 0 -.35"/></filter><rect width="100%" height="100%" filter="url(#n)"/></svg>'
@@ -287,12 +231,12 @@ def colour(h, l):
 dots = []
 for x in range(-140, 141, 8):
     for y in range(-140, 141, 8):
-        if hypot(x, y) <= 148:
-            fill = colour(round(degrees(atan2(y, x))), round(5 + 90 * min(1, hypot(x, y) / 134)))
+        if hypot(x, y) <= disc - 2:
+            fill = colour(round(degrees(atan2(y, x))), round(5 + 90 * min(1, hypot(x, y) / handle)))
             dots.append(f'<circle cx="{170 + x}" cy="{150 + y}" r="2" fill="{fill}"/>')
 field = '<svg xmlns="http://www.w3.org/2000/svg" width="340" height="300">' + "".join(dots) + "</svg>"
 m.css += (
-    '.scene .field{position:relative;width:340px;height:300px;border-radius:10px;background-image:url("data:image/svg+xml,'
+    '.scene .editor .field{position:relative;width:340px;height:300px;border-radius:10px;background-image:url("data:image/svg+xml,'
     + quote(field)
     + '")}'
 )
@@ -303,7 +247,7 @@ chips = [
     (s, float(h), min(95, 100 * float(v) * (1 - float(a) / 2)))
     for s, h, a, v in re.findall(
         r'LookChip\(name: "(\w+)", hue: ([\d.]+), saturation: ([\d.]+), value: ([\d.]+)',
-        (ui / "LookEditorModel.swift").read_text(),
+        model,
     )
 ]
 assert len(chips) == 18
@@ -323,7 +267,7 @@ def menu(owner, names, targets, x, y):
     return (
         inert(m.screens[owner][1].removeprefix('<div class="scene">')[:-6])
         + veil(owner)
-        + f'<div class="menu" style="left:{x}px;top:{y}px">{rows}</div>'
+        + f'<div data-name="Menu" class="menu" style="left:{x}px;top:{y}px">{rows}</div>'
     )
 
 
@@ -395,21 +339,21 @@ def editor(
     def control(name, content, cls="tool", style=""):
         return hit(name, actions.pop(name, None), content, cls, style)
 
-    top = '<div class="line">'
+    top = '<div data-name="Appearance and options" class="line">'
     for name, glyph in zip(("Auto", "Light", "Dark"), ("✧", "☼", "☾")):
         top += control(name, glyph, style="background:#3985ff40" if mode == name else "")
     top += spacer + control("Options", "•••") + "</div>"
-    wheel = f'<div class="field" style="background-color:{"#2a2a2a" if night else "white"}">'
+    wheel = f'<div data-name="Colour field" class="field" style="background-color:{"#2a2a2a" if night else "white"}">'
     spokes = ""
     for i, (h, l) in enumerate(points):
-        r = (l - 5) * 134 / 90
+        r = (l - 5) * handle / 90
         x, y = 170 + r * cos(radians(h)), 150 + r * sin(radians(h))
         spokes += f'<path d="M170 150L{x:.2f} {y:.2f}"/>'
         big = drag and selected == i
         size = 32 if big else 24
         style = f"left:{x:.2f}px;top:{y:.2f}px;width:{size}px;height:{size}px;background:{colour(h, l)};border-width:{3 if big else 2}px;z-index:1"
         if key == "Focus" and selected == i:
-            style += ";outline:3px solid #2582e9"
+            style += f";outline:3px solid {RING}"
         wheel += control("Point" + str(i + 1), " ", "point", style)
     wheel += f'<svg width="340" height="300" stroke="currentColor" opacity=".3">{spokes}</svg></div>'
     counts = (
@@ -419,7 +363,7 @@ def editor(
         + spacer
         + f"<small>{len(points)} of 3 colours</small></div>"
     )
-    presets = '<div class="line">' + control(
+    presets = '<div data-name="Preset page" class="line">' + control(
         "Previous", "‹", style=f"width:22px;height:28px;opacity:{1 if page else 0.3}"
     )
     for name, h, l in chips[page * 9 : page * 9 + 9]:
@@ -441,7 +385,7 @@ def editor(
     track = f'<div class="line" style="font-size:11px">Transparency{spacer}{tag}</div><svg width="208" height="40"><polyline points="{wave}" fill="none" stroke="currentColor" opacity=".55" stroke-width="2"/><circle cx="198" cy="20" r="9" fill="none" stroke="{stroke}" stroke-width="2"/><circle cx="{198 if t > 100 else 174 * t / 100}" cy="20" r="6" fill="currentColor"/></svg>'
     dial = f'<div style="width:56px;height:56px;border:1px solid #8887;border-radius:50%;background:radial-gradient(circle,transparent 57%,#8881 58%);box-shadow:inset 0 0 0 1px #8887;transform:rotate({g * 3.6}deg);padding:5px"><div style="height:4px;width:4px;margin:auto;border-radius:50%;background:currentColor"></div></div><small>Grain {g}%</small>'
     controls = (
-        '<div class="line" style="justify-content:space-between;height:80px">'
+        '<div data-name="Texture" class="line" style="justify-content:space-between;height:80px">'
         + control("Transparency", track, "", "width:208px")
         + control("Grain", dial, "", "display:grid;justify-items:center;gap:6px;width:80px")
         + "</div>"
@@ -449,20 +393,16 @@ def editor(
     assert not actions, actions
     x, y = {"Row": (245, 44), "Dock": (44, 68), "Settings": (416, 55)}[origin]
     theme = "background:#38383b;color:white" if night else "background:#f3f3f5;color:#1d1d1f"
-    box = (
-        f'<div class="editor {origin.lower()}" style="left:{x}px;top:{y}px;{theme}">'
-        + top
-        + wheel
-        + counts
-        + presets
-        + controls
-        + (f'<small style="color:#c4001a">{error}</small>' if error else "")
-        + "</div>"
-    )
+    frame = f'<div data-name="Look editor" class="editor {origin.lower()}" style="left:{x}px;top:{y}px;{theme}">'
+    contents = top + wheel + counts + presets + controls
+    if error:
+        contents += f'<small style="color:#c4001a">{error}</small>'
+    editor_layers[key] = behind, frame, contents
+    editors[key] = frame + contents + "</div>"
     screen(
         key,
         title,
-        behind + veil(close) + box,
+        behind + veil(close) + editors[key],
         (
             "Other editor controls",
             "Sample edits only. Unlinked controls change the same Look. The colour count stays between one and three.",
@@ -541,7 +481,7 @@ editor("Aligned", "Shared radius after adjustment", ((45, 49.03), (197, 49.03)))
 def system(content, title, note, buttons):
     return (
         inert(content)
-        + '<div class="veil" style="background:#12223738"></div><div class="box system">'
+        + '<div class="veil" style="background:#12223738"></div><div data-name="System prompt" class="box system">'
         + mark
         + "<b>"
         + title
@@ -556,16 +496,20 @@ def system(content, title, note, buttons):
 def look_menu(key, title, owner):
     options = {"Use for All Spaces": key + "Confirm", "Reset Look": "Reset"}
     screen(key, title, menu(owner, options, options, 415, 95))
-    screen(
-        key + "Confirm",
-        "Confirm overwrite · " + owner,
-        system(
-            m.screens[owner][1],
-            "Use this Look for all spaces?",
-            "This replaces each space’s Look. You can’t undo this change.",
-            [("Cancel", "~" + owner), ("Use for All Spaces", "Applied")],
-        ),
+    actions = hit("Cancel", "~" + owner, cls="btn", style=f"outline:3px solid {RING};border-radius:8px")
+    actions += hit("Use for All Spaces", "Applied", cls="btn", style="color:#c4001a")
+    warning = box(
+        "<b>Use this Look for all spaces?</b>"
+        + "<span>This replaces each space’s Look. You can’t undo this change.</span>"
+        + box(actions, "gap:8px;justify-content:flex-end", name="Confirmation actions"),
+        "width:332px;flex-direction:column;gap:12px;padding:16px;border-radius:12px;background:#f3f3f5;box-shadow:0 0 10px #0003",
+        "overwrite", "Confirm overwrite",
     )
+    prompts[key + "Confirm"] = warning
+    overlay = box(warning, "position:absolute;inset:0;align-items:center;justify-content:center;background:#00000038;border-radius:16px;z-index:4")
+    behind, frame, contents = editor_layers[owner]
+    disabled = '<div aria-hidden="true" inert style="display:contents">' + inert(contents) + "</div>"
+    screen(key + "Confirm", "Confirm overwrite · " + owner, inert(behind) + frame + disabled + overlay + "</div>")
 
 
 look_menu("Options", "Apply or reset", "RowLook")
@@ -651,7 +595,7 @@ flows.append(("Compare sidebars", gallery + [["Floating", "Reduced"]]))
 
 def command(dest, back="Browser"):
     box = (
-        '<div class="box" style="position:absolute;top:120px;width:600px;padding:12px"><div class="item" style="font-size:20px">⌕　import</div>'
+        '<div class="box" style="position:absolute;top:120px;width:600px;padding:12px"><div data-name="List row" class="item" style="font-size:20px">⌕　import</div>'
         + item("import", "Search")
     )
     if dest:
@@ -722,9 +666,9 @@ def report(mask, denied, destinations, unavailable, skipped):
                     ]
                 )
     return (
-        '<div style="font-size:11px;font-weight:600;margin:16px 12px 4px">Import report</div><div class="card" style="max-height:234px;overflow:auto">'
+        '<div style="font-size:11px;font-weight:600;margin:16px 12px 4px">Import report</div><div data-name="Import card" class="card" style="max-height:234px;overflow:auto">'
         + "".join(
-            '<div class="item" style="min-height:31px;padding:6px 16px;line-height:17px">' + s + "</div>" for s in lines
+            '<div data-name="List row" class="item" style="min-height:31px;padding:6px 16px;line-height:17px">' + s + "</div>" for s in lines
         )
         + "</div>"
     )
@@ -753,23 +697,24 @@ def onboarding(p, owner):
             + '<b style="position:absolute;top:5px;left:298px">Ararat</b></div>'
         )
         card = (
-            '<div class="wizard"><div style="text-align:'
+            '<div data-name="Import content" class="wizard"><div style="text-align:'
             + ("center" if centered else "left")
             + '">'
             + (mark if step == 4 else "")
-            + '<div class="heading">'
+            + '<div data-name="Heading" class="heading">'
             + heading
             + '</div><div class="muted">'
             + note
             + "</div></div>"
             + body
-            + '<div class="footer">'
+            + '<div data-name="Step indicators and actions" class="footer">'
             + dots
             + spacer
             + controls
             + "</div></div>"
         )
-        html = bg + '<div class="box" style="position:absolute">' + titlebar + card + "</div>"
+        windows[p + k] = '<div class="box" data-name="Import window">' + titlebar + card + "</div>"
+        html = bg + '<div style="position:absolute">' + windows[p + k] + "</div>"
         if advance:
             html += veil(p + advance, True)
         screen(p + k, title, html, *extra)
@@ -836,9 +781,9 @@ def onboarding(p, owner):
                     '<div class="item muted" style="font-size:11px">Checking this imports your spaces again.</div>'
                 )
         body = (
-            '<div style="font-size:11px;font-weight:600;margin:16px 0 4px">Spaces, with their profiles</div><div class="line" style="gap:16px;align-items:flex-start"><div class="card grow">'
+            '<div style="font-size:11px;font-weight:600;margin:16px 0 4px">Spaces, with their profiles</div><div class="line" style="gap:16px;align-items:flex-start"><div data-name="Space preview" class="card grow">'
             + rows
-            + '</div><div class="grow"><div class="card" style="opacity:'
+            + '</div><div class="grow"><div data-name="Import card" class="card" style="opacity:'
             + (".45" if pending else "1")
             + '">'
             + toggles
@@ -1049,7 +994,7 @@ def onboarding(p, owner):
     flows.append(("Import via " + owner, progress))
 
     def message(k, title, heading, note, reason, buttons):
-        body = f'<div class="card" style="color:#c4001a;padding:16px;margin-top:20px">{reason}</div>' if reason else ""
+        body = f'<div data-name="Import card" class="card" style="color:#c4001a;padding:16px;margin-top:20px">{reason}</div>' if reason else ""
         return show(
             k,
             title,
@@ -1218,4 +1163,66 @@ for spec in Path(__file__).resolve().parents[1].glob("spec*.md"):
     assert seen == set(captions), set(captions) - seen
     for name, key in re.findall(r"\[([^\]]+ › [^\]]+)\]\(mock/index.html#(\w+)\)", text):
         assert name == captions[key], name
+
+tokens = {group: list(items) for group, items in SETTINGS_TOKENS.items()}
+for name, label, use in (
+    ("foreground", "Import text", "Heading and primary button"),
+    ("secondary", "Import secondary", "Explanation"),
+    ("card", "Import card", "Preview and report"),
+    ("danger", "Import error", "Read or write failure"),
+    ("dotOff", "Inactive step", "Unfilled step indicator"),
+):
+    line = next(line for line in source.splitlines() if f"let {name} = NSColor(srgbRed:" in line)
+    value = "#" + "".join(re.findall(r"0x([0-9A-F]{2})", line)).lower()
+    assert value in m.css or value in m.screens["GUnreadable"][1], value
+    tokens["color"].append((label, value, use))
+tokens["color"] += [("Look focus", RING, "Keyboard selection"), ("Glass socket", "#2582e9", "Offline sample of Color.accentColor")]
+tokens["type"] += [("Import title", f"{metrics['titleSize']} pt semibold"), ("Import body", f"{metrics['bodySize']} pt regular")]
+tokens["spacing"] += [(metrics[name], "Import " + name) for name in (
+    "margin", "top", "bottom", "footerHeight", "gap", "titleHeight", "rowHeight", "buttonHeight", "buttonPadding", "dot", "columnGap"
+)]
+tokens["spacing"] += [(640, "Import width"), (480, "Import content height"), (width, "Look width"),
+                      (564, "Minimum editor height"), (field_width, "Field width"), (field_height, "Field height"),
+                      (24, "Colour point"), (32, "Moving point"), (26, "Preset"), (208, "Transparency control")]
+tokens["radius"] += [(metrics["cardRadius"], "Import card"), (metrics["buttonRadius"], "Import button")]
+tokens["radius"] += [(disc, "Colour disc"), (handle, "Handle travel")]
+m.set_tokens(intro="Ararat Swift metrics and mock-values.json. OnboardingWindow uses 16 pt button padding (14 in U20 F-Onboarding .ob-btn). Look gradients, Glass, the Glass socket accent, noise and macOS prompts are offline samples.", **tokens)
+
+
+def sheet(title, note, parts, keys, size, height):
+    cells = ""
+    for key in keys.split():
+        caption = m.screens[key][0]
+        sample = box(inert(parts[key]), f"width:{size}px", "scene sample", title + " · " + caption)
+        cells += box(box(escape(caption), "font-size:13px;font-weight:600") + sample,
+                     f"flex-direction:column;gap:10px;width:{size}px")
+    head = box(title, "font-size:24px;font-weight:650") + box(note, "max-width:76ch;font-size:15px;line-height:1.45")
+    root = box(head + box(cells, "flex-wrap:wrap;align-items:start;gap:32px"),
+               f"flex-direction:column;gap:16px;padding:16px;width:{m.pw}px;box-sizing:border-box;font-family:{FONT};color:#182a2e")
+    columns = m.pw // (size + 32)
+    m.sheet("Parts-" + title.replace(" ", "-"), title, root, 200 + (height + 90) * ((len(keys.split()) + columns - 1) // columns))
+
+
+sheet("Look editor", "The field fits between two 20 pt insets. A moving point grows around its centre. Dismissal discards the unfinished drag.",
+      editors, "RowLook Two Three Drag Focus Imported Night Failure", width, 610)
+sheet("Preset pages", "Nine swatches fit between the arrows. Changing pages preserves the point count and selected anchor.",
+      editors, "Three Analog Rose Pair", width, 610)
+sheet("Transparency and grain", "The wave flattens before the thumb enters Glass. Grain advances clockwise in five percent steps.",
+      editors, "Wave Detent Socket Glass Zero Half Full", width, 610)
+sheet("Shared Look", "Cancel starts focused. Cancel and Escape preserve both spaces. Closing restores the editor controls. Confirmation writes each space separately.",
+      prompts, "OptionsConfirm", 332, 220)
+sheet("Settings entry", "The rail stays fixed. The import card disappears when Arc is absent. Look opens the active space and highlights its swatch.",
+      {k: m.screens[k][1] for k in ("General", "NoGeneral", "Appearance", "Space", "SwatchSaved")},
+      "General NoGeneral Appearance Space SwatchSaved", 760, 540)
+sheet("Category selection", "The two columns divide the available width after the 16 pt gap. Checking locks selection. At least one category enables Import.",
+      windows, "GReading GPick7 GPick0 GRepeat3 GPick2", 640, 508)
+sheet("Source errors", "The footer stays fixed while the reason explains what to repair. Retry checks the source again.",
+      windows, "GAbsent GUnreadable", 640, 508)
+sheet("Import progress", "The operation changes above the fixed footer. Closing hides work. Reopening shows the same operation or result.",
+      windows, "GCheck7 GDefault7 GWork7 GData7", 640, 508)
+sheet("System requests", "Keychain access may interrupt browser data. The default request follows completion once, even with the window hidden.",
+      prompts, "GKey7 GAskDone7", 340, 360)
+sheet("Import report", "The summary counts this workspace import. The card scrolls independently of Continue. A stopped write changes the exit action.",
+      windows, "GDone7 GDenied7 GDone4 GSibling GUnavailable GStopped GStore", 640, 508)
+
 m.build(flows, __file__)

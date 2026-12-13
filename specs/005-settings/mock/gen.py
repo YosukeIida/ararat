@@ -14,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from mock_components import (
     ABOUT_VERSION, SETTINGS_CSS, UPDATE_READY, box, settings_about, settings_action as action,
     settings_card as card, settings_header, settings_rail, settings_row as row,
-    settings_toggle as toggle, settings_window,
+    settings_toggle as toggle, settings_window, settings_general, settings_appearance, settings_space,
+    settings_heading as heading, settings_pick as pick, settings_field as field,
 )
 from mock_tokens import FONT, SETTINGS_METRICS as metrics, SETTINGS_TOKENS, TEAL, TOKENS, metric
 from html import escape, unescape
@@ -47,24 +48,12 @@ def flow(title, *rows):
     flows.append((title, [r + [None] * (width - len(r)) for r in grid]))
 
 
-def heading(text):
-    return f'<div class="heading">{text}</div>'
-
-
 def error(text):
     return f'<div class="error">{text}</div>'
 
 
-def pick(text, dest):
-    return action(text + "　⌄", dest)
-
-
 def buttons(*parts):
     return '<div data-name="Actions" class="actions">' + "".join(parts) + "</div>"
-
-
-def field(text, dest):
-    return action(text, dest, "field")
 
 
 def screen(
@@ -195,39 +184,11 @@ flow(
 
 
 def general(k):
-    return (
-        card(
-            row(
-                "Default browser",
-                "" if k == "Default" else action("Make Default", "Default"),
-                "Ararat is your default browser" if k == "Default" else "Ararat opens links from other apps",
-            )
-        )
-        + card(
-            row(
-                "When Ararat opens",
-                pick(
-                    "Open a new window" if k == "NewWindow" else "Restore windows and tabs",
-                    "Startup" if k == "General" else other,
-                ),
-            ),
-            toggle("Warn before quitting", k != "Quiet", "Quiet" if k == "General" else other),
-        )
-        + card(
-            toggle(
-                "Show search suggestions",
-                k == "Suggestions",
-                "Suggestions" if k == "General" else other,
-                "Sends typed searches to your default search engine.",
-            )
-        )
-        + card(
-            row(
-                "Import from Arc",
-                action("Import…", "!Continue in the import flow, including the Passwords checkbox"),
-                "Bring your spaces, pinned and unpinned tabs, folders, favourites, and profile names.",
-            )
-        )
+    return settings_general(
+        default=k == "Default", new_window=k == "NewWindow", quiet=k == "Quiet", suggestions=k == "Suggestions",
+        make_default="Default", startup="Startup" if k == "General" else other,
+        warn="Quiet" if k == "General" else other, suggest="Suggestions" if k == "General" else other,
+        import_target="!Continue in the import flow, including the Passwords checkbox",
     )
 
 
@@ -339,36 +300,13 @@ for k, t in [
     ("Hidden", "New Tab hidden"),
     ("Hints", "Tooltips off"),
 ]:
-    themes = "".join(
-        action(s, "" if k == v else v, "btn" + (" primary" if k == v else ""))
-        for s, v in [("System", "Appearance"), ("Light", "Light"), ("Dark", "Dark")]
+    body = settings_appearance(
+        theme=k, themes_enabled=True, new_tab=k != "Hidden", tooltips=k != "Hints",
+        look_target="Look" if k == "Appearance" else other,
+        tab_target="Hidden" if k in ("Light", "Appearance") else other,
+        tips_target="Hints" if k == "Appearance" else other,
     )
-    screen(
-        k,
-        t,
-        "Appearance",
-        card(
-            row("Theme", themes, "Pages and settings follow it; a space’s Look can override the sidebar"),
-            row(
-                "Look",
-                action("›", "Look" if k == "Appearance" else other, "", "Customize each space in Spaces"),
-                "Customize each space in Spaces",
-            ),
-        )
-        + heading("Sidebar")
-        + card(
-            toggle(
-                "New Tab row",
-                k != "Hidden",
-                "Hidden" if k in ("Light", "Appearance") else other,
-                "Show “New Tab” under Today",
-            ),
-            toggle(
-                "Tooltips", k != "Hints", "Hints" if k == "Appearance" else other, "Show a row’s full title on hover"
-            ),
-        ),
-        dark=k == "Dark",
-    )
+    screen(k, t, "Appearance", body, dark=k == "Dark")
 flow(
     "Manage spaces",
     "Spaces Space Work",
@@ -441,42 +379,11 @@ for k, t in [
     name = "Grove" if k in ("Work", "ManagedGrove", "Last") else "Harbor"
     previous = "Space" if k in ("Work", "ManagedGrove") else ""
     following = "Work" if name == "Harbor" else ""
-    pager = (
-        '<div class="actions pages">'
-        + action("‹", previous, "" if previous else "disabled", "Previous space")
-        + (
-            "●"
-            if k == "Last"
-            else action("●" if name == "Harbor" else "○", previous, "", "Harbor")
-            + action("●" if name == "Grove" else "○", following, "", "Grove")
-        )
-        + action("›", following, "" if following else "disabled", "Next space")
-        + "</div>"
-    )
-    body = (
-        pager
-        + card(row("Name", field(name, "Invalid" if k == "Space" else other), "This space"))
-        + card(row("Icon", field(name[0], system) + action("Clear", other), "Choose one character · This space"))
-        + card(
-            row(
-                "Look",
-                action('<span class="tile">◒</span>', "!Look editor belongs to F", "", "Colour and texture"),
-                "Colour and texture · This space",
-                k == "Look",
-            )
-        )
-        + card(row("Profile", "Studio", "Read-only · This space"))
-    )
-    body += card(
-        row(
-            "Delete Space",
-            action(
-                "Delete Space",
-                "DeleteSpace" if k == "Space" else "" if k == "Last" else other,
-                "btn danger" + (" disabled" if k == "Last" else ""),
-            ),
-            "The last space cannot be deleted." if k == "Last" else "Move pinned and Today tabs to the Archive.",
-        )
+    body = settings_space(
+        name, previous=previous, following=following, last=k == "Last", highlight=k == "Look",
+        rename="Invalid" if k == "Space" else other, icon_target=system, clear=other,
+        delete="DeleteSpace" if k == "Space" else "" if k == "Last" else other,
+        look_target="!Look editor belongs to F",
     )
     if k in ("Invalid", "Protected"):
         body += error("Enter a space name." if k == "Invalid" else "This space is needed to finish deleting a profile.")

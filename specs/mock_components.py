@@ -362,3 +362,127 @@ def settings_about(title, control, detail, automatic, credits, *, enabled=True, 
         ),
     )
     return body
+
+
+def settings_field(text, dest):
+    return settings_action(text, dest, "field")
+
+
+def settings_pick(text, dest):
+    return settings_action(text + "　⌄", dest)
+
+
+def settings_heading(text):
+    return f'<div class="heading">{text}</div>'
+
+
+def settings_general(*, default=False, new_window=False, quiet=False, suggestions=False,
+                     make_default="", startup="", warn="", suggest="", import_target=None):
+    return (
+        settings_card(
+            settings_row(
+                "Default browser",
+                "" if default else settings_action("Make Default", make_default),
+                "Ararat is your default browser" if default else "Ararat opens links from other apps",
+            )
+        )
+        + settings_card(
+            settings_row(
+                "When Ararat opens",
+                settings_pick(
+                    "Open a new window" if new_window else "Restore windows and tabs",
+                    startup,
+                ),
+            ),
+            settings_toggle("Warn before quitting", not quiet, warn),
+        )
+        + settings_card(
+            settings_toggle(
+                "Show search suggestions",
+                suggestions,
+                suggest,
+                "Sends typed searches to your default search engine.",
+            )
+        )
+        + (settings_card(
+            settings_row(
+                "Import from Arc",
+                settings_action("Import…", import_target),
+                "Bring your spaces, pinned and unpinned tabs, folders, favourites, and profile names.",
+            )
+        ) if import_target is not None else "")
+    )
+
+
+def settings_appearance(*, theme="Appearance", themes_enabled=False, new_tab=True, tooltips=True,
+                        look_target="", tab_target="", tips_target="", look_label="Customize each space in Spaces"):
+    themes = "".join(
+        settings_action(s, v if themes_enabled and theme != v else "", "btn" + (" primary" if theme == v else ""))
+        for s, v in [("System", "Appearance"), ("Light", "Light"), ("Dark", "Dark")]
+    )
+    return (
+        settings_card(
+            settings_row("Theme", themes, "Pages and settings follow it; a space’s Look can override the sidebar"),
+            settings_row(
+                "Look",
+                settings_action("›", look_target, "", look_label),
+                "Customize each space in Spaces",
+            ),
+        )
+        + settings_heading("Sidebar")
+        + settings_card(
+            settings_toggle(
+                "New Tab row",
+                new_tab,
+                tab_target,
+                "Show “New Tab” under Today",
+            ),
+            settings_toggle(
+                "Tooltips", tooltips, tips_target, "Show a row’s full title on hover"
+            ),
+        )
+    )
+
+
+def settings_space(name, *, previous="", following="", second="Grove", last=False, highlight=False,
+                   rename="", icon_target="", clear="", delete="", look_target="", swatch="", look_label="Colour and texture"):
+    style = f' style="background:{swatch}"' if swatch else ""
+    chip = f'<span class="tile"{style}>◒</span>'
+    pager = (
+        '<div class="actions pages">'
+        + settings_action("‹", previous, "" if previous else "disabled", "Previous space")
+        + (
+            "●"
+            if last
+            else settings_action("●" if name == "Harbor" else "○", previous, "", "Harbor")
+            + settings_action("●" if name == second else "○", following, "", second)
+        )
+        + settings_action("›", following, "" if following else "disabled", "Next space")
+        + "</div>"
+    )
+    body = (
+        pager
+        + settings_card(settings_row("Name", settings_field(name, rename), "This space"))
+        + settings_card(settings_row("Icon", settings_field(name[0], icon_target) + settings_action("Clear", clear), "Choose one character · This space"))
+        + settings_card(
+            settings_row(
+                "Look",
+                settings_action(chip, look_target, "", look_label),
+                "Colour and texture · This space",
+                highlight,
+            )
+        )
+        + settings_card(settings_row("Profile", "Studio", "Read-only · This space"))
+    )
+    body += settings_card(
+        settings_row(
+            "Delete Space",
+            settings_action(
+                "Delete Space",
+                delete,
+                "btn danger" + (" disabled" if last else ""),
+            ),
+            "The last space cannot be deleted." if last else "Move pinned and Today tabs to the Archive.",
+        )
+    )
+    return body
