@@ -53,7 +53,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
-- A failed click selection leaves the old split unreclaimed until the next key change.
 - The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) passed on macOS 27.2.1 and 26.4
   guests with the valid and the invalid feed (2026-12-13).
   The manual review checks (rebound and unbound Quit, Cmd+Q after a failed or
