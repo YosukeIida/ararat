@@ -805,3 +805,25 @@ Collect the printed guest directory's logs before running
 `macos/scripts/vm-unit.sh stop "$unit"`. Repeat the second block with
 `mode=invalid`. Sparkle must reject the altered feed signature before requesting
 the ZIP. Build 1000 must remain installed.
+
+To observe Cmd+Q after cancelling Sparkle's quit request, repeat the second
+block with `mode=stay` on a fresh clone. Transfer the same `$guest` directory.
+Build 1000 loads `http://127.0.0.1:8765/stay` and arms beforeunload before
+requesting the signed 1001 update's restart. The fixture clicks **Stay**,
+waits for the same tab and PID to recover, then sends one synthetic Cmd+Q.
+
+Collect `events`, `started-1000`, `relaunch`, `observed`, `http.log` and
+`browser.log` from the printed guest path before stopping the clone.
+Read the result at the moment Ararat handles Cmd+Q.
+
+- `shown` means the fixture saw the quit panel and cancelled it.
+- `bypassed` means Ararat treated Cmd+Q as a Sparkle quit. The fixture
+  clicked **Stay** on the second beforeunload dialog.
+- The suffix `-after-cycle-end` means Sparkle finished the cycle before
+  the Cmd+Q decision. The output gives the status and the next event.
+  `shown-after-cycle-end` leaves the pending update case untested.
+- `Could not reproduce` or a nonzero exit leaves the result unknown.
+  Check for a repeated quit request or missing events.
+
+A zero exit records an observation. The desired behavior is a visible panel.
+Build 1000 and the installer may still be running when the check ends.

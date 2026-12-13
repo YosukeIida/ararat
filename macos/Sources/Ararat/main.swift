@@ -624,6 +624,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
                                          checkBypass: checkBypass)
     let origin = QuitConfirmation.origin(source: source, requested: requestedQuitOrigin,
                                          quitAppleEvent: quitEvent != nil, shortcut: shortcut)
+    #if ARARAT_SPARKLE_VM && DEBUG
+    SparkleVM.trace("quit \(quitEvent == nil ? "local" : "apple") \(source)")
+    #endif
     if source != .user {
       if let pendingQuitOrigin { QuitConfirmation.log(pendingQuitOrigin, .cancelled) }
       pendingQuitOrigin = nil
@@ -662,7 +665,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       return false
     }
 
-    let inspect: ((NSPanel) -> Void)?
+    var inspect: ((NSPanel) -> Void)?
     if checksQuitConfirmation, let host {
       let before = host.checkClosingEvents()
       inspect = { [weak self] panel in
@@ -671,9 +674,21 @@ final class Runtime: NSObject, NSMenuItemValidation {
           !host.checkTryingToQuit() && host.checkClosingEvents() == before)
         self.quitConfirmation.answer(self.quitConfirmationChecks.count == 1 ? .cancel : .OK)
       }
-    } else {
-      inspect = nil
     }
+    #if ARARAT_SPARKLE_VM && DEBUG
+    if SparkleVM.stay, let host {
+      inspect = { [weak self] panel in
+        guard NSApp.modalWindow === panel, panel.isVisible, !host.checkTryingToQuit(),
+              !host.isClosingAll() else {
+          SparkleVM.trace("blocked panel")
+          SparkleVM.record("failed")
+          return
+        }
+        SparkleVM.trace("panel")
+        self?.quitConfirmation.answer(.cancel)
+      }
+    }
+    #endif
     pendingQuitOrigin = origin
     QuitConfirmation.log(origin, .deferred)
     quitConfirmation.show(over: owner, message: QuitConfirmation.message(for: browserWindows.map { $0.1 }),
@@ -681,6 +696,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
                           onModal: inspect) { [weak self] accepted, checked in
       guard let self else { return }
       self.pendingQuitOrigin = nil
+      #if ARARAT_SPARKLE_VM && DEBUG
+      SparkleVM.trace(accepted ? "accepted" : "cancelled")
+      #endif
       QuitConfirmation.log(origin, accepted ? .accepted : .cancelled)
       if self.checksQuitConfirmation, self.quitPhase == 8, !accepted, self.quitConfirmationChecks == [true],
          let host = self.host {
@@ -3986,6 +4004,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.window().windowNumber,
       context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12) else { return }
+    #if ARARAT_SPARKLE_VM && DEBUG
+    SparkleVM.trace("cmd-q")
+    defer { SparkleVM.trace("dispatched") }
+    #endif
     NSApp.sendEvent(event)
   }
 

@@ -1,4 +1,6 @@
 #if ARARAT_SPARKLE_VM && DEBUG
+import AppKit
+import AraratEngineAPI
 import Darwin
 import Foundation
 import Sparkle
@@ -8,6 +10,76 @@ enum SparkleVM {
     static let root = app.deletingLastPathComponent()
     static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
     @MainActor static var requestedRestart = false
+
+    static let stay = build == "1000" && FileManager.default.fileExists(atPath: root.appendingPathComponent("stay").path)
+    @MainActor private static var events = ""
+
+    @MainActor static func trace(_ event: String) {
+        guard stay else { return }
+        if event.hasPrefix("quit apple "), events.contains("quit apple ") {
+            record("failed")
+        }
+        events += "\(event)\n"
+        try! events.write(to: root.appendingPathComponent("events"), atomically: true, encoding: .utf8)
+    }
+
+    @MainActor static func observeStay(_ updates: AppUpdates) async {
+        guard let runtime = Launcher.runtime, let host = runtime.host, let adapter = runtime.adapter,
+              let space = runtime.snapshot.shownSpaceId else { record("failed"); return }
+        let url = "http://127.0.0.1:8765/stay"
+        adapter.openCommandURL(url, expectedSpace: space, profile: host.profileDirectory())
+        enum Phase { case loading, arming, installer, recovering, manual, settled }
+        var phase = Phase.loading
+        var live = ""
+        let deadline = ProcessInfo.processInfo.systemUptime + 150
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+            guard host.tabs().count == 1, let tab = host.tabs().first as? any ARTabAPI,
+                  host.activeItemId() == tab.itemId, tab.url == url, !tab.isLoading, tab.navigationCount > 0 else { continue }
+            if phase == .loading {
+                live = tab.liveId
+                tab.prepareCheckBeforeUnload()
+                phase = .arming
+                continue
+            }
+            guard tab.liveId == live, tab.checkHasBeforeUnload(), !runtime.quitConfirmation.isPending,
+                  NSApp.modalWindow == nil else { continue }
+            let idle = runtime.hasUsableHost && !host.checkTryingToQuit()
+            switch phase {
+            case .loading:
+                break
+            case .arming:
+                guard idle else { continue }
+                trace("armed")
+                updates.restartToUpdate()
+                phase = .installer
+            case .installer, .manual:
+                guard host.checkTryingToQuit(), host.isClosingAll(), runtime.clickScreenDialog(stay: true) else {
+                    if phase == .manual && idle && events.contains("cancelled\n") { phase = .settled }
+                    continue
+                }
+                trace("stay")
+                phase = phase == .installer ? .recovering : .settled
+            case .recovering:
+                guard idle else { continue }
+                NSApp.activate()
+                host.window().makeKeyAndOrderFront(nil)
+                guard NSApp.isActive, host.window().isKeyWindow, host.window().isVisible,
+                      adapter.session.queue.sync(execute: { adapter.session.store?.settings().warnBeforeQuitting }) == true
+                else { continue }
+                trace("survived")
+                runtime.sendQuitKey(host)
+                phase = .manual
+            case .settled:
+                guard idle else { continue }
+                trace("alive")
+                record("observed")
+                return
+            }
+        }
+        trace("blocked \(phase)")
+        record("failed")
+    }
 
     static func prepare() {
         var guest: Int32 = 0

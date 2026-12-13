@@ -3,11 +3,11 @@ set -euo pipefail
 
 vm=${ARARAT_TEST_VM:-}
 mode=${1:-valid}
-[[ $# -le 1 && ( $mode == valid || $mode == invalid ) &&
+[[ $# -le 1 && ( $mode == valid || $mode == invalid || $mode == stay ) &&
    $vm =~ ^ararat-[a-z0-9]+(-[a-z0-9]+)*$ && $vm != ararat-base && $vm != ararat-secretary && $vm != ararat-test &&
    $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 && $(id -un) == lume &&
    $(stat -f %Su /dev/console) == lume ]] || {
-  echo "Run ARARAT_TEST_VM=ararat-<unit> $0 [valid|invalid] in the disposable guest console" >&2
+  echo "Run ARARAT_TEST_VM=ararat-<unit> $0 [valid|invalid|stay] in the disposable guest console" >&2
   exit 2
 }
 scripts="$(cd -- "$(dirname -- "$0")" && pwd)"
@@ -27,6 +27,10 @@ log="$scratch/http.log"
 /usr/bin/ruby "$scripts/vm-update-server.rb" "$scripts/feed" "$mode" > "$log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+if [[ $mode == stay ]]; then
+  touch "$scratch/stay"
+  trap 'echo "Could not reproduce Stay sequence. Inspect $scratch" >&2; cat "$scratch/events" >&2 2>/dev/null || true' ERR
+fi
 await_stage() {
   local deadline=$((SECONDS + $1)) stage=$2
   shift 2
@@ -34,7 +38,7 @@ await_stage() {
     if (( SECONDS >= deadline )) || ! kill -0 "$server" 2>/dev/null || [[ -e "$scratch/failed" ]]; then
       echo "Failed waiting for $stage in $scratch" >&2
       tail -n 30 "$log" "$scratch/browser.log" >&2 || true
-      exit 1
+      return 1
     fi
     sleep 1
   done
@@ -55,6 +59,17 @@ else
   await_stage 120 download grep -qx 'sent /Ararat-Preview-1001.zip' "$log"
   await_stage 120 relaunch test -f "$scratch/relaunch"
   cmp "$scratch/started-1000" "$scratch/relaunch"
+fi
+if [[ $mode == stay ]]; then
+  await_stage 60 observation test -f "$scratch/observed"
+  cmp "$scratch/started-1000" "$scratch/observed"
+  grep -qx "sent /stay" "$log"
+  [[ ! -e "$scratch/failed" && ! -e "$scratch/invalid-signature" && ! -e "$scratch/exited-1000" &&
+     ! -e "$scratch/started-1001" && $(plutil -extract CFBundleVersion raw -o - "$plist") == 1000 ]]
+  kill -0 "$old"
+  /usr/bin/ruby "$scripts/vm-update-stay.rb" "$scratch/events"
+  echo "Preview 1000 ($old) survived at $app"
+  exit 0
 fi
 await_stage 60 quit gone "$old"
 wait "$old"

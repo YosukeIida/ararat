@@ -16,6 +16,12 @@ loop do
     while (line = socket.gets) && !line.strip.empty?
     end
     path = path.to_s.split("?").first
+    if mode == "stay" && method == "GET" && path == "/stay"
+      page = "<!doctype html><title>Stay</title><p>Stay</p>"
+      socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: #{page.bytesize}\r\nConnection: close\r\n\r\n#{page}")
+      puts "sent /stay"
+      next
+    end
     unless method == "GET" && ["/appcast.xml", "/Ararat-Preview-1001.zip"].include?(path)
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
       next

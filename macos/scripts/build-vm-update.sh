@@ -51,5 +51,5 @@ abort "Unexpected VM feed" unless items.size == 1 && item.text("sparkle:channel"
   item.elements["enclosure"].attributes["url"] == "http://localhost:8765/Ararat-Preview-1001.zip" &&
   item.elements["enclosure"].attributes["sparkle:edSignature"] && xml.include?("<!-- sparkle-signatures:")
 RUBY
-cp "$scripts"/{vm-run-in-console.sh,vm-update-test.sh,vm-update-server.rb} "$guest/"
+cp "$scripts"/{vm-run-in-console.sh,vm-update-test.sh,vm-update-server.rb,vm-update-stay.rb} "$guest/"
 printf "%s\n" "$guest"
