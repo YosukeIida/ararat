@@ -458,6 +458,14 @@ New Little Windowを実行した後も，両方の窓がTextEditより手前に�
 
 Findバーにフォーカスがある状態で選択タブを切り替え，入力が検索語に反映されることを確かめる．コマンドバーと，サイドバーのURLボタンから開くURL編集モードでも同じ操作を行う．いずれも編集欄を開いたまま切り替え，次のキー入力がその欄に届くことを確認する．パネルを閉じた後は，選択中のページに入力が届くことを確かめる．
 
+## Findの検索中に表示されるスピナーの観測（任意）
+
+通常のキーボード検査とは別に，`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`を実行する．ゲストでは`--ararat-screen=keyboard --ararat-find-pending-check`を指定し，通常の検査とスペース切替検査のフラグは付けない．検査ではローカルページ`/find-large`に20万回出現する`ararat-pending`を検索する．
+
+`screen-find-pending+png.out`の`case`が`find-pending`であることを確認する．`find_pending_elapsed_ms`は検索要求から最終結果の観測までの時間で，ポーリングの待ち時間と撮影時間を含む．`find_pending_final`がfalseなら，観測を打ち切るまでの時間を示す（上限15秒）．
+
+検査は検索開始から0.25秒以上経過した後に1回だけ撮影を試みる．撮影前後に同じ新規の検索要求が処理中で，スピナーが表示されていた場合に限り，`find_pending_captured`がtrueになる．`find-pending_screenshot`の画像でスピナーが見え，件数欄が空であることを確認する．検索が早く終了するなどして撮影できなかった場合はfalseになり，表示は未確認のまま検査を正常終了する．終了コード0だけでは撮影の成否は分からない．
+
 ## Safe Storageの起動時検査
 
 使い捨てVMに検査対象のアプリを配置する．ロックを解除したGUIセッションで，バンドル内の実行ファイルを指定して次を実行する．

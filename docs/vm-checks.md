@@ -784,6 +784,24 @@ sidebar URL button's Edit URL mode. While each editor is open, keep it open
 across the switch and verify that the next keystroke reaches that editor.
 Dismiss the panel and verify that subsequent typing reaches the selected page.
 
+## Optional Find spinner observation
+
+Run `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`
+separately from the keyboard gates. The guest uses `--ararat-screen=keyboard
+--ararat-find-pending-check` without the main or space matrix flags. It searches
+for `ararat-pending` on the local `/find-large` page with 200,000 occurrences.
+
+In `screen-find-pending+png.out`, check for `case` equal to `find-pending`.
+`find_pending_elapsed_ms` measures time from the search request until the check
+observes the final update, including polling and capture time. If
+`find_pending_final` is false, the value covers only the 15-second observation window.
+
+The check attempts one capture after at least 0.25 seconds. It sets
+`find_pending_captured` to true only if the same new request is pending and the
+spinner is visible before and after capture. Inspect `find-pending_screenshot`
+for the spinner and a blank count. A false flag, including a fast search, leaves
+the spinner unverified and does not fail the run. Exit 0 alone does not confirm capture.
+
 ## Safe Storage startup
 
 With the candidate app staged in the disposable VM, run this in

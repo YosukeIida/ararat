@@ -549,6 +549,10 @@ final class PromptFixtureServer {
           status = "200 OK"; headers = "Cache-Control: no-store\r\n"
           let lang = URLComponents(string: target)?.queryItems?.first(where: { $0.name == "lang" })?.value ?? "fr"
           body = Self.translationFixture(language: lang)
+        case "/find-large":
+          status = "200 OK"; headers = ""
+          let row = String(repeating: FindPendingCheck.query + " ", count: 50)
+          body = "<!doctype html><title>Find</title>" + String(repeating: "<p>\(row)</p>", count: 4000)
         case "/keyboard":
           status = "200 OK"; headers = ""; body = Self.keyboardPage
         case "/split-keyboard":

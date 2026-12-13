@@ -322,7 +322,7 @@ func checkCoverageFlags(_ arguments: [String]) -> [String] {
     "--ararat-multiple-quit-check", "--ararat-multiple-close-check", "--ararat-split-close-check",
     "--ararat-empty-close-check", "--ararat-same-profile-empty-quit-check", "--ararat-selection-race",
     "--ararat-selection-supersede", "--ararat-committed-switch-race", "--ararat-cross-window-selection-check",
-    "--ararat-cross-window-reverse-check"]
+    "--ararat-cross-window-reverse-check", FindPendingCheck.flag]
   return arguments.filter { argument in names.contains { argument == $0 || argument.hasPrefix($0 + "=") } }
 }
 
@@ -1059,6 +1059,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var displacedMenuItems: [String: NSMenuItem] = [:]
   var keyboardResults: [String: Any] = [:]
   var keyboardCapturing = false
+  var findPendingCheck: FindPendingCheck?
   var keyboardSidebarBefore = ""
   var keyboardLibraryBefore = false
   var profileFocusEventCount = 0
@@ -5856,7 +5857,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       commandSpaceMatrixTick(host, screen: screen)
       return
     }
-    guard preparePromptFixture(host, name: "keyboard"), let port = promptFixturePort else { return }
+    let pending = FindPendingCheck.enabled(screen: screen, arguments: CommandLine.arguments)
+    if pending { keyboardResults["case"] = "find-pending" }
+    guard preparePromptFixture(host, name: pending ? "find-large" : "keyboard"), let port = promptFixturePort else { return }
     if browserCheckPhase == 35 {
       guard !(host.tabs() as? [any ARTabAPI] ?? []).contains(where: { $0.itemId == browserCheckSeedID }) else { return }
       guard snapshot.spaces.flatMap(\.pinned).first(where: { $0.id == browserCheckSeedID })?.url == keyboardSavedURL else {
@@ -5939,14 +5942,42 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       adapter?.openCommandURL(baseURL + "?find-second", expectedSpace: "default", profile: "Default")
       browserCheckPhase = 155
     }
-    func capture(_ name: String) {
-      guard screen else { return }
+    func screenshot(_ name: String) -> String? {
+      guard screen else { return nil }
       keyboardCapturing = true
       defer { keyboardCapturing = false }
       let window = host.window()
       window.contentView?.layoutSubtreeIfNeeded()
       window.displayIfNeeded()
-      keyboardResults["\(name)_screenshot"] = promptScreenScreenshot(window, name: "keyboard-\(name)", withoutShadow: true)
+      return promptScreenScreenshot(window, name: "keyboard-\(name)", withoutShadow: true)
+    }
+    func capture(_ name: String) {
+      keyboardResults["\(name)_screenshot"] = screenshot(name)
+    }
+    if pending {
+      guard let find = container?.findBar else { return }
+      if browserCheckPhase == 1 {
+        guard tab.url == "http://127.0.0.1:\(port)/find-large", !tab.isLoading,
+              CheckWindowWait.keyWindowReady(NSApp.isActive && host.window().isKeyWindow) else { return }
+        host.checkSetFindPasteboard("")
+        send("find", "f", 3)
+        browserCheckPhase = 2
+      } else if findPendingCheck == nil {
+        guard !find.isHidden else { return }
+        let query = FindPendingCheck.query
+        findPendingCheck = FindPendingCheck(previousRequest: find.requestID, started: ProcessInfo.processInfo.systemUptime)
+        host.findAction("change", text: query, selection: NSRange(location: query.utf16.count, length: 0),
+                        liveId: tab.liveId, profile: host.profileDirectory())
+      } else if let result = findPendingCheck?.observe(now: ProcessInfo.processInfo.systemUptime, sample: {
+        let visible = find.window === host.window() && find.subviews.contains {
+          $0 is NSProgressIndicator && !$0.isHiddenOrHasHiddenAncestor
+        }
+        return .init(request: find.field.stringValue == FindPendingCheck.query ? find.requestID : 0,
+                     final: find.finalUpdate, spinning: visible)
+      }, capture: { screenshot("find-pending") }) {
+        finishBrowserCheck(ok: true, values: result)
+      }
+      return
     }
     func captureStateReady(_ ready: Bool) -> Bool {
       guard let condition = keyboardCaptureCondition else { return false }
