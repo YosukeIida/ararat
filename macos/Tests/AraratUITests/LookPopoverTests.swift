@@ -570,7 +570,10 @@ func lookUseForAllWaitsForConfirmationBeforeWriting() async throws {
 @Test @MainActor
 func lookConfirmationKeepsEditorSizeAndEscapeCancelsWithoutWriting() async throws {
     let fixture = try await LookFixture()
-    let host = NSHostingView(rootView: LookPopoverView(model: fixture.editor))
+    let popover = NSPopover()
+    popover.contentViewController = NSHostingController(rootView: LookPopoverView(model: fixture.editor))
+    let probe = LookCheckProbe(popover: popover, editor: { fixture.editor })
+    let host = try #require(probe.hostingView)
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 564), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = host
     defer { window.contentView = nil }
@@ -579,14 +582,23 @@ func lookConfirmationKeepsEditorSizeAndEscapeCancelsWithoutWriting() async throw
     let before = try await fixture.stored().spaces.map(\.look)
     let count = try await fixture.writes()
     for _ in 0..<2 {
+        #expect(probe.editorRestored)
         fixture.editor.requestUseForAll()
-        try await waitUntil { host.layoutSubtreeIfNeeded(); return fixture.editor.checkCancelView?.controlHasFocus == true }
+        try await waitUntil { host.layoutSubtreeIfNeeded(); return probe.cancelHasFocus }
+        let cancel = try #require(probe.cancelFrame)
+        let apply = try #require(probe.applyFrame)
+        #expect(window.frame.contains(cancel) && window.frame.contains(apply))
+        #expect(!cancel.intersects(apply))
+        #expect(!probe.editorRestored)
+        #expect(fixture.editor.checkTrackView?.controlEnabled == false)
+        #expect(fixture.editor.checkGrainView?.controlEnabled == false)
         #expect(host.fittingSize == size)
         let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
             characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
         window.sendEvent(escape)
-        try await waitUntil { host.layoutSubtreeIfNeeded(); return !fixture.editor.confirmingUseForAll && fixture.editor.checkCancelView?.window == nil }
+        try await waitUntil { host.layoutSubtreeIfNeeded(); return probe.editorRestored }
+        #expect(probe.cancelFrame == nil && probe.applyFrame == nil)
         #expect(host.fittingSize == size)
         #expect(try await fixture.stored().spaces.map(\.look) == before)
         #expect(try await fixture.writes() == count)
@@ -1054,11 +1066,10 @@ func lookCheckFocusProbesRouteArrowKeysToTheControls() async throws {
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code))
         window.firstResponder?.keyDown(with: event)
     }
-    let focusView = try #require(track as? LookTrackProbeView)
-    #expect(focusView.requestControlFocus())
-    #expect(window.firstResponder !== focusView)
-    #expect(!focusView.controlHasFocus)
-    try await waitUntil { focusView.controlHasFocus }
+    #expect(track.requestControlFocus())
+    #expect(window.firstResponder !== track)
+    #expect(!track.controlHasFocus)
+    try await waitUntil { track.controlHasFocus }
     try arrow(126)
     #expect(abs(fixture.editor.transparency - 56) < 0.001)
     fixture.editor.setTransparency(100)
@@ -1066,18 +1077,16 @@ func lookCheckFocusProbesRouteArrowKeysToTheControls() async throws {
     #expect(fixture.editor.look.glass)
     try arrow(125)
     #expect(!fixture.editor.look.glass && fixture.editor.look.opacity == 0)
-    let grainFocus = try #require(grain as? LookTrackProbeView)
-    #expect(grainFocus.requestControlFocus())
-    #expect(window.firstResponder !== grainFocus)
-    #expect(!grainFocus.controlHasFocus)
-    try await waitUntil { grainFocus.controlHasFocus }
+    #expect(grain.requestControlFocus())
+    #expect(window.firstResponder !== grain)
+    #expect(!grain.controlHasFocus)
+    try await waitUntil { grain.controlHasFocus }
     try arrow(126)
     #expect(abs(fixture.editor.look.grain - 0.1) < 0.001)
-    let returnFocus = try #require(track as? LookTrackProbeView)
-    #expect(returnFocus.requestControlFocus())
-    #expect(window.firstResponder !== returnFocus)
-    #expect(!returnFocus.controlHasFocus)
-    try await waitUntil { returnFocus.controlHasFocus }
+    #expect(track.requestControlFocus())
+    #expect(window.firstResponder !== track)
+    #expect(!track.controlHasFocus)
+    try await waitUntil { track.controlHasFocus }
     try arrow(126)
     #expect(fixture.editor.look.glass)
     window.contentView = nil

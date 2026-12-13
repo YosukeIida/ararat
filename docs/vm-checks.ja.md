@@ -330,11 +330,20 @@ macOS 27と26.4のVMでexitスイートの`screen-space-name+png`を実行する
 
 ## 全スペースにLookを適用する前の確認
 
-両方のmacOSで `screen-look+png` を実行する．`images.apply-confirmation_popover` で上書きの警告と両ボタンを確認する．編集画面の寸法は変わらない．キーボードとアクセシビリティの初期フォーカスはCancelに置く．検査はキーボードのフォーカスを必ず確認し，VoiceOverの起動中はアクセシビリティのフォーカスも確認する．VoiceOverの実際の読み上げは未確認である．
+両方のmacOSで `screen-look+png` を実行する．`images.apply-confirmation_popover` で上書きの警告と両ボタンを確認する．編集画面の寸法は変わらない．確認を開くたびに，Cancelにキーボードフォーカスがあり，キーウィンドウになったポップオーバー内に両ボタンのマーカーが表示され，有効になっていることを確かめる．
 
-検査はメニューからUse for All Spacesを3回開く．その都度，アクセシビリティツリーで確認の両ボタンが有効になり，編集画面の操作項目が隠れることを確かめる．CancelとEscapeの後は，すべての保存済みLookとspaceのジャーナル件数が変わらず，編集画面の操作項目が戻る．承認後も操作項目が戻り，元のLookが各スペースに1回ずつ保存される．
+検査はメニューからUse for All Spacesを3回開き，その都度マーカーの位置と寸法を取得する．1回目はCancel，3回目はUse for All Spacesの中央をCGEventでクリックする．2回目はEscapeを送る．CancelとEscapeの後は，すべての保存済みLookとspaceのジャーナル件数が変わらない．承認すると元のLookが各スペースに1回ずつ保存される．どの操作の後も確認の両マーカーが窓から外れ，Transparency，Grain，メニューのマーカーが再び有効になる．
 
-他の条件に加えて，`apply_confirmation_focus`，`apply_escape_input`，`apply_escape_no_write`，`apply_editor_ax_restored` がtrueであることを確認する．時間切れの場合は `menu_selection`，`probe`，`timeout_windows.popover.ax_buttons` と `images.timeout_popover` を照合する．
+外部プロセスからアクセシビリティを調べるときは，標準出力の次の各phaseの直前にあるJSON行から `look_ax_window` と `look_ax_pid` を読む．
+
+| `ok=true` のphase | 次の操作までの最短時間 |
+|---|---|
+| `apply_confirmation_focus` | Cancelをクリックするまで5秒 |
+| `apply_editor_restored` | Cancel後にメニューを開き直すまで3秒 |
+
+待ち時間は各phaseの最初の出力から数える．途中でフォーカスが外れて戻っても，時間は数え直さない．両方のphaseと `apply_escape_input`，`apply_escape_no_write` を含む全条件がtrueであることを確認する．時間切れの場合は `menu_selection`，`probe.cancel_frame`，`probe.apply_frame`，`probe.cancel_has_focus`，`probe.editor_restored` と `images.timeout_popover` を照合する．
+
+アプリ内から取得したアクセシビリティツリーは空になることがある．`ax_snapshots` とアクセシビリティフォーカスは診断用に記録し，合否には使わない．ツリーは別のプロセスから確認する．VoiceOverの実際の読み上げは未確認である．
 
 ## スペースのスクロール方向を反転した後の設定画面
 

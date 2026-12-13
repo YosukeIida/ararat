@@ -184,6 +184,7 @@ struct LookPopoverView: View {
                         .background(LookTrackProbe(model: model, target: .cancel, focused: { cancelFocused },
                                                    accessibilityFocused: { cancelAccessibilityFocused }))
                     Button("Use for All Spaces", role: .destructive, action: model.confirmUseForAll)
+                        .background(LookTrackProbe(model: model, target: .apply))
                 }
                 .buttonStyle(.bordered)
             }
@@ -377,7 +378,7 @@ struct GrainInteraction {
 }
 
 struct LookTrackProbe: NSViewRepresentable {
-    enum Target { case transparency, grain, menu, cancel }
+    enum Target { case transparency, grain, menu, cancel, apply }
     let model: LookEditorModel
     var target: Target = .transparency
     var focus: (() -> Void)?
@@ -392,11 +393,13 @@ struct LookTrackProbe: NSViewRepresentable {
         view.focus = focus
         view.focused = focused
         view.accessibilityFocused = accessibilityFocused
+        view.controlEnabled = context.environment.isEnabled
         switch target {
         case .transparency: model.checkTrackView = view
         case .grain: model.checkGrainView = view
         case .menu: model.checkMenuView = view
         case .cancel: model.checkCancelView = view
+        case .apply: model.checkApplyView = view
         }
     }
 }
@@ -413,6 +416,7 @@ struct LookFieldProbe: NSViewRepresentable {
 }
 
 final class LookTrackProbeView: NSView {
+    var controlEnabled = false
     var focus: (() -> Void)?
     var focused: (() -> Bool)?
     var accessibilityFocused: (() -> Bool)?
@@ -484,7 +488,8 @@ public final class LookCheckProbe {
         model()?.alignmentHaptic = { [weak self] in self?.haptics += 1 }
     }
 
-    public var window: NSWindow? { popover.contentViewController?.view.window }
+    public var hostingView: NSView? { popover.contentViewController?.view }
+    public var window: NSWindow? { hostingView?.window }
     /// The popover content's size, so a check can tell a finished popover from one that is
     /// still in its open animation (the size it settles at is the designed one).
     public var contentSize: NSSize? { popover.contentViewController?.view.frame.size }
@@ -502,6 +507,19 @@ public final class LookCheckProbe {
     public var trackFrame: NSRect? { frame(model()?.checkTrackView) }
     public var menuFrame: NSRect? { frame(model()?.checkMenuView) }
     public var fieldFrame: NSRect? { frame(model()?.checkFieldView) }
+    private func enabledFrame(_ view: LookTrackProbeView?) -> NSRect? {
+        guard let view, view.controlEnabled, !view.isHiddenOrHasHiddenAncestor, view.window === window,
+              let rect = frame(view), !rect.isEmpty else { return nil }
+        return rect
+    }
+    public var cancelFrame: NSRect? { enabledFrame(model()?.checkCancelView) }
+    public var applyFrame: NSRect? { enabledFrame(model()?.checkApplyView) }
+    public var editorRestored: Bool {
+        guard let model = model(), !model.confirmingUseForAll,
+              model.checkCancelView?.window == nil, model.checkApplyView?.window == nil else { return false }
+        return enabledFrame(model.checkTrackView) != nil && enabledFrame(model.checkGrainView) != nil
+            && enabledFrame(model.checkMenuView) != nil
+    }
     /// The screen point of a stored colour's handle centre.
     public func fieldPoint(x: Double, y: Double) -> NSPoint? {
         guard let frame = fieldFrame else { return nil }
@@ -515,7 +533,7 @@ public final class LookCheckProbe {
     public static func storedY(radius: Double) -> Double { LookEditorModel.storedY(radius: radius) }
     public static func colour(x: Double, y: Double) -> LookColor { LookEditorModel.color(x: x, y: y) }
     private func focusView(_ label: String) -> LookTrackProbeView? {
-        (label == "Transparency" ? model()?.checkTrackView : model()?.checkGrainView) as? LookTrackProbeView
+        label == "Transparency" ? model()?.checkTrackView : model()?.checkGrainView
     }
     public func focus(_ label: String) -> Bool {
         focusView(label)?.requestControlFocus() == true

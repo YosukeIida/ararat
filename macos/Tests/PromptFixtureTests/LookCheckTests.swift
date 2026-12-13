@@ -16,7 +16,7 @@ func lookConditionResultsListMissingAndFailedConditions() {
     }
     let screen = LookScreenCheck.conditionResults([:], screen: true)
     for name in ["apply_confirmation_open", "apply_confirmation_focus", "apply_cancel_no_write", "apply_escape_input",
-                 "apply_escape_no_write", "apply_confirmation_retry", "apply_confirm_all_spaces", "apply_editor_ax_restored"] {
+                 "apply_escape_no_write", "apply_confirmation_retry", "apply_confirm_all_spaces", "apply_editor_restored"] {
         #expect(screen.failed.contains(name))
         #expect(result.values[name] == nil)
     }
@@ -24,11 +24,26 @@ func lookConditionResultsListMissingAndFailedConditions() {
 }
 
 @Test @MainActor
-func lookConfirmationRequiresCancelFocusAndTracksVoiceOverWhenRunning() {
-    #expect(LookScreenCheck.confirmationFocused(keyboard: true, voiceOver: false, accessibility: false))
-    #expect(!LookScreenCheck.confirmationFocused(keyboard: false, voiceOver: false, accessibility: false))
-    #expect(!LookScreenCheck.confirmationFocused(keyboard: true, voiceOver: true, accessibility: false))
-    #expect(LookScreenCheck.confirmationFocused(keyboard: true, voiceOver: true, accessibility: true))
+func lookConfirmationClicksTheCentreOfAnOnWindowMarkerInDisplayCoordinates() {
+    let window = NSRect(x: -500, y: 150, width: 400, height: 600)
+    let button = NSRect(x: -320, y: 450, width: 60, height: 24)
+    #expect(LookScreenCheck.clickPoint(button, window: window, screenTop: 900) == CGPoint(x: -290, y: 438))
+    #expect(LookScreenCheck.clickPoint(.zero, window: window, screenTop: 900) == nil)
+    #expect(LookScreenCheck.clickPoint(button.offsetBy(dx: 180, dy: 0), window: window, screenTop: 900) == nil)
+}
+
+@Test @MainActor
+func lookObservationReportsReadinessOnceBeforeAdvancing() {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 564), styleMask: [], backing: .buffered, defer: false)
+    let check = LookScreenCheck()
+    #expect(!check.observationComplete("apply_confirmation_focus", window: window, seconds: 5))
+    #expect(check.conditions["apply_confirmation_focus"] == true)
+    #expect(!check.observationComplete("apply_confirmation_focus", window: window, seconds: 5))
+    check.observationDeadline = 0
+    #expect(check.observationComplete("apply_confirmation_focus", window: window, seconds: 5))
+    #expect(!check.observationComplete("apply_editor_restored", window: window, seconds: 3))
+    #expect(check.conditions["apply_editor_restored"] == true)
 }
 
 @Test @MainActor

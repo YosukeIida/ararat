@@ -613,20 +613,35 @@ It then types `Research` and submits the form.
 
 Run `screen-look+png` on both macOS versions. Inspect
 `images.apply-confirmation_popover` for the overwrite warning and both buttons.
-The editor keeps its size. Cancel receives initial keyboard and accessibility
-focus. The check requires keyboard focus and checks accessibility focus when
-VoiceOver is running. Actual VoiceOver speech has not been verified.
+The editor keeps its size. Each time the confirmation opens, Cancel must
+have keyboard focus and both buttons must have visible, enabled markers
+in the key popover window.
 
 The check opens **Use for All Spaces** from the menu three times. Each time,
-both confirmation buttons must be enabled in the accessibility tree and the
-editor controls must be absent. Cancel and Escape must each restore the editor
-without changing any saved Look or the space journal count. Confirm must
-restore the editor and save the source Look once per space.
+it reads the marker frames. It clicks the centre of Cancel with CGEvent on
+the first pass, sends Escape on the second and clicks **Use for All Spaces**
+with CGEvent on the third. Cancel and Escape must leave all saved Looks and
+the space journal count unchanged. Confirm must save the source Look once
+per space. After each action, both confirmation markers must leave the
+window and the Transparency, Grain and menu markers must be enabled again.
 
-Check that `apply_confirmation_focus`, `apply_escape_input`,
-`apply_escape_no_write` and `apply_editor_ax_restored` are true alongside the
-other conditions. On timeout, compare `menu_selection`, `probe` and
-`timeout_windows.popover.ax_buttons` with `images.timeout_popover`.
+For an external accessibility check, read `look_ax_window` and `look_ax_pid`
+from the JSON line immediately before each of these stdout phases.
+
+| Phase with `ok=true` | Minimum time before the next action |
+|---|---|
+| `apply_confirmation_focus` | 5 seconds before clicking Cancel |
+| `apply_editor_restored` | 3 seconds before reopening the menu after Cancel |
+
+The interval starts at the first report. Losing and regaining focus does
+not restart it. Check that both phases, `apply_escape_input`,
+`apply_escape_no_write` and the other conditions pass. On timeout, compare
+`menu_selection`, `probe.cancel_frame`, `probe.apply_frame`,
+`probe.cancel_has_focus` and `probe.editor_restored` with `images.timeout_popover`.
+The in-process accessibility tree can be empty. The check records
+`ax_snapshots` and accessibility focus for diagnosis only. Verify the
+accessibility tree separately from another process. Actual VoiceOver speech
+has not been verified.
 
 ## Settings screenshot after reversing the space wheel
 

@@ -23,10 +23,11 @@ final class LookEditorModel: ObservableObject {
     @Published private(set) var editing = false
     @Published private(set) var error: String?
     @Published private(set) var confirmingUseForAll = false
-    weak var checkTrackView: NSView?
-    weak var checkGrainView: NSView?
-    weak var checkMenuView: NSView?
+    weak var checkTrackView: LookTrackProbeView?
+    weak var checkGrainView: LookTrackProbeView?
+    weak var checkMenuView: LookTrackProbeView?
     weak var checkCancelView: LookTrackProbeView?
+    weak var checkApplyView: LookTrackProbeView?
     weak var checkFieldView: NSView?
     var checkTransparencyTag: String?
     var alignmentHaptic: () -> Void = { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
