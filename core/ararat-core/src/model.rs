@@ -154,8 +154,8 @@ pub struct Membership {
     pub previous_parent: Option<Id>,
 }
 
-// shortcut: `node` is a free string and nothing advances the clock yet; phase 8 gives each
-// device an id and ticks the clock on every local write.
+// shortcut: local `node` accepts any string, use a device ID type when local edits
+// start writing device IDs outside sync.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Hlc {
     pub millis: u64,
