@@ -38,6 +38,11 @@ enum ScreenViewTree {
         let root: Node
     }
 
+    static func captureFrame(window: NSWindow, overlay: NSWindow?) -> NSRect {
+        let bounds = overlay.map { window.frame.union($0.frame) } ?? window.frame
+        return bounds.intersection(window.screen?.frame ?? .zero).integral
+    }
+
     static func regionArguments(frame: NSRect, screenTop: CGFloat, path: String) -> [String] {
         let region = NSRect(x: frame.minX, y: screenTop - frame.maxY, width: frame.width, height: frame.height).integral
         return ["-x", "-R\(Int(region.minX)),\(Int(region.minY)),\(Int(region.width)),\(Int(region.height))", path]

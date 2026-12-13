@@ -4,7 +4,7 @@
 
 **作成日**　2026-12-13
 
-**状態**　2026-12-14に画面の仕様を決定した．基点`89872b77`ではSQ-6とSQ-7は未実装だった．
+**状態**　2026-12-14に画面の仕様を決定した．`develop`（`b545ea99`）にSQ-6とSQ-7を実装済みである．
 
 **対象**　U20のCの原画7枚と確認表を，現在のブラウザの操作と照合する．
 
@@ -134,7 +134,7 @@
 
 ## Screen decisions（画面の決定）
 
-2026-12-14にオーナーがdesignの推奨案を採用した．SQ-1〜SQ-5は現行どおりとする．Stage 1ではSQ-6とSQ-7の変更を描いた．以下の現行動作は基点`89872b77`での動作を指す．
+2026-12-14にオーナーがdesignの推奨案を採用した．SQ-1〜SQ-5は現行どおりとする．Stage 1ではSQ-6とSQ-7の変更を描いた．`b545ea99`では両方を実装した．
 
 | ID | 画面 | 決定 | 要件 |
 |---|---|---|---|
@@ -143,8 +143,8 @@
 | SQ-3 | [Inspect the connection › Internal page · capture tiles](mock/index.html#InternalPanel)<br>[Inspect the connection › File Panel](mock/index.html#FilePanel)<br>[Inspect the connection › Offline Panel](mock/index.html#OfflinePanel)<br>[Inspect the connection › Not Secure · red](mock/index.html#ErrorPanel) | 内部ページ，ファイル，読み込み失敗時も撮影ボタンを2個置く．各ページで撮影できるかは製品のVMで確認する．接続情報がなければ灰色のNo connection information，接続エラーなら赤のNot Secureを示す．ungoogledのパッチでSafe Browsingを除いているため，Dangerousは出ない． | FR-004，FR-005 |
 | SQ-4 | [Use page offers › One pin · 72 pt for host](mock/index.html#Offers)<br>[Use page offers › Two pins · overflow](mock/index.html#TwoOffers) | 左から固定した操作，パスワード，翻訳，Copy Link，サイト操作の順に置く．固定が1個なら72 pt残る．2個なら44 ptになるため両方を下に移す． | FR-002 |
 | SQ-5 | [Inspect the connection › HTTP · no warning glyph](mock/index.html#Http)<br>[Inspect the connection › Warning](mock/index.html#Warning) | 欄内の表示を保ち，フッターに黄の警告を出す． | FR-001 |
-| SQ-6 | [Track a transfer › Complete · unseen](mock/index.html#Finished)<br>[Track a transfer › Interrupted · unseen](mock/index.html#InterruptedDock)<br>[Track a transfer › Failed · unseen](mock/index.html#FailedDock)<br>[Track a transfer › Blocked · unseen](mock/index.html#BlockedDock) | 現行は実行中と一時停止中にリングを出す．未確認の完了，中断（再開可能な場合を含む），失敗，ブロックをLibraryの印で示し，一覧を開いたプロファイルの全窓で消す． | FR-006 |
-| SQ-7 | [Read the address › Secure · one permission](mock/index.html#Secure)<br>[Use pinned actions › Two overflow tiles · 199 pt](mock/index.html#OverflowTwo)<br>[Manage extensions › Install Notice](mock/index.html#InstallNotice)<br>[Manage extensions › Shortcut Notice](mock/index.html#ShortcutNotice) | 現行ではページから実行できるのは固定した操作だけで，Web Storeの管理方法の案内はWindowメニューのExtensionsを案内する．サイト操作に全拡張機能のグリッドを戻し，管理方法を示す場合（`show_how_to_manage()`が真）だけ案内先をサイト操作に変更する．キー割り当て済みなら従来のショートカット案内を保つ． | FR-002 |
+| SQ-6 | [Track a transfer › Complete · unseen](mock/index.html#Finished)<br>[Track a transfer › Interrupted · unseen](mock/index.html#InterruptedDock)<br>[Track a transfer › Failed · unseen](mock/index.html#FailedDock)<br>[Track a transfer › Blocked · unseen](mock/index.html#BlockedDock) | 未確認の完了，中断（再開可能な場合を含む），失敗，ブロックをLibraryの印で示し，一覧を開いたプロファイルの全窓で消す． | FR-006 |
+| SQ-7 | [Read the address › Secure · one permission](mock/index.html#Secure)<br>[Use pinned actions › Two overflow tiles · 199 pt](mock/index.html#OverflowTwo)<br>[Manage extensions › Install Notice](mock/index.html#InstallNotice)<br>[Manage extensions › Shortcut Notice](mock/index.html#ShortcutNotice) | サイト操作に全拡張機能のグリッドを表示し，管理方法を示す場合（`show_how_to_manage()`が真）だけ案内先をサイト操作に変更する．キー割り当て済みなら従来のショートカット案内を保つ． | FR-002 |
 
 ## 要件
 
@@ -173,7 +173,7 @@
 
 ## 前提
 
-[§7の決定](../../docs/architecture.md#7-macos-ui)と[確認表](../../docs/mock-parity.md#review-ledger)を基準にした．基点`89872b77`ではURL欄のメニュー，グリッド，Libraryの印は未実装だった．縦長の撮影と翻訳タイルは保留中で，広告ブロッカーは内蔵しない．作例は青緑のLookを使う．お気に入りは228 pt未満で2列，以上で4列とし，塗りを8%とした．時間経過，ホバー，入力，ドラッグはクリックで進める．モックでは権限シートの本文をクリックしてもEscと同じ動作になる．システムのシートとCの外の遷移先は例示である．
+[§7の決定](../../docs/architecture.md#7-macos-ui)と[確認表](../../docs/mock-parity.md#review-ledger)を基準にした．URL欄のメニューは未実装である．縦長の撮影と翻訳タイルは保留中で，広告ブロッカーは内蔵しない．作例は青緑のLookを使う．お気に入りは228 pt未満で2列，以上で4列とし，塗りを8%とした．時間経過，ホバー，入力，ドラッグはクリックで進める．モックでは権限シートの本文をクリックしてもEscと同じ動作になる．システムのシートとCの外の遷移先は例示である．
 
 ### U20からの変更点と例示の範囲
 

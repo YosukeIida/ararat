@@ -9,7 +9,7 @@ from html import escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from mock_tokens import (
-    DARK, FONT, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, R, RELOAD_WIDTH, RING,
+    DARK, FONT, LIBRARY, PAGE_RESERVE, RAIL, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, R, RELOAD_WIDTH, RING,
     TEAL, TILE, TOGGLE_WIDTH, TOKENS, UI, color, favorite_columns, metric,
 )
 from mock_components import (
@@ -33,8 +33,6 @@ RAIL_TILE_WIDTH = metric("archiveRailContentWidth") - 2*metric("libraryContentIn
 RAIL_TILE_HEIGHT = int(re.search(r"static let railTileHeight: CGFloat = (\d+)", (UI / "LibraryView.swift").read_text())[1])
 BUTTON = metric("libraryButtonSize")
 ENTRY = metric("archiveRowPitch")-metric("archiveRowGap")
-RAIL = int(metric("archiveRailContentWidth")+metric("archiveRailDividerWidth"))
-LIBRARY = RAIL + int(metric("archiveListWidth"))
 DOCK = int(metric("libraryButtonBottom")+BUTTON)
 FOOTER = DOCK + int(metric("libraryContentInset"))
 assert (LIBRARY, DOCK, FOOTER) == (417, 41, 53)
@@ -572,7 +570,7 @@ def prepare():
         s=menus[s]
     locked=state in menus or state in auto
     width=windows.get(s,1000)
-    w=min(LIBRARY,width-250) if s in libraries else widths.get(s,240)
+    w=min(LIBRARY,width-PAGE_RESERVE) if s in libraries else widths.get(s,240)
     dark=s.startswith(("Dark","Night"))
     drag_scene=s in drags or group in ("Drag a tab","Drop on a tile or space")
     empty=s.startswith("Empty") and s!="EmptyHistory" or s in ("Created","NightCreated","Unbound")
