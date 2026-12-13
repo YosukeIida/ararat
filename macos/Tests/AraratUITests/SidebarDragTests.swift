@@ -36,6 +36,24 @@ func favoriteDropUsesTheEmptyGridRoot() {
 }
 
 @Test @MainActor
+func favoriteDropUsesTheVisibleSlotsAcrossTheResizeBoundary() throws {
+    let dragged = dragRow("moving", "ts")
+    let favorites = (0..<3).map { dragRow("fav\($0)", "fs", UInt32($0)) }
+    let space = dragSpace(today: [dragged], favorites: favorites)
+    let snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: space.id, selectedId: nil, spaces: [space])
+    let sidebar = SidebarView(snapshot: snapshot)
+    for (width, secondColumnX, vacantSlotX, vacantSlotY) in [(227.0, 130.0, 130.0, 55.0), (228, 70, 185, 0)] {
+        sidebar.frame = NSRect(x: 0, y: 0, width: width, height: 720)
+        sidebar.layoutSubtreeIfNeeded()
+        sidebar.layoutSubtreeIfNeeded()
+        let geometry = try #require(sidebar.dragGeometry())
+        let y = geometry.favorites.minY + 10
+        #expect(resolveSidebarDrop(position: CGPoint(x: secondColumnX, y: y), geometry: geometry, dragged: dragged) == .favorites(container: "fs", index: 1))
+        #expect(resolveSidebarDrop(position: CGPoint(x: vacantSlotX, y: y + vacantSlotY), geometry: geometry, dragged: dragged) == .favorites(container: "fs", index: 3))
+    }
+}
+
+@Test @MainActor
 func numberedSpaceMoveAppendsToTheTargetFavorites() {
     let favorite = dragRow("moving", "fs")
     let source = dragSpace(favorites: [favorite])
@@ -63,7 +81,7 @@ func dropResolverCoversBoundariesFoldersFavoritesDockAndRefusals() throws {
     #expect(resolveSidebarDrop(position: CGPoint(x: 30, y: 303), geometry: g, dragged: a) == .insert(container: "folder", index: 1, lineY: 303, depth: 1))
     #expect(resolveSidebarDrop(position: CGPoint(x: 30, y: 385), geometry: g, dragged: a) == .insert(container: "ts", index: 0, lineY: 385, depth: 0))
     #expect(resolveSidebarDrop(position: CGPoint(x: 30, y: 426), geometry: g, dragged: a) == .insert(container: "ts", index: 1, lineY: 426, depth: 0))
-    for (x, index) in [(8.0, 0), (90, 1), (231, 2)] {
+    for (x, index) in [(8.0, 0), (70, 1), (132, 2), (231, 2)] {
         #expect(resolveSidebarDrop(position: CGPoint(x: x, y: 100), geometry: g, dragged: a) == .favorites(container: "fs", index: index))
     }
     #expect(resolveSidebarDrop(position: CGPoint(x: 50, y: 660), geometry: g, dragged: a) == .dock(space: "other", container: "tother", index: 0))
@@ -291,7 +309,7 @@ func inProcessDragsMapEveryTargetOnceAndKeepOtherRowsStill() throws {
         if target == 2 {
             let tiles = dragDescendants(sidebar).compactMap { $0 as? FavoriteTile }
             #expect(tiles.count == 2)
-            #expect(abs(tiles[0].frame.width - (224.0 - 16) / 3) < 1)
+            #expect(tiles.allSatisfy { abs($0.frame.width - 50) < 1 })
         }
         row.mouseUp(with: try dragEvent(.leftMouseUp, sidebar: sidebar, position: point))
         row.mouseUp(with: try dragEvent(.leftMouseUp, sidebar: sidebar, position: point))

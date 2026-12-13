@@ -40,7 +40,7 @@ notes = {
     "Wide":"SQ-1 · The 240 pt reference width. Drag the edge to resize.",
     "Max":"SQ-2 · Keep the first control at x 80 pt and More 4 pt from the right.",
     "More":"SQ-2 · Keep the current 4 pt radius on the pressed button.",
-    "W178":"SQ-3 · Two 77 pt tiles per row at 178 pt. The app still shows three columns.",
+    "W178":"SQ-3 · At 178 pt, the sidebar shows two 77 pt tiles per row.",
     "Three":"SQ-3 · Three 50 pt tiles. The fourth slot stays empty.",
     "One":"SQ-3 · One 74.5 pt tile in the first of two slots.",
     "Empty":"SQ-4 · An empty grid leaves just 8 pt below the field.",

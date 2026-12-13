@@ -16,7 +16,7 @@ macOS 15以降のデスクトップアプリはSwift 6のツールとAppKitを�
 
 [mock_tokens.py](../mock_tokens.py)はSwiftと`mock-values.json`を読み，共通のトークンを定義する．[mock_components.py](../mock_components.py)は行，タイル，ヘッダーのボタンを描画する．[gen.py](mock/gen.py)はサイドバーの状態，遷移，部品シートを定義する．
 
-製品に反映する際は，`macos/Sources/AraratUI/SidebarDrag.swift`の挿入先判定と`SidebarView.swift`の全配置処理で同じ幅の規則を使う．端数の行と228ptの境界を一緒に検査する．
+サイドバーの配置とドロップ先の判定は，`SidebarDragMetrics.favoriteColumns`の幅の規則を共有する．製品テストは空き枠がある行と幅228ptの境界を確認する．
 
 ## 制約の確認
 

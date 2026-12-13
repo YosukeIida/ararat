@@ -370,6 +370,13 @@ VM の exit 検査で `screen-ext-actions+png@windows,urlfield-one,urlfield-two`
 ゲストは新規プロファイルを使い，`X=$HOME/fixtures/test_extensions` として
 `--ararat-screen=ext-actions` と `--load-extension=$X/windows,$X/urlfield-one,$X/urlfield-two` を渡す．
 
+`screen-ext-actions+png.out` で `conditions.capture_grid_popup` が真であることを確認する．
+`details.grid-popup` の `popup_pt` と `capture_pt` はポップアップと撮影範囲の画面座標を pt で示す．
+`contained` と `painted` はともに真でなければならない．検査は PNG 内のポップアップの左半分で青緑，右半分で紫を上下2点ずつ照合する．
+`images.grid-popup` が指す最後の画像で「Ararat extension popup」が読めることを確認する．
+`images.site-controls-grid` では接続情報の末尾が省略され，「All Site Settings…」との間に 8 pt の余白があることを確認する．
+Site controls の検査では `internal_footer` でこの間隔を確認する．
+
 `screen-ext-actions+png.out` で `conditions.capture_two_overflow` と
 `details.two-overflow.visible` がともに true であることを確認する．
 `images.two-overflow` と同じ UUID の `ext-actions-two-overflow` の PNG と JSON を開く．

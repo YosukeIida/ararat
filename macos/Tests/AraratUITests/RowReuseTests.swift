@@ -28,7 +28,7 @@ func favoriteKeepsFocusWhenChangingRowsDuringResize() throws {
     let favorites = ["a", "b", "c", "d"].map { id in
         Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: id, title: id, url: nil, depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
     }
-    let sidebar = laidOutSidebar(reuseSnapshot(pinned: [], favorites: favorites), width: 200)
+    let sidebar = laidOutSidebar(reuseSnapshot(pinned: [], favorites: favorites), width: 227)
     let window = NSWindow(contentRect: sidebar.bounds, styleMask: [], backing: .buffered, defer: false)
     window.contentView = sidebar
     defer { window.contentView = nil }
@@ -39,7 +39,7 @@ func favoriteKeepsFocusWhenChangingRowsDuringResize() throws {
 
     let fourth = try tile("d")
     try #require(window.makeFirstResponder(fourth))
-    for (width, columns) in [(200, 3), (300, 4), (200, 3)] {
+    for (width, columns) in [(227, 2), (228, 4), (227, 2)] {
         sidebar.frame.size.width = CGFloat(width)
         sidebar.layoutSubtreeIfNeeded()
         let first = try tile("a")

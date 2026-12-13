@@ -204,7 +204,7 @@ extension Runtime {
             check.mark("popover_geometry", size.width == 262 && isGrid(size.height)
                        && frames.count == 2 && frames[0].minX == 16 && frames[0].minY == 16
                        && frames[1].maxX == size.width - 16 && frames[1].minX - frames[0].maxX == 8
-                       && sections.count == 2 && sections[1].minY - sections[0].maxY == 16)
+                       && sections.count == (extensionItems.isEmpty ? 2 : 3) && sections[1].minY - sections[0].maxY == 16)
             check.mark("initial_permission_rows", types == [SitePermissionKind.autoPictureInPicture.rawValue])
             // P4: the footer is the security pill and the All Site Settings… link.
             check.mark("footer_pill", controls.checkFooterTitle == "Secure" && controls.checkFooterEnabled
@@ -414,7 +414,9 @@ extension Runtime {
             // draws no such state, so this is ours (listed as a board difference).
             check.mark("internal_footer", controls.checkFooterTitle == "No connection information"
                        && controls.checkPillStyle == .neutral && !controls.checkFooterEnabled
-                       && !controls.checkAllSiteSettingsTitle.isEmpty)
+                       && controls.checkAllSiteSettingsTitle == "All Site Settings…"
+                       && controls.checkFooterFrame.width > 0
+                       && controls.checkAllSiteSettingsFrame.minX - controls.checkFooterFrame.maxX >= 8)
             controls.close()
             guard let ports = fixturePorts() else { wait("region cancel fixture"); return }
             host.checkNavigate("https://127.0.0.1:\(ports.secure)/site", disposition: "current")

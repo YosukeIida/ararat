@@ -41,6 +41,10 @@ func siteControlsActionRowIsOneRowOfIconButtonsWithTooltips() {
 func siteControlsPillFollowsThePagesVerdict() {
     _ = NSApplication.shared
     let neutral = SiteControlsContent(model: siteState(security: "none"), includesFullPage: true)
+    neutral.frame = NSRect(x: 0, y: 0, width: SiteControlsContent.width, height: 300)
+    neutral.layoutSubtreeIfNeeded()
+    #expect(neutral.allSiteSettingsFrame.minX - neutral.footerFrame.maxX == 8)
+    #expect(neutral.footerFrame.width > 0)
     #expect(neutral.footerTitle == "No connection information")
     #expect(neutral.pillStyle == .neutral)
     #expect(!neutral.footerEnabled)
@@ -67,4 +71,73 @@ func siteControlsActionRowHoldsOneTileWhenTheFullPageRowIsOff() {
     content.layoutSubtreeIfNeeded()
     #expect(content.actionTitles == ["Screenshot a region"])
     #expect(content.checkActionRow.sameRow && content.checkActionRow.iconOnly)
+}
+
+@Test @MainActor
+func siteControlsExplainsWhyExtensionsCannotRunOnInternalPages() throws {
+    _ = NSApplication.shared
+    let state = try #require(SiteState(["document": "chrome://settings/", "origin": "chrome://settings", "internal": true]))
+    let content = SiteControlsContent(model: siteState(security: "secure"), includesFullPage: true)
+    content.updateExtensions([try #require(ExtensionActionItem(["id": "fern", "enabled": true]))])
+    content.rebuild(model: state)
+    @MainActor func descendants(_ view: NSView) -> [NSView] {
+        view.subviews + view.subviews.flatMap { descendants($0) }
+    }
+    let views = descendants(content)
+    let labels = views.compactMap { ($0 as? NSTextField)?.stringValue }
+    #expect(labels.contains("Extensions cannot run on Ararat pages."))
+    #expect(!views.contains { $0 is ExtensionActionButton })
+    content.rebuild(model: siteState(security: "secure"))
+    #expect(descendants(content).contains { $0 is ExtensionActionButton })
+}
+
+@Test @MainActor
+func siteControlsListsAllActionsAfterPermissionsAndUpdatesInPlace() throws {
+    _ = NSApplication.shared
+    let state = try #require(SiteState(["document": "https://example.org/", "origin": "https://example.org",
+                                       "permissions": [["type": "geolocation"]]]))
+    let content = SiteControlsContent(model: state, includesFullPage: true)
+    var items = (0..<6).map { ExtensionActionItem(["id": String($0), "enabled": $0 != 4, "pinned": $0 == 0])! }
+    content.updateExtensions(items)
+    content.setFrameSize(content.preferredSize)
+    content.layoutSubtreeIfNeeded()
+    let grid = content.extensionGrid
+    let sections = content.sectionFrames
+    try #require(sections.count == 3)
+    #expect(sections[2].minY - sections[1].maxY == 16)
+    #expect(sections[2].contains(content.convert(grid.bounds, from: grid)))
+    let first = try #require(grid.checkButton("0"))
+    #expect(first.frame == NSRect(x: 0, y: 0, width: 40, height: 40))
+    #expect(first.layer?.cornerRadius == 8)
+    #expect(grid.checkButton("4")?.frame.maxX == 230)
+    #expect(grid.checkButton("4")?.isEnabled == false)
+    let last = try #require(grid.checkButton("5"))
+    #expect(last.frame == NSRect(x: 0, y: 48, width: 40, height: 40))
+    var opened = ""
+    grid.onOpen = { item, _ in opened = item.id }
+    last.performClick(nil)
+    #expect(opened == "5")
+    items[5].badgeText = "3"
+    items[5].pinned = true
+    content.updateExtensions([items[5]])
+    #expect(grid.checkButton("0") == nil)
+    #expect(grid.checkButton("5")?.accessibilityValue() as? String == "Badge 3")
+    #expect(grid.checkButton("5")?.item.pinned == true)
+    content.updateExtensions([])
+    #expect(content.sectionFrames.count == 2)
+}
+
+@Test @MainActor
+func siteControlsScrollsToTheLastAction() throws {
+    _ = NSApplication.shared
+    let content = SiteControlsContent(model: siteState(security: "secure"), includesFullPage: true)
+    content.updateExtensions((0..<31).map { ExtensionActionItem(["id": String($0), "enabled": true])! })
+    content.setFrameSize(content.preferredSize)
+    content.layoutSubtreeIfNeeded()
+    let grid = content.extensionGrid
+    let last = try #require(grid.checkButton("30"))
+    #expect(grid.visibleRect.height == 184)
+    #expect(!grid.visibleRect.intersects(last.frame))
+    grid.scrollToVisible(last.frame)
+    #expect(grid.visibleRect.contains(last.frame))
 }
