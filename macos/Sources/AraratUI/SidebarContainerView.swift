@@ -10,15 +10,45 @@ private final class ToastView: NSView {
 }
 
 @MainActor
+public enum ToastPresentation {
+    public static let linkCopied = "Link copied"
+    public static let height: CGFloat = 40
+    private static let linkIconSize: CGFloat = 14
+    private static let linkIconGap: CGFloat = 8
+    public static let linkIconSpace = linkIconSize + linkIconGap
+
+    public static func addLinkIcon(to toast: NSView, beside label: NSTextField) -> NSImageView {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: linkIconSize, weight: .regular))
+        icon.contentTintColor = .white
+        icon.setAccessibilityHidden(true)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        toast.addSubview(icon)
+        NSLayoutConstraint.activate([
+            icon.trailingAnchor.constraint(equalTo: label.leadingAnchor, constant: -linkIconGap),
+            icon.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: linkIconSize),
+            icon.heightAnchor.constraint(equalToConstant: linkIconSize),
+        ])
+        return icon
+    }
+
+    public static func announce(_ message: String, from toast: NSView, checking: ((String) -> Void)?) {
+        checking?(message)
+        NSAccessibility.post(element: toast, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
+}
+
+@MainActor
 public final class SidebarContainerView: NSView {
     private let sidebar: SidebarView
     private let page: NSView
     private let emptyPageHints = EmptyPageHints()
     private let toast = ToastView()
-    private let toastLabel = NSTextField(labelWithString: "Link copied")
-    let toastIcon = NSImageView()
-    private static let toastIconSize: CGFloat = 14
-    private static let toastIconGap: CGFloat = 8
+    private let toastLabel = NSTextField(labelWithString: ToastPresentation.linkCopied)
+    private(set) lazy var toastIcon = ToastPresentation.addLinkIcon(to: toast, beside: toastLabel)
     private let toastUndo = NSButton(title: "Undo", target: nil, action: nil)
     private var toastAction: (() -> Void)?
     private var toastLabelLeading: NSLayoutConstraint!
@@ -292,22 +322,12 @@ public final class SidebarContainerView: NSView {
         toastLabel.textColor = .white
         toastLabel.translatesAutoresizingMaskIntoConstraints = false
         toast.addSubview(toastLabel)
-        toastIcon.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: Self.toastIconSize, weight: .regular))
-        toastIcon.contentTintColor = .white
-        toastIcon.setAccessibilityHidden(true)
         toastIcon.isHidden = true
-        toastIcon.translatesAutoresizingMaskIntoConstraints = false
-        toast.addSubview(toastIcon)
         toastLabelLeading = toastLabel.leadingAnchor.constraint(equalTo: toast.leadingAnchor, constant: 16)
         toastLabelCenter = toastLabel.centerXAnchor.constraint(equalTo: toast.centerXAnchor)
         NSLayoutConstraint.activate([
             toastLabelCenter,
             toastLabel.centerYAnchor.constraint(equalTo: toast.centerYAnchor),
-            toastIcon.trailingAnchor.constraint(equalTo: toastLabel.leadingAnchor, constant: -Self.toastIconGap),
-            toastIcon.centerYAnchor.constraint(equalTo: toastLabel.centerYAnchor),
-            toastIcon.widthAnchor.constraint(equalToConstant: Self.toastIconSize),
-            toastIcon.heightAnchor.constraint(equalToConstant: Self.toastIconSize),
         ])
         toastUndo.translatesAutoresizingMaskIntoConstraints = false
         toastUndo.bezelStyle = .inline
@@ -498,7 +518,7 @@ public final class SidebarContainerView: NSView {
     }
 
     public func showLinkCopied() {
-        showToast("Link copied", seconds: 2, action: nil, showsLinkIcon: true)
+        showToast(ToastPresentation.linkCopied, seconds: 2, action: nil, showsLinkIcon: true)
     }
 
     /// U26e pass 4: the same host for one more message ("Screenshot copied"), without Undo.
@@ -540,7 +560,7 @@ public final class SidebarContainerView: NSView {
         toastAction = action
         toastLabel.stringValue = message
         toastIcon.isHidden = !showsLinkIcon
-        toastLabelCenter.constant = showsLinkIcon ? (Self.toastIconSize + Self.toastIconGap) / 2 : 0
+        toastLabelCenter.constant = showsLinkIcon ? ToastPresentation.linkIconSpace / 2 : 0
         toastUndo.isHidden = action == nil
         NSLayoutConstraint.deactivate(toastUndoConstraints)
         toastLabelCenter.isActive = action == nil
@@ -561,8 +581,7 @@ public final class SidebarContainerView: NSView {
             }
         }
         let announcement = action == nil ? message : "\(message). Undo available."
-        checkToastAnnouncement?(announcement)
-        NSAccessibility.post(element: toast, notification: .announcementRequested, userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        ToastPresentation.announce(announcement, from: toast, checking: checkToastAnnouncement)
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, self.toastGeneration == generation else { return }
             self.toastAction = nil
@@ -584,9 +603,10 @@ public final class SidebarContainerView: NSView {
         // on the 8 pt grid, with the Undo button's extra room when it is shown.
         let text = toastLabel.fittingSize.width
         let minimum: CGFloat = toastUndo.isHidden ? 144 : 200
-        let extra: CGFloat = toastUndo.isHidden ? 32 + (toastIcon.isHidden ? 0 : Self.toastIconSize + Self.toastIconGap) : 88
+        let extra: CGFloat = toastUndo.isHidden ? 32 + (toastIcon.isHidden ? 0 : ToastPresentation.linkIconSpace) : 88
         let width = max(minimum, ceil((text + extra) / 8) * 8)
-        toast.frame = NSRect(x: page.frame.midX - width / 2, y: page.frame.maxY - 56, width: width, height: 40)
+        toast.frame = NSRect(x: page.frame.midX - width / 2, y: page.frame.maxY - ToastPresentation.height - 16,
+                            width: width, height: ToastPresentation.height)
     }
 
     override public func layout() {
