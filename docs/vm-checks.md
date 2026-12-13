@@ -609,6 +609,24 @@ copy leaves it visible and whether it looks dimmer. The window capture
 omits the cursor. The sample cannot establish the badge's appearance,
 and `drop_duration` checks the configured duration only.
 
+## History banner during and after a retry
+
+On macOS 27 and 26.4, run
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . exit 'screen-toasts+png'`.
+The guest uses `--ararat-screen=toasts`. The check simulates History purge
+failures and holds both completion callbacks after **Try Again**.
+
+1. Compare `toasts-banner-retrying` with `toasts-banner` in the PNGs and
+   matching JSON files. Before the retry capture, the check verifies that
+   both purges are pending and both windows for the profile show the warning.
+   The PNG shows the original window. Its banner keeps **Try Again**.
+2. Check that the banner disappears in `toasts-retry-success`. The check
+   returns success for both requests and waits for an empty queue and
+   hidden banners in both windows before capture.
+3. In `screen-toasts+png.out`, verify that `failed_conditions` is empty and
+   `conditions` reports `capture_banner_retrying`, `retry_clears`, and
+   `capture_retry_success` as true.
+
 ## Downloads row spacing and status in the Library
 
 Run `screen-downloads+png` in the VM exit suite. The guest runs
