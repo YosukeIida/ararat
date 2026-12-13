@@ -128,3 +128,46 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     try await waitFor { storeError.stage != .checkingImport }
     #expect(storeError.stage == .importUnavailable("workspace is not open"))
 }
+
+@Test @MainActor
+func retryingTheDoneScreenshotReopensTheHiddenReportOnlyOnce() throws {
+    _ = NSApplication.shared
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let runtime = Runtime()
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    runtime.quitPath = path
+    let setter = FakeDefaultBrowserSetter()
+    runtime.onboardingDefaultBrowser = setter
+    let check = OnboardingCheckState()
+    check.realDefaultBefore = runtime.onboardingDefaultHandler()
+    check.values["setter_called"] = setter.calls == 0
+    runtime.onboardingCheck = check
+    let model = OnboardingModel(storePath: path, data: OnboardingFixtures.showcaseWithPasswords,
+                                detector: ArcImportDetector(installed: true), defaultBrowser: setter,
+                                schedule: { $0() })
+    runtime.onboardingWindow = OnboardingWindowController(model: model)
+    model.advance()
+    model.setAsDefault()
+    try #require(model.stage == .done)
+    runtime.browserCheckPhase = 7
+    var opens = 0
+    var shots: [String] = []
+    for _ in 0..<3 where shots.count < 2 {
+        runtime.onboardingCheckTick(screen: true, reopen: { _ in
+            opens += 1
+            return opens == 1
+        }, screenshot: { _, name in
+            shots.append(name)
+            return shots.count == 1 ? nil : "done.png"
+        })
+    }
+    #expect(opens == 1)
+    #expect(shots == ["onboarding-done", "onboarding-done"])
+    #expect(check.images["done"] == "done.png")
+    #expect(check.values["hidden_done_reopen"] == true)
+    #expect(check.values["default_request_once"] == true)
+    #expect(check.values["setter_called"] == true)
+    #expect(setter.calls == 1)
+}

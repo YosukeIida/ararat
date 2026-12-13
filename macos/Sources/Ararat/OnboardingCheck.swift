@@ -85,6 +85,16 @@ extension Runtime {
     }
 
     func onboardingCheckTick(_ host: any ARWindowHostAPI, screen: Bool) {
+        onboardingCheckTick(screen: screen, reopen: { probe in
+            self.openOnboarding()
+            return probe.isVisible
+        }, screenshot: { window, name in
+            self.promptScreenScreenshot(window, name: name, withoutShadow: true)
+        })
+    }
+
+    func onboardingCheckTick(screen: Bool, reopen: (OnboardingCheckProbe) -> Bool,
+                             screenshot: (NSWindow, String) -> String?) {
         if onboardingCheck == nil { onboardingCheck = OnboardingCheckState() }
         guard let check = onboardingCheck, !check.capturing else { return }
         let owner = root ?? self
@@ -99,7 +109,7 @@ extension Runtime {
             guard let target = owner.onboardingWindow?.window else { wait("capture \(name): no window"); return false }
             check.capturing = true
             defer { check.capturing = false }
-            guard let path = promptScreenScreenshot(target, name: "onboarding-\(name)", withoutShadow: true) else {
+            guard let path = screenshot(target, "onboarding-\(name)") else {
                 wait("capture \(name)")
                 return false
             }
@@ -213,8 +223,8 @@ extension Runtime {
             let held = owner.onboardingWindow
             held?.window?.performClose(nil)
             let hidden = !probe.isVisible
-            openOnboarding()
-            mark("hidden_progress_reopen", hidden && probe.isVisible && probe.stage == .progress && owner.onboardingWindow === held)
+            let visible = reopen(probe)
+            mark("hidden_progress_reopen", hidden && visible && probe.stage == .progress && owner.onboardingWindow === held)
             held?.window?.performClose(nil)
             owner.releaseHeldOnboardingImport()
             browserCheckPhase = 7
@@ -222,8 +232,8 @@ extension Runtime {
             guard let probe = probe(), let model = owner.onboardingWindow?.model else { wait("done model"); return }
             guard probe.stage == .done else { wait("done"); return }
             let hidden = !probe.isVisible
-            openOnboarding()
-            mark("hidden_done_reopen", hidden && probe.isVisible && owner.onboardingWindow?.model === model)
+            let visible = reopen(probe)
+            mark("hidden_done_reopen", hidden && visible && owner.onboardingWindow?.model === model)
             mark("default_request_once", model.defaultBrowserCalls == 1 && owner.onboardingDefaultBrowser?.calls == 1)
             mark("setter_called", check.values["setter_called"] == true && model.defaultBrowserCalls == 1
                  && owner.onboardingDefaultBrowser?.calls == 1)
@@ -256,10 +266,13 @@ extension Runtime {
             check.details["summary"] = probe.summaryLine
             check.details["lines"] = texts
             check.details["store_titles"] = titles.sorted()
+            browserCheckPhase = 16
+        case 16:
+            guard let probe = probe(), probe.stage == .done else { wait("done"); return }
             guard capture("done") else { wait("capture done"); return }
             // The malformed sidebar must stop on the import step.
-            model.data = OnboardingFixtures.malformedSidebar
-            walkToImportCheckThroughTheWindow(model, probe: probe)
+            probe.model.data = OnboardingFixtures.malformedSidebar
+            walkToImportCheckThroughTheWindow(probe.model, probe: probe)
             browserCheckPhase = 8
         case 8:
             guard let probe = probe(), let model = owner.onboardingWindow?.model else { wait("error model"); return }
