@@ -5972,8 +5972,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         let visible = find.window === host.window() && find.subviews.contains {
           $0 is NSProgressIndicator && !$0.isHiddenOrHasHiddenAncestor
         }
-        return .init(request: find.field.stringValue == FindPendingCheck.query ? find.requestID : 0,
-                     final: find.finalUpdate, spinning: visible)
+        return .init(request: find.requestID, textMatched: find.field.stringValue == FindPendingCheck.query,
+                     final: find.finalUpdate, matches: find.matches, spinning: visible)
       }, capture: { screenshot("find-pending") }) {
         finishBrowserCheck(ok: true, values: result)
       }
