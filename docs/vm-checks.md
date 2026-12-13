@@ -827,19 +827,26 @@ the first request must log `appkit_terminate origin=other`, then
 Swift records `quit local sparkle` when it sees no quit Apple event and
 applies the Sparkle bypass. These records do not identify the sender.
 
-The probe checks the same tab's `liveId` and the need to fire page close
-events before restart and after each Stay. During the dialog that check
-can return false. The probe requires one enabled Return button and one enabled Esc
-button. It clicks Esc while Chromium
-is quitting and closing all windows. It requires `quit_appkit_cancelled`
-and recovery before sending Cmd+Q.
+The probe checks the same host, tab and `liveId` throughout the attempt.
+It checks that the page needs to fire close events before restart and
+after each Stay. That check can return false while the dialog is open.
+While Chromium is quitting and closing all windows, the probe looks
+for a visible modal window separate from the host, with no quit
+confirmation pending. It requires exactly two visible, enabled buttons
+in the English guest, **Leave** (Return) and **Cancel** (Esc). It clicks
+**Cancel** and requires `quit_appkit_cancelled` and recovery before Cmd+Q.
+If it stalls, check the last `gate`, window numbers and button details
+in `browser.log`. The key-window flag is diagnostic only.
 
-During synthetic Cmd+Q dispatch, the probe watches the Quit menu item.
-For `cmd-q menu`, the Quit action must start and AppKit must log
-`appkit_terminate origin=menu` once. The probe infers `cmd-q chromium`
-from a synchronous quit callback without a Quit menu action or an
-AppKit termination record. A second `appkit_terminate origin=other`,
-missing, repeated or out-of-order events leave the result unknown.
+The probe watches the same Quit item until the synchronous quit callback
+during synthetic Cmd+Q. Chromium can briefly highlight that item by
+substituting `cr_executeDummyCommand:`. The probe infers the Chromium
+route (`cmd-q chromium flash didSend`) only from that action's start
+and completion in order, with no second `appkit_terminate`.
+For `cmd-q menu terminate`, the callback must occur inside `terminate:`
+and the engine must log `appkit_terminate origin=menu` once.
+A repeated `appkit_terminate origin=other`, an unknown action, mixed
+routes or missing, repeated or reordered notifications are inconclusive.
 Read the result at the moment Ararat handles Cmd+Q.
 
 - `shown` means the fixture saw the quit panel and cancelled it.

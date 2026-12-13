@@ -1,4 +1,6 @@
 def stay_result(events, lifecycle)
+  pids = lifecycle.grep(/\[net\.iodine2\.ararat:lifecycle\]/).map { |line| line[/Ararat\[(\d+):/, 1] }.uniq
+  return if pids.include?(nil) || pids.size > 1
   log = lifecycle.map { |line| line.split("[net.iodine2.ararat:lifecycle] ", 2).last }
                  .grep(/\A(?:sparkle_vm|appkit_terminate|quit_|shutdown_signal)/)
   request = ["sparkle_vm will-relaunch", "appkit_terminate origin=other",
@@ -14,8 +16,8 @@ def stay_result(events, lifecycle)
     return unless cycle.match?(/\Acycle-finished (ok|\S+ -?\d+)\z/)
   end
   path = steps[6]
-  return unless ["cmd-q menu", "cmd-q chromium"].include?(path)
-  return if path == "cmd-q menu" && log.shift != "appkit_terminate origin=menu"
+  return unless ["cmd-q menu terminate", "cmd-q chromium flash didSend"].include?(path)
+  return if path == "cmd-q menu terminate" && log.shift != "appkit_terminate origin=menu"
   return unless log.shift == "sparkle_vm #{path}"
   prefix = ["armed", "will-relaunch", "quit local sparkle", "stay", "survived", "cmd-q", path]
   case steps
@@ -46,5 +48,6 @@ if $PROGRAM_NAME == __FILE__
   puts lifecycle.grep(/appkit_terminate|quit_|sparkle_vm/)
   result = stay_result(events, lifecycle) or abort "Inconclusive Stay sequence or termination origin"
   puts "First request origin=other (sender unknown)"
+  puts events.include?("cmd-q chromium flash didSend") ? "Cmd+Q route: Chromium (inferred from flash)" : "Cmd+Q route: menu"
   puts "Observed Cmd+Q confirmation: #{result}"
 end

@@ -37,14 +37,14 @@ Dir.mktmpdir do |feed|
 end
 
 require_relative "vm-update-stay"
-prefix = ["armed", "will-relaunch", "quit local sparkle", "stay", "survived", "cmd-q", "cmd-q chromium"]
+prefix = ["armed", "will-relaunch", "quit local sparkle", "stay", "survived", "cmd-q", "cmd-q chromium flash didSend"]
 shown = prefix + ["quit local user", "dispatched", "panel", "cancelled", "alive"]
 bypassed = prefix + ["quit local sparkle", "dispatched", "stay", "alive"]
 accepted = "quit_termination_accepted quit_armed=0 browsers=1 activation_policy=0 app_controller_keep_alive=1"
 cancelled = "quit_appkit_cancelled quit_armed=1 browsers=1 activation_policy=0 app_controller_keep_alive=1"
 bypass = "quit_confirmation origin=sparkle outcome=bypassed"
 request = ["sparkle_vm will-relaunch", "appkit_terminate origin=other", bypass, accepted, cancelled,
-           "sparkle_vm cmd-q", "sparkle_vm cmd-q chromium"]
+           "sparkle_vm cmd-q", "sparkle_vm cmd-q chromium flash didSend"]
 panel = request + ["quit_confirmation origin=other outcome=deferred", "sparkle_vm dispatched",
                    "quit_confirmation origin=other outcome=cancelled", "sparkle_vm alive"]
 second = request + [bypass, accepted, "sparkle_vm dispatched", cancelled, "sparkle_vm alive"]
@@ -60,14 +60,16 @@ raise if stay_result(shown.dup.insert(4, "cycle-finished unknown"), panel)
 raise unless stay_result(bypassed, second) == "bypassed"
 raise if stay_result(shown, second) || stay_result(bypassed, panel)
 [[shown, panel], [bypassed, second]].each do |events, log|
-  menu = events.map { |line| line.sub("cmd-q chromium", "cmd-q menu") }
-  via_menu = log.map { |line| line.sub("cmd-q chromium", "cmd-q menu") }.insert(6, "appkit_terminate origin=menu")
+  menu = events.map { |line| line.sub("cmd-q chromium flash didSend", "cmd-q menu terminate") }
+  via_menu = log.map { |line| line.sub("cmd-q chromium flash didSend", "cmd-q menu terminate") }.insert(6, "appkit_terminate origin=menu")
   raise if stay_result(menu, log) || stay_result(events, via_menu)
   raise if stay_result(events, log.dup.insert(6, via_menu[6]))
   raise if stay_result(menu, via_menu.dup.tap { |lines| lines.delete_at(6) })
   [[events, log], [menu, via_menu]].each do |steps, records|
-    raise unless stay_result(steps, records.map { |line| "Ararat[1050:1] [net.iodine2.ararat:lifecycle] #{line}" }) ==
-      (events == shown ? "shown" : "bypassed")
+    tagged = records.map { |line| "Ararat[1050:1] [net.iodine2.ararat:lifecycle] #{line}" }
+    raise unless stay_result(steps, tagged) == (events == shown ? "shown" : "bypassed")
+    tagged[6].sub!("1050:", "1051:")
+    raise if stay_result(steps, tagged)
     raise if stay_result(steps, records.dup.insert(6, log[1]))
     raise if stay_result(steps, records.dup.tap { |lines| lines[6] = log[1] })
     raise if stay_result(steps, records.dup.tap { |lines| lines[1] = via_menu[6] })
@@ -87,4 +89,13 @@ raise if stay_result(shown, second) || stay_result(bypassed, panel)
       end
     end
   end
+end
+["chromium", "chromium flash", "chromium didSend flash", "chromium flash didSend flash",
+ "menu flash didSend", "menu terminate didSend", "menu terminate terminate", "unknown"].each do |path|
+  events = shown.dup
+  events[6] = "cmd-q #{path}"
+  log = panel.dup
+  log[6] = "sparkle_vm #{events[6]}"
+  log.insert(6, "appkit_terminate origin=menu") if path.start_with?("menu")
+  raise if stay_result(events, log)
 end

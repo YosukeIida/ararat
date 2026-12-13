@@ -16,14 +16,30 @@ enum SparkleVM {
 
     @MainActor private final class QuitDispatch: NSObject {
         let item: NSMenuItem
-        var menu = false
+        var actions: [String] = []
 
         init(_ item: NSMenuItem) { self.item = item }
 
-        @objc func willSend(_ notification: Notification) {
-            guard !menu, let sender = notification.userInfo?["MenuItem"] as? NSMenuItem,
-                  sender === item else { record("failed"); return }
-            menu = true
+        @objc func observe(_ notification: Notification) {
+            guard let sender = notification.userInfo?["MenuItem"] as? NSMenuItem,
+                  sender === item else { actions.append("unknown"); return }
+            if notification.name == NSMenu.didSendActionNotification {
+                actions.append(sender.action == NSSelectorFromString("cr_executeDummyCommand:") ? "didSend" : "unknown")
+            } else if sender.action == #selector(NSApplication.terminate(_:)) {
+                actions.append("terminate")
+            } else if sender.action == NSSelectorFromString("cr_executeDummyCommand:") {
+                actions.append("flash")
+            } else {
+                actions.append("unknown")
+            }
+        }
+
+        var path: String {
+            switch actions {
+            case ["flash", "didSend"]: return "cmd-q chromium flash didSend"
+            case ["terminate"]: return "cmd-q menu terminate"
+            default: return "cmd-q unknown"
+            }
         }
     }
 
@@ -33,14 +49,15 @@ enum SparkleVM {
         guard stay else { return }
         if event.hasPrefix("quit ") {
             if let dispatch {
-                trace(dispatch.menu ? "cmd-q menu" : "cmd-q chromium")
+                NotificationCenter.default.removeObserver(dispatch)
+                trace(dispatch.path)
             }
             let expected = events.contains("cmd-q\n") ? 1 : 0
             if events.split(separator: "\n").filter({ $0.hasPrefix("quit ") }).count != expected {
                 record("failed")
             }
         }
-        if ["will-relaunch", "cmd-q", "cmd-q menu", "cmd-q chromium", "dispatched", "alive"].contains(event) {
+        if event.hasPrefix("cmd-q") || ["will-relaunch", "dispatched", "alive"].contains(event) {
             lifecycleLog.notice("sparkle_vm \(event, privacy: .public)")
         }
         events += "\(event)\n"
@@ -54,6 +71,7 @@ enum SparkleVM {
         adapter.openCommandURL(url, expectedSpace: space, profile: host.profileDirectory())
         enum Phase { case loading, arming, installer, recovering, manual, settled }
         var phase = Phase.loading
+        var original: (any ARTabAPI)?
         var live = ""
         let deadline = ProcessInfo.processInfo.systemUptime + 150
         var previous = ""
@@ -63,28 +81,38 @@ enum SparkleVM {
             let closing = host.isClosingAll()
             let tabs = host.tabs()
             let page = tabs.first as? any ARTabAPI
-            let ready = tabs.count == 1 && page != nil && host.activeItemId() == page?.itemId &&
+            let ready = runtime.host === host && tabs.count == 1 && page != nil && host.activeItemId() == page?.itemId &&
                 page?.url == url && page?.isLoading == false && (page?.navigationCount ?? 0) > 0
-            let armed = ready && page?.liveId == live && page?.checkHasBeforeUnload() == true
-            let state = "\(phase) live=\(page?.liveId ?? "-") ready=\(ready) armed=\(armed) modal=\(modal != nil) pending=\(runtime.quitConfirmation.isPending) trying=\(trying) closing=\(closing)"
-            if state != previous {
-                FileHandle.standardError.write(Data("\(state)\n".utf8))
-                previous = state
-            }
+            let armed = ready && original === page && page?.liveId == live && page?.checkHasBeforeUnload() == true
             if ProcessInfo.processInfo.systemUptime >= deadline {
                 timer.invalidate()
+                FileHandle.standardError.write(Data("blocked \(previous)\n".utf8))
                 trace("blocked \(phase)")
                 record("failed")
                 return
             }
+            var state = "\(phase) hostSame=\(runtime.host === host) live=\(page?.liveId ?? "-") ready=\(ready) armed=\(armed) modal=\(modal != nil) pending=\(runtime.quitConfirmation.isPending) trying=\(trying) closing=\(closing)"
+            var gate = "page"
+            defer {
+                state += " gate=\(gate)"
+                if state != previous {
+                    FileHandle.standardError.write(Data("\(state)\n".utf8))
+                    previous = state
+                }
+            }
             guard ready, let tab = page else { return }
             if phase == .loading {
+                original = tab
                 live = tab.liveId
                 tab.prepareCheckBeforeUnload()
                 phase = .arming
                 return
             }
-            guard tab.liveId == live, !live.isEmpty, !runtime.quitConfirmation.isPending else { return }
+            gate = "same-tab"
+            guard original === tab, tab.liveId == live, !live.isEmpty else { return }
+            gate = "quit-panel"
+            guard !runtime.quitConfirmation.isPending else { return }
+            gate = "idle-armed"
             let idle = modal == nil && runtime.hasUsableHost && !trying
             switch phase {
             case .loading:
@@ -101,17 +129,35 @@ enum SparkleVM {
                 }
                 let attempt: [Substring] = phase == .installer ? ["will-relaunch", "quit local sparkle"] : ["quit local sparkle", "dispatched"]
                 let steps = events.split(separator: "\n").filter { !$0.hasPrefix("cycle-finished ") }
-                guard steps.suffix(2).elementsEqual(attempt), trying, closing,
-                      let modal, modal !== host.window(), modal.isVisible,
-                      let content = modal.contentView else { return }
+                state += " steps=\(steps.suffix(2)) host=\(host.window().windowNumber)"
                 func buttons(_ view: NSView) -> [NSButton] {
                     (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
                 }
-                let actions = buttons(content).filter { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
-                let cancel = actions.filter { $0.keyEquivalent == "\u{1b}" }
-                guard cancel.count == 1, actions.filter({ $0.keyEquivalent == "\r" }).count == 1 else { return }
+                let all = modal?.contentView.map(buttons) ?? []
+                if let modal {
+                    state += " window=\(type(of: modal))#\(modal.windowNumber) visible=\(modal.isVisible) key=\(modal.isKeyWindow)"
+                    for button in all {
+                        state += " \(type(of: button)) title=\(button.title.debugDescription) key=\(button.keyEquivalent.debugDescription) enabled=\(button.isEnabled) hidden=\(button.isHiddenOrHasHiddenAncestor)"
+                    }
+                }
+                gate = "attempt"
+                guard steps.suffix(2).elementsEqual(attempt) else { return }
+                gate = "closing"
+                guard trying, closing else { return }
+                gate = "visible-modal"
+                guard let modal, modal !== host.window(), modal.isVisible else { return }
+                gate = "content"
+                guard modal.contentView != nil else { return }
+                let actions = all.filter { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
+                gate = "buttons"
+                guard actions.count == 2 else { return }
+                gate = "leave"
+                guard actions.contains(where: { $0.title == "Leave" && $0.keyEquivalent == "\r" }) else { return }
+                gate = "cancel"
+                guard let cancel = actions.first(where: { $0.title == "Cancel" && $0.keyEquivalent == "\u{1b}" }) else { return }
+                gate = "stay"
                 phase = phase == .installer ? .recovering : .settled
-                cancel[0].performClick(nil)
+                cancel.performClick(nil)
                 trace("stay")
             case .recovering:
                 guard idle, armed else { return }
@@ -125,8 +171,10 @@ enum SparkleVM {
                       item.keyEquivalent == "q", item.keyEquivalentModifierMask == .command else { return }
                 let observer = QuitDispatch(item)
                 dispatch = observer
-                NotificationCenter.default.addObserver(observer, selector: #selector(QuitDispatch.willSend),
-                                                       name: NSMenu.willSendActionNotification, object: menu)
+                for name in [NSMenu.willSendActionNotification, NSMenu.didSendActionNotification] {
+                    NotificationCenter.default.addObserver(observer, selector: #selector(QuitDispatch.observe),
+                                                           name: name, object: menu)
+                }
                 defer {
                     NotificationCenter.default.removeObserver(observer)
                     dispatch = nil

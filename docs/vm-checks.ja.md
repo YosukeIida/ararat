@@ -481,15 +481,21 @@ VMの停止時にヘルパーが終了し，`browser.log`にエラーが残る�
 Sparkleの更新中として確認を省略したときに`quit local sparkle`を記録する．
 これらの記録から要求元を直接識別することはできない．
 
-検査版は再起動の要求前と「Stay」を押すたびに，同じタブの`liveId`と終了イベントの発火の要否を確認する．
-ダイアログの表示中は発火が不要と判定される場合がある．検査版はChromiumが終了処理で全ウインドウを
-閉じている間に，ReturnとEscに対応する有効なボタンが各1個あれば，Escのボタンを押す．
-`quit_appkit_cancelled`の記録とタブの復帰が合成⌘Qの前に必要である．
+検査版は同じホスト，タブ，`liveId`であることを確認する．再起動の要求前と「Stay」を押した後に，
+終了イベントの発火が必要かを確認する．ダイアログの表示中は不要と判定される場合がある．
+Chromiumが終了処理で全ウインドウを閉じていて，終了確認が保留中でない場合に限り，
+ホストとは別のモーダルウインドウが表示されるのを待つ．
+英語環境で表示中かつ有効なボタンが「Leave」（Return）と「Cancel」（Esc）の2個だけなら，
+「Cancel」を押す．合成⌘Qを送る前に`quit_appkit_cancelled`とタブの復帰を確認する．
+停止した場合は`browser.log`の末尾で`gate`，ウインドウ番号，ボタンの状態を確認する．キーウインドウかどうかは記録だけに使う．
 
-検査版は合成⌘Qの送信中に終了メニューの操作を監視する．`cmd-q menu`では終了項目の実行通知と
-`appkit_terminate origin=menu`が1回ずつ必要である．終了項目の通知もAppKitの終了記録もなく，
-送信中に終了判断を呼び出した場合は，Chromium経由と推定して`cmd-q chromium`を記録する．
-`appkit_terminate origin=other`の再出現，記録の欠落，重複，順序違いがあれば判定できない．
+検査版は合成⌘Qの送信中に終了判断が呼ばれるまで，同じ終了項目を監視する．
+Chromiumは項目を一時的に強調表示するために，actionを`cr_executeDummyCommand:`に差し替える．
+その開始と完了が順に1回ずつあり，2回目の`appkit_terminate`がない場合に限り，
+Chromium経由と推定する（`cmd-q chromium flash didSend`）．
+`cmd-q menu terminate`では，`terminate:`の実行中に終了判断が呼ばれ，
+エンジンが`appkit_terminate origin=menu`を1回記録する必要がある．
+`appkit_terminate origin=other`の再出現，未知のaction，経路の混在，通知の欠落，重複，順序違いがあれば判定できない．
 判定の基準はAraratが⌘Qによる終了要求を処理した時点である．
 
 - `shown`では終了確認が表示され，検査版が取り消した．
