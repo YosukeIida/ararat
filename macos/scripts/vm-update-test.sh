@@ -3,11 +3,11 @@ set -euo pipefail
 
 vm=${ARARAT_TEST_VM:-}
 mode=${1:-valid}
-[[ $# -le 1 && ( $mode == valid || $mode == invalid || $mode == stay ) &&
+[[ $# -le 1 && ( $mode == valid || $mode == invalid || $mode == stay || $mode == leave ) &&
    $vm =~ ^ararat-[a-z0-9]+(-[a-z0-9]+)*$ && $vm != ararat-base && $vm != ararat-secretary && $vm != ararat-test &&
    $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 && $(id -un) == lume &&
    $(stat -f %Su /dev/console) == lume ]] || {
-  echo "Run ARARAT_TEST_VM=ararat-<unit> $0 [valid|invalid|stay] in the disposable guest console" >&2
+  echo "Run ARARAT_TEST_VM=ararat-<unit> $0 [valid|invalid|stay|leave] in the disposable guest console" >&2
   exit 2
 }
 scripts="$(cd -- "$(dirname -- "$0")" && pwd)"
@@ -27,8 +27,9 @@ log="$scratch/http.log"
 /usr/bin/ruby "$scripts/vm-update-server.rb" "$scripts/feed" "$mode" > "$log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
-if [[ $mode == stay ]]; then
+if [[ $mode == stay || $mode == leave ]]; then
   touch "$scratch/stay"
+  if [[ $mode == leave ]]; then touch "$scratch/leave"; fi
   capture_lifecycle() {
     [[ -n ${old:-} ]] || return 1
     /usr/bin/log show --last 15m --style compact --predicate \
@@ -73,8 +74,28 @@ if [[ $mode == stay ]]; then
      ! -e "$scratch/started-1001" && $(plutil -extract CFBundleVersion raw -o - "$plist") == 1000 ]]
   kill -0 "$old"
   capture_lifecycle
-  /usr/bin/ruby "$scripts/vm-update-stay.rb" "$scratch/events" "$scratch/lifecycle.log"
+  /usr/bin/ruby "$scripts/vm-update-stay.rb" "$scratch" "$mode" "$old"
   echo "Preview 1000 ($old) survived at $app"
+  exit 0
+fi
+if [[ $mode == leave ]]; then
+  await_stage 160 manual-exit gone "$old"
+  wait "$old"
+  cmp "$scratch/started-1000" "$scratch/exited-1000"
+  grep -qx "sent /stay" "$log"
+  [[ ! -e "$scratch/failed" && ! -e "$scratch/invalid-signature" ]]
+  sleep 60
+  capture_lifecycle
+  /usr/bin/ruby "$scripts/vm-update-stay.rb" "$scratch" "$mode" "$old" > "$scratch/observation.log"
+  {
+    if version=$(plutil -extract CFBundleVersion raw -o - "$plist") && [[ $version =~ ^[0-9]+$ ]]; then
+      echo "Installed CFBundleVersion=$version at $app"
+      if [[ $version == 1001 ]]; then echo "1001 installed=yes"; else echo "1001 installed=no"; fi
+    else
+      echo "1001 installed=unknown (missing bundle version)"
+    fi
+  } >> "$scratch/observation.log"
+  cat "$scratch/observation.log"
   exit 0
 fi
 await_stage 60 quit gone "$old"

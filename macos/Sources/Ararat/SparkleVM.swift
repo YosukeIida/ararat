@@ -12,6 +12,7 @@ enum SparkleVM {
     @MainActor static var requestedRestart = false
 
     static let stay = build == "1000" && FileManager.default.fileExists(atPath: root.appendingPathComponent("stay").path)
+    static let leave = stay && FileManager.default.fileExists(atPath: root.appendingPathComponent("leave").path)
     @MainActor private static var events = ""
 
     @MainActor private final class QuitDispatch: NSObject {
@@ -57,7 +58,7 @@ enum SparkleVM {
                 record("failed")
             }
         }
-        if event.hasPrefix("cmd-q") || ["will-relaunch", "dispatched", "alive"].contains(event) {
+        if event.hasPrefix("cmd-q") || ["will-relaunch", "dispatched", "alive", "leave"].contains(event) {
             lifecycleLog.notice("sparkle_vm \(event, privacy: .public)")
         }
         events += "\(event)\n"
@@ -127,8 +128,15 @@ enum SparkleVM {
                     phase = .settled
                     return
                 }
-                let attempt: [Substring] = phase == .installer ? ["will-relaunch", "quit local sparkle"] : ["quit local sparkle", "dispatched"]
                 let steps = events.split(separator: "\n").filter { !$0.hasPrefix("cycle-finished ") }
+                if phase == .manual, steps.suffix(2).elementsEqual(["quit local sparkle", "dispatched"]) {
+                    timer.invalidate()
+                    trace("bypassed")
+                    record("failed")
+                    return
+                }
+                guard phase == .installer || leave else { return }
+                let attempt: [Substring] = phase == .installer ? ["will-relaunch", "quit local sparkle"] : ["panel", "accepted"]
                 state += " steps=\(steps.suffix(2)) host=\(host.window().windowNumber)"
                 func buttons(_ view: NSView) -> [NSButton] {
                     (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
@@ -152,11 +160,18 @@ enum SparkleVM {
                 gate = "buttons"
                 guard actions.count == 2 else { return }
                 gate = "leave"
-                guard actions.contains(where: { $0.title == "Leave" && $0.keyEquivalent == "\r" }) else { return }
+                guard let leaveButton = actions.first(where: { $0.title == "Leave" }) else { return }
                 gate = "cancel"
                 guard let cancel = actions.first(where: { $0.title == "Cancel" && $0.keyEquivalent == "\u{1b}" }) else { return }
+                if phase == .manual {
+                    gate = "leave-page"
+                    timer.invalidate()
+                    trace("leave")
+                    leaveButton.performClick(nil)
+                    return
+                }
                 gate = "stay"
-                phase = phase == .installer ? .recovering : .settled
+                phase = .recovering
                 cancel.performClick(nil)
                 trace("stay")
             case .recovering:
@@ -212,6 +227,11 @@ enum SparkleVM {
 
         let arguments = ["--use-mock-keychain", "--user-data-dir=\(root.path)/profile",
                          "--ararat-db=\(root.path)/workspace.sqlite"]
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("leave").path),
+           FileManager.default.fileExists(atPath: root.appendingPathComponent("relaunch").path) {
+            record("restart")
+            if build == "1000" { exit(0) }
+        }
         if build == "1001" {
             guard FileManager.default.fileExists(atPath: root.appendingPathComponent("relaunch").path)
             else { exit(2) }

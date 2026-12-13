@@ -8,7 +8,9 @@ import Sparkle
 final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, SettingsUpdater {
     private static var delegateKey: UInt8 = 0
     private let channels: Set<String>
-    private(set) var isRelaunching = false
+    private enum Relaunch { case idle, pending, consumed }
+    private var relaunch = Relaunch.idle
+    var isRelaunching: Bool { relaunch != .idle }
     @ObservationIgnored private var sparkle: SPUUpdater?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var installNow: (() -> Void)?
@@ -122,7 +124,7 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
     }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
-        isRelaunching = true
+        relaunch = .pending
         #if ARARAT_SPARKLE_VM && DEBUG
         SparkleVM.trace("will-relaunch")
         SparkleVM.record("relaunch")
@@ -134,7 +136,7 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
         let observingRelaunch = SparkleVM.stay && isRelaunching
         SparkleVM.trace("cycle-finished " + ((error as NSError?).map { "\($0.domain) \($0.code)" } ?? "ok"))
         #endif
-        isRelaunching = false
+        relaunch = .idle
         installNow = nil
         defer { candidate = nil }
         if let error = error as NSError? {
@@ -160,8 +162,13 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
         }
     }
 
-    static func isRelaunching(owner: (any NSApplicationDelegate)?) -> Bool {
-        attached(to: owner)?.isRelaunching == true
+    static func quitSource(updates: AppUpdates?, poweringOff: Bool, quitReason: OSType?,
+                           checkBypass: Bool) -> QuitConfirmation.Source {
+        let source = QuitConfirmation.source(poweringOff: poweringOff, quitReason: quitReason,
+                                             sparkleRelaunching: updates?.relaunch == .pending,
+                                             checkBypass: checkBypass)
+        if source == .sparkle { updates?.relaunch = .consumed }
+        return source
     }
 
     static func attached(to owner: (any NSApplicationDelegate)?) -> AppUpdates? {

@@ -31,6 +31,7 @@ Dir.mktmpdir do |feed|
   raise unless TCPServer.request("/appcast.xml", "invalid", feed).end_with?(xml.sub("ABCD", "BBCD"))
   raise unless TCPServer.request("/Ararat-Preview-1001.zip", "valid", feed).end_with?("zip")
   raise unless TCPServer.request("/appcast.xml", "stay", feed).end_with?(xml)
+  raise unless TCPServer.request("/stay", "leave", feed).include?("<title>Stay</title>")
   raise unless TCPServer.request("/stay", "stay", feed).include?("<title>Stay</title>")
   raise unless TCPServer.request("/stay", "valid", feed).start_with?("HTTP/1.1 404")
   raise unless TCPServer.request("/other", "valid", feed).start_with?("HTTP/1.1 404")
@@ -48,32 +49,41 @@ request = ["sparkle_vm will-relaunch", "appkit_terminate origin=other", bypass, 
 panel = request + ["quit_confirmation origin=other outcome=deferred", "sparkle_vm dispatched",
                    "quit_confirmation origin=other outcome=cancelled", "sparkle_vm alive"]
 second = request + [bypass, accepted, "sparkle_vm dispatched", cancelled, "sparkle_vm alive"]
-raise unless stay_result(shown, panel) == "shown"
-raise unless stay_result(shown.dup.insert(4, "cycle-finished ok"), panel) ==
-  "shown-after-cycle-end (cycle-finished ok before survived)"
-raise unless stay_result(shown.dup.insert(5, "cycle-finished Sparkle 7"), panel) ==
-  "shown-after-cycle-end (cycle-finished Sparkle 7 before cmd-q)"
-raise unless stay_result(shown.dup.insert(6, "cycle-finished ok"), panel).start_with?("shown-after-cycle-end ")
-raise unless stay_result(bypassed.dup.insert(8, "cycle-finished ok"), second).start_with?("bypassed (")
-raise if stay_result(shown.dup.insert(4, "cycle-finished ok", "cycle-finished ok"), panel)
-raise if stay_result(shown.dup.insert(4, "cycle-finished unknown"), panel)
-raise unless stay_result(bypassed, second) == "bypassed"
-raise if stay_result(shown, second) || stay_result(bypassed, panel)
-[[shown, panel], [bypassed, second]].each do |events, log|
+def result(events, log, mode = "stay")
+  tagged = log.map { |line| "Ararat[1050:1] [net.iodine2.ararat:lifecycle] #{line}" }
+  stay_result(events, tagged, mode, "1050")
+end
+
+raise if result(bypassed, second) || result(shown, second) || result(bypassed, panel)
+raise if result(shown, panel.map { |line| line.sub("origin=other outcome=cancelled", "origin=menuKeyboard outcome=cancelled") })
+raise if result(shown, panel.map { |line| line.sub("origin=other outcome=", "origin=commandBar outcome=") })
+left = shown.take(10) + ["accepted", "leave"]
+exit_log = request + ["quit_confirmation origin=other outcome=deferred", "sparkle_vm dispatched",
+                      "quit_confirmation origin=other outcome=accepted", accepted, "sparkle_vm leave"]
+[[shown, panel, "stay"], [left, exit_log, "leave"]].each do |events, log, mode|
+  raise if result(events, log, mode == "stay" ? "leave" : "stay")
+  raise if result(events, log, "invalid")
   menu = events.map { |line| line.sub("cmd-q chromium flash didSend", "cmd-q menu terminate") }
   via_menu = log.map { |line| line.sub("cmd-q chromium flash didSend", "cmd-q menu terminate") }.insert(6, "appkit_terminate origin=menu")
-  raise if stay_result(menu, log) || stay_result(events, via_menu)
-  raise if stay_result(events, log.dup.insert(6, via_menu[6]))
-  raise if stay_result(menu, via_menu.dup.tap { |lines| lines.delete_at(6) })
+  raise if result(menu, log, mode) || result(events, via_menu, mode)
   [[events, log], [menu, via_menu]].each do |steps, records|
+    raise unless result(steps, records, mode) == "other"
+    keyboard = records.map { |line| line.sub("origin=other outcome=", "origin=menuKeyboard outcome=") }
+    raise unless result(steps, keyboard, mode) == "menuKeyboard"
     tagged = records.map { |line| "Ararat[1050:1] [net.iodine2.ararat:lifecycle] #{line}" }
-    raise unless stay_result(steps, tagged) == (events == shown ? "shown" : "bypassed")
+    raise if stay_result(steps, tagged, mode, "1051")
     tagged[6].sub!("1050:", "1051:")
-    raise if stay_result(steps, tagged)
-    raise if stay_result(steps, records.dup.insert(6, log[1]))
-    raise if stay_result(steps, records.dup.tap { |lines| lines[6] = log[1] })
-    raise if stay_result(steps, records.dup.tap { |lines| lines[1] = via_menu[6] })
-    raise if stay_result(steps.dup.tap { |lines| lines[2] = "quit apple sparkle" }, records)
+    raise if stay_result(steps, tagged, mode, "1050")
+    raise if result(steps, records.dup.insert(6, log[1]), mode)
+    raise if result(steps, records.dup.tap { |lines| lines[6] = log[1] }, mode)
+    raise if result(steps, records.dup.tap { |lines| lines[1] = via_menu[6] }, mode)
+    raise if result(steps.dup.tap { |lines| lines[2] = "quit apple sparkle" }, records, mode)
+    (0..steps.size).each do |index|
+      observed = result(steps.dup.insert(index, "cycle-finished Sparkle 7"), records, mode)
+      raise unless !!observed == (index > steps.index("panel"))
+    end
+    raise if result(steps + ["cycle-finished ok", "cycle-finished ok"], records, mode)
+    raise if result(steps + ["cycle-finished unknown"], records, mode)
     [steps, records].each_with_index do |sequence, side|
       sequence.each_index do |index|
         missing = sequence.dup
@@ -84,7 +94,7 @@ raise if stay_result(shown, second) || stay_result(bypassed, panel)
         [missing, duplicate, swapped].each do |bad|
           pair = [steps, records]
           pair[side] = bad
-          raise if stay_result(*pair)
+          raise if result(*pair, mode)
         end
       end
     end
@@ -97,5 +107,24 @@ end
   log = panel.dup
   log[6] = "sparkle_vm #{events[6]}"
   log.insert(6, "appkit_terminate origin=menu") if path.start_with?("menu")
-  raise if stay_result(events, log)
+  raise if result(events, log)
+end
+
+Dir.mktmpdir do |root|
+  app = File.join(root, "Ararat Preview.app")
+  File.write(File.join(root, "exited-1000"), "1000 1050 #{app}\n")
+  restart = File.join(root, "restart")
+  started = File.join(root, "started-1001")
+  observe = -> { restart_result(root, "1050", Time.now) }
+  raise unless observe.call == "not observed within window"
+  File.write(started, "1001 1051 #{app}\n")
+  raise unless observe.call.start_with?("unknown")
+  ["1001 1050 #{app}", "1001 1051 /other", "invalid"].each do |bad|
+    File.write(restart, bad)
+    raise unless observe.call.start_with?("unknown")
+  end
+  File.write(restart, "1001 1051 #{app}\n")
+  File.write(started, File.read(restart))
+  raise unless observe.call.match?(/build=1001 pid=1051 at=\d+.* startup=\d+/)
+  raise unless restart_result(root, "1050", Time.at(0)).start_with?("unknown")
 end

@@ -877,7 +877,7 @@ Collect the printed guest directory's logs before running
 `mode=invalid`. Sparkle must reject the altered feed signature before requesting
 the ZIP. Build 1000 must remain installed.
 
-To observe Cmd+Q after cancelling Sparkle's quit request, repeat the second
+To test Cmd+Q after cancelling Sparkle's quit request, repeat the second
 block with `mode=stay` on a fresh clone. Transfer the same `$guest` directory.
 Build 1000 loads `http://127.0.0.1:8765/stay` and arms beforeunload before
 requesting the signed 1001 update's restart. The fixture clicks **Stay**,
@@ -904,7 +904,8 @@ after each Stay. That check can return false while the dialog is open.
 While Chromium is quitting and closing all windows, the probe looks
 for a visible modal window separate from the host, with no quit
 confirmation pending. It requires exactly two visible, enabled buttons
-in the English guest, **Leave** (Return) and **Cancel** (Esc). It clicks
+in the English guest, **Leave** and **Cancel** (Esc). The probe records both
+key equivalents. Leave had Return on 27.2.1 and no equivalent on 26.4. It clicks
 **Cancel** and requires `quit_appkit_cancelled` and recovery before Cmd+Q.
 If it stalls, check the last `gate`, window numbers and button details
 in `browser.log`. The key-window flag is diagnostic only.
@@ -918,16 +919,30 @@ For `cmd-q menu terminate`, the callback must occur inside `terminate:`
 and the engine must log `appkit_terminate origin=menu` once.
 A repeated `appkit_terminate origin=other`, an unknown action, mixed
 routes or missing, repeated or reordered notifications are inconclusive.
-Read the result at the moment Ararat handles Cmd+Q.
+The first quit consumes the Sparkle exemption even if the user stays.
+Installer retries follow normal confirmation rules until another relaunch notice.
 
-- `shown` means the fixture saw the quit panel and cancelled it.
-- `bypassed` means Ararat treated Cmd+Q as a Sparkle quit. The fixture
-  clicked **Stay** on the second beforeunload dialog.
-- The suffix `-after-cycle-end` means Sparkle finished the cycle before
-  the Cmd+Q decision. The output gives the status and the next event.
-  `shown-after-cycle-end` leaves the pending update case untested.
-- `Could not reproduce` or a nonzero exit leaves the result unknown.
-  Check for a repeated quit request or missing events.
+`stay` passes only if Cmd+Q shows the panel while the cycle is pending.
+Expect `Observed Cmd+Q confirmation: shown` and the same origin
+(`menuKeyboard` or `other`) for deferral and cancellation. The probe cancels
+the panel and checks that build 1000 is alive with beforeunload armed.
+A second Sparkle bypass records `bypassed` and `failed` immediately.
+A cycle end before the panel or incomplete evidence cannot establish a pass.
+The output locates `cycle-finished` or reports its absence only from
+`will-relaunch` through the last recorded event. The installer may still be running.
 
-A zero exit records an observation. The desired behavior is a visible panel.
-Build 1000 and the installer may still be running when the check ends.
+For a separate observation, repeat the second block with `mode=leave` on
+a fresh clone. Do not relaunch manually. After Stay and Cmd+Q the probe
+accepts the panel, checks the same beforeunload dialog and clicks **Leave**.
+Require the matching deferred and accepted origin, termination acceptance
+and clean exit of the original PID. Collect `exited-1000`, `observation.log`
+and any `restart`, `started-1001` and `exited-1001` records with the logs above
+instead of expecting `observed`.
+
+The runner waits 60 seconds after detecting exit and reads the installed
+`CFBundleVersion` at the original path even if no restart was observed.
+The log gives UTC timestamps for the exit marker, observation end and any
+new process entry and completed startup. A restart marker records process
+entry. A missing startup marker leaves startup unconfirmed. Missing or
+inconsistent evidence is reported separately. Neither the installed version
+nor a restart determines success. No restart during the window is valid.

@@ -635,9 +635,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let checkBypass = !checksQuitConfirmation && CommandLine.arguments.contains {
       $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") || $0.hasPrefix("--ararat-measure=")
     }
-    let source = QuitConfirmation.source(poweringOff: poweringOff, quitReason: reason,
-                                         sparkleRelaunching: AppUpdates.isRelaunching(owner: NSApp.delegate),
-                                         checkBypass: checkBypass)
+    let source = AppUpdates.quitSource(updates: AppUpdates.attached(to: NSApp.delegate),
+                                       poweringOff: poweringOff, quitReason: reason, checkBypass: checkBypass)
     let origin = QuitConfirmation.origin(source: source, requested: requestedQuitOrigin,
                                          quitAppleEvent: quitEvent != nil, shortcut: shortcut)
     #if ARARAT_SPARKLE_VM && DEBUG
@@ -709,7 +708,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           return
         }
         SparkleVM.trace("panel")
-        self?.quitConfirmation.answer(.cancel)
+        self?.quitConfirmation.answer(SparkleVM.leave ? .OK : .cancel)
       }
     }
     #endif

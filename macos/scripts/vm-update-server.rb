@@ -16,7 +16,7 @@ loop do
     while (line = socket.gets) && !line.strip.empty?
     end
     path = path.to_s.split("?").first
-    if mode == "stay" && method == "GET" && path == "/stay"
+    if %w[stay leave].include?(mode) && method == "GET" && path == "/stay"
       page = "<!doctype html><title>Stay</title><p>Stay</p>"
       socket.write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: #{page.bytesize}\r\nConnection: close\r\n\r\n#{page}")
       puts "sent /stay"
