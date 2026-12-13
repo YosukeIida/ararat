@@ -609,6 +609,22 @@ It then types `Research` and submits the form.
    remains visible after two seconds, report a possible product issue with
    both files and the timings, even if the check passed.
 
+## Settings screenshot after reversing the space wheel
+
+Run `screen-settings-spaces+png` in the VM exit suite on macOS 26.4 and 27.
+The guest runs `--ararat-screen=settings-spaces`. In the case's `.err` file,
+check that phase 11 logs `reversed wheel landed` and then
+`flushed settings drawing`. Phase 12 must log `capture spaces` on the next
+tick with the Spaces pane visible and Reversed still selected.
+
+In the last JSON record of `screen-settings-spaces+png.out`, check that
+`ok` and the conditions `scroll_wheel_natural`, `scroll_write_reopen`,
+`scroll_wheel_reversed` and `capture` are true. Match `images.spaces` to
+the exported `*settings-spaces-spaces*.png` and inspect the Reversed setting.
+The shared prompt screenshot check reads the saved PNG once. It rejects
+unreadable or incomplete images and any image with no pixel at alpha 255.
+An image without an alpha channel counts as opaque.
+
 ## Cross-profile dock refusal
 
 Run `screen-dock+png` in the VM exit suite on macOS 27 and 26.4.

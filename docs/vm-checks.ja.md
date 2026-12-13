@@ -328,6 +328,24 @@ macOS 27と26.4のVMでexitスイートの`screen-space-name+png`を実行する
 3. フォームが最初に写った区間を記録する．2秒後も以前のサイドバーが残る場合は，
    チェックの合否にかかわらず，PNGとJSON，実測時刻を添えて製品の不具合の可能性を報告する．
 
+## スペースのスクロール方向を反転した後の設定画面
+
+macOS 26.4と27のVMでexitスイートの`screen-settings-spaces+png`を実行する．
+ゲストでの引数は`--ararat-screen=settings-spaces`．
+このケースの`.err`で，フェーズ11に`reversed wheel landed`と
+`flushed settings drawing`がこの順で記録されることを確かめる．
+次のフェーズ12では，SpacesペインにReversedが選択された状態で
+`capture spaces`が記録される．
+
+`screen-settings-spaces+png.out`の最後のJSONで，`ok`と
+`conditions`の`scroll_wheel_natural`，`scroll_write_reopen`，
+`scroll_wheel_reversed`，`capture`がすべてtrueであることを確かめる．
+`images.spaces`に対応する回収画像`*settings-spaces-spaces*.png`を開き，
+Reversedが選択されていることを確かめる．
+共通の撮影処理は保存したPNGを1回読み，読み取れない画像，末尾が欠けた画像，
+アルファ値が255の画素が1つもない画像を失敗とする．
+アルファチャンネルのない画像は不透明として扱う．
+
 ## 別プロファイルへのドロップ拒否
 
 macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
