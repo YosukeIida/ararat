@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import AraratKit
 import SwiftUI
 
@@ -74,6 +75,8 @@ public final class SettingsModel: ObservableObject {
     @Published var hotKeyMessage: String?
     var hotKeyCenter: LittleWindowHotKeyCenter?
     let passwords = SettingsPasswordsModel()
+    private var passwordNavigation: AnyCancellable?
+    var editingPassword: Bool { page == .passwords && passwords.page != .list }
 
     /// Hands the written values to the Little Windows already open, so a change applies there
     /// too (the bar's label, the next Open in and the frame the close writes).
@@ -174,6 +177,13 @@ public final class SettingsModel: ObservableObject {
         self.preview = preview
         self.publish = publish
         self.resetWidth = resetWidth
+        passwordNavigation = passwords.$page.removeDuplicates().dropFirst().sink { [weak self] destination in
+            guard let self, self.page == .passwords else { return }
+            self.headerProgress = 0
+            if destination != .list {
+                self.history.removeSubrange((self.historyIndex + 1)...)
+            }
+        }
     }
 
     public func update(snapshot: WorkspaceSnapshot) {
@@ -232,6 +242,10 @@ public final class SettingsModel: ObservableObject {
     }
 
     func go(_ delta: Int) {
+        if editingPassword {
+            if delta == -1 { passwords.backToList() }
+            return
+        }
         let index = historyIndex + delta
         guard history.indices.contains(index) else { return }
         error = nil

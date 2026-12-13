@@ -67,6 +67,26 @@ public final class SettingsCheckProbe: NSObject {
         passwords.passwordDidChange()
     }
 
+    public var passwordDraftUsername: String {
+        get { model.passwords.username }
+        set { model.passwords.username = newValue }
+    }
+
+    public func pressSettingsBack() -> Bool {
+        guard let frame = toolbarItems["navigation"] else { return false }
+        return Self.clickWindowPoint(NSPoint(x: frame.minX + frame.width / 4, y: frame.midY), delivery: .queued, in: window)
+    }
+
+    public func passwordDiscardButtons() -> (keep: NSButton, discard: NSButton)? {
+        guard let sheet = window.attachedSheet, sheet.isVisible, let content = sheet.contentView else { return nil }
+        let visible = views(content).filter { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }
+        let buttons = visible.compactMap { $0 as? NSButton }.filter(\.isEnabled)
+        guard visible.contains(where: { ($0 as? NSTextField)?.stringValue == "Discard changes?" }),
+              let keep = buttons.first(where: { $0.title == "Keep Editing" }),
+              let discard = buttons.first(where: { $0.title == "Discard" }) else { return nil }
+        return (keep, discard)
+    }
+
     public func togglePasswordRevealForCheck() { model.passwords.toggleReveal() }
     public func discardPasswordEditForCheck() { model.passwords.discardPasswordEdit() }
     public var passwordWebsites: [String]? {

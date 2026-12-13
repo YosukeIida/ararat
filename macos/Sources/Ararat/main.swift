@@ -6878,11 +6878,12 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 232
     case 232:
       let state = host.checkViewlessBubbleState()
-      guard state["visible"] as? Bool == true else { return }
-      let frame = NSRectFromString(state["frame"] as? String ?? "")
-      guard frame.width > 0, frame.height > 0, bubbleNearAnchor(state, frame: frame),
-            let bubble = NSApp.windows.first(where: { $0.isVisible && $0.frame == frame }),
-            let screenshot = promptScreenScreenshot(bubble, name: "keyboard-restore", withoutShadow: true) else { fail("restore bubble capture"); return }
+      let capture = RestoreBubbleCapture(state: state, nearAnchor: { bubbleNearAnchor(state, frame: $0) },
+        findWindow: { frame in NSApp.windows.first(where: { $0.isVisible && $0.frame == frame }) },
+        capture: { promptScreenScreenshot($0, name: "keyboard-restore", withoutShadow: true) })
+      keyboardResults["restore_bubble_capture"] = capture.diagnostics
+      guard capture.visible else { return }
+      guard let screenshot = capture.screenshot else { fail("restore bubble capture"); return }
       keyboardResults["restore_bubble"] = state
       keyboardResults["restore_screenshot"] = screenshot
       host.checkCloseViewlessBubble()

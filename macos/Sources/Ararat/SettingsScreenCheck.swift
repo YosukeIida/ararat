@@ -77,7 +77,7 @@ final class SettingsScreenCheck {
             case .frame: ["cards", "header_fade", "search_replaces_rail", "grouping", "no_results"]
             case .search: ["first_selected", "arrow_moves", "return_opens", "hit_look", "hit_scrolled", "highlight_stays"]
             case .tabs, .about: ["rows"]
-            case .passwords: ["fake_auth", "fixtures", "locked", "search", "detail", "discard_password_edit"]
+            case .passwords: ["fake_auth", "fixtures", "locked", "search", "detail", "discard_password_edit", "header_fade", "discard_prompt", "keep_editing", "filtered_back"]
             case .passwordsRealAuth:
                 ["fake_auth_off", "touch_id_hook_off", "fixtures", "fill_switch_hidden", "system_prompt_shown",
                  "cancel_keeps_locked", "password_unlocks"]
@@ -567,7 +567,8 @@ extension Runtime {
         case .search:
             settingsSearchTick(probe, check: check, note: note, trace: trace, step: step, end: end, finish: finish, capture: capture, near: near)
         case .passwords:
-            settingsPasswordsTick(probe, check: check, note: note, step: step, end: end, finish: finish, capture: capture)
+            settingsPasswordsTick(probe, check: check, note: note, step: step, end: end, finish: finish,
+                                  capture: { captureImage($0, $0 == "discard", overlay: owner.settings?.window?.attachedSheet) })
         case .passwordsTouchID:
             passwordsTouchID.tick(self, probe: probe, check: check, note: note, step: step,
                                   end: end, finish: finish, capture: capture)

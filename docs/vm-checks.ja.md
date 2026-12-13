@@ -485,6 +485,16 @@ Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKIL
 トレースにはクリック位置のビューまたはキー入力の受け手と，各待機条件の成立を記録する．
 スナップショットにはループバック要求，ブラウザとタブのID，最後の入力，コマンドバーと取り込みの状態も残る．
 
+## パスワードの詳細と未保存の変更
+
+開発用の検査版で，架空のデータを使って`screen-settings-passwords+png`を実行する．
+`screen-settings-passwords+png.out`の`conditions.detail`は，表示した値が検査用の値と一致し，
+`passwords-revealed`があることを示す．詳細の撮影前に値を伏せる．
+`settings-passwords-detail`では`passwords-hidden`があり，`passwords-revealed`が表示されていないことを確かめる．
+
+`conditions`の`discard_prompt`，`keep_editing`，`filtered_back`で，編集中にBackを押すと
+破棄の確認が出ること，Keep Editingで入力が残ること，Discardで絞り込み後の一覧に戻ることを確かめる．認証は模擬する．
+
 ## Air Trafficの移動先メニュー
 
 VMの終了検査で新規データベースを使い，`screen-settings-air-traffic+png` を実行する．
@@ -573,6 +583,14 @@ vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-sidebar-r
 手動検査では，`autofocus`付きの入力欄を持つページを2枚開く．タブを切り替え，ページをクリックせずに入力する．最初のタブに戻り，そのページの入力欄で入力を再開できることを確かめる．プライベートウィンドウでも同じ操作を行う．Little Windowでは，`autofocus`付きの入力欄を持つページを開き，表示後すぐに入力できることを確認する．
 
 Findバーにフォーカスがある状態で選択タブを切り替え，入力が検索語に反映されることを確かめる．コマンドバーと，サイドバーのURLボタンから開くURL編集モードでも同じ操作を行う．いずれも編集欄を開いたまま切り替え，次のキー入力がその欄に届くことを確認する．パネルを閉じた後は，選択中のページに入力が届くことを確かめる．
+
+## 権限復元バブルの撮影
+
+VMの追加検査に`screen-keyboard-mainscope`を指定して，フェーズ232を再現する．PNGとビュー階層もログと一緒に持ち出すには，`screen-keyboard-mainscope+png`を指定する．検査名に対応する`.out`で`restore_bubble_capture`を読む．
+
+`state`には，観測したバブルのフレーム，ホストウインドウのフレーム，アンカー座標，レイアウト方向，表示状態が入る．`visible=true`を観測すると，バブルのフレームを読み取り，幅を`width`，高さを`height`に記録する．`width_ok`，`height_ok`，`anchor_ok`，`window_matched`，`screenshot_ok`の順に判定する．合格は`true`，失敗は`false`，手前の判定で止まったため未試行なら`null`になる．照合先は，表示中で観測したフレームと完全に一致するウインドウである．撮影は，不透明なピクセルを含む読み取り可能なPNGとビュー階層を保存できれば成功する．
+
+撮影に成功すると5つの判定がすべて`true`になり，`screenshot`は`restore_screenshot`と一致する．`error="restore bubble capture"`が出たら，判定順で最初に`false`になった項目を確認する．表示待ちで時間切れになった場合，最後の観測は`visible=false`となり，5つの判定はすべて`null`になる．`restore_bubble_capture`自体がなければ，`.err`で到達したフェーズを確認する．
 
 ## Findの検索中に表示されるスピナーの観測（任意）
 

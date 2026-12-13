@@ -42,7 +42,7 @@ class StructureTests(unittest.TestCase):
         states = {
             "settings-passwords-locked": ("row-password-fill", "passwords-unlock"),
             "settings-passwords-search": ("row-password-fill", "passwords-search", "passwords-result"),
-            "settings-passwords-detail": ("passwords-revealed",),
+            "settings-passwords-detail": ("passwords-hidden",),
         }
         self.assertEqual({rule["capture"] for rule in rules}, set(states))
         for rule in rules:
@@ -51,6 +51,14 @@ class StructureTests(unittest.TestCase):
                     children = [view("SettingsMarkerView", identifier=name) for name in identifiers]
                     self.assertEqual(check(rule, {"windows": [{"root": view("NSView", children=children)}]}),
                                      rule["capture"] == name)
+
+    def test_password_detail_rejects_a_visible_revealed_field(self):
+        rules = json.loads(Path(__file__).with_name("structure.json").read_text())
+        rule = next(rule for rule in rules if rule["capture"] == "settings-passwords-detail")
+        hidden = view("SettingsMarkerView", identifier="passwords-hidden")
+        revealed = view("SettingsMarkerView", identifier="passwords-revealed")
+        for children in ([revealed], [hidden, revealed]):
+            self.assertFalse(check(rule, {"windows": [{"root": view("NSView", children=children)}]}))
 
     def test_refusal_requires_the_message_and_hides_the_recorder(self):
         rule = {"kind": "contains", "members": [{"identifier": "message"}], "absent": [{"identifier": "recorder"}]}
