@@ -111,6 +111,10 @@ expect_failure() {
   grep -Fq "$2" "$scratch/log" || { cat "$scratch/log" >&2; exit 1; }
 }
 
+cp "$scratch/products/Ararat" "$scratch/products/normal"
+printf "ARARAT_SPARKLE_VM_ONLY\n" >> "$scratch/products/Ararat"
+ARARAT_SPARKLE_VM=1 expect_failure "$scratch/output" "refusing VM update executable"
+mv "$scratch/products/normal" "$scratch/products/Ararat"
 expect_failure "$scratch/output" 'fixture reached Sparkle copy'
 [[ ! -e "$scratch/output/Ararat.app" && ! -L "$scratch/output/Ararat.app" ]]
 
@@ -295,3 +299,30 @@ ARARAT_VERSION=1.2.3-preview.1 ARARAT_BUILD_VERSION=123 ARARAT_SIGNING_IDENTITY=
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$STUB_ENTITLEMENTS/Ararat Preview.app")" == \
   "$team.net.iodine2.ararat.preview.sync" ]]
 expect_signatures 'Ararat Preview' team
+
+printf 'ARARAT_SPARKLE_VM_ONLY\n' >> "$scratch/products/Ararat"
+cp "$scripts/release.sh" "$repo/macos/scripts/"
+cat > "$scratch/bin/git" <<'GIT'
+#!/bin/bash
+case "$1" in
+  status|fetch) ;;
+  rev-parse) echo fixture ;;
+  ls-remote) exit 2 ;;
+  remote) echo fixture ;;
+  -C) [[ "$3" == status ]] ;;
+  *) exit 1 ;;
+esac
+GIT
+for command in gh nix; do
+  printf '#!/bin/bash\nexit 0\n' > "$scratch/bin/$command"
+  chmod +x "$scratch/bin/$command"
+done
+mkdir -p "$repo/source/out/Ararat"
+cp -R "$engine" "$repo/source/out/Ararat/Chromium.app"
+ln -s "$scratch/source/chrome" "$repo/source/chrome"
+if ARARAT_SPARKLE_VM=1 ARARAT_SIGNING_IDENTITY="$hash" /bin/bash "$repo/macos/scripts/release.sh" \
+  v1.2.3-preview.1 --dry-run --engine "$repo/source/out/Ararat/Chromium.app" > "$scratch/log" 2>&1; then
+  echo "Release accepted the VM update executable" >&2
+  exit 1
+fi
+grep -Fq 'refusing VM update executable' "$scratch/log" || { cat "$scratch/log" >&2; exit 1; }

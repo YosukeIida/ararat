@@ -604,3 +604,44 @@ from its logged-in GUI session. The guest serves its own HTTP fixture over loopb
 The JSON result names the installed Apple language pair or the fixture translator,
 lists the screenshots, and reports whether the private URL marker appeared in
 the scratch Chromium profile or workspace database.
+
+## Sparkle Preview update and relaunch
+
+Build the fixture on the host from the repository root. The script signs both
+Preview builds ad hoc and uses a disposable Ed25519 key under `.scratch`.
+It removes the private key on exit. Transfer only the printed guest directory.
+
+```sh
+set -e
+macos/scripts/build-core.sh
+guest=$(direnv exec . env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  CPATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/include \
+  macos/scripts/build-vm-update.sh "$HOME/chromium-build/src/out/Ararat/Chromium.app")
+```
+
+With `ARARAT_VM_STORAGE` set, run the following on the host for each guest OS.
+Use a fresh clone for each mode. Keep the ZIP files free of quarantine attributes.
+The guest needs only the system tools and Ruby.
+
+```sh
+mode=valid
+unit=sparkle-$mode
+macos/scripts/vm-unit.sh start "$unit"
+share=$(mktemp -d "$HOME/ararat-vm-share/sparkle.XXXXXX")
+ditto "$guest" "$share"
+lume ssh --storage "$ARARAT_VM_STORAGE" --timeout 750 "ararat-$unit" \
+  "ditto '/Volumes/My Shared Files/ararat-vm-share/${share##*/}' ~/sparkle-guest &&
+   cd ~/sparkle-guest && bash vm-run-in-console.sh 700 /usr/bin/env ARARAT_TEST_VM=ararat-$unit /bin/bash vm-update-test.sh $mode"
+```
+
+The guest serves `http://localhost:8765/appcast.xml` and the ZIP on
+`127.0.0.1` only. Count the completed HTTP requests in `http.log`.
+The runner starts build 1000 once. Sparkle must relaunch build 1001 at the
+same path with a different PID. Both builds use the same temporary profile,
+database and mock keychain. The check requires startup and clean exit records
+and verifies the installed bundle with `codesign --verify --deep --strict`.
+
+Collect the printed guest directory's logs before running
+`macos/scripts/vm-unit.sh stop "$unit"`. Repeat the second block with
+`mode=invalid`. Sparkle must reject the altered feed signature before requesting
+the ZIP. Build 1000 must remain installed.

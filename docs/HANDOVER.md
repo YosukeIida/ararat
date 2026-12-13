@@ -53,8 +53,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - split-commands phase 28 (add split key tab, selected and active differ) was seen in p5split-2 and
   sfsingle r2 and not reproduced since; a failed click selection leaves the old split unreclaimed until
   the next key change.
-- The Sparkle update path is not verified: `vm-update-test` needs Xcode and uv in the VM and a manual
-  Cmd-Q. The review VM checks that need hand steps (rebound and unbound Quit, Cmd+Q after a failed or
+- The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) awaits verification on both guest OS versions.
+  The manual review checks (rebound and unbound Quit, Cmd+Q after a failed or
   cancelled Sparkle install, logout and restart) were not run.
 - Not run on the VM (owner checks by eye): system accent change for native focus rings, Glass over
   contrasting wallpapers, Increase Contrast, the brightest opaque dark Look and gradient Looks (unit

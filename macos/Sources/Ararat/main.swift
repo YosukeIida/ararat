@@ -12,6 +12,10 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+#if ARARAT_SPARKLE_VM && DEBUG
+SparkleVM.prepare()
+#endif
+
 if CommandLine.arguments.contains(SyncSettingsCheck.argument) {
   exit(SyncSettingsCheck.main(arguments: CommandLine.arguments))
 }
@@ -11502,6 +11506,10 @@ var callbacks = AraratCallbacks(
         LittleWindowGlobalShortcut.install(value)
         value.openURLs(Launcher.pendingURLs)
         Launcher.pendingURLs.removeAll()
+        #if ARARAT_SPARKLE_VM && DEBUG
+        SparkleVM.record("started-\(SparkleVM.build)")
+        if SparkleVM.build == "1001" { SparkleVM.finish() }
+        #endif
         if value.quitMode == nil && value.browserCheckMode == nil {
           Launcher.startupWatchdog?.cancel()
           Launcher.startupWatchdog = nil
@@ -11719,4 +11727,7 @@ if Launcher.teardownDeadline != nil {
 }
 let exitStatus = result == 0 && (!checksPassed || !teardownPassed || Launcher.teardownFailure) ? 1 : result
 lifecycleLog.notice("process_exit engine_result=\(result, privacy: .public) status=\(exitStatus, privacy: .public)")
+#if ARARAT_SPARKLE_VM && DEBUG
+if exitStatus == 0 { SparkleVM.record("exited-\(SparkleVM.build)") }
+#endif
 exit(exitStatus)
