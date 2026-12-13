@@ -10,9 +10,10 @@ from html import escape
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from mock_tokens import (
     FIELD, FONT, GAP, LIBRARY, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, PAGE_BUTTON, PAGE_RESERVE, RAIL, RELOAD_WIDTH, RING, ROOT,
-    TEAL, TOGGLE_WIDTH, TOKENS, UI, dimension, favorite_columns, metric,
+    TEAL, TOGGLE_WIDTH, TOAST_TOKENS, UI, dimension, favorite_columns, metric,
 )
 from mock_components import (
+    toast as render_toast,
     CSS, appearance, badge, bottom_dock, box, center, column, header_button, icon,
     navigation_fields, page_button, paths, row, row_close, split_row, text, tile, window_lights,
 )
@@ -728,7 +729,7 @@ toasts=dict(Copied="Link copied",DarkCopied="Link copied",Screenshot="Screenshot
     LargeError="The page is too large to capture",FailureToast="The page couldn't be captured",PeekToast="Open Peek as a tab to use extensions")
 
 def toast():
-    return box(toasts[s],"padding:12px 18px;border-radius:12px;background:#222d30;color:white",name="Message")
+    return render_toast(toasts[s])
 
 def prepare():
     global s,locked,w,dark,host,private,page_title,window_width
@@ -825,7 +826,7 @@ for key,opener in overlays.items():
             assert target=="#"+opener
 assert not any(label=="Clear All" and target for label,target,*_ in m.screens["ListUnsafe"][2])
 
-tokens={key:list(items) for key,items in TOKENS.items()}
+tokens={key:list(items) for key,items in TOAST_TOKENS.items()}
 tokens["color"] += [
     ("Focus ring",RING,"History search"),
     ("Coast",LOOK,"Sample Look"),
