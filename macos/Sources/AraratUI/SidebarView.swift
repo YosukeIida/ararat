@@ -816,17 +816,19 @@ public final class SidebarView: NSView {
     public var spaceShown: Int { spaceIndex }
     public var selectedRowID: String? { selectedID }
 
-    public func organizeCheckBegin(id: String, destination: String) -> Bool {
+    public func organizeCheckBegin(id: String, destination: String, exposeDockDot: Bool = false) -> Bool {
         layoutSubtreeIfNeeded()
         guard let window, let source = rowViews[id], let geometry = dragGeometry(),
               let origin = geometry.rows.first(where: { $0.row.id == id })?.frame else { return false }
+        var start = CGPoint(x: origin.midX, y: origin.midY)
         let target: CGPoint
         if destination == "favorites" { target = CGPoint(x: geometry.favorites.midX, y: geometry.favorites.midY) }
         else if destination == "today" { target = CGPoint(x: geometry.list.midX, y: geometry.list.maxY - 2) }
         else if destination == "dock" || destination.hasPrefix("dock:") {
             let id = destination == "dock" ? "organize-other" : String(destination.dropFirst(5))
             guard let cell = geometry.dock.first(where: { $0.space.id == id }) else { return false }
-            target = CGPoint(x: cell.frame.midX, y: cell.frame.midY)
+            if exposeDockDot { start.y = origin.maxY - 6 }
+            target = CGPoint(x: cell.frame.midX, y: exposeDockDot ? cell.frame.minY + 3 : cell.frame.midY)
         } else {
             guard let entry = geometry.rows.first(where: { $0.row.id == destination }) else { return false }
             target = destination == "organize-inner" ? CGPoint(x: entry.frame.midX, y: entry.frame.midY) : CGPoint(x: entry.frame.midX, y: entry.frame.minY + 0.5)
@@ -835,7 +837,6 @@ public final class SidebarView: NSView {
             let native = convert(CGPoint(x: point.x, y: bounds.height - point.y), to: nil)
             return NSEvent.mouseEvent(with: type, location: native, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         }
-        let start = CGPoint(x: origin.midX, y: origin.midY)
         guard let down = event(.leftMouseDown, start), let moved = event(.leftMouseDragged, CGPoint(x: start.x + 4, y: start.y)), let over = event(.leftMouseDragged, target) else { return false }
         organizeCheckSource = source
         organizeCheckPoint = target
@@ -846,6 +847,12 @@ public final class SidebarView: NSView {
     }
 
     public var dockCheckView: SpaceDockView { dock }
+
+    public func dockCheckDrag(over id: String) -> (point: CGPoint, frame: CGRect, state: SpaceDockView.CellState, refused: Bool, alpha: CGFloat)? {
+        guard let drag, drag.active,
+              let cell = dock.subviews.compactMap({ $0 as? SpaceDockButton }).first(where: { $0.spaceID == id }) else { return nil }
+        return (drag.position, dragRect(cell), cell.glyph, cell.refused, cell.alphaValue)
+    }
 
     public var dockCheckFavoritePages: [String: Set<String>] {
         var pages: [String: Set<String>] = [:]

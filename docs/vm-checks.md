@@ -587,6 +587,28 @@ On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
 
+## Cross-profile dock refusal
+
+Run `screen-dock+png` in the VM exit suite on macOS 27 and 26.4.
+For the first drag, the check presses 6 pt above the row's bottom edge and
+aims 3 pt below the top of the target cell to leave the dot visible.
+The second drag and the non-screen check still use the centers.
+
+In `screen-dock+png.out`, inspect `details.refused` for the sample taken
+immediately before capture. Both the synthetic drag `point` (x, y) and the
+target `frame` (x, y, width, height) use sidebar points measured right and
+down from the top left. Check that `target` is `named`, `state` is `dot`,
+and `inside`, `refused` and `not_allowed` are true. The measured `alpha`
+must differ from 0.35 by less than 0.001. The top-level cell and cursor
+fields describe the end of the run.
+
+Check that `capture_refused`, `refused`, `escape`, `drop_duration` and
+`drop_refused` are true under `conditions`. Compare the last dot in
+`images.refused` with the same dot in `images.cells`. Record whether the
+copy leaves it visible and whether it looks dimmer. The window capture
+omits the cursor. The sample cannot establish the badge's appearance,
+and `drop_duration` checks the configured duration only.
+
 ## Downloads row spacing and status in the Library
 
 Run `screen-downloads+png` in the VM exit suite. The guest runs
