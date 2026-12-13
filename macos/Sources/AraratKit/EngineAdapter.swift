@@ -191,6 +191,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public var onPeekStateChanged: (@MainActor () -> Void)?
     public var onQuitProfileSwitch: (@MainActor () -> Void)?
     public var onCloseStarted: (@MainActor () -> Void)?
+    package private(set) var closedWithBrowsers = false
     public var onRowClose: (@MainActor (String) -> Void)?
     private var closingRows: Set<String> = []
     private var closeSuccessors: [String: String] = [:]
@@ -1363,6 +1364,17 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     self.onWorkspaceChange?()
                 }
             } catch { self.report(error) }
+        }
+    }
+
+    public func windowHostBrowsersOnlyClosed(_ host: any ARWindowHostAPI) {
+        precondition(Thread.isMainThread)
+        let generation = handoffGeneration
+        DispatchQueue.main.async { [weak self, weak host] in
+            guard let self, let host, self.host === host, self.handoffGeneration == generation,
+                  host.isClosingAll(), !host.isClosing(), !host.hasBrowser() else { return }
+            self.closedWithBrowsers = true
+            host.close()
         }
     }
 

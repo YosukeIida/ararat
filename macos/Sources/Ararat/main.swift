@@ -90,7 +90,10 @@ if CommandLine.arguments.contains(PeekCheck.reduceMotionArgument), !PeekCheck.is
   fail("\(PeekCheck.reduceMotionArgument) requires --ararat-check=peek")
 }
 
-let emptyHostRequested = CommandLine.arguments.contains("--ararat-empty-host-check")
+let emptyHostVariant: EmptyHostVariant?
+do { emptyHostVariant = try EmptyHostVariant.parse(CommandLine.arguments) }
+catch { fail("Empty host requires --ararat-screen=quit --ararat-empty-host-check and optionally --ararat-empty-host-variant=all-empty") }
+let emptyHostRequested = emptyHostVariant != nil
 let quitBindingArgument = CommandLine.arguments.first { $0.hasPrefix("--ararat-quit-confirm-check=") }
 if emptyHostRequested || quitBindingArgument != nil || CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-screen=translation", "--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=mediaplayer", "--ararat-screen=tab-switcher"].contains($0) }) {
   let args = CommandLine.arguments
@@ -106,9 +109,7 @@ if emptyHostRequested || quitBindingArgument != nil || CommandLine.arguments.con
     return temporary.contains { path.hasPrefix($0) }
   }
   if emptyHostRequested {
-    guard args.filter({ $0.hasPrefix("--ararat-screen=") }) == ["--ararat-screen=quit"],
-          !args.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-quit-confirm-check") }),
-          args.contains("--use-mock-keychain"), args.filter({ $0.hasPrefix("--load-extension=") }).count == 1,
+    guard args.contains("--use-mock-keychain"), args.filter({ $0.hasPrefix("--load-extension=") }).count == 1,
           args.contains(where: { $0.hasPrefix("--load-extension=/") && !$0.contains(",") }),
           ["--user-data-dir=", "--ararat-db="].allSatisfy({ prefix in
             guard scratch(prefix), let arg = args.first(where: { $0.hasPrefix(prefix) }) else { return false }
@@ -530,6 +531,7 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   func siteStateChanged(forWindowHost host: any ARWindowHostAPI) { littleWindow?.update() }
   func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) { littleWindow?.update() }
   func windowHostClosingAllCancelled(_ host: any ARWindowHostAPI) {}
+  func windowHostBrowsersOnlyClosed(_ host: any ARWindowHostAPI) {}
   func windowHostWillBeginClosing(_ host: any ARWindowHostAPI) {}
   func windowHost(_ host: any ARWindowHostAPI, pageFullscreenChanged fullscreen: Bool) {}
   func windowHost(_ host: any ARWindowHostAPI, windowFullscreenChanged fullscreen: Bool) {}
@@ -1459,7 +1461,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if session == nil {
       if isWebStoreCheck || checkName == ProfileDeleteFixture.mode { browserCheckMode = checkName }
       quitMode = screenName == "quit" ? "screen-quit" : (["quit", "quit-cancel", "close"].contains(checkName ?? "") ? checkName : nil)
-      if emptyHostRequested { emptyHostCheck = EmptyHostCheck() }
+      if let emptyHostVariant { emptyHostCheck = EmptyHostCheck(variant: emptyHostVariant) }
       if quitMode == "screen-quit", let argument = quitBindingArgument, let binding = ScreenQuitBinding(argument: argument) {
         quitBindingCheck = ScreenQuitBindingCheck(binding)
       }
@@ -1615,8 +1617,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let startup = launchRoot
         ? running.queue.sync { running.store?.settings().startup } ?? .restoreWindows
         : .restoreWindows
-      let plan = LaunchPlan.forLaunch(startup: startup, kept: kept, openIDs: openIDs,
-                                      reopening: !launchRoot)
+      let plan = owner.windowPlan(startup: startup, kept: kept, openIDs: openIDs,
+                                  reopening: !launchRoot, newWindow: owner.dispatchingNewWindow)
       if plan.discardsKept {
         // A failed discard must be reported because a later Restore would bring these records back.
         do {
@@ -2247,6 +2249,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
         self?.sidebar?.onAutoArchiveReady = nil
         self?.commandPresenter?.close(restoreFocus: false)
         if let host = weakHost as? any ARWindowHostAPI {
+          if let self, !self.isPrivateWindow {
+            (self.root ?? self).recordWindowClose(self.windowID, browsersOnly: self.adapter?.closedWithBrowsers == true)
+          }
           self?.saveWindowPresentation()
           for observer in self?.windowPlacementObservers ?? [] { NotificationCenter.default.removeObserver(observer) }
           self?.windowPlacementObservers.removeAll()
@@ -3270,6 +3275,18 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   private var dispatchingNewWindow = false
+  private var closedForQuit: Set<String> = []
+
+  func recordWindowClose(_ id: String, browsersOnly: Bool) {
+    if browsersOnly { closedForQuit.insert(id) }
+    else { closedForQuit.remove(id) }
+  }
+
+  func windowPlan(startup: StartupBehavior, kept: [KeptWindow], openIDs: Set<String>,
+                  reopening: Bool, newWindow: Bool) -> LaunchPlan {
+    let excluded = reopening && newWindow ? openIDs.union(closedForQuit) : openIDs
+    return LaunchPlan.forLaunch(startup: startup, kept: kept, openIDs: excluded, reopening: reopening)
+  }
 
   static func chromiumNewWindowTarget(windows: [Runtime], item: NSMenuItem, resolve: () -> Any?) -> Any? {
     // Chromium can reuse the empty host even when its New Window item validates.
@@ -3289,13 +3306,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   @objc func newRegularWindow(_ item: NSMenuItem) {
     let windows = windowTree
+    dispatchingNewWindow = true
+    defer { dispatchingNewWindow = false }
     if let original = displacedMenuItems["new_window"], let action = original.action,
        let target = Self.chromiumNewWindowTarget(windows: windows, item: original, resolve: {
          NSApp.target(forAction: action, to: original.target, from: original)
        }) {
       // The synchronous factory also handles Chromium's own tab moves and page opens.
-      dispatchingNewWindow = true
-      defer { dispatchingNewWindow = false }
       if NSApp.sendAction(action, to: target, from: original) { return }
     }
     let key = windows.first { $0.host?.window().isKeyWindow == true }

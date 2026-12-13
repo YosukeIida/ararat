@@ -1,13 +1,49 @@
 import AppKit
+import Carbon.HIToolbox
 import AraratEngineAPI
 import AraratKit
 import AraratUI
+import OSLog
+
+enum EmptyHostVariant: String {
+    case standard = "screen-quit-emptyhost"
+    case allEmpty = "screen-quit-emptyhost-allempty"
+
+    struct InvalidArguments: Error {}
+
+    static func parse(_ arguments: [String]) throws -> Self? {
+        let checks = arguments.filter { $0 == "--ararat-empty-host-check" || $0.hasPrefix("--ararat-empty-host-check=") }
+        let variants = arguments.filter { $0 == "--ararat-empty-host-variant" || $0.hasPrefix("--ararat-empty-host-variant=") }
+        if checks.isEmpty && variants.isEmpty { return nil }
+        guard checks == ["--ararat-empty-host-check"],
+              arguments.filter({ $0 == "--ararat-screen" || $0.hasPrefix("--ararat-screen=") }) == ["--ararat-screen=quit"],
+              !arguments.contains(where: { $0 == "--ararat-check" || $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-quit-confirm-check") })
+        else { throw InvalidArguments() }
+        if variants.isEmpty { return .standard }
+        guard variants == ["--ararat-empty-host-variant=all-empty"] else { throw InvalidArguments() }
+        return .allEmpty
+    }
+}
+
+enum EmptyHostBranch: String {
+    case reached = "branch_reached"
+    case other = "branch_not_reached"
+    case unknown = "branch_unverified"
+
+    static func classify(_ messages: [String]) -> Self {
+        let events = Set(messages.compactMap { $0.split(separator: " ").first })
+        let reached = events.contains("quit_with_apps_close_browsers")
+        let other = events.contains("quit_termination_accepted") || events.contains("quit_downloads_cancelled")
+        guard reached != other else { return .unknown }
+        return reached ? .reached : .other
+    }
+}
 
 enum EmptyHostExit: Int32 {
-    case observed = 0, setupFailed = 1, keepMissing = 3
+    case passed = 0, failed = 1, keepMissing = 3
 
     static func timeout(ready: Bool, keep: Bool) -> Self {
-        ready && !keep ? .keepMissing : .setupFailed
+        ready && !keep ? .keepMissing : .failed
     }
 }
 
@@ -25,7 +61,7 @@ enum EmptyHostSample: Int {
 @MainActor
 final class EmptyHostCheck {
     private enum Phase {
-        case start, secondWindow, ready, confirming, sample(EmptyHostSample), probe, focus, selection(String), command
+        case start, secondWindow, ready, emptying, confirming, sample(EmptyHostSample), probe, newWindow, selection(String), command, closed
     }
 
     private var phase = Phase.start
@@ -33,30 +69,79 @@ final class EmptyHostCheck {
     private var origin: Double?
     private var deadline = 0.0
     private weak var target: Runtime?
-    private var windows: [ObjectIdentifier: String] = [:]
+    private weak var root: Runtime?
+    private let windows = NSMapTable<NSWindow, NSString>.weakToStrongObjects()
+    private var originals: Set<String> = []
+    private var samplesPassed = true
     private let childURL = "about:blank?emptyhost"
+    private let variant: EmptyHostVariant
+    private var acceptedAt: Date?
+    private var remainingIDs: [String]?
+
+    init(variant: EmptyHostVariant = .standard) {
+        self.variant = variant
+    }
+
+    private var browserCount: UInt? {
+        guard let symbol = dlsym(Launcher.handle, "AraratBrowserCount") else { return nil }
+        return unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)()
+    }
+
+    private func recordBranch(exiting: Bool = false) {
+        guard variant == .allEmpty, let acceptedAt else { return }
+        do {
+            let store = try OSLogStore(scope: .currentProcessIdentifier)
+            let entries = try store.getEntries(at: store.position(date: acceptedAt))
+            let messages = entries.compactMap { entry -> String? in
+                guard let log = entry as? OSLogEntryLog, log.date >= acceptedAt, log.processIdentifier == getpid(),
+                      log.subsystem == "net.iodine2.ararat", log.category == "lifecycle" else { return nil }
+                return log.composedMessage
+            }
+            let branch = EmptyHostBranch.classify(messages)
+            if branch == .other && !exiting { finish(branch.rawValue, .failed, ["lifecycle": messages]) }
+            record(branch.rawValue, ["lifecycle": messages])
+        } catch {
+            record(EmptyHostBranch.unknown.rawValue, ["reason": String(describing: error)])
+        }
+    }
 
     static func shownSpace(_ snapshot: WorkspaceSnapshot) -> SpaceSnapshot? {
         snapshot.spaces.first { $0.id == snapshot.shownSpaceId }
     }
 
     private var keep: Bool {
-        NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.title == "Ararat Keep 158" && windows[ObjectIdentifier($0)] == nil }
+        NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.title == "Ararat Keep 158" && windows.object(forKey: $0) == nil }
     }
 
     private var visible: [String] {
-        NSApp.windows.filter { $0.isVisible && !$0.isMiniaturized }.compactMap { windows[ObjectIdentifier($0)] }
+        for runtime in root?.windowTree ?? [] where !runtime.isPrivateWindow {
+            if let window = runtime.host?.window() { windows.setObject(runtime.windowID as NSString, forKey: window) }
+        }
+        return NSApp.windows.filter { $0.isVisible && !$0.isMiniaturized }.compactMap { windows.object(forKey: $0) as String? }
+    }
+
+    private func verifyRecords(_ root: Runtime, _ event: String, expected: Set<String>) {
+        guard let rows = root.captureCheckRows() else { finish("records_unavailable", .failed, ["waiting": event]) }
+        let ids = rows.filter { $0[0] == "window" }.map { $0[1] }
+        let fields: [String: Any] = ["records": ids, "expected": expected.sorted()]
+        guard Set(ids) == expected else { finish(event, .failed, fields) }
+        record(event, fields)
     }
 
     private func record(_ event: String, _ fields: [String: Any] = [:]) {
         var row = fields
-        row["check"] = "screen-quit-emptyhost"
+        row["check"] = variant.rawValue
         row["phase"] = event
         row["pid"] = getpid()
-        row["epoch"] = Date().timeIntervalSince1970
+        let timestamp = Date()
+        if event == "accepted" { acceptedAt = timestamp }
+        row["epoch"] = timestamp.timeIntervalSince1970
         row["elapsed"] = ProcessInfo.processInfo.systemUptime - (origin ?? started)
         row["keep"] = keep
         row["normal"] = visible
+        if variant == .allEmpty && (origin == nil || event == "accepted") && event != "engine_exit" {
+            row["browsers"] = browserCount
+        }
         do {
             FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) + Data([10]))
         } catch { fail("Empty host evidence: \(error)") }
@@ -64,6 +149,8 @@ final class EmptyHostCheck {
 
     func accepted() {
         guard case .confirming = phase else { return }
+        guard keep, Set(visible) == originals else { finish("windows_changed_before_acceptance", .failed) }
+        if variant == .allEmpty && browserCount != 0 { finish("browser_before_acceptance", .failed) }
         origin = ProcessInfo.processInfo.systemUptime
         phase = .sample(.early)
         record("accepted")
@@ -71,20 +158,21 @@ final class EmptyHostCheck {
 
     func engineExit(_ code: Int32) -> Bool {
         record("engine_exit", ["engine_result": code, "accepted": origin != nil])
-        return origin != nil && code == 0
+        recordBranch(exiting: true)
+        return false
     }
 
     private func finish(_ event: String, _ result: EmptyHostExit, _ fields: [String: Any] = [:]) -> Never {
-        record(event, fields.merging(["exit": result.rawValue]) { _, new in new })
+        record(event, fields.merging(["exit": result.rawValue, "ok": result == .passed]) { _, new in new })
         exit(result.rawValue)
     }
 
     private func tryCommand(_ now: Double) {
         guard let target, let host = target.host, host.window().isKeyWindow else {
-            finish("cmd_t_unavailable", .observed, ["reason": "no_key_window"])
+            finish("cmd_t_unavailable", .failed, ["reason": "no_key_window"])
         }
         guard target.commandPresenter?.controller.isOpen != true else {
-            finish("cmd_t_unavailable", .observed, ["reason": "bar_already_open"])
+            finish("cmd_t_unavailable", .failed, ["reason": "bar_already_open"])
         }
         phase = .command
         deadline = now + 3
@@ -111,6 +199,7 @@ final class EmptyHostCheck {
         switch phase {
         case .start:
             guard root.sliceRows.count == 3 else { return }
+            self.root = root
             phase = .secondWindow
             record("seed")
             root.selectCheckSeed(root.sliceRows[0])
@@ -118,7 +207,7 @@ final class EmptyHostCheck {
             guard let host = root.host, let seed = root.sliceRows.first, host.activeItemId() == seed.id,
                   let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading, tab.navigationCount > 0 else { return }
             guard let space = Self.shownSpace(root.snapshot) else {
-                finish("second_window_failed", .setupFailed, ["reason": "missing_shown_space", "space": root.snapshot.shownSpaceId ?? ""])
+                finish("second_window_failed", .failed, ["reason": "missing_shown_space", "space": root.snapshot.shownSpaceId ?? ""])
             }
             do {
                 let child = try root.openRegularWindow(space: space.id)
@@ -126,53 +215,101 @@ final class EmptyHostCheck {
                 child.adapter?.openCommandURL(childURL, expectedSpace: space.id, profile: space.profileName)
                 phase = .ready
             } catch {
-                finish("second_window_failed", .setupFailed, ["reason": String(describing: error), "space": space.id, "profile": space.profileName])
+                finish("second_window_failed", .failed, ["reason": String(describing: error), "space": space.id, "profile": space.profileName])
             }
         case .ready:
             guard let host = root.host, let child = root.children.first, let other = child.host,
                   let item = child.snapshot.selectedId, other.activeItemId() == item,
                   (other.tabs() as? [any ARTabAPI])?.contains(where: { $0.itemId == item && $0.url == childURL && !$0.isLoading }) == true else { return }
-            windows = [ObjectIdentifier(host.window()): root.windowID, ObjectIdentifier(other.window()): child.windowID]
             guard NSApp.isActive, host.window().isKeyWindow else {
                 NSApp.activate(ignoringOtherApps: true)
                 host.window().makeKeyAndOrderFront(nil)
                 return
             }
-            guard visible.count == 2, keep else { return }
+            originals = [root.windowID, child.windowID]
+            guard Set(visible) == originals, originals.count == 2, keep else { return }
+            if variant == .allEmpty {
+                guard browserCount != nil else { finish("browser_count_unavailable", .failed) }
+                phase = .emptying
+                record("emptying")
+                for runtime in [root, child] {
+                    guard let owner = runtime.host, let adapter = runtime.adapter,
+                          let tabs = owner.tabs() as? [any ARTabAPI], !tabs.isEmpty else { finish("missing_tabs", .failed) }
+                    for tab in tabs { adapter.windowHost(owner, discardQuitTab: tab) }
+                }
+                return
+            }
             phase = .confirming
             record("cmd_q")
+            root.sendQuitKey(host)
+        case .emptying:
+            guard let host = root.host, let other = root.children.first?.host,
+                  !host.hasBrowser(), !other.hasBrowser(), browserCount == 0,
+                  Set(visible) == originals, keep else { return }
+            guard NSApp.isActive, host.window().isKeyWindow else {
+                NSApp.activate(ignoringOtherApps: true)
+                host.window().makeKeyAndOrderFront(nil)
+                return
+            }
+            guard let session = root.adapter?.session,
+                  let current = session.queue.sync(execute: { session.store?.snapshot(windowId: root.windowID) })
+            else { finish("missing_session", .failed) }
+            let candidates = Self.shownSpace(current)?.today.filter { $0.url != nil }.map(\.id) ?? []
+            guard !candidates.isEmpty else { finish("no_rows_after_emptying", .failed) }
+            remainingIDs = candidates
+            phase = .confirming
+            record("cmd_q", ["candidates": candidates])
             root.sendQuitKey(host)
         case .confirming:
             return
         case .sample(let sample):
             guard let origin, sample.due(now - origin) else { return }
-            record("sample", ["seconds": sample.rawValue, "timely": sample.timely(now - origin)])
+            let timely = sample.timely(now - origin)
+            let passed = timely && keep && visible.isEmpty
+            samplesPassed = samplesPassed && passed
+            record("sample", ["seconds": sample.rawValue, "timely": timely, "ok": passed])
             if sample == .early { phase = .sample(.late); return }
             phase = .probe
             deadline = now + 1
         case .probe:
             guard now >= deadline else { return }
-            let ids = visible
-            guard let runtime = root.windowTree.first(where: { ids.contains($0.windowID) }), let host = runtime.host else {
-                finish("no_target", .observed, ["reason": ids.isEmpty ? "no_visible_window" : "host_missing"])
+            recordBranch()
+            guard samplesPassed, keep, visible.isEmpty, root.host == nil, root.children.isEmpty else {
+                finish("browsers_only_failed", .failed)
             }
+            verifyRecords(root, "kept_after_quit", expected: originals)
+            let active = NSApp.isActive
+            guard let menu = NSApp.mainMenu,
+                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                      timestamp: now, windowNumber: NSApp.keyWindow?.windowNumber ?? 0, context: nil,
+                      characters: "n", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: UInt16(kVK_ANSI_N)) else {
+                finish("cmd_n_unavailable", .failed, ["app_active": active, "menu": NSApp.mainMenu != nil])
+            }
+            phase = .newWindow
+            deadline = now + 5
+            let handled = menu.performKeyEquivalent(with: event)
+            record("cmd_n", ["app_active": active, "handled": handled])
+            guard handled else { finish("cmd_n_unhandled", .failed) }
+        case .newWindow:
+            guard let runtime = root.windowTree.first(where: { $0.hasUsableHost && !$0.isPrivateWindow }),
+                  let host = runtime.host, host.window().isKeyWindow, visible == [runtime.windowID],
+                  let space = Self.shownSpace(runtime.snapshot) else {
+                if now >= deadline {
+                    finish("new_window_timeout", .failed, ["app_active": NSApp.isActive,
+                        "usable": root.hasUsableHost, "key": root.host?.window().isKeyWindow == true])
+                }
+                return
+            }
+            guard !originals.contains(runtime.windowID) else { finish("reused_window_id", .failed) }
             target = runtime
-            phase = .focus
-            deadline = now + 3
-            NSApp.activate(ignoringOtherApps: true)
-            host.window().makeKeyAndOrderFront(nil)
-        case .focus:
-            guard let target, let host = target.host, host.window().isKeyWindow else {
-                if now >= deadline { finish("focus_timeout", .observed, ["reason": "no_key_window"]) }
-                return
+            guard let row = space.today.first(where: {
+                $0.url != nil && $0.id != runtime.snapshot.selectedId && $0.id != host.activeItemId()
+                    && remainingIDs?.contains($0.id) != false
+            }),
+                  let select = runtime.sidebar?.onSelect else {
+                finish("no_selection_target", .failed)
             }
-            guard let row = root.sliceRows.first(where: { $0.id != target.snapshot.selectedId && $0.id != host.activeItemId() }),
-                  let select = target.sidebar?.onSelect else {
-                record("no_selection_target", ["reason": target.sidebar?.onSelect == nil ? "no_sidebar_action" : "no_other_row"])
-                tryCommand(now)
-                return
-            }
-            record("select", ["window": target.windowID, "item": row.id])
+            record("select", ["window": runtime.windowID, "item": row.id])
             phase = .selection(row.id)
             deadline = now + 3
             select(row)
@@ -185,12 +322,27 @@ final class EmptyHostCheck {
             let responded = EmptyHostSample.selectionResponded(item: item, selected: selected, active: active, presented: presented)
             guard responded || now >= deadline else { return }
             record("selection", ["responded": responded, "selected": selected ?? "", "active": active ?? "", "presented": presented])
+            guard responded else { finish("selection_failed", .failed) }
             tryCommand(now)
         case .command:
             let bar = target?.commandPresenter
             let responded = bar?.controller.isOpen == true && bar?.controller.mode == .newTab && bar?.panel.isVisible == true
-            guard responded || now >= deadline else { return }
-            finish("command", .observed, ["responded": responded, "key": bar?.panel.isKeyWindow == true])
+            let key = bar?.panel.isKeyWindow == true
+            guard (responded && key) || now >= deadline else { return }
+            record("command", ["responded": responded, "key": key])
+            guard responded, key, let target, let host = target.host, keep else { finish("command_failed", .failed) }
+            verifyRecords(root, "kept_with_new_window", expected: originals.union([target.windowID]))
+            phase = .closed
+            deadline = now + 5
+            bar?.close(restoreFocus: false)
+            host.close()
+        case .closed:
+            guard target?.host == nil, visible.isEmpty else {
+                if now >= deadline { finish("close_timeout", .failed) }
+                return
+            }
+            verifyRecords(root, "kept_after_close", expected: originals)
+            finish("complete", keep ? .passed : .failed)
         }
     }
 }

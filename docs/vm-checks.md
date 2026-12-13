@@ -1043,27 +1043,47 @@ keychain and `--ararat-screen=quit --ararat-empty-host-check
 --load-extension="$HOME/fixtures/test_extensions/keep"`. Start OSLog capture
 before launch. Keep stdout, stderr and the log even on timeout (105 s).
 
-The check waits for two regular windows and a separate “Ararat Keep 158”
-window, sends ⌘Q and accepts the panel. Use the `accepted` JSON line's
-`epoch` and app `pid` to check process survival externally at +3 and +30 s,
-even if the launcher exits. Read `normal` (visible regular window IDs) and
-`keep` separately at each `sample`. A missing or late sample (`timely=false`)
-leaves visibility unknown. After both samples the check tries sidebar selection
-and ⌘T in one surviving window. Read each `responded` separately. Selection
-requires the requested page to appear. ⌘T must show the new-tab command bar.
-The check also records whether the panel became key. It never submits a URL.
-If selection is unavailable or times out, the check still sends ⌘T when the
-window is key and the bar is closed.
+Run `screen-quit-emptyhost-allempty+oslog` separately with fresh paths.
+It adds `--ararat-empty-host-variant=all-empty` once to the same arguments.
+It closes the live tabs of A and B before ⌘Q. Require `browsers=0` across
+all profiles at `cmd_q` and `accepted`. The `cmd_q.candidates` array lists
+the remaining Today rows. Require C’s `select.item` to be one of those IDs.
 
-Require `keep=true` at dispatch and acceptance and a subsequent same-PID
-`net.iodine2.ararat` lifecycle event `quit_with_apps_close_browsers`.
-Without both, leave the branch unverified. Exit 3 (`keep_missing`) means
-the two regular windows were ready but Keep was missing at the 35 s setup
-deadline. Exit 1 indicates setup or harness failure. Exit 0 records an
-observation, including loss of focus or an unresponsive window. It never
-establishes a pass. For a skipped probe, read `phase` and `reason` and leave
-that response unknown. A missing sample after `engine_exit` is also unknown.
-The check exits after observation. Run Stay and retry scenarios separately.
+Keep Ararat active. Both checks send ⌘Q with two regular windows A and B
+and “Ararat Keep 158” visible.
+Require the same two IDs in `normal` and `keep=true` at `cmd_q` and `accepted`.
+Use the app PID and epoch from `accepted`. Require a later
+`quit_with_apps_close_browsers` event for that PID in the
+`net.iodine2.ararat` lifecycle log. At +3 and +30 s verify the same live
+process externally by PID, start time, state and executable, even if the
+launcher has exited. Both `sample` rows must have `timely=true`, `keep=true`
+and `normal=[]`. A missing or late sample leaves that observation unknown.
+
+The all-empty check also reads the current process’s lifecycle log after
+the samples or on engine exit. `branch_reached` identifies the requested
+event. `branch_not_reached` requires positive evidence of another outcome,
+`quit_termination_accepted` or `quit_downloads_cancelled`. Missing, conflicting
+or unreadable entries produce `branch_unverified`. Check the external log
+even when the local read succeeds. An engine exit alone cannot identify
+the branch. If the external log lacks evidence, leave the branch unverified.
+
+After both samples the check flushes the store and reads the window IDs
+from SQLite. Require only A and B at `kept_after_quit`. The check sends a
+synthetic ⌘N keyDown to `NSApp.mainMenu.performKeyEquivalent`. Inspect
+`cmd_n.app_active` and require `handled=true` and a new key window C with
+a distinct ID. A handled shortcut can still lead to `new_window_timeout`.
+The check selects a different sidebar tab in C and sends a synthetic ⌘T
+keyDown through `NSApp.sendEvent`. Neither shortcut uses HID posting. Require
+`selection.responded=true` with the requested page presented, then
+`command.responded=true` and `key=true` for the new-tab bar. It submits no URL.
+Require A, B and C at `kept_with_new_window` and only A and B at
+`kept_after_close` after closing C individually. Each read follows a flush.
+
+Require `complete`, `ok=true`, exit 0 and the external evidence above.
+Exit 3 (`keep_missing`) means both regular windows were ready without Keep
+at the 35 s deadline. Exit 1 indicates a failed check. Read the last phase
+and any reason before attributing a failure to the product. Run Stay and
+retry separately.
 
 ### Run five isolated cancellation checks
 
