@@ -27,6 +27,10 @@ for agent in .agents .claude; do
   mkdir -p "$repo/$agent/skills/speckit-plan"
   touch "$repo/$agent/skills/speckit-plan/SKILL.md"
 done
+for path in tasks/task-1.md archive/tasks/task-2.md completed/task-3.md decisions/dec-1.md docs/guides/doc-1.md; do
+  mkdir -p "$repo/backlog/$(dirname "$path")"
+  touch "$repo/backlog/$path"
+done
 for project in spec-kit spec-kit-preset-design-diagrams spec-kit-screen-flow; do
   mkdir -p "$repo/third_party/$project"
   touch "$repo/third_party/$project/LICENSE" "$repo/third_party/$project/NOTICE"
@@ -37,8 +41,11 @@ uv run --no-project python "$check" "$repo"
 mkdir -p "$repo/.agents/skills/speckitx-plan" "$repo/.claude/skills/speckit" "$repo/third_party/spec-kit-extra"
 touch "$repo/specs/001-demo/spec.md" "$repo/.agents/skills/speckitx-plan/SKILL.md" "$repo/.claude/skills/speckit/SKILL.md"
 touch "$repo/third_party/spec-kit-extra/LICENSE" "$repo/third_party/spec-kit/NOTICE.txt"
+mkdir -p "$repo/docs/backlog"
+touch "$repo/docs/backlog/notes.md"
 printf '# More\n' > "$repo/docs/more.md"
 printf '// 名前を付ける\n' >> "$repo/a.swift"
+printf '# 名前を付ける\n' > "$repo/backlog/docs/guides/check.py"
 printf '%s\n' '--- a/browser.cc' '+++ b/browser.cc' '@@ -0,0 +1 @@' '+// コメント' >> "$branding"
 printf '+#import "ararat/core/ararat_window_host.h"\n' > "$repo/engine/patches/ararat/0001-host.patch"
 printf 'Notice\n' > "$repo/third_party/x/NOTICE"
@@ -53,8 +60,10 @@ for line in \
   '.claude/skills/speckit/SKILL.md: no Japanese translation .claude/skills/speckit/SKILL.ja.md' \
   'third_party/spec-kit-extra/LICENSE: macos/scripts/bundle-app.sh does not copy it into the app' \
   'third_party/spec-kit/NOTICE.txt: macos/scripts/bundle-app.sh does not copy it into the app' \
+  'docs/backlog/notes.md: no Japanese translation docs/backlog/notes.ja.md' \
   'docs/more.md: no Japanese translation docs/more.ja.md' \
   'a.swift:3: Japanese outside a string literal; write comments in English' \
+  'backlog/docs/guides/check.py:1: Japanese outside a string literal; write comments in English' \
   'engine/patches/ararat/0001-host.patch: engine/patches/series sets the order; drop the number prefix' \
   'engine/patches/ararat/0001-host.patch:1: ararat/core/ararat_window_host.h is not a public Ararat hook or API header' \
   'engine/patches/ararat/branding.patch:9: Japanese outside a string literal; write comments in English' \

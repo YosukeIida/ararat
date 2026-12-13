@@ -1774,7 +1774,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             guard let id = tab.itemId, let frame = frames[id] else { continue }
             let view = failureViews[id] ?? PageFailureView(frame: frame)
             view.accent = accent
-            let archive = snapshot.spaces.flatMap(\.today).contains { $0.id == id }
+            let archive = !isPrivate && snapshot.spaces.flatMap(\.today).contains { $0.id == id }
             view.frame = frame
             view.update(crashed: tab.crashed, error: Int(tab.networkError), host: URL(string: tab.url)?.host ?? tab.url, archive: archive)
             view.onReload = { [weak tab] in tab?.reload() }
