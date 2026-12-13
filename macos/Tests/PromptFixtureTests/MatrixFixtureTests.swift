@@ -80,6 +80,7 @@ private final class MatrixFakeHost: NSObject {
     var profileReady = true
     var preparedProfiles: [String] = []
     var deferOpen = false
+    var refuseOpen = false
     var pendingOpens: [String: String] = [:]
     var presentationOverride: [String: Any]?
     @objc func isClosing() -> Bool { closing }
@@ -111,6 +112,7 @@ private final class MatrixFakeHost: NSObject {
     }
     @objc(openURL:commandId:itemId:profile:external:untrusted:historyStamp:)
     func open(_ url: String, command: String, item: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
+        if refuseOpen { return false }
         if deferOpen {
             pendingOpens[command] = item
             opened.append(command)
@@ -455,7 +457,7 @@ private final class SwitcherTextField: NSTextView {
     override func keyDown(with event: NSEvent) { receivedKeys.append(event) }
 }
 
-@Test(arguments: RecentTabInput.allCases) @MainActor
+@Test(.serialized, arguments: RecentTabInput.allCases) @MainActor
 func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
     _ = NSApplication.shared
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1584,7 +1586,7 @@ func addSplitUsesTheCurrentWindowSelectionBeforeTheSidebarRefreshes() async thro
 
 private enum SelectionOwnershipChange: CaseIterable {
     case key, nonKey, unrelated
-    case arrivingSibling, pendingSelection, singleTab
+    case arrivingSibling, pendingSelection, failedClick, refusedOpen, failedReclaim, singleTab
 }
 
 @Test(arguments: SelectionOwnershipChange.allCases) @MainActor
@@ -1615,7 +1617,7 @@ private func ownershipApplyReclaimsTheCurrentKeySelection(change: SelectionOwner
     defer { first.shutdown(); second.shutdown() }
     let arriving = change == .arrivingSibling
     let selected = change == .singleTab ? other : left
-    for item in [left, right, other] {
+    for item in [left, right, other] where change != .refusedOpen || item != other {
         let owner = arriving && item != left ? b : a
         owner.entries.append(MatrixFakeTab(item: item, live: "live-\(item)", profile: "Profile 1", owner: owner))
     }
@@ -1630,7 +1632,18 @@ private func ownershipApplyReclaimsTheCurrentKeySelection(change: SelectionOwner
         var applied: Bool?
         adapter.onTransaction = { _, accepted in applied = accepted }
         defer { adapter.onTransaction = nil }
-        adapter.windowHost(host, didReceiveTransaction: transaction)
+        defer { first.checkSelectionCommand = nil }
+        if change == .refusedOpen && rev == 1 {
+            a.refuseOpen = true
+            first.checkSelectionCommand = { item, _, opening in
+                guard item == other else { return }
+                #expect(opening)
+                adapter.windowHost(host, didReceiveTransaction: transaction)
+            }
+            first.select(id: other, url: "about:blank?other")
+        } else {
+            adapter.windowHost(host, didReceiveTransaction: transaction)
+        }
         try await matrixWait { applied != nil }
         try #require(applied == true)
     }
@@ -1650,21 +1663,47 @@ private func ownershipApplyReclaimsTheCurrentKeySelection(change: SelectionOwner
         #expect(first.checkSelectionState()["generation"] as? Int == beforeKey)
     }
     if change == .nonKey { a.fakeWindow.keyForTest = false }
-    if change == .pendingSelection {
-        var registered = false
-        first.checkSelectionDispatch = { stage, _, _ in if stage == "registered" { registered = true } }
+    if change == .failedReclaim { a.shownProfile = "wrong" }
+    var activate: (() -> Void)?
+    if change == .pendingSelection || change == .failedClick {
+        first.checkSelectionDispatch = { stage, _, action in
+            if stage == "resolved" { activate = action } else { action() }
+        }
         first.select(id: other, url: "about:blank?other")
-        try await matrixWait { registered }
+        try await matrixWait { activate != nil }
         try #require(first.checkInFlightSelection(item: other) != nil)
     }
     let generation = try #require(first.checkSelectionState()["generation"] as? Int)
 
     try await apply(1, adapter: arriving ? first : second, host: arriving ? aHost : bHost)
     #expect(first.checkLiveWindow(movedItem) == (arriving ? "first" : "second"))
-    if change == .key || change == .singleTab {
-        try #require(first.checkSelectionState()["generation"] as? Int == generation + 1)
+    if change == .failedClick {
+        try #require(first.checkInFlightSelection(item: other) != nil)
+        first.checkSelectionDispatch = nil
+        a.shownProfile = "wrong"
+        activate?()
+        a.shownProfile = "Profile 1"
+    }
+    let failed = change == .failedClick || change == .refusedOpen
+    if failed {
+        try await matrixWait { first.checkInFlightSelection(item: other) == nil }
+        #expect(session.queue.sync { session.store?.selectedItem(windowId: "first") } == left)
+    }
+    if change == .failedReclaim {
+        try await matrixWait { first.checkInFlightSelection(item: left) == nil }
+        #expect(first.checkSelectionState()["generation"] as? Int == generation + 1)
+        #expect(a.activated.isEmpty)
+    } else if change == .key || change == .singleTab || failed {
+        let expected = generation + (change == .refusedOpen ? 2 : 1)
+        try #require(first.checkSelectionState()["generation"] as? Int == expected)
         try await matrixWait { a.activated.count == 1 }
         #expect(a.active == selected)
+        if failed {
+            first.windowHost(aHost, didReceiveTransaction: matrixTransaction(a, window: "first", epoch: 1, rev: 2, command: a.activated[0]))
+            try await matrixWait { tab.owner === a }
+            #expect(a.active == left)
+            #expect(a.handoffAttempts == 1)
+        }
     } else {
         #expect(first.checkSelectionState()["generation"] as? Int == generation)
         #expect(a.activated.isEmpty)

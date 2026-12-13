@@ -18,9 +18,18 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   Spaces in the checkout path alone did not reproduce the error. Since 3f8525fc,
   `build-core.sh` sets the target directory to `core/target`.
 - Round 2 is merged into `develop`: Gate 3 (profile deletion, its resume race fix, Cancel Deletion, the Peek input-router wait) and `fix/folderrelease`. Results: `~/.config/herdr-agent-team/ararat/reports/round2-orchestrator-*.md`.
-- `feat/pip` and `feat/mediaplayer` are not merged. PiP passed every phase on the video-only clip (VM run pip4, `reports/pip-implementation-4.md`). Audio output hangs in the lume guest itself, so checks that play sound cannot pass in the VM ([VM checks](vm-checks.md#full-vm-gate-criteria), `reports/audiohang-result.md`).
-- Round 3 (owner approved 2026-12-11) lists the open units: `~/.config/herdr-agent-team/ararat/envelopes/round3-orchestrator-1.md`.
-
+- The nine Round 3 assignments are complete. Arc measurements and verification
+  with a real translation model remain open in the Round 3 record.
+  See `~/.config/herdr-agent-team/ararat/reports/round3-status.md`.
+  `develop` includes `feat/pip` at `e63a8a29` and `feat/mediaplayer` at `f5ebbf15`.
+- `vm-unit.sh` starts lume with [`--audio-device null-output`](vm-checks.md#full-vm-gate-criteria).
+  The audio and video checks for `pip` and `mediaplayer` (`variant=av`) passed on
+  macOS 27.2.1 and 26.4 at `develop` commit `60833334` (`vmq/9o`). The runner
+  rejected the output directory in `vmq/9k` before testing the same bundle.
+  Both checks also passed on 26.4 with `null-output` on 2026-12-11 (`data/av11.log`).
+- `screen-fullscreen` passed on macOS 27.2.1 and 26.4 at `8d15ec36`. The AppKit
+  traffic lights appeared in browser fullscreen and stayed hidden in a normal
+  window, including after resizing and after each fullscreen exit.
 - On 2026-12-13, `little-window@windows` and `screen-little-window@windows` passed on
   macOS 27.2.1 at `68e74154` and `2bc604c2`, and on both 27.2.1 and 26.4 at
   `6d56bab2`. The focus and drag failures from the retired `ararat-test` VM did
@@ -31,10 +40,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 
 ## Next
 
-1. Owner decisions open (§14): DRM, a date to verify Arc sign-in import, favicon drawing. The owner chooses between lume 0.10.0 with a null audio output and a Microphone grant for the host's lume process (`reports/audiohang-result.md`). Owner work: a VoiceOver pass on the Look popover, and the grain's strength on the real app (one gain on the tile's alpha, now 1, U24 part 2).
+1. Owner decisions open (§14): DRM, a date to verify Arc sign-in import, favicon drawing. Owner work: a VoiceOver pass on the Look popover, and the grain's strength on the real app (one gain on the tile's alpha, now 1, U24 part 2).
 2. Measure on Arc: how long a dragged tab rests on a collapsed folder before it opens (now 0.6 s, ours, `folderHoverDelay`).
 3. Phase 5's units (p5atc through p5docs) are in `develop`'s history, and the full VM suite passed on that tree. Next is the owner's hands-on check for Phase 5's workflow, then Phase 6.
-4. Round 3's units, in the envelope's priority order.
 
 ## Known loose ends
 
@@ -47,17 +55,15 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`.
 - `OnClosingAllBrowsers(false)` is a broadcast (multi-window); the quit-with-apps path never resets
   `closing_all_` (U10/U11).
-- Verify that the AppKit traffic lights stay hidden after resizing and entering full screen.
-- Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured);
-  a focused tile loses focus when the column count changes.
+- Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured).
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
-- A failed click selection leaves the old split unreclaimed until the next key change.
 - The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) passed on macOS 27.2.1 and 26.4
   guests with the valid and the invalid feed (2026-12-13).
-  The manual review checks (rebound and unbound Quit, Cmd+Q after a failed or
-  cancelled Sparkle install, logout and restart) were not run.
+  The [rebound and unbound Quit checks](vm-checks.md#quit-shortcuts-and-confirmation)
+  still need VM runs on both versions. Manual checks remain for physical keys,
+  Cmd+Q after a failed or cancelled Sparkle install, logout and restart.
 - Not run on the VM (owner checks by eye): system accent change for native focus rings, Glass over
   contrasting wallpapers, Increase Contrast, the brightest opaque dark Look and gradient Looks (unit
   tests cover the last two).

@@ -132,9 +132,15 @@ func latestDockClickCancelsSwipeAndWheelAndAcceptsShakyClick() async throws {
 // Views, layers, tracking areas and timers; the running-animation count is timing-dependent.
 @MainActor
 private func polishCounts(_ sidebar: SidebarView) -> [Int] {
+    while sidebar.prebuildScrollPages() {}
+    CATransaction.flush()
     let views = polishViews(sidebar)
+    for row in views.compactMap({ $0 as? SidebarRowView }) { row.updateTrackingAreas() }
     func layers(_ layer: CALayer) -> [CALayer] { [layer] + (layer.sublayers ?? []).flatMap(layers) }
     let backing = sidebar.layer.map(layers) ?? []
+    let previews = views.compactMap { $0 as? SidebarView }.filter { $0 !== sidebar }
+    #expect(previews.count == 1)
+    #expect(backing.contains { $0 === previews.first?.layer })
     let timers = validSidebarTimers(sidebar)
     // The scroll hairlines' edge.fade spans several switches, so it is the one running
     // animation not counted here: it ends on its own timer, not with a view's life.
@@ -181,8 +187,6 @@ func fiftySwitchesKeepResourcesBoundedAndFloatingInputWorking() async throws {
             }
             #expect(outgoingPage?.superview == nil)
             #expect(retainedPreviews.allObjects.count <= 2)
-            while sidebar.prebuildScrollPages() {}
-            for row in polishViews(sidebar).compactMap({ $0 as? SidebarRowView }) { row.updateTrackingAreas() }
             let counts = polishCounts(sidebar)
             if iteration == 0 { baseline = counts } else { #expect(counts == baseline) }
             #expect(sidebar.spaceShown == (iteration.isMultiple(of: 2) ? 1 : 0))
@@ -193,8 +197,6 @@ func fiftySwitchesKeepResourcesBoundedAndFloatingInputWorking() async throws {
         sidebar.stepMomentumQuiet()
         #expect(sidebar.spaceShown == 1)
         try await finishPolishScroll(sidebar)
-        while sidebar.prebuildScrollPages() {}
-        for row in polishViews(sidebar).compactMap({ $0 as? SidebarRowView }) { row.updateTrackingAreas() }
         #expect(polishCounts(sidebar) == baseline)
         #expect(!window.isVisible)
         window.contentView = nil

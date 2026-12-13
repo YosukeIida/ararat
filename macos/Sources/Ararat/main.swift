@@ -90,18 +90,29 @@ if CommandLine.arguments.contains(PeekCheck.reduceMotionArgument), !PeekCheck.is
   fail("\(PeekCheck.reduceMotionArgument) requires --ararat-check=peek")
 }
 
-if CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-screen=translation", "--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=mediaplayer", "--ararat-screen=tab-switcher"].contains($0) }) {
+let quitBindingArgument = CommandLine.arguments.first { $0.hasPrefix("--ararat-quit-confirm-check=") }
+if quitBindingArgument != nil || CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-screen=translation", "--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=mediaplayer", "--ararat-screen=tab-switcher"].contains($0) }) {
   let args = CommandLine.arguments
   let focusedPeek = PeekCheck.isFocused(args)
   let temporary = [NSTemporaryDirectory(), "/tmp"].map { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().path + "/" }
   func scratch(_ argument: String) -> Bool {
     guard let value = args.first(where: { $0.hasPrefix(argument) }).map({ String($0.dropFirst(argument.count)) }), !value.isEmpty else { return false }
-    if focusedPeek {
+    if focusedPeek || quitBindingArgument != nil {
       let name = String(argument.dropLast())
       guard value.hasPrefix("/"), args.filter({ $0 == name || $0.hasPrefix(argument) }).count == 1 else { return false }
     }
     let path = URL(fileURLWithPath: value).resolvingSymlinksInPath().path
     return temporary.contains { path.hasPrefix($0) }
+  }
+  if let quitBindingArgument {
+    guard args.contains("--ararat-screen=quit"), args.contains("--use-mock-keychain"),
+          args.filter({ $0.hasPrefix("--ararat-quit-confirm-check") }).count == 1,
+          ScreenQuitBinding(argument: quitBindingArgument) != nil,
+          scratch("--user-data-dir="), scratch("--ararat-db="),
+          let db = args.first(where: { $0.hasPrefix("--ararat-db=") }),
+          !FileManager.default.fileExists(atPath: String(db.dropFirst("--ararat-db=".count))) else {
+      fail("Quit binding check requires screen-quit, rebound or unbound, scratch profile, new scratch DB and mock keychain")
+    }
   }
   let downloads = args.contains(where: { $0.hasSuffix("=downloads") || $0.hasSuffix("=toasts") })
   // A settings screen check refused here names itself by its argument (`settings-tabs`), which is
@@ -603,8 +614,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
     self.awaitingInitialTabStrip = awaitingInitialTabStrip
     super.init()
   }
+  var quitBindingCheck: ScreenQuitBindingCheck?
+  private var screenQuitCheck: ScreenQuitConfirmationCheck {
+    guard let quitBindingCheck else { return .standard }
+    return ScreenQuitConfirmationCheck(paths: quitBindingCheck.paths)
+  }
   var checksQuitConfirmation: Bool {
-    quitMode == "screen-quit" && CommandLine.arguments.contains("--ararat-quit-confirm-check")
+    quitMode == "screen-quit" && (CommandLine.arguments.contains("--ararat-quit-confirm-check") || quitBindingCheck != nil)
   }
   var quitConfirmationChecks: [Bool] = []
   var screenQuitCancelled = false
@@ -667,12 +683,20 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
     var inspect: ((NSPanel) -> Void)?
     if checksQuitConfirmation, let host {
+      quitBindingCheck?.deferred(origin: origin)
       let before = host.checkClosingEvents()
       inspect = { [weak self] panel in
         guard let self else { return }
         self.quitConfirmationChecks.append(NSApp.modalWindow === panel &&
           !host.checkTryingToQuit() && host.checkClosingEvents() == before)
-        self.quitConfirmation.answer(self.quitConfirmationChecks.count == 1 ? .cancel : .OK)
+        let cancel = self.quitConfirmationChecks.count == 1
+        if let check = self.quitBindingCheck {
+          check.inspect(panel, cancel: cancel) {
+            !host.checkTryingToQuit() && host.checkClosingEvents() == before
+          }
+        } else {
+          self.quitConfirmation.answer(cancel ? .cancel : .OK)
+        }
       }
     }
     #if ARARAT_SPARKLE_VM && DEBUG
@@ -692,13 +716,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
     pendingQuitOrigin = origin
     QuitConfirmation.log(origin, .deferred)
     quitConfirmation.show(over: owner, message: QuitConfirmation.message(for: browserWindows.map { $0.1 }),
-                          quitBinding: { [weak self] in self?.keyBindings?.binding(command: "quit")?.key },
+                          quitBinding: { [weak self] in
+                            self?.quitBindingCheck?.panelReadBinding()
+                            return self?.keyBindings?.binding(command: "quit")?.key
+                          },
                           onModal: inspect) { [weak self] accepted, checked in
       guard let self else { return }
       self.pendingQuitOrigin = nil
       #if ARARAT_SPARKLE_VM && DEBUG
       SparkleVM.trace(accepted ? "accepted" : "cancelled")
       #endif
+      if self.checksQuitConfirmation { self.quitBindingCheck?.completed(accepted: accepted) }
       QuitConfirmation.log(origin, accepted ? .accepted : .cancelled)
       if self.checksQuitConfirmation, self.quitPhase == 8, !accepted, self.quitConfirmationChecks == [true],
          let host = self.host {
@@ -713,6 +741,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
         } catch { self.report(error) }
       }
       continueQuit()
+      if let check = self.quitBindingCheck, let host = self.host {
+        check.closingAfterAcceptance.append(self.screenQuitClosingEvents(host))
+      }
     }
     return true
   }
@@ -1376,6 +1407,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var fullscreenMenuDispatch: [String: Any] = [:]
   var fullscreenPhase4Observed = false
   var fullscreenParityCapturing = false
+  var restoreFullscreenCheck: (() -> Void)?
 
   func recordFullscreenFocus(_ event: String, window: NSWindow) {
     guard fullscreenFocusTrace.count < 64 else { fullscreenFocusTraceDropped += 1; return }
@@ -1408,6 +1440,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if session == nil {
       if isWebStoreCheck || checkName == ProfileDeleteFixture.mode { browserCheckMode = checkName }
       quitMode = screenName == "quit" ? "screen-quit" : (["quit", "quit-cancel", "close"].contains(checkName ?? "") ? checkName : nil)
+      if quitMode == "screen-quit", let argument = quitBindingArgument, let binding = ScreenQuitBinding(argument: argument) {
+        quitBindingCheck = ScreenQuitBindingCheck(binding)
+      }
       if ["atc-routing", "newtab", "popup", "menu", "empty", "deferred", "profiles", "ext-windows", "ext-popup", "ext-windows-popup", "incognito", "permissions", "dialogs", "protocol", "autofill", "devtools", "fullscreen", "keyboard", "organize", "look", "downloads", "download-close", "errorpages", "dock", "commandbar", "sadtab", "relaunch-seed", "relaunch-verify", "history-clear", "history-purge", "private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "sidebar-rows", "folder-empty", "today", "space-name", "toasts", "split-focus", "split-commands", "header", "urlfield", "site-controls", "passwords", ArcPasswordImportCheck.mode, "ext-actions", "little-window", "onboarding", "window-drag", "create-space", "folder-upload", "auto-archive", "delete-space-live", CloseSuccessorCheck.mode, SearchSuggestionsCheck.mode].contains(checkName ?? "") { browserCheckMode = checkName }
       if checkName == "onboarding" {
         if arguments.contains(ArcDataImportCheck.argument) {
@@ -4001,6 +4036,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   func sendQuitKey(_ host: any ARWindowHostAPI) {
     (host.tabs() as? [any ARTabAPI])?.first?.focusCheckPage()
+    if let quitBindingCheck {
+      quitBindingCheck.open(host.window())
+      return
+    }
     guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.window().windowNumber,
       context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12) else { return }
@@ -10301,10 +10340,50 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   }
 
   func fullscreenScreenTick(_ host: any ARWindowHostAPI, tabs: [any ARTabAPI], state: [String: Any]) {
-    guard !fullscreenParityCapturing else { return }
+    if browserCheckPhase == 0 {
+      guard let row = sliceRows.first, let url = row.url else { return }
+      browserCheckSeedID = row.id
+      adapter?.select(id: row.id, url: url)
+      browserCheckPhase = 1
+      return
+    }
+    guard !fullscreenParityCapturing, let full = state["window"] as? Bool,
+          let page = state["tab"] as? Bool, state["transitioning"] as? Bool == false else { return }
     let window = host.window()
-    let full = state["window"] as? Bool == true
-    let page = state["tab"] as? Bool == true
+    let windowed = !full && !page && state["browser"] as? Bool == false
+      && !window.styleMask.contains(.fullScreen)
+      && container?.windowFullscreen == false && container?.pageFullscreen == false
+      && container?.sidebarAnimating == false
+    let exited = windowed && fullscreenExitGate.ready(transitioning: state["transitioning"] as? Bool)
+    func lights(_ stage: String, fullscreen: Bool = false) -> Bool {
+      guard let container, container.window === window, !container.sidebarAnimating else { return false }
+      var details: [String: Any] = ["sidebar": container.sidebarState,
+        "sidebar_hidden": container.sidebarLightsHidden, "width": window.frame.width]
+      let valid = FullscreenLights.check(window, fullscreen: fullscreen, details: &details)
+      fullscreenResults["lights_\(stage)"] = details
+      return valid && container.hasSidebarLights
+        && container.sidebarLightsHidden == (fullscreen || container.sidebarState == "hidden")
+    }
+    func resize() -> Bool {
+      func positions() -> [NSRect] {
+        guard let group = container?.sidebarCloseButton?.superview else { return [] }
+        return group.subviews.compactMap { view in
+          guard let button = view as? NSButton, button.window === window else { return nil }
+          return button.convert(button.bounds, to: nil)
+        }
+      }
+      let original = window.frame
+      let before = positions()
+      guard before.count == 3 else { return false }
+      var target = original
+      target.size.width += original.width - window.minSize.width >= 32 ? -32 : 32
+      window.setFrame(target, display: true)
+      window.layoutIfNeeded()
+      let valid = lights("resized") && window.frame.width != original.width && positions() == before
+      window.setFrame(original, display: true)
+      window.layoutIfNeeded()
+      return lights("restored") && valid && window.frame == original && positions() == before
+    }
     func sendKey(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = []) {
       for type in [NSEvent.EventType.keyDown, .keyUp] {
         if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
@@ -10336,16 +10415,20 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       fullscreenResults["\(name)_screenshot"] = promptScreenScreenshot(window, name: "fullscreen-\(name)", withoutShadow: true)
     }
     switch browserCheckPhase {
-    case 0:
-      guard let row = sliceRows.first, let url = row.url else { return }
-      browserCheckSeedID = row.id
-      adapter?.select(id: row.id, url: url)
-      browserCheckPhase = 1
     case 1:
       guard sliceActive == browserCheckSeedID, let tab = tabs.first, !tab.isLoading, tab.navigationCount > 0 else { return }
       guard CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow) else { return }
       tab.focusCheckPage()
       guard state["view_focused"] as? Bool == true else { return }
+      guard windowed, lights("normal"), let container else { return }
+      let appearance = window.appearance
+      let presentation = container.savedPresentation
+      let pointer = NSEvent.mouseLocation
+      restoreFullscreenCheck = {
+        window.appearance = appearance
+        container.restorePresentation(presentation)
+        _ = warpPointer(to: pointer)
+      }
       fullscreenTab = tab
       fullscreenEnteredNotification = false
       resetFullscreenProbe()
@@ -10367,12 +10450,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       sendKey("\u{1b}", code: 53)
       browserCheckPhase = 3
     case 3:
-      guard fullscreenExitGate.ready(transitioning: state["transitioning"] as? Bool),
+      guard exited, lights("escape"),
             CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow),
-            !full, !page, !window.styleMask.contains(.fullScreen), let tab = fullscreenTab else { return }
+            let tab = fullscreenTab else { return }
       probeFullscreen(tab)
       guard fullscreenElement == false, let (menu, index) = fullscreenMenu(NSApp.mainMenu) else { return }
       fullscreenResults["escape"] = true
+      guard resize() else { finishBrowserCheck(ok: false, values: fullscreenResults); return }
       fullscreenEnteredNotification = false
       let item = menu.items[index]
       let target = NSApp.target(forAction: #selector(NSWindow.toggleFullScreen(_:)), to: item.target, from: item) as AnyObject?
@@ -10387,8 +10471,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         recordFullscreenFocus("first_phase4_tick", window: window)
       }
       guard full, !page, fullscreenEnteredNotification, window.styleMask.contains(.fullScreen),
-            let container, container.sidebarState == "hidden", container.sidebarLightsHidden,
-            container.appKitLightsVisible,
+            state["browser"] as? Bool == true, let container, container.windowFullscreen,
+            !container.pageFullscreen, container.sidebarState == "hidden", lights("browser", fullscreen: true),
             let image = promptScreenScreenshot(window, name: "fullscreen-browser", withoutShadow: true) else { return }
       fullscreenResults["browser_screenshot"] = image
       fullscreenResults["menu_toggle"] = true
@@ -10412,10 +10496,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard full, !page, CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow), let tab = fullscreenTab,
             let item = tab.itemId, host.activeItemId() == item else { return }
       guard state["view_focused"] as? Bool == true else { tab.focusCheckPage(); return }
+      fullscreenExitGate.arm()
       sendKey("f", code: 3, flags: [.control, .command])
       browserCheckPhase = 5
     case 5:
-      guard !full, !page, !window.styleMask.contains(.fullScreen), let tab = fullscreenTab else { return }
+      guard exited, lights("shortcut"), let tab = fullscreenTab else { return }
       guard CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow) else { return }
       tab.focusCheckPage()
       guard state["view_focused"] as? Bool == true else { return }
@@ -10425,12 +10510,17 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       tab.checkFullscreenRequest(true)
       browserCheckPhase = 6
     case 6:
-      guard full, page, fullscreenEnteredNotification,
-            let button = window.standardWindowButton(.zoomButton) else { return }
+      guard full, page, fullscreenEnteredNotification, window.styleMask.contains(.fullScreen),
+            container?.pageFullscreen == true, let tab = fullscreenTab else { return }
+      probeFullscreen(tab)
+      guard fullscreenElement == true, let button = window.standardWindowButton(.zoomButton),
+            button.window != nil, button.isEnabled, !button.isHidden else { return }
+      resetFullscreenProbe()
+      fullscreenExitGate.arm()
       button.performClick(nil)
       browserCheckPhase = 7
     case 7:
-      guard !full, !page, !window.styleMask.contains(.fullScreen), let tab = fullscreenTab else { return }
+      guard exited, lights("green"), let tab = fullscreenTab else { return }
       probeFullscreen(tab)
       guard fullscreenElement == false, container?.pageFullscreen == false else { return }
       fullscreenResults["green_button_exit"] = true
@@ -10440,7 +10530,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if let container, container.sidebarState != "docked" { container.toggleSidebar() }
       browserCheckPhase = 71
     case 71:
-      guard let container, container.sidebarState == "docked", !container.sidebarAnimating,
+      guard windowed, let container, container.sidebarState == "docked", lights("docked"),
             container.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
             samplePointer(at: NSPoint(x: window.frame.maxX - 24, y: window.frame.midY), in: container) else { return }
       capture("dark-docked")
@@ -10501,6 +10591,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     fullscreenActivationObserver = nil
     for observer in fullscreenFocusObservers { NotificationCenter.default.removeObserver(observer) }
     fullscreenFocusObservers.removeAll()
+    restoreFullscreenCheck?()
+    restoreFullscreenCheck = nil
     stopWatchingLinkMenu()
     Launcher.startupWatchdog?.cancel()
     Launcher.browserCheckFinished = true
@@ -10725,7 +10817,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     checkCoverageFlags(CommandLine.arguments)
   }
 
-  func clickScreenDialog(stay: Bool) -> Bool {
+  func screenDialogButton(stay: Bool) -> NSButton? {
     func buttons(_ view: NSView) -> [NSButton] {
       (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
     }
@@ -10733,9 +10825,16 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard let content = window.contentView else { continue }
       let candidates = buttons(content)
       let button = candidates.first { stay ? $0.keyEquivalent == "\u{1b}" : $0.keyEquivalent == "\r" }
-      if let button { button.performClick(nil); screenDialogs += 1; return true }
+      if let button { return button }
     }
-    return false
+    return nil
+  }
+
+  func clickScreenDialog(stay: Bool) -> Bool {
+    guard let button = screenDialogButton(stay: stay) else { return false }
+    button.performClick(nil)
+    screenDialogs += 1
+    return true
   }
 
   func screenQuitClosingEvents(_ host: any ARWindowHostAPI) -> [Bool] {
@@ -10746,7 +10845,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     // Why not find a window by its button alone: the quit panel exposes the same key equivalents.
     if checksQuitConfirmation {
       guard !quitConfirmation.isPending,
-            ScreenQuitConfirmationCheck.canAnswerBeforeUnload(stay: stay, panels: quitConfirmationChecks,
+            screenQuitCheck.canAnswerBeforeUnload(stay: stay, panels: quitConfirmationChecks,
               closing: screenQuitClosingEvents(host), tryingToQuit: host.checkTryingToQuit()) else { return }
     }
     _ = clickScreenDialog(stay: stay)
@@ -11029,11 +11128,16 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         adapter?.select(id: sliceRows[1].id, url: url)
       } else {
         tab.prepareCheckBeforeUnload()
+        if let quitBindingCheck {
+          guard let keyBindings else { fail("Missing Quit settings") }
+          quitBindingCheck.prepare(keyBindings, window: host.window())
+        }
         quitPhase = 2
       }
       return
     }
     if quitPhase == 2, let host {
+      if let quitBindingCheck, quitBindingCheck.steps != [.saved] { return }
       let tabs = (host.tabs() as? [any ARTabAPI]) ?? []
       if mode == "quit" {
         guard tabs.count == 2, sliceRows.count == 3, sliceActive == sliceRows[1].id,
@@ -11065,14 +11169,31 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if checksQuitConfirmation {
         guard hasUsableHost, NSApp.modalWindow == nil, host.checkClosingEvents().last?.boolValue == false else { return }
       }
+      if let quitBindingCheck, !quitBindingCheck.ready(host.window()) { return }
       screenClosingOffset = host.checkClosingEvents().count
       screenDialogs = 0
+      if let quitBindingCheck {
+        quitPhase = 9
+        quitBindingCheck.send(.oldKey, to: host.window())
+        return
+      }
       quitPhase = checksQuitConfirmation ? 8 : 3
+      sendQuitKey(host)
+      return
+    }
+    if quitPhase == 9, let quitBindingCheck, let host {
+      guard quitBindingCheck.steps == [.saved, .oldKey], !quitConfirmation.isPending, NSApp.modalWindow == nil,
+            !host.checkTryingToQuit(), screenQuitClosingEvents(host).isEmpty, host.tabs().count == 1 else {
+        fail("Cmd+Q still initiated Quit")
+      }
+      guard quitBindingCheck.ready(host.window()) else { return }
+      quitPhase = 8
       sendQuitKey(host)
       return
     }
     if quitPhase == 8, mode == "screen-quit", let host {
       guard screenQuitCancelled, hasUsableHost, NSApp.modalWindow == nil else { return }
+      if let quitBindingCheck, !quitBindingCheck.ready(host.window()) { return }
       quitPhase = 3
       sendQuitKey(host)
       return
@@ -11081,7 +11202,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if mode == "screen-quit", screenDialogs == 0 { answerScreenQuitBeforeUnload(host, stay: true); return }
       if checksQuitConfirmation {
         guard hasUsableHost, NSApp.modalWindow == nil,
-              screenQuitClosingEvents(host) == ScreenQuitConfirmationCheck.afterStay else { return }
+              screenQuitClosingEvents(host) == screenQuitCheck.afterStay else { return }
       }
       let seen = mode == "screen-quit" ? screenDialogs : Int(host.checkDialogCount())
       let expectedBrowsers = mode == "quit-cancel" ? 2 : 1
@@ -11142,6 +11263,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
                    "window_records_changed": windowRecordsChanged, "selected_matches_active": selectedMatches,
                    "during_diff": duringDiff, "cancel_diff": cancelDiff]
       if mode == "quit-cancel" { quitBefore = rows }
+      if let quitBindingCheck, !quitBindingCheck.ready(host.window()) { return }
       quitEvents = host.checkClosingEvents()
       quitPhase = 4
       if mode == "close" { host.expectCheckDialogs(2); container?.sidebarCloseButton?.performClick(nil) }
@@ -11198,13 +11320,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let dialogSeen = mode == "screen-quit" ? screenDialogs : Int(quitDialogCount)
     let firstPassed = (quitFirst["rows_unchanged"] as? Bool) == true &&
       (quitFirst["trying_to_quit"] as? Bool) == false && (quitFirst["browsers"] as? UInt) == (mode == "quit-cancel" ? 2 : 1)
+    if mode == "screen-quit", quitTimedOut, let host { quitEvents = host.checkClosingEvents() }
     let events = quitEvents.map(\.boolValue)
-    // The engine notifies closing=true twice per quit attempt: Chromium's AttemptUserExit() path reaches
-    // AttemptExitInternal(), which notifies before platform_part()->AttemptExit() ends in
-    // -[AppController tryToTerminateApplication] and notifies again. So one attempt reads
-    // [true, true], its beforeunload cancel adds [false] (UnloadController::CancelWindowClose),
-    // and the retry adds another [true, true]. The raw shape is asserted rather than a collapse of
-    // it, so a doubled close or a doubled cancel cannot pass; closingTransitions is reported only.
     let closingAfterOffset = Array(events.dropFirst(screenClosingOffset))
     var closingTransitions: [Bool] = []
     for value in closingAfterOffset where closingTransitions.last != value { closingTransitions.append(value) }
@@ -11264,10 +11381,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       // Why the raw shape and not the collapsed one: a collapse would also accept two attempts before
       // the Stay or a cancel notified twice. closingTransitions stays in the result as a diagnostic.
       conditions = ["rows_unchanged": unchanged, "first_passed": firstPassed, "dialog_seen": dialogSeen == 2,
-        "closing_after_offset": closingAfterOffset == ScreenQuitConfirmationCheck.retryQuit,
+        "closing_after_offset": closingAfterOffset == screenQuitCheck.retryQuit,
         "sidebar_lights": screenSidebarLights, "appkit_lights_hidden": screenAppKitLightsHidden]
       if checksQuitConfirmation {
         conditions["quit_confirmations_before_unload"] = screenQuitCancelled && quitConfirmationChecks == [true, true, true]
+        if let check = quitBindingCheck {
+          conditions["quit_binding"] = check.binding.passed(check.steps)
+        }
       }
     default:
       conditions = ["known_mode": false]
@@ -11307,6 +11427,20 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if checksQuitConfirmation {
         result["quit_confirmation_cancelled"] = screenQuitCancelled
         result["quit_confirmation_panels"] = quitConfirmationChecks
+        if let check = quitBindingCheck {
+          result["quit_dispatches"] = check.dispatches
+          result["quit_paths"] = check.paths.map(\.rawValue)
+          result["quit_binding"] = check.binding.rawValue
+          result["quit_steps"] = check.steps.map(\.rawValue)
+          result["closing_after_acceptance"] = check.closingAfterAcceptance
+          if quitTimedOut, let host {
+            result["quit_state"] = check.state
+            result["trying_to_quit"] = host.checkTryingToQuit()
+            result["quit_pending"] = quitConfirmation.isPending
+            result["stay_button_found"] = screenDialogButton(stay: true) != nil
+            result["leave_button_found"] = screenDialogButton(stay: false) != nil
+          }
+        }
       }
     }
     if mode == "quit-cancel", CommandLine.arguments.contains("--ararat-split-close-check"),

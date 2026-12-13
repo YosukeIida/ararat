@@ -690,6 +690,27 @@ Both windows must stay above TextEdit. Inspect `details` for the window
 numbers in front-to-back order. Check that TextEdit exits and the temporary
 `little-window-*.txt` file is gone after the run.
 
+## Fullscreen window buttons
+
+Run `--ararat-check=fullscreen` and `--ararat-screen=fullscreen` separately in
+the guest console with fresh profiles and databases. The first check simulates
+fullscreen. The screen check uses AppKit and requires an unlocked display.
+
+In the screen result, check `close`, `minimize`, and `zoom` in each record.
+All three must be present and have `alphaValue` equal to 1.
+
+| Record | Expected state of all three AppKit buttons |
+| --- | --- |
+| `lights_normal` | Hidden before entering fullscreen |
+| `lights_escape` | Hidden after Esc exits page fullscreen |
+| `lights_resized`, `lights_restored` | Hidden after the width changes and after the original frame returns |
+| `lights_browser` | Visible in browser fullscreen with the sidebar buttons hidden |
+| `lights_shortcut` | Hidden after ⌃⌘F exits browser fullscreen |
+| `lights_green`, `lights_docked` | Hidden after the green button exits page fullscreen and when the sidebar is docked |
+
+On timeout, look under `completed`. Compare `width` before and after the
+`setFrame` call. This check does not drag the window edge.
+
 ## Tab focus
 
 `screen-keyboard` checks that the successor tab's renderer gains focus after
@@ -764,6 +785,56 @@ from its logged-in GUI session. The guest serves its own HTTP fixture over loopb
 The JSON result names the installed Apple language pair or the fixture translator,
 lists the screenshots, and reports whether the private URL marker appeared in
 the scratch Chromium profile or workspace database.
+
+## Quit shortcuts and confirmation
+
+In the unlocked guest console, set `app` to the regular test bundle's executable.
+Run one flag per fresh clone on macOS 27.2.1 and 26.4. Use a fresh temporary
+profile and database. The new binding stays in that database.
+Keep the browser in front. Use the US keyboard layout for the synthetic key events.
+
+```sh
+flag=--ararat-quit-confirm-check
+run=$(mktemp -d "$TMPDIR/ararat-quit.XXXXXX") || exit 1
+"$app" --ararat-screen=quit "$flag" --use-mock-keychain \
+  --user-data-dir="$run/profile" --ararat-db="$run/workspace.sqlite"
+```
+
+Require exit 0, `ok: true`, no failed conditions and three successful confirmation
+panels. With the default ⌘Q, require `closing_after_offset` to equal
+`[true,true,false,true,true]`. For the other two cases, check `quit_binding`,
+`quit_steps` and `conditions.quit_binding`. The check reloads the saved shortcut
+and verifies the Quit menu item. ⌘Q must leave the browser open and must never
+confirm a panel.
+
+Check all three attempts in `quit_dispatches`, including the cancelled panel.
+Chromium briefly sets the Quit item's action to `cr_executeDummyCommand:` to
+flash the menu. Expect `flash, didSend, deferred` for this shortcut path.
+For a real `terminate:` action, expect `terminate` followed by one `didSend`
+and one `deferred` in either order. After Stay, the check restores the key
+window and updates the menu before retrying. On timeout, inspect `quit_state`.
+
+Read `quit_paths` in acceptance order, excluding the cancelled panel. Check
+each entry against the same process's lifecycle log. A Quit menu dispatch
+(`menu`) should have one `appkit_terminate origin=menu` immediately before
+the corresponding deferred confirmation. A shortcut handled by Chromium
+(`chromium`) should have none. The shortcut can take a different path on retry.
+Require exactly two `true` values for `chromium`, one for `menu` and one `false`
+between attempts for Stay. For example, `["chromium","menu"]` requires
+`[true,true,false,true]` in `closing_after_offset`. With no binding, both
+entries must be `menu` and the sequence must be `[true,false,true]`.
+
+- `--ararat-quit-confirm-check=rebound` opens the panel with ⇧⌘K.
+  Look for `oldKey, repeatKey, shortcut, accepted` after the panel opens.
+- `--ararat-quit-confirm-check=unbound` opens the panel through the Quit menu item.
+  Look for `oldKey, enter, accepted` after the panel opens.
+
+Both cases cancel with Escape first, choose Stay at the page's beforeunload
+prompt after confirmation, then retry and leave. The checks use the shortcut
+recorder and synthetic key-down events. The browser receives one old ⌘Q before
+the first attempt. The check does not count renderer deliveries or send key-up
+events. Physical input, Cmd+Q after a failed or cancelled
+Sparkle install, logout and restart still need manual checks.
 
 ## Sparkle Preview update and relaunch
 
