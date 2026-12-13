@@ -47,12 +47,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Little Window: Manage now opens the extension page in the Little Window's profile in the origin
   window. Verify `manage_extension_profile` in `screen-little-window@windows` on the VM.
   Two overlapping profile switches could leave two windows. A refused reopen is silent.
-  page-only-popup phase 42 fails now and then (3 of 31 full suites).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
-- split-commands phase 28 (add split key tab, selected and active differ) was seen in p5split-2 and
-  sfsingle r2 and not reproduced since; a failed click selection leaves the old split unreclaimed until
-  the next key change.
+- A failed click selection leaves the old split unreclaimed until the next key change.
 - The Sparkle update path is not verified: `vm-update-test` needs Xcode and uv in the VM and a manual
   Cmd-Q. The review VM checks that need hand steps (rebound and unbound Quit, Cmd+Q after a failed or
   cancelled Sparkle install, logout and restart) were not run.
