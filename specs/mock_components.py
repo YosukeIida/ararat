@@ -1,6 +1,7 @@
 from html import escape
 
 from mock_tokens import (
+    TOAST_HEIGHT, LINK_SIZE, TOAST_RADIUS, TOAST_FILL,
     DARK, FIELD, FILL, HEADER_RADIUS, LABEL, LIGHT, PAGE_BUTTON, PITCH, PRESS, QUIET, R, RING,
     TEAL, TILE, TILES, metric,
 )
@@ -181,3 +182,15 @@ def bottom_dock(control, width, spaces, active, *, library, add, library_style="
         cells+=control(label,target,glyph,style+extra,reason="Current space" if i==active else "Same switch with another destination")
     plus=control(*add,icon("Add"),square+add_style)
     return box(left+box(cells,center+"flex:1",name="Space cells")+plus,"padding:0 10px 9px 9px;align-items:center;"+layout,name="Dock")
+
+def toast(message, position="", undo=None, spoken="", little_radius=None):
+    label=escape(message)
+    if undo:
+        button=undo(center+"margin-left:auto;height:28px;width:52px;border-radius:6px;font-weight:600;")
+        label=f'<span role="status" aria-label="{escape(spoken or message)}. Undo available." style="display:flex;align-items:center;flex:1">{label}{button}</span>'
+    elif message=="Link copied":
+        label=f'<span role="status" aria-label="{label}" style="display:flex;align-items:center;gap:8px">{icon("Copy Link",LINK_SIZE)}{label}</span>'
+    if little_radius is not None:
+        return box(label,center+position+f"height:{TOAST_HEIGHT}px;background:#2b2b30;color:white;padding:0 12px;border-radius:{little_radius}px;font-size:13px;font-weight:500",name="Little Window toast")
+    width="200px" if undo else "144px" if message=="Link copied" else "auto"
+    return box(label,center+position+f"width:{width};height:{TOAST_HEIGHT}px;gap:8px;background:{TOAST_FILL};color:white;padding:0 14px;border-radius:{TOAST_RADIUS}px;font-size:13px;font-weight:500;z-index:5",name="Page toast")

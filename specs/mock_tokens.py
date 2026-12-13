@@ -97,3 +97,16 @@ TOKENS = dict(
     radius=[(0,"Docked panel"),(HEADER_RADIUS,"Header button"),(metric("splitSegmentRadius"),"Inner split"),
             (4,"Row close"),(5,"Tile glyph"),(6,"Dock cell"),(6,"Clear button"),(8,"Media card"),
             (R,"URL field"),(R,"Tile"),(R,"Row and outer split")])
+
+TOAST_HEIGHT=dimension("SidebarContainerView","height")
+LINK_SIZE=dimension("SidebarContainerView","linkIconSize")
+toast_source=(UI/"SidebarContainerView.swift").read_text()
+TOAST_RADIUS=int(re.search(r"toast\.layer\?\.cornerRadius = (\d+)",toast_source)[1])
+toast_alpha=re.search(r"toast\.layer\?\.backgroundColor = NSColor.black.withAlphaComponent\(([\d.]+)\)",toast_source)[1]
+assert (TOAST_HEIGHT,LINK_SIZE,TOAST_RADIUS,toast_alpha)==(40,14,8,"0.85")
+TOAST_FILL=f"rgba(0,0,0,{toast_alpha})"
+TOAST_TOKENS={key:list(items) for key,items in TOKENS.items()}
+TOAST_TOKENS["color"].append(("Copy toast",TOAST_FILL,"SidebarContainerView"))
+TOAST_TOKENS["spacing"] += [(TOAST_HEIGHT,"Toast height"),(LINK_SIZE,"Link icon")]
+TOAST_TOKENS["radius"].append((TOAST_RADIUS,"Regular toast"))
+TOAST_TOKENS["type"].append(("Toast","13 pt medium"))
