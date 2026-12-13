@@ -30,6 +30,13 @@ TEAL = color("SpaceAccent.teal")
 DARK = color("SidebarPanelView.defaultDarkBackground")
 FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif"
 R = metric("cornerRadius")
+TILE = 47
+GAP = 8
+
+def favorite_columns(width):
+    return 4 if width >= 5 * GAP + 4 * TILE else 2
+
+assert [favorite_columns(w) for w in [164, 173, 178, 227.99, 228, 240, 500]] == [2, 2, 2, 2, 4, 4, 4]
 PITCH = metric("rowHeight")
 FILL = metric("rowFillHeight")
 CSS = """
@@ -40,7 +47,7 @@ a.hot:focus-visible{outline:3px solid #158a95;outline-offset:1px}
 .proto{font-size:14px;line-height:1.2}
 .proto svg{display:block}
 .proto .text{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1}
-.proto a.hot:hover{filter:brightness(.92);box-shadow:inset 0 0 0 1px currentColor}
+.proto a.hot:not([data-kind="tile"]):hover{filter:brightness(.92);box-shadow:inset 0 0 0 1px currentColor}
 .proto a.hot:not([aria-label="Dismiss"]):not([aria-label="(by itself)"]):before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:44px;min-height:44px;width:100%;height:100%;z-index:-1}
 .proto a.hot{isolation:isolate}
 .proto a.hot[data-kind="action"]:hover{background:var(--over)}
@@ -101,15 +108,16 @@ widths = dict(Home=int(metric("defaultWidth")), Min=int(metric("minimumWidth")),
               NarrowKey=173, NarrowMenu=173, One=173, Eight=240, Triple=320, Middle=320, Third=320)
 widths.update({f"W{w}":w for w in [178,199,200,231,232]})
 notes = {
-    "Home":"SQ-1 · Default 173 pt. Three favourites fit in a row.",
+    "Home":"SQ-1 · Default 173 pt. Two columns under SQ-3.",
     "Wide":"SQ-1 · The 240 pt reference width. Drag the edge to resize.",
-    "Max":"SQ-2 · Navigation stays on the left. More tracks the right edge.",
-    "W178":"SQ-3 · Three columns fit at 178 pt. U20 shows two.",
-    "Three":"SQ-3 · Three tiles share the full row.",
-    "One":"SQ-3 · A single tile spans the grid.",
+    "Max":"SQ-2 · Keep the first control at x 80 pt and More 4 pt from the right.",
+    "More":"SQ-2 · Keep the current 4 pt radius on the pressed button.",
+    "W178":"SQ-3 · Two 77 pt tiles per row at 178 pt.",
+    "Three":"SQ-3 · Three 50 pt tiles. The fourth slot stays empty.",
+    "One":"SQ-3 · One 74.5 pt tile in the first of two slots.",
     "Empty":"SQ-4 · An empty grid leaves just 8 pt below the field.",
     "TileLoading":"SQ-4 · The 16 pt image stays inside its 20 pt box.",
-    "TileRead":"SQ-5 · No added selection border. The host changes.",
+    "TileRead":"SQ-5 · All tiles use label colour at 8%. The host changes without a selection border.",
     "Globe":"SQ-6 · Saved image on the left. No image on the right.",
     "Rows":"SQ-7 · One selection. Multiple selection is deferred.",
     "OffHover":"Archive Tab removes the unloaded pin.",
@@ -120,7 +128,7 @@ notes = {
     "Icon":"SQ-11 · Show the space’s icon when set.",
     "SpaceHover":"SQ-11 · 16 pt chevron control. The row stays unfilled.",
     "Dock":"SQ-12 · A 24 pt fill sits between 32 pt buttons.",
-    "Header":"SQ-2 · Buttons start at 80 pt with 4 pt corners.",
+    "Header":"SQ-2 · Keep the 4 pt button radius until the outer shape is defined.",
     "Extensions":"The field cannot keep 64 pt for the host. All actions move below it.",
     "Crashed":"SQ-6 · Warning at 45%. Keep the page title readable.",
     "Data":"Site actions are unavailable for this address.",
@@ -147,7 +155,7 @@ auto = dict(**loading_base, TileLoading="TileRead", Retry="Loaded", Keys="Histor
             FolderPress="Nested", DockPress="Other", TilePress="TileLoading")
 titles = dict(Home="Default width", Min="Minimum width", Max="Maximum width", Wide="Reference width",
               W199="Reload hidden", W200="Reload visible", W231="Toggle hidden", W232="Toggle visible",
-              W178="Three columns", More="Page menu", DataMenu="Site actions disabled", BusyMenu="Menu while loading",
+              W178="Two columns", More="Page menu", DataMenu="Site actions disabled", BusyMenu="Menu while loading",
               OffHover="Archive a saved pin", Keys="⌘[ held", Tip="Back tooltip", Kept="Current pin retained",
               ClearPress="Clear pressed", NewPress="New Tab pressed", Hidden="New Tab hidden", HiddenPins="Only pins",
               HiddenToday="Only Today", HiddenEmpty="Name only", Plus="Creation menu", Space="Pins expanded",
@@ -257,11 +265,11 @@ def header(s, w, host):
         items.append(("Stop","Stopped") if busy else ("Reload","Retry" if s=="Crashed" else reloads.get(s,"Loading")))
     items.append(("More",s+"Menu" if s+"Menu" in menus else {"Loading":"BusyMenu","Data":"DataMenu","NarrowKey":"NarrowMenu"}.get(s,"More")))
     for label,target in items:
-        style = center+"width:24px;height:24px;border-radius:4px;"+("z-index:2;" if s=="Loading" else "")
+        style = center+"width:24px;height:24px;border-radius:4px;margin-top:1px;"+("z-index:2;" if s=="Loading" else "")
         if label=="More":
             style+="margin-left:auto;margin-right:4px;"
-        else:
-            style+=f"margin-right:{8 if w>=232 else 4}px;"
+        elif label!=items[0][0]:
+            style+=f"margin-left:{8 if w>=232 else 4}px;"
         if label=="More" and (state in ["More","NarrowKey","BusyMenu","NarrowMenu","DataMenu","HomeMenu","MinMenu","W199Menu","EmptyMenu","HiddenEmptyMenu"]) or label=="Back" and s=="Keys":
             style+="background:rgba(0,0,0,.18);"
         if label=="Back" and s=="Tip":
@@ -282,7 +290,7 @@ def favorites(s,w):
     if s in ["NewHover","NewFocus","NewPress","Empty","HiddenEmpty","NoPins","HiddenToday","Other","Single","Cleared","Today","ClearHover","ClearPress","Restored","ClearFocus","HiddenPins","Hidden"]:
         return ""
     count = {"One":1,"Three":3,"Eight":8,"Wide":8,"Home":8,"Min":8,"W178":8,"W199":8,"W200":8,"W231":8,"W232":8,"Max":8}.get(s,4)
-    cols = min((w-8)//55,4,count)
+    cols = favorite_columns(w)
     lines = ""
     if s=="Extensions":
         items = "".join(control("Extension "+name,None,icon(name),center+"flex:1;height:32px;background:var(--field);border-radius:8px",reason="Extension actions in C") for name in ["Wave","Sun","Book","Leaf"])
@@ -298,16 +306,16 @@ def favorites(s,w):
                 symbol+=box("","position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:50%;background:var(--ink)")
             if i in [1,3] and s in ["Tiles","TileRead","TileLoading","TileHover","TilePress","TileFocus","TileRename"]:
                 symbol+=box(icon("Audio" if i==1 else "Muted",12),"position:absolute;bottom:3px;right:4px")
-            style = center+f"flex:1;height:47px;border-radius:{R}px;background:var(--tile);position:relative;"
+            style = center+f"flex:1;min-width:0;height:{TILE}px;border-radius:{R}px;background:var(--tile);position:relative;"
             if i==0 and s=="TileFocus":
                 style+="outline:3px solid var(--ring);"
             target = {"TileHover":"TilePress","TileRename":"Tiles","TileRead":None}.get(s,"TileLoading") if i==0 else None
             if i==0 and s=="One":
                 symbol=box(symbol,f"opacity:{metric('unloadedOpacity')}")
-            line+=control(name,target,symbol,style,reason="Other favourite destinations repeat the same flow")
+            line+=control(name,target,symbol,style,reason="Other favourite destinations repeat the same flow",cls="tile")
         line+=box("","flex:1")*max(0,start+cols-count)
-        lines+=box(line,"gap:8px")
-    return box(lines,column+"gap:8px;margin:0 8px 22px")
+        lines+=box(line,f"gap:{GAP}px","favorites")
+    return box(lines,column+f"gap:{GAP}px;margin:0 {GAP}px 22px")
 
 def space(s):
     collapsed = s in ["Collapsed","Kept","CollapsedHover"]
@@ -475,7 +483,11 @@ def overlay(s,w):
 
 def review(s,group):
     ref=notes.get(state,notes.get(s,""))
-    label="RECORDED" if ref.split(" ·")[0] in ["SQ-1","SQ-4","SQ-7","SQ-10"] else "ASSUMPTION" if ref.startswith("SQ-") else "OBSERVE"
+    label="RECORDED" if ref.split(" ·")[0] in ["SQ-1","SQ-4","SQ-5","SQ-7","SQ-10"] else "ASSUMPTION" if ref.startswith("SQ-") else "OBSERVE"
+    if ref.startswith("SQ-2 ·"):
+        label="ON HOLD"
+    elif s=="W178":
+        label="DECISION"
     body=box("SIDEBAR   /   "+str(group+1).zfill(2),"color:#30676b","marker")
     body+=box(flows[group][0],"font-size:22px;letter-spacing:-.6px;font-weight:650;margin-top:10px")
     body+=box("750 pt window · left 522 pt","font-size:12px;color:#53636a;margin-top:8px")
@@ -558,7 +570,7 @@ notes.update(Unloaded="Close Tab keeps the pin and returns to Tide times, the la
              TileMenu="SQ-16 · Close and Remove Favorite are distinct.", TileRename="SQ-16 · Rename on the tile.",
              Dark="Same layout in dark appearance.", NarrowMenu="Reload and Toggle Sidebar remain available.",
              BusyMenu="Dismiss to return to the loading page.", RowMenu="Right-click a Today tab.",
-             TileHover="SQ-5 · Hover over the first tile.", TilePress="SQ-5 · Press before release.")
+             TileHover="SQ-5 · Hover keeps the 8% fill.", TilePress="SQ-5 · Press keeps the 8% fill.")
 for group,(name,grid) in enumerate(flows):
     ids=[i for line in grid for i in line]
     for state in ids:
