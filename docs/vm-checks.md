@@ -366,6 +366,13 @@ A passing check alone does not establish that dispatch preceded adoption.
 If the key notification times out, inspect `observer=` and `second_key=` in
 the trace. A missing command bar sets `details.submission_error`.
 
+In both modes, check `details.first_key_before_selection=true` and
+`details.second_key_before_selection=false` before window 1 selects the sibling row.
+If phase 4 times out at `window 1 key`, these fields hold the last observation.
+`unknown` means the host was unavailable.
+If phase 5 stalls, compare those values with `first_key` and `second_key`
+on the `private-window sibling=` trace lines.
+
 After Clear closes the last private window, Chromium opens a link in a new private window.
 `private_link_target` checks that the only tab retains the original URL and
 the title `ararat-otr-navigation`, and that its Today row is selected.

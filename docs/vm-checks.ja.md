@@ -170,6 +170,10 @@ TodayにこのURLが1件だけあり，サイドバーの選択と表示中の�
 合格しただけでは，取り込み前に送信したかは分からない．キー通知待ちで時間切れになったら，ログの`observer=`と`second_key=`を確認する．
 コマンドバーが開かなかった場合は`details.submission_error`に理由が残る．
 
+両モードで，窓1が窓2のタブの行を選ぶ直前に`details.first_key_before_selection=true`，`details.second_key_before_selection=false`であることを確認する．
+phase 4の`window 1 key`で時間切れになると，この2項目に最後の観測値が残る．ホストを参照できなかった窓は`unknown`になる．
+phase 5で止まったら，ログの`private-window sibling=`行にある`first_key`，`second_key`と選択直前の値を比べる．
+
 Clearで最後のプライベートウィンドウを閉じてから，Chromiumがリンクを新しいプライベートウィンドウで開く．
 `private_link_target`は，唯一のタブが元のURLとタイトル`ararat-otr-navigation`を保ち，Todayでその行が選択されていることを確認する．
 

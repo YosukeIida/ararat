@@ -39,6 +39,12 @@ final class PrivateWindowCheckState {
         return items[0] == nil ? "unassigned" : "adopted"
     }
 
+    func readyForSiblingSelection(firstKey: Bool?, secondKey: Bool?) -> Bool {
+        details["first_key_before_selection"] = firstKey as Any? ?? "unknown"
+        details["second_key_before_selection"] = secondKey as Any? ?? "unknown"
+        return firstKey == true && secondKey == false
+    }
+
     func mark(_ name: String, _ value: Bool = true) {
         conditions[name] = value
         FileHandle.standardError.write(Data("ararat-trace: private-window \(name)=\(value)\n".utf8))
@@ -342,7 +348,9 @@ extension Runtime {
             check.mark("private_command_today_once")
             check.mark("private_command_page_selected")
             check.mark("private_sibling_rows")
-            if screen, !CheckWindowWait.keyWindowReady(first.host?.window().isKeyWindow == true) {
+            let ready = check.readyForSiblingSelection(firstKey: first.host?.window().isKeyWindow,
+                                                       secondKey: second.host?.window().isKeyWindow)
+            guard CheckWindowWait.keyWindowReady(ready) else {
                 first.host?.window().makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 wait("window 1 key"); return
@@ -372,8 +380,10 @@ extension Runtime {
                   }) else { wait("sibling row lookup"); return }
             let firstHasTab = (first.host?.tabs() as? [any ARTabAPI])?.contains(where: { $0.itemId == sibling }) == true
             let secondHasTab = (second.host?.tabs() as? [any ARTabAPI])?.contains(where: { $0.itemId == sibling }) == true
-            if check.waitCount % 20 == 0 {
-                FileHandle.standardError.write(Data("ararat-trace: private-window sibling=\(sibling) first_selected=\(first.snapshot.selectedId ?? "nil") first_active=\(first.host?.activeItemId() ?? "nil") first_has=\(firstHasTab) second_has=\(secondHasTab) first_key=\(first.host?.window().isKeyWindow ?? false)\n".utf8))
+            if check.waitName != "sibling row selected in window 1" || check.waitCount % 20 == 0 {
+                let firstKey = (first.host?.window().isKeyWindow).map(String.init) ?? "unknown"
+                let secondKey = (second.host?.window().isKeyWindow).map(String.init) ?? "unknown"
+                FileHandle.standardError.write(Data("ararat-trace: private-window sibling=\(sibling) first_selected=\(first.snapshot.selectedId ?? "nil") first_active=\(first.host?.activeItemId() ?? "nil") first_has=\(firstHasTab) second_has=\(secondHasTab) first_key=\(firstKey) second_key=\(secondKey)\n".utf8))
             }
             guard
                   first.host?.activeItemId() == sibling,
