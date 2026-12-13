@@ -116,17 +116,17 @@
 
 ## 画面の決定
 
-2026-12-14にownerがdesignの推奨を承認した．SQ-2は先に決定済みである．Stage 1には承認後の動作を描いた．SQ-3，SQ-5，SQ-7，SQ-8は製品への実装と検証を待つ．
+2026-12-14にownerがdesignの推奨を承認した．SQ-2は先に決定済みである．Stage 1には承認後の動作を描いた．SQ-5とSQ-8は製品への実装と検証を待つ．
 
 | ID | 画面 | 決定 | 利用場面 |
 |---|---|---|---|
 | SQ-1 | [Find a setting › General](mock/index.html#General) · [Find a setting › Already default](mock/index.html#Default) | 既定になる前は「Ararat opens links from other apps」とMake Defaultを表示する．既定になると副題で状態を示し，ボタンを隠す． | 1 |
 | SQ-2 | [Route external links › Air Traffic Control](mock/index.html#Air) | 他のアプリから受け取ったリンクはすでに振り分けているため，`574c2726`の副題「Links other apps hand to Ararat follow these routes.」を使う． | 1 |
-| SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) · [Manage site permissions › Confirm site data removal](mock/index.html#ConfirmSite) | Clear…の表記を残し，サイトデータを消去する前に確認する．サインアウトを取り消せないためである．現行版は押すとすぐに消去する． | 2 |
+| SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) · [Manage site permissions › Confirm site data removal](mock/index.html#ConfirmSite) | Clear…の表記を残し，サイトデータを消去する前に確認する．サインアウトを取り消せないためである．Cancelではデータを残す． | 2 |
 | SQ-4 | [Manage spaces › Harbor](mock/index.html#Space) · [Manage spaces › Confirm deletion](mock/index.html#DeleteSpace) | お気に入りは確認画面だけに明記する．削除するとお気に入り，固定タブ，Todayのタブがアーカイブに移る． | 1 |
 | SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Discard unsaved sign-in changes › Discard changes from Both fields edited](mock/index.html#DiscardEdited) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | 詳細と追加を設定の履歴に含める．変更がなければツールバーのBackでそのまま一覧に戻る．未保存の編集や新規入力があればDiscard changes?を表示する．追加画面で入力後にCancelを押したときも同じ確認を出す．Discardで一覧に戻り，Keep Editingで入力を保つ．保存後は編集画面を設定の履歴から外す．現行版ではBackでPasswordsを離れて再施錠する． | 2 |
 | SQ-6 | [Set up sync › Set up sync](mock/index.html#Sync) · [Set up sync › Deployment details](mock/index.html#Create) · [Manage synced Macs › Devices](mock/index.html#Devices) | 中継先，世代，運用者の公開鍵を表示する．未実装の同期項目の選択，サーバー変更，同期停止は設けない． | 3 |
-| SQ-7 | [Manage extensions › No extensions](mock/index.html#EmptyExtensions) · [Manage extensions › Installing](mock/index.html#Installing) | Installed in Other ProfilesのInstallはボタンにする．現行のスイッチでは，一度だけ行うインストールをオフにできるように見える． | 2 |
+| SQ-7 | [Manage extensions › No extensions](mock/index.html#EmptyExtensions) · [Manage extensions › Installing](mock/index.html#Installing) | Installed in Other ProfilesのInstallはボタンにする．インストール中はボタンを無効にする． | 2 |
 | SQ-8 | [Unlock saved sign-ins › Locked passwords](mock/index.html#Passwords) · [Unlock saved sign-ins › Scrolled passwords](mock/index.html#SavedScrolled) | 共通の56 ptの`key`アイコンを使い，スクロールすると見出しを薄くする．現行のPasswordsは`key.fill`付きの専用見出しを使う．スクロールするとツールバーに題が現れ，ページ内の見出しの不透明度は変わらない． | 2 |
 
 ## 要件
