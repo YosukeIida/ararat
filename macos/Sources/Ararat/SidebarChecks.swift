@@ -95,6 +95,9 @@ final class SidebarCheck {
     var newSpaceID = ""
     var renamedTitle = ""
     var selectionReady = false
+    var createOpenedAt: TimeInterval = 0
+    var createSamples: [[String: Any]] = []
+    var reentrantTicks = 0
     var cancelDialogCount: UInt = 0
     var clearRequestedClose = false
     var stayRowOrder: [String] = []
@@ -217,15 +220,16 @@ extension Runtime {
         if check.mode != mode { check.mode = mode }
         // A screenshot spins the run loop; a tick that re-enters while one is in flight would
         // read a half-updated phase.
-        guard !check.capturing else { return }
+        guard !check.capturing else { check.reentrantTicks += 1; return }
         func trace(_ name: String) {
             FileHandle.standardError.write(Data("ararat-trace: \(mode.rawValue) phase \(check.phase) \(name)\n".utf8))
         }
         func step(_ next: Int) { check.phase = next; browserCheckPhase = next }
         func finish() {
             let failed = SidebarCheck.conditionNames(mode: mode, screen: screen).filter { check.conditions[$0] != true }
-            finishBrowserCheck(ok: failed.isEmpty,
-                               values: ["conditions": check.conditions, "failed_conditions": failed, "images": check.images])
+            var values: [String: Any] = ["conditions": check.conditions, "failed_conditions": failed, "images": check.images]
+            if screen && mode == .spaceName { values["details"] = check.details }
+            finishBrowserCheck(ok: failed.isEmpty, values: values)
         }
         func waitNote(_ text: @autoclosure () -> String) {
             let now = text()
@@ -929,7 +933,8 @@ extension Runtime {
 
     // MARK: space-name (S1–S4, D13)
 
-    func spaceNameTickPhase(screen: Bool, check: SidebarCheck, note: (String) -> Void, trace: (String) -> Void, step: (Int) -> Void,
+    func spaceNameTickPhase(screen: Bool, check: SidebarCheck, now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                            note: (String) -> Void, trace: (String) -> Void, step: (Int) -> Void,
                             finish: () -> Void, capture: (String) -> Bool, click: (NSView, NSPoint) -> Bool, row: (String) -> Row?) {
         guard let sidebar, let space = sidebarCheckShownSpace() else { return }
         let name = sidebar.spaceNameRow
@@ -938,6 +943,20 @@ extension Runtime {
             sidebar.layoutSubtreeIfNeeded()
             name.layoutSubtreeIfNeeded()
             return sidebar.convert(name.checkNameFrame, from: name.superview).minX
+        }
+        func captureCreatePage() -> Bool {
+            let delays = [0, 100, 500, 2000]
+            guard check.createSamples.count < delays.count else { return true }
+            let delay = delays[check.createSamples.count]
+            let start = now()
+            guard start >= check.createOpenedAt + Double(delay) / 1000 else { return false }
+            let image = delay == 0 ? "create-page" : "create-page-\(delay)ms"
+            let before = check.reentrantTicks
+            let ok = capture(image)
+            check.createSamples.append(["image": image, "ok": ok, "start_s": start - check.createOpenedAt,
+                                        "end_s": now() - check.createOpenedAt, "reentrant_ticks": check.reentrantTicks - before])
+            check.details["create_page_samples"] = check.createSamples
+            return check.createSamples.count == delays.count
         }
         switch check.phase {
         case 0:
@@ -1031,13 +1050,17 @@ extension Runtime {
             check.spacesBefore = snapshot.spaces.count
             trace("open the create space page with a row selected")
             sidebar.showCreateSpace(nil)
+            check.createOpenedAt = now()
             step(7)
+            if screen && sidebar.createSpaceOpen { _ = captureCreatePage() }
         case 7:
             guard sidebar.createSpaceOpen else { note("the create page did not open"); return }
             // onCreatePageChanged reaches the container's selection rule: a create page has none.
-            check.report("create_page", sidebar.checkCreateSpace.open)
-            check.report("create_page_selection", check.selectionReady && container?.sidebarHasSelection == false)
-            _ = capture("create-page")
+            if check.conditions["create_page"] == nil {
+                check.report("create_page", sidebar.checkCreateSpace.open)
+                check.report("create_page_selection", check.selectionReady && container?.sidebarHasSelection == false)
+            }
+            if screen && !captureCreatePage() { return }
             sidebar.checkTypeSpaceName("Research")
             guard sidebar.checkCreateSpace.name == "Research", sidebar.checkCreateSpace.buttonEnabled else {
                 note("the create field did not take the name"); return

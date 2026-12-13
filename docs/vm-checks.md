@@ -587,6 +587,28 @@ On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
 
+## Space creation before typing
+
+Run `screen-space-name+png` in the VM exit suite on macOS 27 and 26.4
+with the guest argument `--ararat-screen=space-name`.
+The check keeps the same form open until all four captures finish.
+It then types `Research` and submits the form.
+
+1. Read `details.create_page_samples` in the last line of `screen-space-name+png.out`.
+   The first tick that sees the open form captures `create-page`.
+   Later ticks capture `create-page-100ms`, `create-page-500ms`, and `create-page-2000ms`
+   at or after each offset from the return of `showCreateSpace`.
+   Use `start_s` and `end_s` for the actual monotonic interval in seconds.
+   It includes writing the view tree after the screenshot.
+   `reentrant_ticks` counts ticks ignored during that capture.
+2. For each successful sample, match `image` to the entry in `images`.
+   Compare the PNG with its matching JSON. Look for **Create a Space**,
+   an empty **Name** field, and no Dock. Check that `CreateSpaceView.hidden`
+   is false and `SpaceDockView.hidden` is true.
+3. Record the first interval that shows the form. If the previous sidebar
+   remains visible after two seconds, report a possible product issue with
+   both files and the timings, even if the check passed.
+
 ## Cross-profile dock refusal
 
 Run `screen-dock+png` in the VM exit suite on macOS 27 and 26.4.
