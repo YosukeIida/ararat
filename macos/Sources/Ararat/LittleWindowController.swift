@@ -9,6 +9,17 @@ import AraratUI
 /// handoff) and closes this window.
 @MainActor
 final class LittleWindowController: NSObject, NSPopoverDelegate {
+    enum Source {
+        case user, page
+
+        @MainActor func minimumSize(for frame: NSRect) -> NSSize {
+            let size = LittleWindowMetrics.minimumSize
+            guard self == .page else { return size }
+            return NSSize(width: min(size.width, frame.width), height: min(size.height, frame.height))
+        }
+    }
+
+    let source: Source
     let popup: PopupHost
     weak var origin: Runtime?
     let profileName: String
@@ -55,7 +66,9 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     private(set) var checkHandoffLive: String?
     private(set) var checkHandoffNavigationCount: UInt = 0
 
-    init(popup: PopupHost, origin: Runtime, profile: String, frame: NSRect, url: String?, commandBarVisible: Bool = true) {
+    init(popup: PopupHost, origin: Runtime, profile: String, frame: NSRect, url: String?,
+         source: Source = .user, commandBarVisible: Bool = true) {
+        self.source = source
         self.popup = popup
         self.origin = origin
         self.profileName = profile
@@ -104,12 +117,12 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.title = "Little Window"
-        window.minSize = LittleWindowMetrics.minimumSize
         popup.rootView.wantsLayer = true
         popup.rootView.layer?.cornerRadius = LittleWindowMetrics.contentRadius
         popup.rootView.layer?.masksToBounds = true
-        let target = Self.clampedFrame(frame.size.width > 0 && frame.size.height > 0 ? frame : Self.defaultFrame())
-        window.setFrame(target, display: false)
+        let target = frame.isEmpty ? Self.defaultFrame() : frame
+        window.minSize = source.minimumSize(for: target)
+        window.setFrame(Self.clampedFrame(target, source: source), display: false)
 
         bar.onProfile = { [weak self] in self?.showProfileMenu() }
         bar.onCopy = { [weak self] in self?.copyLink() }
@@ -126,12 +139,18 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
                       width: size.width, height: size.height)
     }
 
-    static func clampedFrame(_ frame: NSRect) -> NSRect {
+    static func popupFrame(client: NSRect) -> NSRect {
+        NSRect(x: client.minX, y: client.minY - LittleWindowMetrics.barHeight,
+               width: client.width, height: client.height + LittleWindowMetrics.barHeight)
+    }
+
+    static func clampedFrame(_ frame: NSRect, source: Source) -> NSRect {
+        let minimum = source.minimumSize(for: frame)
         let screens = NSScreen.screens
         let screen = screens.first(where: { $0.visibleFrame.intersects(frame) })?.visibleFrame
             ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width = min(max(frame.width, LittleWindowMetrics.minimumSize.width), screen.width)
-        let height = min(max(frame.height, LittleWindowMetrics.minimumSize.height), screen.height)
+        let width = min(max(frame.width, minimum.width), screen.width)
+        let height = min(max(frame.height, minimum.height), screen.height)
         let x = min(max(frame.minX, screen.minX), screen.maxX - width)
         let y = min(max(frame.minY, screen.minY), screen.maxY - height)
         return NSRect(x: x, y: y, width: width, height: height)
@@ -141,9 +160,14 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
 
     /// Rebuilds the bar's model from the origin window's snapshot and the page's live tab.
     func refreshModel() {
-        guard let origin, origin.hasUsableHost, popup.host != nil else { return }
+        guard popup.host != nil else { return }
         lastPageURL = pageTab?.url ?? lastPageURL
         lastPageTitle = pageTab?.title ?? lastPageTitle
+        guard let origin else {
+            model.pageURL = pageTab?.url
+            bar.model = model
+            return
+        }
         let snapshot = origin.snapshot
         var profiles: [String] = []
         for space in snapshot.spaces where !profiles.contains(space.profileName) { profiles.append(space.profileName) }
@@ -503,8 +527,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             // start (M3: the page moved, so nothing is requested twice).
             let closeAfter = self.closeAfter
             let frame = window?.frame
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+            DispatchQueue.main.async { [self] in
                 if closeAfter { self.close() }
                 else { self.reopenAfterOpenIn(frame: frame) }
             }
@@ -626,6 +649,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
                 self.saveFrame()
                 self.removeKeyMonitor()
                 self.origin?.littleWindows.removeAll { $0 === self }
+                self.popup.littleWindow = nil
             }
         }
         for name in [NSWindow.didEndLiveResizeNotification, NSWindow.didMoveNotification] {
@@ -639,7 +663,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         // D8: with remembering off this device keeps no frame, so nothing is written (the pane
         // also forgets the stored one when the switch goes off). Main's last-valid-frame guard
         // keeps a closing window whose frame reads invalid from overwriting a good record.
-        guard rememberFrame, let window, let adapter = origin?.workspace else { return }
+        guard source == .user, rememberFrame, let window, let adapter = origin?.workspace else { return }
         let current = window.frame
         if current.origin.x.isFinite, current.origin.y.isFinite,
            current.width.isFinite, current.height.isFinite, current.width > 0, current.height > 0 {
@@ -671,7 +695,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     // MARK: - Closing
 
     private func archivePageOnClose() {
-        guard !archivedOnClose, !pageTransferred, let origin, !origin.isPrivateWindow else { return }
+        guard source == .user, !archivedOnClose, !pageTransferred, let origin, !origin.isPrivateWindow else { return }
         let url = pageTab?.url ?? lastPageURL ?? initialURL ?? ""
         guard !url.isEmpty, url != "about:blank" else { return }
         archivedOnClose = true

@@ -183,10 +183,11 @@ enum Launcher {
   /// U27h: set just before the engine creates a Little Window's popup Browser. The create_host
   /// callback runs on the root Runtime whichever window asked, so the request lives here.
   @MainActor static var pendingLittleWindow: (profile: String, install: (PopupHost) -> Void)?
-  @MainActor static func installLittleWindow(_ popup: PopupHost, profile: String) {
-    guard let pending = pendingLittleWindow, pending.profile == profile else { return }
+  @MainActor static func installLittleWindow(_ popup: PopupHost, profile: String) -> Bool {
+    guard let pending = pendingLittleWindow, pending.profile == profile else { return false }
     pendingLittleWindow = nil
     pending.install(popup)
+    return true
   }
   @MainActor static var browserCheckFinished = false
 }
@@ -484,7 +485,6 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   let findBar = FindBarView()
   var findPageRect = NSRect.zero
   var host: (any ARWindowHostAPI)?
-  var createdSize = NSSize.zero
   /// U27h: set for a Little Window; nil for every other page-only popup.
   var littleWindow: LittleWindowController?
   func isLittleWindow(forWindowHost host: any ARWindowHostAPI) -> Bool { littleWindow != nil }
@@ -586,10 +586,6 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     let x = min(max(bounds.origin.x, screen.minX), screen.maxX - width)
     let y = min(max(desktopTop - bounds.origin.y - height, screen.minY), screen.maxY - height)
     host.window().setFrame(NSRect(x: x, y: y, width: width, height: height), display: false)
-    createdSize = host.window().frame.size
-    if CommandLine.arguments.contains("--ararat-check=popup") {
-      FileHandle.standardError.write(Data("ararat-trace: popup sized width=\(createdSize.width) height=\(createdSize.height)\n".utf8))
-    }
     return true
   }
 }
@@ -901,9 +897,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
       adapter?.openExternalURLs([entry], completion: completion)
     }
   }
-  func createHost(popup: Bool, offTheRecord: Bool, profilePointer: UInt?, profile: String, bounds: NSRect) -> UnsafeMutableRawPointer? {
+  func createHost(kind: AraratHostKind, offTheRecord: Bool, profilePointer: UInt?, profile: String, bounds: NSRect) -> UnsafeMutableRawPointer? {
     if ["incognito", "keyboard", "private-window"].contains(browserCheckMode ?? "") {
-      FileHandle.standardError.write(Data("ararat-trace: create-host phase=\(browserCheckPhase) popup=\(popup) profile=\(profile)\n".utf8))
+      FileHandle.standardError.write(Data("ararat-trace: create-host phase=\(browserCheckPhase) kind=\(kind.rawValue) profile=\(profile)\n".utf8))
     }
     func fallback(_ reason: String) -> UnsafeMutableRawPointer? {
       if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") }) {
@@ -911,12 +907,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
       }
       return nil
     }
-    if popup {
+    if kind != AraratHostNormal {
       let value = PopupHost()
       guard value.create(bounds: bounds), let host = value.host else { return fallback("popup-create") }
       guard host.setProfileDirectory(profile) else { return fallback("popup-profile") }
       popups.append(value)
-      Launcher.installLittleWindow(value, profile: profile)
+      if kind == AraratHostPopup, !offTheRecord, !Launcher.installLittleWindow(value, profile: profile) {
+        let windows = regularWindows(forProfile: profile)
+        let origin = windows.first { $0.host?.window().isKeyWindow == true } ?? windows.first ?? self
+        let frame = LittleWindowController.popupFrame(client: host.window().frame)
+        origin.attachLittleWindow(value, profile: profile, frame: frame, url: nil, source: .page)
+      }
       value.closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: host.window(), queue: .main) { [weak self, weak value] _ in
         DispatchQueue.main.async {
           MainActor.assumeIsolated {
@@ -1533,7 +1534,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       // U27a: one launch per settings pane, plus the frame and the search. The argument
       // (`settings-tabs`) becomes the check mode every family uses (`screen-settings-tabs`).
       if let screenName, let mode = SettingsScreenCheck.Mode.screenMode(screenName) { browserCheckMode = mode.checkMode }
-      if passwordsTouchIDScreen || passwordPromptScreen || ["permissions", "dialogs", "protocol", "autofill", "keyboard", "commandbar", "downloads", "download-close", "errorpages", "toasts", "split-focus", "split-commands", "sidebar-rows", "header", "urlfield", "private-downloads", "little-window", "folder-upload"].contains(checkName ?? "") || screenName == "prompts" || screenName == "dialogs" || screenName == "keyboard" || screenName == "commandbar" || screenName == "tab-switcher" || screenName == "downloads" || screenName == "errorpages" || screenName == "toasts" || screenName == "sidebar-rows" || screenName == "split-focus" || screenName == "split-commands" || screenName == "header" || screenName == "urlfield" || screenName == "little-window" || screenName == "folder-upload" || screenName == "translation" {
+      if passwordsTouchIDScreen || passwordPromptScreen || ["permissions", "dialogs", "protocol", "autofill", "keyboard", "commandbar", "downloads", "download-close", "errorpages", "toasts", "split-focus", "split-commands", "sidebar-rows", "header", "urlfield", "private-downloads", "little-window", "folder-upload"].contains(checkName ?? "") || screenName == "prompts" || screenName == "dialogs" || screenName == "keyboard" || screenName == "commandbar" || screenName == "tab-switcher" || screenName == "downloads" || screenName == "errorpages" || screenName == "toasts" || screenName == "sidebar-rows" || screenName == "split-focus" || screenName == "split-commands" || screenName == "header" || screenName == "urlfield" || screenName == "little-window" || screenName == "window-drag" || screenName == "folder-upload" || screenName == "translation" {
         let fixture = try PromptFixtureServer(tracePasswordPrompt: passwordPromptScreen)
         promptFixture = fixture
         fixture.start { [weak self] result in
@@ -2836,7 +2837,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     guard !isPrivateWindow, let host, hasUsableHost, let adapter = workspace else { completion(nil); return }
     let name = profile ?? host.profileDirectory()
     func create(_ rect: NSRect) {
-      attemptLittleWindow(url: url, profile: name, frame: LittleWindowController.clampedFrame(rect),
+      attemptLittleWindow(url: url, profile: name, frame: LittleWindowController.clampedFrame(rect, source: replacing?.source ?? .user),
                           replacing: replacing, external: external, untrusted: untrusted, deadline: .now() + 10, completion: completion)
     }
     if let frame { create(frame); return }
@@ -2856,6 +2857,15 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
   }
 
+  private func attachLittleWindow(_ popup: PopupHost, profile: String, frame: NSRect, url: String?, source: LittleWindowController.Source) {
+    let controller = LittleWindowController(popup: popup, origin: self, profile: profile, frame: frame, url: url, source: source)
+    popup.host?.refreshPeekPreferences()
+    littleWindows.append(controller)
+    if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") }) {
+      lastLittleWindow = controller
+    }
+  }
+
   /// One attempt, used for the first try and every retry. The engine's create_host callback
   /// consumes `Launcher.pendingLittleWindow`; a request still set afterwards means no popup was
   /// made, so it is cleared (never left for an unrelated `window.open` to adopt) and retried
@@ -2871,13 +2881,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if Launcher.pendingLittleWindow == nil {
       var created: NSWindow?
       Launcher.pendingLittleWindow = (profile, { [self] popup in
-        let controller = LittleWindowController(popup: popup, origin: self, profile: profile, frame: frame, url: url)
-        popup.host?.refreshPeekPreferences()
-        littleWindows.append(controller)
-        if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") }) {
-          lastLittleWindow = controller
-        }
-        created = controller.window
+        attachLittleWindow(popup, profile: profile, frame: frame, url: url, source: replacing?.source ?? .user)
+        created = popup.host?.window()
         replacing?.close(archive: false)
       })
       _ = host.openLittleWindow(url ?? "about:blank", profile: profile, frame: frame, external: external, untrusted: untrusted)
@@ -4839,7 +4844,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       let popup = popups.first
       let popupHost = popup?.host
       let popupTab = (popupHost?.tabs() as? [any ARTabAPI])?.first
-      let size = popup?.createdSize ?? browserCheckPopupSize
+      let size = popup?.card.bounds.size ?? browserCheckPopupSize
       let count = dlsym(Launcher.handle, "AraratBrowserCount").map {
         unsafeBitCast($0, to: (@convention(c) () -> UInt).self)()
       }
@@ -5043,6 +5048,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         finishBrowserCheck(ok: popup.checkStockBrowsers() == 0 && frontUnchanged && popupWindowsHidden, values: devtoolsResults)
       }
     } regular: {
+    if mode == "window-drag" || mode == "screen-window-drag" { windowDragCheckTick(screen: mode == "screen-window-drag"); return }
     if mode == "screen-mediaplayer" { mediaScreenTick(host); return }
     guard let host else { return }
     if mode == "history-clear" {
@@ -5090,7 +5096,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "screen-translation" { translationScreenTick(host); return }
     if mode == "urlfield" || mode == "screen-urlfield" { urlFieldCheckTick(host, screen: mode == "screen-urlfield"); return }
     if mode == "site-controls" || mode == "screen-site-controls" { siteControlsCheckTick(host, screen: mode == "screen-site-controls"); return }
-    if mode == "window-drag" || mode == "screen-window-drag" { windowDragCheckTick(host, screen: mode == "screen-window-drag"); return }
     if ["auto-archive", "delete-space-live"].contains(mode) { liveBatchCheckTick(host, mode: mode); return }
     if mode == CloseSuccessorCheck.mode { closeSuccessorCheckTick(host); return }
     if mode == "create-space" || mode == "screen-create-space" { createSpaceCheckTick(host, screen: mode == "screen-create-space"); return }
@@ -5312,7 +5317,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     } else if mode == "popup", browserCheckPhase == 2,
               let popup = popups.first?.host,
               let tab = (popup.tabs() as? [any ARTabAPI])?.first, !tab.isLoading, tab.title == "Popup" {
-      browserCheckPopupSize = popups.first?.createdSize ?? popup.window().frame.size
+      guard let presenter = popups.first?.littleWindow else {
+        finishBrowserCheck(ok: false, values: ["missing_little_window": true]); return
+      }
+      presenter.popup.rootView.layoutSubtreeIfNeeded()
+      browserCheckPopupSize = presenter.popup.card.bounds.size
       popup.checkKeyboardCommand("location")
       popup.checkKeyboardCommand("search")
       guard commandPresenter == nil, tab.itemId == nil else { finishBrowserCheck(ok: false, values: ["popup_workspace_command": true]); return }
@@ -11811,7 +11820,7 @@ var callbacks = AraratCallbacks(
   reopen: { _, _ in
     MainActor.assumeIsolated { Launcher.runtime?.reopen() ?? false }
   },
-  create_host: { _, popup, offTheRecord, profilePointer, profile, x, y, width, height in
+  create_host: { _, kind, offTheRecord, profilePointer, profile, x, y, width, height in
     guard let profile else { return nil }
     let profileName = String(cString: profile)
     let pointer = profilePointer.map { UInt(bitPattern: $0) }
@@ -11819,7 +11828,7 @@ var callbacks = AraratCallbacks(
       if Launcher.runtime == nil && CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") || $0 == "--ararat-screen=links" }) {
         FileHandle.standardError.write(Data("ararat-trace: browser-factory fallback=no-runtime\n".utf8))
       }
-      return Launcher.runtime?.createHost(popup: popup, offTheRecord: offTheRecord, profilePointer: pointer, profile: profileName, bounds: NSRect(x: Int(x), y: Int(y), width: Int(width), height: Int(height))).map { UInt(bitPattern: $0) } ?? 0
+      return Launcher.runtime?.createHost(kind: kind, offTheRecord: offTheRecord, profilePointer: pointer, profile: profileName, bounds: NSRect(x: Int(x), y: Int(y), width: Int(width), height: Int(height))).map { UInt(bitPattern: $0) } ?? 0
     }
     return UnsafeMutableRawPointer(bitPattern: address)
   },

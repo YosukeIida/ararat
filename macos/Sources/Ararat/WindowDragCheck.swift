@@ -38,8 +38,10 @@ final class WindowDragCheckState {
                         "sidebar_drag", "header_drag", "above_card_drag", "cell_keeps_frame",
                         "row_keeps_frame", "scroller_overlay", "scroller_after_scroll",
                         "scroller_hidden_immediately"]
-    static let screens = ["capture_sidebar", "capture_scroller", "capture_scroller_later",
-                          "capture_scroller_horizontal"]
+    static let probes = ["popup=1", "toolbar=no", "plain"]
+    static let screens = probes + ["capture_sidebar", "capture_scroller", "capture_scroller_later",
+                          "capture_scroller_horizontal", "little_window_only",
+                          "popup", "popup_drag", "capture_popup", "nested", "nested_drag", "capture_nested"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -69,6 +71,8 @@ final class WindowDragCheckState {
     /// nothing was delivered at all.
     var movedPositive = false
     var capturing = false
+    var opener: (any ARTabAPI)?
+    var openerProfile = ""
 
     func mark(_ name: String, _ value: Bool = true) {
         conditions[name] = value
@@ -112,10 +116,10 @@ final class WindowDragCheckState {
 }
 
 extension Runtime {
-    func windowDragCheckTick(_ host: any ARWindowHostAPI, screen: Bool) {
+    func windowDragCheckTick(screen: Bool) {
         if windowDragCheck == nil { windowDragCheck = WindowDragCheckState() }
-        guard let check = windowDragCheck, !check.capturing, let sidebar, let container else { return }
-        let window = host.window()
+        guard let check = windowDragCheck, !check.capturing,
+              let window = browserCheckPhase >= 4 ? popups.last?.host?.window() : host?.window() else { return }
         func wait(_ name: String) {
             check.wait(name, "phase=\(browserCheckPhase) step=\(check.stepIndex) frame=\(window.frame) key=\(window.isKeyWindow) visible=\(window.isVisible)")
         }
@@ -219,9 +223,18 @@ extension Runtime {
             let result = check.diagnostics(screen: screen)
             finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty, values: result)
         }
+        func openPresenter(_ tab: any ARTabAPI) -> Bool {
+            guard let view = tab.view, view.window === window, window.isKeyWindow else { return false }
+            let point = appKitScreen(view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+            guard NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
+            check.opener = tab
+            post(.leftMouseDown, at: cgScreen(point))
+            post(.leftMouseUp, at: cgScreen(point))
+            return true
+        }
         switch browserCheckPhase {
         case 0:
-            guard window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow), !sidebar.checkCreateSpace.open,
+            guard let sidebar, let container, window.isVisible, CheckWindowWait.keyWindowReady(window.isKeyWindow), !sidebar.checkCreateSpace.open,
                   let rowPoint = sidebar.checkRowPoint(), let cellPoint = sidebar.checkDockCellPoint() else {
                 wait("key window, row and dock cell"); return
             }
@@ -269,7 +282,7 @@ extension Runtime {
             ]
             start(check.steps[0])
             browserCheckPhase = 1
-        case 1:
+        case 1, 5, 8:
             guard ProcessInfo.processInfo.systemUptime >= check.dragDeadline else { wait("drag \(check.stepIndex)"); return }
             let step = check.steps[check.stepIndex]
             let after = window.frame
@@ -299,6 +312,16 @@ extension Runtime {
                                                               movedFull: movedFull, movedFromHandOver: movedFromHandOver),
                                         "after": ["x": after.origin.x, "y": after.origin.y],
                                         "delta": ["x": check.dragDelta.x, "y": check.dragDelta.y]]
+            if browserCheckPhase != 1 {
+                let name = browserCheckPhase == 5 ? "popup" : "nested"
+                check.mark("capture_\(name)", capture(name))
+                check.opener = nil
+                if browserCheckPhase == 8 { finish(); return }
+                browserCheckPhase = 6
+                host?.close()
+                return
+            }
+            guard let sidebar else { return }
             restore()
             check.stepIndex += 1
             guard check.stepIndex < check.steps.count else {
@@ -314,6 +337,7 @@ extension Runtime {
             }
             start(check.steps[check.stepIndex])
         case 2:
+            guard let sidebar else { return }
             guard ProcessInfo.processInfo.systemUptime >= check.laterDeadline else { wait("the overlay's fade"); return }
             // Two seconds after the scroll the system's overlay scroller has faded: the capture
             // must show no knob (design reads it).
@@ -321,7 +345,78 @@ extension Runtime {
             sidebar.checkScrollList(dx: 20, dy: 0)
             check.mark("scroller_hidden_immediately", !sidebar.checkListScroller.hasVerticalScroller)
             if screen { check.mark("capture_scroller_horizontal", capture("scroller-horizontal")) }
-            finish()
+            guard screen else { finish(); return }
+            guard let port = promptFixturePort, let host, let target = host.navigationTarget(),
+                  host.navigateURL("http://127.0.0.1:\(port)/slides", target: target) else {
+                wait(promptFixtureError ?? "slides navigation"); return
+            }
+            check.openerProfile = host.profileDirectory()
+            browserCheckPhase = 3
+        case 3:
+            let tabs = host?.tabs() as? [any ARTabAPI] ?? []
+            let probe = WindowDragCheckState.probes.first { check.conditions[$0] == nil }
+            if let probe, let opener = check.opener {
+                if probe == "plain" {
+                    guard let tab = tabs.first(where: { $0.title == probe && $0.itemId != nil }),
+                          tab.view?.window === window else {
+                        wait("unfeatured window.open tab"); return
+                    }
+                    check.mark(probe, popups.isEmpty && tab.liveId != opener.liveId)
+                    tab.close(withCommandId: UUID().uuidString)
+                } else {
+                    guard popups.count == 1, let controller = popups.first?.littleWindow, controller.window?.isVisible == true,
+                          controller.checkPasswordTab?.title == probe,
+                          controller.bar.checkAddressText == "127.0.0.1" else { wait(probe); return }
+                    check.mark(probe, controller.window !== window && controller.profileName == check.openerProfile)
+                    controller.close()
+                }
+                check.opener = nil
+                return
+            }
+            guard popups.isEmpty, let tab = tabs.first(where: { $0.title == "Slides ready" }),
+                  !tab.isLoading, openPresenter(tab) else { wait("slides"); return }
+            if probe == nil { browserCheckPhase = 4 }
+        case 6:
+            guard host == nil, children.isEmpty, popups.count == 1,
+                  let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
+                  unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)() == 1,
+                  let tab = littleWindows.first?.checkPasswordTab, openPresenter(tab) else {
+                wait("only the presenter remains"); return
+            }
+            check.mark("little_window_only")
+            browserCheckPhase = 7
+        case 4, 7:
+            let nested = browserCheckPhase == 7
+            let name = nested ? "nested" : "popup"
+            guard littleWindows.count == (nested ? 2 : 1), popups.count == littleWindows.count,
+                  let controller = littleWindows.last, controller.window === window, window.isKeyWindow,
+                  let tab = controller.checkPasswordTab, !tab.isLoading,
+                  let opener = check.opener, opener.title == "Presenter acknowledged",
+                  tab.title == "Slide 7 640x360", controller.bar.checkAddressText == "127.0.0.1" else {
+                wait("\(name) opener=\(check.opener?.title ?? "-") page=\(littleWindows.last?.checkPasswordTab?.title ?? "-")")
+                return
+            }
+            let popup = controller.popup
+            popup.rootView.layoutSubtreeIfNeeded()
+            let bar = controller.bar
+            let card = popup.card.frame
+            check.details[name] = ["opener": opener.title, "viewport": tab.title, "address": bar.checkAddressText,
+                                   "profile": controller.profileName, "card": NSStringFromRect(card),
+                                   "bar": NSStringFromRect(bar.frame), "window": NSStringFromRect(window.frame)]
+            check.mark(name, opener.liveId != tab.liveId && opener.view?.window !== window &&
+                       controller.profileName == check.openerProfile && popup.host?.profileDirectory() == check.openerProfile &&
+                       popup.host?.checkStockBrowsers() == 0 && (!nested || host == nil && children.isEmpty) &&
+                       card == NSRect(x: 0, y: 0, width: 640, height: 360) &&
+                       bar.frame == NSRect(x: 0, y: 360, width: 640, height: 48))
+            check.baseFrame = window.frame
+            check.neutralPoint = NSPoint(x: card.midX, y: card.midY)
+            check.points[name] = bar.convert(NSPoint(x: bar.bounds.midX, y: bar.bounds.maxY - 8), to: nil)
+            let step = WindowDragCheckState.Step(name: "\(name)_drag", point: name,
+                                                 delta: NSPoint(x: 60, y: -40), movesWindow: true)
+            check.stepIndex = check.steps.count
+            check.steps.append(step)
+            browserCheckPhase += 1
+            start(step)
         default:
             break
         }

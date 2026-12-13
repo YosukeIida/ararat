@@ -3,6 +3,13 @@ import Testing
 @testable import Ararat
 
 @Test @MainActor
+func littleWindowPopupReservesTheBarAboveTheRequestedViewport() {
+    let client = CGRect(x: 120, y: 210, width: 400, height: 240)
+    let frame = LittleWindowController.popupFrame(client: client)
+    #expect(frame == CGRect(x: 120, y: 162, width: 400, height: 288))
+}
+
+@Test @MainActor
 func windowDragCheckAnchorDistinguishesAStillCellFromADrag() {
     let cell = WindowDragCheckState.Step(name: "cell_keeps_frame", point: "dock_cell",
                                          delta: CGPoint(x: 0, y: -6), movesWindow: false)
