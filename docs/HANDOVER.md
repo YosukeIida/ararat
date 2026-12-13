@@ -49,7 +49,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   Two overlapping profile switches could leave two windows. A refused reopen is silent.
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
-- A failed click selection leaves the old split unreclaimed until the next key change.
 - The Sparkle update path is not verified: `vm-update-test` needs Xcode and uv in the VM and a manual
   Cmd-Q. The review VM checks that need hand steps (rebound and unbound Quit, Cmd+Q after a failed or
   cancelled Sparkle install, logout and restart) were not run.

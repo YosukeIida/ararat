@@ -96,3 +96,21 @@ func theDrawingWindowTakesTheWholeSplitBackWhenOneMemberIsHeldElsewhere() {
     // The sibling window, holding the member alone, still takes only that member back if it moved.
     #expect(EngineAdapter.remoteTake(owner: "A", window: "B", remoteSibling: true, loneMember: "M", item: "M") == (true, false))
 }
+
+@Test
+func onlyTheUnchangedKeySelectionCanReclaimAfterFailure() {
+    func reclaim(failed: Bool = true, previous: String? = "left", selected: String? = "left",
+                 current: Int = 1, deferred: Bool = false, key: Bool = true, handoffs: Int = 0) -> Bool {
+        EngineAdapter.reclaimAfterFailure(failed: failed, previous: previous, selected: selected,
+                                          generation: 1, current: current, deferred: deferred, key: key, handoffs: handoffs)
+    }
+    #expect(reclaim())
+    #expect(!reclaim(failed: false))
+    #expect(!reclaim(previous: nil, selected: nil))
+    #expect(!reclaim(selected: nil))
+    #expect(!reclaim(selected: "new"))
+    #expect(!reclaim(current: 2))
+    #expect(!reclaim(deferred: true))
+    #expect(!reclaim(key: false))
+    #expect(!reclaim(handoffs: 1))
+}
