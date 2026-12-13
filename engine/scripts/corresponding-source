@@ -40,6 +40,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+umask 022
 mkdir -- "$out"
 created_out=1
 mkdir -- "$out/ararat"
@@ -112,7 +113,13 @@ EOF
 
 mkdir -p -- "$repo/.scratch"
 env -i PATH="$PATH" TMPDIR="$repo/.scratch" /bin/bash "$out/reproduce.sh" --check-only
-COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 --uname '' --gname '' -cJf "$scratch/$archive" -C "$parent" -- "$name"
+(
+  cd -- "$parent"
+  export LC_ALL=C COPYFILE_DISABLE=1
+  find -s -f "$name" -- -exec touch -h -r "$out/ararat/macos/Package.resolved" -- {} + -print0 >"$scratch/paths"
+  tar --no-recursion --null --no-xattrs --no-acls --no-fflags --uid 0 --gid 0 --uname '' --gname '' \
+    -cJf "$scratch/$archive" -T "$scratch/paths"
+)
 (cd -- "$scratch" && shasum -a 256 -- "$archive" >"$checksum")
 ln -- "$scratch/$archive" "$parent/$archive"
 created_archive=1
