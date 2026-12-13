@@ -896,6 +896,8 @@ public final class SidebarView: NSView {
     }
 
     public func update(snapshot: WorkspaceSnapshot) {
+        let work = SpaceWheelWork()
+        defer { work?.end("snapshot-update") }
         traceSpaceWheelMotion("snapshot-update")
         if deferScrollSnapshot({ $0.update(snapshot: snapshot) }) { return }
         defer { requestedCloses.removeAll() }
@@ -1691,6 +1693,8 @@ public final class SidebarView: NSView {
     }
 
     override public func layout() {
+        let work = SpaceWheelWork()
+        defer { work?.end("sidebar-layout") }
         super.layout()
         wheelDrawnRow?.frame = NSRect(x: 0, y: spaceColumn.bounds.midY, width: spaceColumn.bounds.width, height: 4)
         library.frame = bounds
@@ -1921,6 +1925,8 @@ public final class SidebarView: NSView {
     }
 
     private func renderSidebar(previous: RenderContext? = nil) {
+        let work = SpaceWheelWork()
+        defer { work?.end("sidebar-render") }
         let space = snapshotSpace
         let oldSpace = previous?.space
         let spaceChanged = previous == nil || oldSpace?.id != space?.id
@@ -2727,6 +2733,8 @@ public final class SidebarView: NSView {
 
     private func sampleWheelMotion(source: String, displayLink: CADisplayLink? = nil) {
         guard SpaceWheelMotionTrace.samplesMotion, let trace = wheelMotionTrace, trace.start != nil else { return }
+        let work = SpaceWheelWork()
+        defer { work?.end(source) }
         var probe: (layer: CALayer?, presentation: CALayer?, time: CFTimeInterval)?
         let activeView = pageView
         let pages: [[String: Any]] = scrollPages.enumerated().map { index, page in
@@ -2820,6 +2828,8 @@ public final class SidebarView: NSView {
 
     private func deferScrollSnapshot(_ apply: @escaping (SidebarView) -> Void) -> Bool {
         guard showingScrollPages || scrollSnapshotDrainScheduled else { return false }
+        let work = SpaceWheelWork()
+        defer { work?.end("snapshot-deferred") }
         // Why not keep only the latest: creation, restore and close replies also carry UI side effects.
         deferredScrollSnapshots.append(apply)
         traceSpaceWheelMotion("snapshot-deferred")
@@ -2827,6 +2837,8 @@ public final class SidebarView: NSView {
     }
 
     private func drainScrollSnapshots() {
+        let work = SpaceWheelWork()
+        defer { work?.end("snapshot-drain") }
         scrollSnapshotDrainScheduled = false
         let applies = deferredScrollSnapshots
         deferredScrollSnapshots.removeAll()
@@ -2847,6 +2859,8 @@ public final class SidebarView: NSView {
 
     @discardableResult
     func prebuildScrollPages() -> Bool {
+        let work = SpaceWheelWork()
+        defer { work?.end("prebuild") }
         guard !isScrollPreview, window?.inLiveResize == false, canPublishAutoArchive, pullStep == nil,
               !spaceViewport.bounds.isEmpty, let spaceID = snapshotSpace?.id,
               scrollPreviewsReady?(spaceID) != false else { return false }
@@ -2912,6 +2926,8 @@ public final class SidebarView: NSView {
     }
 
     private func prepareScrollPages(offset: Double, departingIndex: Int? = nil, following: Bool = false) {
+        let work = SpaceWheelWork()
+        defer { work?.end("prepare") }
         traceSpaceWheelMotion("prepareScrollPages")
         defer { traceSpaceWheelMotion("prepareScrollPages-end") }
         guard !spaceViewport.bounds.isEmpty, spacePagePitch > 0 else {
@@ -2946,6 +2962,8 @@ public final class SidebarView: NSView {
     }
 
     private func attachScrollPreview(at index: Int) -> SidebarView {
+        let work = SpaceWheelWork()
+        defer { work?.end("attach") }
         traceSpaceWheelMotion("preview-row-rebuild", detail: "index=\(index)")
         let space = snapshot.spaces[index]
         let prepared = preparedScrollPreviews.removeValue(forKey: space.id)
@@ -2972,6 +2990,8 @@ public final class SidebarView: NSView {
     }
 
     private func layoutScrollPreview(_ preview: SidebarView, reveal: Bool) {
+        let work = SpaceWheelWork()
+        defer { work?.end("preview-layout") }
         preview.layoutSubtreeIfNeeded()
         if let id = preview.snapshotSpace?.id { preview.listScroll.move(to: spaceListOrigins[id] ?? 0) }
         if reveal { preview.revealSelection(animated: false) }
@@ -2985,6 +3005,8 @@ public final class SidebarView: NSView {
     }
 
     func refreshLook(offset: Double = 0, sampling: Bool = false) {
+        let work = SpaceWheelWork()
+        defer { work?.end("refresh-look") }
         traceSpaceWheelMotion("refreshLook")
         defer { traceSpaceWheelMotion("refreshLook-end") }
         let accent = SpaceAccent.resolve(snapshotSpace?.look, privateWindow: privateWindow)

@@ -2241,6 +2241,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func updateSidebar(_ snapshot: WorkspaceSnapshot) {
+    let work = SpaceWheelWork()
+    defer { work?.end("sidebar-update") }
     sidebarFaviconCache.useProfile(isPrivateWindow ? nil : snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.profileName)
     let liveURL = (host?.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == snapshot.selectedId })?.url
     if let id = snapshot.selectedId, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
@@ -2255,6 +2257,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func show(_ snapshot: WorkspaceSnapshot) {
+    let work = SpaceWheelWork()
+    defer { work?.end("show") }
     let previous = self.snapshot
     self.snapshot = snapshot
     if previous.profiles != snapshot.profiles {
@@ -2468,6 +2472,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   private func showWorkspaceSpace(_ next: WorkspaceSnapshot, expectedSpace: String? = nil) -> Bool {
+    let work = SpaceWheelWork()
+    defer { work?.end("show-space") }
     guard hasUsableHost, expectedSpace == nil || next.shownSpaceId == expectedSpace,
           let space = next.spaces.first(where: { $0.id == next.shownSpaceId }),
           host?.setProfileDirectory(space.profileName) == true else { return false }
@@ -3428,6 +3434,8 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   private func flushSidebarRowPresentation(_ sidebar: SidebarView) {
+    let work = SpaceWheelWork()
+    defer { work?.end("sidebar-rows") }
     guard hasUsableHost, let host else { return }
     sidebar.scheduleScrollPrebuild()
     var live: [String: NSImage?] = [:]

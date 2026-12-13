@@ -176,6 +176,8 @@ public final class SettingsModel: ObservableObject {
     }
 
     public func update(snapshot: WorkspaceSnapshot) {
+        let work = SpaceWheelWork()
+        defer { work?.end("settings-model") }
         let spaceIds = self.snapshot.spaces.map(\.id)
         self.snapshot = snapshot
         if case .space(let id) = page, !snapshot.spaces.contains(where: { $0.id == id }) { navigate(.spaces) }

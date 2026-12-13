@@ -473,6 +473,8 @@ public final class SidebarContainerView: NSView {
     }
 
     public func selectionChanged() {
+        let work = SpaceWheelWork()
+        defer { work?.end("selection") }
         state.hasSelection = sidebar.selectedRowID != nil && !sidebar.createSpaceOpen
         updateEmptyPage()
         processPointer()
@@ -588,6 +590,8 @@ public final class SidebarContainerView: NSView {
     }
 
     override public func layout() {
+        let work = SpaceWheelWork()
+        defer { work?.end("container-layout") }
         super.layout()
         privateBackdrop.frame = bounds
         if pageFullscreen {
