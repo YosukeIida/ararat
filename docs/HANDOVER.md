@@ -14,6 +14,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   `env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$PWD/.scratch" /bin/bash engine/scripts/<cmd>`.
   Test and check launches use `--use-mock-keychain` with disposable profiles. Normal Preview startup
   uses its real Safe Storage Keychain item.
+- An inherited `CARGO_TARGET_DIR` could put the core outside the directory UniFFI reads.
+  Spaces in the checkout path alone did not reproduce the error. Since 3f8525fc,
+  `build-core.sh` sets the target directory to `core/target`.
 - Round 2 is merged into `develop`: Gate 3 (profile deletion, its resume race fix, Cancel Deletion, the Peek input-router wait) and `fix/folderrelease`. Results: `~/.config/herdr-agent-team/ararat/reports/round2-orchestrator-*.md`.
 - `feat/pip` and `feat/mediaplayer` are not merged. PiP passed every phase on the video-only clip (VM run pip4, `reports/pip-implementation-4.md`). Audio output hangs in the lume guest itself, so checks that play sound cannot pass in the VM ([VM checks](vm-checks.md#full-vm-gate-criteria), `reports/audiohang-result.md`).
 - Round 3 (owner approved 2026-12-11) lists the open units: `~/.config/herdr-agent-team/ararat/envelopes/round3-orchestrator-1.md`.
