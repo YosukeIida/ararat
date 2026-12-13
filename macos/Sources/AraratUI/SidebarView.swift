@@ -1739,7 +1739,7 @@ public final class SidebarView: NSView {
             clearScrollPresentation(drainSnapshots: false)
             laidOutSidebarWidth = bounds.width
         }
-        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: 4)
+        let columns = SidebarDragMetrics.favoriteColumns(sidebarWidth: bounds.width)
         if columns != favoriteColumns {
             favoriteColumns = columns
             reloadFavorites()
@@ -1850,7 +1850,7 @@ public final class SidebarView: NSView {
     /// sidebar's current width.
     public var checkActionTileExpectedWidth: CGFloat {
         let width = bounds.width - 16
-        let columns = SidebarDragMetrics.favoriteColumns(width: width, slots: 4)
+        let columns = SidebarDragMetrics.favoriteColumns(sidebarWidth: bounds.width)
         return (width + 8) / CGFloat(columns) - 8
     }
     public var checkSiteControlsButton: SiteControlsButton { siteControlsButton }
@@ -2231,7 +2231,7 @@ public final class SidebarView: NSView {
         for id in Array(favoriteTiles.keys) where !ids.contains(id) {
             favoriteTiles.removeValue(forKey: id)?.removeFromSuperview()
         }
-        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: models.count)
+        let columns = SidebarDragMetrics.favoriteColumns(sidebarWidth: bounds.width)
         let lineCount = (models.count + columns - 1) / columns
         favoritesHeight.constant = CGFloat(lineCount * 47 + max(0, lineCount - 1) * 8)
         spaceColumn.setCustomSpacing(models.isEmpty ? 0 : 22, after: favorites)
