@@ -89,6 +89,7 @@ public final class SettingsModel: ObservableObject {
     /// row names its profile only when there is more than one (W2).
     @Published private(set) var siteProfiles: [String] = []
     var siteHost: SiteSettingsHost?
+    var confirmSiteDataRemoval: ((String, @escaping () -> Void) -> Void)?
     var siteDefaultsApplied: (SiteDefaults) -> Void = { _ in }
     /// P5b: the General pane. The default-browser status is read through LaunchServices and
     /// refreshed when the app becomes active (the user may change it in System Settings), Make
@@ -928,10 +929,12 @@ public final class SettingsModel: ObservableObject {
     /// cookies, storage and cache in one removal, so a subdomain's data goes too and another
     /// domain's stays.
     func clearSiteData(origin: String, profile: String, completion: (() -> Void)? = nil) {
-        guard let host = siteHost else { completion?(); return }
-        host.clearSiteData(profile: profile, origin: origin) { [weak self] _ in
-            self?.refreshSiteExceptions()
-            completion?()
+        guard let host = siteHost else { return }
+        confirmSiteDataRemoval?(origin) { [weak self] in
+            host.clearSiteData(profile: profile, origin: origin) { _ in
+                self?.refreshSiteExceptions()
+                completion?()
+            }
         }
     }
 

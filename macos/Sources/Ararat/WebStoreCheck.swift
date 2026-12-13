@@ -310,7 +310,7 @@ final class WebStoreCheck {
             if scenario == "install" {
                 guard probe.otherProfilesWithExtension(Self.id) == [host.profileDirectory()],
                       probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
-                trace("press target install switch", ["profile": probe.extensionProfile])
+                trace("press target Install button", ["profile": probe.extensionProfile])
                 phase = conditions["settings_close_cancelled"] == true ? .otherProfileCancelPrompt : .otherProfileClosePrompt
                 return
             }
@@ -365,7 +365,7 @@ final class WebStoreCheck {
                 return
             }
             guard probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
-            trace("retry target install switch", ["profile": probe.extensionProfile])
+            trace("retry target Install button", ["profile": probe.extensionProfile])
             conditions["other_profile_cancelled"] = true
             phase = .otherProfileInstallPrompt
         case .otherProfileInstalled:

@@ -19,7 +19,7 @@ public final class SettingsWindowController: NSWindowController {
     /// P5b: the default-browser row's status is LaunchServices', and the user may change it in
     /// System Settings while Settings is open, so the app's activation reads it again.
     private var activationObserver: NSObjectProtocol?
-    private enum ConfirmationKind { case extensionRemoval, profileDeletion }
+    private enum ConfirmationKind { case siteDataRemoval, extensionRemoval, profileDeletion }
     private var confirmation: (kind: ConfirmationKind, alert: NSAlert, monitor: Any?,
                                answer: (NSApplication.ModalResponse) -> Void)?
     private var profileDeletionObservation: AnyCancellable?
@@ -41,6 +41,19 @@ public final class SettingsWindowController: NSWindowController {
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        model.confirmSiteDataRemoval = { [weak self] origin, clear in
+            guard let self, let window = self.window, window.attachedSheet == nil, confirmation == nil else { return }
+            let host = SiteOrigin.display(origin)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Clear cookies and site data for \(host)?"
+            alert.informativeText = "This signs you out of \(host) and cannot be undone."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Clear").hasDestructiveAction = true
+            presentConfirmation(alert, kind: .siteDataRemoval, on: window) { response in
+                if response == .alertSecondButtonReturn { clear() }
+            }
+        }
         let toolbar = NSToolbar(identifier: "Settings")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly

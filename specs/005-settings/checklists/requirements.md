@@ -33,4 +33,4 @@
 
 ## Notes
 
-Story 1 tests FR-001–003 and SC-001. Story 2 tests FR-004–005 and SC-002. Story 3 tests FR-006–008 and SC-003. All eight screen decisions are recorded as of 2026-12-14. The scenarios cover the approved changes. Product implementation and verification remain pending for SQ-3, SQ-5, SQ-7 and SQ-8.
+Story 1 tests FR-001–003 and SC-001. Story 2 tests FR-004–005 and SC-002. Story 3 tests FR-006–008 and SC-003. All eight screen decisions are recorded as of 2026-12-14. The scenarios cover the approved changes. Product implementation and verification remain pending for SQ-5 and SQ-8.

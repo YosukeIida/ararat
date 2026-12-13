@@ -169,6 +169,10 @@ func theSitePageRowsResetAndClearWriteThroughTheHost() throws {
     model.siteHost = host
     model.refreshSiteExceptions()
     model.openSite(origin: meet, profile: "Default")
+    let controller = SettingsWindowController(model: model)
+    var alert: NSAlert?
+    var answer: ((NSApplication.ModalResponse) -> Void)?
+    controller.presentSheet = { sheet, _, completion in alert = sheet; answer = completion }
     #expect(model.page == .site(meet, "Default"))
     let row = try #require(model.siteRow(origin: meet, profile: "Default"))
     #expect(SitePermissionKind.allCases.filter { row.settings[$0] != nil } == [.camera, .microphone])
@@ -193,6 +197,20 @@ func theSitePageRowsResetAndClearWriteThroughTheHost() throws {
     // Clear cookies and site data names the same site and profile, and reports when it finished.
     var finished = false
     model.clearSiteData(origin: meet, profile: "Default") { finished = true }
+    #expect(host.clears.isEmpty)
+    #expect(!finished)
+    let sheet = try #require(alert)
+    #expect(sheet.messageText == "Clear cookies and site data for meet.example.com?")
+    #expect(sheet.window.defaultButtonCell?.title == "Cancel")
+    #expect(sheet.buttons.first { $0.title == "Clear" }?.hasDestructiveAction == true)
+    let cancel = try #require(answer)
+    cancel(.alertFirstButtonReturn)
+    #expect(host.clears.isEmpty)
+    #expect(!finished)
+
+    model.clearSiteData(origin: meet, profile: "Default") { finished = true }
+    let confirm = try #require(answer)
+    confirm(.alertSecondButtonReturn)
     #expect(host.clears.count == 1 && host.clears[0].origin == meet && host.clears[0].profile == "Default")
     #expect(finished)
 

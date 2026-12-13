@@ -1,5 +1,6 @@
 import AppKit
 import AraratKit
+import SwiftUI
 import Testing
 @testable import AraratUI
 
@@ -150,7 +151,8 @@ private func aRow(_ id: String, name: String = "Ararat windows check", enabled: 
 }
 
 @Test @MainActor
-func otherProfileStoreInstallsDeduplicateAndKeepErrorsInTheTargetProfile() throws {
+func otherProfileStoreInstallsDeduplicateAndKeepErrorsInTheTargetProfile() async throws {
+    _ = NSApplication.shared
     let snapshot = extensionSnapshot()
     let directory = try testTemporaryDirectory()
     let session = WorkspaceSession()
@@ -185,8 +187,27 @@ func otherProfileStoreInstallsDeduplicateAndKeepErrorsInTheTargetProfile() throw
     #expect(!model.installExtensionFromOtherProfile("store"))
     host.loadingProfiles.remove("Profile 1")
     model.refreshExtensions()
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 400),
+                          styleMask: [], backing: .buffered, defer: false)
+    window.contentViewController = NSHostingController(rootView: SettingsExtensionsSection(model: model))
+    defer { window.contentViewController = nil }
+    func installMarker(in view: NSView) -> SettingsMarkerView? {
+        if view.identifier?.rawValue == "extensions-install-store" { return view as? SettingsMarkerView }
+        return view.subviews.lazy.compactMap { installMarker(in: $0) }.first
+    }
+    let content = try #require(window.contentView)
+    try await waitUntil { content.layoutSubtreeIfNeeded(); return installMarker(in: content) != nil }
+    let install = try #require(installMarker(in: content))
+    #expect(install.text == "Install")
+    #expect(install.isEnabled)
     #expect(model.installExtensionFromOtherProfile("store"))
+    #expect(host.installRequests.map(\.profile) == ["Profile 1"])
     #expect(!model.installExtensionFromOtherProfile("store"))
+    try await waitUntil {
+        content.layoutSubtreeIfNeeded()
+        return installMarker(in: content)?.isEnabled == false
+            && installMarker(in: content)?.text == "Installing…"
+    }
 
     model.selectExtensionProfile("Default")
     host.installCompletion?("Installation cancelled.")

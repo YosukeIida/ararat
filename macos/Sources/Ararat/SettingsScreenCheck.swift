@@ -96,7 +96,8 @@ final class SettingsScreenCheck {
                                  "open_in_write_reopen", "open_in_bar", "close_after_keeps", "remember_off_frame"]
             case .websites: ["rows", "defaults_write", "defaults_reopen", "notification_denied", "camera_prompt",
                              "popover_exception", "pane_site_row", "all_site_settings", "site_page_rows",
-                             "clear_site_data", "other_origin_kept", "reset_removes"]
+                             "clear_cancel_default", "clear_cancel_keeps_data", "clear_site_data",
+                             "other_origin_kept", "reset_removes"]
             case .general: ["rows", "make_default_called", "startup_write", "startup_reopen",
                             "folder_choose_writes_pref", "ask_where_writes_pref",
                             "folder_clear_restores_default"]
@@ -425,11 +426,12 @@ extension Runtime {
             }
         }
         func capture(_ name: String) -> Bool { captureImage(name, false) }
-        func captureImage(_ name: String, _ includeOverlays: Bool) -> Bool {
+        func captureImage(_ name: String, _ includeOverlays: Bool, overlay: NSWindow? = nil) -> Bool {
             trace("capture \(name)")
             check.capturing = true
             let path = (root ?? self).settings?.window.flatMap { window in
-                promptScreenScreenshot(window, name: "\(mode.rawValue)-\(name)", withoutShadow: true, includeOverlays: includeOverlays)
+                promptScreenScreenshot(window, name: "\(mode.rawValue)-\(name)", withoutShadow: true,
+                                       includeOverlays: includeOverlays, overlay: overlay)
             }
             check.capturing = false
             if let path { check.images[name] = path }
@@ -558,7 +560,8 @@ extension Runtime {
 
         switch mode {
         case .airTraffic:
-            settingsAirTrafficTick(probe, check: check, note: note, step: step, end: end, finish: finish, capture: captureImage)
+            settingsAirTrafficTick(probe, check: check, note: note, step: step, end: end, finish: finish,
+                                   capture: { captureImage($0, $1) })
         case .frame:
             settingsFrameTick(probe, check: check, note: note, trace: trace, step: step, end: end, finish: finish, capture: capture, near: near)
         case .search:
@@ -593,7 +596,9 @@ extension Runtime {
             }
             if mode == .websites {
                 settingsWebsitesTick(probe, check: check, note: note, trace: trace, step: step,
-                                     end: end, finish: finish, capture: capture)
+                                     end: end, finish: finish,
+                                     capture: capture,
+                                     captureConfirmation: { captureImage("site-clear-confirmation", true, overlay: $0) })
                 return
             }
             if mode == .privacy {
@@ -1328,15 +1333,11 @@ extension Runtime {
         (host.tabs() as? [any ARTabAPI])?.last { $0.url.hasPrefix(prefix) }
     }
 
-    /// Phases 2 to 23 of `settings-websites`. The pane's rows and the core's record; the engine's
-    /// application of the record (a fixture page's `Notification.requestPermission()` resolves
-    /// denied); Camera back to Ask and the prompt sheet; a site exception through the popover; the
-    /// pane's row and summary; All Site Settings…; a site page's Reset; and Clear cookies and site
-    /// data proved with a cookie and a localStorage value on two origins (W1–W4).
     private func settingsWebsitesTick(_ probe: SettingsCheckProbe, check: SettingsScreenCheck,
                                       note: (String) -> Void, trace: (String) -> Void,
                                       step: (Int) -> Void, end: (String, Bool) -> Void,
-                                      finish: () -> Void, capture: (String) -> Bool) {
+                                      finish: () -> Void, capture: (String) -> Bool,
+                                      captureConfirmation: (NSWindow) -> Bool) {
         let owner = root ?? self
         if let ports = siteFixturePorts, check.websiteSecureBase.isEmpty {
             check.websiteSecureBase = "https://127.0.0.1:\(ports.secure)"
@@ -1534,24 +1535,50 @@ extension Runtime {
                   secure.title == "storage:written", plain.title == "storage:written" else {
                 note("storage fixtures: records not written yet"); return
             }
-            trace("clearing cookies and site data")
+            trace("requesting confirmation to clear cookies and site data")
+            owner.settings?.window?.makeKeyAndOrderFront(nil)
             probe.clearSiteData(origin: check.websiteSecureOrigin, profile: check.websiteProfile) {
                 check.websiteClearFinished = true
             }
             step(17)
         case 17:
+            guard let window = owner.settings?.window, let sheet = window.attachedSheet, sheet.isVisible else {
+                note("waiting for the site data confirmation"); return
+            }
+            check.report("clear_cancel_default", sheet.defaultButtonCell?.title == "Cancel")
+            guard captureConfirmation(sheet) else { end("capture", false); return }
+            window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+            openTab("/websites?do=read&after=cancel")
+            step(18)
+        case 18:
+            guard let host, let tab = websiteTab(host, prefix: check.websiteSecureBase + "/websites?do=read&after=cancel"),
+                  !tab.isLoading, tab.title.hasPrefix("storage:"),
+                  owner.settings?.window?.attachedSheet == nil else { note("secure read-back after Cancel"); return }
+            check.report("clear_cancel_keeps_data", !check.websiteClearFinished && tab.title == "storage:value:cookie")
+            owner.settings?.window?.makeKeyAndOrderFront(nil)
+            probe.clearSiteData(origin: check.websiteSecureOrigin, profile: check.websiteProfile) {
+                check.websiteClearFinished = true
+            }
+            step(19)
+        case 19:
+            guard let window = owner.settings?.window, let sheet = window.attachedSheet, sheet.isVisible else {
+                note("waiting for the site data confirmation again"); return
+            }
+            window.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+            step(20)
+        case 20:
             guard check.websiteClearFinished else { note("clear still running"); return }
             check.websiteClearFinished = false
             trace("reading both origins back")
-            openTab("/websites?do=read")
-            step(18)
-        case 18:
-            guard let host, let tab = websiteTab(host, prefix: check.websiteSecureBase + "/websites?do=read"),
+            openTab("/websites?do=read&after=clear")
+            step(21)
+        case 21:
+            guard let host, let tab = websiteTab(host, prefix: check.websiteSecureBase + "/websites?do=read&after=clear"),
                   !tab.isLoading, tab.title.hasPrefix("storage:") else { note("secure read-back"); return }
             check.websiteReadSecure = tab.title
             openPlainTab("/websites?do=read")
-            step(19)
-        case 19:
+            step(22)
+        case 22:
             guard let host, let tab = websiteTab(host, prefix: check.websitePlainBase + "/websites?do=read"),
                   !tab.isLoading, tab.title.hasPrefix("storage:") else { note("plain read-back"); return }
             check.websiteReadPlain = tab.title
@@ -1561,12 +1588,12 @@ extension Runtime {
             check.report("other_origin_kept", tab.title == "storage:value:cookie")
             trace("resetting the site's permissions")
             probe.openWebsitesPane()
-            step(20)
-        case 20:
+            step(23)
+        case 23:
             guard probe.pageID == "websites" else { note("pane after the site page: \(probe.pageID)"); return }
             probe.resetSitePermissions(origin: check.websiteSecureOrigin, profile: check.websiteProfile)
-            step(21)
-        case 21:
+            step(24)
+        case 24:
             guard probe.siteRows.first(where: {
                 $0.origin == check.websiteSecureOrigin && $0.profile == check.websiteProfile
             }) == nil else {
