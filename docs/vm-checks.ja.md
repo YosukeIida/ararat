@@ -1,25 +1,25 @@
 # VMチェックのローカルネットワーク権限
 
 テストVMでは，Araratのローカルネットワーク確認ダイアログにVMランナーが「許可しない」と回答する．
-ブラウザのテストフィクスチャはループバックとdata URLを使う。
-バンドルIDと署名証明書が同じでも、実行ファイルが変わるとmacOSが再度確認することがある。
+ブラウザのテストフィクスチャはループバックとdata URLを使う．
+バンドルIDと署名証明書が同じでも，実行ファイルが変わるとmacOSが再度確認することがある．
 
 ## テスト用ベースイメージの初回設定
 
-1. ホストで `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR -` を実行し、アドホック署名付きのヘルパーをビルドする。
-   バンドルをゲストにコピーし、`ararat-test-sign` で再署名してから `/Applications/Ararat VM Local Network Setup.app` に配置する。
-   ゲートはヘルパーのバンドルIDと署名証明書を照合する。
-   新しいベースイメージで `ararat-test-sign` 証明書を作り直した場合は、`macos/scripts/vm-local-network-setup.sh` に固定したリーフ証明書のハッシュを更新する。
-2. ゲストのVNCコンソールで通常のテストユーザーとしてログインする。
-   「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で、**＋** からヘルパーを追加し、スイッチをオンにする。
+1. ホストで `bash macos/scripts/build-vm-local-network-helper.sh OUTPUT_DIR -` を実行し，アドホック署名付きのヘルパーをビルドする．
+   バンドルをゲストにコピーし，`ararat-test-sign` で再署名してから `/Applications/Ararat VM Local Network Setup.app` に配置する．
+   ゲートはヘルパーのバンドルIDと署名証明書を照合する．
+   新しいベースイメージで `ararat-test-sign` 証明書を作り直した場合は，`macos/scripts/vm-local-network-setup.sh` に固定したリーフ証明書のハッシュを更新する．
+2. ゲストのVNCコンソールで通常のテストユーザーとしてログインする．
+   「システム設定」→「プライバシーとセキュリティ」→「アクセシビリティ」で，**＋** からヘルパーを追加し，スイッチをオンにする．
 3. 「システム設定」→「プライバシーとセキュリティ」の「アクセシビリティ」と「画面収録とシステムオーディオ録音」の両方で，ホストで`ARARAT_SIGNING_IDENTITY`にDeveloper ID Applicationの署名IDを設定してビルドした開発用バンドル（`net.iodine2.ararat`）を追加し，スイッチをオンにする．HIDのイベントを送る検査には，アクセシビリティの許可が必要である．
    どちらかの一覧に別の署名の`net.iodine2.ararat`が既にあるときは，先にゲストで`sudo tccutil reset Accessibility net.iodine2.ararat`と`sudo tccutil reset ScreenCapture net.iodine2.ararat`を実行する．一覧にあるbundle IDを**＋**で追加し直しても，古い署名の要件が残り，検査は`CGPreflightPostEventAccess`と画面の取り込みで失敗する．
-   許可はチームのdesignated requirementに結び付くため、以後のDeveloper IDのビルドでも保たれる。
-   再署名するとprovisioning profileが許可するentitlementが外れるため、ゲストはバンドルを再署名せず、ランナーはad-hoc署名のバンドルを受け付けない。
-   `vm-run-in-console.sh` から起動したランナーの画面収録には、この許可が必要である。
-   設定済みのゲストディスクを保存し、以後のテストでも `ararat-test-sign` の署名IDを維持する。
+   許可はチームのdesignated requirementに結び付くため，以後のDeveloper IDのビルドでも保たれる．
+   再署名するとprovisioning profileが許可するentitlementが外れるため，ゲストはバンドルを再署名せず，ランナーはad-hoc署名のバンドルを受け付けない．
+   `vm-run-in-console.sh` から起動したランナーの画面収録には，この許可が必要である．
+   設定済みのゲストディスクを保存し，以後のテストでも `ararat-test-sign` の署名IDを維持する．
 4. テストユーザーの画面ロックを無効にする．ベースゲストで `vm-local-network-setup.sh` を `vm-run-in-console.sh` と同じディレクトリに置き，`lume` として `bash vm-local-network-setup.sh --prepare-console` を実行する．
-   コマンドはスクリーンセーバーを無効にし、スクリーンセーバーと画面ロックがともに無効であることを確認する。
+   コマンドはスクリーンセーバーを無効にし，スクリーンセーバーと画面ロックがともに無効であることを確認する．
 5. `lume`がパスワードなしで時刻を設定できるようにする．`lume ALL=(root) NOPASSWD: /bin/date`を書いた`/etc/sudoers.d/ararat-date`を，モード0440で置く．クローンはベースを停止したときの時刻で起動し，`vm-unit.sh start`がスイートの実行前にホストの時刻に合わせる．
 6. agentがゲストのアプリをアクセシビリティ経由で操作できるように，Cua Driverを入れる．ゲストはインターネットに接続できないため，ホストの`cua-driver`のcaskからアプリを写す．ホストで共有ディレクトリにzipを作り，それを付けてベースを起動する．
 
@@ -99,20 +99,20 @@ uv run --script macos/scripts/vm-display-preflight.py \
 
 ゲートは通過条件を確認した主実行ファイルのUUIDごとに，ゲストユーザーの`~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate/`に記録を保存する．この場所は`nehelper`のUUIDキャッシュと同じゲストディスクにあり，クリーンイメージからゲストを作り直すと両方が失われる．
 
-記録の1行目にはUUID、2行目には通過の証拠が入る。ログから手動で復旧した記録では、3行目に `Source: /absolute/guest/path` の形式で保存済みログのゲスト内の絶対パスを書く。
-パスの後ろには、空白を1つ挟んで括弧書きの注記を加えられる。復旧した記録を使う間は、指定したパスに読み取り可能なログファイルを置く。
+記録の1行目にはUUID，2行目には通過の証拠が入る．ログから手動で復旧した記録では，3行目に `Source: /absolute/guest/path` の形式で保存済みログのゲスト内の絶対パスを書く．
+パスの後ろには，空白を1つ挟んで括弧書きの注記を加えられる．復旧した記録を使う間は，指定したパスに読み取り可能なログファイルを置く．
 
-ゲストで個別に確認するには、`lume` として `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app` を実行する。
+ゲストで個別に確認するには，`lume` として `bash ~/stage/scripts/vm-local-network-setup.sh ~/ararat-app/Ararat.app` を実行する．
 
-ゲストでAraratのローカルネットワーク設定を変更した場合は、`rm -rf ~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate` でゲートの記録を消去する。次回のチェックでは新しい証拠が必要になる。
-LANへのアクセスを許可する場合は、Araratのスイッチを入れる。未回答の状態に戻すには、
-ローカルネットワーク設定から該当するアプリの項目を削除する。
+ゲストでAraratのローカルネットワーク設定を変更した場合は，`rm -rf ~/Library/Preferences/net.iodine2.ararat.vm-local-network-gate` でゲートの記録を消去する．次回のチェックでは新しい証拠が必要になる．
+LANへのアクセスを許可する場合は，Araratのスイッチを入れる．未回答の状態に戻すには，
+ローカルネットワーク設定から該当するアプリの項目を削除する．
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
-検査がキーウィンドウ待ちのタイムアウトを報告したときは、macOSから取得できた別アプリのウィンドウ名と所有者を
-`window_focus_at_failure` に記録する。Araratが前面にいればキーウィンドウの有無を記録する。
-`post_event_access` は、macOSがHIDイベントの送信を許可しているかを示す。
-HIDイベントを送信する直前に記録する。キーウィンドウ待ちが送信前にタイムアウトした場合も記録する。
+検査がキーウィンドウ待ちのタイムアウトを報告したときは，macOSから取得できた別アプリのウィンドウ名と所有者を
+`window_focus_at_failure` に記録する．Araratが前面にいればキーウィンドウの有無を記録する．
+`post_event_access` は，macOSがHIDイベントの送信を許可しているかを示す．
+HIDイベントを送信する直前に記録する．キーウィンドウ待ちが送信前にタイムアウトした場合も記録する．
 
 ### フルVMゲートの通過条件
 
@@ -448,9 +448,9 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/Ararat --alert
 ```
 
-モックのキーチェーンを使って永続Cookieとパスワードを保存し、SQLiteの両方の行に暗号文が入ったことを検査する。同じ一時プロファイルでキーチェーンへのアクセス取り消しを模擬し、終了コードが44で、暗号文が前と一致することを検査する。拒否後もプロファイルが開いた場合は、失敗を報告する前に両方のストアを読み出す。これにより、暗号文の比較でCookie行の削除を検出できる。最後の起動で両方を読み出し、保存時の値と比較する。検査が表示するのは比較結果だけである。
+モックのキーチェーンを使って永続Cookieとパスワードを保存し，SQLiteの両方の行に暗号文が入ったことを検査する．同じ一時プロファイルでキーチェーンへのアクセス取り消しを模擬し，終了コードが44で，暗号文が前と一致することを検査する．拒否後もプロファイルが開いた場合は，失敗を報告する前に両方のストアを読み出す．これにより，暗号文の比較でCookie行の削除を検出できる．最後の起動で両方を読み出し，保存時の値と比較する．検査が表示するのは比較結果だけである．
 
-`--alert`を指定すると、もう一度取り消しを模擬し、製品と同じアラートを表示する。**Retry**を押し、新しい起動の試行でアラートが再び表示されることを確かめる。次に**Esc**で**Quit**を実行し、ブラウザウィンドウが開かずに正常終了することを確かめる。この検査中、モックは毎回アクセスを拒否する。自動実行では`--alert`を省く。
+`--alert`を指定すると，もう一度取り消しを模擬し，製品と同じアラートを表示する．**Retry**を押し，新しい起動の試行でアラートが再び表示されることを確かめる．次に**Esc**で**Quit**を実行し，ブラウザウィンドウが開かずに正常終了することを確かめる．この検査中，モックは毎回アクセスを拒否する．自動実行では`--alert`を省く．
 
 ## Previewの通知表示
 
@@ -460,11 +460,11 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 
 ## ページ翻訳
 
-ゲストのネットワークアダプターを切断し、ログイン中のGUIセッションから
+ゲストのネットワークアダプターを切断し，ログイン中のGUIセッションから
 `macos/scripts/check-translation-screen.sh /path/to/Ararat.app/Contents/MacOS/Ararat`
-を実行する。検査ページはゲスト内のループバックHTTPサーバーが配信する。
-結果のJSONには、使用した翻訳器（導入済みのApple言語対または模擬翻訳器）、
-スクリーンショットのパス、プライベートページの識別子が一時プロファイルやワークスペースDBに残ったかを記録する。
+を実行する．検査ページはゲスト内のループバックHTTPサーバーが配信する．
+結果のJSONには，使用した翻訳器（導入済みのApple言語対または模擬翻訳器），
+スクリーンショットのパス，プライベートページの識別子が一時プロファイルやワークスペースDBに残ったかを記録する．
 
 ## Quitのショートカットと終了確認
 
