@@ -227,6 +227,8 @@ final class SpaceWheelMotionTrace {
     private var previousTarget: Double?
     private var firstRefreshPage: String?
     var submitOutermost: Bool?
+    private var observers: [CFRunLoopObserver] = []
+    private static let log = OSLog(subsystem: "Ararat", category: .pointsOfInterest)
 
     nonisolated static func isOutermostAfterCommit() -> Bool? {
         let selector = NSSelectorFromString("currentState")
@@ -272,11 +274,43 @@ final class SpaceWheelMotionTrace {
         transactions = []
         submitOutermost = nil
         mark("switch", detail: detail)
+        if SpaceScrollTrace.enabled && Self.diagnosesLayers { observeRunLoop() }
+    }
+
+    private func observeRunLoop() {
+        let points: [(CFRunLoopActivity, Int, String)] = [
+            (.beforeTimers, Int.min, "before-timers"),
+            (.beforeSources, Int.min, "before-sources"),
+            (.beforeWaiting, Int.min, "before-waiting-start"),
+            (.beforeWaiting, 1_999_999, "before-waiting-1999999"),
+            (.beforeWaiting, 2_000_001, "before-waiting-2000001"),
+            (.beforeWaiting, Int.max, "before-waiting-end"),
+            (.afterWaiting, Int.min, "after-waiting"),
+            (.exit, 1_999_999, "exit-1999999"),
+            (.exit, 2_000_001, "exit-2000001")
+        ]
+        for (activity, order, name) in points {
+            let observer = CFRunLoopObserverCreateWithHandler(nil, activity.rawValue, true, order) { [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    guard order == 1_999_999 || order == 2_000_001 else { self.mark(name); return }
+                    let idle = Self.isOutermostAfterCommit()
+                    self.mark(name, detail: "transaction_open=" + (idle.map { String(!$0) } ?? "unknown"))
+                }
+            }
+            guard let observer else { continue }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            observers.append(observer)
+        }
     }
 
     func mark(_ name: String, detail: String = "") {
         guard let start else { return }
         let time = CACurrentMediaTime() - start
+        if SpaceScrollTrace.enabled && (name == "space-reply-matched" || name == "main-queue-after-submit") {
+            os_signpost(.event, log: Self.log, name: "SpaceWheel", "switch=%{public}d %{public}@ t=%{public}.6f",
+                        switches, name, time)
+        }
         if name == "spring-completed" { landing = time }
         marks.append(["t": time, "name": name, "detail": detail])
     }
@@ -361,6 +395,8 @@ final class SpaceWheelMotionTrace {
 
     func finish(_ reason: String) {
         guard let start else { return }
+        observers.forEach { CFRunLoopObserverInvalidate($0) }
+        observers.removeAll()
         mark("trace-end", detail: reason)
         let probe = onsetProbe?.finish()
         let onset = probe?.frames ?? []

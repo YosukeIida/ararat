@@ -126,6 +126,18 @@ HIDイベントを送信する直前に記録する。キーウィンドウ待�
 観測用スレッドの最初の読み取りが次の更新時刻に間に合わなかった場合は `probe_missed_early_slot` を記録する．
 検査はコミット直後に非公開の `CATransaction.currentState` を読み（architecture.ja.md の非公開 API の規則が検査のフラグの下でだけ認める読み取りである），最外層（`submit_outermost=true`）の場合だけ観測用スレッドの値を採用する．
 入れ子（false）または不明（null）でメインスレッドが初回を欠測した場合は判定不能とする．最外層でも画面に表示されたことまでは確認できない．
+
+W4 +catx では，design が起動前に `/usr/bin/log stream --signpost --style ndjson --predicate 'subsystem == "Ararat"'` を開始し，ケースごとに保存する．
+`--ararat-trace-space-scroll` を付けたときだけ記録する `SpaceWheel` の `space-reply-matched` と `main-queue-after-submit` を，プロセスと切替番号で対応付ける．
+時刻と合否は signpost だけを取る回（`+log`）で確認する．標本の採取で処理が一時停止し，計測区間の長さが変わる可能性がある．
+別の回（`+sig`）で，ブラウザ検査の開始時に Ararat 本体を対象に `/usr/bin/sample "$pid" 8 1 -mayDie -file "$O/$n.stacks.txt"` を実行する．
+メインスレッドの集計スタックは参考に限る．各時刻に実行した関数は特定できない．標準エラーの `start + marks[].t` はホスト時計の秒数である．
+`space-reply-end` は completion を実行した後の snapshot 応答処理の末尾，`replay-end` は各入力の再生処理の末尾を示す．
+`before-timers`，`before-sources`，`before-waiting-start`，`before-waiting-end`，`after-waiting` で時間がかかった区間を特定する．
+wheel-motion の標本採取が有効な場合だけ，`before-waiting` と `exit` で，ホストで観測した Core Animation の実行順序を挟む 1999999 と 2000001 で状態を記録する．
+実行順序は OS によって変わり得る．`transaction_open` が true から false に変われば，その間にトランザクションが閉じたと分かる．
+記録の欠落，状態不明，開いたままの場合は送信時刻を確定できない．これらの記録は合否に使わない．
+
 どちらの経路でも，読み取り時点でスプリング曲線から求めた変位が半画素以内なら，初動の判定には直後の枠の観測を要する．位置は実測値だけを使う．
 ジャンプの上限は，採取したフレームの間隔に対するスプリングの予測変位から求める．各フレームの時刻には，1リフレッシュ周期分の誤差を許容する．
 開始直後のリフレッシュ枠の位置が，スプリングのトランザクションを送る前に採取した位置と完全に一致し，スプリングの開始位置から0.5画素を超えて離れている場合，その枠は開始前として扱う．

@@ -4,7 +4,8 @@ import AraratKit
 
 @MainActor
 final class SpaceWheelMotionCheck {
-    static let enabled = CommandLine.arguments.contains("--ararat-trace-space-scroll")
+    static let tracesScroll = CommandLine.arguments.contains("--ararat-trace-space-scroll")
+    static let enabled = tracesScroll
         || CommandLine.arguments.contains("--ararat-screen=space-wheel-motion")
 
     struct Failure: Error, CustomStringConvertible {
@@ -285,6 +286,7 @@ extension Runtime {
                             check.switches.append(.init(time: received, source: source, target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)))
                         }
                         check.sent += 1
+                        if SpaceWheelMotionCheck.tracesScroll { sidebar.traceSpaceWheelMotion("replay-end") }
                     }
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2 + last.time - first.time) { [weak check] in check?.done = true }
