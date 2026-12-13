@@ -30,8 +30,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - The owner removed `~/chromium-build/src/out/Dev` and `~/chromium-build-next/src/out/Dev`
   to tidy the Spotlight index. If `out/Dev` is missing in `~/chromium-build`, run
   `gen --dev` and then `build --dev` before running `smoke --dev`.
-- `macos/scripts/build-core.sh` exits non-zero in a checkout whose path contains spaces
-  (uniffi step, "No such file or directory"); not fixed yet.
 - `macos/Generated/` is a stale leftover (gitignored); delete when allowed.
 - Synthetic fixture exists twice (`core/ararat-core/tests/fixtures/`, `macos/Sources/AraratHarness/Fixtures/`).
 - Swift Testing: a test that dispatches an NSEvent (`NSApp.sendEvent`, `window.sendEvent`) can end the whole test run with exit 0 and no failure; pin event-dependent rules as pure helpers and cover the real click in a VM check.
