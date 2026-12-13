@@ -64,11 +64,11 @@ In each of the three NetLogs, all four lookups of `update.googleapis.com` return
 records without system resolver fallback. Each run also had two IPv6 DNS send errors (`-109`).
 V4 also prompted on direct launch but used a different ZIP with a changed SDK field.
 
-In a separate runner check (9zw), `open -n` still prompted for `net.iodine2.ararat.preview`.
-The base VM already had rules for this ID. The OS logged a mismatch between the new executable
-UUID and a cached UUID. A user who previously answered the prompt might see it again after an
-update changes the UUID. We have not tested that sequence or established whether macOS
-normally asks again.
+In 9zw (ZIP SHA-256 prefix `fedf953e06e5`), `open -n` still prompted for `net.iodine2.ararat.preview`.
+The base VM already had rules for this ID. The OS logged both a new path and a mismatch with
+a cached executable UUID. We cannot separate their effects. A user might see the prompt again after an
+update changes the UUID. We have not tested an update after a user answered the prompt or
+established whether macOS normally asks again.
 
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
 documents no supported reset for Local Network on 26.4. The remove button arrived in 27.2.
@@ -79,7 +79,7 @@ had their main app as the responsible process in separate probes. UUID cache tim
 to explain every run. The mechanism remains unknown.
 
 Sparkle 2.10.1 opens the updated bundle through `NSWorkspace.openURL`. The two LaunchServices
-runs suggest that Finder and Dock launches and Sparkle relaunches may avoid the prompt.
+runs with a new bundle ID suggest that Finder, Dock and Sparkle launches may avoid the prompt.
 We did not measure those paths directly or repeat this comparison on hardware, on macOS 27.2.1
 or with Developer ID-signed Ararat. Earlier 26.4 checks reported no prompt in six preview.8
 launches (`1063a8a9`) or on the first launch of Chrome stable or Arc. Those runs lack comparable traces.
