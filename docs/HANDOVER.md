@@ -46,9 +46,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 
 ## Local Network on macOS 26.4
 
-Keep Chromium's default `kAsyncDns` and the Local Network usage descriptions. No product patch is
-planned. Treat the prompt as a risk of launching the executable directly in VM checks. Use
-`open -n "$app" --args …` for the initial launch.
+Keep Chromium's default `kAsyncDns` and the Local Network usage descriptions. With a new bundle
+ID, the prompt appeared in both direct launches and neither LaunchServices launch.
 
 Each run used a fresh 26.4 clone and the same ad hoc V3 ZIP (build 1000, `net.iodine2.ararat.lntest`,
 SHA-256 prefix `f55147b4a656`). The PID pair is the main app and its Network Service child.
@@ -64,10 +63,17 @@ DNS counts are UDP sends and replies at `192.168.64.1:53`. The blocked count is 
 In each of the three NetLogs, all four lookups of `update.googleapis.com` returned A and AAAA
 records without system resolver fallback. Each run also had two IPv6 DNS send errors (`-109`).
 V4 also prompted on direct launch but used a different ZIP with a changed SDK field.
-In a separate runner check (9zw), `open -n` still prompted with the original Preview ID.
-The base VM had rules for that ID and the executable UUID was new. The four runs above used a
-new ID. A user who previously answered the prompt might see it again after an update changes
-the UUID. We have not tested that sequence or established whether macOS normally asks again.
+
+In a separate runner check (9zw), `open -n` still prompted for `net.iodine2.ararat.preview`.
+The base VM already had rules for this ID. The OS logged a mismatch between the new executable
+UUID and a cached UUID. A user who previously answered the prompt might see it again after an
+update changes the UUID. We have not tested that sequence or established whether macOS
+normally asks again.
+
+[Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+documents no supported reset for Local Network on 26.4. The remove button arrived in 27.2.
+Keep the existing base. A separate clean image would require ongoing maintenance for two checks.
+
 Chrome stable sent LAN DNS on direct launch without a prompt. Both browsers' Network Services
 had their main app as the responsible process in separate probes. UUID cache timing also fails
 to explain every run. The mechanism remains unknown.
@@ -79,8 +85,8 @@ or with Developer ID-signed Ararat. Earlier 26.4 checks reported no prompt in si
 launches (`1063a8a9`) or on the first launch of Chrome stable or Arc. Those runs lack comparable traces.
 
 See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `localnetwork-chrome.md`,
-`localnetwork-variants.md`, `localnetwork-responsibility.md`, `localnetwork-13.md`, `localnetwork-14.md`
-and `normalpreview-11.md`.
+`localnetwork-variants.md`, `localnetwork-responsibility.md`, `localnetwork-13.md`, `localnetwork-14.md`,
+`localnetwork-15.md` and `normalpreview-11.md`.
 
 ## Known loose ends
 
@@ -106,8 +112,9 @@ and `normalpreview-11.md`.
   guests with the valid and the invalid feed (2026-12-13).
   In 9zd (`a5496962`, 2026-12-13), both `stay` and `leave` passed on 27.2.1. On 26.4, the Local Network
   prompt blocked foreground activation, so both checks were inconclusive (exit 3).
-  Both 26.4 reruns are pending. Launch build 1000 via `open -n` for both. The fixture uses the
-  original Preview ID, so the prompt may still block both checks as in 9zw. If `alert-blocked.log` shows
+  Record these as unverified due to the VM environment, separately from failures. This base
+  has existing Preview rules and prompted even via LaunchServices in 9zw. Keep the direct
+  launch of build 1000. If `alert-blocked.log` shows
   `ax=false` and `prompt=unknown`, verify the wording against the guest VNC frame.
   The [rebound and unbound Quit checks](vm-checks.md#quit-shortcuts-and-confirmation)
   passed on both versions at `6ba8ca76`. Manual checks remain for physical keys,
