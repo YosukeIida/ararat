@@ -580,3 +580,117 @@ Sparkleの再起動予告による確認の省略は，最初の終了要求で�
 ログには終了記録と観測終了の時刻をUTCで記す．自動再起動を検出した場合は新しいPIDとプロセス開始時刻も記す．
 起動完了の記録があればその時刻も示す．記録の不足や不一致と，観測中に再起動がなかった場合を区別する．
 再起動がなくても観測は成立する．インストールされたビルド番号と再起動の有無は合否に含めない．
+
+## 終了の取り消し
+
+使い捨ての VM で通常の窓を2つ開く．各ホストの `checkClosingEvents()` について，開始時の件数より後の通知を重複も含めて記録する．
+`checkTryingToQuit()` と `isClosingAll()` も記録する．表の T は true，F は false を表す．「留まる」を選んだ場合の通知列を照合するときは，beforeunload を処理するページを1枚だけ開く．
+
+| 終了の入口 | 確認で取り消す | ダウンロードを待つ | 許可する | 許可後に「留まる」を選ぶ |
+| --- | --- | --- | --- | --- |
+| AppKit またはコマンドバー | 通知なし | 通知なし | T | TF |
+| Chromium の AttemptUserExit | 通知なし | TF | TT | TTF |
+| Chromium の AttemptExit | Swift の確認なし | TF | TT | TTF |
+
+Swift の終了確認は `AttemptUserExitConfirmed` を呼ぶ前，または AppKit が終了処理を続ける前に行う．
+Chromium の `AttemptExitInternal` は最初の T を送り，Mac 側の処理を同期で呼ぶ．
+Mac 側は先行通知の有無をコントローラに伝え，コントローラはブラウザを閉じる場合にだけ2回目の T を送る．
+ダウンロード中のプロファイルにブラウザがなく，`g_ararat_reopen` が新規作成を止めた場合も，待つと NO が返る．
+ここで F を補うのは，先行した T が有効な場合だけである．確認中に別の通知が入ればそちらを優先する．
+通知には要求 ID がないため，実際の終了と個別の閉鎖が重なると，終了の取り消しで個別の閉鎖も取り消される．
+
+1. 表の右列の引数で各検査を個別に実行する．
+   画面検査で「留まる」を選んで再試行したときの `closing_after_offset` は `[true, true, false, true, true]` になる．
+   終了確認を取り消しただけでは通知は増えない．ページを閉じる処理を戻すときは，別のブラウザからも F が届く場合がある．
+
+   | 検査名 | 検査用の引数 |
+   | --- | --- |
+   | `quit-cancel` | `--ararat-check=quit-cancel` |
+   | `quit-multiple` | `--ararat-check=quit-cancel --ararat-multiple-quit-check` |
+   | `close-multiple` | `--ararat-check=profiles --ararat-multiple-close-check` |
+   | `quit-split` | `--ararat-check=quit-cancel --ararat-split-close-check` |
+   | `screen-quit` | `--ararat-screen=quit` |
+   | `screen-quit-confirm` | `--ararat-screen=quit --ararat-quit-confirm-check` |
+
+2. 終了を妨げるダウンロードを開始する．コマンドバーから新しいタブで `chrome://quit` を開く．
+   エンジンのログに `origin=engineAttemptExit` があることを確認してから，AttemptExit の検査として扱う．
+   Chromium の IDC_EXIT も試し，確認ログで実際の入口を特定する．URL またはコマンドを使えない場合は記録し，VM の検査用コードでエンジンの AraratQuit から AttemptExit を呼ぶ．
+3. 「待つ」を選び，`quit_downloads_cancelled` を確認する．ダウンロード中のプロファイルの最後のブラウザを閉じて繰り返し，ブラウザがない分岐をデバッガで確認する．
+   それぞれ AppKit から直接終了した場合と比べる．確認中に再度 Chromium から要求しても通知は増えず，取り消した後に再試行すると新しい通知列が始まる．
+4. 取り消すたびに，どちらの窓も両フラグが false に戻ることを確かめる．各窓で別のタブを選び，コマンドバーから再び終了を選んで取り消す．
+   片方の窓を閉じ，タブの引き継ぎとその窓だけの記録削除を確認する．別の試行で窓 B の引き継ぎを保留し，窓 A の個別の閉鎖を取り消してから保留を解く．
+   B は閉じ終わる必要がある．終了のために両窓を閉じていた場合は「留まる」で両方が復帰する．
+5. 対象になる拡張アプリの窓を表示し，`quit_with_apps_close_browsers` を確認する．「留まる」と許可を別々に試す．
+   許可した場合はプロセスと空のホストが残るかを記録し，新しい窓を開いて操作する．アプリの窓を閉じてから終了を再試行する．
+   利用できなかった入口は未検証として記録する．
+
+### 終了の取消と個別閉鎖を3回の起動で検査する
+
+使い捨て VM の英語のデスクトップで，ログイン中のユーザーとして次のコマンドを実行する．
+同じエンジンに今回の Swift を組み込んだ署名済みのアプリを `~/Ararat.app` に置く．
+`jq` と通常の `TMPDIR` が必要である．ポリシーで `chrome://quit` を禁止せず，検査中は窓を操作しない．
+各回でプロファイルとデータベースを分け，表示されたディレクトリの各 `result.out` と `stderr` を回収する．
+
+```bash
+set -eu
+app="$HOME/Ararat.app/Contents/MacOS/Ararat"
+run=$(mktemp -d "${TMPDIR%/}/closingall.XXXXXX")
+echo "$run"
+failed=0
+for mode in command recovery overlap; do
+  d="$run/$mode"
+  mkdir -p "$d/home"
+  CFFIXED_USER_HOME="$d/home" "$app" --ararat-screen=downloads \
+    --ararat-closing-all="$mode" --disable-features=SystemNotifications \
+    --use-mock-keychain --user-data-dir="$d/profile" --ararat-db="$d/workspace.sqlite" \
+    >"$d/result.out" 2>"$d/stderr" &
+  pid=$!
+  wait "$pid" || failed=1
+  jq -se --arg mode "$mode" --argjson pid "$pid" \
+    'length == 1 and (.[0] | .case == $mode and .pid == $pid and .ok == true and .exit == 0)' "$d/result.out" || failed=1
+done
+test "$failed" = 0
+```
+
+各回とも終了コードは0で，`jq` が true を返す．`command` と `recovery` は同じプロファイルの窓 A，B から
+ループバックのダウンロードを各1件開始し，2件とも一時停止する．「Continue Downloading」を押した後も2件が終了を妨げる．
+`wait_A` と `wait_B` の `events` はともに `[true,false]`，`trying_to_quit`，`closing_all`，`closing` はすべて false である．
+`lifecycle` は終了要求直前から片付け前までの自プロセスのログである．`origin=engineAttemptExit` に続く
+`quit_downloads_cancelled` が必要で，ログを取得できない場合も失敗する．成功時は検査の最後に2件を取り消す．
+
+- `command` はコマンドバーの新規タブで `chrome://quit` を確定する．取消後は元の ID がすべて残り，`chrome://downloads` の行だけが1件増え，終了 URL の行が0件になることを求める．両窓で唯一の Downloads を A が選択し，画面と保存済みの選択が一致することを確認する．各タブの item，live ID，所有窓が保存行と一致し，空の URL と終了 URL のタブが0件であることを求める．既存の休眠行に live ID は不要である．現行の製品では `quit_reached` が true でも失敗し得る．
+- `recovery` は `checkNavigate` の `current` で Chromium の `Navigate` を呼ぶ．前後でタブの件数と ID が一致し，終了 URL の行は0件になる．両窓で別のタブを開いて元のタブを選び，画面と保存済みの選択を照合する．コマンドバーの Quit で再試行すると `appkit_terminate`，`quit_downloads_cancelled` が続き，`retry_A` と `retry_B` の通知列は空になる．B を閉じると `kept_after` には A だけが残る．
+- `overlap` では A の beforeunload の確認を特定してから B も閉じ始め，A で Cancel を押す．両窓に `[false]` が届き，B だけが閉鎖中で，B の確認が表示されていることを確かめる．A が引き継ぎ先の条件を満たすよう，A の保存済みの選択を B のタブに合わせる．B で Leave を押すと，A に移ったタブの `transferred_live` が `source_live` と一致し，窓の記録は A だけになる．
+
+検査は実際の URL を記録するため，上記の使い捨てプロファイルだけを使う．
+`command` は要求前の `tabs_baseline`，ボタンを押す前の `tabs_modal`，取消直後の `tabs_immediate` を記録する．
+ボタンを押し始めた時刻が `continued_at > 0` を満たす場合だけ，その1秒後と3秒後に `tabs_1s` と `tabs_3s` を記録し，後者で `tab_records_ok` と `native_ok` を判定する．
+単調時計の `at` 順に `added` と `removed` を調べ，item ごとの `core` と窓ごとの `native` で URL と分類を照合する．
+`native_only` は保存行のない live ID を示す．`matched` は ID と所有窓の一致を示す．URL は別に確認する．
+`unmapped` は未読み込みの行でも生じる．`tabs_3s` では全保存行が `matched` か `unmapped` である必要がある．既存行でも `missing_native` や `mismatch` は失敗とする．
+
+検査は最初の終了要求の直前に固有の `lifecycle_marker` をログに出力する．再試行も含め，この開始行に続くイベントをログの順に判定する．開始行がなければ失敗する．
+`lifecycle_started` は開始行を出力する直前の UTC 時刻である．`lifecycle_entries` には自プロセスの lifecycle ログの時刻と本文を絞り込み前の順に記録する．
+最後に読み取った全項目の件数は `lifecycle_entry_count`，先頭の時刻は `lifecycle_first` で確認する．
+ログが不足した場合は watchdog の出力でも `lifecycle`，`lifecycle_missing`，`lifecycle_reads`，`lifecycle_reading`，`wait_answers` を確認する．
+`overlap` では B の Leave を押す直前に A で B のタブを選ぶ．選択の返り値 `selection_result` と，読み戻した `transfer_before` の `selected`，`snapshot_selected` がすべて `source_item` に一致することを求める．
+A はそのタブのスペースを表示し，閉鎖中でなく，B が引き続き `source_live` を所有している必要がある．
+`overlap` は B が閉じた時点で保留していたキー窓の選択があれば再実行し，直後の状態を `transfer_after_replay` に記録する．`transfer_before`，`transfer_at_close`，`transfer_after` を比較する．
+`a_has_live` は A に同じ item と live ID の組があることを示す．`store_live_window` は A と一致する必要がある．
+B の閉鎖時に A の選択が元のタブに戻っていてもよい．引き継ぎが完了しない場合，閉鎖時に A の選択が変わり，かつ所有窓がなければ，`transfer_issue` に `selection_changed_and_unowned_at_close` を記録する．
+それ以外は A に実タブがなければ `live_missing_in_A`，所有窓が異なれば `owner_mismatch` を記録する．引き継ぎが完了するとこの項目は消える．
+
+各確認の親窓の有無は `has_parent_A` と `has_parent_B` で確認する．検査は親窓と Leave，Cancel（Esc）で確認の窓を識別する．親のない確認では B を閉じ始める前に A の確認を特定する．A の Cancel を押す前に B の確認が出た場合も `alert_A` と `alert_B` を区別し，`early_B` に記録する．
+
+失敗時は `step` と `wait` を stderr の最後の `ararat-trace: closing-all` と照合する．
+`ready` の `is_key`，`app_active`，`key_window` はフォーカスの状態を示す．検査は A がキー窓になるまでアプリと A を再度アクティブにする．
+`rows_nil` が true なら読み取りに失敗した．`rows_nil` が false で `urls_nil` が true なら item の形式に誤りがある．
+検査の初期化後は watchdog も最後の `step` と `attempts` を出力する．
+起動後の秒数で `tick_started` が `tick_finished` を上回る場合，記録時点で最後の tick はまだ戻っていない．
+検査は同じ単調時計で操作の開始と終了，watchdog が記録を取得した時刻を測る．
+`action_started` が `action_finished` を上回れば，`action` が示す操作はまだ戻っていない．
+操作が入れ子になると，内側の操作が戻るまでその操作を記録する．モーダル表示中も tick は進み得る．
+`watchdog_at` と `tick_finished` の差が，最後に tick が戻ってからの経過秒数である．
+
+引き継ぎ処理自体の保留，Browser がない場合の `g_ararat_reopen`，確認中の再入，IDC_EXIT，拡張アプリ窓は未検証である．
+既存の Chromium テスト `WaitForDownloadsCancelsOnlyAnAnnouncedQuit` は両方の待機経路に共通する NO を代用する．

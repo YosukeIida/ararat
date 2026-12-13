@@ -1,0 +1,149 @@
+--- a/chrome/browser/lifetime/application_lifetime.cc
++++ b/chrome/browser/lifetime/application_lifetime.cc
+@@ -8,6 +8,7 @@
+ #include <set>
+ #include <string>
+ 
++#include "base/auto_reset.h"
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/trace_event/trace_event.h"
+@@ -40,11 +41,17 @@
+ 
+ void AttemptExitInternal(bool try_to_quit_application) {
+   // On Mac, the platform-specific part handles setting this.
+-#if !BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC)
++  static bool attempting_exit = false;
++  if (attempting_exit || browser_shutdown::IsTryingToQuit()) {
++    return;
++  }
++  base::AutoReset<bool> attempting(&attempting_exit, true);
++#else
+   if (try_to_quit_application) {
+     browser_shutdown::SetTryingToQuit(true);
+   }
+-#endif  // !BUILDFLAG(IS_MAC)
++#endif
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+   OnClosingAllBrowsers(true);
+--- a/chrome/browser/browser_process_platform_part_mac.mm
++++ b/chrome/browser/browser_process_platform_part_mac.mm
+@@ -11,7 +11,6 @@
+ #include "chrome/browser/apps/app_shim/web_app_shim_manager_delegate_mac.h"
+ #include "chrome/browser/apps/platform_apps/extension_app_shim_manager_delegate_mac.h"
+ #include "chrome/browser/browser_process.h"
+-#include "chrome/browser/chrome_browser_application_mac.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+ #include "services/device/public/cpp/geolocation/system_geolocation_source_apple.h"
+ 
+@@ -47,7 +46,7 @@
+     }
+   }
+ 
+-  chrome_browser_application_mac::Terminate();
++  [AppController.sharedController tryToTerminateApplicationWithEarlyNotification:YES];
+ }
+ 
+ void BrowserProcessPlatformPart::PreMainMessageLoopRun() {
+--- a/chrome/browser/app_controller_mac_interactive_uitest.mm
++++ b/chrome/browser/app_controller_mac_interactive_uitest.mm
+@@ -9,9 +9,11 @@
+ #include <string>
++#include <vector>
+ 
+ #import "base/apple/scoped_objc_class_swizzler.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/history/history_service_factory.h"
++#include "chrome/browser/lifetime/application_lifetime.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_attributes_storage.h"
+@@ -235,13 +237,18 @@
+ 
+ @interface AppController (TryToTerminate)
+ - (void)tryToTerminateApplication;
++- (BOOL)shouldQuitWithInProgressDownloads;
+ @end
+ 
+ @interface AppController (TryToTerminateTesting)
++- (BOOL)test_waitForDownloads;
+ - (ConfirmQuitResult)test_confirmQuitIfNeeded;
+ @end
+ 
+ @implementation AppController (TryToTerminateTesting)
++- (BOOL)test_waitForDownloads {
++  return NO;
++}
+ - (ConfirmQuitResult)test_confirmQuitIfNeeded {
+   return ConfirmQuitResultAborted;
+ }
+@@ -304,6 +311,26 @@
+   AppControllerTerminateInteractiveUITest() = default;
+ };
+ 
++IN_PROC_BROWSER_TEST_F(AppControllerTerminateInteractiveUITest,
++                       WaitForDownloadsCancelsOnlyAnAnnouncedQuit) {
++  base::apple::ScopedObjCClassSwizzler wait(
++      [AppController class], @selector(shouldQuitWithInProgressDownloads),
++      @selector(test_waitForDownloads));
++  std::vector<bool> events;
++  auto subscription = chrome::AddClosingAllBrowsersCallback(base::BindRepeating(
++      [](std::vector<bool>* events, bool closing) { events->push_back(closing); },
++      base::Unretained(&events)));
++
++  [AppController.sharedController tryToTerminateApplication];
++  EXPECT_TRUE(events.empty());
++  chrome::AttemptExit();
++  EXPECT_EQ(events, (std::vector<bool>{true, false}));
++  [AppController.sharedController tryToTerminateApplication];
++  EXPECT_EQ(events, (std::vector<bool>{true, false}));
++  chrome::AttemptExit();
++  EXPECT_EQ(events, (std::vector<bool>{true, false, true, false}));
++}
++
+ // Verifies that when the Confirm Quit panel is shown and cancelled,
+ // tryToTerminateApplication correctly aborts the termination sequence.
+ IN_PROC_BROWSER_TEST_F(AppControllerTerminateInteractiveUITest,
+--- a/chrome/browser/app_controller_mac.h
++++ b/chrome/browser/app_controller_mac.h
+@@ -68,6 +68,7 @@
+ 
+ // Try to close all browser windows, and if that succeeds then quit.
+ - (void)tryToTerminateApplication;
++- (void)tryToTerminateApplicationWithEarlyNotification:(BOOL)notified;
+ - (void)requestUserTermination;
+ 
+ // Stop trying to terminate the application. That is, prevent the final browser
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -975,6 +975,17 @@
+ }
+ 
+ - (void)tryToTerminateApplication {
++  [self tryToTerminateApplicationWithEarlyNotification:NO];
++}
++
++- (void)tryToTerminateApplicationWithEarlyNotification:(BOOL)notified {
++  bool pending = notified;
++  base::CallbackListSubscription subscription;
++  if (pending) {
++    subscription = chrome::AddClosingAllBrowsersCallback(base::BindRepeating(
++        [](bool* pending, bool) { *pending = false; }, &pending));
++  }
++
+   if ([self confirmQuitIfNeeded] == ConfirmQuitResultAborted) {
+     return;
+   }
+@@ -1002,6 +1013,9 @@
+   // to quit (and thus cancel downloads).
+   if (![self shouldQuitWithInProgressDownloads]) {
+     chrome::LogAraratLifecycleState("quit_downloads_cancelled");
++    if (pending) {
++      chrome::OnClosingAllBrowsers(false);
++    }
+     return;
+   }
+ 
