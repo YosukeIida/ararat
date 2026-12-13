@@ -11,6 +11,8 @@ final class DownloadsButton: SidebarDockButton {
     var libraryOpen = false { didSet { if progress == .none { updateRing() } } }
     var progress: DownloadsModel.Progress = .none { didSet { if progress != oldValue { updateRing() } } }
     let ring = CAShapeLayer()
+    let resultDot = CALayer()
+    var resultMark: DownloadsModel.ResultMark? { didSet { if resultMark != oldValue { updateRing() } } }
     let libraryFill = CALayer()
     var accent = SpaceAccent.teal { didSet { refreshAccent() } }
     override init(frame frameRect: NSRect) {
@@ -21,6 +23,9 @@ final class DownloadsButton: SidebarDockButton {
         libraryFill.cornerRadius = 6
         layer?.addSublayer(libraryFill)
         layer?.addSublayer(ring)
+        resultDot.cornerRadius = 5
+        resultDot.borderWidth = 1.5
+        layer?.addSublayer(resultDot)
         updateRing()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -48,25 +53,38 @@ final class DownloadsButton: SidebarDockButton {
 
     func refreshAccent() {
         let backdrop = SidebarPanelView.backdrop(behind: self, overlaidBy: libraryFill.backgroundColor)
-        ring.strokeColor = (backdrop.map { SpaceAccent.visible(accent, on: $0) } ?? accent).cgColor
+        let color = backdrop.map { SpaceAccent.visible(accent, on: $0) } ?? accent
+        ring.strokeColor = (progress == .none && resultMark == .complete ? SpaceAccent.teal : color).cgColor
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let red = dark ? NSColor(srgbRed: 229/255, green: 83/255, blue: 75/255, alpha: 1)
+                       : NSColor(srgbRed: 179/255, green: 38/255, blue: 30/255, alpha: 1)
+        resultDot.backgroundColor = (resultMark == .problem ? red : SpaceAccent.teal).cgColor
+        resultDot.borderColor = (dark ? NSColor(srgbRed: 42/255, green: 42/255, blue: 46/255, alpha: 1)
+                                      : NSColor(srgbRed: 218/255, green: 222/255, blue: 224/255, alpha: 1)).cgColor
     }
 
     private func updateRing() {
         ring.frame = bounds
-        ring.path = CGPath(ellipseIn: bounds.insetBy(dx: 4, dy: 4), transform: nil)
+        resultDot.frame = NSRect(x: bounds.midX + 2.5, y: bounds.midY + (isFlipped ? -12.5 : 2.5), width: 10, height: 10)
+        resultDot.isHidden = resultMark == nil
+        let inset: CGFloat = progress == .none && resultMark == .complete ? 5 : 4
+        ring.path = CGPath(ellipseIn: bounds.insetBy(dx: inset, dy: inset), transform: nil)
         refreshAccent()
+        var status: String?
         switch progress {
         case .none:
-            ring.removeAnimation(forKey: "spin"); ring.isHidden = true; setAccessibilityValue(libraryOpen ? 1 : 0)
+            ring.removeAnimation(forKey: "spin")
+            ring.isHidden = resultMark != .complete
+            ring.strokeEnd = 1
         case .paused(let fraction):
             ring.removeAnimation(forKey: "spin"); ring.isHidden = false; ring.strokeEnd = max(0.12, fraction)
-            setAccessibilityValue("Paused, \(Int((fraction * 100).rounded())) %")
+            status = "Paused, \(Int((fraction * 100).rounded())) %"
         case .fraction(let fraction):
             ring.removeAnimation(forKey: "spin"); ring.isHidden = false; ring.strokeEnd = max(0.12, fraction)
-            setAccessibilityValue("Downloading, \(Int((fraction * 100).rounded())) %")
+            status = "Downloading, \(Int((fraction * 100).rounded())) %"
         case .indeterminate:
             ring.isHidden = false; ring.strokeEnd = 0.25
-            setAccessibilityValue("Downloading")
+            status = "Downloading"
             if !reduceMotion() && ring.animation(forKey: "spin") == nil {
                 let spin = CABasicAnimation(keyPath: "transform.rotation.z")
                 spin.fromValue = 0; spin.toValue = 2 * Double.pi; spin.duration = 1; spin.repeatCount = .infinity
@@ -74,6 +92,12 @@ final class DownloadsButton: SidebarDockButton {
                 ring.add(spin, forKey: "spin")
             }
         }
+        if let resultMark {
+            let result = resultMark == .complete ? "Download complete" : "Download failed or blocked"
+            status = status.map { $0 + ", " + result } ?? result
+        }
+        if let status { setAccessibilityValue(status) }
+        else { setAccessibilityValue(libraryOpen ? 1 : 0) }
     }
 }
 
