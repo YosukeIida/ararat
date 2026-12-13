@@ -13,6 +13,7 @@ printf '# Handover\n' > "$repo/docs/HANDOVER.md"
 printf '# Review\n' > "$repo/docs/reviews/2026-10-31-x-codex.md"
 printf '// Labels the profile.\nlet name = "日本語"\n' > "$repo/a.swift"
 printf '%s\n' '+#include "ararat/core/ararat_hooks.h"' \
+  '+#include "ararat/core/ararat_profile_access.h"' \
   '+#include "ararat/core/ararat_update_hooks.h"' \
   '+#include "ararat/core/public/AraratEngine.h"' > "$repo/engine/patches/ararat/hook.patch"
 branding="$repo/engine/patches/ararat/branding.patch"

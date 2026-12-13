@@ -50,6 +50,7 @@ for name in files:
 LAYER_INCLUDE = re.compile(r'^\+\s*#\s*(?:include|import)\s+"(ararat/[^"]+)"')
 PUBLIC_HEADERS = {
     "ararat/core/ararat_hooks.h",
+    "ararat/core/ararat_profile_access.h",
     "ararat/core/ararat_update_hooks.h",
     "ararat/core/public/AraratEngine.h",
 }
