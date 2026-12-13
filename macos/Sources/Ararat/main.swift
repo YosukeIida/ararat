@@ -1075,7 +1075,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var keyboardScriptResult: String?
   var keyboardOtherItem = ""
   var keyboardStaleIndex = 0
-  var keyboardFindRequest = 0
+  var keyboardFindRequest = -1
   var keyboardRestoreItem = ""
   var keyboardArchiveSplitID = ""
   var keyboardArchivePaneID = ""
@@ -5963,16 +5963,18 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         send("find", "f", 3)
         browserCheckPhase = 2
       } else if findPendingCheck == nil {
-        guard !find.isHidden else { return }
+        guard !find.isHidden, find.field.stringValue.isEmpty, find.matches == 0,
+              find.target == (tab.liveId, host.profileDirectory()) else { return }
         let query = FindPendingCheck.query
-        findPendingCheck = FindPendingCheck(previousRequest: find.requestID, started: ProcessInfo.processInfo.systemUptime)
+        findPendingCheck = FindPendingCheck(target: find.target, previousRequest: find.requestID,
+                                            started: ProcessInfo.processInfo.systemUptime)
         host.findAction("change", text: query, selection: NSRange(location: query.utf16.count, length: 0),
                         liveId: tab.liveId, profile: host.profileDirectory())
       } else if let result = findPendingCheck?.observe(now: ProcessInfo.processInfo.systemUptime, sample: {
         let visible = find.window === host.window() && find.subviews.contains {
           $0 is NSProgressIndicator && !$0.isHiddenOrHasHiddenAncestor
         }
-        return .init(request: find.requestID, textMatched: find.field.stringValue == FindPendingCheck.query,
+        return .init(target: find.target, request: find.requestID, textMatched: find.field.stringValue == FindPendingCheck.query,
                      final: find.finalUpdate, matches: find.matches, spinning: visible)
       }, capture: { screenshot("find-pending") }) {
         finishBrowserCheck(ok: true, values: result)
@@ -6577,7 +6579,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
             let find = container?.findBar else { return }
       let background = tab.checkBackgroundFindState()
       guard background["text"] as? String == "stale-background", background["final"] as? Bool == true,
-            background["matches"] as? Int == 0, (background["request_id"] as? Int ?? 0) > 0 else { return }
+            background["matches"] as? Int == 0, (background["request_id"] as? Int ?? -1) >= 0 else { return }
       guard find.field.stringValue == "ararat-find", host.activeItemId() == keyboardFindOtherItem else { fail("background find result changed active field"); return }
       keyboardResults["find_background_result"] = true
       keyboardFindOtherLive = other.liveId

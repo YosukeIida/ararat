@@ -15,12 +15,11 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
     private var pendingSpinnerStart: (requestID: Int, work: DispatchWorkItem)?
     private var spinningRequest: Int?
     private var updating = false
-    private var live = ""
-    private var profile = ""
-    private var editedAfterRequest = 0
+    package private(set) var target = (live: "", profile: "")
+    private var editedAfterRequest = -1
     public private(set) var matches = 0
     public private(set) var ordinal = 0
-    public private(set) var requestID = 0
+    public private(set) var requestID = -1
     public private(set) var finalUpdate = false
     public var hasFocus: Bool { field.currentEditor() != nil && window?.firstResponder === field.currentEditor() }
 
@@ -93,9 +92,10 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
     public func update(state: [String: Any]) {
         let nextLive = state["live"] as? String ?? ""
         let nextProfile = state["profile"] as? String ?? ""
-        if live != nextLive || profile != nextProfile { editedAfterRequest = 0 }
-        live = nextLive
-        profile = nextProfile
+        if target != (nextLive, nextProfile) {
+            editedAfterRequest = -1
+            target = (nextLive, nextProfile)
+        }
         isHidden = !(state["visible"] as? Bool ?? false)
         let marked = (field.currentEditor() as? NSTextView)?.hasMarkedText() == true
         if !marked, let text = state["text"] as? String, field.stringValue != text {
@@ -103,12 +103,20 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
             field.stringValue = text
             updating = false
         }
-        let resultRequest = state["request_id"] as? Int ?? 0
-        if resultRequest == 0 || resultRequest > editedAfterRequest {
-            matches = state["matches"] as? Int ?? 0
-            ordinal = state["ordinal"] as? Int ?? 0
+        let resultRequest = state["request_id"] as? Int ?? -1
+        let resultMatches = state["matches"] as? Int ?? 0
+        let resultOrdinal = state["ordinal"] as? Int ?? 0
+        let final = state["final_update"] as? Bool ?? false
+        if resultRequest == -1 || (resultRequest == 0 && resultMatches == -1 && resultOrdinal == -1 && !final) {
+            requestID = -1
+            matches = 0
+            ordinal = 0
+            finalUpdate = false
+        } else if resultRequest > editedAfterRequest {
             requestID = resultRequest
-            finalUpdate = state["final_update"] as? Bool ?? false
+            matches = resultMatches
+            ordinal = resultOrdinal
+            finalUpdate = final
         }
         updateResultPresentation()
         if !isHidden && (state["focus"] as? Bool ?? false) {
@@ -182,7 +190,7 @@ public final class FindBarView: NSView, NSTextFieldDelegate {
 
     private func send(_ action: String) {
         let range = field.currentEditor()?.selectedRange ?? NSRange(location: (field.stringValue as NSString).length, length: 0)
-        onAction(action, field.stringValue, range, live, profile)
+        onAction(action, field.stringValue, range, target.live, target.profile)
     }
     @objc private func previousMatch() { send("previous") }
     @objc private func nextMatch() { send("next") }

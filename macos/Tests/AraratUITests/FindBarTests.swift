@@ -58,7 +58,7 @@ func findResultsShowTheTrailingCountAndDisableButtonsOnlyForConfirmedZero() thro
     #expect(count.frame.maxX <= buttons[0].frame.minX)
     #expect(view.bounds.contains(count.frame))
     #expect(spinner.isHidden)
-    view.update(state: ["visible": true, "text": "needle", "matches": 0, "request_id": 0, "final_update": false])
+    view.update(state: ["visible": true, "text": "needle", "matches": 0, "request_id": -1, "final_update": false])
     #expect(spinner.isHidden)
     view.update(state: ["visible": true, "text": "needle", "matches": 0, "request_id": 7, "final_update": false])
     #expect(view.requestID == 7 && !view.finalUpdate)
@@ -103,6 +103,21 @@ func findSpinnerWaitsForAnUnfinishedRequest() throws {
         let work = starts.popLast()
         return try #require(work)
     }
+
+    #expect(view.requestID == -1)
+    update(-1)
+    #expect(starts.isEmpty)
+    update(0)
+    let cleared = try takeStart()
+    update(-1)
+    #expect(cleared.isCancelled && view.requestID == -1)
+    update(0)
+    let zero = try takeStart()
+    #expect(spinner.isHidden)
+    zero.perform()
+    #expect(!spinner.isHidden && view.requestID == 0)
+    view.update(state: ["visible": true, "text": "needle"])
+    #expect(view.requestID == -1 && spinner.isHidden && starts.isEmpty)
 
     update(7)
     #expect(spinner.isHidden)
@@ -151,4 +166,43 @@ func findFieldPreservesMarkedTextDuringUpdates() throws {
     let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
         timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
     #expect(!view.performKeyEquivalent(with: event))
+}
+
+@Test @MainActor
+func findEditRejectsRequestZeroUntilTheTabOrProfileChanges() {
+    let view = FindBarView()
+    for (live, profile) in [("a", "one"), ("b", "one"), ("b", "two")] {
+        let result: [String: Any] = ["live": live, "profile": profile, "visible": true, "text": "needle",
+                                     "request_id": 0, "matches": 3, "final_update": true]
+        view.update(state: result)
+        #expect(view.finalUpdate && view.matches == 3)
+        view.field.stringValue = "need"
+        view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: view.field))
+        view.update(state: ["live": live, "profile": profile, "request_id": -1])
+        view.update(state: result)
+        #expect(!view.finalUpdate && view.matches == 0)
+    }
+}
+
+@Test @MainActor
+func findDefaultNotificationPreservesTextWithoutConsumingRequestZero() throws {
+    let view = FindBarView()
+    let spinner = try #require(view.subviews.compactMap { $0 as? NSProgressIndicator }.first)
+    var start: DispatchWorkItem?
+    view.scheduleSpinnerStart = { _, work in start = work }
+    let idle: [String: Any] = ["visible": true, "text": "needle", "request_id": 0,
+                               "matches": -1, "ordinal": -1, "final_update": false]
+    view.update(state: idle)
+    #expect(view.requestID == -1 && view.matches == 0 && view.ordinal == 0)
+    #expect(start == nil)
+    view.field.stringValue = "need"
+    view.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: view.field))
+    view.update(state: ["visible": true, "request_id": 0, "matches": 0, "ordinal": -1, "final_update": false])
+    #expect(view.requestID == 0)
+    try #require(start).perform()
+    #expect(!spinner.isHidden)
+    view.update(state: ["visible": true, "request_id": 0, "matches": 3, "ordinal": -1, "final_update": false])
+    #expect(view.requestID == 0 && view.matches == 3 && !spinner.isHidden)
+    view.update(state: idle)
+    #expect(view.field.stringValue == "needle" && view.requestID == -1 && spinner.isHidden)
 }

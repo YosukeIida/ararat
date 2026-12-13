@@ -1,6 +1,8 @@
 import Testing
 @testable import Ararat
 
+private let target = (live: "tab", profile: "Default")
+
 @Test func findPendingRequiresASeparateScreenRun() {
     let flag = "--ararat-find-pending-check"
     #expect(FindPendingCheck.enabled(screen: true, arguments: [flag]))
@@ -11,17 +13,20 @@ import Testing
     }
 }
 
-@Test func findPendingAcceptsOnlyTheSameVisibleSpinnerAcrossCapture() {
+@Test func findPendingAcceptsOnlyTheCurrentResultAndVisibleSpinnerAcrossCapture() {
     typealias Sample = FindPendingCheck.Sample
-    let pending = Sample(request: 2, textMatched: true, final: false, matches: 0, spinning: true)
-    let done = Sample(request: 2, textMatched: true, final: true, matches: 0, spinning: false)
-    let hidden = Sample(request: 2, textMatched: true, final: false, matches: 0, spinning: false)
-    let replaced = Sample(request: 3, textMatched: true, final: false, matches: 0, spinning: true)
-    let wrong = Sample(request: 2, textMatched: false, final: false, matches: 0, spinning: true)
-    let finalVisible = Sample(request: 2, textMatched: true, final: true, matches: 1, spinning: true)
-    for (after, accepted) in [(pending, true), (done, false), (hidden, false), (replaced, false),
-                              (wrong, false), (finalVisible, false)] {
-        var check = FindPendingCheck(previousRequest: 1, started: 0)
+    let pending = Sample(target: target, request: 2, textMatched: true, final: false, matches: 3, spinning: true)
+    let done = Sample(target: target, request: 2, textMatched: true, final: true, matches: 3, spinning: false)
+    let hidden = Sample(target: target, request: 2, textMatched: true, final: false, matches: 3, spinning: false)
+    let empty = Sample(target: target, request: 2, textMatched: true, final: false, matches: 0, spinning: true)
+    let otherTab = Sample(target: ("other", "Default"), request: 2, textMatched: true, final: false, matches: 3, spinning: true)
+    let otherProfile = Sample(target: ("tab", "other"), request: 2, textMatched: true, final: false, matches: 3, spinning: true)
+    let replaced = Sample(target: target, request: 3, textMatched: true, final: false, matches: 3, spinning: true)
+    let wrong = Sample(target: target, request: 2, textMatched: false, final: false, matches: 3, spinning: true)
+    let finalVisible = Sample(target: target, request: 2, textMatched: true, final: true, matches: 1, spinning: true)
+    for (after, accepted) in [(pending, true), (done, false), (hidden, false), (replaced, true),
+                              (otherTab, false), (otherProfile, false), (empty, false), (wrong, false), (finalVisible, false)] {
+        var check = FindPendingCheck(target: target, previousRequest: 1, started: 0)
         var state = pending
         _ = check.observe(now: 0.25, sample: { state }, capture: {
             state = after
@@ -36,16 +41,16 @@ import Testing
 }
 
 @Test func findPendingReportsMissingEvidence() {
-    var check = FindPendingCheck(previousRequest: 1, started: 0)
+    var check = FindPendingCheck(target: target, previousRequest: 1, started: 0)
     var attempts = 0
-    func tick(_ time: Double, request: Int = 2, final: Bool = false, spinning: Bool = true) -> [String: Any]? {
-        check.observe(now: time, sample: { .init(request: request, textMatched: true, final: final, matches: 0, spinning: spinning) },
+    func tick(_ time: Double, matches: Int = 3, final: Bool = false, spinning: Bool = true) -> [String: Any]? {
+        check.observe(now: time, sample: { .init(target: target, request: 2, textMatched: true, final: final, matches: matches, spinning: spinning) },
                       capture: { attempts += 1; return nil })
     }
     #expect(tick(0.24) == nil)
     #expect(tick(0.24, final: true)?["find_pending_captured"] as? Bool == false)
-    check = FindPendingCheck(previousRequest: 1, started: 0)
-    #expect(tick(0.3, request: 1) == nil)
+    check = FindPendingCheck(target: target, previousRequest: 1, started: 0)
+    #expect(tick(0.3, matches: 0) == nil)
     #expect(tick(0.4, spinning: false) == nil)
     #expect(attempts == 0)
     #expect(tick(0.5) == nil)
@@ -58,10 +63,10 @@ import Testing
     #expect(timeout?["find_pending_captured"] as? Bool == false)
 }
 
-@Test func findPendingSeparatesStaleAndMismatchedFinalUpdates() {
+@Test func findPendingRejectsEmptyAndMismatchedFinalUpdates() {
     for (request, matched) in [(7, true), (8, false)] {
-        var check = FindPendingCheck(previousRequest: 7, started: 0)
-        let state = FindPendingCheck.Sample(request: request, textMatched: matched, final: true, matches: 9, spinning: true)
+        var check = FindPendingCheck(target: target, previousRequest: 7, started: 0)
+        let state = FindPendingCheck.Sample(target: target, request: request, textMatched: matched, final: true, matches: matched ? 0 : 9, spinning: true)
         #expect(check.observe(now: 1, sample: { state }, capture: { "shot.png" }) == nil)
         let result = check.observe(now: 15, sample: { state }, capture: { nil })
         let last = result?["find_pending_last"] as? [String: Any]
@@ -69,7 +74,7 @@ import Testing
         #expect(last?["request"] as? Int == request)
         #expect(last?["text_matched"] as? Bool == matched)
         #expect(last?["raw_final"] as? Bool == true)
-        #expect(last?["matches"] as? Int == 9)
+        #expect(last?["matches"] as? Int == (matched ? 0 : 9))
         #expect(result?["find_pending_first_new_request_ms"] as? Double == (matched ? nil : 1000))
         #expect(result?["find_pending_first_current_ms"] == nil)
         #expect(result?["find_pending_final"] as? Bool == false)
@@ -78,10 +83,10 @@ import Testing
 }
 
 @Test func findPendingKeepsFirstPollThroughLateCompletion() {
-    var check = FindPendingCheck(previousRequest: 4, started: 10)
+    var check = FindPendingCheck(target: target, previousRequest: 4, started: 10)
     func tick(_ now: Double, matched: Bool, final: Bool) -> [String: Any]? {
         check.observe(now: now, sample: {
-            .init(request: 5, textMatched: matched, final: final, matches: final ? 200000 : 3, spinning: !final)
+            .init(target: target, request: 5, textMatched: matched, final: final, matches: final ? 200000 : 3, spinning: !final)
         }, capture: { "shot.png" })
     }
     #expect(tick(10.5, matched: false, final: false) == nil)
@@ -101,4 +106,15 @@ import Testing
     #expect(last?["spinner_visible"] as? Bool == false)
     #expect(last?["matches"] as? Int == 200000)
     #expect(result?["find_pending_final"] as? Bool == true)
+}
+
+@Test func findPendingRecognizesRequestZeroWithoutAnIDChange() {
+    var check = FindPendingCheck(target: target, previousRequest: 0, started: 0)
+    let result = check.observe(now: 0.125, sample: {
+        .init(target: target, request: 0, textMatched: true, final: true, matches: 200000, spinning: false)
+    }, capture: { nil })
+    #expect(result?["find_pending_first_new_request_ms"] == nil)
+    #expect(result?["find_pending_first_current_ms"] as? Double == 125)
+    #expect(result?["find_pending_final"] as? Bool == true)
+    #expect(result?["find_pending_captured"] as? Bool == false)
 }

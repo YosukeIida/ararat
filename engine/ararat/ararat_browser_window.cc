@@ -107,7 +107,7 @@ class AraratFindBar : public FindBar {
   void Show(bool, bool focus) override { bool changed = !visible_; visible_ = true; SetFocused(focus); Publish(focus); if (changed && controller_) controller_->OnFindBarVisibilityChanged(); }
   void Hide(bool) override { bool changed = visible_; visible_ = false; SetFocused(false); Publish(false); if (changed && controller_) controller_->OnFindBarVisibilityChanged(); }
   void SetFocusAndSelection() override { SetFocused(true); Publish(true); }
-  void ClearResults(const find_in_page::FindNotificationDetails&) override { matches_ = 0; ordinal_ = 0; request_id_ = 0; final_update_ = false; Publish(false); }
+  void ClearResults(const find_in_page::FindNotificationDetails&) override { matches_ = 0; ordinal_ = 0; request_id_ = -1; final_update_ = false; Publish(false); }
   void StopAnimation() override {}
   void MoveWindowIfNecessary() override { Publish(false); }
   void SetFindTextAndSelectedRange(const std::u16string& text, const gfx::Range& range) override {
@@ -145,7 +145,7 @@ class AraratFindBar : public FindBar {
   gfx::Range range_;
   int matches_ = 0;
   int ordinal_ = 0;
-  int request_id_ = 0;
+  int request_id_ = -1;
   bool final_update_ = false;
   bool visible_ = false;
 };
