@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "extensions": {
+    "screen-flow": {
+      "version": "0.3.0",
+      "source": "local",
+      "manifest_hash": "sha256:67b080479d9a71aabb46525c609a9799064c4fe7198109fe916f7a55c95b955d",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "codex": [
+          "speckit.screen-flow.mock"
+        ],
+        "claude": [
+          "speckit.screen-flow.mock"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-13T10:10:22.806667+00:00"
+    }
+  }
+}

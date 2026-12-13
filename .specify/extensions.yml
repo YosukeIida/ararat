@@ -1,0 +1,24 @@
+installed:
+- screen-flow
+settings:
+  auto_execute_hooks: true
+hooks:
+  before_plan:
+  - extension: screen-flow
+    command: speckit.screen-flow.mock
+    enabled: true
+    optional: true
+    priority: 10
+    prompt: Execute speckit.screen-flow.mock?
+    description: Draw stage 1 from spec.md and list the screen questions the spec
+      leaves open
+    condition: null
+  after_plan:
+  - extension: screen-flow
+    command: speckit.screen-flow.mock
+    enabled: true
+    optional: true
+    priority: 10
+    prompt: Execute speckit.screen-flow.mock?
+    description: Update the mock to the plan's decisions and states
+    condition: null
