@@ -639,10 +639,10 @@ bool AraratUsesSharedCompositor() { return g_shared_compositor; }
 unsigned long AraratStockBrowserCount() { return g_stock_browsers; }
 bool AraratCheckDevToolsDestroyed() { return g_check_devtools_destroyed; }
 bool AraratHasHostCallback() { return g_ararat_callbacks.create_host != nullptr; }
-void* AraratRequestHost(bool popup, bool off_the_record, void* profile,
+void* AraratRequestHost(AraratHostKind kind, bool off_the_record, void* profile,
                         const std::string& profile_name, const gfx::Rect& bounds) {
   return g_ararat_callbacks.create_host
-      ? g_ararat_callbacks.create_host(g_ararat_callbacks.ctx, popup, off_the_record, profile,
+      ? g_ararat_callbacks.create_host(g_ararat_callbacks.ctx, kind, off_the_record, profile,
                                        profile_name.c_str(), bounds.x(), bounds.y(),
                                        bounds.width(), bounds.height())
       : nullptr;

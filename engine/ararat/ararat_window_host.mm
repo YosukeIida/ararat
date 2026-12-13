@@ -870,8 +870,14 @@ BrowserWindow* AraratCreateBrowserWindowForPendingHost(
                                 if (host->closed() || host->closing()) return false;
                                 if (!host->popup()) return host->HasProfile(name);
                                 auto* window = host->windowForProfile(name);
-                                return type == BrowserWindowInterface::TYPE_DEVTOOLS && !host->devtools() &&
-                                       window && window->browser()->GetProfile() == profile;
+                                if (!window || host->devtools() || window->browser()->GetProfile() != profile)
+                                  return false;
+                                if (type == BrowserWindowInterface::TYPE_DEVTOOLS) return true;
+                                ARWindowHost* owner = (__bridge ARWindowHost*)host->owner();
+                                id<ARWindowHostDelegate> delegate = owner.delegate;
+                                return type == BrowserWindowInterface::TYPE_POPUP &&
+                                       [delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] &&
+                                       [delegate isLittleWindowForWindowHost:owner];
                               });
     if (type != BrowserWindowInterface::TYPE_NORMAL &&
         type != BrowserWindowInterface::TYPE_POPUP &&
@@ -900,10 +906,11 @@ BrowserWindow* AraratCreateBrowserWindowForPendingHost(
         bounds = gfx::Rect(left, top, std::max(0, right - left), std::max(0, bottom - top));
       }
     }
-    void* owner = AraratRequestHost(
-        type == BrowserWindowInterface::TYPE_POPUP || type == BrowserWindowInterface::TYPE_DEVTOOLS ||
-            extension_popup,
-        otr, profile, name, bounds);
+    AraratHostKind kind = AraratHostNormal;
+    if (type == BrowserWindowInterface::TYPE_POPUP) kind = AraratHostPopup;
+    if (type == BrowserWindowInterface::TYPE_DEVTOOLS) kind = AraratHostDevTools;
+    if (extension_popup) kind = AraratHostExtensionPopup;
+    void* owner = AraratRequestHost(kind, otr, profile, name, bounds);
     if (!owner) {
       if (checking) std::fprintf(stderr, "ararat-trace: browser-factory fallback=host-unavailable\n");
       return nullptr;
