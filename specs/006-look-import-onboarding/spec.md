@@ -103,7 +103,7 @@ An imported gradient can have unequal radii. Turning preserves them until a drag
 
 ## Owner decisions on 2026-12-14 (design recommendations)
 
-The mock and requirements include these approved changes. Product implementation and VM checks are pending.
+The mock and requirements include these approved changes. SQ-1 through SQ-4 await product implementation. SQ-5 is implemented and awaits VM verification.
 
 | ID | Screen | Decision | Current product | Requirement |
 |---|---|---|---|---|
@@ -111,7 +111,7 @@ The mock and requirements include these approved changes. Product implementation
 | SQ-2 | [Import via General › Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GSetWork7)<br>[Close during import via General › Hidden · Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GHiddenSetWork7)<br>[Close during import via General › Keychain while hidden · Set as Default · Workspace + History + Passwords](mock/index.html#GSetHiddenKey7)<br>[Close during import via General › System request without import window · Workspace + History + Passwords](mock/index.html#GBackgroundAskDone7)<br>[Close during import via General › Finished while hidden · Workspace + History + Passwords](mock/index.html#GFinishedDone7)<br>[Close during import via Commands › Resume · Importing workspace · Not Now · Workspace](mock/index.html#CResumeWork4)<br>[Close during import via Commands › Finished while hidden · Workspace](mock/index.html#CFinishedDone4) | Continue while hidden. Preserve the result for reopening and keep the requested default prompt. | Work continues, but reopening after completion starts at Welcome. | FR-006 |
 | SQ-3 | [Recover via General › Optional file check](mock/index.html#GWarnCheck)<br>[Recover via General › Report · skipped file](mock/index.html#GSibling)<br>[Import via General › Report · Workspace](mock/index.html#GDone4) | Follow U20. List unreadable optional files only in the final report. Skip missing optional files silently. | An unreadable optional file can trigger warnings before and after import. A missing file is silent. | FR-005 |
 | SQ-4 | [Recover via General › Required file unavailable](mock/index.html#GUnreadable)<br>[Recover via General › Arc not found](mock/index.html#GAbsent) | Keep the read error. For a missing sidebar, suggest opening Arc once and retrying. | The reason says “StorableSidebar.json was not found.” It does not check launch history. | FR-005 |
-| SQ-5 | [Share a Look › Apply or reset](mock/index.html#Options)<br>[Share a Look › Confirm overwrite · RowLook](mock/index.html#OptionsConfirm)<br>[Share a Look › Applied to both spaces](mock/index.html#Applied)<br>[Share a Look › Partial failure](mock/index.html#Mixed) | Confirm before overwriting every Look because there is no undo. | Writes start immediately. Earlier saves survive a later failure. | FR-003 |
+| SQ-5 | [Share a Look › Apply or reset](mock/index.html#Options)<br>[Share a Look › Confirm overwrite · RowLook](mock/index.html#OptionsConfirm)<br>[Share a Look › Applied to both spaces](mock/index.html#Applied)<br>[Share a Look › Partial failure](mock/index.html#Mixed) | Confirm before overwriting every Look because there is no undo. | The editor warns before saving. Cancel writes nothing. Confirm saves in order and keeps earlier successes if a later save fails. | FR-003 |
 
 ## Requirements *(mandatory)*
 

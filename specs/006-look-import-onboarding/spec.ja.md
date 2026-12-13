@@ -103,7 +103,7 @@
 
 ## 2026-12-14 owner 決定（design の推奨）
 
-モックと要件には承認済みの変更を反映した．製品への実装とVMでの確認はこれから行う．
+モックと要件には承認済みの変更を反映した．SQ-1〜SQ-4は製品への実装待ちである．SQ-5は実装済みで，VMでの確認を待つ．
 
 | ID | 画面 | 決定 | 現行版 | 要件 |
 |---|---|---|---|---|
@@ -111,7 +111,7 @@
 | SQ-2 | [Import via General › Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GSetWork7)<br>[Close during import via General › Hidden · Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GHiddenSetWork7)<br>[Close during import via General › Keychain while hidden · Set as Default · Workspace + History + Passwords](mock/index.html#GSetHiddenKey7)<br>[Close during import via General › System request without import window · Workspace + History + Passwords](mock/index.html#GBackgroundAskDone7)<br>[Close during import via General › Finished while hidden · Workspace + History + Passwords](mock/index.html#GFinishedDone7)<br>[Close during import via Commands › Resume · Importing workspace · Not Now · Workspace](mock/index.html#CResumeWork4)<br>[Close during import via Commands › Finished while hidden · Workspace](mock/index.html#CFinishedDone4) | 非表示でも続け，開き直すと結果を表示する．希望した既定変更の確認は維持する． | 処理は続くが，完了後に開くとWelcomeに戻る． | FR-006 |
 | SQ-3 | [Recover via General › Optional file check](mock/index.html#GWarnCheck)<br>[Recover via General › Report · skipped file](mock/index.html#GSibling)<br>[Import via General › Report · Workspace](mock/index.html#GDone4) | U20に合わせ，読めない任意ファイルは最後の報告にだけ載せる．存在しない任意ファイルは警告せずに飛ばす． | 読めない任意ファイルは読み込みの前後で警告する場合がある．欠落だけなら警告しない． | FR-005 |
 | SQ-4 | [Recover via General › Required file unavailable](mock/index.html#GUnreadable)<br>[Recover via General › Arc not found](mock/index.html#GAbsent) | 読み取りエラーの形を残し，サイドバーのファイルがなければ「Arcを一度起動してから，もう一度取り込む」と案内する． | 「StorableSidebar.json was not found.」とだけ表示する．起動履歴は調べない． | FR-005 |
-| SQ-5 | [Share a Look › Apply or reset](mock/index.html#Options)<br>[Share a Look › Confirm overwrite · RowLook](mock/index.html#OptionsConfirm)<br>[Share a Look › Applied to both spaces](mock/index.html#Applied)<br>[Share a Look › Partial failure](mock/index.html#Mixed) | 各スペースのLookを上書きすると元に戻せないため，適用前に確認する． | 直ちに順に保存する．途中で失敗しても保存済みの変更は残る． | FR-003 |
+| SQ-5 | [Share a Look › Apply or reset](mock/index.html#Options)<br>[Share a Look › Confirm overwrite · RowLook](mock/index.html#OptionsConfirm)<br>[Share a Look › Applied to both spaces](mock/index.html#Applied)<br>[Share a Look › Partial failure](mock/index.html#Mixed) | 各スペースのLookを上書きすると元に戻せないため，適用前に確認する． | 保存前に編集画面の中で確認する．Cancelでは保存しない．承認後は順に保存し，途中で失敗しても保存済みの変更は残る． | FR-003 |
 
 ## 要件
 

@@ -110,6 +110,7 @@ struct LookPopoverView: View {
     static let contentPadding: CGFloat = 20
     @ObservedObject var model: LookEditorModel
     @State private var dragging: Int?
+    @FocusState private var cancelFocused: Bool
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 6) {
@@ -118,7 +119,7 @@ struct LookPopoverView: View {
                 mode("Dark", .dark, "moon")
                 Spacer(minLength: 0)
                 Menu {
-                    Button("Use for All Spaces") { model.useForAll() }
+                    Button("Use for All Spaces", action: model.requestUseForAll)
                     Button("Reset Look") { model.reset() }
                 } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32) }
                 .menuStyle(.borderlessButton).fixedSize().background(LookTrackProbe(model: model, target: .menu)).accessibilityLabel("Look options")
@@ -153,6 +154,36 @@ struct LookPopoverView: View {
             if let error = model.error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).accessibilityLabel("Look error: " + error) }
         }.padding(.horizontal, Self.contentPadding).padding(.vertical, 16)
             .frame(width: Self.width).frame(minHeight: 564, alignment: .top).buttonStyle(.borderless)
+            .disabled(model.confirmingUseForAll)
+            .accessibilityHidden(model.confirmingUseForAll)
+            .overlay {
+                if model.confirmingUseForAll { overwriteConfirmation }
+            }
+    }
+    private var overwriteConfirmation: some View {
+        ZStack {
+            Color.black.opacity(0.22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Use this Look for all spaces?")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text("This replaces each space’s Look. You can’t undo this change.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Cancel", action: model.cancelUseForAll)
+                        .keyboardShortcut(.cancelAction)
+                        .focused($cancelFocused)
+                    Button("Use for All Spaces", role: .destructive, action: model.confirmUseForAll)
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(16)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            .shadow(radius: 10)
+            .padding(24)
+        }
+        .onAppear { cancelFocused = true }
     }
     private func mode(_ label: String, _ mode: Appearance, _ symbol: String) -> some View {
         Button { model.change { $0.appearance = mode } } label: {

@@ -549,12 +549,36 @@ func lookSlidersWriteOnReleaseAndGlassClearsWhenTransparencyMoves() async throws
 }
 
 @Test @MainActor
+func lookUseForAllWaitsForConfirmationBeforeWriting() async throws {
+    let fixture = try await LookFixture()
+    fixture.editor.applyChip(page: 1, index: 3)
+    let before = try await fixture.stored().spaces.map(\.look)
+    try #require(before.dropFirst().contains { $0 != before[0] })
+    let count = try await fixture.writes()
+    fixture.editor.requestUseForAll()
+    #expect(fixture.editor.confirmingUseForAll)
+    #expect(try await fixture.stored().spaces.map(\.look) == before)
+    #expect(try await fixture.writes() == count)
+    fixture.editor.cancelUseForAll()
+    #expect(!fixture.editor.confirmingUseForAll)
+    fixture.editor.confirmUseForAll()
+    #expect(try await fixture.stored().spaces.map(\.look) == before)
+    #expect(try await fixture.writes() == count)
+    try await fixture.close()
+}
+
+@Test @MainActor
 func lookUseForAllWritesEverySpaceAndKeepsTheSelection() async throws {
     let fixture = try await LookFixture()
     fixture.editor.applyChip(page: 1, index: 3)
     let before = try await fixture.stored()
     let count = try await fixture.writes()
-    fixture.editor.useForAll()
+    fixture.editor.requestUseForAll()
+    fixture.editor.cancelUseForAll()
+    fixture.editor.requestUseForAll()
+    fixture.editor.confirmUseForAll()
+    #expect(!fixture.editor.confirmingUseForAll)
+    fixture.editor.confirmUseForAll()
     let after = try await fixture.stored()
     #expect(try await fixture.writes() == count + before.spaces.count)
     #expect(after.spaces.allSatisfy { $0.look == fixture.editor.look })
@@ -587,8 +611,10 @@ func lookPopoverHostsOffscreenAndDropsAnUnfinishedGestureOnClose() async throws 
     #expect(!anchor.popover.isShown && host.window?.isVisible != true)
     let count = try await fixture.writes()
     editor.movePoint(0, translatedBy: lookDrag(from: lookGrip(editor.look.colors[0]), to: 0.3, 0.3))
+    editor.requestUseForAll()
     anchor.popoverWillClose(Notification(name: NSPopover.willCloseNotification, object: anchor.popover))
-    #expect(!editor.editing)
+    #expect(!editor.editing && !editor.confirmingUseForAll)
+    editor.confirmUseForAll()
     #expect(try await fixture.writes() == count)
     #expect(fixture.preview.look == nil)
     anchor.popover.contentViewController = nil

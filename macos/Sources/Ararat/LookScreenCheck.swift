@@ -26,6 +26,7 @@ final class LookScreenCheck {
     var grainExpected: [String: Double] = [:]
     var grainTries = 0
     var pickerWritten = false
+    var looksBeforeApply: [String: Look?] = [:]
 
     /// U24b: the grain's drawing rule, measured on the real sidebar. `L′` comes from each run's own
     /// grain-0 capture, so the tolerances need no colour constant; the numbers below are the mock's.
@@ -53,8 +54,9 @@ final class LookScreenCheck {
     /// U24 part 2 pass B: the polar picker's drag and its single write. The names run in both the
     /// hidden and the screen check, because the picker needs no capture.
     static let pickerConditionNames = ["picker_write", "picker_input", "picker_preview", "picker_one_write"]
+    static let overwriteConditionNames = ["apply_confirmation_open", "apply_cancel_no_write", "apply_confirmation_retry", "apply_confirm_all_spaces"]
     static func conditionNames(screen: Bool) -> [String] {
-        ["open", "initial_preview_input", "menu_open", "menu", "drag_detent_input", "detent", "drag_glass_input", "glass", "stored_glass", "thirty_input", "socket_input", "keyboard_focus", "keyboard_up_input", "keyboard_glass", "keyboard_down_input", "keyboard_down", "grain_focus", "grain_up_input", "keyboard_grain", "transparency_focus_return", "transparency_up_input", "reduced_transparency"] + pickerConditionNames + (screen ? ["capture_55", "capture_detent", "capture_glass"] + grainConditionNames : [])
+        ["open", "initial_preview_input", "menu_open", "menu", "drag_detent_input", "detent", "drag_glass_input", "glass", "stored_glass", "thirty_input", "socket_input", "keyboard_focus", "keyboard_up_input", "keyboard_glass", "keyboard_down_input", "keyboard_down", "grain_focus", "grain_up_input", "keyboard_grain", "transparency_focus_return", "transparency_up_input", "reduced_transparency"] + pickerConditionNames + (screen ? ["capture_55", "capture_detent", "capture_glass"] + grainConditionNames + overwriteConditionNames : [])
     }
     static func conditionResults(_ conditions: [String: Bool], screen: Bool) -> (values: [String: Bool], failed: [String]) {
         let names = conditionNames(screen: screen)
@@ -139,7 +141,19 @@ final class LookScreenCheck {
             FileHandle.standardOutput.write(data); FileHandle.standardOutput.write(Data([10]))
         }
     }
-    func watchMenu() {
+    func openOptions(choose title: String? = nil) -> Bool {
+        guard let window = probe?.window, let frame = probe?.menuFrame else { return false }
+        watchMenu(choose: title)
+        menuSending = true
+        defer { menuSending = false }
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        let down = event(.leftMouseDown, screen: point, window: window)
+        let up = down && event(.leftMouseUp, screen: point, window: window)
+        FileHandle.standardError.write(Data("ararat-trace: look-menu click returned down=\(down) up=\(up)\n".utf8))
+        if !up { stopWatchingMenu() }
+        return up
+    }
+    func watchMenu(choose title: String? = nil) {
         menuObserver = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] note in
             guard let menu = note.object as? NSMenu else { return }
             MainActor.assumeIsolated {
@@ -150,6 +164,9 @@ final class LookScreenCheck {
                 RunLoop.main.perform(inModes: [.eventTracking]) { [weak self, weak menu] in
                     MainActor.assumeIsolated {
                         if let self, let menu {
+                            if let title, let index = menu.items.firstIndex(where: { $0.title == title && $0.isEnabled }) {
+                                menu.performActionForItem(at: index)
+                            }
                             self.cancelMenu(menu)
                             FileHandle.standardError.write(Data("ararat-trace: look-menu cancel ran\n".utf8))
                         }
@@ -328,6 +345,16 @@ extension Runtime {
         func stored() -> Look? {
             session.queue.sync { session.store?.snapshot(windowId: windowID).spaces.first { $0.id == snapshot.shownSpaceId }?.look }
         }
+        func storedLooks() -> [String: Look?]? {
+            session.queue.sync {
+                session.store.map { store in
+                    Dictionary(uniqueKeysWithValues: store.snapshot(windowId: windowID).spaces.map { ($0.id, $0.look) })
+                }
+            }
+        }
+        func looksUnchanged() -> Bool {
+            storedLooks() == check.looksBeforeApply && check.journalCount(quitPath) == check.count
+        }
         func capture(_ name: String) -> Bool {
             guard screen else { return true }
             guard let popup = check.probe?.window,
@@ -371,7 +398,7 @@ extension Runtime {
             check.probe = probe
             end(true, "open")
         case 2:
-            guard let popup = check.probe?.window, let menuFrame = check.probe?.menuFrame, check.probe?.trackFrame != nil else { return }
+            guard check.probe?.window != nil, check.probe?.menuFrame != nil, check.probe?.trackFrame != nil else { return }
             if !check.initialPrepared {
                 guard check.mouse(.leftMouseDown, position: 0.54), check.mouse(.leftMouseUp, position: 0.54),
                       check.mouse(.leftMouseDown, position: 0.55), check.mouse(.leftMouseUp, position: 0.55) else { end(false, "initial_preview_input"); return }
@@ -384,15 +411,7 @@ extension Runtime {
             guard abs(drawing.alpha - 0.45) < 0.01 && abs(drawing.grain - 0.05) < 0.001 else { return }
             guard capture("55") else { end(false, "capture_55"); return }
             if screen { check.report("capture_55", true) }
-            check.watchMenu()
-            check.menuSending = true
-            defer { check.menuSending = false }
-            let point = NSPoint(x: menuFrame.midX, y: menuFrame.midY)
-            let down = check.event(.leftMouseDown, screen: point, window: popup)
-            let up = down && check.event(.leftMouseUp, screen: point, window: popup)
-            FileHandle.standardError.write(Data("ararat-trace: look-menu click returned down=\(down) up=\(up)\n".utf8))
-            guard down && up else { check.stopWatchingMenu(); end(false, "menu_open"); return }
-            end(true, "menu_open")
+            end(check.openOptions(), "menu_open")
         case 3:
             guard let items = check.menuItems else { return }
             end(items == ["Use for All Spaces", "Reset Look"], "menu")
@@ -636,9 +655,37 @@ extension Runtime {
             }
             end(count == check.count + 1, "picker_one_write")
         case 27:
-            // A passing run carries the measured numbers too (pass A's review S1): the VM reads
-            // grain_stats, grain_expected, grain_band and wait back from the diagnostics.
-            finishBrowserCheck(ok: true, values: lookCheckDiagnostics(screen: screen))
+            guard screen else { finishBrowserCheck(ok: true, values: lookCheckDiagnostics(screen: screen)); return }
+            guard let looks = storedLooks(), let source = check.probe?.look, let count = check.journalCount(quitPath) else { return }
+            check.looksBeforeApply = looks
+            check.count = count
+            guard looks.count > 1, looks.values.contains(where: { $0 != source }),
+                  check.openOptions(choose: "Use for All Spaces") else { end(false, "apply_confirmation_open"); return }
+            check.phase = 28; browserCheckPhase = 28
+        case 28:
+            guard let cancel = check.element("Cancel"), check.element("Use for All Spaces") != nil else {
+                check.wait("apply_confirmation_open", "waiting for both confirmation buttons"); return
+            }
+            end(looksUnchanged() && capture("apply-confirmation") && cancel.accessibilityPerformPress(), "apply_confirmation_open")
+        case 29:
+            guard check.element("Cancel") == nil, check.element("Transparency") != nil else {
+                check.wait("apply_cancel_no_write", "waiting for the Look editor"); return
+            }
+            end(looksUnchanged() && check.openOptions(choose: "Use for All Spaces"), "apply_cancel_no_write")
+        case 30:
+            guard let apply = check.element("Use for All Spaces"), check.element("Cancel") != nil else {
+                check.wait("apply_confirmation_retry", "waiting for both confirmation buttons"); return
+            }
+            end(looksUnchanged() && apply.accessibilityPerformPress(), "apply_confirmation_retry")
+        case 31:
+            guard let source = check.probe?.look, let looks = storedLooks(),
+                  check.element("Cancel") == nil, looks.values.allSatisfy({ $0 == source }) else {
+                check.wait("apply_confirm_all_spaces", "waiting for the editor and all saved Looks"); return
+            }
+            let ok = Set(looks.keys) == Set(check.looksBeforeApply.keys)
+                && check.journalCount(quitPath) == check.count + looks.count
+            check.report("apply_confirm_all_spaces", ok)
+            finishBrowserCheck(ok: ok, values: lookCheckDiagnostics(screen: screen))
         default: break
         }
     }
