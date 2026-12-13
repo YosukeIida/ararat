@@ -3,7 +3,7 @@ schema_version: "1.0"
 extension:
   id: screen-flow
   name: "Screen Flow Mock"
-  version: "0.3.0"
+  version: "0.4.0"
   description: "Draws every screen state of a feature in the app's look as a tap-through mock with a flow map, in one HTML file; on request adds part sheets, a Figma-like layer inspector and tokens"
   author: YosukeIida
   repository: https://github.com/YosukeIida/spec-kit-screen-flow

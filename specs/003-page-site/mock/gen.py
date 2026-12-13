@@ -856,6 +856,14 @@ tokens["spacing"] += [
     (TRANSFER,"Transfer row"),(COMPACT,"Compact threshold"),(HISTORY,"History pitch"),
     (metric("libraryButtonSize"),"Library button")]
 tokens["radius"] += [(ACTION_RADIUS,"Capture tile"),(MENU_RADIUS,"Action menu"),(OPTION_RADIUS,"Menu option")]
+m.question("SQ-1", "What should a permission request show and save?", screens=["Camera", "Together", "Notifications", "AnotherRequest"], decision="Show the origin, requests, Block and Allow. Add Allow this time only if every request supports it. Block saves the regular site choice.")
+m.question("SQ-2", "How should Site controls indicate a refusal?", screens=["Tooltip", "BlockedPanel", "NotificationsBlockedPanel", "BothBlockedPanel", "CameraDeniedPanel"], decision="Keep the Site controls label. Show a red dot and list available permissions in the popover.")
+m.question("SQ-3", "What should Site controls show on internal pages, files and failed loads?", screens=["InternalPanel", "FilePanel", "OfflinePanel", "ErrorPanel"], decision="Keep both capture tiles. Show No connection information in grey for missing data and Not Secure in red for connection errors.")
+m.question("SQ-4", "How should pins fit alongside page actions?", screens=["Offers", "TwoOffers"], decision="Order pins, password, translation, Copy Link and Site controls. Move all pins down together if the host would have less than 64 pt.")
+m.question("SQ-5", "Where should the HTTP warning appear?", screens=["Http", "Warning"], decision="Show an amber warning in the footer. Keep the host and sliders unchanged.")
+m.question("SQ-6", "Which downloads should mark Library?", screens=["Finished", "InterruptedDock", "FailedDock", "BlockedDock"], decision="Mark unseen completions, interruptions including resumable ones, failures and blocks. Opening the list clears the mark across the profile.")
+m.question("SQ-7", "Where can I find extension actions after installation?", screens=["Secure", "OverflowTwo", "InstallNotice", "ShortcutNotice"], decision="List all actions in Site controls. Point management guidance there when shown. Keep shortcut guidance for assigned keys.")
+
 m.set_tokens(intro="Ararat values from Swift, mock-values.json and the Chromium permission prompt. System colours, site content and extension icons are examples.",**tokens)
 
 def parts(name,intro,states,draw,height):

@@ -1186,6 +1186,12 @@ tokens["spacing"] += [(640, "Import width"), (480, "Import content height"), (wi
                       (24, "Colour point"), (32, "Moving point"), (26, "Preset"), (208, "Transparency control")]
 tokens["radius"] += [(metrics["cardRadius"], "Import card"), (metrics["buttonRadius"], "Import button")]
 tokens["radius"] += [(disc, "Colour disc"), (handle, "Handle travel")]
+m.question("SQ-1", "Where should imports from Settings and the command bar start?", screens=["General", "Command", "GPick7", "CPick7"], decision="Skip Welcome and Source. Report missing Arc at selection. Retry returns to selection once Arc is available.")
+m.question("SQ-2", "What happens when the import window is hidden?", screens=["GSetWork7", "GHiddenSetWork7", "GSetHiddenKey7", "GBackgroundAskDone7", "GFinishedDone7", "CResumeWork4", "CFinishedDone4"], decision="Continue importing. If requested, prompt once to set Ararat as default. Restore the result on reopening until Continue clears it.")
+m.question("SQ-3", "When should Ararat report problems with optional files?", screens=["GWarnCheck", "GSibling", "GDone4"], decision="List unreadable optional files only in the final Workspace report. Skip missing optional files silently.")
+m.question("SQ-4", "How should Ararat distinguish an unreadable sidebar from a missing one?", screens=["GUnreadable", "GAbsent"], decision="Keep the read error. If the sidebar is missing, suggest opening Arc once and retrying.")
+m.question("SQ-5", "What happens when applying a Look to every space?", screens=["Options", "OptionsConfirm", "Applied", "Mixed"], decision="Confirm before overwriting. Cancel and Escape save nothing. Save in order and keep earlier successes if a later save fails.")
+
 m.set_tokens(intro="Ararat Swift metrics and mock-values.json. OnboardingWindow uses 16 pt button padding (14 in U20 F-Onboarding .ob-btn). Look gradients, Glass, the Glass socket accent, noise and macOS prompts are offline samples.", **tokens)
 
 

@@ -31,12 +31,25 @@ In stage 2 the page gains two tabs. Components lays out the part sheets between 
 
 When the agent is Claude with the Artifact tool, the command also publishes `index.html` as an Artifact page. On request it publishes the same screens and sheets as a Design artifact, whose boards people can arrange and edit (without the arrows). Other agents produce `index.html` only, which holds everything.
 
+### Find a question or screen
+
+On Flows, the search field shows the first question ID and the total number of questions, including decisions (for example, **Screen or SQ-9 · 2 questions**). Focus it to see each question once, with its first flow and screen title. Type `sq-9`, `SQ-9`, `9` or part of a screen title. Use ↑ and ↓ to choose a match, Enter to zoom to it and Esc to dismiss the list. The screen gets a temporary outline. For a question with several screens, use the arrows beside **SQ-9 1/2** to cycle through them. Browser Back retraces the visits.
+
+In `gen.py`, register questions before `m.build`. List screen IDs in review order. Keep the same number when the question is answered and add a short `decision` to mark it **Decided**.
+
+```python
+m.question("SQ-9", "What happens if an upload fails?", screens=["Chat-Sending", "Chat-UploadFailed"])
+m.question("SQ-10", "Where can I open the terminal?", screens=["Chat-More"], decision="Use the More menu.")
+```
+
+Share `index.html#sq-9` for the first screen or `index.html#sq-9/2` for the second. The bar shows the question or its decision on one line. Hover over clipped text to read it in full. Screen links such as `#Detail` still open Play. Without questions, **Find a screen** searches titles.
+
 ## Install
 
 Requires Spec Kit 1.4.0 or later in a project set up with `specify init`.
 
 ```bash
-specify extension add --from https://github.com/YosukeIida/spec-kit-screen-flow/archive/refs/tags/v0.3.0.zip
+specify extension add --from https://github.com/YosukeIida/spec-kit-screen-flow/archive/refs/tags/v0.4.0.zip
 ```
 
 Then run `/speckit-screen-flow-mock` (Codex: `$speckit-screen-flow-mock`) after `/speckit-specify` (or `/speckit-clarify`) and before `/speckit-plan`, answer its screen questions, and run it again after `/speckit-plan`; add "stage 2" (or ask for the parts or tokens) to go on to stage 2, and "Design artifact" to publish one. The extension registers optional `before_plan` and `after_plan` hooks, so the plan command offers both runs.
@@ -52,6 +65,8 @@ Extensions reach only the active integration. With Spec Kit's documented team se
 ## How it checks itself
 
 `gen.py` stops with an assertion when the tap table and the links drawn on the screens disagree, when a link points at a screen that does not exist, when a part sheet contains a link, when a screen sits in no flow or in two cells, when a flow is not a grid, when `set_tokens` gets a key it does not take, or when spec.md has no Screens table or links a screen that does not exist.
+
+Each question needs a unique `SQ-N` ID, a short question and at least one distinct, existing screen ID. The lowercase question anchor must be free.
 
 ## Example
 

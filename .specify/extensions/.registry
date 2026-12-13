@@ -2,9 +2,9 @@
   "schema_version": "1.0",
   "extensions": {
     "screen-flow": {
-      "version": "0.3.0",
+      "version": "0.4.0",
       "source": "local",
-      "manifest_hash": "sha256:67b080479d9a71aabb46525c609a9799064c4fe7198109fe916f7a55c95b955d",
+      "manifest_hash": "sha256:e5fcdfc438039e309e21208148a158fe6835cd928aa55bf8d2e3349c1acb18d2",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
@@ -16,7 +16,7 @@
         ]
       },
       "registered_skills": [],
-      "installed_at": "2026-12-13T10:10:22.806667+00:00"
+      "installed_at": "2026-12-13T21:25:36.726955+00:00"
     }
   }
 }

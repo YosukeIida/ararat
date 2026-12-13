@@ -675,6 +675,10 @@ tokens["spacing"] += [(metric(key),use) for key,use in [
     ("libraryContentInset","Footer to dock"),("libraryButtonBottom","Library bottom"),("libraryButtonSize","Library button")]]
 tokens["spacing"] += [(RAIL_TILE_WIDTH,"Library tile width"),(RAIL_TILE_HEIGHT,"Library tile height")]
 tokens["radius"] += [(CREATE_RADIUS,"Create button (sample)"),(R,"Floating panel"),(metric("createSpaceCardRadius"),"Create card"),(metric("archiveRowRadius"),"Archive entry")]
+m.question("SQ-1", "When should the hold-Esc hint appear?", screens=["Full", "FullEdge"], decision="Show it on entry to browser or page fullscreen. Skip it when revealing the sidebar at the edge.")
+m.question("SQ-2", "Which Look should the floating sidebar use?", screens=["Floating", "NightFloat"], decision="Match the docked sidebar’s Look.")
+m.question("SQ-3", "Where does the 12 pt gap below the Library footer button go?", screens=["Archive", "SmallLibrary"], decision="Leave 12 pt between the button and the dock. The dock takes the remaining 41 pt.")
+
 m.set_tokens(intro="SidebarMetrics, LibraryView and CreateSpaceView supply dimensions and colour. Shared tokens check Swift against mock-values.json. Looks and menus are samples.",**tokens)
 
 def sheet(title, intro, states, draw, height):
