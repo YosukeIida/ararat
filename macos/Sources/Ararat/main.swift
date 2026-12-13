@@ -1218,6 +1218,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var downloadCloseConditions: [String: Bool] = [:]
   var regularDownloadCloseSample: (id: String, received: Int64, time: TimeInterval)?
   var downloadsCheck: DownloadsCheck?
+  var closingAllCheck: ClosingAllCheck?
   var toastsCheck: ToastsCheck?
   var splitFocusCheck: SplitFocusCheck?
   var splitCommandsCheck: SplitCommandsCheck?
@@ -1443,6 +1444,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
       if screenName == "space-name" { browserCheckMode = "screen-space-name" }
       if screenName == "errorpages" { browserCheckMode = "screen-errorpages" }
       if screenName == "downloads" { browserCheckMode = "screen-downloads" }
+      if screenName == "downloads", let option = arguments.first(where: { $0.hasPrefix("--ararat-closing-all=") }) {
+        closingAllCheck = ClosingAllCheck(String(option.dropFirst("--ararat-closing-all=".count)))
+      }
       if screenName == "toasts" { browserCheckMode = "screen-toasts" }
       if screenName == "private-window" { browserCheckMode = "screen-private-window" }
       if screenName == "split-focus" { browserCheckMode = "screen-split-focus" }
@@ -4969,6 +4973,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "profiles" { profileCheckTick(host); return }
     if mode == "incognito" { incognitoCheckTick(host); return }
     if mode == "download-close" { downloadCloseCheckTick(host); return }
+    if let closingAllCheck { closingAllCheck.tick(self, host); return }
     if mode == "downloads" || mode == "screen-downloads" { downloadsCheckTick(host, screen: mode == "screen-downloads"); return }
     if mode == "toasts" || mode == "screen-toasts" { toastsCheckTick(host, screen: mode == "screen-toasts"); return }
     if mode == "private-window" || mode == "screen-private-window" { privateWindowCheckTick(host, screen: mode == "screen-private-window"); return }
@@ -10479,6 +10484,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     Launcher.startupWatchdog?.cancel()
     Launcher.browserCheckFinished = true
     var result = values.merging(focus) { earlier, _ in earlier }
+    if let closingAllCheck { result.merge(closingAllCheck.result) { _, new in new } }
     if !ok, browserCheckMode == "profiles", [503, 504].contains(browserCheckPhase),
        CommandLine.arguments.contains("--ararat-multiple-close-check"), let host {
       let state = host.checkProfileCloseState()
@@ -10684,7 +10690,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       FileHandle.standardError.write(Data("ararat-teardown: result serialization failed\n".utf8))
     }
     // Why not AttemptExit on a failed check: armed fixtures can cancel quit after the result.
-    if !ok, CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") }) { exit(1) }
+    if !ok, closingAllCheck != nil || CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") }) { exit(1) }
     if let symbol = dlsym(Launcher.handle, "AraratFinishSliceCheck") {
       if traceTeardown { FileHandle.standardError.write(Data("ararat-teardown: finish symbol found; calling\n".utf8)) }
       unsafeBitCast(symbol, to: (@convention(c) (Bool) -> Void).self)(ok)

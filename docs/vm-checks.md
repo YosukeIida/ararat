@@ -802,3 +802,64 @@ a real quit still rolls back on quit cancellation.
    On acceptance record whether the process and any empty host survive,
    then open a window, use it and retry quit after closing the app window.
    Record unavailable entry points as unverified.
+
+### Run three isolated cancellation checks
+
+Use a disposable VM with an English desktop, jq, the login user's normal TMPDIR
+and a signed ~/Ararat.app built with the updated Swift and the same engine.
+Allow chrome://quit by policy. Run this in the logged-in GUI session without
+interacting with the windows. Collect result.out and stderr for each fresh
+profile and database under the printed directory.
+
+```bash
+set -eu
+app="$HOME/Ararat.app/Contents/MacOS/Ararat"
+run=$(mktemp -d "${TMPDIR%/}/closingall.XXXXXX")
+echo "$run"
+for mode in command recovery overlap; do
+  d="$run/$mode"
+  mkdir -p "$d/home"
+  CFFIXED_USER_HOME="$d/home" "$app" --ararat-screen=downloads \
+    --ararat-closing-all="$mode" --disable-features=SystemNotifications \
+    --use-mock-keychain --user-data-dir="$d/profile" --ararat-db="$d/workspace.sqlite" \
+    >"$d/result.out" 2>"$d/stderr" &
+  pid=$!
+  wait "$pid"
+  jq -se --arg mode "$mode" --argjson pid "$pid" \
+    'length == 1 and (.[0] | .case == $mode and .pid == $pid and .ok == true and .exit == 0)' "$d/result.out"
+done
+```
+
+Each process must exit 0 and jq must print true. In command and recovery,
+A and B each start one loopback download in the same profile. Both remain
+paused and blocking after Continue Downloading. Expect [true,false] in
+wait_A.events and wait_B.events with trying_to_quit, closing_all and closing
+all false. The lifecycle array must show origin=engineAttemptExit followed by
+quit_downloads_cancelled from this PID between dispatch and cleanup. Missing
+logs fail the check. Both downloads are cancelled before teardown.
+
+- `command` commits chrome://quit in the new-tab command bar. Inspect tabs_before,
+  tabs_after, quit_rows and quit_selected from persisted records. A leftover
+  row is reported separately from dispatch success.
+- `recovery` uses checkNavigate with current to call Chromium's Navigate. The
+  tab count and IDs must stay unchanged with zero quit rows. Both windows open
+  another tab and reselect the original, checking live and persisted selection.
+  Quit from the command bar adds appkit_terminate then quit_downloads_cancelled.
+  Both retry_A.events and retry_B.events must be empty. Closing B leaves only A
+  in kept_after.
+- `overlap` identifies A's beforeunload alert before starting B's close.
+  Cancel A while both are closing. Both see [false] and only B stays
+  closing with a distinct alert. The fixture sets A's stored selection
+  to B's item so A qualifies to receive that tab. Leave in B must
+  transfer the same live tab (source_live equals transferred_live) to A and
+  leave only A's window record.
+
+Check `has_parent_A` and `has_parent_B` for each alert's parent or sheet parent.
+Match Leave and Cancel (Esc) to the parent window. For parentless alerts,
+identify A before starting B's close. The check tracks alert_A and alert_B
+separately even when B appears before Cancel in A (early_B).
+
+Holding the handoff itself, the no-browser g_ararat_reopen branch, nested quit,
+IDC_EXIT and extension app windows remain unverified. The existing Chromium
+test WaitForDownloadsCancelsOnlyAnAnnouncedQuit substitutes the shared NO
+result of both Wait paths.
