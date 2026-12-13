@@ -536,15 +536,47 @@ editor("NightPage", "Dark picker · second page", three, mode="Dark", night=True
 editor("Imported", "Imported radii", ((40, 45), (192, 80)), Point1="Rotated")
 editor("Rotated", "Separate radii after turn", ((45, 45), (197, 80)), Point1="Aligned")
 editor("Aligned", "Shared radius after adjustment", ((45, 49.03), (197, 49.03)))
-options = {"Use for All Spaces": "Applied", "Reset Look": "Reset"}
-screen("Options", "Apply or reset", menu("RowLook", options, options, 415, 95))
+
+
+def system(content, title, note, buttons):
+    return (
+        inert(content)
+        + '<div class="veil" style="background:#12223738"></div><div class="box system">'
+        + mark
+        + "<b>"
+        + title
+        + "</b><div>"
+        + note
+        + '</div><div class="line">'
+        + "".join(hit(name, to, cls="btn" + (" primary" if i else "")) for i, (name, to) in enumerate(buttons))
+        + "</div></div>"
+    )
+
+
+def look_menu(key, title, owner):
+    options = {"Use for All Spaces": key + "Confirm", "Reset Look": "Reset"}
+    screen(key, title, menu(owner, options, options, 415, 95))
+    screen(
+        key + "Confirm",
+        "Confirm overwrite · " + owner,
+        system(
+            m.screens[owner][1],
+            "Use this Look for all spaces?",
+            "This replaces each space’s Look. You can’t undo this change.",
+            [("Cancel", "~" + owner), ("Use for All Spaces", "Applied")],
+        ),
+    )
+
+
+look_menu("Options", "Apply or reset", "RowLook")
+
 editor("Applied", "Applied to both spaces", Options="AppliedMenu")
-screen("AppliedMenu", "Options after applying", menu("Applied", options, options, 415, 95))
+look_menu("AppliedMenu", "Options after applying", "Applied")
 editor("Reset", "Reset · no saved Look", close="Untinted", Point1="ResetDrag")
 editor("ResetDrag", "First colour after reset", custom, drag=True, close="Untinted", Point1="Custom")
 screen("Untinted", "Harbor · no tint", browser("#edeff1", grain=0), other)
 editor("Mixed", "Partial failure", error="Couldn’t save the Look for Ridge.", Options="MixedMenu", close="Sidebar")
-screen("MixedMenu", "Retry all spaces", menu("Mixed", options, options, 415, 95))
+look_menu("MixedMenu", "Retry all spaces", "Mixed")
 editor("Failure", "Restored after failure", error="Couldn’t save this Look.", close="Sidebar", Point1="Drag")
 
 
@@ -592,9 +624,9 @@ flow(
 )
 flow(
     "Share a Look",
-    "Options Applied AppliedMenu Reset Untinted",
-    ". AppliedSaved",
-    ". Mixed MixedMenu",
+    "Options OptionsConfirm Applied AppliedMenu AppliedMenuConfirm",
+    ". . AppliedSaved Reset Untinted",
+    ". . Mixed MixedMenu MixedMenuConfirm",
     ". . . ResetDrag",
 )
 gallery = []
@@ -638,31 +670,33 @@ screen(
     browser().replace("logbook.example", hit("Command bar", "Command", "logbook.example")),
     other,
 )
-screen("General", "Import available", prefs("General", "GWelcome"), other)
-screen("GeneralDefault", "Default browser changed", prefs("General", "GWelcome", default=True), other)
-screen("Command", "Import command", command("CWelcome"), other)
+screen("General", "Import available", prefs("General", "GReading"), other)
+screen("GeneralDefault", "Default browser changed", prefs("General", "GReading", default=True), other)
+screen("Command", "Import command", command("CReading"), other)
+
+
 screen("NoGeneral", "General without Arc", prefs("General", available=False), other)
 screen("NoCommand", "Command unavailable", command(""), other)
 flow("Start an import", "General GeneralDefault", "NoGeneral", "Browser Command", ". NoCommand")
 choices = [(4, "Workspace"), (2, "History"), (1, "Passwords")]
 summary = "2 spaces · 9 pinned tabs · 1 folder · 3 favourites · 2 looks · 1 route"
-warning = "StorableKeyBindings.json: unsupported key bindings version"
+warning = "StorableKeyBindings.json could not be read."
 copy = ("Copy Details", "Copies the reason without changing the window")
 auto = "(by itself)"
 importTitle = "Choose what comes along"
 wait = '<span style="display:inline-block;border-radius:50%;border:3px solid #ccc;border-top-color:#555;width:18px;height:18px"></span>'
 
 
-def report(mask, denied, destinations, unavailable):
-    lines = (
-        [
+def report(mask, denied, destinations, unavailable, skipped):
+    lines = []
+    if skipped:
+        lines.append(warning)
+    elif mask & 4:
+        lines = [
             "1 folder was open in one Arc window and closed in another. Here it follows the first window.",
             "1 route sent links to a profile. It was skipped.",
             "1 custom keyboard shortcut was not imported.",
         ]
-        if mask & 4
-        else []
-    )
     for i, name in enumerate(["Studio", "Home"]):
         if name == unavailable:
             lines.append(f"{name}: the destination profile is unavailable.")
@@ -696,21 +730,6 @@ def report(mask, denied, destinations, unavailable):
     )
 
 
-def system(content, title, note, buttons):
-    return (
-        inert(content)
-        + '<div class="veil" style="background:#12223738"></div><div class="box system">'
-        + mark
-        + "<b>"
-        + title
-        + "</b><div>"
-        + note
-        + '</div><div class="line">'
-        + "".join(hit(name, to, cls="btn" + (" primary" if i else "")) for i, (name, to) in enumerate(buttons))
-        + "</div></div>"
-    )
-
-
 def onboarding(p, owner):
     home = "General" if p == "G" else "Browser"
     exit = "~" + home
@@ -727,7 +746,7 @@ def onboarding(p, owner):
             controls += hit(
                 label, to, cls="btn primary" if primary else "btn", style="opacity:.35" if primary and not to else ""
             )
-        centered = step in (1, 4) or heading == "The import stopped"
+        centered = step == 4 or heading == "The import stopped"
         titlebar = (
             '<div style="height:28px;padding:0 14px;background:#f5f5f5;position:relative;z-index:2">'
             + lights(close)
@@ -737,7 +756,7 @@ def onboarding(p, owner):
             '<div class="wizard"><div style="text-align:'
             + ("center" if centered else "left")
             + '">'
-            + (mark if step in (1, 4) else "")
+            + (mark if step == 4 else "")
             + '<div class="heading">'
             + heading
             + '</div><div class="muted">'
@@ -768,14 +787,16 @@ def onboarding(p, owner):
             extra=extra,
         )
 
-    def done(k, title, mask, denied=False, close=home, destinations=("Studio", "Home"), unavailable=None):
+    def done(
+        k, title, mask, denied=False, close=home, destinations=("Studio", "Home"), unavailable=None, skipped=False
+    ):
         return show(
             k,
             title,
             0,
             "Your spaces are here" if mask & 4 else "Arc import complete",
             summary if mask & 4 else "",
-            report(mask, denied, destinations, unavailable),
+            report(mask, denied, destinations, unavailable, skipped),
             [("Continue", "~" + close)],
             close=close,
         )
@@ -792,46 +813,12 @@ def onboarding(p, owner):
             ),
         )
 
-    for prior in ("", "Repeat"):
-        show(
-            prior + "Welcome",
-            "Welcome" if not prior else "Welcome after an earlier import",
-            1,
-            "Welcome to Ararat",
-            "Vertical tabs, spaces and a command bar.",
-            buttons=[("Start Fresh", exit), ("Import from Another Browser", p + prior + "Source")],
-        )
-    for source, title, prior in (
-        ("Source", "Source discovery", ""),
-        ("Gone", "Arc removed", ""),
-        ("RepeatSource", "Source after an earlier import", "Repeat"),
-    ):
-        rows = "" if source == "Gone" else item("Arc", "Found on this Mac")
-        rows += (
-            '<div style="opacity:.5">'
-            + "".join(item(name, "Later") for name in ["Dia", "Chrome", "Safari", "Firefox"])
-            + "</div>"
-        )
-        show(
-            source,
-            title,
-            2,
-            "Bring your browser with you",
-            "Bring your workspace, history and saved passwords from Arc.",
-            '<div class="card" style="margin-top:16px">' + rows + "</div>",
-            [
-                ("Back", "~" + p + prior + "Welcome"),
-                ("Continue", p + ("MissingChoices" if source == "Gone" else prior + "Reading")),
-            ],
-            extra=(("Browser rows", "Arc is implicit. Other sources are unavailable."),),
-        )
-
     def choose(key, title, mask, kind=""):
         pending = kind in ("Reading", "RepeatReading")
         prior = kind in ("Repeat", "RepeatReading")
         rows = (
             item("Arc spaces", note="Pinned tabs and folders")
-            if pending or kind in ("Missing", "Bad")
+            if pending or kind == "Bad"
             else item("Harbor", note="Profile Studio · 6 pinned") + item("Ridge", note="Profile Home · 3 pinned")
         )
         toggles = ""
@@ -840,7 +827,7 @@ def onboarding(p, owner):
             content = f'<span style="color:#176cd1;font-size:17px">{"☑" if mask & bit else "☐"}</span>　{name}'
             toggles += hit(
                 name,
-                dest if not pending and kind not in ("Missing", "Bad") else "",
+                dest if not pending and kind != "Bad" else "",
                 content,
                 style="display:block;height:40px;padding:8px 12px;border-bottom:1px solid #0001",
             )
@@ -858,7 +845,7 @@ def onboarding(p, owner):
             + '</div><div class="muted" style="font-size:11px;padding:8px 12px">macOS may ask for access to Arc Safe Storage when you import passwords.</div></div></div>'
         )
         run = ("Fresh" if not prior and mask < 4 else "") + str(mask)
-        target = {"Missing": "Absent", "Bad": "BadCheck"}.get(kind, "Check" + run)
+        target = "BadCheck" if kind == "Bad" else "Check" + run
         show(
             key,
             title,
@@ -867,38 +854,55 @@ def onboarding(p, owner):
             "Workspace includes your spaces, tabs, favorites, looks and Air Traffic Control routes.",
             body,
             [
-                ("Back", "~" + p + ("Gone" if kind == "Missing" else "RepeatSource" if prior else "Source")),
                 ("Import", p + target if mask and not pending else ""),
             ],
             ("Repeat3" if prior else "Pick7") if pending else "",
             extra=(
                 ("Category changes", "Enabled in Ararat. The unavailable source blocks all choices in this example."),
             )
-            if kind in ("Missing", "Bad")
+            if kind == "Bad"
             else (),
         )
 
     choose("Reading", "Looking for earlier imports", 7, "Reading")
     choose("RepeatReading", "Looking for earlier imports · found", 7, "RepeatReading")
-    choose("MissingChoices", "No source preview", 7, "Missing")
+    show("Gone", "Arc removed", 3, importTitle, body=wait + " Checking for Arc", advance="Absent")
     choose("BadChoices", "No readable sidebar", 7, "Bad")
-    flow(
-        "Enter from " + owner,
-        *(
-            [
-                " ".join(p + x if x != "." else "." for x in r.split())
-                for r in [
-                    "Welcome Source Reading Pick7",
-                    "RepeatWelcome RepeatSource RepeatReading",
-                    ". Gone . MissingChoices",
-                    ". . . BadChoices",
-                ]
-            ]
-        ),
-    )
+    flow("Enter from " + owner, p + "Reading " + p + "Pick7", p + "RepeatReading", p + "Gone", p + "BadChoices")
+
     taskrows = []
     progress = []
     hiddenrows = []
+
+    def retain(result, label, request=True):
+        def finished(key, dest, changed=False):
+            row = [p + key]
+            if p == "G":
+                content = prefs("General", p + dest, default=changed)
+            else:
+                row.append(p + "Open" + dest)
+                content = browser().replace("logbook.example", hit("Command bar", row[-1], "logbook.example"))
+                screen(row[-1], "Reopen · " + label, command(p + dest, p + key), other)
+            screen(
+                p + key, "Finished while hidden · " + label + (" · default changed" if changed else ""), content, other
+            )
+            hiddenrows.append(row)
+
+        finished("Finished" + result, result)
+        if request:
+            accepted = "Finished" + result
+            if p == "G":
+                accepted = "Changed" + result
+                finished(accepted, "Accepted" + result, True)
+            ask(
+                "BackgroundAsk" + result,
+                "System request without import window · " + label,
+                bg,
+                accepted,
+                "Finished" + result,
+            )
+            hiddenrows[-1].insert(0, p + "BackgroundAsk" + result)
+
     for mask in range(7, -1, -1):
         n = str(mask)
         label = " + ".join(name for bit, name in choices if mask & bit) or "Nothing selected"
@@ -922,7 +926,7 @@ def onboarding(p, owner):
             3,
             "Checking Arc files",
             "Default" + n,
-            extra=((auto, "Read failure or workspace warning has its own entry."),),
+            extra=((auto, "Read failure or partial import has its own entry."),),
         )
         start = ("Work" if mask & 4 else "Data") + n
         show(
@@ -975,11 +979,25 @@ def onboarding(p, owner):
                 )
                 if p == "C":
                     screen(p + "Resume" + k, "Resume · " + note + " · " + suffix, command(p + k, hidden), other)
-                finish = p + ("BackgroundAsk" if flag else "Finished")
-                if passwords:
-                    finish = p + flag + "HiddenKey"
+                finish = p + (
+                    flag + "HiddenKey" + n if passwords else ("BackgroundAsk" if flag else "Finished") + report_id
+                )
                 screen(hidden, "Hidden · " + note + " · " + suffix, resume + veil(finish, True), other)
             if passwords:
+                outcome = p + ("BackgroundAsk" if flag else "Finished")
+                key = p + flag + "HiddenKey" + n
+                screen(
+                    key,
+                    "Keychain while hidden · " + suffix,
+                    system(
+                        bg,
+                        "Ararat wants to use “Arc Safe Storage” in your keychain.",
+                        "macOS · Simulated access request",
+                        [("Deny", outcome + denied_id), ("Allow", outcome + report_id)],
+                    ),
+                    ("Other system options", "Controlled by macOS"),
+                )
+                hiddenrows[-1].append(key)
                 screen(
                     p + flag + "Key" + n,
                     "Arc Safe Storage · " + suffix,
@@ -995,6 +1013,7 @@ def onboarding(p, owner):
             if flag:
                 for denied in [False, True] if passwords else [False]:
                     d = denied_id if denied else report_id
+                    retain(d, ("Denied · " if denied else "") + label)
                     behind = m.screens[p + d][1]
                     ask(
                         "Ask" + d,
@@ -1028,50 +1047,18 @@ def onboarding(p, owner):
     progress.append([None, None, None, None, p + "Unavailable"])
     flows.append(("Select data in " + owner, taskrows))
     flows.append(("Import via " + owner, progress))
-    screen(
-        p + "Finished",
-        "Finished while hidden",
-        prefs("General", p + "Welcome")
-        if p == "G"
-        else browser().replace("logbook.example", hit("Command bar", "Command", "logbook.example")),
-        ("Previous result", "Opening again starts at Welcome, even after a warning or error."),
-    )
-    ask("BackgroundAsk", "System request without import window", bg, "Changed" if p == "G" else "Finished", "Finished")
-    if p == "G":
-        screen("GChanged", "Hidden · accepted", prefs("General", "GWelcome", default=True), other)
-    for flag in ("Set", ""):
-        finish = p + ("BackgroundAsk" if flag else "Finished")
-        key = p + flag + "HiddenKey"
-        screen(
-            key,
-            "Keychain while hidden · " + ("Set as Default" if flag else "Not Now"),
-            system(
-                bg,
-                "Ararat wants to use “Arc Safe Storage” in your keychain.",
-                "macOS · Simulated access request",
-                [("Deny", finish), ("Allow", finish)],
-            ),
-            ("Other system options", "Controlled by macOS"),
-        )
-    hiddenrows[0] += [p + "HiddenKey", None, p + "Finished"]
-    hiddenrows[1] += [p + "SetHiddenKey", p + "BackgroundAsk"] + ([p + "Changed"] if p == "G" else [])
-    flows.append(("Close during import via " + owner, hiddenrows))
 
-    def message(k, title, heading, note, reason, buttons, warning=False):
-        body = (
-            f'<div class="card" style="color:{"#b26a00" if warning else "#c4001a"};padding:16px;margin-top:20px">{reason}</div>'
-            if reason
-            else ""
-        )
+    def message(k, title, heading, note, reason, buttons):
+        body = f'<div class="card" style="color:#c4001a;padding:16px;margin-top:20px">{reason}</div>' if reason else ""
         return show(
             k,
             title,
-            3 if k in ("Absent", "Unreadable", "Review") else 0,
+            3 if k in ("Absent", "Unreadable") else 0,
             heading,
             note,
             body,
             buttons,
-            extra=() if warning else (copy,),
+            extra=(copy,),
         )
 
     skip = ("Start Without Import", exit)
@@ -1082,7 +1069,7 @@ def onboarding(p, owner):
             "Arc not found" if missing else "Required file unavailable",
             "Arc was not found on this Mac" if missing else "Ararat couldn’t read your Arc data",
             "You can start using Ararat without importing.",
-            "" if missing else "StorableSidebar.json: The file could not be opened.",
+            "" if missing else "StorableSidebar.json was not found. Open Arc once, then try importing again.",
             [("Copy Details", ""), skip, ("Try Again", p + ("Check7" if not missing else "AbsentAgain"))],
         )
     loading(
@@ -1090,19 +1077,11 @@ def onboarding(p, owner):
         "Arc available after retry",
         3,
         "Checking Arc files",
-        "Default7",
+        "Reading",
         extra=((auto, "If Arc is still absent the error stays visible."),),
     )
-    loading("WarnCheck", "Optional file check", 3, "Checking Arc files", "Review")
-    message(
-        "Review",
-        "Before partial import",
-        "One Arc file couldn’t be read",
-        "You can still import your spaces and the rest of your Arc data.",
-        warning,
-        [skip, ("Import Available Data", p + "PartialDefault")],
-        True,
-    )
+    loading("WarnCheck", "Optional file check", 3, "Checking Arc files", "PartialDefault")
+
     show(
         "PartialDefault",
         "Default · available data",
@@ -1111,53 +1090,48 @@ def onboarding(p, owner):
         "Links from other apps open in the space that Air Traffic Control picks.",
         buttons=[("Not Now", p + "PartialWork"), ("Set as Default", p + "PartialSet")],
     )
-    for suffix, after in [("Work", "Sibling"), ("Set", "PartialAsk")]:
+    for suffix, after, outcome in [
+        ("Work", "Sibling", "FinishedSibling"),
+        ("Set", "PartialAsk", "BackgroundAskSibling"),
+        ("Stopped", "Stopped", "FinishedStopped"),
+        ("Store", "Store", "FinishedStore"),
+    ]:
+        partial = suffix in ("Work", "Set")
+        work = ("Partial" if partial else "Work") + suffix
+        hidden = ("PartialHidden" if partial else "HiddenWork") + suffix
+        resume = ("PartialCommand" if partial else "ResumeWork") + suffix
         loading(
-            "Partial" + suffix,
-            "Available workspace · " + suffix,
+            work,
+            ("Available workspace · " if partial else "Importing workspace · ") + suffix,
             5,
             "Importing workspace",
             after,
-            p + "PartialHidden" + suffix,
+            p + hidden,
         )
         reopen = (
-            prefs("General", p + "Partial" + suffix)
+            prefs("General", p + work)
             if p == "G"
-            else browser().replace(
-                "logbook.example", hit("Command bar", p + "PartialCommand" + suffix, "logbook.example")
-            )
+            else browser().replace("logbook.example", hit("Command bar", p + resume, "logbook.example"))
         )
         if p == "C":
             screen(
-                p + "PartialCommand" + suffix,
-                "Resume partial · " + suffix,
-                command(p + "Partial" + suffix, p + "PartialHidden" + suffix),
+                p + resume,
+                ("Resume partial · " if partial else "Resume · ") + suffix,
+                command(p + work, p + hidden),
                 other,
             )
         screen(
-            p + "PartialHidden" + suffix,
-            "Partial hidden · " + suffix,
-            reopen + veil(p + ("BackgroundAsk" if suffix == "Set" else "Finished"), True),
+            p + hidden,
+            ("Partial hidden · " if partial else "Hidden · ") + suffix,
+            reopen + veil(p + outcome, True),
             other,
         )
-    sibling = message(
-        "Sibling",
-        "After partial import",
-        "One file could not be read",
-        "The spaces came in. This file did not, so the rest of the import went on without it.",
-        warning,
-        [("Keep What Came In", p + "Done4")],
-        True,
-    )
-    ask("PartialAsk", "Default after partial import", sibling, "Kept" if p == "G" else "Sibling", "Sibling")
+    sibling = done("Sibling", "Report · skipped file", 4, skipped=True)
+    ask("PartialAsk", "Default after partial import", sibling, "AcceptedSibling" if p == "G" else "Sibling", "Sibling")
     if p == "G":
-        screen(
-            "GKept",
-            "After partial import · default changed",
-            sibling.replace('href="#GDone4"', 'href="#GAcceptedDone4"').replace(
-                'href="#General"', 'href="#GeneralDefault"'
-            ),
-        )
+        done("AcceptedSibling", "Report · skipped file · default changed", 4, close="GeneralDefault", skipped=True)
+    retain("Sibling", "Skipped file")
+
     for store in (False, True):
         message(
             "Store" if store else "Stopped",
@@ -1170,14 +1144,20 @@ def onboarding(p, owner):
     rows = [
         "BadCheck Unreadable",
         ". Absent AbsentAgain",
-        "WarnCheck Review PartialDefault PartialWork . Sibling",
-        ". . . PartialSet PartialAsk" + (" Kept" if p == "G" else ""),
+        "WarnCheck PartialDefault PartialWork . Sibling",
+        ". . PartialSet PartialAsk" + (" AcceptedSibling" if p == "G" else ""),
         ". . . PartialHiddenWork" + (" PartialCommandWork" if p == "C" else ""),
         ". . . PartialHiddenSet" + (" PartialCommandSet" if p == "C" else ""),
         ". . . Stopped",
         ". . . Store",
     ]
     flow("Recover via " + owner, *[" ".join(p + x if x != "." else "." for x in row.split()) for row in rows])
+    for result, label in (("Stopped", "Stopped before writing"), ("Store", "Possible partial write")):
+        retain(result, label, False)
+        hiddenrows[-1][:0] = [p + "Work" + result, p + "HiddenWork" + result]
+        if p == "C":
+            hiddenrows[-1].insert(2, p + "ResumeWork" + result)
+    flows.append(("Close during import via " + owner, hiddenrows))
 
 
 onboarding("G", "General")
@@ -1188,7 +1168,21 @@ def check_import(prefix):
     def targets(key):
         return {label: url[1:] for label, url, *_ in m.screens[prefix + key][2] if url}
 
-    assert targets("RepeatSource")["Continue"] == prefix + "RepeatReading"
+    entry = "General" if prefix == "G" else "Command"
+    assert any(url == "#" + prefix + "Reading" for _, url, *_ in m.screens[entry][2])
+    assert targets("Reading")[auto] == prefix + "Pick7"
+    assert targets("Gone")[auto] == prefix + "Absent"
+    assert targets("WarnCheck")[auto] == prefix + "PartialDefault"
+    assert warning in m.screens[prefix + "Sibling"][1]
+    assert all(warning not in m.screens[prefix + k][1] for k in ("WarnCheck", "PartialDefault", "PartialWork"))
+    assert targets("PartialHiddenWork")[auto] == prefix + "FinishedSibling"
+    for result in ("Stopped", "Store"):
+        assert targets("Work" + result)["Close window"] == prefix + "HiddenWork" + result
+        assert targets("HiddenWork" + result)[auto] == prefix + "Finished" + result
+        key = "Finished" + result if prefix == "G" else "Open" + result
+        assert prefix + result in targets(key).values()
+    for result in ("Done4", "Denied7", "Sibling"):
+        assert targets(result)["Continue"] == ("General" if prefix == "G" else "Browser")
     assert targets("RepeatReading")[auto] == prefix + "Repeat3"
     for number in ("1", "2", "3"):
         for path, run, skipped in (("Pick", "Fresh" + number, 2), ("Repeat", number, 1)):
@@ -1199,8 +1193,14 @@ def check_import(prefix):
                 needs_key = skipped == 1 and number != "2"
                 assert ("Key" in targets(data)[auto]) == needs_key
                 assert ("Key" in targets("Hidden" + data)[auto]) == needs_key
-    assert targets("HiddenSetWork7")[auto] == prefix + "SetHiddenKey"
-    assert set(targets("SetHiddenKey").values()) == {prefix + "BackgroundAsk"}
+    assert targets("HiddenSetWork7")[auto] == prefix + "SetHiddenKey7"
+    for response, result in (("Allow", "Done7"), ("Deny", "Denied7")):
+        assert targets("SetHiddenKey7")[response] == prefix + "BackgroundAsk" + result
+        assert targets("BackgroundAsk" + result)["Keep current"] == prefix + "Finished" + result
+        key = "Finished" + result
+        if prefix == "C":
+            key = targets(key)["Command bar"][1:]
+        assert prefix + result in targets(key).values()
 
 
 check_import("G")
