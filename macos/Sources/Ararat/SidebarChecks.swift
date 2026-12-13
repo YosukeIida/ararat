@@ -84,6 +84,38 @@ final class SidebarCheck {
     // The Today tab the unread fixture navigates: its seeded url is gone after the
     // navigation, so the later phases read this id instead of the row's url suffix.
     var unreadId = ""
+
+    enum FavoriteStage: String, CaseIterable {
+        case saved = "favorite_saved"
+        case live = "favorite_live"
+        case unread = "favorite_unread"
+        case read = "favorite_read"
+
+        var selected: Bool { self == .live || self == .read }
+
+        func matches(favicon: Bool, unread: Bool) -> Bool {
+            favicon == (self == .saved || self == .live) && unread == (self == .unread)
+        }
+    }
+
+    static func todayMenu(_ titles: [String], belowEnabled: Bool, hasRowsBelow: Bool) -> Bool {
+        titles == ["Copy Link", "Share", "Rename…", "Duplicate", "Add Split View", "Move to",
+                   "Archive Tab", "Archive Tabs Below"] && belowEnabled == hasRowsBelow
+    }
+
+    struct Favorite {
+        let id: String
+        let parent: String
+        let url: String
+
+        func matches(_ row: Row, loaded: Bool, selected: Bool, native: Bool, owned: Bool) -> Bool {
+            row.id == id && row.kind == .tab && row.parentId == parent && row.url == url
+                && row.unloaded != loaded && native == loaded && owned == loaded && (loaded || !selected)
+        }
+    }
+
+    var favorite: Favorite?
+    var favoriteLive = ""
     var statusId = ""
     var statusNavigationCount: UInt = 0
     // folder-empty's delete: the folder and the tab inside it, read before they leave.
@@ -109,6 +141,7 @@ final class SidebarCheck {
         case .rows:
             base = ["rows_present", "loaded_pin_close", "unloaded_pin_archive", "today_archive",
                     "command_w_current", "close_caps_current", "empty_folder_line", "crashed_glyph", "unread_dot", "loading_spinner", "mute_round_trip"]
+                + (screen ? ["today_menu"] + FavoriteStage.allCases.map(\.rawValue) : [])
         case .folderEmpty:
             base = ["line_frame", "line_absent_with_tabs", "line_absent_collapsed", "line_drop",
                     "delete_row_menu", "delete_sheet", "delete_accept", "delete_removed"]
@@ -228,7 +261,7 @@ extension Runtime {
         func finish() {
             let failed = SidebarCheck.conditionNames(mode: mode, screen: screen).filter { check.conditions[$0] != true }
             var values: [String: Any] = ["conditions": check.conditions, "failed_conditions": failed, "images": check.images]
-            if screen && mode == .spaceName { values["details"] = check.details }
+            if screen && (mode == .spaceName || mode == .rows) { values["details"] = check.details }
             finishBrowserCheck(ok: failed.isEmpty, values: values)
         }
         func waitNote(_ text: @autoclosure () -> String) {
@@ -420,10 +453,15 @@ extension Runtime {
             if screen {
                 check.capturing = true
                 let image = sidebar.tabMenuForCheck(id: todayB.id).flatMap { menu in
-                    sidebar.rowFrameForCheck(todayB.id).flatMap { frame in
+                    let titles = menu.items.map(\.title)
+                    let below = menu.items.last?.isEnabled == true
+                    let today = sidebarCheckShownSpace()?.today.filter { $0.parentId == todayB.parentId } ?? []
+                    check.details["today_menu"] = ["titles": titles, "below_enabled": below] as [String: Any]
+                    check.report("today_menu", SidebarCheck.todayMenu(titles, belowEnabled: below, hasRowsBelow: today.last?.id != todayB.id))
+                    return sidebar.rowFrameForCheck(todayB.id).flatMap { frame in
                         let point = sidebar.convert(NSPoint(x: frame.midX, y: frame.midY), from: nil)
                         return promptScreenMenuScreenshot(menu, window: host.window(), name: "sidebar-rows-tab-menu") {
-                            menu.popUp(positioning: nil, at: point, in: sidebar)
+                            menu.popUp(positioning: menu.items.last, at: point, in: sidebar)
                         }
                     }
                 }
@@ -597,8 +635,96 @@ extension Runtime {
                 note("waiting for speaker click to unmute \(check.statusId)"); return
             }
             check.report("mute_round_trip", true)
-            trace("done")
-            finish()
+            guard screen, let port = promptFixturePort else { trace("done"); finish(); return }
+            host.checkNavigate("http://localhost:\(port)/switcher/red?favicon", disposition: "foreground")
+            step(17)
+        case 17:
+            guard let port = promptFixturePort, let adapter, let space = sidebarCheckShownSpace(),
+                  let root = space.favoritesId, let source = host.activeItemId(),
+                  let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == source }),
+                  tab.url == "http://localhost:\(port)/switcher/red?favicon", SplitCommandsCheck.yellow(tab.favicon),
+                  space.today.contains(where: { $0.id == source && $0.url == tab.url }) else {
+                note("waiting for the localhost Today tab and its yellow favicon"); return
+            }
+            let previous = Set(space.today.map(\.id))
+            let url = tab.url
+            do {
+                let result = try adapter.session.queue.sync { () -> (WorkspaceSnapshot, String)? in
+                    guard let store = adapter.session.store else { return nil }
+                    let copy = try store.duplicateItem(windowId: windowID, id: source)
+                    guard let item = copy.spaces.first(where: { $0.id == space.id })?.today.first(where: {
+                        !previous.contains($0.id) && $0.unloaded && $0.url == url
+                    }) else { return nil }
+                    let moved = try store.moveItem(windowId: windowID, id: item.id, container: root, index: 0, openFolder: false)
+                    return (moved, item.id)
+                }
+                guard let (moved, copyID) = result else {
+                    note("missing unloaded Favorite after duplicate and move"); finish(); return
+                }
+                check.details["source"] = source
+                check.favorite = .init(id: copyID, parent: root, url: url)
+                show(moved)
+                step(18)
+            } catch {
+                note("duplicate or move failed: \(error)"); finish()
+            }
+        case 18...21:
+            guard let favorite = check.favorite, let adapter, let tabs = host.tabs() as? [any ARTabAPI],
+                  let item = sidebarCheckShownSpace()?.favorites.first(where: { $0.id == favorite.id }),
+                  let marks = sidebar.favoriteTileMarksForCheck(id: favorite.id) else {
+                note("waiting for the Favorite tile"); return
+            }
+            let id = favorite.id
+            let tab = tabs.first { $0.itemId == id }
+            let owner = adapter.session.queue.sync { adapter.session.store?.liveWindow(item: id) }
+            let selected = snapshot.selectedId == id
+            let state = adapter.rowStates[id]
+            let icon = sidebar.rowPresentation.favicons[id]
+            let yellow = SplitCommandsCheck.yellow(icon)
+            let stage = SidebarCheck.FavoriteStage.allCases[check.phase - 18]
+            let name = stage.rawValue
+            check.details[name] = [
+                "id": id, "parent": item.parentId, "saved_url": item.url ?? "", "unloaded": item.unloaded,
+                "selected": selected, "live": tab?.liveId ?? "", "owner": owner ?? "", "url": tab?.url ?? "",
+                "title": tab?.title ?? "", "yellow": yellow, "favicon": marks.favicon, "unread": marks.unread, "loading": state?.loading == true
+            ] as [String: Any]
+            let loaded = stage != .saved
+            let active = stage.selected
+            guard favorite.matches(item, loaded: loaded, selected: selected, native: tab != nil, owned: owner != nil),
+                  selected == active, (host.activeItemId() == id) == active, (sidebar.selectedRowID == id) == active,
+                  stage.matches(favicon: marks.favicon, unread: marks.unread), unread.unread.contains(id) == marks.unread else {
+                note("waiting for \(name) selection, live ownership, icon and unread dot on \(id)"); return
+            }
+            if !loaded {
+                guard state == nil, yellow else { note("waiting for saved yellow favicon"); return }
+            } else {
+                guard let tab, owner == windowID, state?.loading == false, !tab.isLoading else {
+                    note("waiting for Favorite load to finish"); return
+                }
+                if stage == .live {
+                    guard tab.url == favorite.url, SplitCommandsCheck.yellow(tab.favicon), yellow else {
+                        note("waiting for live yellow favicon"); return
+                    }
+                    check.favoriteLive = tab.liveId
+                    check.statusNavigationCount = tab.navigationCount
+                } else {
+                    guard tab.liveId == check.favoriteLive, tab.navigationCount > check.statusNavigationCount,
+                          tab.url.hasPrefix("data:text/html,"), tab.title == "Changed", tab.favicon == nil, icon == nil else {
+                        note("waiting for the same live Favorite to drop its favicon"); return
+                    }
+                }
+            }
+            check.report(name, true)
+            _ = capture(name)
+            if stage == .read { finish(); return }
+            if stage == .live {
+                host.checkNavigate("data:text/html,<title>Favorite</title><script>setTimeout(function(){document.title='Changed'},300)</script>",
+                                   disposition: "current")
+                _ = sidebar.selectRow(id: check.statusId)
+            } else {
+                _ = sidebar.selectRow(id: id)
+            }
+            step(check.phase + 1)
         default: break
         }
     }

@@ -541,6 +541,23 @@ New Little Windowを実行した後も，両方の窓がTextEditより手前に�
 
 タイムアウト時は`completed`内の記録を参照する．窓幅は`setFrame`の前後の`width`で比較する．窓の縁をドラッグする操作は検査対象外である．
 
+## Todayメニューとお気に入りのfavicon
+
+新しいテスト用プロファイルで画面検査を実行する．ゲストの引数は`--ararat-screen=sidebar-rows`である．
+
+```sh
+vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-sidebar-rows+png'
+```
+
+`exit/screen-sidebar-rows+png.out`で`ok=true`かつ`failed_conditions`が空であることを確認する．`images`に記録された各パスのファイル名と末尾が一致するPNGを探す．
+
+1. `tab-menu`の8項目を`details.today_menu.titles`と照合する．末尾の「Archive Tabs Below」の下に余白があり，有効状態が`below_enabled`と一致することを確認する．撮影時は末尾の項目をtoday-bの行に合わせるため，通常の右クリック時の位置は検査しない．
+2. 以下の4枚を`details`の同名の記録と照合する．4件の`id`，`parent`，`saved_url`はそれぞれ同じで，`id`は複製元の`details.source`と異なる．検査ではTodayの`http://localhost:<port>/switcher/red?favicon`を複製し，お気に入りに移す．先に開いたページのホスト名は`127.0.0.1`なので，同じホスト名の別ページを検索しても先の画像は使われない．
+3. `favorite_saved`では黄色のアイコンが見え，`unloaded=true`，`selected=false`で，`live`と`owner`が空である．`favorite_live`では選択したタイルに黄色のアイコンが残る．ここからの3件は`live`と`owner`にそれぞれ同じ空でない値が入る．
+4. `favorite_unread`では背面のタブがdata URLを読み込み，タイトルが「Changed」になる．黄色のアイコンが消え，未読の点が付くことを確認する．`favorite_read`では再選択で点が消え，黄色のアイコンも表示されない．
+
+この検査ではURLの完全一致と同じホスト名での再検索を区別できない．再起動後の保存状態は未確認である．お気に入りの検査では音声再生もミュート操作も行わない．
+
 ## タブ切替時のフォーカス
 
 `screen-keyboard`では，選択中のタブを閉じた直後に，次に選択されたタブのレンダラーがフォーカスを得ることを確認する．フォーカスを確認してから全画面表示を要求する．
