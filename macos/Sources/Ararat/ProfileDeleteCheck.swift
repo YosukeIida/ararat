@@ -459,10 +459,6 @@ final class ProfileDeleteCheck {
             try await clickButton(id, in: importWindow) { $0.identifier?.rawValue == id }
         }
         let rendered = try require(controller.checkProbe(), "rendered import window")
-        try await wait("import welcome") { model.stage == .welcome && importWindow.isKeyWindow && rendered.title == "Welcome to Ararat" }
-        try await click("onboarding-next")
-        try await wait("import source") { model.stage == .source && rendered.frame("onboarding-source-arc")?.isEmpty == false }
-        try await click("onboarding-next")
         try await wait("data-only choices ready") {
             model.stage == .whatToImport && model.canImport && rendered.frame("onboarding-space-deleted-arc-space")?.isEmpty == false
                 && Set(rendered.importChoices) == Set(OnboardingImportChoice.allCases.map(\.rawValue))

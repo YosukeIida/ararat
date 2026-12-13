@@ -47,8 +47,6 @@ public enum OnboardingFixtures {
         sidebar: #"{"sidebar":{"containers":[{"global":{}}]}}"#,
         windows: showcaseWindows, keyBindings: showcaseKeyBindings, routing: showcaseRouting, spaces: spaces)
 
-    /// The sibling-file failure: the sidebar imports, and the key-bindings file's version is one
-    /// the core does not know, so the report carries `unsupported key bindings version` (screen 8).
     public static let badKeyBindings = OnboardingData(
         sidebar: showcaseSidebar, windows: showcaseWindows,
         keyBindings: #"{"version":2,"userOverrides":[]}"#, routing: showcaseRouting, spaces: spaces)
