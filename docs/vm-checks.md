@@ -587,6 +587,23 @@ On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
 
+## Downloads row spacing in the Library
+
+Run `screen-downloads+png` in the VM exit suite. The guest runs
+`--ararat-screen=downloads`. After phase 14 returns to Default, the check
+captures the completed downloads in the Library and closes it before opening
+the private window.
+
+In `screen-downloads+png.out`, check that `conditions.capture_library_multirow`
+is true. Open the PNG named by `images.library-multirow` and look for
+`complete-check.txt` and `resume-check.bin`. The earlier `images.library`
+shows the running download.
+
+`page_row_deltas_pt` lists the vertical distances in points between consecutive
+visible row origins, in table order. Two rows yield one value. Record the
+values without applying a threshold. If the text fits, truncation remains
+untested.
+
 ## Download quarantine
 
 In the guest console, set `app` to the test bundle's executable path.
