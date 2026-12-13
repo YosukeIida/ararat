@@ -693,3 +693,109 @@ private func labels(_ view: NSView) -> [NSTextField] { (view as? NSTextField).ma
     #expect(window.initialFirstResponder === content)
     #expect(window.firstResponder === content)
 }
+
+@Test @MainActor func libraryMarksUnseenDownloadResultsUntilDownloadsOpens() {
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+    let model = DownloadsModel()
+    sidebar.setDownloadsModel(model)
+    let button = sidebar.libraryButton
+    model.update([download("history", restored: true), download("old", restored: true, state: 3)])
+    #expect(button.ring.isHidden)
+    model.update([download("file", running: true)])
+    model.update([download("file")])
+    #expect(!button.ring.isHidden && button.ring.strokeEnd == 1)
+    #expect(button.accessibilityValue() as? String == "Download complete")
+    sidebar.setLibraryOpen(true)
+    #expect(!button.ring.isHidden)
+    sidebar.setLibraryOpen(true, downloads: true)
+    #expect(button.ring.isHidden)
+    model.update([download("file"), download("second")])
+    sidebar.setLibraryOpen(false)
+    model.update([download("file"), download("second")])
+    #expect(button.ring.isHidden)
+    model.update([download("failed", state: 3)])
+    #expect(button.accessibilityValue() as? String == "Download failed or blocked")
+}
+
+@Test @MainActor func downloadDotTracksProblemsProgressAndPopoverVisibility() throws {
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+    let model = DownloadsModel()
+    sidebar.setDownloadsModel(model)
+    let button = sidebar.libraryButton
+    let popover = try #require(sidebar.downloadsPopover)
+    var scan = download("scan", actions: ["discard"], state: 0)
+    scan["scanning"] = true
+    model.update([scan, download("cancelled", state: 2)])
+    #expect(button.resultDot.isHidden)
+    let blocked = download("scan", actions: ["discard"], state: 0)
+    let active = download("other", running: true, received: 1, total: 2)
+    model.update([blocked, active, download("done")])
+    #expect(!button.resultDot.isHidden && !button.ring.isHidden && button.ring.strokeEnd == 0.5)
+    #expect(button.accessibilityValue() as? String == "Downloading, 50 %, Download failed or blocked")
+    let red = button.resultDot.backgroundColor
+    model.update([download("done")])
+    #expect(!button.resultDot.isHidden && button.resultDot.backgroundColor == SpaceAccent.teal.cgColor)
+    #expect(red != button.resultDot.backgroundColor)
+    button.performClick(nil)
+    #expect(!button.resultDot.isHidden)
+    popover.popoverDidShow(Notification(name: NSPopover.didShowNotification))
+    #expect(button.resultDot.isHidden && button.ring.isHidden)
+    model.update([blocked])
+    popover.popoverDidClose(Notification(name: NSPopover.didCloseNotification))
+    model.update([blocked])
+    #expect(button.resultDot.isHidden)
+    model.update([download("scan")])
+    #expect(!button.resultDot.isHidden && !button.ring.isHidden)
+}
+
+@Test @MainActor func downloadResultsTrackProfileSwitchesRetriesAndRestoredTransfers() {
+    let model = DownloadsModel()
+    let other = DownloadsModel()
+    let failed = download("same", state: 3)
+    model.update([failed])
+    model.markResultsSeen()
+    other.update([failed])
+    #expect(other.resultMark == .problem)
+    model.update([download("same", profile: "Work")])
+    #expect(model.resultMark == .complete)
+    model.update([])
+    #expect(model.resultMark == nil)
+    model.update([failed])
+    #expect(model.resultMark == nil)
+    model.update([download("same", running: true)])
+    model.update([failed])
+    #expect(model.resultMark == .problem)
+    model.update([download("resume", actions: ["resume"], restored: true, state: 3)])
+    #expect(model.resultMark == nil)
+    model.update([download("resume", running: true, restored: true)])
+    model.update([download("resume", restored: true)])
+    #expect(model.resultMark == .complete)
+}
+
+@Test @MainActor func downloadListsAcknowledgeOnlyTheirProfileAcrossRegularAndPrivateWindows() throws {
+    let regular = WorkspaceSession()
+    let otr = WorkspaceSession()
+    func window(_ session: WorkspaceSession, profile: String = "Default") -> SidebarView {
+        let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+        sidebar.privateWindow = session === otr
+        let model = DownloadsModel(session: session)
+        sidebar.setDownloadsModel(model)
+        model.update([download("same", profile: profile)])
+        return sidebar
+    }
+    let first = window(regular)
+    let second = window(regular)
+    let work = window(regular, profile: "Work")
+    let privateFirst = window(otr)
+    let privateSecond = window(otr)
+    #expect(!second.libraryButton.resultDot.isHidden)
+    first.setLibraryOpen(true, downloads: true)
+    #expect(second.libraryButton.resultDot.isHidden && second.libraryButton.ring.isHidden)
+    #expect(window(regular).libraryButton.resultDot.isHidden)
+    #expect(!work.libraryButton.resultDot.isHidden)
+    #expect(!privateSecond.libraryButton.resultDot.isHidden)
+    try #require(privateFirst.downloadsPopover).popoverDidShow(Notification(name: NSPopover.didShowNotification))
+    #expect(privateSecond.libraryButton.resultDot.isHidden)
+    #expect(window(otr).libraryButton.resultDot.isHidden)
+    #expect(!window(WorkspaceSession()).libraryButton.resultDot.isHidden)
+}
