@@ -67,7 +67,7 @@ The harness is a permanent development tool, not a stand-in for the app, so UI w
 
 ### 4.3 Hooks
 
-Browser hooks are declared in `engine/ararat/ararat_hooks.h` and extension update hooks in `engine/ararat/ararat_update_hooks.h`.
+Browser hooks are declared in `engine/ararat/ararat_hooks.h`, profile access hooks in `engine/ararat/ararat_profile_access.h`, and extension update hooks in `engine/ararat/ararat_update_hooks.h`.
 
 ### 4.4 Engine ↔ app API
 

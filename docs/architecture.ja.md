@@ -69,7 +69,7 @@ harness はアプリの代替ではなく恒久的な開発ツールであり，
 
 ### 4.3 Hook
 
-ブラウザのhookは`engine/ararat/ararat_hooks.h`で，拡張機能の更新に使うhookは`engine/ararat/ararat_update_hooks.h`で宣言する．
+ブラウザのhookは`engine/ararat/ararat_hooks.h`で，プロファイルへのアクセスを制御するhookは`engine/ararat/ararat_profile_access.h`で，拡張機能の更新に使うhookは`engine/ararat/ararat_update_hooks.h`で宣言する．
 
 ### 4.4 エンジン ↔ アプリの API
 
