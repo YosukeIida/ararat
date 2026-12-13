@@ -587,6 +587,44 @@ On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
 
+## Space creation before typing
+
+Run `screen-space-name+png` in the VM exit suite on macOS 27 and 26.4
+with the guest argument `--ararat-screen=space-name`.
+The check keeps the same form open until all four captures finish.
+It then types `Research` and submits the form.
+
+1. Read `details.create_page_samples` in the last line of `screen-space-name+png.out`.
+   The first tick that sees the open form captures `create-page`.
+   Later ticks capture `create-page-100ms`, `create-page-500ms`, and `create-page-2000ms`
+   at or after each offset from the return of `showCreateSpace`.
+   Use `start_s` and `end_s` for the actual monotonic interval in seconds.
+   It includes writing the view tree after the screenshot.
+   `reentrant_ticks` counts ticks ignored during that capture.
+2. For each successful sample, match `image` to the entry in `images`.
+   Compare the PNG with its matching JSON. Look for **Create a Space**,
+   an empty **Name** field, and no Dock. Check that `CreateSpaceView.hidden`
+   is false and `SpaceDockView.hidden` is true.
+3. Record the first interval that shows the form. If the previous sidebar
+   remains visible after two seconds, report a possible product issue with
+   both files and the timings, even if the check passed.
+
+## Settings screenshot after reversing the space wheel
+
+Run `screen-settings-spaces+png` in the VM exit suite on macOS 26.4 and 27.
+The guest runs `--ararat-screen=settings-spaces`. In the case's `.err` file,
+check that phase 11 logs `reversed wheel landed` and then
+`flushed settings drawing`. Phase 12 must log `capture spaces` on the next
+tick with the Spaces pane visible and Reversed still selected.
+
+In the last JSON record of `screen-settings-spaces+png.out`, check that
+`ok` and the conditions `scroll_wheel_natural`, `scroll_write_reopen`,
+`scroll_wheel_reversed` and `capture` are true. Match `images.spaces` to
+the exported `*settings-spaces-spaces*.png` and inspect the Reversed setting.
+The shared prompt screenshot check reads the saved PNG once. It rejects
+unreadable or incomplete images and any image with no pixel at alpha 255.
+An image without an alpha channel counts as opaque.
+
 ## Cross-profile dock refusal
 
 Run `screen-dock+png` in the VM exit suite on macOS 27 and 26.4.
@@ -608,6 +646,42 @@ Check that `capture_refused`, `refused`, `escape`, `drop_duration` and
 copy leaves it visible and whether it looks dimmer. The window capture
 omits the cursor. The sample cannot establish the badge's appearance,
 and `drop_duration` checks the configured duration only.
+
+## Two extension actions below the URL field
+
+Run `screen-ext-actions+png@windows,urlfield-one,urlfield-two` in the VM exit
+suite. The guest uses `--ararat-screen=ext-actions` and
+`--load-extension=$X/windows,$X/urlfield-one,$X/urlfield-two` with
+`X=$HOME/fixtures/test_extensions` and a fresh profile.
+
+In `screen-ext-actions+png.out`, verify that `conditions.capture_two_overflow`
+and `details.two-overflow.visible` are true. Match the UUID in
+`images.two-overflow` to the collected `ext-actions-two-overflow` PNG and
+JSON. At a sidebar width of 199 pt, check that both buttons appear below
+the URL field. Compare the view tree with `details.two-overflow`. The
+`row_pt` and each tile's `frame_pt` use sidebar coordinates in points.
+Each entry in `tiles` pairs the extension ID with its frame. Both tiles
+should be 32 pt high, match `expected_tile_width_pt`, and sit 8 pt apart
+(1 pt tolerance for width and gap). Check `images.three-actions` separately
+for three buttons inside the field at 240 pt.
+
+## History banner during and after a retry
+
+On macOS 27 and 26.4, run
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . exit 'screen-toasts+png'`.
+The guest uses `--ararat-screen=toasts`. The check simulates History purge
+failures and holds both completion callbacks after **Try Again**.
+
+1. Compare `toasts-banner-retrying` with `toasts-banner` in the PNGs and
+   matching JSON files. Before the retry capture, the check verifies that
+   both purges are pending and both windows for the profile show the warning.
+   The PNG shows the original window. Its banner keeps **Try Again**.
+2. Check that the banner disappears in `toasts-retry-success`. The check
+   returns success for both requests and waits for an empty queue and
+   hidden banners in both windows before capture.
+3. In `screen-toasts+png.out`, verify that `failed_conditions` is empty and
+   `conditions` reports `capture_banner_retrying`, `retry_clears`, and
+   `capture_retry_success` as true.
 
 ## Downloads row spacing and status in the Library
 
@@ -710,6 +784,27 @@ The trace records the mouse hit or key responder and names each wait
 condition as it is met. The snapshot includes loopback requests, browser and
 tab IDs, the last input, and the command bar and import states.
 
+## Air Traffic destination menus
+
+Run `screen-settings-air-traffic+png` in the VM exit suite with a fresh database.
+The guest runs `--ararat-screen=settings-air-traffic`. Allow event posting and
+screen recording. Keep Settings unobstructed during capture.
+
+In `screen-settings-air-traffic+png.out`, use the following `images` keys to
+inspect the PNGs in order. Each filename contains `ararat-prompts-settings-air-traffic-`
+followed by the key and a UUID.
+
+1. `settings-air-traffic` shows Routes before adding `example.com`.
+2. `settings-air-traffic-row-menu` shows the open destination menu on the new `example.com` row.
+3. `settings-air-traffic-default-before-press` shows the saved row after its menu closes.
+4. `settings-air-traffic-default-menu` shows the open menu on Default destination.
+
+Check that both open menus show Most Recent Space before the check selects it.
+The check waits 0.2 seconds during menu tracking before each capture. Verify that
+`conditions.capture`, `row_destination`, `default_stored`, `default_routes` and
+`command_bar_ime` are true and `failed_conditions` is empty. A successful capture
+alone does not verify which menu is visible.
+
 ## Little Window profile switching
 
 In `screen-little-window@windows`, `profile_switch` checks that one Little Window
@@ -723,7 +818,7 @@ external URL during a successful retry and check which window receives it.
 
 ## Little Window stacking
 
-Run `screen-little-window@windows` in a disposable VM with TextEdit closed
+Run `screen-little-window+png@windows` in a disposable VM with TextEdit closed
 and event posting enabled. The check opens a temporary document in TextEdit
 before each external URL. With no input, expect the new key window above
 TextEdit and the previous Little Window below it (`external_window_key`,
@@ -737,9 +832,22 @@ window order restoration candidate that was valid before the input
 (`click_cancelled_restore`, `key_cancelled_restore`). If the check brings
 the existing window forward before input, it sets `before_click_forced`
 or `before_key_forced` to `true` in `details`.
-`external_after_click` and `external_after_key` require the new key window
-above the existing window and both above TextEdit. The check then brings
-TextEdit forward, clicks the exposed Little Window to activate it
+
+For `external_after_click` and `external_after_key`, phase 32 starts a separate
+two-second interval on the first tick when URL processing has finished,
+the queue is empty and the new window is the key window. On that tick or a later tick
+within the interval, Ararat must be active, the new window must be key and
+the front-to-back order must be new window, existing window, TextEdit.
+Losing key status leaves the monotonic clock running. A late match fails.
+The check moves the fourth window only after the verdict.
+
+In `screen-little-window+png.out`, inspect both entries under `details`.
+Compare `first` with the entry's final `front_to_back`, `text_edit_index`,
+`active`, `key` and `uptime`. Check `elapsed` and `timed_out`. A pass also
+records `matched_uptime`. All times are in seconds.
+
+The check then brings TextEdit forward, clicks the exposed Little Window
+to activate it
 (`click_activation`), and invokes New Little Window (`in_app_window_order`).
 Both windows must stay above TextEdit. Inspect `details` for the window
 numbers in front-to-back order. Check that TextEdit exits and the temporary
@@ -783,6 +891,41 @@ typing still edits the Find query. Repeat with the command bar and with the
 sidebar URL button's Edit URL mode. While each editor is open, keep it open
 across the switch and verify that the next keystroke reaches that editor.
 Dismiss the panel and verify that subsequent typing reaches the selected page.
+
+## Optional Find spinner observation
+
+Run `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`
+separately from the keyboard gates. The guest uses `--ararat-screen=keyboard
+--ararat-find-pending-check` without the main or space matrix flags. It searches
+for `ararat-pending` on the local `/find-large` page with 200,000 occurrences.
+
+In `screen-find-pending+png.out`, check for `case` equal to `find-pending`.
+`find_pending_elapsed_ms` measures time from the search request until the check
+observes the final update, including polling and capture time. If
+`find_pending_final` is false, the value covers only the 15-second observation window.
+
+The check attempts one capture after at least 0.25 seconds. It sets
+`find_pending_captured` to true only if the same new request is pending and the
+spinner is visible before and after capture. Inspect `find-pending_screenshot`
+for the spinner and a blank count. A false flag, including a fast search, leaves
+the spinner unverified and does not fail the run. Exit 0 alone does not confirm capture.
+
+## Saved favicon in an unloaded split
+
+Run the VM exit suite with `vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-split-commands+png'`.
+The guest runs `--ararat-screen=split-commands`. After the three-pane check,
+it opens `/switcher/red?favicon` on 127.0.0.1, waits for the yellow favicon,
+and uses Add Split View to open `/search` on localhost on the right.
+It duplicates the split with `duplicateItem` and leaves the copy unselected.
+
+In `screen-split-commands+png.out`, require `ok` and all four conditions
+`unloaded_split`, `saved_favicon`, `no_favicon` and `capture_unloaded-favicon`.
+Under `unloaded_favicon`, `ids` lists the copy and its left and right panes.
+All three IDs must appear in `unloaded`, `live` must be empty and `icons`
+must contain only the left pane ID. Open the PNG in the exit results whose
+name ends with the basename of `images.unloaded-favicon`. On the unselected
+row immediately below the original, verify a yellow icon on the left and
+a globe on the right.
 
 ## Safe Storage startup
 

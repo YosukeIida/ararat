@@ -309,6 +309,43 @@ C1の `inactive_pinned_split_click` には，ピン留めした分割の非ア�
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．
 この結果はチェックの合否に含めない．
 
+## スペース名の入力前に作成フォームの表示を確認する
+
+macOS 27と26.4のVMでexitスイートの`screen-space-name+png`を実行する．
+ゲスト側の引数は`--ararat-screen=space-name`である．
+チェックは同じフォームを開いたまま4回撮影し，撮影後に`Research`と入力して送信する．
+
+1. `screen-space-name+png.out`の最終行で`details.create_page_samples`を読む．
+   フォームが開いたことを最初に確認した時点で`create-page`を撮影する．
+   `showCreateSpace`から戻って0.1秒，0.5秒，2秒が経過した後に順に
+   `create-page-100ms`，`create-page-500ms`，`create-page-2000ms`を撮影する．
+   `start_s`と`end_s`は同じ起点から単調時計で計測した開始時刻と終了時刻を秒で示す．
+   この区間には撮影後にビュー階層を書き出す時間も含む．
+   `reentrant_ticks`は撮影中に再入して処理を見送った回数である．
+2. 撮影に成功した各記録の`image`を`images`で引き，PNGと同名のJSONを照合する．
+   PNGに「Create a Space」と空の「Name」欄が写り，Dockが消えているかを確認する．
+   JSONでは`CreateSpaceView.hidden`がfalse，`SpaceDockView.hidden`がtrueかを確認する．
+3. フォームが最初に写った区間を記録する．2秒後も以前のサイドバーが残る場合は，
+   チェックの合否にかかわらず，PNGとJSON，実測時刻を添えて製品の不具合の可能性を報告する．
+
+## スペースのスクロール方向を反転した後の設定画面
+
+macOS 26.4と27のVMでexitスイートの`screen-settings-spaces+png`を実行する．
+ゲストでの引数は`--ararat-screen=settings-spaces`．
+このケースの`.err`で，フェーズ11に`reversed wheel landed`と
+`flushed settings drawing`がこの順で記録されることを確かめる．
+次のフェーズ12では，SpacesペインにReversedが選択された状態で
+`capture spaces`が記録される．
+
+`screen-settings-spaces+png.out`の最後のJSONで，`ok`と
+`conditions`の`scroll_wheel_natural`，`scroll_write_reopen`，
+`scroll_wheel_reversed`，`capture`がすべてtrueであることを確かめる．
+`images.spaces`に対応する回収画像`*settings-spaces-spaces*.png`を開き，
+Reversedが選択されていることを確かめる．
+共通の撮影処理は保存したPNGを1回読み，読み取れない画像，末尾が欠けた画像，
+アルファ値が255の画素が1つもない画像を失敗とする．
+アルファチャンネルのない画像は不透明として扱う．
+
 ## 別プロファイルへのドロップ拒否
 
 macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
@@ -326,6 +363,37 @@ macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
 すべてtrueであることを確認する．`images.refused`の末尾の点を`images.cells`の同じ点と比べ，
 複製に隠れず見えるか，薄く見えるかを記録する．窓の撮影にはカーソルが写らず，
 記録した値から禁止バッジの外観は判断できない．`drop_duration`で確認できるのは設定時間だけである．
+
+## URL 欄の下に並ぶ拡張機能のボタン2件
+
+VM の exit 検査で `screen-ext-actions+png@windows,urlfield-one,urlfield-two` を実行する．
+ゲストは新規プロファイルを使い，`X=$HOME/fixtures/test_extensions` として
+`--ararat-screen=ext-actions` と `--load-extension=$X/windows,$X/urlfield-one,$X/urlfield-two` を渡す．
+
+`screen-ext-actions+png.out` で `conditions.capture_two_overflow` と
+`details.two-overflow.visible` がともに true であることを確認する．
+`images.two-overflow` と同じ UUID の `ext-actions-two-overflow` の PNG と JSON を開く．
+サイドバー幅が199 pt のとき，URL 欄の下にボタンが2件並ぶことを画像で確認する．
+JSON のビュー階層と `details.two-overflow` を照合する．
+`row_pt` と各タイルの `frame_pt` はサイドバー内の座標を pt で示す．
+`tiles` の各要素には拡張機能の ID とそのタイルの座標が入る．
+両タイルの高さは32 pt，幅は `expected_tile_width_pt`，間隔は8 pt で，幅と間隔の許容差は1 pt である．
+幅240 pt で URL 欄内に3件並ぶ状態は `images.three-actions` で別に確認する．
+
+## Historyの再試行中と成功後のバナー
+
+macOS 27と26.4のVMで
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . exit 'screen-toasts+png'`
+を実行する．ゲストの引数は`--ararat-screen=toasts`．検査では履歴の削除に失敗する状況を作り，
+「Try Again」を押した後に2件の完了通知を保留する．
+
+1. `toasts-banner-retrying`と`toasts-banner`のPNGと同名のJSONを比較する．
+   再試行中の撮影前に，2件とも削除待ちで，同じプロファイルの両ウィンドウに警告が残ることを検査する．
+   PNGには操作したウィンドウが写る．バナーには引き続き「Try Again」が表示される．
+2. `toasts-retry-success`でバナーが消えたことを確認する．検査では2件とも成功を返し，
+   削除待ちが0件になり，両ウィンドウでバナーが消えてから撮影する．
+3. `screen-toasts+png.out`で`failed_conditions`が空であることを確認する．
+   `conditions`の`capture_banner_retrying`，`retry_clears`，`capture_retry_success`はすべてtrueになる．
 
 ## Library の Downloads の行間隔とステータス
 
@@ -410,6 +478,23 @@ Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKIL
 トレースにはクリック位置のビューまたはキー入力の受け手と，各待機条件の成立を記録する．
 スナップショットにはループバック要求，ブラウザとタブのID，最後の入力，コマンドバーと取り込みの状態も残る．
 
+## Air Trafficの移動先メニュー
+
+VMの終了検査で新規データベースを使い，`screen-settings-air-traffic+png` を実行する．
+ゲストでの引数は `--ararat-screen=settings-air-traffic` である．イベント送信と画面収録を許可し，撮影中は設定ウィンドウに他の窓を重ねない．
+
+`screen-settings-air-traffic+png.out` の `images` で次のキーに対応するPNGを順に確認する．
+ファイル名には `ararat-prompts-settings-air-traffic-` に続いてキーとUUIDが入る．
+
+1. `settings-air-traffic` には，`example.com` を追加する前のRoutesが写る．
+2. `settings-air-traffic-row-menu` では，追加した `example.com` の行で移動先メニューが開いている．
+3. `settings-air-traffic-default-before-press` では，行のメニューが閉じ，保存した移動先が見える．
+4. `settings-air-traffic-default-menu` では，Default destinationのメニューが開いている．
+
+検査はメニューの追跡開始から0.2秒待って撮影し，Most Recent Spaceを選ぶ．
+撮影の成否だけではどのメニューが開いたか分からないため，2枚目と4枚目でメニューの位置とMost Recent Spaceの表示を確認する．
+`conditions` の `capture`，`row_destination`，`default_stored`，`default_routes`，`command_bar_ime` がすべて真で，`failed_conditions` が空であることを確認する．
+
 ## Little Windowのプロファイル切り替え
 
 `screen-little-window@windows` の `profile_switch` では，切り替え後に同じURLを開いたProfile 1のLittle Windowが1つだけ残り，呼び出し元の窓がDefaultのままであることを確認する．
@@ -420,14 +505,21 @@ Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKIL
 
 ## Little Windowの重なり順
 
-使い捨てのVMでイベントの送信を許可し，TextEditを終了してから `screen-little-window@windows` を実行する．
+使い捨てのVMでイベントの送信を許可し，TextEditを終了してから `screen-little-window+png@windows` を実行する．
 検査では外部URLを渡すたびに，先にTextEditで一時文書を開く．入力を挟まない場合，新しい窓がキーウィンドウになり，手前から新しい窓，TextEdit，既存のLittle Windowの順に並ぶことを確認する（`external_window_key`，`external_window_order`）．
 
 3回目と4回目は，別の外部URLを処理中の状態を検査で再現し，受信したURLをキューに保留する．
 既存のLittle Windowで3回目はクリック，4回目は右矢印キーを受け取る．
 Araratがアクティブなまま，入力前に有効だった窓順の復元候補が無効になったことを確認する（`click_cancelled_restore`，`key_cancelled_restore`）．
 検査が入力前に既存の窓を前面に出した場合は，`details` の `before_click_forced` または `before_key_forced` が `true` になる．
-`external_after_click` と `external_after_key` では，新しい窓がキーウィンドウになり，手前から新しい窓，既存の窓，TextEditの順に並ぶことを確認する．
+
+`external_after_click` と `external_after_key` では，それぞれフェーズ32で外部URLの処理が完了し，キューが空で，新しい窓がキーウィンドウになった最初の時点から，最長2秒間，検査のたびに窓の状態を取得する．
+初回を含むいずれかの観測で，Araratがアクティブで，新しい窓がキーウィンドウであり，手前から新しい窓，既存の窓，TextEditの順に並んでいれば合格とする．
+新しい窓がキーウィンドウでなくなっても単調時計で計時を続け，2秒を過ぎてから条件がそろった場合は不合格とする．4回目の窓は判定後に移動する．
+
+`screen-little-window+png.out` の `details` で両項目を開き，初回の記録（`first`）と最終回の `front_to_back`，`text_edit_index`，`active`，`key`，`uptime` を比較する．
+経過時間（`elapsed`）と時間切れの有無（`timed_out`），合格時は条件がそろった時刻（`matched_uptime`）を確認する．時間の単位は秒である．
+
 次にTextEditを前面に出し，背後のLittle Windowの見えている部分をクリックして前面に出す（`click_activation`）．
 New Little Windowを実行した後も，両方の窓がTextEditより手前にあることを確認する（`in_app_window_order`）．
 `details` に窓番号を手前から順に記録する．検査後にTextEditが終了し，一時文書 `little-window-*.txt` が残っていないことを確認する．
@@ -457,6 +549,20 @@ New Little Windowを実行した後も，両方の窓がTextEditより手前に�
 手動検査では，`autofocus`付きの入力欄を持つページを2枚開く．タブを切り替え，ページをクリックせずに入力する．最初のタブに戻り，そのページの入力欄で入力を再開できることを確かめる．プライベートウィンドウでも同じ操作を行う．Little Windowでは，`autofocus`付きの入力欄を持つページを開き，表示後すぐに入力できることを確認する．
 
 Findバーにフォーカスがある状態で選択タブを切り替え，入力が検索語に反映されることを確かめる．コマンドバーと，サイドバーのURLボタンから開くURL編集モードでも同じ操作を行う．いずれも編集欄を開いたまま切り替え，次のキー入力がその欄に届くことを確認する．パネルを閉じた後は，選択中のページに入力が届くことを確かめる．
+
+## Findの検索中に表示されるスピナーの観測（任意）
+
+通常のキーボード検査とは別に，`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`を実行する．ゲストでは`--ararat-screen=keyboard --ararat-find-pending-check`を指定し，通常の検査とスペース切替検査のフラグは付けない．検査ではローカルページ`/find-large`に20万回出現する`ararat-pending`を検索する．
+
+`screen-find-pending+png.out`の`case`が`find-pending`であることを確認する．`find_pending_elapsed_ms`は検索要求から最終結果の観測までの時間で，ポーリングの待ち時間と撮影時間を含む．`find_pending_final`がfalseなら，観測を打ち切るまでの時間を示す（上限15秒）．
+
+検査は検索開始から0.25秒以上経過した後に1回だけ撮影を試みる．撮影前後に同じ新規の検索要求が処理中で，スピナーが表示されていた場合に限り，`find_pending_captured`がtrueになる．`find-pending_screenshot`の画像でスピナーが見え，件数欄が空であることを確認する．検索が早く終了するなどして撮影できなかった場合はfalseになり，表示は未確認のまま検査を正常終了する．終了コード0だけでは撮影の成否は分からない．
+
+## 未読み込みの分割に表示する保存済み favicon
+
+`vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-split-commands+png'`でVMの終了検査を実行する．ゲストの起動引数は`--ararat-screen=split-commands`である．3ペインの検査後，127.0.0.1の`/switcher/red?favicon`を開き，黄色のfaviconが付くまで待つ．Add Split Viewで右にペインを追加し，localhostの`/search`を開く．`duplicateItem`で分割を複製し，複製は選択しない．
+
+`screen-split-commands+png.out`で，`ok`と`conditions`内の`unloaded_split`，`saved_favicon`，`no_favicon`，`capture_unloaded-favicon`がすべて真であることを確認する．`unloaded_favicon.ids`には複製した分割，左ペイン，右ペインの順でIDが並ぶ．`unloaded`には3件すべてが含まれ，`live`は空で，`icons`には左ペインのIDだけが入る．終了検査の出力から，名前の末尾が`images.unloaded-favicon`のファイル名と一致するPNGを開く．元の分割のすぐ下にある未選択の行で，左に黄色のアイコン，右に地球儀が見えることを確かめる．
 
 ## Safe Storageの起動時検査
 

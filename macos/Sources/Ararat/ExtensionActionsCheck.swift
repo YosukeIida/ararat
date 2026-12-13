@@ -15,7 +15,15 @@ final class ExtensionActionsCheck {
                          "multi_fixtures", "pin_three", "fit_three_240", "fit_three_232",
                          "fit_two_232", "fit_two_199", "fit_two_164", "icons16", "gaps4",
                          "favourite_shift", "multi_restores", "manage_opens_page"]
-    static let screens = ["capture_action", "capture_overflow", "capture_three_actions"]
+    static let screens = ["capture_action", "capture_overflow", "capture_three_actions", "capture_two_overflow"]
+
+    static func twoOverflowVisible(row: NSRect, tiles: [NSRect], expectedWidth: CGFloat) -> Bool {
+        guard row.height == 32, tiles.count == 2,
+              tiles.allSatisfy({ row.contains($0) && $0.height == 32 && abs($0.width - expectedWidth) <= 1 })
+        else { return false }
+        let ordered = tiles.sorted { $0.minX < $1.minX }
+        return abs(ordered[1].minX - ordered[0].maxX - 8) <= 1
+    }
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -449,6 +457,26 @@ extension Runtime {
             check.mark("fit_two_199")
             // The overflow row adds 8 + 32 pt above the favourites' old place: 40 pt down.
             check.mark("favourite_shift", abs((check.viewportField - sidebar.checkSpaceViewportFrame.maxY) - 40) < 0.01)
+            if screen {
+                let row = sidebar.checkActionsRowFrame
+                let ids = sidebar.checkRowActionIDs
+                let buttons = ids.compactMap { sidebar.actionsRow.checkButton($0) }
+                let tiles = buttons.map { sidebar.convert($0.bounds, from: $0) }
+                let width = sidebar.checkActionTileExpectedWidth
+                let visible = window.isVisible && sidebar.bounds.width == 199
+                    && ids.count == 2 && buttons.map(\.item.id) == ids
+                    && buttons.allSatisfy {
+                        $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.alphaValue > 0
+                            && $0.visibleRect.contains($0.bounds)
+                    }
+                    && ExtensionActionsCheck.twoOverflowVisible(row: row, tiles: tiles, expectedWidth: width)
+                check.details["two-overflow"] = [
+                    "sidebar_width_pt": sidebar.bounds.width, "row_pt": rectFields(row),
+                    "expected_tile_width_pt": width, "visible": visible,
+                    "tiles": zip(buttons, tiles).map { ["id": $0.item.id, "frame_pt": rectFields($1)] as [String: Any] }
+                ] as [String: Any]
+                check.mark("capture_two_overflow", visible && capture("two-overflow"))
+            }
             setWidth(164)
             browserCheckPhase = 18
         case 18:

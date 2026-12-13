@@ -27,19 +27,23 @@ enum SettingsATCInput {
 }
 
 extension SettingsScreenCheck {
-    func watchAirTrafficRowMenuEnd(_ menu: NSMenu) {
-        if let airTrafficRowMenuEndObserver { NotificationCenter.default.removeObserver(airTrafficRowMenuEndObserver) }
-        airTrafficRowMenuTracking = true
-        airTrafficRowMenuEndObserver = NotificationCenter.default.addObserver(
+    func watchAirTrafficMenuEnd(_ menu: NSMenu, row: Bool) {
+        if let airTrafficMenuEndObserver { NotificationCenter.default.removeObserver(airTrafficMenuEndObserver) }
+        airTrafficTrackedMenu = menu
+        if row { airTrafficRowMenuTracking = true }
+        airTrafficMenuEndObserver = NotificationCenter.default.addObserver(
             forName: NSMenu.didEndTrackingNotification, object: menu, queue: nil
         ) { [weak self] notification in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.airTrafficRowMenuTracking = false
-                self.traceAirTrafficMenu("row menu tracking ended", menu: notification.object as? NSMenu)
-                if let observer = self.airTrafficRowMenuEndObserver {
+                self.airTrafficTrackedMenu = nil
+                if row {
+                    self.airTrafficRowMenuTracking = false
+                    self.traceAirTrafficMenu("row menu tracking ended", menu: notification.object as? NSMenu)
+                }
+                if let observer = self.airTrafficMenuEndObserver {
                     NotificationCenter.default.removeObserver(observer)
-                    self.airTrafficRowMenuEndObserver = nil
+                    self.airTrafficMenuEndObserver = nil
                 }
             }
         }
@@ -80,7 +84,8 @@ extension SettingsScreenCheck {
         }
     }
 
-    func watchAirTrafficMenu(title: String) {
+    func watchAirTrafficMenu(title: String, capture: @escaping @MainActor (String, Bool) -> Bool) {
+        guard phase == 7 || phase == 9 else { return }
         stopWatchingAirTrafficMenu()
         let waitingPhase = phase
         airTrafficMenuObserver = NotificationCenter.default.addObserver(
@@ -103,16 +108,20 @@ extension SettingsScreenCheck {
                 }
                 self.traceAirTrafficMenu("observer matched", menu: menu,
                     values: ["reason": "exact visible enabled item", "selected_index": index, "expected_title": title])
-                if waitingPhase == 7 { self.watchAirTrafficRowMenuEnd(menu) }
+                let row = waitingPhase == 7
+                self.watchAirTrafficMenuEnd(menu, row: row)
                 self.stopWatchingAirTrafficMenu()
-                // Why not act in the notification: tracking has not entered its run loop yet.
-                RunLoop.main.perform(inModes: [.eventTracking]) { [weak self, weak menu] in
+                let timer = Timer(timeInterval: 0.2, repeats: false) { [weak self, weak menu] _ in
                     MainActor.assumeIsolated {
-                        guard let self, let menu else { return }
+                        guard let self, let menu, self.airTrafficTrackedMenu === menu else { return }
                         guard self.phase == waitingPhase else {
                             self.traceAirTrafficMenu("action skipped", menu: menu, values: ["reason": "phase changed"])
                             return
                         }
+                        let name = row ? "settings-air-traffic-row-menu" : "settings-air-traffic-default-menu"
+                        _ = capture(name, true)
+                        guard self.phase == waitingPhase, self.airTrafficTrackedMenu === menu,
+                              SettingsATCInput.menuItemIndex(in: menu, title: title) == index else { return }
                         self.traceAirTrafficMenu("perform action", menu: menu, values: ["selected_index": index])
                         menu.performActionForItem(at: index)
                         self.traceAirTrafficMenu("action returned", menu: menu, values: ["selected_index": index])
@@ -120,6 +129,7 @@ extension SettingsScreenCheck {
                         self.phase = waitingPhase + 1
                     }
                 }
+                RunLoop.main.add(timer, forMode: .eventTracking)
             }
         }
     }
@@ -135,7 +145,7 @@ extension SettingsScreenCheck {
 extension Runtime {
     func settingsAirTrafficTick(_ probe: SettingsCheckProbe, check: SettingsScreenCheck,
                                note: (String) -> Void, step: (Int) -> Void, end: (String, Bool) -> Void,
-                               finish: () -> Void, capture: (String) -> Bool) {
+                               finish: () -> Void, capture: @escaping @MainActor (String, Bool) -> Bool) {
         guard let session = adapter?.session, let settings = (root ?? self).settings,
               let window = settings.window else { return }
         func post(_ code: CGKeyCode, _ text: String? = nil) -> Bool {
@@ -164,7 +174,7 @@ extension Runtime {
             check.report("rows", true)
             guard CheckWindowWait.canPostHID() else { end("post_permission", false); return }
             check.report("post_permission", true)
-            guard capture("settings-air-traffic") else { end("capture", false); return }
+            guard capture("settings-air-traffic", false) else { end("capture", false); return }
             guard let routing else { note("ATC routes"); return }
             check.details["atc_initial_route_count"] = routing.rules.count
             guard press("atc-new-route") else { return }
@@ -192,7 +202,7 @@ extension Runtime {
                 note("Return commits the URL"); return
             }
             step(7)
-            check.watchAirTrafficMenu(title: "Most Recent Space")
+            check.watchAirTrafficMenu(title: "Most Recent Space", capture: capture)
             if !press("atc-route-\(probe.airTrafficRules.count)-destination") {
                 check.stopWatchingAirTrafficMenu()
                 step(6)
@@ -206,8 +216,8 @@ extension Runtime {
             check.report("rule_clean", rule.conditions.first?.text == "example.com")
             check.report("row_destination", true)
             step(9)
-            guard capture("settings-air-traffic-default-before-press") else { end("capture", false); return }
-            check.watchAirTrafficMenu(title: "Most Recent Space")
+            guard capture("settings-air-traffic-default-before-press", false) else { end("capture", false); return }
+            check.watchAirTrafficMenu(title: "Most Recent Space", capture: capture)
             let pressed = press("atc-default-destination")
             check.traceAirTrafficMenu("default popup press", values: ["pressed": pressed])
             if !pressed {
