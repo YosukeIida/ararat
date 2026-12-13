@@ -420,14 +420,21 @@ Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKIL
 
 ## Little Windowの重なり順
 
-使い捨てのVMでイベントの送信を許可し，TextEditを終了してから `screen-little-window@windows` を実行する．
+使い捨てのVMでイベントの送信を許可し，TextEditを終了してから `screen-little-window+png@windows` を実行する．
 検査では外部URLを渡すたびに，先にTextEditで一時文書を開く．入力を挟まない場合，新しい窓がキーウィンドウになり，手前から新しい窓，TextEdit，既存のLittle Windowの順に並ぶことを確認する（`external_window_key`，`external_window_order`）．
 
 3回目と4回目は，別の外部URLを処理中の状態を検査で再現し，受信したURLをキューに保留する．
 既存のLittle Windowで3回目はクリック，4回目は右矢印キーを受け取る．
 Araratがアクティブなまま，入力前に有効だった窓順の復元候補が無効になったことを確認する（`click_cancelled_restore`，`key_cancelled_restore`）．
 検査が入力前に既存の窓を前面に出した場合は，`details` の `before_click_forced` または `before_key_forced` が `true` になる．
-`external_after_click` と `external_after_key` では，新しい窓がキーウィンドウになり，手前から新しい窓，既存の窓，TextEditの順に並ぶことを確認する．
+
+`external_after_click` と `external_after_key` では，それぞれフェーズ32で外部URLの処理が完了し，キューが空で，新しい窓がキーウィンドウになった最初の時点から，最長2秒間，検査のたびに窓の状態を取得する．
+初回を含むいずれかの観測で，Araratがアクティブで，新しい窓がキーウィンドウであり，手前から新しい窓，既存の窓，TextEditの順に並んでいれば合格とする．
+新しい窓がキーウィンドウでなくなっても単調時計で計時を続け，2秒を過ぎてから条件がそろった場合は不合格とする．4回目の窓は判定後に移動する．
+
+`screen-little-window+png.out` の `details` で両項目を開き，初回の記録（`first`）と最終回の `front_to_back`，`text_edit_index`，`active`，`key`，`uptime` を比較する．
+経過時間（`elapsed`）と時間切れの有無（`timed_out`），合格時は条件がそろった時刻（`matched_uptime`）を確認する．時間の単位は秒である．
+
 次にTextEditを前面に出し，背後のLittle Windowの見えている部分をクリックして前面に出す（`click_activation`）．
 New Little Windowを実行した後も，両方の窓がTextEditより手前にあることを確認する（`in_app_window_order`）．
 `details` に窓番号を手前から順に記録する．検査後にTextEditが終了し，一時文書 `little-window-*.txt` が残っていないことを確認する．

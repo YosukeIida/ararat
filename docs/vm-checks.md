@@ -723,7 +723,7 @@ external URL during a successful retry and check which window receives it.
 
 ## Little Window stacking
 
-Run `screen-little-window@windows` in a disposable VM with TextEdit closed
+Run `screen-little-window+png@windows` in a disposable VM with TextEdit closed
 and event posting enabled. The check opens a temporary document in TextEdit
 before each external URL. With no input, expect the new key window above
 TextEdit and the previous Little Window below it (`external_window_key`,
@@ -737,9 +737,22 @@ window order restoration candidate that was valid before the input
 (`click_cancelled_restore`, `key_cancelled_restore`). If the check brings
 the existing window forward before input, it sets `before_click_forced`
 or `before_key_forced` to `true` in `details`.
-`external_after_click` and `external_after_key` require the new key window
-above the existing window and both above TextEdit. The check then brings
-TextEdit forward, clicks the exposed Little Window to activate it
+
+For `external_after_click` and `external_after_key`, phase 32 starts a separate
+two-second interval on the first tick when URL processing has finished,
+the queue is empty and the new window is the key window. On that tick or a later tick
+within the interval, Ararat must be active, the new window must be key and
+the front-to-back order must be new window, existing window, TextEdit.
+Losing key status leaves the monotonic clock running. A late match fails.
+The check moves the fourth window only after the verdict.
+
+In `screen-little-window+png.out`, inspect both entries under `details`.
+Compare `first` with the entry's final `front_to_back`, `text_edit_index`,
+`active`, `key` and `uptime`. Check `elapsed` and `timed_out`. A pass also
+records `matched_uptime`. All times are in seconds.
+
+The check then brings TextEdit forward, clicks the exposed Little Window
+to activate it
 (`click_activation`), and invokes New Little Window (`in_app_window_order`).
 Both windows must stay above TextEdit. Inspect `details` for the window
 numbers in front-to-back order. Check that TextEdit exits and the temporary

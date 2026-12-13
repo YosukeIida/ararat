@@ -88,17 +88,62 @@ final class LittleWindowCheckState {
         return false
     }
 
-    func inFrontOfEditor(_ window: NSWindow, new: NSWindow? = nil, stage: String) -> Bool {
+    struct StackSample {
+        let numbers: [Int]
+        let editor: Int?
+        let existing: Int
+        let new: Int?
+        let active: Bool
+        let key: Bool
+        let uptime: TimeInterval
+
+        var matches: Bool {
+            guard active, key, let editor, let old = numbers.firstIndex(of: existing),
+                  old < editor else { return false }
+            guard let new else { return true }
+            guard let index = numbers.firstIndex(of: new) else { return false }
+            return index < old
+        }
+
+        var details: [String: Any] {
+            ["front_to_back": numbers, "existing": existing, "new": new ?? -1,
+             "text_edit_index": editor ?? -1, "active": active, "key": key, "uptime": uptime]
+        }
+    }
+
+    private var firstStack: StackSample?
+
+    func stackSample(_ window: NSWindow, new: NSWindow?) -> StackSample {
         let stack = LittleWindowFront.stack()
-        let numbers = stack.map(\.number)
-        let editor = stack.firstIndex { $0.pid == textEditPID }
-        details[stage] = ["front_to_back": numbers, "existing": window.windowNumber,
-                          "new": new?.windowNumber ?? -1, "text_edit_index": editor ?? -1] as [String: Any]
-        guard NSApp.isActive, let editor, let old = numbers.firstIndex(of: window.windowNumber),
-              old < editor else { return false }
-        guard let new else { return window.isKeyWindow }
-        guard let index = numbers.firstIndex(of: new.windowNumber) else { return false }
-        return new.isKeyWindow && index < old
+        return StackSample(numbers: stack.map(\.number), editor: stack.firstIndex { $0.pid == textEditPID },
+                           existing: window.windowNumber, new: new?.windowNumber, active: NSApp.isActive,
+                           key: (new ?? window).isKeyWindow, uptime: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func inFrontOfEditor(_ window: NSWindow, new: NSWindow? = nil, stage: String) -> Bool {
+        let sample = stackSample(window, new: new)
+        details[stage] = sample.details
+        return sample.matches
+    }
+
+    func observeStack(_ sample: StackSample, stage: String) -> Bool? {
+        guard firstStack != nil || sample.key else { return nil }
+        let first = firstStack ?? sample
+        let elapsed = sample.uptime - first.uptime
+        let matched = elapsed <= 2 && sample.matches
+        let timedOut = !matched && elapsed >= 2
+        var result = sample.details
+        result["first"] = first.details
+        result["elapsed"] = elapsed
+        result["timed_out"] = timedOut
+        if matched { result["matched_uptime"] = sample.uptime }
+        details[stage] = result
+        if matched || timedOut {
+            firstStack = nil
+            return matched
+        }
+        firstStack = first
+        return nil
     }
 
     func open(_ app: String, _ item: String) throws {
@@ -781,7 +826,7 @@ extension Runtime {
         case 32:
             guard littleWindows.count == check.externalCount, let latest = littleWindows.last,
                   latest.initialURL == check.pageURL + "&front=\(littleWindows.count)",
-                  let new = latest.window, new.isKeyWindow else { wait("external Little Window"); return }
+                  let new = latest.window else { wait("external Little Window"); return }
             if check.externalCount > 2 {
                 guard !openingExternalURL, externalURLs.isEmpty else { wait("external URL completion"); return }
                 let name = check.externalCount == 3 ? "external_after_click" : "external_after_key"
@@ -790,13 +835,16 @@ extension Runtime {
                     finish()
                     return
                 }
-                check.mark(name, check.inFrontOfEditor(existing, new: new, stage: name))
+                let sample = check.stackSample(existing, new: new)
+                guard let matched = check.observeStack(sample, stage: name) else { wait(name); return }
+                check.mark(name, matched)
                 if check.externalCount == 4, let visible = new.screen?.visibleFrame {
                     new.setFrameOrigin(visible.origin)
                 }
                 browserCheckPhase = 27
                 return
             }
+            guard new.isKeyWindow else { wait("external Little Window"); return }
             check.readOrderAfter = ProcessInfo.processInfo.systemUptime + 3
             browserCheckPhase = 33
         case 33:
