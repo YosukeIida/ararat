@@ -1,0 +1,85 @@
+import json
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UI = ROOT / "macos/Sources/AraratUI"
+values = json.loads((ROOT / "docs/research/mock-values.json").read_text())
+metrics = {k: float(v) for k, v in re.findall(r"static let (\w+): CGFloat = ([\d.]+)", (UI / "SidebarState.swift").read_text())}
+for entry in values:
+    key = entry["swift"]
+    if key.startswith("SidebarMetrics.") and key != "SidebarMetrics.spaceChevronSize":
+        name, *offset = key.split(".")[1].split(" + ")
+        if name in metrics:
+            assert metrics[name] + sum(map(float, offset)) == entry["expected"], key
+
+def metric(name):
+    return metrics[name]
+
+def color(key, source):
+    line = next(line for line in source.read_text().splitlines() if "static let "+key.split(".")[1]+" =" in line)
+    rgb = [int(n) for n in re.findall(r"(\d+)(?:\.0)? / 255", line)]
+    channels = [v["expected"] for v in values if v["swift"] == key]
+    assert channels and all(rgb == [round(c * 255) for c in item[:3]] for item in channels), key
+    return "#" + bytes(rgb).hex()
+
+TEAL = color("SpaceAccent.teal", UI.parent / "AraratKit/SpaceAccent.swift")
+DARK = color("SidebarPanelView.defaultDarkBackground", UI / "SidebarPanelView.swift")
+FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif"
+R = metric("cornerRadius")
+TILE = 47
+GAP = 8
+HEADER_RADIUS = 4
+CHEVRON = int(metric("spaceChevronSize"))
+assert CHEVRON == 16
+MENU_INSET = 5
+OPTION_RADIUS = 5
+MENU_RADIUS = 10
+assert MENU_RADIUS == MENU_INSET + OPTION_RADIUS
+assert metric("unreadDotSize") == 10 - 2 * 1.5
+assert f"button.layer?.cornerRadius = {HEADER_RADIUS}" in (UI / "SidebarHeaderView.swift").read_text()
+assert f"heightAnchor.constraint(equalToConstant: {TILE})" in (UI / "SidebarRowView.swift").read_text()
+
+def favorite_columns(width):
+    return 4 if width >= 5 * GAP + 4 * TILE else 2
+
+assert [favorite_columns(w) for w in [164, 173, 178, 227.99, 228, 240, 500]] == [2, 2, 2, 2, 4, 4, 4]
+PITCH = metric("rowHeight")
+FILL = metric("rowFillHeight")
+
+LIGHT = "#d6dde0"
+LABEL = ("#1d1d1f", "#ebebeb")
+QUIET = ("#435158", "#c3beca")
+FIELD = ("rgba(255,255,255,0.55)", "rgba(255,255,255,0.1)")
+TILES = ("rgba(0,0,0,0.08)", "rgba(255,255,255,0.08)")
+PRESS = "rgba(0,0,0,0.18)"
+
+TOKENS = dict(
+    color=[
+        ("Accent",TEAL,"SpaceAccent.teal fallback · unread and Library"),
+        ("Dark panel",DARK,"SidebarPanelView.defaultDarkBackground"),
+        ("Light panel",LIGHT,"Sample light Look"),
+        ("Label light",LABEL[0],"Primary text on light"),
+        ("Label dark",LABEL[1],"Primary text on dark"),
+        ("Quiet light",QUIET[0],"Secondary text on light"),
+        ("Quiet dark",QUIET[1],"Secondary text on dark"),
+        ("Field light",FIELD[0],"URL and active space"),
+        ("Field dark",FIELD[1],"URL and active space"),
+        ("Tile light",TILES[0],"All tile states and header hover"),
+        ("Tile dark",TILES[1],"All tile states and dark row hover"),
+        ("Header press",PRESS,"Pressed page command"),
+        ("Selected light","#ffffff","Selected row or pane"),
+        ("Selected dark",f"rgba(255,255,255,{metric('rowSelectedFillAlphaDark')})","Selected or pressed row in dark"),
+        ("Hover light",f"rgba(0,0,0,{metric('rowHoverFillAlphaLight')})","Row hover"),
+        ("Press light",f"rgba(0,0,0,{metric('rowPressedFillAlphaLight')})","Row press"),
+    ],
+    type=[("Dock","15 pt regular / bold"),("Space name","14 pt medium"),("Tab title","14 pt regular"),
+          ("URL host","13 pt regular"),("Split title",f"{metric('splitSegmentTitleSize'):g} pt regular"),("Media heading","12 pt medium"),
+          ("Empty folder",f"{metric('secondaryFontSize'):g} pt regular"),("Clear","11 pt medium"),
+          ("Tile initial","11 pt semibold"),("Away host","11 pt regular"),("Rename hint","10 pt regular")],
+    spacing=[(metric("splitSegmentGap"),"Split gap"),(4,"More trailing"),(GAP,"Tile gap"),(GAP,"Sidebar inset"),
+             (metric("rowIconInset"),"Row icon inset"),(12,"Header top"),(16,"Folder indent"),
+             (CHEVRON,"Disclosure size"),(FILL,"Row fill height"),(PITCH,"Row pitch"),(TILE,"Tile height")],
+    radius=[(0,"Docked panel"),(HEADER_RADIUS,"Header button"),(metric("splitSegmentRadius"),"Inner split"),
+            (4,"Row close"),(5,"Tile glyph"),(6,"Dock cell"),(6,"Clear button"),(8,"Media card"),
+            (R,"URL field"),(R,"Tile"),(R,"Row and outer split")])

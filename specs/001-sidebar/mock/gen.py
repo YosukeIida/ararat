@@ -1,111 +1,24 @@
-import re, sys
+import re
+import sys
+from html import escape
 from pathlib import Path
 
-sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / ".specify").is_dir())
-                       / ".specify/extensions/screen-flow/scripts/python"))
+SPECS = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(SPECS))
+sys.path.insert(0, str(SPECS.parent / ".specify/extensions/screen-flow/scripts/python"))
 from screen_flow import Mock
+from mock_tokens import (
+    CHEVRON, FILL, FONT, GAP, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, PITCH, R,
+    TEAL, TOKENS, favorite_columns, metric,
+)
+from mock_components import (
+    CSS, appearance, badge, box, center, column, header_button, icon, row, text, tile,
+)
 
-import json
-from html import escape
-
-ROOT = Path(__file__).resolve().parents[3]
-UI = ROOT / "macos/Sources/AraratUI"
-values = json.loads((ROOT / "docs/research/mock-values.json").read_text())
-metrics = {k: float(v) for k, v in re.findall(r"static let (\w+): CGFloat = ([\d.]+)", (UI / "SidebarState.swift").read_text())}
-for entry in values:
-    key = entry["swift"]
-    if key.startswith("SidebarMetrics.") and key != "SidebarMetrics.spaceChevronSize":
-        name, *offset = key.split(".")[1].split(" + ")
-        if name in metrics:
-            assert metrics[name] + sum(map(float, offset)) == entry["expected"], key
-
-def metric(name):
-    return metrics[name]
-
-def color(key, source):
-    line = next(line for line in source.read_text().splitlines() if "static let "+key.split(".")[1]+" =" in line)
-    rgb = [int(n) for n in re.findall(r"(\d+)(?:\.0)? / 255", line)]
-    channels = [v["expected"] for v in values if v["swift"] == key]
-    assert channels and all(rgb == [round(c * 255) for c in item[:3]] for item in channels), key
-    return "#" + bytes(rgb).hex()
-
-TEAL = color("SpaceAccent.teal", UI.parent / "AraratKit/SpaceAccent.swift")
-DARK = color("SidebarPanelView.defaultDarkBackground", UI / "SidebarPanelView.swift")
-FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif"
-R = metric("cornerRadius")
-TILE = 47
-GAP = 8
-HEADER_RADIUS = 4
-CHEVRON = int(metric("spaceChevronSize"))
-assert CHEVRON == 16
-MENU_INSET = 5
-OPTION_RADIUS = 5
-MENU_RADIUS = 10
-assert MENU_RADIUS == MENU_INSET + OPTION_RADIUS
-assert metric("unreadDotSize") == 10 - 2 * 1.5
-assert f"button.layer?.cornerRadius = {HEADER_RADIUS}" in (UI / "SidebarHeaderView.swift").read_text()
-assert f"heightAnchor.constraint(equalToConstant: {TILE})" in (UI / "SidebarRowView.swift").read_text()
-
-def favorite_columns(width):
-    return 4 if width >= 5 * GAP + 4 * TILE else 2
-
-assert [favorite_columns(w) for w in [164, 173, 178, 227.99, 228, 240, 500]] == [2, 2, 2, 2, 4, 4, 4]
-PITCH = metric("rowHeight")
-FILL = metric("rowFillHeight")
-CSS = """
-body{margin:0}
-a.hot{color:inherit;text-decoration:none;position:relative}
-a.hot:focus-visible{outline:3px solid #158a95;outline-offset:1px}
-.proto,.proto *{box-sizing:border-box;flex-shrink:0}
-.proto{font-size:14px;line-height:1.2}
-.proto svg{display:block}
-.proto .text{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1}
-.proto a.hot:not([data-kind="tile"]):hover{filter:brightness(.92);box-shadow:inset 0 0 0 1px currentColor}
-.proto a.hot:not([aria-label="Dismiss"]):not([aria-label="(by itself)"]):before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:44px;min-height:44px;width:100%;height:100%;z-index:-1}
-.proto a.hot{isolation:isolate}
-.proto a.hot[data-kind="action"]:hover{background:var(--over)}
-.proto a.hot[data-kind="option"]:hover{background:#2f6f73;color:white}
-.proto .marker{font-size:11px;font-weight:650;letter-spacing:1.3px}
-"""
 m = Mock("sidebar", "Ararat sidebar", dict(canvas="#f1f3f3", fg="#182a2e", muted="#495d61",
          accent=TEAL, border="#c4cecf"), FONT, CSS, "2026-12-13T10:34:00Z", size=(748, 688))
 
-def box(content="", style="", cls="", name=""):
-    layer = f' data-name="{escape(name)}"' if name else ""
-    return f'<div{layer} class="{cls}" style="display:flex;{style}">{content}</div>'
-
-def text(label, style=""):
-    return f'<span class="text" style="{style}">{escape(label)}</span>'
-
-paths = {
-    "Back": "M15 5l-7 7 7 7", "Forward": "M9 5l7 7-7 7", "Down": "M5 9l7 7 7-7",
-    "Reload": "M19 9a8 8 0 1 0 .5 5M19 3v6h-6", "Stop": "M6 6l12 12M6 18L18 6",
-    "Toggle Sidebar": "M2 4h20v16H2zM9 4v16M5 8h1M5 12h1",
-    "Copy Link": "M10 14l4-4M7 12l-2 2a4 4 0 0 0 6 6l3-3M10 7l3-3a4 4 0 0 1 6 6l-2 2",
-    "Site controls": "M3 7h4m5 0h9M3 17h10m5 0h3M7 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
-    "Library": "M3 4h4v16H3zM10 4v16M14 5l4-1 4 15-4 1z", "Add": "M12 3v18M3 12h18",
-    "Close": "M5 12h14", "Folder": "M2 6h8l2 2h10v12H2z",
-    "Open": "M2 19V5h8l2 2h9v3M2 19l4-9h17l-4 9z",
-    "Globe": "M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20",
-    "Warning": "M12 2L1 21h22zM12 9v5m0 3v.2", "Loading": "M12 2a10 10 0 1 1-10 10",
-    "Audio": "M2 9h4l6-5v16l-6-5H2zM16 8q4 4 0 8M19 5q7 7 0 14",
-    "Muted": "M2 9h4l6-5v16l-6-5H2zM3 2l18 20",
-    "More": "M4 12h.1M12 12h.1M20 12h.1",
-    "Peak": "M2 18l7-12 6 10 3-5 5 7z", "Wave": "M2 9q5-6 10 0t10 0M2 15q5-6 10 0t10 0",
-    "Leaf": "M4 20L16 8M6 18Q1 5 21 3q0 18-15 15",
-    "Book": "M5 4h14v16H5zM9 4v16M12 9h4",
-    "Sun": "M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M4 12h16",
-}
-
-def icon(name, size=16):
-    weight = 4 if name == "More" else 2
-    return f'<svg data-name="{escape(name)}" aria-hidden="true" width="{size}" height="{size}" viewBox="0 0 24 24"><path d="{paths[name]}" stroke="currentColor" stroke-width="{weight}" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-
-center = "align-items:center;justify-content:center;"
-column = "flex-direction:column;"
-def badge(i):
-    bg = ["#326c70", "#9c563c", "#476441", "#495a91", "#805077"][i % 5]
-    return box(icon(["Peak","Wave","Leaf","Book","Sun"][i % 5], 14), center+f"background:{bg};color:white;width:16px;height:16px;border-radius:5px")
+DARK_SCREENS = {"Dark", "DenseDark", "SplitDark"}
 
 flows = [
     ("Resize the sidebar", [["Home","Wide","Max"],["Min","W178","Extensions"],["W199","W200","Dark"],["W231","W232"],["HomeMenu","HomeLoading"],["MinMenu","MinLoading"],["W199Menu","W199Loading"]]),
@@ -280,20 +193,16 @@ def header(s, w, host):
         items.append(("Stop","Stopped") if busy else ("Reload","Retry" if s=="Crashed" else reloads.get(s,"Loading")))
     items.append(("More",s+"Menu" if s+"Menu" in menus else {"Loading":"BusyMenu","Data":"DataMenu","NarrowKey":"NarrowMenu"}.get(s,"More")))
     for label,target in items:
-        style = center+f"width:24px;height:24px;border-radius:{HEADER_RADIUS}px;margin-top:1px;"+("z-index:2;" if s=="Loading" else "")
-        if label=="More":
-            style+="margin-left:auto;margin-right:4px;"
-        elif label!=items[0][0]:
-            style+=f"margin-left:{8 if w>=232 else 4}px;"
-        if label=="More" and (state in ["More","NarrowKey","BusyMenu","NarrowMenu","DataMenu","HomeMenu","MinMenu","W199Menu","EmptyMenu","HiddenEmptyMenu"]) or label=="Back" and s=="Keys":
-            style+=f"background:{PRESS};"
-        if label=="Back" and s=="Tip":
-            style+=f"background:{TILES[0]};"
+        hovered = label=="Back" and s=="Tip"
+        if hovered:
             target="History"
-        if label=="Toggle Sidebar" and s=="Focus":
-            style+="outline:3px solid var(--ring);"
         disabled = label in ["Back","Forward"] and not target or not host and label in ["Back","Forward","Reload"]
-        buttons += control(label,None if disabled else target,icon(label),style+("opacity:.35" if disabled else ""),reason="Unavailable" if disabled else "Sidebar visibility belongs to B")
+        buttons += header_button(
+            control, label, target, gap=0 if label==items[0][0] else 8 if w>=232 else 4,
+            raised=s=="Loading", hovered=hovered, focused=label=="Toggle Sidebar" and s=="Focus",
+            pressed=label=="More" and state in ["More","NarrowKey","BusyMenu","NarrowMenu","DataMenu","HomeMenu","MinMenu","W199Menu","EmptyMenu","HiddenEmptyMenu"] or label=="Back" and s=="Keys",
+            disabled=disabled, reason="Unavailable" if disabled else "Sidebar visibility belongs to B",
+        )
     bar = box(buttons,"height:46px;align-items:center;padding-top:1px",name="Navigation")
     field = control("Edit URL",None,text(host or "Search or enter URL"),"flex:1;min-width:0;align-items:center",reason="Command bar in D")
     if host:
@@ -314,20 +223,17 @@ def favorites(s,w):
         line = ""
         for i in range(start,min(count,start+cols)):
             name = ["Atlas","Tides","Herbs","Journal","Solstice","Ridges","Sound","Flora"][i]
-            symbol = box(badge(i),center+"width:20px;height:20px",name="Favicon") if i!=2 else box("H",center+"font-size:11px;font-weight:600;background:var(--press);width:20px;height:20px;border-radius:5px")
-            if i==0 and s=="TileRename":
-                symbol = box("Atlas","background:#bedbff;color:#162736")
-            if i==0 and s in ["Tiles","TileHover","TilePress","TileFocus"]:
-                symbol+=box("","position:absolute;top:6.5px;right:7.5px;width:10px;height:10px;border:1.5px solid var(--panel);border-radius:50%;background:var(--ink)",name="Unread")
-            if i in [1,3] and s in ["Tiles","TileRead","TileLoading","TileHover","TilePress","TileFocus","TileRename"]:
-                symbol+=box(icon("Audio" if i==1 else "Muted",12),"position:absolute;bottom:4px;right:5px",name="Playback")
-            style = center+f"flex:1;min-width:0;height:{TILE}px;border-radius:{R}px;background:var(--tile);position:relative;"
-            if i==0 and s=="TileFocus":
-                style+="outline:3px solid var(--ring);"
             target = {"TileHover":"TilePress","TileRename":"Tiles","TileRead":None}.get(s,"TileLoading") if i==0 else None
-            if i==0 and s=="One":
-                symbol=box(symbol,f"opacity:{metric('unloadedOpacity')}")
-            line+=control(name,target,symbol,style,reason="Other favourite destinations repeat the same flow",cls="tile")
+            playback = None
+            if s in ["Tiles","TileRead","TileLoading","TileHover","TilePress","TileFocus","TileRename"]:
+                playback = {1:"Audio",3:"Muted"}.get(i)
+            line+=tile(
+                control, name, target, "H" if i==2 else badge(i), initial=i==2,
+                edit=i==0 and s=="TileRename", focused=i==0 and s=="TileFocus",
+                unread=i==0 and s in ["Tiles","TileHover","TilePress","TileFocus"],
+                playback=playback, faded=i==0 and s=="One",
+                reason="Other favourite destinations repeat the same flow",
+            )
         line+=box("","flex:1")*max(0,start+cols-count)
         lines+=box(line,f"gap:{GAP}px","favorites","Tile row")
     return box(lines,column+f"gap:{GAP}px;margin:0 {GAP}px 22px",name="Favourites")
@@ -345,17 +251,6 @@ def space(s):
     if hover:
         body+=control("Space menu","SingleMenu" if s=="SingleSpace" else "SpaceMenu",icon("More"),center+"height:24px;width:24px;"+("background:var(--press);border-radius:4px" if state=="SpaceMenu" else ""))
     return box(body,f"height:{metric('spaceRowHeight')}px;margin:0 8px;padding:0 16px 0 8px;align-items:center;font-weight:500;transform:translateY(-2px);padding-bottom:15px",name="Space name")
-
-def row(label, target, symbol, *, selected=False, fill="", depth=0, detail="", faded=False, extra="", edit=False):
-    bg = "var(--selected)" if selected else f"var(--{fill})" if fill else "transparent"
-    shadow = "var(--shadow)" if selected else "none"
-    title = text(label,("font-size:13px;" if detail else "")+("background:#c4deff;color:#182834;" if edit else ""))
-    if detail:
-        title+=text(detail, "font-size:10px" if detail.startswith("Double") else "font-size:11px")
-    style = f"height:{FILL}px;align-items:center;flex:1;min-width:0;padding-left:{metric('rowIconInset')}px;gap:10px;"
-    left = box(symbol,f"opacity:{metric('unloadedOpacity') if faded else 1}",name="Status icon")+box(title,column+"min-width:0;flex:1;gap:2px;"+("color:var(--quiet)" if faded else ""),name="Title and detail")
-    body = control(label,target,left,style,reason="No additional page drawn")+extra
-    return box(box(body,f"height:{FILL}px;width:100%;align-items:center;padding-right:8px;background:{bg};border-radius:{R}px;box-shadow:{shadow}",name="Row fill"),f"margin:0 8px 0 {8+16*depth}px;height:{PITCH}px;align-items:center",name=label+" row")
 
 def split(s):
     triple = s in ["Triple","Middle","Third"]
@@ -384,19 +279,19 @@ def pins(s):
     if s in ["PinHover","OffHover"]:
         extra=control("Archive Tab" if off else "Close Tab","Removed" if off else "Unloaded",icon("Stop" if off else "Close"),center+"width:28px;height:28px;border-radius:4px")
     detail = {"Hint":"Double-click to rename","Away":"delta.test"}.get(s,"")
-    content = "" if s=="Removed" else row("Field log","PinRename" if s=="Hint" else "PinHover",badge(3),selected=s in ["Kept","Away","Hint","PinRename","PinHover"],fill="over" if extra else "",detail=detail,faded=off,extra=extra,edit=s=="PinRename")
+    content = "" if s=="Removed" else row(control, "Field log","PinRename" if s=="Hint" else "PinHover",badge(3),selected=s in ["Kept","Away","Hint","PinRename","PinHover"],fill="over" if extra else "",detail=detail,faded=off,extra=extra,edit=s=="PinRename")
     if s=="Kept":
         return content
     opened = s in ["Nested","Child","EmptyFolder"]
     folderTarget = {"Folder":"FolderPress","FolderHover":"FolderPress","Child":"Retained","Retained":"Child","Nested":"Folder","FolderRename":"Folder","EmptyFolder":"Folder"}.get(s,"Nested")
-    content+=row("Surveys",folderTarget,icon("Open" if opened else "Folder"),fill={"FolderHover":"over","FolderPress":"press"}.get(s,""),edit=s=="FolderRename")
+    content+=row(control, "Surveys",folderTarget,icon("Open" if opened else "Folder"),fill={"FolderHover":"over","FolderPress":"press"}.get(s,""),edit=s=="FolderRename")
     if s=="EmptyFolder":
         content+=box("No tabs",f"height:{metric('noTabsRowHeight')}px;font-size:{metric('secondaryFontSize')}px;padding-left:34px;align-items:center;color:var(--quiet)")
     if s in ["Nested","Child","Retained"]:
-        content+=row("Winter",None,icon("Open"),depth=1)+row("Transects",None,icon("Open"),depth=2)
-        content+=row("Dune map","Child" if s=="Nested" else None,badge(2),depth=3,selected=s in ["Child","Retained"],fill="over")
+        content+=row(control, "Winter",None,icon("Open"),depth=1)+row(control, "Transects",None,icon("Open"),depth=2)
+        content+=row(control, "Dune map","Child" if s=="Nested" else None,badge(2),depth=3,selected=s in ["Child","Retained"],fill="over")
     if s=="NewFolder":
-        content+=row("Untitled",None,icon("Folder"),edit=True)
+        content+=row(control, "Untitled",None,icon("Folder"),edit=True)
     return content
 
 def today(s):
@@ -418,20 +313,20 @@ def today(s):
     if s in ["Audio","Muted","Media","Paused","Quiet","Source"]:
         muted=s in ["Muted","Quiet"]
         speaker=control("Unmute" if muted else "Mute","Audio" if muted else "Muted",icon("Muted" if muted else "Audio"),center+"width:24px;height:24px")
-        body+=row("Ocean radio",None,badge(1),extra=speaker,selected=s in ["Audio","Muted","Source"])
+        body+=row(control, "Ocean radio",None,badge(1),extra=speaker,selected=s in ["Audio","Muted","Source"])
     if s in ["Today","ClearPress","ClearHover","ClearFocus","Restored","NewHover","NewFocus","NewPress"]:
-        return body+row("Tide times","Selected",badge(1),faded=s=="Restored")+row("Bay map","Read",badge(0),faded=s=="Restored")
+        return body+row(control, "Tide times","Selected",badge(1),faded=s=="Restored")+row(control, "Bay map","Read",badge(0),faded=s=="Restored")
     extra=""
     if s in ["Hover","Pressed","Selected","CloseKey"]:
         extra=control("Archive Tab","Archived",icon("Stop"),center+"width:28px;height:28px;border-radius:4px;"+("background:var(--press)" if s=="CloseKey" else ""))
     if s!="Archived":
         symbol=icon("Warning") if s=="Crashed" else icon("Loading") if s in ["Loading","Retry"] or state in ["HomeLoading","MinLoading","W199Loading"] else badge(1)
-        body+=row("Tide times",{"Hover":"Pressed","Crashed":None,"Rows":"Hover"}.get(s,"Selected"),symbol,selected=s not in ["Hover","Rows","Pressed","Audio","Muted","Source","Child","Retained","PinHover","Away","Hint","PinRename","TileRead","TileLoading","Read","History"],fill={"Hover":"over","Pressed":"press"}.get(s,""),extra=extra,faded=s=="Crashed")
+        body+=row(control, "Tide times",{"Hover":"Pressed","Crashed":None,"Rows":"Hover"}.get(s,"Selected"),symbol,selected=s not in ["Hover","Rows","Pressed","Audio","Muted","Source","Child","Retained","PinHover","Away","Hint","PinRename","TileRead","TileLoading","Read","History"],fill={"Hover":"over","Pressed":"press"}.get(s,""),extra=extra,faded=s=="Crashed")
     unread=s in ["Rows","Hover","Pressed","Selected","CloseKey","Home","Wide","Dark","Min","W178","Max","W199","W200","W231","W232","PinHover","Unloaded","Removed","OffHover","PinRename"]
     dot = box("",f"width:{metric('unreadDotSize')}px;height:{metric('unreadDotSize')}px;margin-right:8px;background:var(--ink);border-radius:50%",name="Unread") if unread else ""
-    body+=row("Bay map","Read",badge(0),selected=s in ["Read","History","Archived"],extra=dot)
+    body+=row(control, "Bay map","Read",badge(0),selected=s in ["Read","History","Archived"],extra=dot)
     if s in ["Rows","Hover","Pressed","Wide","Dark","Home","Min","W178","Selected","CloseKey","Archived","Read","Max","W199","W200","W231","W232","PinHover","Unloaded","Removed","OffHover","PinRename","Hint"]:
-        body+=row("Water survey","Split",badge(2),selected=s in ["Rows","Hover","Pressed"])
+        body+=row(control, "Water survey","Split",badge(2),selected=s in ["Rows","Hover","Pressed"])
     return body
 
 def dock(s,w):
@@ -528,22 +423,6 @@ def page_sample(host,s):
         content+=box("South pier · 07:42 · 3.8 m","margin-top:12px;font-size:13px")
     return box(content,column+"padding:52px 24px 0;opacity:.78;white-space:nowrap")+chart
 
-LIGHT = "#d6dde0"
-LABEL = ("#1d1d1f", "#ebebeb")
-QUIET = ("#435158", "#c3beca")
-FIELD = ("rgba(255,255,255,0.55)", "rgba(255,255,255,0.1)")
-TILES = ("rgba(0,0,0,0.08)", "rgba(255,255,255,0.08)")
-PRESS = "rgba(0,0,0,0.18)"
-
-def appearance(s):
-    dark=s in ["Dark","DenseDark","SplitDark"]
-    rgb="255,255,255" if dark else "0,0,0"
-    theme="Dark" if dark else "Light"
-    bg=DARK if dark else LIGHT
-    selected=f"rgba(255,255,255,{metric('rowSelectedFillAlphaDark')})" if dark else "#fff"
-    shadow="none" if dark else "0 1px 2px rgba(0,0,0,.08)"
-    return f"--panel:{bg};background:{bg};color:{LABEL[dark]};--quiet:{QUIET[dark]};--ink:{TEAL};--field:{FIELD[dark]};--tile:{TILES[dark]};--selected:{selected};--shadow:{shadow};--over:rgba({rgb},{metric('rowHoverFillAlpha'+theme)});--press:rgba({rgb},{metric('rowPressedFillAlpha'+theme)});--ring:#488dda;"
-
 def address(s):
     host="tide.test"
     for url,ids in [("", "Empty HiddenEmpty Other HiddenPins Cleared Today NewHover NewPress NewFocus Restored ClearPress ClearHover ClearFocus Globe"),("bay.test","Split Triple Read History Archived SplitDark"),("reef.test","Right Middle"),("port.test","Third"),("log.test","PinHover Kept Hint PinRename"),("delta.test","Away"),("atlas.test","TileLoading TileRead"),("radio.test","Audio Muted Source"),("dune.test","Child Retained"),("water.test","Rows Hover Pressed"),("data:","Data")]:
@@ -566,8 +445,8 @@ def render(state, group):
     global locked
     s=menus.get(state,loading_base.get(state,state))
     w=widths.get(s,240)
-    dark=s in ["Dark","DenseDark","SplitDark"]
-    style=appearance(s)
+    dark=s in DARK_SCREENS
+    style=appearance(dark)
     host=address(s)
     locked=state in menus or state in auto
     content=header(s,w,host)+favorites(s,w)+space(s)+pins(s)+today(s)
@@ -623,34 +502,8 @@ for menu,source in menus.items():
 
 m.set_tokens(
     intro="Ararat AppKit values in points. SidebarMetrics and mock-values.json supply the mapped values. SQ-3 sets the grid and SQ-11 keeps the 16 pt disclosure. Label colours approximate the system appearance.",
-    color=[
-        ("Accent",TEAL,"SpaceAccent.teal fallback · unread and Library"),
-        ("Dark panel",DARK,"SidebarPanelView.defaultDarkBackground"),
-        ("Light panel",LIGHT,"Sample light Look"),
-        ("Label light",LABEL[0],"Primary text on light"),
-        ("Label dark",LABEL[1],"Primary text on dark"),
-        ("Quiet light",QUIET[0],"Secondary text on light"),
-        ("Quiet dark",QUIET[1],"Secondary text on dark"),
-        ("Field light",FIELD[0],"URL and active space"),
-        ("Field dark",FIELD[1],"URL and active space"),
-        ("Tile light",TILES[0],"All tile states and header hover"),
-        ("Tile dark",TILES[1],"All tile states and dark row hover"),
-        ("Header press",PRESS,"Pressed page command"),
-        ("Selected light","#ffffff","Selected row or pane"),
-        ("Selected dark",f"rgba(255,255,255,{metric('rowSelectedFillAlphaDark')})","Selected or pressed row in dark"),
-        ("Hover light",f"rgba(0,0,0,{metric('rowHoverFillAlphaLight')})","Row hover"),
-        ("Press light",f"rgba(0,0,0,{metric('rowPressedFillAlphaLight')})","Row press"),
-    ],
-    type=[("Dock","15 pt regular / bold"),("Space name","14 pt medium"),("Tab title","14 pt regular"),
-          ("URL host","13 pt regular"),("Split title",f"{metric('splitSegmentTitleSize'):g} pt regular"),("Media heading","12 pt medium"),
-          ("Empty folder",f"{metric('secondaryFontSize'):g} pt regular"),("Clear","11 pt medium"),
-          ("Tile initial","11 pt semibold"),("Away host","11 pt regular"),("Rename hint","10 pt regular")],
-    spacing=[(metric("splitSegmentGap"),"Split gap"),(4,"More trailing"),(GAP,"Tile gap"),(GAP,"Sidebar inset"),
-             (metric("rowIconInset"),"Row icon inset"),(12,"Header top"),(16,"Folder indent"),
-             (CHEVRON,"Disclosure size"),(FILL,"Row fill height"),(PITCH,"Row pitch"),(TILE,"Tile height")],
-    radius=[(0,"Docked panel"),(HEADER_RADIUS,"Header button"),(metric("splitSegmentRadius"),"Inner split"),
-            (4,"Row close"),(5,"Tile glyph"),(6,"Dock cell"),(6,"Clear button"),(8,"Media card"),
-            (R,"URL field"),(R,"Tile"),(R,"Row and outer split")])
+    **TOKENS,
+)
 
 def sheet(title, intro, states, draw, height):
     global state
@@ -660,7 +513,7 @@ def sheet(title, intro, states, draw, height):
         w=widths.get(s,240)
         part=draw(s,w)
         caption=titles[state]+f" · {w} pt"
-        sample=box(part,column+appearance(s)+f"width:{w}px;justify-content:center;min-height:64px;padding:10px 0","proto",title)
+        sample=box(part,column+appearance(s in DARK_SCREENS)+f"width:{w}px;justify-content:center;min-height:64px;padding:10px 0","proto",title)
         cells+=box(box(caption,"font-size:13px;font-weight:500")+sample,column+"gap:8px")
     heading=box(title,"font-size:24px;font-weight:650")+box(intro,"max-width:76ch;font-size:15px;line-height:1.45")
     root=box(heading+box(cells,"flex-wrap:wrap;align-items:start;gap:24px"),column+f"gap:16px;padding:16px;width:{m.pw}px;box-sizing:border-box;font-family:{FONT};color:#182a2e")

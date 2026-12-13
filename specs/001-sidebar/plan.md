@@ -14,6 +14,8 @@ The macOS 15+ desktop app uses Swift 6 tools, AppKit and a Rust workspace backed
 
 [Research](research.md) resolves the layout differences. The [data model](data-model.md) and [UI contract](contracts/sidebar.md) connect workspace edits to visible states. Run the [quickstart](quickstart.md) against [the mock](mock/index.html#Home).
 
+[mock_tokens.py](../mock_tokens.py) reads Swift and `mock-values.json` and defines the shared tokens. [mock_components.py](../mock_components.py) draws rows, tiles and header buttons. [gen.py](mock/gen.py) supplies sidebar states, transitions and component sheets.
+
 For a later app change, use one width rule in `macos/Sources/AraratUI/SidebarDrag.swift` for insertion and all `SidebarView.swift` layout calls. Test partial rows and the 228 pt boundary together.
 
 ## Constitution check
