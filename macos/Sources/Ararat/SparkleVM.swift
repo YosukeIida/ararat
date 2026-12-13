@@ -95,7 +95,7 @@ enum SparkleVM {
                 timer.invalidate()
                 log("blocked \(previous)")
                 trace("blocked \(phase)")
-                record("failed")
+                record(phase == .recovering ? "timed-out" : "failed")
                 return
             }
             var state = "\(phase) hostSame=\(runtime.host === host) live=\(page?.liveId ?? "-") ready=\(ready) armed=\(armed) modal=\(modal != nil) pending=\(runtime.quitConfirmation.isPending) trying=\(trying) closing=\(closing)"

@@ -877,6 +877,28 @@ Collect the printed guest directory's logs before running
 `mode=invalid`. Sparkle must reject the altered feed signature before requesting
 the ZIP. Build 1000 must remain installed.
 
+For `stay` and `leave`, exit 3 means **inconclusive**. Build 1000 timed out
+recovering at `active` or `frontmost` with UserNotificationCenter in front.
+The runner must also time out, with a matching `timed-out` marker and
+both the server and build 1000 still running. A `failed` marker takes
+precedence even if the deadline has passed.
+Keep the nonzero status. Collect `alert-before.log`, `alert-launch.log`,
+`alert-blocked.log` and `blocked.log` alongside the run logs.
+The observer reads window metadata and uses Accessibility only if already
+trusted. Only the exact English Preview Local Network question from the same
+foreground PID identifies that prompt. If `ax=false` and the window title
+does not identify the prompt, keep `prompt=unknown` and check the wording
+against the guest VNC frame. Collect info-level logs separately with a live
+stream started before launch. Those entries can expire before the timeout.
+
+While the dialog is visible, before stopping the clone, set `CUA_VNC_SERVER`
+and `CUA_VNC_PASSWORD` from that clone’s `lume ls` entry. Use only its local
+VNC endpoint (`127.0.0.1:PORT`). Skip permission setup. From another host
+terminal run `cua-driver permissions vnc shot ".scratch/$unit-$(date -u +%Y%m%dT%H%M%SZ).png"`
+with the same `unit`. Record the question, explanation and button labels
+verbatim with the guest OS, mode and PID. Keep unavailable text unknown.
+Do not click, dismiss, grant permissions or retry in that clone.
+
 To test Cmd+Q after cancelling Sparkle's quit request, repeat the second
 block with `mode=stay` on a fresh clone. Transfer the same `$guest` directory.
 Build 1000 loads `http://127.0.0.1:8765/stay` and arms beforeunload before
@@ -884,7 +906,7 @@ requesting the signed 1001 update's restart. The fixture clicks **Stay**,
 waits for the same tab and PID to recover, then sends one synthetic Cmd+Q.
 
 On both guest OS versions, collect `events`, `started-1000`, `relaunch`,
-`observed` or `failed`, `http.log`, `browser.log` and `lifecycle.log` from
+`observed`, `timed-out` or `failed`, `http.log`, `browser.log` and `lifecycle.log` from
 the printed guest path before stopping the clone. Shutdown can terminate
 helpers and add errors to `browser.log`. The probe logs changes in modal
 and quit state there for up to 150 seconds. The runner waits up to 160

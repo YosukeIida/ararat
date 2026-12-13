@@ -17,6 +17,10 @@ printf "Preparing %s\n" "$work" >&2
 trap 'rm -f -- "$work/private-key"' EXIT
 guest="$work/guest"
 mkdir -p "$guest/feed"
+sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
+/usr/bin/xcrun --sdk macosx swiftc -sdk "$sdk" -parse-as-library -target arm64-apple-macos26.0 -D ARARAT_SPARKLE_VM \
+  "$scripts/vm-local-network-helper.swift" -o "$guest/update-alert"
+"$guest/update-alert" --self-test
 export ARARAT_DOWNLOAD_URL_PREFIX=http://localhost:8765/
 export ARARAT_PREVIEW_FEED_URL="${ARARAT_DOWNLOAD_URL_PREFIX}appcast.xml"
 ARARAT_ED_PUBLIC_KEY="$(swift - "$work/private-key" <<'SWIFT'

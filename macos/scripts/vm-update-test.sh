@@ -37,11 +37,37 @@ if [[ $mode == stay || $mode == leave ]]; then
   }
   trap '[[ -s "$scratch/lifecycle.log" ]] || capture_lifecycle || true; echo "Could not reproduce Stay sequence. Inspect $scratch" >&2; cat "$scratch/events" >&2 2>/dev/null || true' ERR
 fi
+observe_alert() {
+  [[ $mode == stay || $mode == leave ]] || return 0
+  {
+    date -u '+%Y-%m-%dT%H:%M:%SZ'
+    /bin/ps -axo pid,lstart,comm | grep -E '(/| )UserNotificationCenter$' || true
+    "$scripts/update-alert" || echo "observer unavailable"
+  } > "$scratch/alert-$1.log" 2>&1
+}
+stage_healthy() {
+  [[ ! -e "$scratch/failed" ]] && kill -0 "$server" 2>/dev/null
+}
 await_stage() {
   local deadline=$((SECONDS + $1)) stage=$2
   shift 2
   until "$@"; do
-    if (( SECONDS >= deadline )) || ! kill -0 "$server" 2>/dev/null || [[ -e "$scratch/failed" ]]; then
+    if (( SECONDS >= deadline )) || ! stage_healthy; then
+      if (( SECONDS >= deadline )) && stage_healthy && [[ $stage == observation || $stage == manual-exit ]] &&
+         [[ -f "$scratch/timed-out" ]] &&
+         cmp -s "$scratch/started-1000" "$scratch/timed-out"; then
+        observe_alert blocked
+        local result=0 message
+        message=$(/usr/bin/ruby "$scripts/vm-update-stay.rb" "$scratch" blocked "$old") || result=$?
+        if [[ $result == 3 ]]; then
+          capture_lifecycle || true
+          if stage_healthy && kill -0 "$old" 2>/dev/null; then
+            printf '%s\n' "$message" > "$scratch/blocked.log"
+            cat "$scratch/blocked.log" "$scratch/alert-blocked.log" >&2
+            exit 3
+          fi
+        fi
+      fi
       echo "Failed waiting for $stage in $scratch" >&2
       tail -n 30 "$log" "$scratch/browser.log" >&2 || true
       return 1
@@ -52,11 +78,13 @@ await_stage() {
 }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 await_stage 10 listener grep -qx listening "$log"
+observe_alert before
 "$app/Contents/MacOS/Ararat" --use-mock-keychain --user-data-dir="$scratch/profile" \
   --ararat-db="$scratch/workspace.sqlite" > "$scratch/browser.log" 2>&1 &
 old=$!
 await_stage 60 startup test -f "$scratch/started-1000"
 [[ $(<"$scratch/started-1000") == "1000 $old $app" ]]
+observe_alert launch
 await_stage 60 appcast grep -qx 'sent /appcast.xml' "$log"
 if [[ $mode == invalid ]]; then
   await_stage 60 rejection test -f "$scratch/invalid-signature"

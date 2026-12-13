@@ -38,6 +38,27 @@ Dir.mktmpdir do |feed|
 end
 
 require_relative "vm-update-stay"
+blocked = "time pid=1077 blocked recovering active=false front=com.apple.UserNotificationCenter frontPID=1171 gate=active"
+known = "UserNotificationCenter pid=1171 prompt=preview-local-network"
+unknown = "UserNotificationCenter pid=1171 prompt=unknown"
+raise unless blocked_alert([blocked], [known], "1077") == known
+raise unless blocked_alert([blocked], [], "1077") == unknown
+raise unless blocked_alert([blocked], [known.sub("1171", "1111")], "1077") == unknown
+raise unless blocked_alert([blocked.sub("gate=active", "gate=frontmost")], [unknown], "1077") == unknown
+raise if blocked_alert([blocked.sub("gate=active", "gate=warn")], [known], "1077")
+raise if blocked_alert([blocked.sub("UserNotificationCenter", "finder")], [known], "1077")
+raise if blocked_alert([blocked], [known], "1078")
+raise if blocked_alert([blocked.sub("blocked ", "")], [known], "1077")
+
+Dir.mktmpdir do |root|
+  File.write(File.join(root, "browser.log"), blocked)
+  [known, unknown].each do |alert|
+    File.write(File.join(root, "alert-blocked.log"), alert)
+    system(RbConfig.ruby, File.join(__dir__, "vm-update-stay.rb"), root, "blocked", "1077", out: File::NULL)
+    raise unless $?.exitstatus == 3
+  end
+end
+
 prefix = ["armed", "will-relaunch", "quit local sparkle", "stay", "survived", "cmd-q", "cmd-q chromium flash didSend"]
 shown = prefix + ["quit local user", "dispatched", "panel", "cancelled", "alive"]
 bypassed = prefix + ["quit local sparkle", "dispatched", "stay", "alive"]

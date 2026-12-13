@@ -521,6 +521,21 @@ Sparkle が同じパスで 1001 を別の PID で起動することを確認す�
 2 番目の手順を `mode=invalid` で繰り返す．Sparkle が署名を改変したフィードを拒否し，
 ZIP を要求せずに 1000 が残ることを確認する．
 
+`stay`と`leave`の終了コード3は**判定不能**を表す．
+UserNotificationCenterが前面にあり，1000が復帰時の`active`か`frontmost`で時間切れになった場合に返す．
+ランナーも時間切れになり，`timed-out`が`started-1000`と一致し，サーバーと1000がともに稼働中であることを条件とする．
+`failed`があれば時間切れの後でも不合格とする．
+終了コードを保持し，通常のログと一緒に`alert-before.log`，`alert-launch.log`，`alert-blocked.log`，`blocked.log`を回収する．
+検査用ヘルパーはウィンドウ情報を読み，既に許可がある場合だけアクセシビリティの情報も読む．
+前面にあった同じPIDから取得した文面がPreviewのLocal Networkの英文と一致した場合に限り，確認の種類を記録する．
+`ax=false`でウィンドウの題からも判別できない場合，`prompt=unknown`のままゲストのVNC画面と照合する．
+infoレベルのログは時間切れまでに消えることがあるため，別途，起動前からストリームで採取する．
+
+確認が表示されている間に，ホストの別端末で同じ`unit`を指定する．権限設定の手順は実行せず，`lume ls`にある対象クローンの値を`CUA_VNC_SERVER=127.0.0.1:PORT`と`CUA_VNC_PASSWORD`に設定する．
+`cua-driver permissions vnc shot ".scratch/$unit-$(date -u +%Y%m%dT%H%M%SZ).png"`でゲスト画面を保存し，
+ゲストOS，モード，PIDとともに質問，説明，ボタンの表示を原文のまま記録する．読めない箇所は不明とする．
+ボタンの操作，確認を閉じる操作，権限の変更，同じクローンでの再試行は行わない．
+
 Sparkleからの終了要求を取り消した後の⌘Qを調べるには，新しいクローンで
 2番目の手順を`mode=stay`に変えて実行する．転送元は同じ`$guest`である．
 1000は`http://127.0.0.1:8765/stay`でbeforeunloadを有効にしてから，
@@ -528,7 +543,7 @@ Sparkleからの終了要求を取り消した後の⌘Qを調べるには，新
 同じPIDとタブで終了処理が解除された後に，合成した⌘Qを1回送る．
 
 両OSでクローンを停止する前に，ゲストが表示したディレクトリから`events`，`started-1000`，
-`relaunch`，`observed`または`failed`，`http.log`，`browser.log`，`lifecycle.log`を回収する．
+`relaunch`，`observed`，`timed-out`，`failed`，`http.log`，`browser.log`，`lifecycle.log`のうち生成されたものを回収する．
 VMの停止時にヘルパーが終了し，`browser.log`にエラーが残る場合がある．
 検査版はモーダル表示と終了処理の状態変化を最長150秒間，同じログに記録する．
 ランナーは再起動予告から最長160秒間待つ．

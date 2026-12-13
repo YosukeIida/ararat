@@ -1,5 +1,14 @@
 require "time"
 
+def blocked_alert(browser, snapshot, pid)
+  blocked = browser.reverse.find { |line| line.include?(" pid=#{pid} blocked recovering ") }
+  return unless blocked && blocked.match?(/ gate=(active|frontmost)\z/)
+  owner = blocked[/ front=com\.apple\.UserNotificationCenter frontPID=([1-9]\d*) /, 1]
+  return unless owner
+  evidence = snapshot.find { |line| line == "UserNotificationCenter pid=#{owner} prompt=preview-local-network" }
+  evidence || "UserNotificationCenter pid=#{owner} prompt=unknown"
+end
+
 def stay_result(events, lifecycle, mode, pid)
   pids = lifecycle.grep(/\[net\.iodine2\.ararat:lifecycle\]/).map { |line| line[/Ararat\[(\d+):/, 1] }.uniq
   return unless pid.to_s.match?(/\A[1-9]\d*\z/) && pids == [pid] && %w[stay leave].include?(mode)
@@ -58,6 +67,13 @@ end
 
 if $PROGRAM_NAME == __FILE__
   root, mode, pid = ARGV
+  if mode == "blocked"
+    browser = File.readlines(File.join(root, "browser.log"), chomp: true)
+    snapshot = File.readlines(File.join(root, "alert-blocked.log"), chomp: true)
+    alert = blocked_alert(browser, snapshot, pid) or exit 1
+    puts "Inconclusive: foreground blocked by #{alert}. Save the guest VNC frame before stopping the VM."
+    exit 3
+  end
   events = File.readlines(File.join(root, "events"), chomp: true)
   puts events
   lifecycle = File.readlines(File.join(root, "lifecycle.log"), chomp: true)
