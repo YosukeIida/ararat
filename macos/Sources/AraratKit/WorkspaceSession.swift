@@ -7,6 +7,7 @@ public final class WorkspaceSession: @unchecked Sendable {
         init(_ value: EngineAdapter) { self.value = value }
     }
     public let queue = DispatchQueue(label: "Ararat.workspace")
+    @MainActor lazy var downloadResults = DownloadResults()
     public var store: WorkspaceStore?
     private let syncQueue = DispatchQueue(label: "Ararat.sync")
     private var syncPlatform: SyncPlatformAdapter?

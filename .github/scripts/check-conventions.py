@@ -17,7 +17,7 @@ errors = []
 
 UNTRANSLATED = re.compile(
     r"docs/HANDOVER\.md|docs/reviews/.*-codex\.md"
-    r"|\.specify/.*|\.(agents|claude)/skills/speckit-[^/]+/.*"
+    r"|\.specify/.*|\.(agents|claude)/skills/speckit-[^/]+/.*|backlog/.*"
 )
 for name in files:
     if name.endswith(".md") and not name.endswith(".ja.md") and not UNTRANSLATED.fullmatch(name):

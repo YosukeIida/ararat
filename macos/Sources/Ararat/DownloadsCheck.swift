@@ -55,8 +55,8 @@ final class DownloadsCheck {
     guard !settings.isEmpty else { return nil }
     return settings["directory"] as? String == directory && settings["prompt"] as? Bool == false
   }
-  static let common = ["pause", "paused_bytes_stopped", "paused_ring", "paused_resume", "paused_completion", "search_name", "search_url", "search_empty", "clear_shown_scope", "clear_shown_keeps_hidden", "clear_keeps_running", "clear_files_intact", "private_clear_isolated", "drag_popover", "drag_page", "seed", "empty_click_archive", "started", "ring_running", "running_actions_safe", "click_list", "popover_first", "popover_row_stable", "hover_list", "library_downloads_page", "popover_cancel_button", "library_back_arrow", "popover_remove_button", "cancel", "remove_done", "completion", "completion_ring_cleared", "resume_available", "resume", "profile_isolation", "profile_return", "private_standard", "private_custom", "private_list_live", "private_close_regular_intact"]
-  static let screenNames = ["capture_ring", "capture_popover", "capture_complete", "capture_library", "capture_library_multirow", "capture_flight", "popover_inside_above", "popover_readable", "popover_content", "popover_rows_layout", "page_actions_fit", "page_rows_layout"]
+  static let common = ["pause", "paused_bytes_stopped", "paused_ring", "paused_resume", "paused_completion", "search_name", "search_url", "search_empty", "clear_shown_scope", "clear_shown_keeps_hidden", "clear_keeps_running", "clear_files_intact", "private_clear_isolated", "drag_popover", "drag_page", "seed", "empty_click_archive", "started", "ring_running", "running_actions_safe", "click_list", "popover_first", "popover_row_stable", "hover_list", "library_downloads_page", "popover_cancel_button", "library_back_arrow", "popover_remove_button", "cancel", "remove_done", "completion", "completion_mark", "failure_mark", "completion_ring_cleared", "resume_available", "resume", "profile_isolation", "profile_return", "private_standard", "private_custom", "private_list_live", "private_close_regular_intact"]
+  static let screenNames = ["capture_completion_mark", "capture_failure_mark", "capture_ring", "capture_popover", "capture_complete", "capture_library", "capture_library_multirow", "capture_flight", "popover_inside_above", "popover_readable", "popover_content", "popover_rows_layout", "page_actions_fit", "page_rows_layout"]
   func names(screen: Bool) -> [String] { Self.common + (screen ? Self.screenNames : []) }
   func diagnostics(screen: Bool) -> [String: Any] {
     let names = names(screen: screen)
@@ -249,6 +249,8 @@ extension Runtime {
       check.completeID = itemID(item)
       check.completedDirectory = check.directory
       check.mark("completion")
+      check.mark("completion_mark", state["result_dot"] as? Bool == true && state["ring_visible"] as? Bool == true)
+      if screen { check.mark("capture_completion_mark", capture("completion-mark", window: window)) }
       sidebar.downloadsCheckHover()
       browserCheckPhase = 101
     case 101:
@@ -269,7 +271,7 @@ extension Runtime {
       check.mark("search_empty", (sidebar.downloadsCheckState()["page_ids"] as? [String])?.isEmpty == true)
       sidebar.downloadsCheckSearch("")
       sidebar.setLibraryOpen(false)
-      check.mark("completion_ring_cleared", state["progress"] as? String == "none" && state["ring_visible"] as? Bool == false)
+      check.mark("completion_ring_cleared", state["progress"] as? String == "none" && state["ring_visible"] as? Bool == false && state["result_dot"] as? Bool == false)
       start("resume-download")
       browserCheckPhase = 11
     case 11:
@@ -277,6 +279,8 @@ extension Runtime {
       guard number(item, "state") == 3, actions(item).contains("resume") else { wait("resumable interrupted download"); return }
       check.resumeID = itemID(item)
       check.mark("resume_available")
+      check.mark("failure_mark", state["result_dot"] as? Bool == true && state["ring_visible"] as? Bool == false)
+      if screen { check.mark("capture_failure_mark", capture("failure-mark", window: window)) }
       guard let fixture = promptFixture else { fail("fixture disappeared"); return }
       browserCheckPhase = 111
       fixture.allowDownloadResume { [weak self, weak host] in
@@ -296,7 +300,7 @@ extension Runtime {
       wait("fixture enabling manual resume")
     case 13:
       guard snapshot.shownSpaceId == "named", host.profileDirectory() == "Profile 1", host.hasBrowser() else { wait("named profile"); return }
-      check.mark("profile_isolation", items.isEmpty)
+      check.mark("profile_isolation", items.isEmpty && state["result_dot"] as? Bool == false)
       switchWorkspaceSpace("default")
       browserCheckPhase = 14
     case 14, 142:
@@ -305,7 +309,7 @@ extension Runtime {
             let resumed = items.first(where: { itemID($0) == check.resumeID }) else { wait("return to original profile"); return }
       if browserCheckPhase == 14 {
         guard !screen || (number(complete, "state") == 1 && number(resumed, "state") == 1) else { wait("two completed downloads"); return }
-        check.mark("profile_return")
+        check.mark("profile_return", state["result_dot"] as? Bool == true && state["ring_visible"] as? Bool == true)
         if screen {
           browserCheckPhase = 141
           sidebar.setLibraryOpen(true)
