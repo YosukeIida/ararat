@@ -40,7 +40,7 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`. Rerun Little Window on `develop` in fresh `ararat-base` clones, then remove this entry.
 - `OnClosingAllBrowsers(false)` is a broadcast (multi-window); the quit-with-apps path never resets
   `closing_all_` (U10/U11).
-- Verify that the AppKit traffic lights stay hidden after resizing and entering full screen.
+- Run `screen-fullscreen` to verify that the AppKit traffic lights appear in browser fullscreen and stay hidden in a normal window, including after resizing and after each fullscreen exit.
 - Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured);
   a focused tile loses focus when the column count changes.
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).

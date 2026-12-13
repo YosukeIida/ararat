@@ -575,6 +575,27 @@ Both windows must stay above TextEdit. Inspect `details` for the window
 numbers in front-to-back order. Check that TextEdit exits and the temporary
 `little-window-*.txt` file is gone after the run.
 
+## Fullscreen window buttons
+
+Run `--ararat-check=fullscreen` and `--ararat-screen=fullscreen` separately in
+the guest console with fresh profiles and databases. The first check simulates
+fullscreen. The screen check uses AppKit and requires an unlocked display.
+
+In the screen result, check `close`, `minimize`, and `zoom` in each record.
+All three must be present and have `alphaValue` equal to 1.
+
+| Record | Expected state of all three AppKit buttons |
+| --- | --- |
+| `lights_normal` | Hidden before entering fullscreen |
+| `lights_escape` | Hidden after Esc exits page fullscreen |
+| `lights_resized`, `lights_restored` | Hidden after the width changes and after the original frame returns |
+| `lights_browser` | Visible in browser fullscreen with the sidebar buttons hidden |
+| `lights_shortcut` | Hidden after ⌃⌘F exits browser fullscreen |
+| `lights_green`, `lights_docked` | Hidden after the green button exits page fullscreen and when the sidebar is docked |
+
+On timeout, look under `completed`. Compare `width` before and after the
+`setFrame` call. This check does not drag the window edge.
+
 ## Tab focus
 
 `screen-keyboard` checks that the successor tab's renderer gains focus after

@@ -1360,6 +1360,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var fullscreenMenuDispatch: [String: Any] = [:]
   var fullscreenPhase4Observed = false
   var fullscreenParityCapturing = false
+  var restoreFullscreenCheck: (() -> Void)?
 
   func recordFullscreenFocus(_ event: String, window: NSWindow) {
     guard fullscreenFocusTrace.count < 64 else { fullscreenFocusTraceDropped += 1; return }
@@ -10262,10 +10263,50 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   }
 
   func fullscreenScreenTick(_ host: any ARWindowHostAPI, tabs: [any ARTabAPI], state: [String: Any]) {
-    guard !fullscreenParityCapturing else { return }
+    if browserCheckPhase == 0 {
+      guard let row = sliceRows.first, let url = row.url else { return }
+      browserCheckSeedID = row.id
+      adapter?.select(id: row.id, url: url)
+      browserCheckPhase = 1
+      return
+    }
+    guard !fullscreenParityCapturing, let full = state["window"] as? Bool,
+          let page = state["tab"] as? Bool, state["transitioning"] as? Bool == false else { return }
     let window = host.window()
-    let full = state["window"] as? Bool == true
-    let page = state["tab"] as? Bool == true
+    let windowed = !full && !page && state["browser"] as? Bool == false
+      && !window.styleMask.contains(.fullScreen)
+      && container?.windowFullscreen == false && container?.pageFullscreen == false
+      && container?.sidebarAnimating == false
+    let exited = windowed && fullscreenExitGate.ready(transitioning: state["transitioning"] as? Bool)
+    func lights(_ stage: String, fullscreen: Bool = false) -> Bool {
+      guard let container, container.window === window, !container.sidebarAnimating else { return false }
+      var details: [String: Any] = ["sidebar": container.sidebarState,
+        "sidebar_hidden": container.sidebarLightsHidden, "width": window.frame.width]
+      let valid = FullscreenLights.check(window, fullscreen: fullscreen, details: &details)
+      fullscreenResults["lights_\(stage)"] = details
+      return valid && container.hasSidebarLights
+        && container.sidebarLightsHidden == (fullscreen || container.sidebarState == "hidden")
+    }
+    func resize() -> Bool {
+      func positions() -> [NSRect] {
+        guard let group = container?.sidebarCloseButton?.superview else { return [] }
+        return group.subviews.compactMap { view in
+          guard let button = view as? NSButton, button.window === window else { return nil }
+          return button.convert(button.bounds, to: nil)
+        }
+      }
+      let original = window.frame
+      let before = positions()
+      guard before.count == 3 else { return false }
+      var target = original
+      target.size.width += original.width - window.minSize.width >= 32 ? -32 : 32
+      window.setFrame(target, display: true)
+      window.layoutIfNeeded()
+      let valid = lights("resized") && window.frame.width != original.width && positions() == before
+      window.setFrame(original, display: true)
+      window.layoutIfNeeded()
+      return lights("restored") && valid && window.frame == original && positions() == before
+    }
     func sendKey(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = []) {
       for type in [NSEvent.EventType.keyDown, .keyUp] {
         if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
@@ -10297,16 +10338,20 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       fullscreenResults["\(name)_screenshot"] = promptScreenScreenshot(window, name: "fullscreen-\(name)", withoutShadow: true)
     }
     switch browserCheckPhase {
-    case 0:
-      guard let row = sliceRows.first, let url = row.url else { return }
-      browserCheckSeedID = row.id
-      adapter?.select(id: row.id, url: url)
-      browserCheckPhase = 1
     case 1:
       guard sliceActive == browserCheckSeedID, let tab = tabs.first, !tab.isLoading, tab.navigationCount > 0 else { return }
       guard CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow) else { return }
       tab.focusCheckPage()
       guard state["view_focused"] as? Bool == true else { return }
+      guard windowed, lights("normal"), let container else { return }
+      let appearance = window.appearance
+      let presentation = container.savedPresentation
+      let pointer = NSEvent.mouseLocation
+      restoreFullscreenCheck = {
+        window.appearance = appearance
+        container.restorePresentation(presentation)
+        _ = warpPointer(to: pointer)
+      }
       fullscreenTab = tab
       fullscreenEnteredNotification = false
       resetFullscreenProbe()
@@ -10328,12 +10373,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       sendKey("\u{1b}", code: 53)
       browserCheckPhase = 3
     case 3:
-      guard fullscreenExitGate.ready(transitioning: state["transitioning"] as? Bool),
+      guard exited, lights("escape"),
             CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow),
-            !full, !page, !window.styleMask.contains(.fullScreen), let tab = fullscreenTab else { return }
+            let tab = fullscreenTab else { return }
       probeFullscreen(tab)
       guard fullscreenElement == false, let (menu, index) = fullscreenMenu(NSApp.mainMenu) else { return }
       fullscreenResults["escape"] = true
+      guard resize() else { finishBrowserCheck(ok: false, values: fullscreenResults); return }
       fullscreenEnteredNotification = false
       let item = menu.items[index]
       let target = NSApp.target(forAction: #selector(NSWindow.toggleFullScreen(_:)), to: item.target, from: item) as AnyObject?
@@ -10348,8 +10394,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         recordFullscreenFocus("first_phase4_tick", window: window)
       }
       guard full, !page, fullscreenEnteredNotification, window.styleMask.contains(.fullScreen),
-            let container, container.sidebarState == "hidden", container.sidebarLightsHidden,
-            container.appKitLightsVisible,
+            state["browser"] as? Bool == true, let container, container.windowFullscreen,
+            !container.pageFullscreen, container.sidebarState == "hidden", lights("browser", fullscreen: true),
             let image = promptScreenScreenshot(window, name: "fullscreen-browser", withoutShadow: true) else { return }
       fullscreenResults["browser_screenshot"] = image
       fullscreenResults["menu_toggle"] = true
@@ -10373,10 +10419,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard full, !page, CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow), let tab = fullscreenTab,
             let item = tab.itemId, host.activeItemId() == item else { return }
       guard state["view_focused"] as? Bool == true else { tab.focusCheckPage(); return }
+      fullscreenExitGate.arm()
       sendKey("f", code: 3, flags: [.control, .command])
       browserCheckPhase = 5
     case 5:
-      guard !full, !page, !window.styleMask.contains(.fullScreen), let tab = fullscreenTab else { return }
+      guard exited, lights("shortcut"), let tab = fullscreenTab else { return }
       guard CheckWindowWait.keyWindowReady(NSApp.isActive && window.isKeyWindow) else { return }
       tab.focusCheckPage()
       guard state["view_focused"] as? Bool == true else { return }
@@ -10386,12 +10433,17 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       tab.checkFullscreenRequest(true)
       browserCheckPhase = 6
     case 6:
-      guard full, page, fullscreenEnteredNotification,
-            let button = window.standardWindowButton(.zoomButton) else { return }
+      guard full, page, fullscreenEnteredNotification, window.styleMask.contains(.fullScreen),
+            container?.pageFullscreen == true, let tab = fullscreenTab else { return }
+      probeFullscreen(tab)
+      guard fullscreenElement == true, let button = window.standardWindowButton(.zoomButton),
+            button.window != nil, button.isEnabled, !button.isHidden else { return }
+      resetFullscreenProbe()
+      fullscreenExitGate.arm()
       button.performClick(nil)
       browserCheckPhase = 7
     case 7:
-      guard !full, !page, !window.styleMask.contains(.fullScreen), let tab = fullscreenTab else { return }
+      guard exited, lights("green"), let tab = fullscreenTab else { return }
       probeFullscreen(tab)
       guard fullscreenElement == false, container?.pageFullscreen == false else { return }
       fullscreenResults["green_button_exit"] = true
@@ -10401,7 +10453,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if let container, container.sidebarState != "docked" { container.toggleSidebar() }
       browserCheckPhase = 71
     case 71:
-      guard let container, container.sidebarState == "docked", !container.sidebarAnimating,
+      guard windowed, let container, container.sidebarState == "docked", lights("docked"),
             container.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
             samplePointer(at: NSPoint(x: window.frame.maxX - 24, y: window.frame.midY), in: container) else { return }
       capture("dark-docked")
@@ -10462,6 +10514,8 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     fullscreenActivationObserver = nil
     for observer in fullscreenFocusObservers { NotificationCenter.default.removeObserver(observer) }
     fullscreenFocusObservers.removeAll()
+    restoreFullscreenCheck?()
+    restoreFullscreenCheck = nil
     stopWatchingLinkMenu()
     Launcher.startupWatchdog?.cancel()
     Launcher.browserCheckFinished = true

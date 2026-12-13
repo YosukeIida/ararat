@@ -304,6 +304,23 @@ Araratがアクティブなまま，入力前に有効だった窓順の復元�
 New Little Windowを実行した後も，両方の窓がTextEditより手前にあることを確認する（`in_app_window_order`）．
 `details` に窓番号を手前から順に記録する．検査後にTextEditが終了し，一時文書 `little-window-*.txt` が残っていないことを確認する．
 
+## 全画面表示とウィンドウボタン
+
+ゲストのコンソールで`--ararat-check=fullscreen`と`--ararat-screen=fullscreen`を別々に実行する．実行ごとに新しいプロファイルとデータベースを使う．前者は全画面表示を模擬する．後者はAppKitで全画面表示に切り替えるため，画面のロックを解除しておく．
+
+画面検査の各記録で，`close`，`minimize`，`zoom`がすべて存在し，それぞれの`alphaValue`が1であることを確認する．
+
+| 記録 | AppKitの3ボタンの状態 |
+| --- | --- |
+| `lights_normal` | 全画面表示に入る前は非表示 |
+| `lights_escape` | Escでページの全画面表示を終了した後は非表示 |
+| `lights_resized`，`lights_restored` | 窓幅を変更した後も元の位置と大きさに戻した後も非表示 |
+| `lights_browser` | ブラウザの全画面表示中は表示し，サイドバーのボタンは非表示 |
+| `lights_shortcut` | ⌃⌘Fでブラウザの全画面表示を終了した後は非表示 |
+| `lights_green`，`lights_docked` | 緑ボタンでページの全画面表示を終了した後もサイドバーを固定したときも非表示 |
+
+タイムアウト時は`completed`内の記録を参照する．窓幅は`setFrame`の前後の`width`で比較する．窓の縁をドラッグする操作は検査対象外である．
+
 ## タブ切替時のフォーカス
 
 `screen-keyboard`では，選択中のタブを閉じた直後に，次に選択されたタブのレンダラーがフォーカスを得ることを確認する．フォーカスを確認してから全画面表示を要求する．
