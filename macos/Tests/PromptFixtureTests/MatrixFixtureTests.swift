@@ -14,6 +14,7 @@ private final class MatrixFakeTab: NSObject {
     @objc dynamic var isLoading = false
     @objc dynamic var crashed = false
     @objc dynamic var networkError = 0
+    @objc let view = NSView()
     @objc dynamic var url = "about:blank"
     @objc dynamic var title = ""
     @objc var translationDocument: String? { nil }
@@ -2068,6 +2069,54 @@ func crashedStripKeepsTheLiveRowAndClearsAfterRecovery() async throws {
     #expect(session.queue.sync { session.store?.liveTab(item: row.0) } == fake.opened[0])
     engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: "crash", epoch: 1, rev: 2, command: nil))
     try await matrixWait { engine.crashedItems.isEmpty }
+}
+
+enum CrashTabLocation: CaseIterable {
+    case privateToday, regularToday, pin
+}
+
+@Test(arguments: CrashTabLocation.allCases) @MainActor
+func crashedTabShowsTheSecondaryActionForItsLocation(_ location: CrashTabLocation) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let isPrivate = location == .privateToday
+    if isPrivate { session.queue.sync { session.store = WorkspaceStore.openPrivate(profile: .default) } }
+    let window = "crashed-tab"
+    let live = "crashed-live"
+    let card = NSView(frame: NSRect(x: 0, y: 0, width: 680, height: 380))
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: window,
+                                   card: card, seedSingleCheck: !isPrivate, private: isPrivate, session: session)
+    defer { engine.shutdown() }
+    let item = try session.queue.sync {
+        let store = try #require(session.store)
+        let tab = LiveTab(offTheRecord: isPrivate, profile: .default, liveId: live, item: nil, opener: nil,
+                          navigated: true, url: "https://crashed.example/", title: "Crashed")
+        let change = try store.liveApply(transaction: LiveTransaction(offTheRecord: isPrivate, epoch: 1, rev: 0,
+            cause: .chrome, strips: [LiveStrip(window: window, tabs: [tab], active: live)]))
+        let item = try #require(change.adopted.first?.item)
+        if location == .pin {
+            let pinContainer = try #require(store.snapshot(windowId: window).spaces.first?.pinnedId)
+            _ = try store.moveItem(windowId: window, id: item, container: pinContainer, index: 0, openFolder: false)
+        }
+        let snapshot = store.snapshot(windowId: window)
+        try #require(snapshot.selectedId == item)
+        let rows = snapshot.spaces.flatMap { location == .pin ? $0.pinned : $0.today }
+        try #require(rows.contains { $0.id == item })
+        return item
+    }
+    let (fake, host) = matrixFake()
+    let tab = MatrixFakeTab(item: item, live: live, profile: "Default", owner: fake)
+    tab.crashed = true
+    fake.entries = [tab]
+    fake.active = item
+    engine.attach(host)
+    engine.refresh()
+    try await matrixWait { !engine.checkFailureState(item: item).isEmpty }
+    let state = engine.checkFailureState(item: item)
+    #expect(state["heading"] as? String == "This page crashed")
+    #expect(state["secondary"] as? String == (location == .regularToday ? "Archive Tab" : "Close Tab"))
 }
 
 @Test @MainActor

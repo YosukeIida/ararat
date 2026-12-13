@@ -117,6 +117,26 @@ func clearToastReplacesAndReleasesItsUndo() async throws {
 }
 
 @Test @MainActor
+func toastAnnouncesTheVisibleMessageAndUndoAvailability() {
+    _ = NSApplication.shared
+    let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
+    let container = SidebarContainerView(sidebar: sidebar, page: NSView())
+    var announcements: [String] = []
+    container.checkToastAnnouncement = { announcements.append($0) }
+
+    container.showTabsCleared(archived: true, undo: {})
+    #expect(container.checkToastState.visible)
+    #expect(container.checkToastState.message == "Tabs archived")
+    container.showTabsCleared(undo: {})
+    #expect(container.checkToastState.visible)
+    #expect(container.checkToastState.message == "Tabs cleared")
+    container.showLinkCopied()
+    #expect(container.checkToastState.visible)
+    #expect(container.checkToastState.message == "Link copied")
+    #expect(announcements == ["Tabs archived. Undo available.", "Tabs cleared. Undo available.", "Link copied"])
+}
+
+@Test @MainActor
 func toastLabelsPassHitsAndUndoButtonReceivesThem() {
     _ = NSApplication.shared
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []))
