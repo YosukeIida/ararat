@@ -46,7 +46,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window: Manage now opens the extension page in the Little Window's profile in the origin
   window. Verify `manage_extension_profile` in `screen-little-window@windows` on the VM.
-  Two overlapping profile switches could leave two windows. A refused reopen is silent.
+  Each Little Window accepts one profile switch at a time. Closing it cancels retries.
+  Refusal or timeout keeps the page and shows a toast. Verify `profile_switch` and external
+  window order in the same VM run.
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
 - A failed click selection leaves the old split unreclaimed until the next key change.

@@ -28,6 +28,14 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     private(set) var closeAfter = true
     private(set) var rememberFrame = true
     private var profilePopover: NSPopover?
+    private enum ProfileSwitch { case idle, pending, closed }
+    private var profileSwitch = ProfileSwitch.idle {
+        didSet { bar.profileEnabled = profileSwitch == .idle }
+    }
+    var canReplace: Bool {
+        guard profileSwitch == .pending, let host = popup.host else { return false }
+        return !host.isClosing() && !host.isClosingAll()
+    }
     private var spacePopover: NSPopover?
     private var profilePanel: LittleWindowMenuPanel?
     private var spacePanel: LittleWindowMenuPanel?
@@ -255,7 +263,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     /// The profile menu: every profile of the workspace, the current one checked. Choosing
     /// another profile reopens the page in it, because a popup hosts one profile's Browser.
     func showProfileMenu() {
-        guard let origin, origin.hasUsableHost else { return }
+        guard profileSwitch == .idle, let origin, origin.hasUsableHost else { return }
         profilePopover?.performClose(nil)
         let panel = LittleWindowMenuPanel(width: LittleWindowMetrics.profileMenuWidth,
                                           rows: model.profiles.map {
@@ -265,8 +273,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         panel.onSelect = { [weak self] name in
             self?.profilePopover?.performClose(nil)
             self?.checkActions["profile_select", default: 0] += 1
-            guard let self, name != self.profileName else { return }
-            self.reopenInProfile(name)
+            self?.reopenInProfile(name)
         }
         let popover = NSPopover()
         popover.behavior = .transient
@@ -614,6 +621,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.profileSwitch = .closed
                 self.archivePageOnClose()
                 self.saveFrame()
                 self.removeKeyMonitor()
@@ -678,6 +686,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     }
 
     func close(archive: Bool = true) {
+        profileSwitch = .closed
         if !archive { pageTransferred = true }
         lastPageURL = pageTab?.url ?? lastPageURL
         lastPageTitle = pageTab?.title ?? lastPageTitle
@@ -699,12 +708,22 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     /// the chosen profile at the same frame and URL. The old window stays until the new one
     /// exists (M1): `openLittleWindow` hands this controller to the create_host callback as the
     /// one to close, so a refused open loses nothing.
-    private func reopenInProfile(_ name: String) {
-        guard let origin, origin.hasUsableHost, let window else { return }
+    func reopenInProfile(_ name: String) {
+        guard profileSwitch == .idle, name != profileName, let window else { return }
+        profileSwitch = .pending
+        guard let origin else { switchFailed(); return }
         let frame = window.frame
         let url = pageTab?.url ?? initialURL
         saveFrame()
-        origin.openLittleWindow(url: url, profile: name, frame: frame, replacing: self)
+        origin.openLittleWindow(url: url, profile: name, frame: frame, replacing: self) { [weak self] new in
+            if new == nil { self?.switchFailed() }
+        }
+    }
+
+    private func switchFailed() {
+        guard canReplace else { return }
+        profileSwitch = .idle
+        showToast(String(localized: "Couldn’t switch profiles", table: "SidebarAccessibility"))
     }
 }
 

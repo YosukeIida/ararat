@@ -20,6 +20,15 @@ import Testing
     var openedProfiles: [String] = []
     var closing = true
     var closeRequests = 0
+    var openPopup: ((String, String, NSRect, Bool, Bool) -> Bool)?
+    @objc(openLittleWindow:profile:frame:external:untrusted:)
+    func openLittleWindow(_ url: String, profile: String, frame: NSRect, external: Bool, untrusted: Bool) -> Bool {
+        openedProfiles.append(profile)
+        return openPopup?(url, profile, frame, external, untrusted) ?? false
+    }
+    @objc func refreshPeekPreferences() {}
+    @objc(configureBlocked:pending:fallback:crashAfterDrainForCheck:)
+    func configureBlocked(_ directories: [String], pending: String?, fallback: String?, crash: Bool) {}
     @objc(close) func close() { closeRequests += 1 }
     @objc(window) func window() -> NSWindow { value }
     @objc(isClosing) func isClosing() -> Bool { closing }
@@ -258,4 +267,121 @@ func littleWindowArchivesOnlyAfterTheWindowActuallyCloses() throws {
     #expect(archive.first?.url == "https://closed.test")
     NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: host.value)
     #expect(session.queue.sync { session.store!.snapshot(windowId: "origin").archive.count } == count + 1)
+}
+
+@Test @MainActor
+func littleWindowRefusedProfileSwitchKeepsThePage() throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let origin = Runtime()
+    let host = LittleWindowNavigationHost()
+    host.closing = false
+    origin.host = host as? any ARWindowHostAPI
+    origin.workspace = WorkspaceAdapter(windowID: "origin")
+    let popup = PopupHost()
+    popup.rootView.addSubview(popup.card)
+    popup.host = origin.host
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default", frame: .zero, url: host.pageURL, commandBarVisible: false)
+    defer { controller.close(); popup.littleWindow = nil }
+    controller.reopenInProfile("Removed")
+    #expect(controller.checkToastVisible)
+    #expect(controller.checkToastMessage == "Couldn’t switch profiles")
+    #expect(controller.bar.profileEnabled)
+    controller.showToast("Link copied")
+    controller.reopenInProfile("Removed")
+    #expect(controller.checkToastMessage == "Couldn’t switch profiles")
+    #expect(host.closeRequests == 0)
+    #expect(controller.profileName == "Default")
+}
+
+@Test(arguments: ["close", "willClose", "retry"]) @MainActor
+func littleWindowProfileSwitchRetriesOnlyWhileOpen(action: String) throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARProfileDeletionAPI")!)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = LittleWindowNavigationHost()
+    host.closing = false
+    let previous = Launcher.profileDeletion
+    defer { Launcher.profileDeletion = previous }
+    let deletion = try ProfileDeletion(engine: try #require(host as? any ARProfileDeletionAPI),
+                                       userData: directory.path, arguments: [], checkScenario: nil)
+    Launcher.profileDeletion = deletion
+    let origin = Runtime(windowID: "origin")
+    origin.adapter = try EngineAdapter(path: directory.appendingPathComponent("db").path, windowID: "origin",
+                                       card: NSView(), seedLittleWindow: true, session: deletion.session)
+    origin.workspace = WorkspaceAdapter(windowID: "origin", session: deletion.session)
+    origin.host = host as? any ARWindowHostAPI
+    var retries: [(DispatchTime) -> Void] = []
+    origin.scheduleLittleWindowRetry = { retries.append($0) }
+    func popup(_ host: LittleWindowNavigationHost) -> PopupHost {
+        let popup = PopupHost()
+        popup.rootView.addSubview(popup.card)
+        popup.host = host as? any ARWindowHostAPI
+        return popup
+    }
+    let old = LittleWindowNavigationHost()
+    old.closing = false
+    let controller = LittleWindowController(popup: popup(old), origin: origin, profile: "Default",
+                                            frame: .zero, url: old.pageURL, commandBarVisible: false)
+    defer {
+        host.openPopup = nil
+        controller.close()
+        controller.popup.littleWindow = nil
+        for window in origin.littleWindows { window.close(); window.popup.littleWindow = nil }
+    }
+    controller.reopenInProfile("Profile 1")
+    controller.reopenInProfile("Removed")
+    controller.reopenInProfile("Profile 1")
+    #expect(!controller.bar.profileEnabled)
+    #expect(!controller.checkToastVisible)
+    #expect(old.closeRequests == 0)
+    #expect(host.openedProfiles == ["Profile 1"])
+    try #require(retries.count == 1)
+    if action != "retry" {
+        if action == "close" { controller.close() }
+        else { NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: old.value) }
+        retries.removeFirst()(.now())
+        #expect(host.openedProfiles == ["Profile 1"])
+        #expect(retries.isEmpty)
+        #expect(!controller.checkToastVisible)
+        return
+    }
+    retries.removeFirst()(.distantFuture)
+    #expect(controller.checkToastVisible)
+    #expect(controller.checkToastMessage == "Couldn’t switch profiles")
+    #expect(controller.bar.profileEnabled)
+    #expect(old.closeRequests == 0)
+    controller.reopenInProfile("Profile 1")
+    try #require(retries.count == 1)
+    let externalHost = LittleWindowNavigationHost()
+    let replacement = LittleWindowNavigationHost()
+    let frame = old.value.frame
+    var externalWindow: NSWindow?
+    host.openPopup = { url, profile, bounds, external, untrusted in
+        #expect(external == untrusted)
+        #expect(url == (external ? "https://external.test/" : old.pageURL))
+        #expect(bounds == frame)
+        #expect(old.closeRequests == (external ? 1 : 0))
+        if !external {
+            origin.openLittleWindow(url: "https://external.test/", profile: "Default", frame: frame,
+                                    external: true, untrusted: true) { externalWindow = $0 }
+        }
+        Launcher.installLittleWindow(popup(external ? externalHost : replacement), profile: profile)
+        return true
+    }
+    retries.removeFirst()(.now())
+    #expect(old.closeRequests == 1)
+    #expect(origin.littleWindows.map(\.profileName) == ["Profile 1"])
+    #expect(origin.littleWindows.first?.window === replacement.value)
+    #expect(origin.littleWindows.first?.initialURL == old.pageURL)
+    #expect(origin.littleWindows.first?.window?.frame == frame)
+    #expect(host.profile == "Default")
+    try #require(retries.count == 1)
+    retries.removeFirst()(.now())
+    #expect(externalWindow === externalHost.value)
+    #expect(origin.littleWindows.map(\.profileName) == ["Profile 1", "Default"])
+    #expect(retries.isEmpty)
 }

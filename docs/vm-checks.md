@@ -551,6 +551,17 @@ The trace records the mouse hit or key responder and names each wait
 condition as it is met. The snapshot includes loopback requests, browser and
 tab IDs, the last input, and the command bar and import states.
 
+## Little Window profile switching
+
+In `screen-little-window@windows`, `profile_switch` checks that one Little Window
+remains in Profile 1 at the original URL and the origin stays in Default.
+The Swift tests in `LittleWindowNavigationTests.swift` control the retry clock.
+They check that the profile button stays disabled during a switch, duplicate
+selections have no effect, and closing the original cancels the retry.
+A refusal or a 10-second timeout keeps the page, shows “Couldn’t switch profiles”
+in the original window and enables another attempt. The tests also open an
+external URL during a successful retry and check which window receives it.
+
 ## Little Window stacking
 
 Run `screen-little-window@windows` in a disposable VM with TextEdit closed
