@@ -105,7 +105,6 @@ See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `
   cancels quit even with an app window open. After a successful browsers-only close, a surviving
   empty host can still have `closing_all_` set. Check whether such a host remains visible.
 - Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured).
-- Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
 - The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) passed on macOS 27.2.1 and 26.4
