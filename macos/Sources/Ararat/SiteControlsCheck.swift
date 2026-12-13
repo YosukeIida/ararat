@@ -414,7 +414,9 @@ extension Runtime {
             // draws no such state, so this is ours (listed as a board difference).
             check.mark("internal_footer", controls.checkFooterTitle == "No connection information"
                        && controls.checkPillStyle == .neutral && !controls.checkFooterEnabled
-                       && !controls.checkAllSiteSettingsTitle.isEmpty)
+                       && controls.checkAllSiteSettingsTitle == "All Site Settings…"
+                       && controls.checkFooterFrame.width > 0
+                       && controls.checkAllSiteSettingsFrame.minX - controls.checkFooterFrame.maxX >= 8)
             controls.close()
             guard let ports = fixturePorts() else { wait("region cancel fixture"); return }
             host.checkNavigate("https://127.0.0.1:\(ports.secure)/site", disposition: "current")

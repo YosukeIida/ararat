@@ -27,6 +27,26 @@ final class ExtensionActionsCheck {
         return abs(ordered[1].minX - ordered[0].maxX - 8) <= 1
     }
 
+    static func popupPainted(_ image: NSBitmapImageRep, popup: NSRect, capture: NSRect) -> Bool {
+        guard capture.contains(popup), !popup.isEmpty else { return false }
+        for fraction in [CGFloat(0.25), 0.75] {
+            let y = Int((capture.maxY - popup.maxY + popup.height * fraction) / capture.height * CGFloat(image.pixelsHigh))
+            for left in [true, false] {
+                let x = popup.minX + popup.width * (left ? 0.25 : 0.75)
+                let column = Int((x - capture.minX) / capture.width * CGFloat(image.pixelsWide))
+                guard let color = image.colorAt(x: column, y: y)?.usingColorSpace(.sRGB),
+                      color.alphaComponent > 0.95,
+                      abs(color.redComponent - (left ? 0 : 112.0 / 255)) < 0.09,
+                      abs(color.greenComponent - (left ? 96.0 / 255 : 32.0 / 255)) < 0.09,
+                      abs(color.blueComponent - (left ? 96.0 / 255 : 112.0 / 255)) < 0.09
+                else { return false }
+            }
+        }
+        return true
+    }
+
+    var popupFrame = NSRect.zero
+    var popupStableSince = 0
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
     var capturing = false
@@ -287,9 +307,10 @@ extension Runtime {
             sidebar.checkClickSiteControls()
             browserCheckPhase = 81
         case 81:
-            guard phaseTicks() >= 3, let grid = siteControls?.checkExtensionGrid,
+            guard phaseTicks() >= 5, let grid = siteControls?.checkExtensionGrid,
                   let tile = grid.checkButton(check.fixtureID), let overlay = tile.window,
-                  tile.isEnabled, let root = window.contentView else { wait("unpinned grid tile"); return }
+                  overlay.isVisible, overlay.alphaValue == 1, tile.isEnabled,
+                  let root = window.contentView else { wait("unpinned grid tile"); return }
             check.mark("grid_unpinned", !tile.item.pinned && grid.items.map(\.id) == extensionItems.map(\.id)
                        && grid.checkLabelsComplete && tile.frame.size == NSSize(width: 40, height: 40))
             if screen { check.mark("capture_site_controls_grid", capture("site-controls-grid", overlay: overlay)) }
@@ -303,7 +324,27 @@ extension Runtime {
             guard siteControls?.isShown == false, popup["shown"] as? Bool == true,
                   let bubble = popup["window"] as? NSWindow, phaseTicks() >= 5
             else { wait("grid popup after close"); return }
-            if screen { check.mark("capture_grid_popup", capture("grid-popup", overlay: bubble)) }
+            if screen {
+                let frame = bubble.frame
+                if check.popupFrame != frame || !bubble.isVisible || bubble.alphaValue < 1 {
+                    check.popupFrame = frame
+                    check.popupStableSince = phaseTicks()
+                    return
+                }
+                let stableTicks = phaseTicks() - check.popupStableSince
+                guard stableTicks >= 5, stableTicks % 5 == 0 else { wait("stable grid popup"); return }
+                let region = ScreenViewTree.captureFrame(window: window, overlay: bubble)
+                var painted = false
+                if capture("grid-popup", overlay: bubble), let path = check.images["grid-popup"],
+                   let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                   let image = NSBitmapImageRep(data: data) {
+                    painted = ExtensionActionsCheck.popupPainted(image, popup: frame, capture: region)
+                }
+                check.details["grid-popup"] = ["popup_pt": rectFields(frame), "capture_pt": rectFields(region),
+                                               "contained": region.contains(frame), "painted": painted] as [String: Any]
+                if !painted && stableTicks < 15 { wait("grid popup paint"); return }
+                check.mark("capture_grid_popup", painted)
+            }
             check.mark("grid_anchor", lastExtensionAnchor != nil && lastExtensionAnchor == check.actionAnchor)
             check.mark("grid_popup")
             host.checkDismissExtensionActionPopup()

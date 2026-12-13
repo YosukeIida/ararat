@@ -316,10 +316,13 @@ final class SiteControlsContent: NSView {
         pill.target = self
         pill.action = #selector(openCertificate)
         pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pill.cell?.lineBreakMode = .byTruncatingTail
         footer.addSubview(pill)
         allSiteSettings.target = self
         allSiteSettings.action = #selector(openAllSiteSettings)
         allSiteSettings.translatesAutoresizingMaskIntoConstraints = false
+        allSiteSettings.setContentCompressionResistancePriority(.required, for: .horizontal)
         footer.addSubview(allSiteSettings)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.padding),
@@ -340,7 +343,8 @@ final class SiteControlsContent: NSView {
             allSiteSettings.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -Self.padding),
             allSiteSettings.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             allSiteSettings.heightAnchor.constraint(equalToConstant: Self.linkHeight),
-            allSiteSettings.leadingAnchor.constraint(greaterThanOrEqualTo: pill.trailingAnchor, constant: 8),
+            allSiteSettings.leadingAnchor.constraint(greaterThanOrEqualTo: pill.trailingAnchor,
+                constant: 8 + pill.alignmentRectInsets.right + allSiteSettings.alignmentRectInsets.left),
         ])
         build()
         updateColors()
@@ -731,8 +735,10 @@ final class SiteControlPillButton: NSButton {
         case .bad: .systemRed
         }
         contentTintColor = tint
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: tint,
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: tint, .paragraphStyle: paragraph,
         ])
         updateFill()
         toolTip = model.canShowCertificate ? "Show certificate" : "No certificate for this page"

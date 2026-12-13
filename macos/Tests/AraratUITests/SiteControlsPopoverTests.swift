@@ -41,6 +41,10 @@ func siteControlsActionRowIsOneRowOfIconButtonsWithTooltips() {
 func siteControlsPillFollowsThePagesVerdict() {
     _ = NSApplication.shared
     let neutral = SiteControlsContent(model: siteState(security: "none"), includesFullPage: true)
+    neutral.frame = NSRect(x: 0, y: 0, width: SiteControlsContent.width, height: 300)
+    neutral.layoutSubtreeIfNeeded()
+    #expect(neutral.allSiteSettingsFrame.minX - neutral.footerFrame.maxX == 8)
+    #expect(neutral.footerFrame.width > 0)
     #expect(neutral.footerTitle == "No connection information")
     #expect(neutral.pillStyle == .neutral)
     #expect(!neutral.footerEnabled)
