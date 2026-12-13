@@ -46,8 +46,8 @@ func defaultDestinationPressWaitsForTheRowMenusEndNotification() throws {
     #expect(check.phase == 8 && check.airTrafficMenuObserver == nil)
 }
 
-@Test @MainActor
-func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover() throws {
+@Test(arguments: [false, true]) @MainActor
+func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover(screen: Bool) throws {
     _ = NSApplication.shared
     let runtime = Runtime(windowID: "space-name-check")
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -68,10 +68,21 @@ func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover() throws {
     let check = SidebarCheck()
     check.phase = 61
     var steps: [Int] = []
+    var now = 10.0
+    var images: [String] = []
     func tick() {
-        runtime.spaceNameTickPhase(screen: false, check: check, note: { _ in }, trace: { _ in },
+        runtime.spaceNameTickPhase(screen: screen, check: check, now: { now }, note: { _ in }, trace: { _ in },
             step: { check.phase = $0; steps.append($0) }, finish: { Issue.record("finished before create") },
-            capture: { _ in true }, click: { _, _ in false },
+            capture: { name in
+                #expect(sidebar.createSpaceOpen && sidebar.checkCreateSpace.name.isEmpty)
+                images.append(name)
+                if name == "create-page-100ms" {
+                    check.reentrantTicks += 2
+                    now += 0.125
+                    return false
+                }
+                return true
+            }, click: { _, _ in false },
             row: { runtime.sidebarCheckRow(snapshot.spaces.first, $0) })
     }
     tick()
@@ -80,9 +91,34 @@ func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover() throws {
     container.selectionChanged()
     tick()
     #expect(steps == [7] && sidebar.createSpaceOpen)
+    #expect(images == (screen ? ["create-page"] : []))
     #expect(check.selectionReady && runtime.sharedLookProbe == nil)
     tick()
     #expect(check.conditions["create_page_selection"] == true)
+    if screen {
+        now = 10.09
+        tick()
+        #expect(images == ["create-page"])
+        now = 10.125
+        tick()
+        now = 10.5
+        tick()
+        now = 11.99
+        tick()
+        #expect(images == ["create-page", "create-page-100ms", "create-page-500ms"])
+        #expect(sidebar.checkCreateSpace.name.isEmpty)
+        now = 12
+        tick()
+        #expect(images.last == "create-page-2000ms" && images.count == 4)
+        let samples = try #require(check.details["create_page_samples"] as? [[String: Any]])
+        #expect(samples.compactMap { $0["start_s"] as? Double } == [0, 0.125, 0.5, 2])
+        #expect(samples.compactMap { $0["end_s"] as? Double } == [0, 0.25, 0.5, 2])
+        #expect(samples.compactMap { $0["reentrant_ticks"] as? Int } == [0, 2, 0, 0])
+        #expect(samples.compactMap { $0["ok"] as? Bool } == [true, false, true, true])
+    } else {
+        #expect(images.isEmpty)
+    }
+    #expect(sidebar.checkCreateSpace.name == "Research")
 }
 
 @Test @MainActor

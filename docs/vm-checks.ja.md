@@ -309,6 +309,25 @@ C1の `inactive_pinned_split_click` には，ピン留めした分割の非ア�
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．
 この結果はチェックの合否に含めない．
 
+## スペース名の入力前に作成フォームの表示を確認する
+
+macOS 27と26.4のVMでexitスイートの`screen-space-name+png`を実行する．
+ゲスト側の引数は`--ararat-screen=space-name`である．
+チェックは同じフォームを開いたまま4回撮影し，撮影後に`Research`と入力して送信する．
+
+1. `screen-space-name+png.out`の最終行で`details.create_page_samples`を読む．
+   フォームが開いたことを最初に確認した時点で`create-page`を撮影する．
+   `showCreateSpace`から戻って0.1秒，0.5秒，2秒が経過した後に順に
+   `create-page-100ms`，`create-page-500ms`，`create-page-2000ms`を撮影する．
+   `start_s`と`end_s`は同じ起点から単調時計で計測した開始時刻と終了時刻を秒で示す．
+   この区間には撮影後にビュー階層を書き出す時間も含む．
+   `reentrant_ticks`は撮影中に再入して処理を見送った回数である．
+2. 撮影に成功した各記録の`image`を`images`で引き，PNGと同名のJSONを照合する．
+   PNGに「Create a Space」と空の「Name」欄が写り，Dockが消えているかを確認する．
+   JSONでは`CreateSpaceView.hidden`がfalse，`SpaceDockView.hidden`がtrueかを確認する．
+3. フォームが最初に写った区間を記録する．2秒後も以前のサイドバーが残る場合は，
+   チェックの合否にかかわらず，PNGとJSON，実測時刻を添えて製品の不具合の可能性を報告する．
+
 ## 別プロファイルへのドロップ拒否
 
 macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
