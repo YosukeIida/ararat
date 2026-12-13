@@ -695,8 +695,11 @@ for spec in Path(__file__).resolve().parents[1].glob("spec*.md"):
     starts=set(re.findall(r"\[mock\]\(mock/index.html#(\w+)\)",content))
     assert entries<=starts<=set(m.screens),(spec,entries-starts,starts-set(m.screens))
     captions={key:group+" › "+m.screens[key][0] for group,grid in flows for line in grid for key in line if key}
-    for label,key in re.findall(r"\[([^\]]+)\]\(mock/index.html#(\w+)\)",content.split("## Screen questions")[1].split("\n## ")[0]):
-        assert captions[key]==label,(spec,key)
+    for row in re.findall(r"^\| SQ-\d+ \| ([^|]+)",content,re.M):
+        links=re.findall(r"\[([^\]]+)\]\(mock/index.html#(\w+)\)",row)
+        assert links,(spec,row)
+        for label,key in links:
+            assert captions[key]==label,(spec,key)
 seen=set(entries)
 for _ in m.screens:
     seen.update(t[1][1:] for k in list(seen) for t in m.screens[k][2] if t[1])

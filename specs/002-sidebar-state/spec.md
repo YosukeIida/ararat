@@ -78,25 +78,27 @@ Do not load a replacement for a remembered empty selection. If a pane lacks both
 | B-HistoryStates | 3 | dark | [mock](mock/index.html#DarkFailure) |
 | B-LibraryStates | 3 | Retired profile, choose destination | [mock](mock/index.html#Retired) |
 
-## Screen questions
+## Owner decisions on 2026-12-14 (design recommendations)
 
-| ID | Screen | Question | Drawn guess | FR / user story |
+All three decisions retain current behavior.
+
+| ID | Screen | Difference from U20 | Decision | Requirement |
 |---|---|---|---|---|
-| SQ-1 | [Enter fullscreen › Browser fullscreen · engine hint](mock/index.html#Full)<br>[Enter fullscreen › Browser edge reveal](mock/index.html#FullEdge) | Keep the engine’s hold-Esc hint in browser fullscreen too? B-Fullscreen shows it only for pages. | Show it on entry to both modes as in the captures. | FR-002 |
-| SQ-2 | [Reveal the sidebar › Look tint · 5 pt inset](mock/index.html#Floating)<br>[Reveal the sidebar › Dark panel](mock/index.html#NightFloat) | Should the floating panel use B-Floating’s neutral grey or match the docked Look? | Use the same teal Look docked and floating and the unthemed dark panel. | FR-002 |
-| SQ-3 | [Find an archived tab › Archive · 417 pt](mock/index.html#Archive)<br>[Resize a window › Narrow list · 350 pt](mock/index.html#SmallLibrary) | Does the 12 pt U20 footer inset count as visual spacing under §7 when moved above the dock? Structural spacing excludes 12 pt. | Keep 53 − 41 = 12 pt as in B-LibraryStates captures and [mapped values](../../docs/research/mock-values.json). The board places a 32 pt button at y 856 of 900. No explicit ruling on the new gap was found. | FR-007 |
+| SQ-1 | [Enter fullscreen › Browser fullscreen · engine hint](mock/index.html#Full)<br>[Enter fullscreen › Browser edge reveal](mock/index.html#FullEdge) | B-Fullscreen shows the hint only for pages. | Show the engine’s hold-Esc hint on entry to both browser and page fullscreen. Do not repeat it on edge reveal. | FR-002 |
+| SQ-2 | [Reveal the sidebar › Look tint · 5 pt inset](mock/index.html#Floating)<br>[Reveal the sidebar › Dark panel](mock/index.html#NightFloat) | B-Floating shows a neutral grey panel. | Match the docked Look when floating. The mock shows a teal Look and dark appearance with no Look set. | FR-002 |
+| SQ-3 | [Find an archived tab › Archive · 417 pt](mock/index.html#Archive)<br>[Resize a window › Narrow list · 350 pt](mock/index.html#SmallLibrary) | The board places a 32 pt button at y = 856 in a 900 pt window, leaving 12 pt below it. The app moves that gap above the dock. | Keep 12 pt as a visual dimension under §7. In the B-LibraryStates captures and [mapped values](../../docs/research/mock-values.json), the dock occupies 41 of the 53 pt below the button. | FR-007 |
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
 - **FR-001** Keep at least 240 pt for the page plus the 10 pt trailing inset when docked. Allow 260 pt total when hidden. Preserve the Look on deactivation.
-- **FR-002** In the key window, dwell about 150 ms within 5 pt of the left edge or up to 250 pt outside at window height. Float 5 pt inside three edges. Hide beyond 72 pt to the right of the panel, over 250 pt left of the window or above it. Hold while tracking a menu. Drag below x = 81 pt to collapse. Keep an empty selection visible with bound New Tab and Open Library hints. Remove all chrome in page fullscreen.
+- **FR-002** In the key window, dwell about 150 ms within 5 pt of the left edge or up to 250 pt outside at window height. Float 5 pt inside three edges with the docked Look. Hide beyond 72 pt to the right of the panel, over 250 pt left of the window or above it. Hold while tracking a menu. Drag below x = 81 pt to collapse. Keep an empty selection visible with bound New Tab and Open Library hints. Show the hold-Esc hint on entry to both browser and page fullscreen. Remove all chrome in page fullscreen.
 - **FR-003** Start dragging after 3 pt. Keep the source filled, hide copy actions and draw the line over the copy. Expand a folder after 600 ms. Mark a refused cell at 35% opacity and return the copy in 100 ms on refusal or Escape.
 - **FR-004** Share one header across panes. Move the 2 pt ring and selected segment with focus. Leave 10 pt gaps and allow shrinkage. Move pane frames during a drag and resize page content on release. Join an existing split on its axis. Preserve the first window’s layout during transfer.
 - **FR-005** Keep the menu anchored to the clicked item. Disable unavailable actions, confirm folder deletion and suppress tips during rename and menu tracking. Show held shortcut keys in the capsule.
 - **FR-006** Move the list and favourites by half the horizontal gesture. Keep the header and dock fixed and blend dock selection. Use direction over the last 100 ms or the nearest page at rest. Pull beyond the last space to create. Hide the dock, require a name and disable both buttons during submission. Show Creating… after 250 ms and retain the name on failure.
-- **FR-007** Open Archive from Library or past the first space. Focus search after settling. Group by closing day. Restore eligible rows in order and close Library on success. Require confirmation before clearing the profile’s archive. Back and Escape exit without changes.
+- **FR-007** Open Archive from Library or past the first space. Keep a 12 pt visual gap between the footer button and the dock. Focus search after settling. Group by closing day. Restore eligible rows in order and close Library on success. Require confirmation before clearing the profile’s archive. Back and Escape exit without changes.
 - **FR-008** Announce each new history failure once and show one warning per affected window. Keep retrying after dismissal. Clear all affected banners on success without a success toast.
 
 ### Key Entities
@@ -121,4 +123,4 @@ Section 7, lines 199, 210, 231 and 237–239, updates the U20 examples. Library 
 
 Keep the inactive Look and a single warning through retry. Omit U20’s success banner. Pane focus has no default shortcut. ⌥⌘←/→ switch spaces. Use a single axis and allow narrow panes as accepted on 20 November. Show Share, Add Split View and Archive Tabs Below on Today, Edit Pinned Page on pins and the current profile on the creation form. See B-Menus, B-HistoryStates and B-SplitStates in the ledger.
 
-With four favourites at [173 pt](mock/index.html#Default), the current app shows three columns and wraps the fourth tile to the next row. This mock follows A’s SQ-3 and shows two rows of two at that width. It reserves two columns below 228 pt and four from 228 pt, even with empty slots. A’s SQ-5 keeps the fill at 8%. A’s other open questions stay there. With Reduce Motion skip panel travel. Hold the panel during mouse-down. The plus indicator belongs only at the last end. Its ring grows from 75 to 162 followed points, reverses colours at 165 and exits in 70 ms.
+With four favourites at [173 pt](mock/index.html#Default), the current app shows three columns and wraps the fourth tile to the next row. This mock follows A’s SQ-3 and shows two rows of two at that width. It reserves two columns below 228 pt and four from 228 pt, even with empty slots. A’s SQ-5 keeps the fill at 8%. With Reduce Motion skip panel travel. Hold the panel during mouse-down. The plus indicator belongs only at the last end. Its ring grows from 75 to 162 followed points, reverses colours at 165 and exits in 70 ms.

@@ -33,4 +33,4 @@
 
 ## Notes
 
-Story 1 tests FR-001–002 and SC-001. Story 2 tests FR-003–006 and SC-002. Story 3 tests FR-007–008 and SC-003. These checks cover the description of current behavior. Resolve the screen questions before planning.
+Story 1 tests FR-001–002 and SC-001. Story 2 tests FR-003–006 and SC-002. Story 3 tests FR-007–008 and SC-003. The owner decisions of 2026-12-14 retain current behavior. FR-002 covers SQ-1 and SQ-2. FR-007 covers SQ-3.
