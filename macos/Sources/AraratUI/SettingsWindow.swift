@@ -569,7 +569,7 @@ private struct SettingsRail: View {
     }
 }
 
-private struct SettingsDetail: View {
+struct SettingsDetail: View {
     @ObservedObject var model: SettingsModel
     @State private var offset = 0.0
     @State private var followedOffset = 0.0
@@ -771,11 +771,13 @@ private struct SettingsDetail: View {
             card("profile", title: "Profile", subtitle: "Read-only · This space") {
                 Text(model.profileDisplayName(space.profileName)).foregroundStyle(.secondary)
             }
-            card("delete", title: "Delete Space", subtitle: model.snapshot.spaces.count == 1 ? "The last space cannot be deleted." : "Move pinned and Today tabs to the Archive.") {
-                Button("Delete Space", role: .destructive) { model.requestDelete(space.id) }
-                    .foregroundStyle(SettingsColor.destructive)
-                    .background(SettingsMarker(id: SettingsModel.spaceDeleteButtonMarker))
-                    .disabled(model.snapshot.spaces.count == 1)
+            let lastSpace = model.snapshot.spaces.count == 1
+            card("delete", title: "Delete Space", subtitle: lastSpace ? "The last space cannot be deleted." : "Move pinned and Today tabs to the Archive.") {
+                Button(role: .destructive) { model.requestDelete(space.id) } label: {
+                    Text("Delete Space").foregroundStyle(SettingsColor.destructive).opacity(lastSpace ? 0.4 : 1)
+                }
+                .background(SettingsMarker(id: SettingsModel.spaceDeleteButtonMarker))
+                .disabled(lastSpace)
             }
         }
     }
