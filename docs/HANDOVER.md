@@ -18,8 +18,14 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   Spaces in the checkout path alone did not reproduce the error. Since 3f8525fc,
   `build-core.sh` sets the target directory to `core/target`.
 - Round 2 is merged into `develop`: Gate 3 (profile deletion, its resume race fix, Cancel Deletion, the Peek input-router wait) and `fix/folderrelease`. Results: `~/.config/herdr-agent-team/ararat/reports/round2-orchestrator-*.md`.
-- `feat/pip` and `feat/mediaplayer` are not merged. PiP passed every phase on the video-only clip (VM run pip4, `reports/pip-implementation-4.md`). Audio output hangs in the lume guest itself, so checks that play sound cannot pass in the VM ([VM checks](vm-checks.md#full-vm-gate-criteria), `reports/audiohang-result.md`).
-- Round 3 (owner approved 2026-12-11) lists the open units: `~/.config/herdr-agent-team/ararat/envelopes/round3-orchestrator-1.md`.
+- The nine Round 3 assignments are complete. Arc measurements and verification
+  with a real translation model remain open in the Round 3 record.
+  See `~/.config/herdr-agent-team/ararat/reports/round3-status.md`.
+  `develop` includes `feat/pip` at `e63a8a29` and `feat/mediaplayer` at `f5ebbf15`.
+- `vm-unit.sh` starts lume with [`--audio-device null-output`](vm-checks.md#full-vm-gate-criteria).
+  On 2026-12-11, `data/av11.log` recorded exit code 0 for both `pip` and `mediaplayer`.
+  Design confirmed that `av11` ran both checks with `variant=av` and `null-output`
+  on macOS 26.4 (then `ararat-base`, now `ararat-base-pre27`).
 
 - On 2026-12-13, `little-window@windows` and `screen-little-window@windows` passed on
   macOS 27.2.1 at `68e74154` and `2bc604c2`, and on both 27.2.1 and 26.4 at
@@ -31,10 +37,10 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 
 ## Next
 
-1. Owner decisions open (§14): DRM, a date to verify Arc sign-in import, favicon drawing. The owner chooses between lume 0.10.0 with a null audio output and a Microphone grant for the host's lume process (`reports/audiohang-result.md`). Owner work: a VoiceOver pass on the Look popover, and the grain's strength on the real app (one gain on the tile's alpha, now 1, U24 part 2).
+1. Owner decisions open (§14): DRM, a date to verify Arc sign-in import, favicon drawing. Owner work: a VoiceOver pass on the Look popover, and the grain's strength on the real app (one gain on the tile's alpha, now 1, U24 part 2).
 2. Measure on Arc: how long a dragged tab rests on a collapsed folder before it opens (now 0.6 s, ours, `folderHoverDelay`).
 3. Phase 5's units (p5atc through p5docs) are in `develop`'s history, and the full VM suite passed on that tree. Next is the owner's hands-on check for Phase 5's workflow, then Phase 6.
-4. Round 3's units, in the envelope's priority order.
+4. Check Design's PiP and media card results for `60833334` on macOS 26.4 and 27.2.1 (queue entry `vmq/9k`).
 
 ## Known loose ends
 
