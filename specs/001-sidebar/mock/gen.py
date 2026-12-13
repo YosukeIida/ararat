@@ -13,7 +13,7 @@ from mock_tokens import (
 )
 from mock_components import (
     CSS, appearance, badge, bottom_dock, box, center, column, header_button, icon,
-    navigation, row, split_row, text, tile, window_lights,
+    navigation, row, row_close, split_row, text, tile, window_lights,
 )
 
 m = Mock("sidebar", "Ararat sidebar", dict(canvas="#f1f3f3", fg="#182a2e", muted="#495d61",
@@ -261,7 +261,7 @@ def pins(s):
     off = s in ["OffHover","Unloaded"]
     extra = ""
     if s in ["PinHover","OffHover"]:
-        extra=control("Archive Tab" if off else "Close Tab","Removed" if off else "Unloaded",icon("Stop" if off else "Close"),center+"width:28px;height:28px;border-radius:4px")
+        extra=row_close(control,"Archive Tab" if off else "Close Tab","Removed" if off else "Unloaded",pinned=not off)
     detail = {"Hint":"Double-click to rename","Away":"delta.test"}.get(s,"")
     content = "" if s=="Removed" else row(control, "Field log","PinRename" if s=="Hint" else "PinHover",badge(3),selected=s in ["Kept","Away","Hint","PinRename","PinHover"],fill="over" if extra else "",detail=detail,faded=off,extra=extra,edit=s=="PinRename")
     if s=="Kept":
@@ -302,7 +302,7 @@ def today(s):
         return body+row(control, "Tide times","Selected",badge(1),faded=s=="Restored")+row(control, "Bay map","Read",badge(0),faded=s=="Restored")
     extra=""
     if s in ["Hover","Pressed","Selected","CloseKey"]:
-        extra=control("Archive Tab","Archived",icon("Stop"),center+"width:28px;height:28px;border-radius:4px;"+("background:var(--press)" if s=="CloseKey" else ""))
+        extra=row_close(control,"Archive Tab","Archived",style=";"+("background:var(--press)" if s=="CloseKey" else ""))
     if s!="Archived":
         symbol=icon("Warning") if s=="Crashed" else icon("Loading") if s in ["Loading","Retry"] or state in ["HomeLoading","MinLoading","W199Loading"] else badge(1)
         body+=row(control, "Tide times",{"Hover":"Pressed","Crashed":None,"Rows":"Hover"}.get(s,"Selected"),symbol,selected=s not in ["Hover","Rows","Pressed","Audio","Muted","Source","Child","Retained","PinHover","Away","Hint","PinRename","TileRead","TileLoading","Read","History"],fill={"Hover":"over","Pressed":"press"}.get(s,""),extra=extra,faded=s=="Crashed")

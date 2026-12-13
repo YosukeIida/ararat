@@ -5,116 +5,70 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 
                        / ".specify/extensions/screen-flow/scripts/python"))
 from screen_flow import Mock
 
-import json
 from html import escape
 
-ROOT = Path(__file__).resolve().parents[3]
-UI = ROOT / "macos/Sources/AraratUI"
-values = json.loads((ROOT / "docs/research/mock-values.json").read_text())
-metrics = {k: float(v) for k, v in re.findall(r"static let (\w+): CGFloat = ([\d.]+)", (UI / "SidebarState.swift").read_text())}
-for entry in values:
-    key = entry["swift"]
-    if key.startswith("SidebarMetrics.") and key != "SidebarMetrics.spaceChevronSize":
-        name, *offset = key.split(".")[1].split(" + ")
-        if name in metrics:
-            assert metrics[name] + sum(map(float, offset)) == entry["expected"], key
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from mock_tokens import (
+    FIELD, FONT, GAP, LIBRARY, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, PAGE_BUTTON, PAGE_RESERVE, RAIL, RELOAD_WIDTH, RING, ROOT,
+    TEAL, TOGGLE_WIDTH, TOKENS, UI, dimension, favorite_columns, metric,
+)
+from mock_components import (
+    CSS, appearance, badge, bottom_dock, box, center, column, header_button, icon,
+    navigation_fields, page_button, paths, row, row_close, split_row, text, tile, window_lights,
+)
 
-def metric(name):
-    return metrics[name]
+PANEL=dimension("SiteControlsPopover","width")
+CAPTURE=dimension("SiteControlsPopover","actionHeight")
+INSET=dimension("SiteControlsPopover","padding")
+ACTION_GAP=dimension("SiteControlsPopover","actionGap")
+ACTION_RADIUS=dimension("SiteControlsPopover","actionRadius")
+DOWNLOAD=dimension("DownloadsPopover","contentWidth")
+TRANSFER=dimension("DownloadsPopover","rowHeight")
+COMPACT=dimension("DownloadsPopover","libraryCompactWidth")
+HISTORY=dimension("DownloadsPageView","rowHeight")
+LIST_INSET=dimension("DownloadsPageView","contentInset")
+FADE=dimension("URLFieldButton","fadeLength")
+PROMPT=340
+RESERVE=64
+PIN=32
+assert f"dialog->set_fixed_width({PROMPT})" in (ROOT/"engine/ararat/ararat_permission_prompt.cc").read_text()
+assert f"actionsWidth >= {RESERVE}" in (UI/"SidebarView.swift").read_text()
+assert f"height: {PIN})" in (UI/"ExtensionActionViews.swift").read_text()
+assert MENU_RADIUS == MENU_INSET + OPTION_RADIUS
+download_source=(UI/"DownloadsPopover.swift").read_text()
+PROBLEM_DARK,PROBLEM_LIGHT,BORDER_DARK,BORDER_LIGHT=("#"+bytes(map(int,rgb)).hex() for rgb in re.findall(
+    r"NSColor\(srgbRed: (\d+)/255, green: (\d+)/255, blue: (\d+)/255",download_source.split("let red =")[1].split("private func updateRing")[0]))
+FIELD_FILLS={
+    "Hover":("rgba(255,255,255,0.82)","rgba(255,255,255,0.14)"),
+    "Press":("rgba(255,255,255,0.4)","rgba(255,255,255,0.06)"),
+}
+DIM=("rgba(20,20,24,0.06)","rgba(0,0,0,0.25)")
+LOOK="#c0d9d7"
+MENUS=("#f4f5f6","#37343d")
+REFUSAL=6
+assert f"width: {REFUSAL}, height: {REFUSAL}" in (UI/"SiteControlsPopover.swift").read_text()
+ACTION=dimension("DownloadsPopover","actionSize")
+SYMBOL=dimension("DownloadsPopover","actionSymbolSize")
+BAR=dimension("DownloadsPopover","progressHeight")
 
-def color(key):
-    channels = next(v["expected"] for v in values if v["swift"] == key)
-    return "#" + "".join(f"{round(c * 255):02x}" for c in channels[:3])
-
-TEAL = color("SpaceAccent.teal")
-DARK = color("SidebarPanelView.defaultDarkBackground")
-FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif"
-R = metric("cornerRadius")
-TILE = 47
-GAP = 8
-
-def favorite_columns(width):
-    return 4 if width >= 5 * GAP + 4 * TILE else 2
-
-assert [favorite_columns(w) for w in [164, 173, 178, 227.99, 228, 240, 500]] == [2, 2, 2, 2, 4, 4, 4]
-PITCH = metric("rowHeight")
-FILL = metric("rowFillHeight")
-CSS = """
-body{margin:0}
-a.hot{color:inherit;text-decoration:none;position:relative}
-a.hot:focus-visible{outline:3px solid #158a95;outline-offset:1px}
-.proto,.proto *{box-sizing:border-box;flex-shrink:0}
-.proto{font-size:14px;line-height:1.2}
-.proto svg{display:block}
-.proto .text{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1}
-.proto a.hot:not([data-kind="tile"]):hover{filter:brightness(.92);box-shadow:inset 0 0 0 1px currentColor}
-.proto a.hot:not([aria-label="Dismiss"]):not([aria-label="(by itself)"]):before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:44px;min-height:44px;width:100%;height:100%;z-index:-1}
-.proto a.hot{isolation:isolate}
-.proto a.hot[data-kind="action"]:hover{background:var(--over)}
-.proto a.hot[data-kind="option"]:hover{background:#2f6f73;color:white}
-"""
 m = Mock("page-site", "Ararat page actions", dict(canvas="#f1f3f3", fg="#182a2e", muted="#495d61",
          accent=TEAL, border="#c4cecf"), FONT, CSS, "2026-12-13T13:38:33Z", size=(1000, 700))
-
-def box(content="", style="", cls=""):
-    return f'<div class="{cls}" style="display:flex;{style}">{content}</div>'
-
-def text(label, style=""):
-    return f'<span class="text" style="{style}">{escape(label)}</span>'
-
-paths = {
-    "Back": "M15 5l-7 7 7 7", "Forward": "M9 5l7 7-7 7", "Down": "M5 9l7 7 7-7",
-    "Reload": "M19 9a8 8 0 1 0 .5 5M19 3v6h-6", "Stop": "M6 6l12 12M6 18L18 6",
-    "Toggle Sidebar": "M2 4h20v16H2zM9 4v16M5 8h1M5 12h1",
-    "Copy Link": "M10 14l4-4M7 12l-2 2a4 4 0 0 0 6 6l3-3M10 7l3-3a4 4 0 0 1 6 6l-2 2",
-    "Site controls": "M3 7h4m5 0h9M3 17h10m5 0h3M7 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
-    "Library": "M3 4h4v16H3zM10 4v16M14 5l4-1 4 15-4 1z", "Add": "M12 3v18M3 12h18",
-    "Close": "M5 12h14", "Folder": "M2 6h8l2 2h10v12H2z",
-    "Open": "M2 19V5h8l2 2h9v3M2 19l4-9h17l-4 9z",
-    "Globe": "M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20",
-    "Warning": "M12 2L1 21h22zM12 9v5m0 3v.2", "Loading": "M12 2a10 10 0 1 1-10 10",
-    "Audio": "M2 9h4l6-5v16l-6-5H2zM16 8q4 4 0 8M19 5q7 7 0 14",
-    "Muted": "M2 9h4l6-5v16l-6-5H2zM3 2l18 20",
-    "More": "M4 12h.1M12 12h.1M20 12h.1",
-    "Peak": "M2 18l7-12 6 10 3-5 5 7z", "Wave": "M2 9q5-6 10 0t10 0M2 15q5-6 10 0t10 0",
-    "Leaf": "M4 20L16 8M6 18Q1 5 21 3q0 18-15 15",
-    "Book": "M5 4h14v16H5zM9 4v16M12 9h4",
-    "Sun": "M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M4 12h16",
-}
-
-def icon(name, size=16):
-    weight = 4 if name == "More" else 2
-    return f'<svg aria-hidden="true" width="{size}" height="{size}" viewBox="0 0 24 24"><path d="{paths[name]}" stroke="currentColor" stroke-width="{weight}" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-
-center = "align-items:center;justify-content:center;"
-column = "flex-direction:column;"
-def badge(i):
-    bg = ["#326c70", "#9c563c", "#476441", "#495a91", "#805077"][i % 5]
-    return box(icon(["Peak","Wave","Leaf","Book","Sun"][i % 5], 14), center+f"background:{bg};color:white;width:16px;height:16px;border-radius:5px")
 
 def at(x,y,w,h):
     return f"position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px;"
 
 def control(label, target, body="", style="", back=False, reason="Unchanged window control (A or B)", cls="action"):
-    if locked:
-        return box(body,style)
+    if locked or sample:
+        return box(body,style,name=label)
     if not target:
         links.append((label,None,reason))
-        return box(body,style)
+        return box(body,style,name=label)
     assert target != state
     links.append((label,"#"+target,"back") if back else (label,"#"+target))
     event = f"""oncontextmenu="location.hash='{target}';return false" """ if "right-click" in label else ""
     return f'<a class="hot" {event}href="#{target}" aria-label="{escape(label)}" data-kind="{cls}" style="display:flex;{style}">{body}</a>'
 
-def lights():
-    colors=["#fe6058","#ffbe30","#29c842"]
-    items=""
-    for i,name in enumerate(("Close window","Minimize","Enter fullscreen")):
-        items+=control(name,None,"",f"background:{colors[i]};width:14px;height:14px;border-radius:50%;border:1px solid #0001;z-index:3")
-    return box(items,"gap:9px;width:80px;padding-left:12.5px;align-items:center;height:46px")
-
 paths.update({
-    "Copy Link":"M8 8h12v13H8zM5 16H3V3h12v2",
     "Tick":"M4 12l5 5L20 6", "Pause":"M8 5v14m8-14v14",
     "Remove":"M4 6h16M9 3h6M6 6l1 15h10l1-15M10 10v7m4-7v7",
     "Launch":"M19 13v7H4V5h7M14 3h7v7M11 13L21 3",
@@ -222,7 +176,7 @@ titles = dict(Host="Host · 240 pt",Camera="Camera · temporary grant available"
     InterruptedDock="Interrupted · unseen",InterruptedSeen="Interrupted · seen",
     BlockedDock="Blocked · unseen",PrivateDock="Private · unseen",Seen="Complete · seen",
     Installed="Installed · open Site controls",PinGrid="Right-click Fern to pin",PinnedGrid="Right-click Fern to unpin",Popup="Extension popup",Running="Running · 240 × 88 pt",Secure="Secure · one permission",
-    OverflowTwo="Two overflow tiles · 199 pt",Narrow="Long host · 164 pt",Library="Downloads · 417 pt",Compact="Downloads · 350 pt",
+    OverflowTwo="Two overflow tiles · 199 pt",Narrow="Long host · 164 pt",Library=f"Downloads · {LIBRARY} pt",Compact=f"Downloads · {600-PAGE_RESERVE} pt",
     RejectedMenu="Change refused on selection",LanguageError="Translation unavailable on selection",
     Quiet="Reduce Motion · skip flight",Weighted="Two transfers · 34 of 100 MB",NextBlocked="Next request · camera blocked",
     Unsaved="Close a tab with unsaved changes",ClosedTab="Only Reef survey remains",Midi="MIDI · two buttons",
@@ -271,8 +225,7 @@ url_examples = dict(Internal="chrome://history",LongInternal="chrome://settings/
     Long="charts.western-inlet.coast.test",Narrow="charts.western-inlet.coast.test",Offline="lost.test",Retry="lost.test",Http="pier.test",
     Bad="storm.test",OtherTab="reef.test",LongOrigin="observations.from.the.northern.breakwater.research.coast.test",
     Location="127.0.0.1",Midi="127.0.0.1",ClosedTab="reef.test",Store="store.test",Installed="store.test",Waiting="reef.test")
-square=center+"width:24px;height:24px;border-radius:6px;"
-floating=column+"position:absolute;background:var(--menu);box-shadow:0 8px 32px #0003,0 0 0 1px #8885;border-radius:10px;z-index:8;"
+floating=column+f"position:absolute;background:var(--menu);box-shadow:0 8px 32px #0003,0 0 0 1px #8885;border-radius:{MENU_RADIUS}px;z-index:8;"
 focus="box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 55%,transparent);"
 
 def button(label,target,back=False,primary=False):
@@ -282,9 +235,9 @@ def button(label,target,back=False,primary=False):
 def menu(items,x,y,width=194):
     cells=""
     for label,target in items:
-        cells+=control(label,target,label,"height:27px;align-items:center;padding:0 10px;border-radius:5px;"+
+        cells+=control(label,target,label,f"height:27px;align-items:center;padding:0 10px;border-radius:{OPTION_RADIUS}px;"+
             ("opacity:.45" if not target else ""),reason="Unavailable in this state",cls="option")
-    return box(cells,floating+f"top:{y}px;left:{x}px;width:{width}px;padding:5px;font-size:13px;z-index:10")
+    return box(cells,floating+f"top:{y}px;left:{x}px;width:{width}px;padding:{MENU_INSET}px;font-size:13px;z-index:10")
 
 def pins(count,overflow):
     cells=""
@@ -296,8 +249,8 @@ def pins(count,overflow):
         name=["Fern","Swell","Ridge","Sail","Day"][index]
         if target in ("ActionMenu","TileMenu","ManagedMenu","ThreeMenu"):
             name+=" (right-click)"
-        size=(w-8)/favorite_columns(w)-8 if overflow else 24
-        style=center+f"position:relative;width:{size}px;height:{32 if overflow else 24}px;border-radius:6px;"
+        size=(w-GAP)/favorite_columns(w)-GAP if overflow else PAGE_BUTTON
+        style=center+f"position:relative;width:{size}px;height:{PIN if overflow else PAGE_BUTTON}px;border-radius:6px;"
         if overflow:
             style+="background:var(--field);"
         if s=="Disabled":
@@ -313,9 +266,11 @@ def pins(count,overflow):
     return box(cells,"flex-wrap:wrap;gap:0 8px;margin:0 8px 8px" if overflow else "gap:4px")
 
 def header():
-    buttons=lights()
-    for name in (["Toggle Sidebar"] if w>=232 else [])+["Back","Forward"]+(["Reload"] if w>=200 else [])+["More"]:
-        buttons+=control(name,None,icon(name),square+("margin:0 4px 0 auto" if name=="More" else "margin-right:4px"))
+    buttons=window_lights(control)
+    names=(["Toggle Sidebar"] if w>=TOGGLE_WIDTH else [])+["Back","Forward"]+(["Reload"] if w>=RELOAD_WIDTH else [])+["More"]
+    for i,name in enumerate(names):
+        gap=0 if not i else 8 if w>=TOGGLE_WIDTH else 4
+        buttons+=header_button(control,name,None,gap=gap,reason="Window navigation in B")
     prefix="Dark" if dark else ""
     mode=s.removeprefix("Dark")
     count=pin_counts.get(s,0)
@@ -323,7 +278,7 @@ def header():
     password=s in ("Password","Offers","TwoOffers","HiddenOffer","Translated","Translating")
     internal=host.startswith("chrome:")
     available=w-16-8-60-24*(private+internal)-28*(translate+password)
-    overflow=count and available-28*count<64
+    overflow=count and available-28*count<RESERVE
     if s in ("Offers","TwoOffers","Three","OverflowTwo"):
         assert available-28*count==dict(Offers=72,TwoOffers=44,Three=72,OverflowTwo=59)[s]
     field=""
@@ -336,16 +291,16 @@ def header():
     dest={"Host":prefix+"Hover","Hover":prefix+"Press","Focus":prefix+"Edit"}.get(mode)
     field+=control("Edit URL"+(" (hover)" if mode=="Host" else ""),dest,label,
         "flex:1;min-width:0;overflow:hidden;align-items:center;height:100%;"+
-        ("justify-content:flex-end;mask-image:linear-gradient(90deg,transparent,black 16px)" if fade else ""),reason="Command bar shown in Edit")
+        (f"justify-content:flex-end;mask-image:linear-gradient(90deg,transparent,black {FADE}px)" if fade else ""),reason="Command bar shown in Edit")
     if count and not overflow:
         field+=pins(count,False)
     if password:
-        field+=control("Save Password…","SaveOffer" if s=="Password" else None,icon("Key"),square,reason="Password sheet shown in Password")
+        field+=page_button(control,"Save Password…","SaveOffer" if s=="Password" else None,symbol=icon("Key"),reason="Password sheet shown in Password")
     if translate:
-        field+=control("Translate Page",dict(Offers="Languages",Translated="Restore",Translation="TranslationMenu",PlainTranslation="OriginalMenu",TranslateFailure="LanguageError").get(s),"文",square,reason="Language menu shown in Offers")
+        field+=page_button(control,"Translate Page",dict(Offers="Languages",Translated="Restore",Translation="TranslationMenu",PlainTranslation="OriginalMenu",TranslateFailure="LanguageError").get(s),symbol="文",reason="Language menu shown in Offers")
     if s!="NoTab":
         for kind,name in [("Copy","Copy Link"),("Site","Site controls")]:
-            style=square+"position:relative;"
+            style=";position:relative;"
             if mode==kind+"Focus":
                 style+=focus
             if mode in (kind+"Hover",kind+"Press") or kind=="Site" and state in sites:
@@ -353,16 +308,19 @@ def header():
             target=site_openers.get(s)
             if kind=="Copy":
                 target={"Host":prefix+"Copied","CopyHover":prefix+"CopyPress","CopyFocus":prefix+"Copied"}.get(mode)
-            image=icon("Tick" if kind=="Copy" and mode=="Copied" else name)
+            indicator=""
             if kind=="Site" and s in blocked:
-                image+=box("",at(17,1,7,7)+"border-radius:50%;background:#f44040")
+                indicator=box("",at(PAGE_BUTTON-8,2,REFUSAL,REFUSAL)+"border-radius:50%;background:#f44040")
             if kind=="Copy" and s=="Pending":
                 style+="opacity:.35"
-            field+=control(name+(" (hover)" if target=="Tooltip" else ""),target,image,style,reason="No committed URL" if s=="Pending" and kind=="Copy" else "Common path shown in Host")
-    fill=({"Hover":.14,"Press":.06} if dark else {"Hover":.82,"Press":.4}).get(mode,.1 if dark else .55)
-    return box(buttons,"height:46px;align-items:center")+box(field,
-        f"margin:0 8px 8px;padding:0 4px 0 8px;align-items:center;height:36px;gap:4px;font-size:13px;background:rgba(255,255,255,{fill});border-radius:11px;"+
-        (focus if mode=="Focus" else ""))+(pins(count,True) if overflow else "")
+            field+=page_button(control,name,target,style=style,indicator=indicator,
+                symbol=icon("Tick") if kind=="Copy" and mode=="Copied" else "",
+                suffix=" (hover)" if target=="Tooltip" else "",
+                reason="No committed URL" if s=="Pending" and kind=="Copy" else "Common path shown in Host")
+    fill=FIELD_FILLS.get(mode,FIELD)[dark]
+    style=f";background:{fill};"+(focus if mode=="Focus" else "")
+    return navigation_fields(buttons,field,style)+(pins(count,True) if overflow else "")
+
 records={
     "second":("tides.csv","3 MB of 4 MB","show cancel pause"),
     "run":("cliffs.zip","31 MB of 96 MB · 20 s left","show cancel pause"),
@@ -419,22 +377,25 @@ def dock():
         arc=1
     ring=""
     if arc:
-        ring=f'<svg width="32" height="32" style="position:absolute;inset:0;color:{ring_color}"><circle cx="16" cy="16" r="12" stroke="currentColor" stroke-width="2" fill="none" pathLength="100" stroke-dasharray="{arc*100} 100"/></svg>'
-    style=center+"width:32px;height:32px;border-radius:6px;position:relative;"
+        ring=f'<svg width="32" height="32" style="position:absolute;inset:0;color:{ring_color}"><circle cx="16" cy="16" r="{11 if ring_color==TEAL else 12}" stroke="currentColor" stroke-width="2" fill="none" pathLength="100" stroke-dasharray="{arc*100} 100"/></svg>'
+    style="position:relative;"
     if library and not arc:
         style+="background:var(--ink);color:var(--panel)"
     if s in unseen:
-        tint=TEAL if status=="done" else "#b3261e"
-        ring+=box("",at(24,1,7,7)+f"border-radius:50%;background:{tint};box-shadow:0 0 0 1.5px var(--panel)","result-dot")
-    left=control("Exit Library" if library else "Library (hover 0.2 s or click)" if s in dock_lists else "Library",dest,ring+icon("Library"),style,library,reason="Regular Archive shown in Previous" if not private else "No private history to open")
-    dots="" if private else box(box("C",center+"background:var(--field);border-radius:6px;width:34px;height:24px")+box("G",center+"width:34px;height:24px"),center)
-    return box(left+dots+control("Add",None,icon("Add"),square),f"position:absolute;bottom:9px;left:9px;right:9px;align-items:center;justify-content:space-between")
+        tint=TEAL if status=="done" else PROBLEM_DARK if dark else PROBLEM_LIGHT
+        border=BORDER_DARK if dark else BORDER_LIGHT
+        ring+=box("",at(18.5,3.5,10,10)+f"border-radius:50%;background:{tint};border:1.5px solid {border}","result-dot","Unseen result")
+    label="Exit Library" if library else "Library (hover 0.2 s or click)" if s in dock_lists else "Library"
+    spaces=[] if private else [("Coast",None,"C",""),("Grove",None,"G","")]
+    return bottom_dock(control,w,spaces,0,library=(label,dest),add=("Add",None),library_style=style,
+                       back=library,layout="position:absolute;bottom:0;left:0;right:0",indicator=ring)
 
 def download_row(kind,library):
     name,status,commands=records[kind]
     if library:
         status=dict(run="31/96 MB, 20 s left",pause="Paused · 31/96 MB",done="96 MB",old="48 KB",older="2 MB").get(kind,status)
-    compact=library and w-129<264
+    row_width=w-RAIL-2*LIST_INSET if library else DOWNLOAD
+    compact=library and row_width<COMPACT
     targets=dict(pause="Paused",resume="Resumed",cancel="Cancelled",remove="Idle",keep="KeptList",discard="Idle")
     if state in ("WeightedList","WeightedHistory","SmallActiveList","SmallActive","ListUnknownList"):
         targets={}
@@ -452,19 +413,19 @@ def download_row(kind,library):
     for cmd in commands.split():
         label,glyph=actions[cmd]
         reason="Opens Finder or the file’s application" if cmd in ("show","open") else "Same command as in the single-file example"
-        cells+=control(label+" · "+name,targets.get(cmd),icon(glyph,14),center+"width:28px;height:28px;border-radius:6px",reason=reason)
-    width=(w-129 if library else 240)-32-32*len(commands.split())
+        cells+=control(label+" · "+name,targets.get(cmd),icon(glyph,SYMBOL),center+f"width:{ACTION}px;height:{ACTION}px;border-radius:6px",reason=reason)
+    width=row_width-32-32*len(commands.split())
     limit=int(width/6.2)
     def middle(value):
         return value if len(value)<=limit else value[:limit//2]+"…"+value[-(limit//2-1):]
     filename=box(name if compact else middle(name),"font-weight:550;font-size:12px")
     line=box(middle(status),"color:var(--quiet);font-size:11px")
     if not library and kind in progress:
-        line+=box(box("",f"width:{0 if kind=='unknown' else progress[kind]*100}%;background:var(--ink)"),"height:3px;border-radius:2px;overflow:hidden;background:#8884;margin-top:3px")
-    if kind in ("done","old","older"):
+        line+=box(box("",f"width:{0 if kind=='unknown' else progress[kind]*100}%;background:var(--ink)"),f"height:{BAR}px;border-radius:2px;overflow:hidden;background:#8884;margin-top:3px")
+    if not sample and kind in ("done","old","older"):
         links.append(("Drag "+name,None,"Existing file URL goes to the drop destination"))
     cells=icon("File")+box(("" if compact else filename)+line,column+"flex:1;min-width:0;gap:2px")+cells
-    return box((filename if compact else "")+box(cells,"align-items:center;gap:4px;height:32px"),column+f"height:{56 if library else 48}px;padding:0 8px;justify-content:center;gap:2px")
+    return box((filename if compact else "")+box(cells,"align-items:center;gap:4px;height:32px"),column+f"height:{HISTORY if library else TRANSFER}px;padding:0 8px;justify-content:center;gap:2px")
 
 def download_pop():
     _,items=lists[state]
@@ -472,7 +433,8 @@ def download_pop():
     label="Clear All" if private else "Open in Library"
     top=box("<b>Downloads</b>"+control(label,dest,label,center+"height:28px;color:var(--ink);"+("" if dest else "opacity:.45"),reason="No removable entries"),
             "align-items:center;justify-content:space-between;height:40px;padding:0 8px;font-size:12px")
-    return box(top+"".join(download_row(k,False) for k in items.split()),floating+"bottom:50px;left:0;width:240px")+box("",at(18,642,14,14)+"background:var(--menu);transform:rotate(45deg);z-index:9")
+    pointer="" if sample else box("",at(18,642,14,14)+"background:var(--menu);transform:rotate(45deg);z-index:9")
+    return box(top+"".join(download_row(k,False) for k in items.split()),floating+f"bottom:50px;left:0;width:{DOWNLOAD}px",name="Downloads")+pointer
 
 def library_page():
     archive=s in ("Archive","EmptyArchive")
@@ -481,21 +443,21 @@ def library_page():
         selected=archive==(name=="Archive")
         dest=("Earlier" if s=="Archive" else "Empty") if archive and not selected else None
         rail+=control(name,dest,icon(name,22)+name,center+column+"gap:8px;width:88px;height:80px;border-radius:11px;"+("background:white" if selected else ""),reason="Selected" if selected else "Archive in B")
-    rail=box(rail,column+"width:113px;border-right:1px solid #8885;padding:46px 12px 0;gap:20px")
+    rail=box(rail,column+f"width:{RAIL}px;border-right:1px solid #8885;padding:46px 12px 0;gap:20px")
     query=dict(Filtered="bay.test",Cleared="bay.test",NoResults="lava").get(s,"")
     dest=dict(Library="Filtered",Filtered="Library",Cleared="Remaining",Compact="NoResults",NoResults="Compact").get(s)
     search=control("Clear search" if query else "Search Downloads",dest,text(query or ("Search Archived Tabs" if archive else "Search Downloads"))+("⊗" if query else ""),
-        "height:24px;margin:8px;align-items:center;padding:0 8px;background:var(--field);border-radius:6px;font-size:13px;color:var(--quiet);"+(focus if query else ""),reason="Search shown in Library")
+        "height:24px;margin:8px;align-items:center;padding:0 8px;background:var(--field);border-radius:6px;font-size:13px;color:var(--quiet);"+("outline:3px solid var(--ring)" if query else ""),reason="Search shown in Library")
     page=box("<b>"+("Archive" if archive else "Downloads")+"</b>","height:32px;align-items:center;padding-left:8px")+search
     items=history[s][1].split()
-    page+=box("".join(download_row(k,True) for k in items),column+"margin:0 8px") if items else box("No archived tabs" if archive else "No matching downloads" if query else "No downloads",center+"height:160px;color:var(--quiet)")
+    page+=box("".join(download_row(k,True) for k in items),column+f"margin:0 {LIST_INSET}px") if items else box("No archived tabs" if archive else "No matching downloads" if query else "No downloads",center+"height:160px;color:var(--quiet)")
     clear=dict(Library="ActiveOnly",Filtered="Cleared",Compact="SmallActive",Earlier="AllClear",HistoryPaused="ListPaused",HistoryCancel="Empty").get(s)
     if any("remove" in records[k][2].split() for k in items):
         clear=clear or "Empty"
     label="Clear Shown" if query else "Clear Archive" if archive else "Clear All"
     footer=control("Back",history[s][0],icon("Back"),center+"width:32px;height:32px",True)+control(label,clear,label,center+"height:32px;font-size:13px;"+("" if clear else "opacity:.4"),reason="No removable entries")
     page+=box(footer,"margin:auto 8px 53px;justify-content:space-between")
-    return rail+box(page,column+"flex:1;padding-top:46px;min-width:0")+box(lights(),"position:absolute;left:0;top:0")+dock()
+    return rail+box(page,column+"flex:1;padding-top:46px;min-width:0")+box(window_lights(control),"position:absolute;left:0;top:0")+dock()
 
 decisions={
     "NotificationsBlocked":{"Notifications":"Block"},
@@ -533,18 +495,18 @@ def extension_grid(key):
         if name=="Day":
             style+="opacity:.36;"
         items+=control(name,target,image,style,reason="Unavailable on this site" if name=="Day" else "Run shown in Secure, context menu in Pin Grid")
-    return box("Extensions"+box(items,"justify-content:space-between"),column+"gap:8px;font-size:11px;color:var(--quiet)")
+    return box("Extensions"+box(items,"justify-content:space-between"),column+"gap:8px;font-size:11px;color:var(--quiet)",name="Extension grid")
 
 def site_panel(key):
     region=dict(Tools="Region",FullTools="RegionFull",ToolHover="ToolPress",ToolFocus="Region").get(key)
     full=dict(Tools="CaptureAll",FullTools="Capturing",LargeTools="TooLarge",FailureTools="FailedCapture").get(key)
     tiles=""
     for label,glyph,dest in [("Screenshot a region","Region",region),("Capture the full page","Full",full)]:
-        style=center+"width:111px;height:48px;border-radius:8px;background:var(--over);"
+        style=center+f"width:{(PANEL-2*INSET-ACTION_GAP)/2}px;height:{CAPTURE}px;border-radius:{ACTION_RADIUS}px;background:var(--over);"
         if glyph=="Region":
             style+=dict(ToolHover="background:var(--press)",ToolFocus=focus,ToolPress="background:#8886").get(key,"")
         tiles+=control(label,dest,icon(glyph,22),style,reason="Capture paths shown in Tools and Full Tools")
-    parts=box(tiles,"gap:8px")
+    parts=box(tiles,f"gap:{ACTION_GAP}px",name="Capture actions")
     neutral=key in ("InternalPanel","FilePanel","OfflinePanel")
     rows=[(name,value,None) for name,value in decisions.get(overlays[key],{}).items()]
     if key in ("BlockedPanel","AllowedPanel","DefaultPanel","ManagedPanel","Rejected","AskPanel"):
@@ -559,7 +521,7 @@ def site_panel(key):
             choice=control(name,dest,value+("" if readonly else " ⌄"),center+"padding:0 5px;height:24px;border-radius:6px;background:var(--field);font-size:11px",
                            reason="Managed" if readonly else "Permission choices shown in Blocked Panel and Picture")
             body+=box(icon({"Notifications":"Bell","Camera":"Camera","Microphone":"Mic"}.get(name,"Launch"),14)+text(name)+choice,"align-items:center;height:24px;gap:4px;font-size:12px")
-        parts+=box(body,column+"gap:8px")
+        parts+=box(body,column+"gap:8px",name="Permissions")
     if key in grid_actions:
         parts+=extension_grid(key)
     elif key=="InternalPanel":
@@ -570,8 +532,9 @@ def site_panel(key):
         center+f"padding:0 5px;height:24px;border-radius:8px;background:{fill};font-size:{10 if neutral else 12}px",reason="No chain" if neutral or key=="Warning" else "System sheet shown in Secure")
     settings=control("All Site Settings…",None,"All Site Settings…",center+"height:24px;font-size:11px;color:var(--ink)",reason="Settings › Websites, specific origin if present, otherwise list (E)")
     parts+=box(pill+settings,"height:40px;align-items:center;justify-content:space-between;border-top:1px solid #8884")
-    return box("",at(w-32,81,14,14)+"transform:rotate(45deg);background:var(--menu);z-index:9")+box(parts,
-        floating+f"left:{w-155}px;top:88px;width:262px;padding:16px 16px 0;gap:16px;border-radius:8px")
+    pointer="" if sample else box("",at(w-32,81,14,14)+"transform:rotate(45deg);background:var(--menu);z-index:9")
+    return pointer+box(parts,
+        floating+f"left:{w-155}px;top:88px;width:{PANEL}px;padding:{INSET}px {INSET}px 0;gap:{INSET}px;border-radius:8px")
 
 def sheet(heading,body,buttons,width=360,top=10):
     x=w+(window_width-w-10-width)/2+(190 if s=="Split" else 0)
@@ -594,7 +557,7 @@ def prompt():
         "Notifications":("NotificationsBlocked","NotificationsAllowed"),
         "Together":("TogetherBlocked","TogetherAllowed")
     }.get(s,(prefix+"Blocked",closed if prefix else "Allowed"))
-    width=min(340,window_width-w-10)
+    width=min(PROMPT,window_width-w-10)
     def choice(label,target,size):
         return control(label,target,label,center+f"width:{size}px;height:36px;border-radius:18px;font-size:13px;font-weight:500;"+
             ("border:1px solid #7199dc;color:#a4c6ff" if dark else "border:1px solid #adc6ff;color:#0658dc"))
@@ -606,7 +569,7 @@ def prompt():
     body=box("Site permissions","font-size:17px;font-weight:550;height:24px")
     body+=box(origin,"overflow-wrap:anywhere;display:block;margin:10px 0 20px;font-size:12px;line-height:16px")
     body+=box("<br>".join(rows),"display:block;line-height:18px;margin-bottom:16px")
-    body+=box(answers,"justify-content:flex-end;gap:8px")
+    body+=box(answers,"justify-content:flex-end;gap:8px",name="Permission choices")
     body+=control("Dismiss (Esc)",closed,"","position:absolute;inset:0 0 66px;cursor:default",True)
     x=w+(window_width-w-10-width)/2+(190 if s=="Split" else 0)
     return box(body,floating+f"left:{x}px;top:10px;width:{width}px;padding:20px 20px 24px;border-radius:12px;font-size:13px;"+
@@ -686,7 +649,7 @@ def overlay():
 def sidebar():
     content=header()
     if not private:
-        tiles="".join(control("Favourite "+str(i+1),None,badge(i),center+f"width:{(w-8)/favorite_columns(w)-8}px;height:47px;background:var(--tile);border-radius:11px") for i in range(favorite_columns(w)))
+        tiles="".join(tile(control,"Favourite "+str(i+1),None,badge(i),reason="Favourites in A") for i in range(favorite_columns(w)))
         content+=box(tiles,"gap:8px;margin:0 8px 8px")
     content+=box(icon("Mask" if private else "Wave")+("Private" if private else "Coast")+icon("Down",12),
                  "padding:0 16px;gap:8px;font-weight:600;height:36px;align-items:center")
@@ -694,14 +657,17 @@ def sidebar():
         content+=box(icon("Folder")+"Field notes","margin:0 16px;height:41px;align-items:center;gap:12px")
         content+=box(box("","height:1px;background:#8885;flex:1")+"Clear","margin:6px 16px;gap:8px;align-items:center;font-size:12px;color:var(--quiet)")
     content+=control("New Tab",None,icon("Add")+"New Tab","height:41px;align-items:center;gap:12px;margin:0 16px;color:var(--quiet)")
-    for i,label in enumerate([page_title,"Reef survey"]):
-        if s=="ClosedTab" and not i:
-            continue
-        selected=s!="NoTab" and (s in ("OtherTab","ClosedTab"))==bool(i)
-        target="Confirm" if s=="OtherTab" and not i else "OtherTab" if s=="Confirm" and i else None
-        close=control("Close North Inlet","Leave",icon("Stop",13),square) if s=="Unsaved" and not i else ""
-        content+=control(label,target,badge(i)+text(label)+close,f"height:{FILL}px;align-items:center;gap:10px;padding:0 8px;margin:{(PITCH-FILL)/2}px 8px;border-radius:{R}px;"+
-                         ("background:var(--selected);box-shadow:var(--shadow)" if selected else ""),reason="Switching tabs shown in Confirm")
+    if s in ("Split","Waiting","SplitAnswered","SplitBlocked"):
+        segments=[("Reef survey","Left pane",None),("North Inlet","Right pane",None)]
+        content+=split_row(control,segments,int(s!="Waiting"))
+    else:
+        for i,label in enumerate([page_title,"Reef survey"]):
+            if s=="ClosedTab" and not i:
+                continue
+            selected=s!="NoTab" and (s in ("OtherTab","ClosedTab"))==bool(i)
+            target="Confirm" if s=="OtherTab" and not i else "OtherTab" if s=="Confirm" and i else None
+            close=row_close(control,"Close North Inlet","Leave") if s=="Unsaved" and not i else ""
+            content+=row(control,label,target,badge(i),selected=selected,extra=close)
     return box(content+dock(),column+f"width:{w}px;height:100%;position:relative")
 
 def article(kind,width):
@@ -728,7 +694,7 @@ def article(kind,width):
     dest=dict(Start="Flight",Ask="Save",Unknown="Indeterminate",Store="Install").get(kind)
     if kind in ("Store","Installed"):
         body=box(badge(2)+"Fern","font-size:26px;align-items:center;gap:14px")+"Save field notes to your reading list."
-    if dest or group in ("Track a transfer","Private transfers","Search downloads","Open the full history"):
+    if dest or not sample and group in ("Track a transfer","Private transfers","Search downloads","Open the full history"):
         label="Add extension" if kind=="Store" else "Extension added" if kind=="Installed" else "Download cliffs.zip"
         body+=box(button(label,dest,primary=True),"margin-top:6px")
     return box(body,column+f"padding:{34 if compact else 50}px {18 if compact else 54}px;gap:15px;flex:1;min-width:0")
@@ -743,7 +709,7 @@ def page():
         if s=="Waiting" and i:
             pane=control("Focus requesting pane","Split",pane,"flex:1;min-width:0")
         if s in prompts and active:
-            pane+=box("",f"position:absolute;inset:0;background:rgba(0,0,0,{.25 if dark else .06})")
+            pane+=box("",f"position:absolute;inset:0;background:{DIM[dark]}")
         if s in ("Region","RegionFull","Selection","SelectionFull"):
             full=s.endswith("Full")
             selected=s.startswith("Selection")
@@ -760,23 +726,29 @@ def page():
 toasts=dict(Copied="Link copied",DarkCopied="Link copied",Screenshot="Screenshot copied",FullToast="Screenshot copied",AllToast="Screenshot copied",
     LargeError="The page is too large to capture",FailureToast="The page couldn't be captured",PeekToast="Open Peek as a tab to use extensions")
 
-def render():
+def toast():
+    return box(toasts[s],"padding:12px 18px;border-radius:12px;background:#222d30;color:white",name="Message")
+
+def prepare():
     global s,locked,w,dark,host,private,page_title,window_width
     s=state
     while s in overlays:
         s=overlays[s]
     locked=state in overlays or state in auto
     window_width=600 if s.startswith("Small") or s in ("Compact","NoResults") else 570 if s in ("NarrowPrompt","NarrowBlocked","NarrowClosed") else 1000
-    w=min(417,window_width-250) if s in history else 199 if s in ("OverflowTwo","OverflowThree","TileContext","TileRemoved") else 173 if s in ("OverflowOne","Wrapped") else 164 if s=="Narrow" else 240
+    w=min(LIBRARY,window_width-PAGE_RESERVE) if s in history else 199 if s in ("OverflowTwo","OverflowThree","TileContext","TileRemoved") else 173 if s in ("OverflowOne","Wrapped") else 164 if s=="Narrow" else 240
     private=s in private_states
     dark=private or s.startswith("Dark") or s.startswith("Location")
     source="Midi" if s.startswith("Midi") else "Location" if s.startswith("Location") else "LongOrigin" if s in ("LongClosed","LongBlocked") else s
     host="" if s in ("NoTab","Pending","Blank","NewTab") else url_examples.get(source,"coast.test")
     page_title=dict(Internal="History",PrivateInternal="Settings",LongInternal="Notifications",Manage="Manage Fern",File=host,LongFile=host,
         Data="Local data",Store="Fern",Installed="Fern",OtherTab="North Inlet",Bad="storm.test",Offline="lost.test").get(s,"North Inlet" if host else "New Tab")
-    bg=DARK if dark else "#c0d9d7"
-    theme=f"--panel:{bg};--ink:{'#8fd3d7' if dark else TEAL};--shadow:0 1px 2px #0001;"
-    theme+=("--quiet:#c3beca;--menu:#37343d;--field:#ffffff1a;--tile:#ffffff14;--selected:#ffffff32;--over:#ffffff14;--press:#ffffff32;--paper:#202829;color:#ebebeb;" if dark else "--quiet:#435158;--menu:#f4f5f6;--field:#ffffff8c;--tile:#00000014;--selected:white;--over:#0000000f;--press:#0000001f;--paper:#fcfcfa;color:#1d1d1f;")
+    theme=appearance(dark)+f"--menu:{MENUS[dark]};"
+    return theme+("--ink:#8fd3d7;--paper:#202829;" if dark else f"--panel:{LOOK};background:var(--panel);--paper:#fcfcfa;")
+
+def render():
+    global locked
+    theme=prepare()
     body=(box(library_page(),f"width:{w}px;position:relative") if s in history else sidebar())+page()
     if s in prompts:
         body+=prompt()
@@ -795,7 +767,7 @@ def render():
     if s in ("FailedTranslation","Translating"):
         body+=box("Translation failed" if s=="FailedTranslation" else "Translating page",floating+"left:120px;top:86px;padding:6px;font-size:12px")
     if s in toasts:
-        body+=box(box(toasts[s],"padding:12px 18px;border-radius:12px;background:#222d30;color:white"),at(w,610,window_width-w-10,60)+center+"z-index:9;pointer-events:none")
+        body+=box(toast(),at(w,610,window_width-w-10,60)+center+"z-index:9;pointer-events:none")
     if s=="Flight":
         body+=box(icon("File",20),at(143,512,24,24)+center+"transform:rotate(-15deg);background:white;color:var(--ink);box-shadow:0 6px 18px #0003;border-radius:10px")
     locked=False
@@ -813,6 +785,7 @@ def render():
     window=box(body,theme+f"position:relative;width:{window_width}px;height:700px;overflow:hidden;background:var(--panel);font-size:14px","proto")
     return box(window,"width:1000px;height:700px;background:#e8eded;justify-content:center")
 
+sample=False
 for group,grid in flows:
     for line in grid:
         for state in line:
@@ -850,4 +823,91 @@ for key,opener in overlays.items():
         if label=="Dismiss":
             assert target=="#"+opener
 assert not any(label=="Clear All" and target for label,target,*_ in m.screens["ListUnsafe"][2])
+
+tokens={key:list(items) for key,items in TOKENS.items()}
+tokens["color"] += [
+    ("Focus ring",RING,"History search"),
+    ("Coast",LOOK,"Sample Look"),
+    ("Menu light",MENUS[0],"Light menu sample"),("Menu dark",MENUS[1],"Dark menu sample"),
+    ("Download problem",PROBLEM_LIGHT,"DownloadsPopover · light"),
+    ("Download problem dark",PROBLEM_DARK,"DownloadsPopover · dark"),
+    ("Download dot border",BORDER_LIGHT,"DownloadsPopover · light"),
+    ("Download dot border dark",BORDER_DARK,"DownloadsPopover · dark"),
+    ("Dialog dim light",DIM[0],"PageDialogDim"),
+    ("Dialog dim dark",DIM[1],"PageDialogDim"),
+    ("Site refusal","#f44040","Site controls · systemRed sample"),
+    ("Extension badge","#be4646","Sample extension count"),
+    ("Page accent dark","#8fd3d7","Sample contrast adjustment"),
+    ("Connection warning","#ff9f0a38","Orange at 22% · sample"),
+    ("Connection error","#ff453a38","Red at 22% · sample"),
+]
+for mode,fills in FIELD_FILLS.items():
+    for theme,fill in zip(("light","dark"),fills):
+        tokens["color"].append((f"Field {mode.lower()} {theme}",fill,"URLFieldBackgroundButton"))
+tokens["type"] += [("Permission title","17 pt semibold"),("Permission choice","13 pt medium"),
+                   ("Download name","12 pt medium"),("Download status","11 pt regular")]
+tokens["spacing"] += [
+    (ACTION,"Transfer action"),(SYMBOL,"Transfer symbol"),(BAR,"Progress bar"),(REFUSAL,"Refusal dot"),
+    (FADE,"Host fade"),(PAGE_BUTTON,"Page button"),(RESERVE,"Minimum host"),(PIN,"Pin row"),
+    (PANEL,"Site controls width"),(INSET,"Site inset"),(CAPTURE,"Capture height"),
+    (ACTION_GAP,"Capture gap"),(PROMPT,"Maximum permission width"),(DOWNLOAD,"Transfers width"),
+    (TRANSFER,"Transfer row"),(COMPACT,"Compact threshold"),(HISTORY,"History pitch"),
+    (metric("libraryButtonSize"),"Library button")]
+tokens["radius"] += [(ACTION_RADIUS,"Capture tile"),(MENU_RADIUS,"Action menu"),(OPTION_RADIUS,"Menu option")]
+m.set_tokens(intro="Ararat values from Swift, mock-values.json and the Chromium permission prompt. System colours, site content and the approved extension grid are examples.",**tokens)
+
+def parts(name,intro,states,draw,height):
+    global state
+    cells=""
+    for state in states.split():
+        theme=prepare()
+        body,style=draw()
+        part=box(body,theme+"position:relative;"+style,"proto",name)
+        cells+=box(box(title(state),"font-size:13px;font-weight:500")+part,column+"gap:8px")
+    heading=box(name,"font-size:24px;font-weight:650")+box(intro,"max-width:76ch;font-size:15px;line-height:1.45")
+    root=box(heading+box(cells,"flex-wrap:wrap;align-items:start;gap:24px"),column+f"gap:16px;padding:16px;width:{m.pw}px;box-sizing:border-box;font-family:{FONT};color:#182a2e")
+    m.sheet("Parts-"+name.replace(" ","-"),name,root,height)
+
+def header_sample():
+    return header(),column+f"width:{w}px"
+
+def overlay_sample():
+    return overlay(),"padding:12px"
+
+sample=True
+floating=floating.replace("position:absolute;","")
+parts("Address","The field follows the focused pane. Long hosts fade on the left. Files and internal URLs keep their start.",
+      "Host Hover Press Focus DarkHost DarkHover DarkPress DarkFocus NoTab Pending Blank Long Narrow IPv6 Private Internal LongInternal File LongFile Data PrivateInternal",header_sample,1100)
+parts("Page buttons","Copy keeps the host in place. The red dot covers both tab refusals and saved blocks.",
+      "CopyHover CopyPress CopyFocus Copied DarkCopyHover DarkCopyPress DarkCopyFocus DarkCopied SiteHover SitePress SiteFocus Blocked DarkSiteHover DarkSitePress DarkSiteFocus",header_sample,800)
+parts("Pinned actions","Keep 64 pt for the host. Move all pins together and wrap on the favourite columns. Offers stay next to Copy.",
+      "One PinHover PinPress PinFocus Disabled LongBadge Three OverflowThree OverflowTwo OverflowOne Wrapped WideFive Password Translation Offers TwoOffers",header_sample,1100)
+parts("Extension menu","Policy can disable removal or unpinning. The grid also offers Pin for an unpinned action.",
+      "ActionMenu TileMenu ManagedMenu PinMenu UnpinMenu",overlay_sample,820)
+parts("Extension notices","The management hint changes only when there is no assigned shortcut. Popup contents are examples.",
+      "InstallNotice ShortcutNotice Popup TilePopup DarkPopup",overlay_sample,700)
+parts("Page offers","The translation menu follows the current language. The password sheet anchors to the field.",
+      "SaveOffer Languages OriginalMenu TranslationMenu Restore LanguageError",overlay_sample,800)
+parts("Permission prompt","The pane caps the width at 340 pt. Origin text wraps. Only requests that all support a temporary grant show three buttons.",
+      "Camera Together Notifications Location LongOrigin NarrowPrompt Midi Confirm Auth",lambda:(prompt(),"padding:12px"),1500)
+parts("Site controls","Two equal capture tiles share the inset width. The grid includes unpinned actions. Private windows show eligible actions only.",
+      "Secure DarkSecure PrivatePanel PinnedGrid InternalPanel Warning ErrorPanel FilePanel OfflinePanel ToolHover ToolPress ToolFocus",overlay_sample,2000)
+parts("Permission rows","A managed row has no selector. Rejection retains the previous choice. Reset returns an explicit value to its default.",
+      "BlockedPanel AllowedPanel AskPanel DefaultPanel ManagedPanel Rejected PictureBlock BothBlockedPanel BothAllowedPanel CameraDeniedPanel NotificationsDeniedPanel",overlay_sample,2000)
+parts("Permission choices","Only available choices appear. The check follows the saved value.",
+      "CameraMenu ResetMenu RejectedMenu PictureMenu",overlay_sample,900)
+parts("System sheets","Certificate details expand in the same sheet. Cancelling a confirmation returns to its source.",
+      "Certificate Details BadCertificate BadDetails Install Removal Leave Save",overlay_sample,1500)
+parts("Region selection","The overlay stays inside the focused page. Release commits the outlined area. Escape cancels.",
+      "Region Selection",lambda:(page(),f"width:{window_width-w}px;height:700px"),1700)
+parts("Result message","One message reports the outcome. Cancellation leaves the clipboard unchanged and shows no message.",
+      "Copied DarkCopied Screenshot LargeError FailureToast PeekToast",lambda:(toast(),"padding:12px"),520)
+parts("Download indicator","Progress follows bytes. An unseen problem takes priority. Opening either list clears marks for this profile.",
+      "Idle Ring Weighted Indeterminate PausedDock CancelledDock Finished Seen InterruptedDock FailedDock BlockedDock PrivateDock PrivateSeen",
+      lambda:(dock(),f"width:{w}px;height:50px"),640)
+parts("Transfers","Rows keep offered actions next to the file. Private windows replace Open in Library with Clear All.",
+      "Running WeightedList UnknownList Paused Complete Cancelled Interrupted Failed MissingList Unsafe PrivateList PrivatePaused PrivateCancel Recent",overlay_sample,1200)
+parts("Download history","Below 264 pt of row width the filename moves above the actions. A search limits clearing to removable matches.",
+      "Library Compact Filtered NoResults Cleared ListUnsafe ListFailed Empty",lambda:(library_page(),f"width:{w}px;height:700px"),3900)
+
 m.build(flows,__file__)
