@@ -366,6 +366,14 @@ Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKIL
 トレースにはクリック位置のビューまたはキー入力の受け手と，各待機条件の成立を記録する．
 スナップショットにはループバック要求，ブラウザとタブのID，最後の入力，コマンドバーと取り込みの状態も残る．
 
+## Little Windowのプロファイル切り替え
+
+`screen-little-window@windows` の `profile_switch` では，切り替え後に同じURLを開いたProfile 1のLittle Windowが1つだけ残り，呼び出し元の窓がDefaultのままであることを確認する．
+`LittleWindowNavigationTests.swift` のテストでは，再試行の時刻を指定する．
+切り替え中はプロファイルボタンが無効になり，重ねて選んでも切り替えは増えない．元のLittle Windowを閉じると再試行を取り消す．
+再オープンを拒否された場合や10秒の期限が切れた場合は，元の窓にページが残り，「プロファイルを切り替えられませんでした」と表示され，再度選べるようになる．
+再試行が成功する際に外部URLも渡し，それぞれのURLが別の窓で開くことも確認する．
+
 ## Little Windowの重なり順
 
 使い捨てのVMでイベントの送信を許可し，TextEditを終了してから `screen-little-window@windows` を実行する．

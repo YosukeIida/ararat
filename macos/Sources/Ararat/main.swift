@@ -159,10 +159,12 @@ enum Launcher {
   @MainActor static var pendingURLs: [(url: String, untrusted: Bool)] = []
   /// U27h: set just before the engine creates a Little Window's popup Browser. The create_host
   /// callback runs on the root Runtime whichever window asked, so the request lives here.
-  /// `replacing` is the Little Window a profile switch is replacing: it is closed only after
-  /// the new one exists, so a refused open never loses the page.
-  @MainActor static var pendingLittleWindow: (origin: Runtime, frame: NSRect, url: String?, profile: String,
-                                             replacing: LittleWindowController?)?
+  @MainActor static var pendingLittleWindow: (profile: String, install: (PopupHost) -> Void)?
+  @MainActor static func installLittleWindow(_ popup: PopupHost, profile: String) {
+    guard let pending = pendingLittleWindow, pending.profile == profile else { return }
+    pendingLittleWindow = nil
+    pending.install(popup)
+  }
   @MainActor static var browserCheckFinished = false
 }
 
@@ -586,6 +588,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var popups: [PopupHost] = []
   /// U27h: the page-only Little Windows opened from this window.
   var littleWindows: [LittleWindowController] = []
+  var scheduleLittleWindowRetry: (@escaping (DispatchTime) -> Void) -> Void = { retry in
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { retry(.now()) }
+  }
   /// The last one opened, kept after it closes so a check can read what it did.
   var lastLittleWindow: LittleWindowController?
   var hostClosing = false
@@ -843,18 +848,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       guard value.create(bounds: bounds), let host = value.host else { return fallback("popup-create") }
       guard host.setProfileDirectory(profile) else { return fallback("popup-profile") }
       popups.append(value)
-      if let pending = Launcher.pendingLittleWindow {
-        Launcher.pendingLittleWindow = nil
-        let controller = LittleWindowController(popup: value, origin: pending.origin, profile: pending.profile,
-                                                frame: pending.frame, url: pending.url)
-        host.refreshPeekPreferences()
-        pending.origin.littleWindows.append(controller)
-        if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") }) {
-          pending.origin.lastLittleWindow = controller
-        }
-        // M1: the window a profile switch replaces closes only now that its replacement exists.
-        pending.replacing?.close(archive: false)
-      }
+      Launcher.installLittleWindow(value, profile: profile)
       value.closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: host.window(), queue: .main) { [weak self, weak value] _ in
         DispatchQueue.main.async {
           MainActor.assumeIsolated {
@@ -2786,18 +2780,29 @@ final class Runtime: NSObject, NSMenuItemValidation {
   private func attemptLittleWindow(url: String?, profile: String, frame: NSRect,
                                    replacing: LittleWindowController?, external: Bool, untrusted: Bool, deadline: DispatchTime,
                                    completion: @escaping (NSWindow?) -> Void) {
-    guard let host, hasUsableHost, isRegisteredProfile(profile) else {
-      Launcher.pendingLittleWindow = nil
+    guard replacing?.canReplace != false, let host, hasUsableHost, isRegisteredProfile(profile) else {
       completion(nil)
       return
     }
-    Launcher.pendingLittleWindow = (self, frame, url, profile, replacing)
-    let accepted = host.openLittleWindow(url ?? "about:blank", profile: profile, frame: frame, external: external, untrusted: untrusted)
-    if accepted, Launcher.pendingLittleWindow == nil { completion(littleWindows.last?.window); return }
-    Launcher.pendingLittleWindow = nil
-    guard DispatchTime.now() < deadline else { completion(nil); return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
-      self?.attemptLittleWindow(url: url, profile: profile, frame: frame,
+    if Launcher.pendingLittleWindow == nil {
+      var created: NSWindow?
+      Launcher.pendingLittleWindow = (profile, { [self] popup in
+        let controller = LittleWindowController(popup: popup, origin: self, profile: profile, frame: frame, url: url)
+        popup.host?.refreshPeekPreferences()
+        littleWindows.append(controller)
+        if CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") }) {
+          lastLittleWindow = controller
+        }
+        created = controller.window
+        replacing?.close(archive: false)
+      })
+      _ = host.openLittleWindow(url ?? "about:blank", profile: profile, frame: frame, external: external, untrusted: untrusted)
+      Launcher.pendingLittleWindow = nil
+      if let created { completion(created); return }
+    }
+    scheduleLittleWindowRetry { [weak self] now in
+      guard let self, now < deadline else { completion(nil); return }
+      self.attemptLittleWindow(url: url, profile: profile, frame: frame,
                                 replacing: replacing, external: external, untrusted: untrusted, deadline: deadline, completion: completion)
     }
   }

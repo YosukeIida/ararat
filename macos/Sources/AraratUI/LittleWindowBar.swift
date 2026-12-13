@@ -339,6 +339,13 @@ public final class LittleWindowBarView: NSView {
     }
 
     private let profileButton = LittleWindowProfileChip()
+    public var profileEnabled: Bool {
+        get { profileButton.isEnabled }
+        set {
+            profileButton.isEnabled = newValue
+            profileButton.alphaValue = newValue ? 1 : 0.5
+        }
+    }
     private let glyph = NSImageView()
     private let address = NSTextField(labelWithString: "")
     private let copyButton = LittleWindowBarButton(style: .icon, symbol: "link", title: "Copy Link")
