@@ -67,9 +67,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   hardware.
 - The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) passed on macOS 27.2.1 and 26.4
   guests with the valid and the invalid feed (2026-12-13).
-  After Stay, Cmd+Q showed confirmation on 27.2.1. On 26.4 UserNotificationCenter
-  blocked foreground activation in both `stay` and `leave`. The updated runner
-  reports this as inconclusive (exit 3). If `alert-blocked.log` shows
+  In 9zd (`a5496962`, 2026-12-13), both `stay` and `leave` passed on 27.2.1. On 26.4, the Local Network
+  prompt blocked foreground activation, so both checks were inconclusive (exit 3).
+  Rerun both on 26.4 after the Local Network investigation. If `alert-blocked.log` shows
   `ax=false` and `prompt=unknown`, verify the wording against the guest VNC frame.
   The [rebound and unbound Quit checks](vm-checks.md#quit-shortcuts-and-confirmation)
   passed on both versions at `6ba8ca76`. Manual checks remain for physical keys,
