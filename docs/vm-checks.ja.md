@@ -569,21 +569,21 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 
 ## Findの検索中に表示されるスピナーの観測（任意）
 
-通常のキーボード検査とは別に，`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`を実行する．ゲストでは`--ararat-screen=keyboard --ararat-find-pending-check`を指定し，通常の検査とスペース切替検査のフラグは付けない．検査ではローカルページ`/find-large`に20万回出現する`ararat-pending`を検索する．
+通常のキーボード検査とは別に，`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`を実行する．ゲストでは`--ararat-screen=keyboard --ararat-find-pending-check`を指定し，通常の検査とスペース切替検査のフラグは付けない．検索欄が空で一致件数が0件の状態から，ローカルページ`/find-large`に20万回出現する`ararat-pending`を1回だけ検索する．この検査に限り，検索開始時と同じタブとプロファイルで検索欄が検索語と一致し，1件以上見つかれば，今回の検索結果とみなす．要求IDは診断にのみ使う．Findバーは検索前とリセット後に`-1`を返す．初回の要求IDは`0`になり得る．
 
-`screen-find-pending+png.out`の`case`が`find-pending`であることを確認する．`find_pending_request_before`は検索直前のFindバーの要求IDである．最初の観測値`find_pending_first`と最後の観測値`find_pending_last`を比較する．どちらも検索要求からの経過時間（`elapsed_ms`），要求IDの実測値（`request`），検索欄と`ararat-pending`の一致（`text_matched`），Findバーの最終通知フラグ（`raw_final`），一致件数（`matches`），対象ウィンドウでのスピナーの表示状態（`spinner_visible`）を記録する．`find_pending_elapsed_ms`は最後の`elapsed_ms`と等しく，ポーリングの待ち時間と撮影時間を含む．
+`screen-find-pending+png.out`の`case`が`find-pending`であることを確認する．`find_pending_request_before`は検索直前のFindバーの要求IDである．最初の観測値`find_pending_first`と最後の観測値`find_pending_last`を比較する．どちらも検索要求からの経過時間（`elapsed_ms`），Findバーの要求ID（`request`），検索欄と`ararat-pending`の一致（`text_matched`），Findバーの最終通知フラグ（`raw_final`），一致件数（`matches`），対象ウィンドウでのスピナーの表示状態（`spinner_visible`）を記録する．`find_pending_elapsed_ms`は最後の`elapsed_ms`と等しく，ポーリングの待ち時間と撮影時間を含む．
 
 次の時刻は同じ検索要求からの経過時間をミリ秒で示す．各状態を一度も観測しなかった場合は該当するキーを省く．
 
 | キー | 初めて観測した状態 |
 | --- | --- |
 | `find_pending_first_new_request_ms` | 検索欄の内容にかかわらず，要求IDが`find_pending_request_before`を上回った． |
-| `find_pending_first_current_ms` | 要求IDが検索直前の値を上回り，検索欄が検索語と一致した． |
+| `find_pending_first_current_ms` | 検索開始時と同じタブとプロファイルで検索欄が検索語と一致し，1件以上見つかった． |
 | `find_pending_first_spinner_ms` | 要求IDや検索欄の内容にかかわらず，スピナーが表示された． |
 
-新しい要求ID，検索欄の一致，`raw_final=true`を同時に観測すると`find_pending_final`がtrueになる．15秒経過後の最初の観測でfalseなら，新しい要求IDを観測できたか，検索欄が一致したか，最後の観測で該当する要求が処理中かを確認する．時間切れだけでは検索の所要時間は分からない．
+今回の検索結果で`raw_final=true`を観測すると，要求IDが変わらなくても`find_pending_final`がtrueになる．15秒経過後の最初の観測でfalseなら，タブ，プロファイル，検索欄，一致件数，最終通知フラグを確認する．時間切れだけでは検索の所要時間は分からない．
 
-検査は検索開始から0.25秒以上経過し，検索欄が一致する新しい要求が処理中で，スピナーが表示されているときに1回だけ撮影を試みる．保存に失敗しても，撮影を試みれば`find_pending_capture_attempted`はtrueになる．撮影前後に同じ要求が処理中で，検索欄が一致し，スピナーが表示されていた場合に限り，`find_pending_captured`がtrueになる．`find-pending_screenshot`の画像でスピナーが見え，件数欄が空であることを確認する．検索が早く終了するなどして撮影できなかった場合はfalseになり，表示は未確認のまま検査を正常終了する．終了コード0だけでは撮影の成否は分からない．
+検索開始から0.25秒以上経過し，今回の検索が処理中でスピナーが見えていれば，検査は1回だけ撮影を試みる．保存に失敗しても，撮影を試みれば`find_pending_capture_attempted`はtrueになる．撮影の前後とも，検索開始時と同じタブとプロファイルで検索欄が検索語と一致し，一致件数が1件以上で，`raw_final=false`のままスピナーが表示されていることが撮影の条件である．この条件を満たし，画像を保存できた場合に限り，`find_pending_captured`がtrueになる．`find-pending_screenshot`の画像でスピナーが見え，件数欄が空であることを確認する．検索が早く終了するなどして撮影できなかった場合はfalseになり，表示は未確認のまま検査を正常終了する．終了コード0だけでは撮影の成否は分からない．
 
 ## 未読み込みの分割に表示する保存済み favicon
 

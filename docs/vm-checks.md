@@ -930,13 +930,17 @@ Dismiss the panel and verify that subsequent typing reaches the selected page.
 
 Run `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`
 separately from the keyboard gates. The guest uses `--ararat-screen=keyboard
---ararat-find-pending-check` without the main or space matrix flags. It searches
-for `ararat-pending` on the local `/find-large` page with 200,000 occurrences.
+--ararat-find-pending-check` without the main or space matrix flags. The check starts
+with an empty field and zero matches. It searches once for `ararat-pending`
+on the local `/find-large` page, which contains 200,000 occurrences.
+Only for this fixture, matching text and a positive count in the original tab
+and profile identify the current result. Request IDs are diagnostic only.
+The bar reports `-1` before a request or after a reset. The first request can use `0`.
 
 In `screen-find-pending+png.out`, check for `case` equal to `find-pending`.
 `find_pending_request_before` is the Find bar's request ID immediately before
 the search. Compare `find_pending_first` and `find_pending_last` for the first
-and last polls. Each records `elapsed_ms` since the request, the unmodified
+and last polls. Each records `elapsed_ms` since the request, the Find bar's
 request ID (`request`), whether the field equals `ararat-pending` (`text_matched`),
 the bar's `raw_final` flag, match count (`matches`) and `spinner_visible` in the host window.
 `find_pending_elapsed_ms` equals the last poll's `elapsed_ms` and includes polling and capture time.
@@ -947,20 +951,20 @@ each key if it never observed the corresponding state.
 | Key | First observation |
 | --- | --- |
 | `find_pending_first_new_request_ms` | The ID exceeded `find_pending_request_before`, regardless of field text. |
-| `find_pending_first_current_ms` | The ID exceeded that baseline and the field matched. |
+| `find_pending_first_current_ms` | The field matched and the count was positive in the original tab and profile. |
 | `find_pending_first_spinner_ms` | The spinner was visible, regardless of ID or field text. |
 
-`find_pending_final` requires a newer ID, matching text and `raw_final=true`
-in the same poll. If false at the first poll at or after 15 seconds, check
-whether a newer ID appeared, whether the field matched, and whether the last
-matching request was still pending. The timeout alone cannot establish search duration.
+`find_pending_final` becomes true when the current result has `raw_final=true`,
+even if the ID stayed the same. If it is false at the first poll at or after
+15 seconds, check the tab, profile, field text, count, and final flag.
+The timeout alone cannot establish search duration.
 
-`find_pending_capture_attempted` records whether the check tried to capture a
-visible spinner for a matching pending request at least 0.25 seconds after the
-search started. It tries at most once. A failed save also counts as an attempt.
-The check sets
-`find_pending_captured` to true only if the same new request is pending and the
-spinner is visible before and after capture. Inspect `find-pending_screenshot`
+After 0.25 seconds, the check attempts a capture once if the current result
+is pending and the spinner is visible. `find_pending_capture_attempted` includes
+failed saves. The check sets `find_pending_captured` to true only if the save
+succeeds and both polls around capture meet all conditions. In the original tab
+and profile, the field must match, `matches` must be positive, `raw_final`
+must be false, and the spinner must be visible. Inspect `find-pending_screenshot`
 for the spinner and a blank count. A false flag, including a fast search, leaves
 the spinner unverified and does not fail the run. Exit 0 alone does not confirm capture.
 

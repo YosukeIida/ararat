@@ -9,7 +9,10 @@ struct FindPendingCheck {
             && !arguments.contains("--ararat-space-matrix-check")
     }
 
+    typealias Target = (live: String, profile: String)
+
     struct Sample {
+        let target: Target
         let request: Int
         let textMatched: Bool
         let final: Bool
@@ -22,6 +25,7 @@ struct FindPendingCheck {
         }
     }
 
+    let target: Target
     let previousRequest: Int
     let started: TimeInterval
     var screenshot: String?
@@ -31,23 +35,27 @@ struct FindPendingCheck {
     var firstCurrentMS: Double?
     var firstSpinnerMS: Double?
 
+    private func current(_ sample: Sample) -> Bool {
+        sample.target == target && sample.textMatched && sample.matches > 0
+    }
+
     mutating func observe(now: TimeInterval, sample: () -> Sample, capture: () -> String?) -> [String: Any]? {
         let elapsed = now - started
         let before = sample()
         let milliseconds = elapsed * 1000
         let newRequest = before.request > previousRequest
-        let current = newRequest && before.textMatched
+        let isCurrent = current(before)
         if first == nil { first = before.values(at: milliseconds) }
         if newRequest && firstNewRequestMS == nil { firstNewRequestMS = milliseconds }
-        if current && firstCurrentMS == nil { firstCurrentMS = milliseconds }
+        if isCurrent && firstCurrentMS == nil { firstCurrentMS = milliseconds }
         if before.spinning && firstSpinnerMS == nil { firstSpinnerMS = milliseconds }
-        let finished = current && before.final
+        let finished = isCurrent && before.final
         if !finished && elapsed < 15 {
-            if current && elapsed >= 0.25 && before.spinning && !attempted {
+            if isCurrent && elapsed >= 0.25 && before.spinning && !attempted {
                 attempted = true
                 if let path = capture() {
                     let after = sample()
-                    if after.textMatched && after.request == before.request && !after.final && after.spinning {
+                    if current(after) && !after.final && after.spinning {
                         screenshot = path
                     }
                 }
