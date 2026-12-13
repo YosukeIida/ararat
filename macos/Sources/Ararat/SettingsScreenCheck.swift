@@ -120,13 +120,14 @@ final class SettingsScreenCheck {
     var passwordsAuthPrompt: PasswordsAuthPrompt.Result?
     var airTrafficMenuObserver: NSObjectProtocol?
     var airTrafficMenuTraceObserver: NSObjectProtocol?
-    var airTrafficRowMenuEndObserver: NSObjectProtocol?
+    var airTrafficMenuEndObserver: NSObjectProtocol?
+    weak var airTrafficTrackedMenu: NSMenu?
     var airTrafficRowMenuTracking: Bool?
 
     deinit {
         if let airTrafficMenuObserver { NotificationCenter.default.removeObserver(airTrafficMenuObserver) }
         if let airTrafficMenuTraceObserver { NotificationCenter.default.removeObserver(airTrafficMenuTraceObserver) }
-        if let airTrafficRowMenuEndObserver { NotificationCenter.default.removeObserver(airTrafficRowMenuEndObserver) }
+        if let airTrafficMenuEndObserver { NotificationCenter.default.removeObserver(airTrafficMenuEndObserver) }
     }
     // A screenshot spins the run loop, so a tick that re-enters while one is in flight would
     // read a half-updated phase.
@@ -379,11 +380,12 @@ extension Runtime {
                 FileHandle.standardError.write(Data("ararat-trace: \(mode.rawValue) wait phase \(check.phase): \(text)\n".utf8))
             }
         }
-        func capture(_ name: String) -> Bool {
+        func capture(_ name: String) -> Bool { captureImage(name, false) }
+        func captureImage(_ name: String, _ includeOverlays: Bool) -> Bool {
             trace("capture \(name)")
             check.capturing = true
             let path = (root ?? self).settings?.window.flatMap { window in
-                promptScreenScreenshot(window, name: "\(mode.rawValue)-\(name)", withoutShadow: true)
+                promptScreenScreenshot(window, name: "\(mode.rawValue)-\(name)", withoutShadow: true, includeOverlays: includeOverlays)
             }
             check.capturing = false
             if let path { check.images[name] = path }
@@ -512,7 +514,7 @@ extension Runtime {
 
         switch mode {
         case .airTraffic:
-            settingsAirTrafficTick(probe, check: check, note: note, step: step, end: end, finish: finish, capture: capture)
+            settingsAirTrafficTick(probe, check: check, note: note, step: step, end: end, finish: finish, capture: captureImage)
         case .frame:
             settingsFrameTick(probe, check: check, note: note, trace: trace, step: step, end: end, finish: finish, capture: capture, near: near)
         case .search:

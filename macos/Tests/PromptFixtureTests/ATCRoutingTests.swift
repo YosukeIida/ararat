@@ -31,14 +31,14 @@ private final class ATCMenuTarget: NSObject {
 func settingsATCRowMenuTrackingEndsOnlyForTheObservedMenu() {
     let check = SettingsScreenCheck()
     let menu = NSMenu()
-    check.watchAirTrafficRowMenuEnd(menu)
+    check.watchAirTrafficMenuEnd(menu, row: true)
     #expect(check.airTrafficRowMenuTracking == true)
     NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: NSMenu())
     #expect(check.airTrafficRowMenuTracking == true)
     check.phase = 8
     NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
     #expect(check.airTrafficRowMenuTracking == false)
-    #expect(check.airTrafficRowMenuEndObserver == nil)
+    #expect(check.airTrafficMenuEndObserver == nil)
     let entries = check.details["atc_menu_trace"] as? [[String: Any]]
     #expect(entries?.first?["event"] as? String == "row menu tracking ended")
 }
@@ -67,7 +67,10 @@ func settingsATCMenuTraceCoversTrackingAndObserverDecisionsOnlyInDiagnosticPhase
     #expect(items[1]["enabled"] as? Bool == false)
     #expect(items[1]["hidden"] as? Bool == true)
     check.phase = 9
-    check.watchAirTrafficMenu(title: disabled.title)
+    check.watchAirTrafficMenu(title: disabled.title) { _, _ in
+        Issue.record("captured a disabled destination")
+        return false
+    }
     NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu())
     NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
     #expect(check.airTrafficMenuObserver != nil)
@@ -91,7 +94,14 @@ func settingsATCMenuActsOnceDuringTrackingForBothDestinations() throws {
         let target = ATCMenuTarget()
         let item = menu.addItem(withTitle: "Most Recent Space", action: #selector(ATCMenuTarget.selectDestination(_:)), keyEquivalent: "")
         item.target = target
-        check.watchAirTrafficMenu(title: item.title)
+        var captures: [String] = []
+        check.watchAirTrafficMenu(title: item.title) { name, overlays in
+            #expect(overlays)
+            #expect(target.calls == 0)
+            #expect(check.phase == phase)
+            captures.append(name)
+            return true
+        }
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu())
         #expect(check.airTrafficMenuObserver != nil)
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
@@ -102,6 +112,7 @@ func settingsATCMenuActsOnceDuringTrackingForBothDestinations() throws {
         while check.phase == phase && Date() < deadline {
             RunLoop.main.run(mode: .eventTracking, before: deadline)
         }
+        #expect(captures == [phase == 7 ? "settings-air-traffic-row-menu" : "settings-air-traffic-default-menu"])
         #expect(target.calls == 1)
         #expect(check.phase == phase + 1)
         #expect(check.conditions["row_destination"] == nil && check.conditions["default_stored"] == nil)
@@ -112,6 +123,35 @@ func settingsATCMenuActsOnceDuringTrackingForBothDestinations() throws {
             ])
             #expect(entries.last?["selected_index"] as? Int == 0)
         }
+    }
+}
+
+@Test @MainActor
+func settingsATCMenuSkipsStaleCapturesAndActions() {
+    _ = NSApplication.shared
+    for interruption in ["closed", "phase changed", "closed during capture"] {
+        let check = SettingsScreenCheck()
+        check.phase = 9
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let target = ATCMenuTarget()
+        let item = menu.addItem(withTitle: "Most Recent Space", action: #selector(ATCMenuTarget.selectDestination(_:)), keyEquivalent: "")
+        item.target = target
+        let center = NotificationCenter.default
+        var captures = 0
+        check.watchAirTrafficMenu(title: item.title) { _, _ in
+            captures += 1
+            center.post(name: NSMenu.didEndTrackingNotification, object: menu)
+            return true
+        }
+        center.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        if interruption == "closed" { center.post(name: NSMenu.didEndTrackingNotification, object: menu) }
+        if interruption == "phase changed" { check.phase = 7 }
+        let deadline = Date(timeIntervalSinceNow: 0.35)
+        while Date() < deadline && RunLoop.main.run(mode: .eventTracking, before: deadline) {}
+        #expect(captures == (interruption == "closed during capture" ? 1 : 0))
+        #expect(target.calls == 0)
+        #expect(check.phase == (interruption == "phase changed" ? 7 : 9))
     }
 }
 

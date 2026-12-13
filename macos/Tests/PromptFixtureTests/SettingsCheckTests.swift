@@ -31,11 +31,11 @@ func defaultDestinationPressWaitsForTheRowMenusEndNotification() throws {
             step: { _ in Issue.record("advanced before a stored route") },
             end: { _, _ in Issue.record("ended before a stored route") },
             finish: { Issue.record("finished before a stored route") },
-            capture: { _ in Issue.record("captured before a stored route"); return false })
+            capture: { _, _ in Issue.record("captured before a stored route"); return false })
     }
     tick()
     let menu = NSMenu()
-    check.watchAirTrafficRowMenuEnd(menu)
+    check.watchAirTrafficMenuEnd(menu, row: true)
     tick()
     NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: NSMenu())
     tick()
