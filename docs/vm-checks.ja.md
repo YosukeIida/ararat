@@ -541,6 +541,23 @@ New Little Windowを実行した後も，両方の窓がTextEditより手前に�
 
 タイムアウト時は`completed`内の記録を参照する．窓幅は`setFrame`の前後の`width`で比較する．窓の縁をドラッグする操作は検査対象外である．
 
+## Todayメニューとお気に入りのfavicon
+
+新しいテスト用プロファイルで画面検査を実行する．ゲストの引数は`--ararat-screen=sidebar-rows`である．
+
+```sh
+vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-sidebar-rows+png'
+```
+
+`exit/screen-sidebar-rows+png.out`で`ok=true`かつ`failed_conditions`が空であることを確認する．`images`に記録された各パスのファイル名と末尾が一致するPNGを探す．
+
+1. `tab-menu`の8項目を`details.today_menu.titles`と照合する．末尾の「Archive Tabs Below」の下に余白があり，有効状態が`below_enabled`と一致することを確認する．撮影時は末尾の項目をtoday-bの行に合わせるため，通常の右クリック時の位置は検査しない．
+2. 以下の4枚を`details`の同名の記録と照合する．4件の`id`，`parent`，`saved_url`はそれぞれ同じで，`id`は複製元の`details.source`と異なる．検査ではTodayの`http://localhost:<port>/switcher/red?favicon`を複製し，お気に入りに移す．先に開いたページのホスト名は`127.0.0.1`なので，同じホスト名の別ページを検索しても先の画像は使われない．
+3. `favorite_saved`では黄色のアイコンが見え，`unloaded=true`，`selected=false`で，`live`と`owner`が空である．`favorite_live`では選択したタイルに黄色のアイコンが残る．ここからの3件は`live`と`owner`にそれぞれ同じ空でない値が入る．
+4. `favorite_unread`では背面のタブがdata URLを読み込み，タイトルが「Changed」になる．黄色のアイコンが消え，未読の点が付くことを確認する．`favorite_read`では再選択で点が消え，黄色のアイコンも表示されない．
+
+この検査ではURLの完全一致と同じホスト名での再検索を区別できない．再起動後の保存状態は未確認である．お気に入りの検査では音声再生もミュート操作も行わない．
+
 ## タブ切替時のフォーカス
 
 `screen-keyboard`では，選択中のタブを閉じた直後に，次に選択されたタブのレンダラーがフォーカスを得ることを確認する．フォーカスを確認してから全画面表示を要求する．
@@ -554,9 +571,19 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 
 通常のキーボード検査とは別に，`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`を実行する．ゲストでは`--ararat-screen=keyboard --ararat-find-pending-check`を指定し，通常の検査とスペース切替検査のフラグは付けない．検査ではローカルページ`/find-large`に20万回出現する`ararat-pending`を検索する．
 
-`screen-find-pending+png.out`の`case`が`find-pending`であることを確認する．`find_pending_elapsed_ms`は検索要求から最終結果の観測までの時間で，ポーリングの待ち時間と撮影時間を含む．`find_pending_final`がfalseなら，観測を打ち切るまでの時間を示す（上限15秒）．
+`screen-find-pending+png.out`の`case`が`find-pending`であることを確認する．`find_pending_request_before`は検索直前のFindバーの要求IDである．最初の観測値`find_pending_first`と最後の観測値`find_pending_last`を比較する．どちらも検索要求からの経過時間（`elapsed_ms`），要求IDの実測値（`request`），検索欄と`ararat-pending`の一致（`text_matched`），Findバーの最終通知フラグ（`raw_final`），一致件数（`matches`），対象ウィンドウでのスピナーの表示状態（`spinner_visible`）を記録する．`find_pending_elapsed_ms`は最後の`elapsed_ms`と等しく，ポーリングの待ち時間と撮影時間を含む．
 
-検査は検索開始から0.25秒以上経過した後に1回だけ撮影を試みる．撮影前後に同じ新規の検索要求が処理中で，スピナーが表示されていた場合に限り，`find_pending_captured`がtrueになる．`find-pending_screenshot`の画像でスピナーが見え，件数欄が空であることを確認する．検索が早く終了するなどして撮影できなかった場合はfalseになり，表示は未確認のまま検査を正常終了する．終了コード0だけでは撮影の成否は分からない．
+次の時刻は同じ検索要求からの経過時間をミリ秒で示す．各状態を一度も観測しなかった場合は該当するキーを省く．
+
+| キー | 初めて観測した状態 |
+| --- | --- |
+| `find_pending_first_new_request_ms` | 検索欄の内容にかかわらず，要求IDが`find_pending_request_before`を上回った． |
+| `find_pending_first_current_ms` | 要求IDが検索直前の値を上回り，検索欄が検索語と一致した． |
+| `find_pending_first_spinner_ms` | 要求IDや検索欄の内容にかかわらず，スピナーが表示された． |
+
+新しい要求ID，検索欄の一致，`raw_final=true`を同時に観測すると`find_pending_final`がtrueになる．15秒経過後の最初の観測でfalseなら，新しい要求IDを観測できたか，検索欄が一致したか，最後の観測で該当する要求が処理中かを確認する．時間切れだけでは検索の所要時間は分からない．
+
+検査は検索開始から0.25秒以上経過し，検索欄が一致する新しい要求が処理中で，スピナーが表示されているときに1回だけ撮影を試みる．保存に失敗しても，撮影を試みれば`find_pending_capture_attempted`はtrueになる．撮影前後に同じ要求が処理中で，検索欄が一致し，スピナーが表示されていた場合に限り，`find_pending_captured`がtrueになる．`find-pending_screenshot`の画像でスピナーが見え，件数欄が空であることを確認する．検索が早く終了するなどして撮影できなかった場合はfalseになり，表示は未確認のまま検査を正常終了する．終了コード0だけでは撮影の成否は分からない．
 
 ## 未読み込みの分割に表示する保存済み favicon
 
@@ -631,6 +658,30 @@ Chromiumはメニューを点滅させるため，Quit項目のactionを一時�
 検査にはショートカットの記録機能と合成したkeyDownを使う．初回の終了操作の前にブラウザに旧⌘Qを1回送る．
 レンダラーでの受信回数は計測せず，keyUpは送らない．物理キーの操作，Sparkleのインストール失敗・取消後の⌘Q，
 ログアウトと再起動は手動で確認する．
+
+## 設定のAboutに表示する更新状態
+
+macOS 27と26.4のVMで，更新機能を接続していない開発ビルドを使う．
+VMの終了検査で`screen-settings-about+png`（ゲスト引数`--ararat-screen=settings-about`）を実行する．
+`screen-settings-about+png.out`で`ok=true`，`failed_conditions=[]`，`conditions.rows=true`，`conditions.capture=true`を確認する．
+行の検出と撮影の成否だけでは更新状態を判別できないため，`images`の10枚のPNGを次の表と照合する．
+
+| 画像キー | 見出しと詳細 | ボタンまたは進捗表示 |
+| --- | --- | --- |
+| `about` | Updates are unavailable | — |
+| `about-notChecked` | No recent update check | Check for Updates |
+| `about-checking` | Checking for updates… | スピナー |
+| `about-upToDate` | Ararat is up to date · Checked … | Check for Updates |
+| `about-available` | Ararat 1.2 is available | Check for Updates |
+| `about-downloading` | Downloading Ararat 1.2… | 45%の進捗バー |
+| `about-downloading-unknown` | Downloading Ararat 1.2… | 進捗率不明のバー |
+| `about-ready` | Ararat 1.2 is ready · Restarting brings your windows back | Restart to Update |
+| `about-failed` | Couldn’t check for updates · The Internet connection appears to be offline. | Try Again |
+| `about-noCompatibleUpdate` | No compatible update · Requires a newer version of macOS. | Check for Updates |
+
+最初の`about`では「Check for updates automatically」が無効で，残りの9枚では有効かつオンであることを確認する．
+検査は最初の撮影後に模擬の更新状態を順に設定し，撮影完了時または撮影失敗時に元の更新機能に戻す．
+ボタンやスイッチは操作しない．実際のSparkleの状態遷移，更新確認，ダウンロード，インストール，再起動は検査対象外である．
 
 ## Sparkle による Preview の更新と再起動
 

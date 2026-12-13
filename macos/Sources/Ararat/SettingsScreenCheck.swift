@@ -3,6 +3,22 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+@MainActor
+final class AboutCheckUpdater: SettingsUpdater {
+    let state: SettingsUpdateState
+    var automaticallyChecks: Bool? = true
+    var canCheck: Bool {
+        switch state {
+        case .notChecked, .upToDate, .available, .failed, .noCompatibleUpdate: true
+        case .unavailable, .checking, .downloading, .ready: false
+        }
+    }
+
+    init(_ state: SettingsUpdateState) { self.state = state }
+    func checkNow() {}
+    func restartToUpdate() {}
+}
+
 // U27a's settings screen checks: `--ararat-screen=settings-<pane>` opens the settings window on
 // that pane and reads it through marker views and the model (the VM's accessibility tree is empty
 // in process, as `SidebarChecks.swift` and `SiteControlsCheck.swift` say). One launch per pane
@@ -111,6 +127,34 @@ final class SettingsScreenCheck {
 
     var mode: Mode = .frame
     var phase = 0
+
+    private static let aboutStates: [(name: String, state: SettingsUpdateState)] = [
+        ("notChecked", .notChecked),
+        ("checking", .checking),
+        ("upToDate", .upToDate(.now)),
+        ("available", .available("1.2")),
+        ("downloading", .downloading("1.2", 0.45)),
+        ("downloading-unknown", .downloading("1.2", nil)),
+        ("ready", .ready("1.2")),
+        ("failed", .failed("The Internet connection appears to be offline.")),
+        ("noCompatibleUpdate", .noCompatibleUpdate("Requires a newer version of macOS.")),
+    ]
+    private var aboutIndex = 0
+    private var originalUpdater: (any SettingsUpdater)?
+
+    func captureAbout(_ probe: SettingsCheckProbe, capture: (String) -> Bool) -> Bool? {
+        if aboutIndex == 0 { originalUpdater = probe.aboutUpdater }
+        let name = aboutIndex == 0 ? "about" : "about-" + Self.aboutStates[aboutIndex - 1].name
+        let captured = capture(name)
+        guard captured, aboutIndex < Self.aboutStates.count else {
+            probe.aboutUpdater = originalUpdater
+            return captured
+        }
+        probe.aboutUpdater = AboutCheckUpdater(Self.aboutStates[aboutIndex].state)
+        aboutIndex += 1
+        return nil
+    }
+
     var adjacentSpaceKeyIndex = 0
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -834,7 +878,12 @@ extension Runtime {
                 guard markers.allSatisfy({ probe.marker($0) != nil }) else {
                     note("rows missing: \(markers.filter { probe.marker($0) == nil })"); return
                 }
-                check.report("rows", true)
+                if mode != .about || check.conditions["rows"] == nil { check.report("rows", true) }
+                if mode == .about {
+                    guard let ok = check.captureAbout(probe, capture: capture) else { return }
+                    if ok { finish() } else { end("capture", false) }
+                    return
+                }
             case .toolbar:
                 // p4checks: the pair's own 76 × 36 and the title in its own item; exactly one
                 // capsule is drawn (the system's glass on macOS 26, ours before it). The images
@@ -860,7 +909,7 @@ extension Runtime {
             case .frame, .search, .appearance, .littleWindow, .websites, .passwords, .passwordsRealAuth, .passwordsTouchID, .general, .privacy, .extensions:
                 return
             }
-            guard capture(mode == .about ? "about" : mode.rawValue) else { end("capture", false); return }
+            guard capture(mode.rawValue) else { end("capture", false); return }
             finish()
         case 3:
             guard let id = probe.spaceIDs.first, probe.pageID == "space-\(id)" else {

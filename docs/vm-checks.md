@@ -874,6 +874,40 @@ All three must be present and have `alphaValue` equal to 1.
 On timeout, look under `completed`. Compare `width` before and after the
 `setFrame` call. This check does not drag the window edge.
 
+## Today menu and Favorite favicon
+
+Run the screen check with a fresh test profile. The guest argument is
+`--ararat-screen=sidebar-rows`.
+
+```sh
+vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-sidebar-rows+png'
+```
+
+In `exit/screen-sidebar-rows+png.out`, require `ok=true` and an empty
+`failed_conditions`. For each path under `images`, find the PNG whose name
+ends with the path's basename.
+
+1. Compare all eight items in `tab-menu` with `details.today_menu.titles`.
+   Check the margin below **Archive Tabs Below** and compare its enabled state
+   with `details.today_menu.below_enabled`. The check aligns the last item with today-b for capture.
+   It does not test the position of a right-click menu.
+2. Compare the four entries below under `details` with their matching images.
+   Require the same `id`, `parent` and `saved_url` throughout. The ID must differ
+   from `details.source`. The check duplicates the Today tab at
+   `http://localhost:<port>/switcher/red?favicon` into Favorites.
+   Earlier pages use `127.0.0.1` so host fallback cannot reuse their icons.
+3. In `favorite_saved`, check for a yellow tile icon, `unloaded=true`,
+   `selected=false` and empty `live` and `owner`. In `favorite_live`, check
+   that the loaded, selected tile still shows the yellow icon.
+   The last three entries must share the same nonempty live ID and window owner.
+4. In `favorite_unread`, the background tab has loaded a data page titled
+   **Changed**. Check that the yellow icon disappears and the unread dot appears.
+   In `favorite_read`, reselection clears the dot. The icon stays absent.
+
+This check covers one session. It cannot distinguish an exact URL lookup
+from fallback on the fixture host or prove persistence after restart.
+The Favorite steps use no audio or mute commands.
+
 ## Tab focus
 
 `screen-keyboard` checks that the successor tab's renderer gains focus after
@@ -900,11 +934,31 @@ separately from the keyboard gates. The guest uses `--ararat-screen=keyboard
 for `ararat-pending` on the local `/find-large` page with 200,000 occurrences.
 
 In `screen-find-pending+png.out`, check for `case` equal to `find-pending`.
-`find_pending_elapsed_ms` measures time from the search request until the check
-observes the final update, including polling and capture time. If
-`find_pending_final` is false, the value covers only the 15-second observation window.
+`find_pending_request_before` is the Find bar's request ID immediately before
+the search. Compare `find_pending_first` and `find_pending_last` for the first
+and last polls. Each records `elapsed_ms` since the request, the unmodified
+request ID (`request`), whether the field equals `ararat-pending` (`text_matched`),
+the bar's `raw_final` flag, match count (`matches`) and `spinner_visible` in the host window.
+`find_pending_elapsed_ms` equals the last poll's `elapsed_ms` and includes polling and capture time.
 
-The check attempts one capture after at least 0.25 seconds. It sets
+Read the following times in milliseconds from the same request. The check omits
+each key if it never observed the corresponding state.
+
+| Key | First observation |
+| --- | --- |
+| `find_pending_first_new_request_ms` | The ID exceeded `find_pending_request_before`, regardless of field text. |
+| `find_pending_first_current_ms` | The ID exceeded that baseline and the field matched. |
+| `find_pending_first_spinner_ms` | The spinner was visible, regardless of ID or field text. |
+
+`find_pending_final` requires a newer ID, matching text and `raw_final=true`
+in the same poll. If false at the first poll at or after 15 seconds, check
+whether a newer ID appeared, whether the field matched, and whether the last
+matching request was still pending. The timeout alone cannot establish search duration.
+
+`find_pending_capture_attempted` records whether the check tried to capture a
+visible spinner for a matching pending request at least 0.25 seconds after the
+search started. It tries at most once. A failed save also counts as an attempt.
+The check sets
 `find_pending_captured` to true only if the same new request is pending and the
 spinner is visible before and after capture. Inspect `find-pending_screenshot`
 for the spinner and a blank count. A false flag, including a fast search, leaves
@@ -1033,6 +1087,34 @@ recorder and synthetic key-down events. The browser receives one old ⌘Q before
 the first attempt. The check does not count renderer deliveries or send key-up
 events. Physical input, Cmd+Q after a failed or cancelled
 Sparkle install, logout and restart still need manual checks.
+
+## Update states in Settings → About
+
+Run `screen-settings-about+png` in the VM exit suite on macOS 27 and 26.4
+with a development build without an attached updater. The guest argument is
+`--ararat-screen=settings-about`. In `screen-settings-about+png.out`, check
+`ok=true`, `failed_conditions=[]`, `conditions.rows=true` and `conditions.capture=true`.
+Row presence and capture success cannot distinguish update states. Compare
+all ten PNGs in `images` with the table.
+
+| Image key | Title and detail | Button or progress |
+| --- | --- | --- |
+| `about` | Updates are unavailable | — |
+| `about-notChecked` | No recent update check | Check for Updates |
+| `about-checking` | Checking for updates… | spinner |
+| `about-upToDate` | Ararat is up to date · Checked … | Check for Updates |
+| `about-available` | Ararat 1.2 is available | Check for Updates |
+| `about-downloading` | Downloading Ararat 1.2… | 45% progress bar |
+| `about-downloading-unknown` | Downloading Ararat 1.2… | indeterminate bar |
+| `about-ready` | Ararat 1.2 is ready · Restarting brings your windows back | Restart to Update |
+| `about-failed` | Couldn’t check for updates · The Internet connection appears to be offline. | Try Again |
+| `about-noCompatibleUpdate` | No compatible update · Requires a newer version of macOS. | Check for Updates |
+
+Check that “Check for updates automatically” is disabled in `about` and enabled
+and on in the other nine images. After the first capture the check substitutes
+mock updaters and restores the original updater on completion or capture failure.
+Leave the controls untouched. This check does not exercise Sparkle transitions,
+update checks, downloads, installation or restart.
 
 ## Sparkle Preview update and relaunch
 
