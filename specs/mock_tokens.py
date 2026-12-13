@@ -30,6 +30,12 @@ R = metric("cornerRadius")
 TILE = 47
 GAP = 8
 HEADER_RADIUS = 4
+RING = "#488dda"
+TOGGLE_WIDTH = 232
+RELOAD_WIDTH = 200
+header_source = (UI / "SidebarHeaderView.swift").read_text()
+assert f"sidebar.isHidden = bounds.width < {TOGGLE_WIDTH}" in header_source
+assert f"reload.isHidden = bounds.width < {RELOAD_WIDTH}" in header_source
 CHEVRON = int(metric("spaceChevronSize"))
 assert CHEVRON == 16
 MENU_INSET = 5
@@ -37,7 +43,7 @@ OPTION_RADIUS = 5
 MENU_RADIUS = 10
 assert MENU_RADIUS == MENU_INSET + OPTION_RADIUS
 assert metric("unreadDotSize") == 10 - 2 * 1.5
-assert f"button.layer?.cornerRadius = {HEADER_RADIUS}" in (UI / "SidebarHeaderView.swift").read_text()
+assert f"button.layer?.cornerRadius = {HEADER_RADIUS}" in header_source
 assert f"heightAnchor.constraint(equalToConstant: {TILE})" in (UI / "SidebarRowView.swift").read_text()
 
 def favorite_columns(width):

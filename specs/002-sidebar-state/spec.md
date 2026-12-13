@@ -34,7 +34,7 @@ I want to know where a tab will land before releasing it. Test with two spaces i
 I need to distinguish a missing result from a failed deletion. Test with two windows of the same profile and one of another.
 
 1. Open Library, filter by title and URL, miss and clear the query. Restore a row. Verify its space and selection. Cancel Clear Archive… once, then confirm and check the empty list.
-2. Fail a history deletion. Check both affected windows during retry and after success. Dismiss another failure, retry automatically and then cause a new failure. Only the new failure raises the warning again.
+2. Fail a history deletion. Check both affected windows during retry and after success. Dismiss another failure, retry automatically and then cause a new failure. Only the new failure brings the warning back. Expect one new announcement across both affected windows.
 
 ### Edge Cases
 
@@ -99,7 +99,7 @@ All three decisions retain current behavior.
 - **FR-005** Keep the menu anchored to the clicked item. Disable unavailable actions, confirm folder deletion and suppress tips during rename and menu tracking. Show held shortcut keys in the capsule.
 - **FR-006** Move the list and favourites by half the horizontal gesture. Keep the header and dock fixed and blend dock selection. Use direction over the last 100 ms or the nearest page at rest. Pull beyond the last space to create. Hide the dock, require a name and disable both buttons during submission. Show Creating… after 250 ms and retain the name on failure.
 - **FR-007** Open Archive from Library or past the first space. Keep a 12 pt visual gap between the footer button and the dock. Focus search after settling. Group by closing day. Restore eligible rows in order and close Library on success. Require confirmation before clearing the profile’s archive. Back and Escape exit without changes.
-- **FR-008** Announce each new history failure once and show one warning per affected window. Keep retrying after dismissal. Clear all affected banners on success without a success toast.
+- **FR-008** Show one warning per affected window. Announce it once per profile when it appears. Group further failures while it remains visible. After dismissal, keep retrying silently. A new failed request brings the warning back and triggers one new announcement for that profile. Clear all affected banners on success without a success toast.
 
 ### Key Entities
 
@@ -123,4 +123,4 @@ Section 7, lines 199, 210, 231 and 237–239, updates the U20 examples. Library 
 
 Keep the inactive Look and a single warning through retry. Omit U20’s success banner. Pane focus has no default shortcut. ⌥⌘←/→ switch spaces. Use a single axis and allow narrow panes as accepted on 20 November. Show Share, Add Split View and Archive Tabs Below on Today, Edit Pinned Page on pins and the current profile on the creation form. See B-Menus, B-HistoryStates and B-SplitStates in the ledger.
 
-With four favourites at [173 pt](mock/index.html#Default), the current app shows three columns and wraps the fourth tile to the next row. This mock follows A’s SQ-3 and shows two rows of two at that width. It reserves two columns below 228 pt and four from 228 pt, even with empty slots. A’s SQ-5 keeps the fill at 8%. With Reduce Motion skip panel travel. Hold the panel during mouse-down. The plus indicator belongs only at the last end. Its ring grows from 75 to 162 followed points, reverses colours at 165 and exits in 70 ms.
+Under A’s SQ-3, reserve two columns below 228 pt and four from 228 pt, even with empty slots. Four favourites at [173 pt](mock/index.html#Default) occupy two rows of two. A’s SQ-5 keeps the fill at 8%. With Reduce Motion skip panel travel. Hold the panel during mouse-down. The plus indicator belongs only at the last end. Its ring grows from 75 to 162 followed points, reverses colours at 165 and exits in 70 ms.
