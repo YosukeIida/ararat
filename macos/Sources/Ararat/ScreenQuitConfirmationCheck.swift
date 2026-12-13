@@ -44,6 +44,7 @@ final class ScreenQuitBindingCheck {
     typealias Step = ScreenQuitBinding.Step
     let binding: ScreenQuitBinding
     private(set) var steps: [Step] = []
+    var closingAfterAcceptance: [[Bool]] = []
     private var waitingForPanelKey = false
 
     init(_ binding: ScreenQuitBinding) { self.binding = binding }

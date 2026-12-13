@@ -713,6 +713,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
         } catch { self.report(error) }
       }
       continueQuit()
+      if let check = self.quitBindingCheck, let host = self.host {
+        check.closingAfterAcceptance.append(self.screenQuitClosingEvents(host))
+      }
     }
     return true
   }
@@ -10728,7 +10731,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     checkCoverageFlags(CommandLine.arguments)
   }
 
-  func clickScreenDialog(stay: Bool) -> Bool {
+  func screenDialogButton(stay: Bool) -> NSButton? {
     func buttons(_ view: NSView) -> [NSButton] {
       (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
     }
@@ -10736,9 +10739,16 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       guard let content = window.contentView else { continue }
       let candidates = buttons(content)
       let button = candidates.first { stay ? $0.keyEquivalent == "\u{1b}" : $0.keyEquivalent == "\r" }
-      if let button { button.performClick(nil); screenDialogs += 1; return true }
+      if let button { return button }
     }
-    return false
+    return nil
+  }
+
+  func clickScreenDialog(stay: Bool) -> Bool {
+    guard let button = screenDialogButton(stay: stay) else { return false }
+    button.performClick(nil)
+    screenDialogs += 1
+    return true
   }
 
   func screenQuitClosingEvents(_ host: any ARWindowHostAPI) -> [Bool] {
@@ -11220,6 +11230,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let dialogSeen = mode == "screen-quit" ? screenDialogs : Int(quitDialogCount)
     let firstPassed = (quitFirst["rows_unchanged"] as? Bool) == true &&
       (quitFirst["trying_to_quit"] as? Bool) == false && (quitFirst["browsers"] as? UInt) == (mode == "quit-cancel" ? 2 : 1)
+    if mode == "screen-quit", quitTimedOut, let host { quitEvents = host.checkClosingEvents() }
     let events = quitEvents.map(\.boolValue)
     // The engine notifies closing=true twice per quit attempt: Chromium's AttemptUserExit() path reaches
     // AttemptExitInternal(), which notifies before platform_part()->AttemptExit() ends in
@@ -11335,6 +11346,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         if let check = quitBindingCheck {
           result["quit_binding"] = check.binding.rawValue
           result["quit_steps"] = check.steps.map(\.rawValue)
+          result["closing_after_acceptance"] = check.closingAfterAcceptance
+          if quitTimedOut, let host {
+            result["trying_to_quit"] = host.checkTryingToQuit()
+            result["quit_pending"] = quitConfirmation.isPending
+            result["stay_button_found"] = screenDialogButton(stay: true) != nil
+            result["leave_button_found"] = screenDialogButton(stay: false) != nil
+          }
         }
       }
     }
