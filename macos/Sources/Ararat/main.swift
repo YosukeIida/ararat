@@ -2101,6 +2101,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       browserCheckTimer?.invalidate()
       browserCheckTimer = timer
       RunLoop.main.add(timer, forMode: .common)
+      if closingAllCheck != nil { RunLoop.main.add(timer, forMode: .modalPanel) }
     } else if quitMode != nil {
       if quitMode == "screen-quit" {
         NSApp.activate(ignoringOtherApps: true)
@@ -10670,7 +10671,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     result["ok"] = ok
     result["exit"] = ok ? 0 : 1
     if result["stock_browsers"] == nil { result["stock_browsers"] = host?.checkStockBrowsers() ?? browserCheckStock }
-    result["phase"] = browserCheckPhase
+    result["phase"] = closingAllCheck?.phase.rawValue ?? browserCheckPhase
     result["attempts"] = browserCheckAttempts
     result["style_mask"] = host?.window().styleMask.rawValue ?? browserCheckStyleMask
     let traceTeardown = browserCheckMode == "profiles" && CommandLine.arguments.contains {
@@ -11651,6 +11652,11 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     if name == "split-focus" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-focus check" }
     if name == "split-commands" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-commands check" }
     if name == "downloads" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the downloads check" }
+    if name == "downloads", let details = ClosingAllCheck.watchdogDetails() {
+      result.merge(details) { _, observed in observed }
+      result.removeValue(forKey: "phase_is_placeholder")
+      result.removeValue(forKey: "attempts_are_placeholder")
+    }
     if name == "header" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the header check" }
     if name == "urlfield" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the urlfield check" }
     if name == "site-controls" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the site-controls check" }

@@ -826,6 +826,7 @@ set -eu
 app="$HOME/Ararat.app/Contents/MacOS/Ararat"
 run=$(mktemp -d "${TMPDIR%/}/closingall.XXXXXX")
 echo "$run"
+failed=0
 for mode in command recovery overlap; do
   d="$run/$mode"
   mkdir -p "$d/home"
@@ -834,10 +835,11 @@ for mode in command recovery overlap; do
     --use-mock-keychain --user-data-dir="$d/profile" --ararat-db="$d/workspace.sqlite" \
     >"$d/result.out" 2>"$d/stderr" &
   pid=$!
-  wait "$pid"
+  wait "$pid" || failed=1
   jq -se --arg mode "$mode" --argjson pid "$pid" \
-    'length == 1 and (.[0] | .case == $mode and .pid == $pid and .ok == true and .exit == 0)' "$d/result.out"
+    'length == 1 and (.[0] | .case == $mode and .pid == $pid and .ok == true and .exit == 0)' "$d/result.out" || failed=1
 done
+test "$failed" = 0
 ```
 
 Each process must exit 0 and jq must print true. In command and recovery,
@@ -849,8 +851,9 @@ quit_downloads_cancelled from this PID between dispatch and cleanup. Missing
 logs fail the check. Both downloads are cancelled before teardown.
 
 - `command` commits chrome://quit in the new-tab command bar. Inspect tabs_before,
-  tabs_after, quit_rows and quit_selected from persisted records. A leftover
-  row is reported separately from dispatch success.
+  tabs_after, quit_rows and quit_selected from persisted records. All initial
+  tab IDs must remain, with at most one extra row for the quit URL.
+  Expect tabs_after = tabs_before + quit_rows.
 - `recovery` uses checkNavigate with current to call Chromium's Navigate. The
   tab count and IDs must stay unchanged with zero quit rows. Both windows open
   another tab and reselect the original, checking live and persisted selection.
@@ -868,6 +871,19 @@ Check `has_parent_A` and `has_parent_B` for each alert's parent or sheet parent.
 Match Leave and Cancel (Esc) to the parent window. For parentless alerts,
 identify A before starting B's close. The check tracks alert_A and alert_B
 separately even when B appears before Cancel in A (early_B).
+
+On failure, compare step and wait with the last `ararat-trace: closing-all`
+line in stderr. At ready, is_key, app_active and key_window describe focus.
+rows_nil indicates a failed read. If rows_nil is false, urls_nil indicates
+invalid item data. The check reactivates A until it becomes key.
+After startup the watchdog reports the latest step and attempts. If
+tick_started exceeds tick_finished (seconds since boot), the last tick
+had not returned when the watchdog took its snapshot.
+The same clock timestamps action_started, action_finished and watchdog_at.
+An action_started greater than action_finished means the operation named
+by action was still running. A nested operation temporarily replaces its
+caller in this record. Compare watchdog_at with tick_finished to see how
+long ago the last tick returned. Ticks can continue inside a modal loop.
 
 Holding the handoff itself, the no-browser g_ararat_reopen branch, nested quit,
 IDC_EXIT and extension app windows remain unverified. The existing Chromium
