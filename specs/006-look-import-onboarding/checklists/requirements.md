@@ -33,4 +33,4 @@
 
 ## Notes
 
-Story 1 tests FR-001–003 and SC-001. Story 2 tests FR-004–005 and SC-002. Story 3 tests FR-006–008 and SC-003. The 2026-12-14 owner decisions SQ-1–SQ-5 cover both entry routes, hidden completion, report-only warnings, retry guidance and confirmation before overwrite. Product verification is pending.
+Story 1 tests FR-001–003 and SC-001. Story 2 tests FR-004–005 and SC-002. Story 3 tests FR-006–008 and SC-003. The 2026-12-14 owner decisions SQ-1–SQ-5 cover both entry routes, hidden completion, report-only warnings, retry guidance and confirmation before overwrite. Product verification is pending for SQ-1 through SQ-4. For SQ-5, verify initial focus on Cancel, no writes on Cancel or Escape, and restoration of the editor’s accessibility controls after cancellation or confirmation. VM verification is pending.

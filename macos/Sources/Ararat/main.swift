@@ -1704,6 +1704,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
       FileHandle.standardError.write(Data("ararat-trace: \(name) seed db=\(path) shown=\(seeded?.shownSpaceId ?? "nil") rows=\(rows)\n".utf8))
     }
     try adapter.session.queue.sync {
+      if session == nil && browserCheckMode == "screen-look" {
+        _ = try adapter.session.store?.createSpaceInProfile(windowId: windowID, name: "Other Space", spaceId: "look-other", directory: "Default")
+      }
       if let space = shownSpace ?? newWindowSpace ?? (adoptedWindow ? nil : adapter.session.store?.snapshot(windowId: windowID).shownSpaceId) {
         try adapter.session.store?.showSpace(windowId: windowID, spaceId: space)
       }
@@ -4957,6 +4960,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         timeoutValues.merge(dockCheckDiagnostics(screen: mode == "screen-dock")) { _, new in new }
       }
       if mode == "look" || mode == "screen-look" {
+        if mode == "screen-look" {
+          if lookCheck?.capturing == true { return }
+          timeoutValues["timeout_windows"] = lookTimeoutWindows()
+        }
         timeoutValues.merge(lookCheckDiagnostics(screen: mode == "screen-look")) { _, new in new }
       }
       if mode == "screen-space-wheel-motion" {

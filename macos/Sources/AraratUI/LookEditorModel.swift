@@ -22,9 +22,12 @@ final class LookEditorModel: ObservableObject {
     @Published var chipPage = 0
     @Published private(set) var editing = false
     @Published private(set) var error: String?
-    weak var checkTrackView: NSView?
-    weak var checkGrainView: NSView?
-    weak var checkMenuView: NSView?
+    @Published private(set) var confirmingUseForAll = false
+    weak var checkTrackView: LookTrackProbeView?
+    weak var checkGrainView: LookTrackProbeView?
+    weak var checkMenuView: LookTrackProbeView?
+    weak var checkCancelView: LookTrackProbeView?
+    weak var checkApplyView: LookTrackProbeView?
     weak var checkFieldView: NSView?
     var checkTransparencyTag: String?
     var alignmentHaptic: () -> Void = { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
@@ -252,6 +255,7 @@ final class LookEditorModel: ObservableObject {
         else { preview(saved, active: pendingReplies > 0) }
     }
     func dismiss() {
+        cancelUseForAll()
         editing = false
         gestureStart = nil
         look = saved ?? Self.defaultLook
@@ -306,7 +310,15 @@ final class LookEditorModel: ObservableObject {
         gestureStart = nil
         write(nil, ids: [spaceID])
     }
-    func useForAll() {
+    func requestUseForAll() {
+        confirmingUseForAll = true
+    }
+    func cancelUseForAll() {
+        if confirmingUseForAll { confirmingUseForAll = false }
+    }
+    func confirmUseForAll() {
+        guard confirmingUseForAll else { return }
+        confirmingUseForAll = false
         editing = false
         gestureStart = nil
         write(look, ids: settings.snapshot.spaces.map(\.id))

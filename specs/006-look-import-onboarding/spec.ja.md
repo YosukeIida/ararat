@@ -20,7 +20,7 @@
 
 1. HarborのEdit Look…で2色追加する．プリセットのページを切り替えてRoseを選んでも3色のままである．選択中の点を削除する．別の点をドラッグ中に閉じて開き直すと，直前に確定した色が残る．
 2. AppearanceのLookから開いたスペースの強調表示を確認する．色を変更して閉じ，色見本を確認する．同じ配色でAuto，Light，Darkを比較し，浮動サイドバーでも確認する．
-3. Transparencyを100%からGlassに進めて戻す．Grainを0%，5%，50%，100%で比較する．Use for All Spacesを取り消し，両方の配色が変わらないことを確認する．再度選んで適用を確定し，HarborのLookをリセットしてもRidgeの配色は残る．保存に失敗したらエラーと保存済みの配色を確認する．
+3. Transparencyを100%からGlassに進めて戻す．Grainを0%，5%，50%，100%で比較する．Use for All SpacesをCancelで取り消し，再度開いてEscapeで取り消す．その都度，両方の配色が変わらないことを確認する．再度選んで適用を確定し，HarborのLookをリセットしてもRidgeの配色は残る．保存に失敗したらエラーと保存済みの配色を確認する．
 
 ### 利用場面2　Arcから読み込む項目を選ぶ（優先度P1）
 
@@ -103,7 +103,7 @@
 
 ## 2026-12-14 owner 決定（design の推奨）
 
-モックと要件には承認済みの変更を反映した．製品への実装とVMでの確認はこれから行う．
+モックと要件には承認済みの変更を反映した．SQ-1〜SQ-4は製品への実装待ちである．SQ-5は実装済みで，VMでの確認を待つ．
 
 | ID | 画面 | 決定 | 現行版 | 要件 |
 |---|---|---|---|---|
@@ -111,7 +111,7 @@
 | SQ-2 | [Import via General › Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GSetWork7)<br>[Close during import via General › Hidden · Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GHiddenSetWork7)<br>[Close during import via General › Keychain while hidden · Set as Default · Workspace + History + Passwords](mock/index.html#GSetHiddenKey7)<br>[Close during import via General › System request without import window · Workspace + History + Passwords](mock/index.html#GBackgroundAskDone7)<br>[Close during import via General › Finished while hidden · Workspace + History + Passwords](mock/index.html#GFinishedDone7)<br>[Close during import via Commands › Resume · Importing workspace · Not Now · Workspace](mock/index.html#CResumeWork4)<br>[Close during import via Commands › Finished while hidden · Workspace](mock/index.html#CFinishedDone4) | 非表示でも続け，開き直すと結果を表示する．希望した既定変更の確認は維持する． | 処理は続くが，完了後に開くとWelcomeに戻る． | FR-006 |
 | SQ-3 | [Recover via General › Optional file check](mock/index.html#GWarnCheck)<br>[Recover via General › Report · skipped file](mock/index.html#GSibling)<br>[Import via General › Report · Workspace](mock/index.html#GDone4) | U20に合わせ，読めない任意ファイルは最後の報告にだけ載せる．存在しない任意ファイルは警告せずに飛ばす． | 読めない任意ファイルは読み込みの前後で警告する場合がある．欠落だけなら警告しない． | FR-005 |
 | SQ-4 | [Recover via General › Required file unavailable](mock/index.html#GUnreadable)<br>[Recover via General › Arc not found](mock/index.html#GAbsent) | 読み取りエラーの形を残し，サイドバーのファイルがなければ「Arcを一度起動してから，もう一度取り込む」と案内する． | 「StorableSidebar.json was not found.」とだけ表示する．起動履歴は調べない． | FR-005 |
-| SQ-5 | [Share a Look › Apply or reset](mock/index.html#Options)<br>[Share a Look › Confirm overwrite · RowLook](mock/index.html#OptionsConfirm)<br>[Share a Look › Applied to both spaces](mock/index.html#Applied)<br>[Share a Look › Partial failure](mock/index.html#Mixed) | 各スペースのLookを上書きすると元に戻せないため，適用前に確認する． | 直ちに順に保存する．途中で失敗しても保存済みの変更は残る． | FR-003 |
+| SQ-5 | [Share a Look › Apply or reset](mock/index.html#Options)<br>[Share a Look › Confirm overwrite · RowLook](mock/index.html#OptionsConfirm)<br>[Share a Look › Applied to both spaces](mock/index.html#Applied)<br>[Share a Look › Partial failure](mock/index.html#Mixed) | 各スペースのLookを上書きすると元に戻せないため，適用前に確認する． | 保存前に編集画面の中で確認する．CancelとEscapeでは保存しない．承認後は順に保存し，途中で失敗しても保存済みの変更は残る． | FR-003 |
 
 ## 要件
 
@@ -119,7 +119,7 @@
 
 - **FR-001** スペース名またはDockからメニューを開き，Edit Look…でそのスペースを編集する．AppearanceのLookはSpacesで使用中のスペースを開き，色見本を強調する．メニューを閉じると編集画面か呼び出し元に戻り，編集画面を閉じると元のサイドバーかスペースの設定に戻る．スペースの外観はサイドバーだけに適用する．Autoは背景色に応じて文字色を選ぶ．ページと設定には全体のテーマを使う．
 - **FR-002** 色は1〜3色とする．追加時は選択した点から120°進める．削除時は直前の点があれば選ぶ．各9色のプリセットを2ページに分け，色数を維持する．2色と3色では選択点を基準に，補色側は180°または−150°と+150°，類似色側は40°または−40°と+40°ずらす．各点は一緒に回転する．左右キーで5°回し，上下キーで半径を6 pt変える．音声操作でも同じ調整ができ，点の番号，色相，明度を読み上げる．
-- **FR-003** 未設定時は1色，Transparency 55%，Grain 5%から始める．操作中は外観に反映し，離すと保存する．途中で閉じれば未確定の変更を破棄する．透明度100%で波形が平らになり，さらに進むと右端の円が点灯する．もう少し進むと触覚で1回知らせ，無着色のGlassに切り替わる．戻すと100%になる．キー操作では1%刻みで100%の次がGlassになる．値はドラッグ中に表示する．Grainは上から時計回りに5%刻みで100%まで調整する．透明度を下げる設定でも粒状感は残る．リセットはLookを解除する．一括適用の前に各スペースのLookを上書きすると元に戻せないことを伝える．Cancelでは保存しない．確定後は順に保存し，成功した変更を残す．保存に失敗したスペースは以前の色に戻す．
+- **FR-003** 未設定時は1色，Transparency 55%，Grain 5%から始める．操作中は外観に反映し，離すと保存する．途中で閉じれば未確定の変更を破棄する．透明度100%で波形が平らになり，さらに進むと右端の円が点灯する．もう少し進むと触覚で1回知らせ，無着色のGlassに切り替わる．戻すと100%になる．キー操作では1%刻みで100%の次がGlassになる．値はドラッグ中に表示する．Grainは上から時計回りに5%刻みで100%まで調整する．透明度を下げる設定でも粒状感は残る．リセットはLookを解除する．一括適用の前に各スペースのLookを上書きすると元に戻せないことを伝える．キーボードとアクセシビリティの初期フォーカスはCancelに置く．確認中は編集画面の操作項目を無効にしてアクセシビリティツリーから隠し，確認を閉じると元に戻す．CancelとEscapeでは保存しない．確定後は順に保存し，成功した変更を残す．保存に失敗したスペースは以前の色に戻す．
 - **FR-004** 起動時の案内は必須にしない．Arcがあるとき，Generalと通常のコマンドバーから共通のウィンドウを開く．コマンドはタイトルか単語の前方一致で検索する．Welcomeと読み込み元の確認を飛ばし，直接項目の選択に進む．スペース名，プロファイル，ピン数を表示する．ここでArcが見つからなければエラーを出す．確認中は選択できない．初回はWorkspace，History，Passwordsを選択する．以前読み込んだスペースとプロファイルが一致すればWorkspaceを外し，再度追加される旨を示す．読み込みには1項目以上を要する．
 - **FR-005** Arcのデータは変更しない．履歴だけでもサイドバーを確認する．Arcがない場合と必須ファイルを読めない場合はCopy Details，Start Without Import，Try Againを表示する．再試行では読み込み元を再確認する．Arcがインストール済みでサイドバーのファイルがなければ，一度起動して再試行するよう案内する．起動履歴は推定しない．読める分を取り込む．存在しない任意ファイルは警告せずに飛ばす．読めない任意ファイルは最後の報告にだけ載せる．項目を変えるには処理開始前に閉じて開き直す．
 - **FR-006** Set as DefaultかNot Nowの選択を記録し，処理名と進捗の回転表示を出す．選択したワークスペースを先に処理し，対象プロファイルのブラウザデータを読み込む．変更を希望した場合だけ，読み込み完了後に1回macOSに依頼する．一部のファイルを除外して完了した場合も同様である．拒否すると既定は変わらない．処理中に閉じても，Generalとコマンドバーのどちらからでも進捗に戻れる．窓を閉じても処理を中止せず，Araratも終了しない．閉じたまま処理が終わった場合，どちらから開いても完了報告か失敗の内容を表示する．取り込みや既定変更の依頼は繰り返さない．Continueを押すか，表示中の報告を閉じると，保持していた報告を消す．次に開くと項目選択から始まる．閉じた状態でもパスワードの読み込み中にKeychainの確認が出る可能性がある．既定の変更を希望した場合はその後に確認が出る．どちらも模擬表示とする．
