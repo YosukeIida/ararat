@@ -103,7 +103,7 @@
 
 ## 2026-12-14 owner 決定（design の推奨）
 
-[計画](plan.ja.md)と[判断の根拠](research.ja.md)を参照．SQ-1〜4は実装済みで，VM検査9zzzb（`94854797`）で確認した．SQ-5はモックで承認済みであり，`fix/look-apply-confirm`（`dcf2c6d0`）に実装した．VMでの確認を待つ．
+[計画](plan.ja.md)と[判断の根拠](research.ja.md)を参照．SQ-1〜4は実装済みで，VM検査9zzzb（`94854797`）で確認した．VM検査9zzzf（`ee8e3c93`）でSQ-5の取消と適用を両OSで確認した．
 
 | ID | 画面 | 決定 | 実装 | 要件 |
 |---|---|---|---|---|

@@ -15,7 +15,35 @@ func lookConditionResultsListMissingAndFailedConditions() {
         #expect(result.values[name] == nil)
     }
     let screen = LookScreenCheck.conditionResults([:], screen: true)
+    for name in ["apply_confirmation_open", "apply_confirmation_focus", "apply_cancel_no_write", "apply_escape_input",
+                 "apply_escape_no_write", "apply_confirmation_retry", "apply_confirm_all_spaces", "apply_editor_restored"] {
+        #expect(screen.failed.contains(name))
+        #expect(result.values[name] == nil)
+    }
     #expect(screen.failed.contains("capture_55") && screen.failed.contains("capture_detent") && screen.failed.contains("capture_glass"))
+}
+
+@Test @MainActor
+func lookConfirmationClicksTheCentreOfAnOnWindowMarkerInDisplayCoordinates() {
+    let window = NSRect(x: -500, y: 150, width: 400, height: 600)
+    let button = NSRect(x: -320, y: 450, width: 60, height: 24)
+    #expect(LookScreenCheck.clickPoint(button, window: window, screenTop: 900) == CGPoint(x: -290, y: 438))
+    #expect(LookScreenCheck.clickPoint(.zero, window: window, screenTop: 900) == nil)
+    #expect(LookScreenCheck.clickPoint(button.offsetBy(dx: 180, dy: 0), window: window, screenTop: 900) == nil)
+}
+
+@Test @MainActor
+func lookObservationReportsReadinessOnceBeforeAdvancing() {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 564), styleMask: [], backing: .buffered, defer: false)
+    let check = LookScreenCheck()
+    #expect(!check.observationComplete("apply_confirmation_focus", window: window, seconds: 5))
+    #expect(check.conditions["apply_confirmation_focus"] == true)
+    #expect(!check.observationComplete("apply_confirmation_focus", window: window, seconds: 5))
+    check.observationDeadline = 0
+    #expect(check.observationComplete("apply_confirmation_focus", window: window, seconds: 5))
+    #expect(!check.observationComplete("apply_editor_restored", window: window, seconds: 3))
+    #expect(check.conditions["apply_editor_restored"] == true)
 }
 
 @Test @MainActor
@@ -58,24 +86,26 @@ func lookCheckSendsKeysOnlyAfterFocusArrives() {
 }
 
 @MainActor
-private final class LookMenuRunLoopFixture {
+private final class LookMenuRunLoopFixture: NSObject {
     let menu = NSMenu()
+    var selections: [String] = []
+    @objc func selectItem(_ sender: NSMenuItem) { selections.append(sender.title) }
 }
 
-@Test @MainActor
-func lookMenuCancelsFromEventTrackingRunLoop() {
+@Test(arguments: [nil, "Use for All Spaces", "Missing"] as [String?]) @MainActor
+func lookMenuCancelsFromEventTrackingRunLoop(choice: String?) {
     _ = NSApplication.shared
     let check = LookScreenCheck()
     let fixture = LookMenuRunLoopFixture()
     let menu = fixture.menu
-    menu.addItem(withTitle: "Use for All Spaces", action: nil, keyEquivalent: "")
+    menu.addItem(withTitle: "Use for All Spaces", action: #selector(LookMenuRunLoopFixture.selectItem(_:)), keyEquivalent: "").target = fixture
     menu.addItem(withTitle: "Reset Look", action: nil, keyEquivalent: "")
     var cancelled = 0
     check.cancelMenu = { observed in
         #expect(observed === menu)
         cancelled += 1
     }
-    check.watchMenu()
+    check.watchMenu(choose: choice)
     RunLoop.main.perform(inModes: [.eventTracking]) {
         MainActor.assumeIsolated {
             NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: fixture.menu)
@@ -88,6 +118,14 @@ func lookMenuCancelsFromEventTrackingRunLoop() {
         RunLoop.main.run(mode: .eventTracking, before: deadline)
     }
     #expect(cancelled == 1)
+    let selected = choice == "Use for All Spaces"
+    #expect(fixture.selections == (selected ? ["Use for All Spaces"] : []))
+    #expect(check.menuSelection["requested"] as? String == choice)
+    if choice != nil {
+        #expect(check.menuSelection["performed"] as? Bool == selected)
+        #expect(check.menuSelection["matched"] as? Bool == selected)
+    }
+    #expect(JSONSerialization.isValidJSONObject(check.menuSelection))
 }
 
 @Test @MainActor

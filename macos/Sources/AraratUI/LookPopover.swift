@@ -110,7 +110,18 @@ struct LookPopoverView: View {
     static let contentPadding: CGFloat = 20
     @ObservedObject var model: LookEditorModel
     @State private var dragging: Int?
+    @FocusState private var cancelFocused: Bool
+    @AccessibilityFocusState private var cancelAccessibilityFocused: Bool
     var body: some View {
+        ZStack {
+            editor
+                .disabled(model.confirmingUseForAll)
+                .accessibilityHidden(model.confirmingUseForAll)
+            if model.confirmingUseForAll { overwriteConfirmation }
+        }
+        .frame(width: Self.width)
+    }
+    private var editor: some View {
         VStack(spacing: 10) {
             HStack(spacing: 6) {
                 mode("Auto", .auto, "sparkles")
@@ -118,7 +129,7 @@ struct LookPopoverView: View {
                 mode("Dark", .dark, "moon")
                 Spacer(minLength: 0)
                 Menu {
-                    Button("Use for All Spaces") { model.useForAll() }
+                    Button("Use for All Spaces", action: model.requestUseForAll)
                     Button("Reset Look") { model.reset() }
                 } label: { Image(systemName: "ellipsis").frame(width: 32, height: 32) }
                 .menuStyle(.borderlessButton).fixedSize().background(LookTrackProbe(model: model, target: .menu)).accessibilityLabel("Look options")
@@ -153,6 +164,40 @@ struct LookPopoverView: View {
             if let error = model.error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).accessibilityLabel("Look error: " + error) }
         }.padding(.horizontal, Self.contentPadding).padding(.vertical, 16)
             .frame(width: Self.width).frame(minHeight: 564, alignment: .top).buttonStyle(.borderless)
+    }
+    private var overwriteConfirmation: some View {
+        ZStack {
+            Color.black.opacity(0.22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Use this Look for all spaces?")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text("This replaces each space’s Look. You can’t undo this change.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Cancel", action: model.cancelUseForAll)
+                        .keyboardShortcut(.cancelAction)
+                        .focusable()
+                        .focused($cancelFocused)
+                        .accessibilityFocused($cancelAccessibilityFocused)
+                        .background(LookTrackProbe(model: model, target: .cancel, focused: { cancelFocused },
+                                                   accessibilityFocused: { cancelAccessibilityFocused }))
+                    Button("Use for All Spaces", role: .destructive, action: model.confirmUseForAll)
+                        .background(LookTrackProbe(model: model, target: .apply))
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(16)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            .shadow(radius: 10)
+            .padding(24)
+        }
+        .onExitCommand { model.cancelUseForAll() }
+        .onAppear {
+            cancelFocused = true
+            cancelAccessibilityFocused = true
+        }
     }
     private func mode(_ label: String, _ mode: Appearance, _ symbol: String) -> some View {
         Button { model.change { $0.appearance = mode } } label: {
@@ -333,11 +378,12 @@ struct GrainInteraction {
 }
 
 struct LookTrackProbe: NSViewRepresentable {
-    enum Target { case transparency, grain, menu }
+    enum Target { case transparency, grain, menu, cancel, apply }
     let model: LookEditorModel
     var target: Target = .transparency
     var focus: (() -> Void)?
     var focused: (() -> Bool)?
+    var accessibilityFocused: (() -> Bool)?
     func makeNSView(context: Context) -> LookTrackProbeView {
         let view = LookTrackProbeView()
         updateNSView(view, context: context)
@@ -346,10 +392,14 @@ struct LookTrackProbe: NSViewRepresentable {
     func updateNSView(_ view: LookTrackProbeView, context: Context) {
         view.focus = focus
         view.focused = focused
+        view.accessibilityFocused = accessibilityFocused
+        view.controlEnabled = context.environment.isEnabled
         switch target {
         case .transparency: model.checkTrackView = view
         case .grain: model.checkGrainView = view
         case .menu: model.checkMenuView = view
+        case .cancel: model.checkCancelView = view
+        case .apply: model.checkApplyView = view
         }
     }
 }
@@ -366,8 +416,10 @@ struct LookFieldProbe: NSViewRepresentable {
 }
 
 final class LookTrackProbeView: NSView {
+    var controlEnabled = false
     var focus: (() -> Void)?
     var focused: (() -> Bool)?
+    var accessibilityFocused: (() -> Bool)?
     var controlHasFocus: Bool {
         guard let responder = window?.firstResponder else { return false }
         return !(responder is LookTrackProbeView) && focused?() == true
@@ -436,12 +488,16 @@ public final class LookCheckProbe {
         model()?.alignmentHaptic = { [weak self] in self?.haptics += 1 }
     }
 
-    public var window: NSWindow? { popover.contentViewController?.view.window }
+    public var hostingView: NSView? { popover.contentViewController?.view }
+    public var window: NSWindow? { hostingView?.window }
     /// The popover content's size, so a check can tell a finished popover from one that is
     /// still in its open animation (the size it settles at is the designed one).
     public var contentSize: NSSize? { popover.contentViewController?.view.frame.size }
     public static let designedContentWidth: CGFloat = LookPopoverView.width
     public var look: Look? { model()?.look }
+    public var confirmingUseForAll: Bool? { model()?.confirmingUseForAll }
+    public var cancelHasFocus: Bool { model()?.checkCancelView?.controlHasFocus == true }
+    public var cancelHasAccessibilityFocus: Bool { model()?.checkCancelView?.accessibilityFocused?() == true }
     public var editing: Bool { model()?.editing == true }
     public var transparencyTag: String? { model()?.checkTransparencyTag }
     private func frame(_ view: NSView?) -> NSRect? {
@@ -451,6 +507,19 @@ public final class LookCheckProbe {
     public var trackFrame: NSRect? { frame(model()?.checkTrackView) }
     public var menuFrame: NSRect? { frame(model()?.checkMenuView) }
     public var fieldFrame: NSRect? { frame(model()?.checkFieldView) }
+    private func enabledFrame(_ view: LookTrackProbeView?) -> NSRect? {
+        guard let view, view.controlEnabled, !view.isHiddenOrHasHiddenAncestor, view.window === window,
+              let rect = frame(view), !rect.isEmpty else { return nil }
+        return rect
+    }
+    public var cancelFrame: NSRect? { enabledFrame(model()?.checkCancelView) }
+    public var applyFrame: NSRect? { enabledFrame(model()?.checkApplyView) }
+    public var editorRestored: Bool {
+        guard let model = model(), !model.confirmingUseForAll,
+              model.checkCancelView?.window == nil, model.checkApplyView?.window == nil else { return false }
+        return enabledFrame(model.checkTrackView) != nil && enabledFrame(model.checkGrainView) != nil
+            && enabledFrame(model.checkMenuView) != nil
+    }
     /// The screen point of a stored colour's handle centre.
     public func fieldPoint(x: Double, y: Double) -> NSPoint? {
         guard let frame = fieldFrame else { return nil }
@@ -464,7 +533,7 @@ public final class LookCheckProbe {
     public static func storedY(radius: Double) -> Double { LookEditorModel.storedY(radius: radius) }
     public static func colour(x: Double, y: Double) -> LookColor { LookEditorModel.color(x: x, y: y) }
     private func focusView(_ label: String) -> LookTrackProbeView? {
-        (label == "Transparency" ? model()?.checkTrackView : model()?.checkGrainView) as? LookTrackProbeView
+        label == "Transparency" ? model()?.checkTrackView : model()?.checkGrainView
     }
     public func focus(_ label: String) -> Bool {
         focusView(label)?.requestControlFocus() == true

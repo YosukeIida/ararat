@@ -103,7 +103,7 @@ An imported gradient can have unequal radii. Turning preserves them until a drag
 
 ## Owner decisions on 2026-12-14 (design recommendations)
 
-[Plan](plan.md) · [Decision evidence](research.md). The product implements SQ-1 through SQ-4. VM run 9zzzb verified them at `94854797`. SQ-5 is approved in the mock and implemented on `fix/look-apply-confirm` (`dcf2c6d0`). VM verification is pending.
+[Plan](plan.md) · [Decision evidence](research.md). The product implements SQ-1 through SQ-4. VM run 9zzzb verified them at `94854797`. VM run 9zzzf (`ee8e3c93`) verified cancellation and application for SQ-5 on both operating systems.
 
 | ID | Screen | Decision | Implementation | Requirement |
 |---|---|---|---|---|
