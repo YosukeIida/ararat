@@ -560,7 +560,7 @@ public final class SidebarContainerView: NSView {
                 toast.animator().alphaValue = 1
             }
         }
-        let announcement = action == nil ? message : "Tabs cleared. Undo available."
+        let announcement = action == nil ? message : "\(message). Undo available."
         checkToastAnnouncement?(announcement)
         NSAccessibility.post(element: toast, notification: .announcementRequested, userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
