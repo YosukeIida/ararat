@@ -16,6 +16,8 @@ public struct DownloadEntry: Equatable, Identifiable {
     public let secondsRemaining: Int?
     public let status: String
     public let actions: [String]
+    fileprivate enum Outcome { case noResult, complete, failed, blocked }
+    fileprivate let outcome: Outcome
 
     public init?(_ value: [String: Any]) {
         guard let id = value["id"] as? String, let profile = value["profile"] as? String,
@@ -31,21 +33,60 @@ public struct DownloadEntry: Equatable, Identifiable {
         self.start = start; self.received = received; self.total = total
         secondsRemaining = (value["secondsRemaining"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
         self.status = status; self.actions = actions
+        if state == 2 || value["scanning"] as? Bool == true { outcome = .noResult }
+        else if actions.contains("discard") || actions.contains("keep") || (state == 0 && !running && !paused) { outcome = .blocked }
+        else if state == 3 { outcome = .failed }
+        else if state == 1 { outcome = .complete }
+        else { outcome = .noResult }
     }
 }
 
 @MainActor
+final class DownloadResults {
+    fileprivate typealias Record = (outcome: DownloadEntry.Outcome, unseen: Bool)
+    fileprivate var records: [String: [String: Record]] = [:]
+    let models = NSHashTable<DownloadsModel>.weakObjects()
+}
+
+@MainActor
 public final class DownloadsModel {
+    public enum ResultMark { case complete, problem }
+    private let results: DownloadResults
+    public private(set) var resultMark: ResultMark?
     public enum Progress: Equatable { case none, indeterminate, fraction(Double), paused(Double) }
     public private(set) var items: [DownloadEntry] = []
     public var onChange: (() -> Void)?
     public var onAction: ((String, String) -> Bool)?
-    public init() {}
+    public init(session: WorkspaceSession? = nil) {
+        results = session?.downloadResults ?? DownloadResults()
+        results.models.add(self)
+    }
     public func update(_ values: [[String: Any]]) {
         items = values.compactMap(DownloadEntry.init).sorted {
             $0.start == $1.start ? $0.id < $1.id : $0.start > $1.start
         }
+        resultMark = nil
+        if let profile = items.first?.profile {
+            var current: [String: DownloadResults.Record] = [:]
+            for item in items {
+                let previous = results.records[profile]?[item.id]
+                let unseen = previous.map { $0.outcome != item.outcome || $0.unseen } ?? !item.restored
+                current[item.id] = (item.outcome, unseen)
+                guard unseen, item.outcome != .noResult else { continue }
+                if item.outcome != .complete { resultMark = .problem }
+                else if resultMark == nil { resultMark = .complete }
+            }
+            results.records[profile] = current
+        }
         onChange?()
+    }
+    public func markResultsSeen() {
+        guard resultMark != nil, let profile = items.first?.profile else { return }
+        for item in items { results.records[profile]?[item.id]?.unseen = false }
+        for model in results.models.allObjects where model.items.first?.profile == profile {
+            model.resultMark = nil
+            if model !== self { model.onChange?() }
+        }
     }
     public var progress: Progress {
         let running = items.filter { $0.running || ($0.state == 0 && $0.paused) }
@@ -73,7 +114,7 @@ public final class DownloadsModel {
               FileManager.default.fileExists(atPath: item.path) else { return nil }
         return URL(fileURLWithPath: item.path)
     }
-    public var hasSessionDownloads: Bool { items.contains { !$0.restored || ($0.state == 3 && $0.actions.contains("resume")) } }
+    public var hasSessionDownloads: Bool { resultMark != nil || items.contains { !$0.restored || ($0.state == 3 && $0.actions.contains("resume")) } }
     @discardableResult public func perform(_ action: String, id: String) -> Bool {
         guard items.contains(where: { $0.id == id && $0.actions.contains(action) }) else { return false }
         return onAction?(action, id) ?? false
