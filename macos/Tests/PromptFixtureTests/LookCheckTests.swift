@@ -15,7 +15,20 @@ func lookConditionResultsListMissingAndFailedConditions() {
         #expect(result.values[name] == nil)
     }
     let screen = LookScreenCheck.conditionResults([:], screen: true)
+    for name in ["apply_confirmation_open", "apply_confirmation_focus", "apply_cancel_no_write", "apply_escape_input",
+                 "apply_escape_no_write", "apply_confirmation_retry", "apply_confirm_all_spaces", "apply_editor_ax_restored"] {
+        #expect(screen.failed.contains(name))
+        #expect(result.values[name] == nil)
+    }
     #expect(screen.failed.contains("capture_55") && screen.failed.contains("capture_detent") && screen.failed.contains("capture_glass"))
+}
+
+@Test @MainActor
+func lookConfirmationRequiresCancelFocusAndTracksVoiceOverWhenRunning() {
+    #expect(LookScreenCheck.confirmationFocused(keyboard: true, voiceOver: false, accessibility: false))
+    #expect(!LookScreenCheck.confirmationFocused(keyboard: false, voiceOver: false, accessibility: false))
+    #expect(!LookScreenCheck.confirmationFocused(keyboard: true, voiceOver: true, accessibility: false))
+    #expect(LookScreenCheck.confirmationFocused(keyboard: true, voiceOver: true, accessibility: true))
 }
 
 @Test @MainActor

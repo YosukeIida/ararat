@@ -111,7 +111,17 @@ struct LookPopoverView: View {
     @ObservedObject var model: LookEditorModel
     @State private var dragging: Int?
     @FocusState private var cancelFocused: Bool
+    @AccessibilityFocusState private var cancelAccessibilityFocused: Bool
     var body: some View {
+        ZStack {
+            editor
+                .disabled(model.confirmingUseForAll)
+                .accessibilityHidden(model.confirmingUseForAll)
+            if model.confirmingUseForAll { overwriteConfirmation }
+        }
+        .frame(width: Self.width)
+    }
+    private var editor: some View {
         VStack(spacing: 10) {
             HStack(spacing: 6) {
                 mode("Auto", .auto, "sparkles")
@@ -154,11 +164,6 @@ struct LookPopoverView: View {
             if let error = model.error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).accessibilityLabel("Look error: " + error) }
         }.padding(.horizontal, Self.contentPadding).padding(.vertical, 16)
             .frame(width: Self.width).frame(minHeight: 564, alignment: .top).buttonStyle(.borderless)
-            .disabled(model.confirmingUseForAll)
-            .accessibilityHidden(model.confirmingUseForAll)
-            .overlay {
-                if model.confirmingUseForAll { overwriteConfirmation }
-            }
     }
     private var overwriteConfirmation: some View {
         ZStack {
@@ -173,7 +178,11 @@ struct LookPopoverView: View {
                     Spacer()
                     Button("Cancel", action: model.cancelUseForAll)
                         .keyboardShortcut(.cancelAction)
+                        .focusable()
                         .focused($cancelFocused)
+                        .accessibilityFocused($cancelAccessibilityFocused)
+                        .background(LookTrackProbe(model: model, target: .cancel, focused: { cancelFocused },
+                                                   accessibilityFocused: { cancelAccessibilityFocused }))
                     Button("Use for All Spaces", role: .destructive, action: model.confirmUseForAll)
                 }
                 .buttonStyle(.bordered)
@@ -183,7 +192,11 @@ struct LookPopoverView: View {
             .shadow(radius: 10)
             .padding(24)
         }
-        .onAppear { cancelFocused = true }
+        .onExitCommand { model.cancelUseForAll() }
+        .onAppear {
+            cancelFocused = true
+            cancelAccessibilityFocused = true
+        }
     }
     private func mode(_ label: String, _ mode: Appearance, _ symbol: String) -> some View {
         Button { model.change { $0.appearance = mode } } label: {
@@ -364,11 +377,12 @@ struct GrainInteraction {
 }
 
 struct LookTrackProbe: NSViewRepresentable {
-    enum Target { case transparency, grain, menu }
+    enum Target { case transparency, grain, menu, cancel }
     let model: LookEditorModel
     var target: Target = .transparency
     var focus: (() -> Void)?
     var focused: (() -> Bool)?
+    var accessibilityFocused: (() -> Bool)?
     func makeNSView(context: Context) -> LookTrackProbeView {
         let view = LookTrackProbeView()
         updateNSView(view, context: context)
@@ -377,10 +391,12 @@ struct LookTrackProbe: NSViewRepresentable {
     func updateNSView(_ view: LookTrackProbeView, context: Context) {
         view.focus = focus
         view.focused = focused
+        view.accessibilityFocused = accessibilityFocused
         switch target {
         case .transparency: model.checkTrackView = view
         case .grain: model.checkGrainView = view
         case .menu: model.checkMenuView = view
+        case .cancel: model.checkCancelView = view
         }
     }
 }
@@ -399,6 +415,7 @@ struct LookFieldProbe: NSViewRepresentable {
 final class LookTrackProbeView: NSView {
     var focus: (() -> Void)?
     var focused: (() -> Bool)?
+    var accessibilityFocused: (() -> Bool)?
     var controlHasFocus: Bool {
         guard let responder = window?.firstResponder else { return false }
         return !(responder is LookTrackProbeView) && focused?() == true
@@ -474,6 +491,8 @@ public final class LookCheckProbe {
     public static let designedContentWidth: CGFloat = LookPopoverView.width
     public var look: Look? { model()?.look }
     public var confirmingUseForAll: Bool? { model()?.confirmingUseForAll }
+    public var cancelHasFocus: Bool { model()?.checkCancelView?.controlHasFocus == true }
+    public var cancelHasAccessibilityFocus: Bool { model()?.checkCancelView?.accessibilityFocused?() == true }
     public var editing: Bool { model()?.editing == true }
     public var transparencyTag: String? { model()?.checkTransparencyTag }
     private func frame(_ view: NSView?) -> NSRect? {

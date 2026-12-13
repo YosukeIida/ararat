@@ -328,6 +328,14 @@ macOS 27と26.4のVMでexitスイートの`screen-space-name+png`を実行する
 3. フォームが最初に写った区間を記録する．2秒後も以前のサイドバーが残る場合は，
    チェックの合否にかかわらず，PNGとJSON，実測時刻を添えて製品の不具合の可能性を報告する．
 
+## 全スペースにLookを適用する前の確認
+
+両方のmacOSで `screen-look+png` を実行する．`images.apply-confirmation_popover` で上書きの警告と両ボタンを確認する．編集画面の寸法は変わらない．キーボードとアクセシビリティの初期フォーカスはCancelに置く．検査はキーボードのフォーカスを必ず確認し，VoiceOverの起動中はアクセシビリティのフォーカスも確認する．VoiceOverの実際の読み上げは未確認である．
+
+検査はメニューからUse for All Spacesを3回開く．その都度，アクセシビリティツリーで確認の両ボタンが有効になり，編集画面の操作項目が隠れることを確かめる．CancelとEscapeの後は，すべての保存済みLookとspaceのジャーナル件数が変わらず，編集画面の操作項目が戻る．承認後も操作項目が戻り，元のLookが各スペースに1回ずつ保存される．
+
+他の条件に加えて，`apply_confirmation_focus`，`apply_escape_input`，`apply_escape_no_write`，`apply_editor_ax_restored` がtrueであることを確認する．時間切れの場合は `menu_selection`，`probe`，`timeout_windows.popover.ax_buttons` と `images.timeout_popover` を照合する．
+
 ## スペースのスクロール方向を反転した後の設定画面
 
 macOS 26.4と27のVMでexitスイートの`screen-settings-spaces+png`を実行する．

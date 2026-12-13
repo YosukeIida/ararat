@@ -26,6 +26,7 @@ final class LookEditorModel: ObservableObject {
     weak var checkTrackView: NSView?
     weak var checkGrainView: NSView?
     weak var checkMenuView: NSView?
+    weak var checkCancelView: LookTrackProbeView?
     weak var checkFieldView: NSView?
     var checkTransparencyTag: String?
     var alignmentHaptic: () -> Void = { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }

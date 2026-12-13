@@ -568,6 +568,33 @@ func lookUseForAllWaitsForConfirmationBeforeWriting() async throws {
 }
 
 @Test @MainActor
+func lookConfirmationKeepsEditorSizeAndEscapeCancelsWithoutWriting() async throws {
+    let fixture = try await LookFixture()
+    let host = NSHostingView(rootView: LookPopoverView(model: fixture.editor))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 564), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    let size = host.fittingSize
+    let before = try await fixture.stored().spaces.map(\.look)
+    let count = try await fixture.writes()
+    for _ in 0..<2 {
+        fixture.editor.requestUseForAll()
+        try await waitUntil { host.layoutSubtreeIfNeeded(); return fixture.editor.checkCancelView?.controlHasFocus == true }
+        #expect(host.fittingSize == size)
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        window.sendEvent(escape)
+        try await waitUntil { host.layoutSubtreeIfNeeded(); return !fixture.editor.confirmingUseForAll && fixture.editor.checkCancelView?.window == nil }
+        #expect(host.fittingSize == size)
+        #expect(try await fixture.stored().spaces.map(\.look) == before)
+        #expect(try await fixture.writes() == count)
+    }
+    try await fixture.close()
+}
+
+@Test @MainActor
 func lookUseForAllWritesEverySpaceAndKeepsTheSelection() async throws {
     let fixture = try await LookFixture()
     fixture.editor.applyChip(page: 1, index: 3)

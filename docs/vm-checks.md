@@ -609,6 +609,25 @@ It then types `Research` and submits the form.
    remains visible after two seconds, report a possible product issue with
    both files and the timings, even if the check passed.
 
+## Confirm a Look for all spaces
+
+Run `screen-look+png` on both macOS versions. Inspect
+`images.apply-confirmation_popover` for the overwrite warning and both buttons.
+The editor keeps its size. Cancel receives initial keyboard and accessibility
+focus. The check requires keyboard focus and checks accessibility focus when
+VoiceOver is running. Actual VoiceOver speech has not been verified.
+
+The check opens **Use for All Spaces** from the menu three times. Each time,
+both confirmation buttons must be enabled in the accessibility tree and the
+editor controls must be absent. Cancel and Escape must each restore the editor
+without changing any saved Look or the space journal count. Confirm must
+restore the editor and save the source Look once per space.
+
+Check that `apply_confirmation_focus`, `apply_escape_input`,
+`apply_escape_no_write` and `apply_editor_ax_restored` are true alongside the
+other conditions. On timeout, compare `menu_selection`, `probe` and
+`timeout_windows.popover.ax_buttons` with `images.timeout_popover`.
+
 ## Settings screenshot after reversing the space wheel
 
 Run `screen-settings-spaces+png` in the VM exit suite on macOS 26.4 and 27.

@@ -55,7 +55,8 @@ final class LookScreenCheck {
     /// U24 part 2 pass B: the polar picker's drag and its single write. The names run in both the
     /// hidden and the screen check, because the picker needs no capture.
     static let pickerConditionNames = ["picker_write", "picker_input", "picker_preview", "picker_one_write"]
-    static let overwriteConditionNames = ["apply_confirmation_open", "apply_cancel_no_write", "apply_confirmation_retry", "apply_confirm_all_spaces"]
+    static let overwriteConditionNames = ["apply_confirmation_open", "apply_confirmation_focus", "apply_cancel_no_write",
+        "apply_escape_input", "apply_escape_no_write", "apply_confirmation_retry", "apply_confirm_all_spaces", "apply_editor_ax_restored"]
     static func conditionNames(screen: Bool) -> [String] {
         ["open", "initial_preview_input", "menu_open", "menu", "drag_detent_input", "detent", "drag_glass_input", "glass", "stored_glass", "thirty_input", "socket_input", "keyboard_focus", "keyboard_up_input", "keyboard_glass", "keyboard_down_input", "keyboard_down", "grain_focus", "grain_up_input", "keyboard_grain", "transparency_focus_return", "transparency_up_input", "reduced_transparency"] + pickerConditionNames + (screen ? ["capture_55", "capture_detent", "capture_glass"] + grainConditionNames + overwriteConditionNames : [])
     }
@@ -99,6 +100,21 @@ final class LookScreenCheck {
         guard let window = probe?.window else { return nil }
         return elements(window).first { $0.accessibilityLabel() == label }
     }
+    func confirmationButtons() -> (cancel: NSAccessibilityProtocol, apply: NSAccessibilityProtocol)? {
+        guard probe?.confirmingUseForAll == true, let window = probe?.window, window.isVisible,
+              let cancel = element("Cancel"), cancel.accessibilityRole() == .button, cancel.isAccessibilityEnabled(),
+              let apply = element("Use for All Spaces"), apply.accessibilityRole() == .button, apply.isAccessibilityEnabled(),
+              element("Transparency") == nil, element("Grain") == nil, element("Look options") == nil else { return nil }
+        return (cancel, apply)
+    }
+    var editorReturned: Bool {
+        probe?.confirmingUseForAll == false && probe?.window?.isVisible == true
+            && element("Cancel") == nil && element("Use for All Spaces") == nil
+            && element("Transparency")?.isAccessibilityEnabled() == true && element("Grain")?.isAccessibilityEnabled() == true
+    }
+    static func confirmationFocused(keyboard: Bool, voiceOver: Bool, accessibility: Bool) -> Bool {
+        keyboard && (!voiceOver || accessibility)
+    }
     func event(_ type: NSEvent.EventType, screen: NSPoint, window: NSWindow) -> Bool {
         guard let event = NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else { return false }
         window.sendEvent(event)
@@ -119,9 +135,10 @@ final class LookScreenCheck {
     }
     func key(_ code: UInt16) -> Bool {
         guard let window = probe?.window else { return false }
-        let character = String(UnicodeScalar(code == 126 ? NSUpArrowFunctionKey : NSDownArrowFunctionKey)!)
+        let character = code == 53 ? "\u{1b}" : String(UnicodeScalar(code == 126 ? NSUpArrowFunctionKey : NSDownArrowFunctionKey)!)
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code) else { return false }
-        window.sendEvent(event)
+        if code == 53 { NSApp.postEvent(event, atStart: false) }
+        else { window.sendEvent(event) }
         return true
     }
     func focus(_ label: String) -> Bool { probe?.focus(label) == true }
@@ -337,6 +354,9 @@ extension Runtime {
         let probe: [String: Any] = ["look": LookScreenCheck.lookFields(check?.probe?.look),
             "editing": check?.probe?.editing as Any? ?? NSNull(),
             "confirming_use_for_all": check?.probe?.confirmingUseForAll as Any? ?? NSNull(),
+            "cancel_has_focus": check?.probe?.cancelHasFocus as Any? ?? NSNull(),
+            "cancel_has_accessibility_focus": check?.probe?.cancelHasAccessibilityFocus as Any? ?? NSNull(),
+            "voiceover_enabled": NSWorkspace.shared.isVoiceOverEnabled,
             "transparency_tag": check?.probe?.transparencyTag as Any? ?? NSNull(),
             "haptics": check?.probe?.haptics as Any? ?? NSNull(),
             "transparency_has_focus": check?.probe?.hasFocus("Transparency") as Any? ?? NSNull(),
@@ -700,28 +720,39 @@ extension Runtime {
             guard looks.count > 1, looks.values.contains(where: { $0 != source }),
                   check.openOptions(choose: "Use for All Spaces") else { end(false, "apply_confirmation_open"); return }
             check.phase = 28; browserCheckPhase = 28
-        case 28:
-            guard let cancel = check.element("Cancel"), check.element("Use for All Spaces") != nil else {
-                check.wait("apply_confirmation_open", "waiting for both confirmation buttons"); return
+        case 28, 30, 32:
+            guard let buttons = check.confirmationButtons(), let probe = check.probe else {
+                check.wait("apply_confirmation_open", "waiting for enabled confirmation buttons and hidden editor"); return
             }
-            end(looksUnchanged() && capture("apply-confirmation") && cancel.accessibilityPerformPress(), "apply_confirmation_open")
-        case 29:
-            guard check.element("Cancel") == nil, check.element("Transparency") != nil else {
-                check.wait("apply_cancel_no_write", "waiting for the Look editor"); return
+            guard LookScreenCheck.confirmationFocused(keyboard: probe.cancelHasFocus, voiceOver: NSWorkspace.shared.isVoiceOverEnabled,
+                                                      accessibility: probe.cancelHasAccessibilityFocus) else {
+                check.wait("apply_confirmation_focus", "waiting for Cancel focus"); return
             }
-            end(looksUnchanged() && check.openOptions(choose: "Use for All Spaces"), "apply_cancel_no_write")
-        case 30:
-            guard let apply = check.element("Use for All Spaces"), check.element("Cancel") != nil else {
-                check.wait("apply_confirmation_retry", "waiting for both confirmation buttons"); return
+            if check.phase == 28 {
+                check.report("apply_confirmation_focus", true)
+                end(looksUnchanged() && capture("apply-confirmation") && buttons.cancel.accessibilityPerformPress(), "apply_confirmation_open")
+            } else if check.phase == 30 {
+                end(looksUnchanged() && check.key(53), "apply_escape_input")
+            } else {
+                end(looksUnchanged() && buttons.apply.accessibilityPerformPress(), "apply_confirmation_retry")
             }
-            end(looksUnchanged() && apply.accessibilityPerformPress(), "apply_confirmation_retry")
-        case 31:
+        case 29, 31:
+            let name = check.phase == 29 ? "apply_cancel_no_write" : "apply_escape_no_write"
+            guard check.editorReturned else {
+                check.wait(name, "waiting for the Look editor"); return
+            }
+            end(looksUnchanged() && check.openOptions(choose: "Use for All Spaces"), name)
+        case 33:
+            guard check.editorReturned else {
+                check.wait("apply_editor_ax_restored", "waiting for the Look editor after applying"); return
+            }
             guard let source = check.probe?.look, let looks = storedLooks(),
-                  check.element("Cancel") == nil, looks.values.allSatisfy({ $0 == source }) else {
+                  looks.values.allSatisfy({ $0 == source }) else {
                 check.wait("apply_confirm_all_spaces", "waiting for the editor and all saved Looks"); return
             }
             let ok = Set(looks.keys) == Set(check.looksBeforeApply.keys)
                 && check.journalCount(quitPath) == check.count + looks.count
+            check.report("apply_editor_ax_restored", true)
             check.report("apply_confirm_all_spaces", ok)
             finishBrowserCheck(ok: ok, values: lookCheckDiagnostics(screen: screen))
         default: break
