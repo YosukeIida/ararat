@@ -352,6 +352,17 @@ monotone-approach checks. A missing required slot makes the outcome inconclusive
 when no other condition fails. Repeat an inconclusive check once per case per
 full gate. A second inconclusive result counts as a failure.
 
+In the W4 VM runs at `20547c77` (`+log`), onset was inconclusive for 4 of
+12 switches on macOS 27.2.1 and 1 of 12 on 26.4. For the four switches
+inconclusive on 27.2.1, the interval from `space-reply-end` to
+`main-queue-after-submit` was about 19–22 ms. The same cases and switch positions
+on 26.4 took about 4–8 ms. On 27.2.1, the first 18–21 ms of each interval passed
+before the next trace mark. The Ararat calls recorded by `SpaceWheelWork`
+accounted for less than 0.12 ms of that gap in each case, counting overlapping
+calls once. The cause of the gap remains unknown.
+We ran each case once per OS. These observations cannot establish whether
+the gap caused the inconclusive results.
+
 The wheel trace reports `first_moving_slot_ms`, the time from spring start to
 the first refresh slot that satisfies the onset movement check. The value is
 `null` when that check does not pass. The timing is report-only.
