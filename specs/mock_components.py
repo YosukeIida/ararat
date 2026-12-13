@@ -1,7 +1,7 @@
 from html import escape
 
 from mock_tokens import (
-    DARK, FIELD, FILL, HEADER_RADIUS, LABEL, LIGHT, PITCH, PRESS, QUIET, R,
+    DARK, FIELD, FILL, HEADER_RADIUS, LABEL, LIGHT, PITCH, PRESS, QUIET, R, RING,
     TEAL, TILE, TILES, metric,
 )
 
@@ -64,7 +64,7 @@ def appearance(dark):
     bg=DARK if dark else LIGHT
     selected=f"rgba(255,255,255,{metric('rowSelectedFillAlphaDark')})" if dark else "#fff"
     shadow="none" if dark else "0 1px 2px rgba(0,0,0,.08)"
-    return f"--panel:{bg};background:{bg};color:{LABEL[dark]};--quiet:{QUIET[dark]};--ink:{TEAL};--field:{FIELD[dark]};--tile:{TILES[dark]};--selected:{selected};--shadow:{shadow};--over:rgba({rgb},{metric('rowHoverFillAlpha'+theme)});--press:rgba({rgb},{metric('rowPressedFillAlpha'+theme)});--ring:#488dda;"
+    return f"--panel:{bg};background:{bg};color:{LABEL[dark]};--quiet:{QUIET[dark]};--ink:{TEAL};--field:{FIELD[dark]};--tile:{TILES[dark]};--selected:{selected};--shadow:{shadow};--over:rgba({rgb},{metric('rowHoverFillAlpha'+theme)});--press:rgba({rgb},{metric('rowPressedFillAlpha'+theme)});--ring:{RING};"
 
 def row(control, label, target, symbol, *, selected=False, fill="", depth=0, detail="", faded=False, extra="", edit=False):
     bg = "var(--selected)" if selected else f"var(--{fill})" if fill else "transparent"
@@ -114,3 +114,59 @@ def tile(control, name, target, glyph, *, initial=False, edit=False, unread=Fals
     if faded:
         symbol=box(symbol,f"opacity:{metric('unloadedOpacity')}")
     return control(name,target,symbol,style,reason=reason,cls="tile")
+
+def window_lights(control=None, *, inactive=False, fullscreen=None):
+    colors=["#aaa"]*3 if inactive else ["#fe6058","#ffbe30","#29c842"]
+    items=""
+    for label,color in zip(("Close window","Minimize","Enter fullscreen"),colors):
+        style=f"background:{color};width:14px;height:14px;border-radius:50%;border:1px solid #0001"
+        if control:
+            items+=control(label,fullscreen if label=="Enter fullscreen" else None,"",style+";z-index:3")
+        else:
+            items+=box("",style)
+    return box(items,"gap:9px;width:80px;padding-left:12.5px"+(";align-items:center;height:46px" if control else ""),name="Window controls")
+
+def navigation(control, buttons, host):
+    bar = box(buttons,"height:46px;align-items:center;padding-top:1px",name="Navigation")
+    field = control("Edit URL",None,text(host or "Search or enter URL"),"flex:1;min-width:0;align-items:center",reason="Command bar in D")
+    if host:
+        for label in ["Copy Link","Site controls"]:
+            field+=control(label,None,icon(label),center+"width:24px;height:24px;border-radius:6px",reason="Page actions in C")
+    return bar+box(field,f"margin:0 8px 8px;padding:0 4px 0 8px;align-items:center;height:36px;gap:4px;font-size:13px;background:var(--field);border-radius:{R}px",name="URL field")
+
+def split_row(control, segments, focus, *, unloaded=False, loading=False):
+    cells = ""
+    for i,(label,action,target) in enumerate(segments):
+        active = i==focus and not unloaded
+        radius = metric("splitSegmentRadius")
+        left,right = (R if i==0 else radius),(R if i==len(segments)-1 else radius)
+        style = f"flex:1;min-width:0;height:{FILL}px;align-items:center;padding:0 6px 0 10px;gap:6px;font-size:{metric('splitSegmentTitleSize')}px;border-radius:{left}px {right}px {right}px {left}px;"
+        style+="background:var(--selected);box-shadow:var(--shadow)" if active else "background:var(--over)"
+        mark = icon("Globe") if unloaded and i else badge(i)
+        if active and loading:
+            mark=icon("Loading")
+        if unloaded:
+            mark=box(mark,f"opacity:{metric('unloadedOpacity')}")
+        cells+=control(action,target,mark+text(label),style,reason="Focused pane" if active else "Outside this example")
+    return box(cells,f"height:{PITCH}px;align-items:center;margin:0 8px;gap:{metric('splitSegmentGap')}px",name="Split row")
+
+def bottom_dock(control, width, spaces, active, *, library, add, library_style="", add_style="", back=False, layout=""):
+    button=metric("libraryButtonSize")
+    square=center+f"width:{button:g}px;height:{button:g}px;border-radius:8px;"
+    left=control(*library,icon("Library"),square+library_style,back=back)
+    cells=""
+    count=len(spaces)
+    share=min(34,((width-83)*2//count)/2)
+    for i,(label,target,glyph,extra) in enumerate(spaces):
+        dense=share<22 and i!=active
+        size=((width-105)*2//(count-1))/2 if dense else max(22,share)
+        style=center+f"width:{size}px;height:24px;border-radius:6px;font-size:15px;"
+        if i==active:
+            style+="background:var(--field);font-weight:700;"
+        elif abs(i-active)<1:
+            style+=f"background:color-mix(in srgb,var(--field) {(1-abs(i-active))*100:g}%,transparent);"
+        if dense:
+            glyph=box("","width:5px;height:5px;background:currentColor;opacity:.55;border-radius:50%")
+        cells+=control(label,target,glyph,style+extra,reason="Current space" if i==active else "Same switch with another destination")
+    plus=control(*add,icon("Add"),square+add_style)
+    return box(left+box(cells,center+"flex:1",name="Space cells")+plus,"padding:0 10px 9px 9px;align-items:center;"+layout,name="Dock")

@@ -13,6 +13,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
 
     enum Page: String { case archive = "Archive", downloads = "Downloads" }
     private(set) var page = Page.archive
+    var onShowDownloads: (() -> Void)?
     var onRestore: ((String) -> Void)?
     var onClearArchive: (() -> Void)?
     var onDelete: ((String) -> Void)?
@@ -488,6 +489,7 @@ final class LibraryView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, N
         updateFill()
         downloadsButton.nextKeyView = downloadsPage.search
         downloadsPage.focusFirst()
+        onShowDownloads?()
     }
     @objc private func exitLibrary() { onExit?() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateFill() }

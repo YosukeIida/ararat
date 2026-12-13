@@ -1741,7 +1741,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
                               favoriteIconText: { [weak self] in self?.host?.favoriteIconText($0) })
     sidebar.privateWindow = isPrivateWindow
     sidebar.observeHistoryFailures(running)
-    let downloads = DownloadsModel()
+    let downloads = DownloadsModel(session: adapter.session)
     sidebar.setDownloadsModel(downloads)
     let container = SidebarContainerView(sidebar: sidebar, page: card)
     container.privateWindow = isPrivateWindow

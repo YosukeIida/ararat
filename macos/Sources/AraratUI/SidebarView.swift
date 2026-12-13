@@ -622,7 +622,11 @@ public final class SidebarView: NSView {
         popover.showsLibrary = !privateWindow
         popover.openLibrary = { [weak self] in self?.setLibraryOpen(true, downloads: true) }
         // The Library bubble would sit over the popover, and its idle timer would re-show it.
-        popover.onShow = { [weak self] in self?.tooltip.dismiss() }
+        popover.onShow = { [weak self] in
+            self?.tooltip.dismiss()
+            self?.refreshDownloadMark()
+        }
+        library.onShowDownloads = { [weak self] in self?.refreshDownloadMark() }
         downloadsPopover = popover
         libraryButton.onHover = { [weak self] in self?.downloadsPopover?.show() }
         model.onChange = { [weak self, weak model] in
@@ -631,8 +635,17 @@ public final class SidebarView: NSView {
             self.library.refreshDownloads()
             if !model.hasSessionDownloads { self.downloadsPopover?.close() }
             else if self.downloadsPopover?.isShown == true { self.downloadsPopover?.show() }
+            self.refreshDownloadMark()
         }
         libraryButton.progress = model.progress
+        refreshDownloadMark()
+    }
+
+    private func refreshDownloadMark() {
+        if downloadsPopover?.isOpen == true || (libraryOpen && library.page == .downloads) {
+            downloadsModel?.markResultsSeen()
+        }
+        libraryButton.resultMark = downloadsModel?.resultMark
     }
 
     @objc private func libraryButtonClicked(_ sender: Any?) {
@@ -679,6 +692,7 @@ public final class SidebarView: NSView {
         }
         let flight = window?.contentView?.subviews.contains { $0.identifier?.rawValue == "download-flight" } ?? false
         let ring = libraryButton.ring
+        let dot = libraryButton.resultDot
         let ringVisible = !ring.isHidden && ring.superlayer != nil && ring.bounds.width > 0 && ring.bounds.height > 0 && ring.opacity > 0 && ring.strokeEnd > 0 && ring.path != nil
         let panel = downloadsPopover?.checkWindow
         let buttonFrame = window.map { $0.convertToScreen(libraryButton.convert(libraryButton.bounds, to: nil)) } ?? .zero
@@ -687,7 +701,8 @@ public final class SidebarView: NSView {
         let fittingHeight = DownloadsPopover.headerHeight + CGFloat(downloadsPopover?.rows.count ?? 0) * DownloadsPopover.rowHeight
         let metrics = downloadsPopover?.checkMetrics ?? [:]
         return ["progress": progress, "ring_visible": ringVisible, "items": downloadsModel?.items.map { ["id": $0.id, "name": $0.name, "state": $0.state, "received": $0.received, "total": $0.total, "restored": $0.restored, "paused": $0.paused, "actions": $0.actions] as [String: Any] } ?? [],
-                "list": downloadsPopover?.isShown ?? false, "library_action": downloadsPopover?.library.title ?? "",
+                "result_dot": !dot.isHidden && dot.superlayer != nil && !dot.bounds.isEmpty,
+                "list": downloadsPopover?.isOpen ?? false, "library_action": downloadsPopover?.library.title ?? "",
                 "rows": downloadsPopover?.rows.mapValues { UInt(bitPattern: ObjectIdentifier($0)) } ?? [:],
                 "popover_inside_above": panel != nil && inside && panelFrame.minY >= buttonFrame.maxY - 1,
                 "popover_readable": panel != nil && panelFrame.width >= DownloadsPopover.contentWidth && panelFrame.height >= fittingHeight,
@@ -772,6 +787,7 @@ public final class SidebarView: NSView {
             libraryLookSpaceID = snapshotSpace?.id
         }
         libraryOpen = open
+        refreshDownloadMark()
         libraryNeedsFocus = open
         if open && library.superview == nil { addSubview(library, positioned: .below, relativeTo: libraryButton) }
         if !open && !scrolling { library.removeFromSuperview() }
@@ -1723,7 +1739,7 @@ public final class SidebarView: NSView {
             clearScrollPresentation(drainSnapshots: false)
             laidOutSidebarWidth = bounds.width
         }
-        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: 4)
+        let columns = SidebarDragMetrics.favoriteColumns(sidebarWidth: bounds.width)
         if columns != favoriteColumns {
             favoriteColumns = columns
             reloadFavorites()
@@ -1834,7 +1850,7 @@ public final class SidebarView: NSView {
     /// sidebar's current width.
     public var checkActionTileExpectedWidth: CGFloat {
         let width = bounds.width - 16
-        let columns = SidebarDragMetrics.favoriteColumns(width: width, slots: 4)
+        let columns = SidebarDragMetrics.favoriteColumns(sidebarWidth: bounds.width)
         return (width + 8) / CGFloat(columns) - 8
     }
     public var checkSiteControlsButton: SiteControlsButton { siteControlsButton }
@@ -2215,7 +2231,7 @@ public final class SidebarView: NSView {
         for id in Array(favoriteTiles.keys) where !ids.contains(id) {
             favoriteTiles.removeValue(forKey: id)?.removeFromSuperview()
         }
-        let columns = SidebarDragMetrics.favoriteColumns(width: bounds.width - 16, slots: models.count)
+        let columns = SidebarDragMetrics.favoriteColumns(sidebarWidth: bounds.width)
         let lineCount = (models.count + columns - 1) / columns
         favoritesHeight.constant = CGFloat(lineCount * 47 + max(0, lineCount - 1) * 8)
         spaceColumn.setCustomSpacing(models.isEmpty ? 0 : 22, after: favorites)
