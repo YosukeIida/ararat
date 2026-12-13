@@ -90,19 +90,30 @@ if CommandLine.arguments.contains(PeekCheck.reduceMotionArgument), !PeekCheck.is
   fail("\(PeekCheck.reduceMotionArgument) requires --ararat-check=peek")
 }
 
+let emptyHostRequested = CommandLine.arguments.contains("--ararat-empty-host-check")
 let quitBindingArgument = CommandLine.arguments.first { $0.hasPrefix("--ararat-quit-confirm-check=") }
-if quitBindingArgument != nil || CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-screen=translation", "--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=mediaplayer", "--ararat-screen=tab-switcher"].contains($0) }) {
+if emptyHostRequested || quitBindingArgument != nil || CommandLine.arguments.contains(where: { ["--ararat-screen=pip", "--ararat-screen=translation", "--ararat-check=peek", "--ararat-screen=peek", "--ararat-close-empty-new-window-check", "--ararat-check=atc-routing", "--ararat-check=close-successor", "--ararat-check=organize", "--ararat-screen=organize", "--ararat-check=look", "--ararat-screen=look", "--ararat-check=dock", "--ararat-screen=dock", "--ararat-check=downloads", "--ararat-screen=downloads", "--ararat-check=toasts", "--ararat-screen=toasts", "--ararat-check=split-focus", "--ararat-screen=split-focus", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=header", "--ararat-screen=header", "--ararat-check=urlfield", "--ararat-screen=urlfield", "--ararat-check=site-controls", "--ararat-screen=site-controls", "--ararat-check=ext-actions", "--ararat-screen=ext-actions", "--ararat-screen=settings-frame", "--ararat-screen=settings-search", "--ararat-screen=settings-tabs", "--ararat-screen=settings-shortcuts", "--ararat-screen=settings-air-traffic", "--ararat-screen=settings-spaces", "--ararat-screen=space-wheel-motion", "--ararat-screen=settings-appearance", "--ararat-screen=settings-little-window", "--ararat-screen=settings-websites", "--ararat-screen=settings-general", "--ararat-screen=settings-privacy", "--ararat-screen=settings-extensions", "--ararat-screen=settings-about", "--ararat-screen=settings-toolbar", "--ararat-screen=onboarding", "--ararat-check=onboarding", "--ararat-check=window-drag", "--ararat-screen=window-drag", "--ararat-check=create-space", "--ararat-screen=create-space", "--ararat-check=folder-upload", "--ararat-screen=folder-upload", "--ararat-check=auto-archive", "--ararat-check=delete-space-live", "--ararat-screen=mediaplayer", "--ararat-screen=tab-switcher"].contains($0) }) {
   let args = CommandLine.arguments
   let focusedPeek = PeekCheck.isFocused(args)
   let temporary = [NSTemporaryDirectory(), "/tmp"].map { URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().path + "/" }
   func scratch(_ argument: String) -> Bool {
     guard let value = args.first(where: { $0.hasPrefix(argument) }).map({ String($0.dropFirst(argument.count)) }), !value.isEmpty else { return false }
-    if focusedPeek || quitBindingArgument != nil {
+    if emptyHostRequested || focusedPeek || quitBindingArgument != nil {
       let name = String(argument.dropLast())
       guard value.hasPrefix("/"), args.filter({ $0 == name || $0.hasPrefix(argument) }).count == 1 else { return false }
     }
     let path = URL(fileURLWithPath: value).resolvingSymlinksInPath().path
     return temporary.contains { path.hasPrefix($0) }
+  }
+  if emptyHostRequested {
+    guard args.filter({ $0.hasPrefix("--ararat-screen=") }) == ["--ararat-screen=quit"],
+          !args.contains(where: { $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-quit-confirm-check") }),
+          args.contains("--use-mock-keychain"), args.filter({ $0.hasPrefix("--load-extension=") }).count == 1,
+          args.contains(where: { $0.hasPrefix("--load-extension=/") && !$0.contains(",") }),
+          ["--user-data-dir=", "--ararat-db="].allSatisfy({ prefix in
+            guard scratch(prefix), let arg = args.first(where: { $0.hasPrefix(prefix) }) else { return false }
+            return !FileManager.default.fileExists(atPath: String(arg.dropFirst(prefix.count)))
+          }) else { fail("Empty host requires screen-quit, Keep, fresh scratch profile and DB, and mock keychain") }
   }
   if let quitBindingArgument {
     guard args.contains("--ararat-screen=quit"), args.contains("--use-mock-keychain"),
@@ -627,14 +638,18 @@ final class Runtime: NSObject, NSMenuItemValidation {
   private var requestedQuitOrigin: QuitConfirmation.Origin?
   private var pendingQuitOrigin: QuitConfirmation.Origin?
 
+  func bypassQuitConfirmation(_ arguments: [String]) -> Bool {
+    emptyHostCheck == nil && !checksQuitConfirmation && arguments.contains {
+      $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") || $0.hasPrefix("--ararat-measure=")
+    }
+  }
+
   func confirmQuit(poweringOff: Bool, shortcut: Bool, repeatKey: Bool,
                    continueQuit: @escaping () -> Void) -> Bool {
     let event = NSAppleEventManager.shared().currentAppleEvent
     let quitEvent = event?.eventClass == kCoreEventClass && event?.eventID == kAEQuitApplication ? event : nil
     let reason = quitEvent?.paramDescriptor(forKeyword: kAEQuitReason)?.enumCodeValue
-    let checkBypass = !checksQuitConfirmation && CommandLine.arguments.contains {
-      $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") || $0.hasPrefix("--ararat-measure=")
-    }
+    let checkBypass = bypassQuitConfirmation(CommandLine.arguments)
     let source = AppUpdates.quitSource(updates: AppUpdates.attached(to: NSApp.delegate),
                                        poweringOff: poweringOff, quitReason: reason, checkBypass: checkBypass)
     let origin = QuitConfirmation.origin(source: source, requested: requestedQuitOrigin,
@@ -681,7 +696,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     }
 
     var inspect: ((NSPanel) -> Void)?
-    if checksQuitConfirmation, let host {
+    if emptyHostCheck != nil {
+      inspect = { [weak self] _ in self?.quitConfirmation.answer(.OK) }
+    } else if checksQuitConfirmation, let host {
       quitBindingCheck?.deferred(origin: origin)
       let before = host.checkClosingEvents()
       inspect = { [weak self] panel in
@@ -739,6 +756,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           self.settings?.refreshGeneralSettings()
         } catch { self.report(error) }
       }
+      self.emptyHostCheck?.accepted()
       continueQuit()
       if let check = self.quitBindingCheck, let host = self.host {
         check.closingAfterAcceptance.append(self.screenQuitClosingEvents(host))
@@ -1151,6 +1169,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var sliceBrowsers: UInt = 0
   var sliceStyleMask: UInt = 0
   var windowCloseObserver: NSObjectProtocol?
+  var emptyHostCheck: EmptyHostCheck?
   var quitMode: String?
   var quitPath: String?
   var quitBefore: [[String]]?
@@ -1440,6 +1459,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if session == nil {
       if isWebStoreCheck || checkName == ProfileDeleteFixture.mode { browserCheckMode = checkName }
       quitMode = screenName == "quit" ? "screen-quit" : (["quit", "quit-cancel", "close"].contains(checkName ?? "") ? checkName : nil)
+      if emptyHostRequested { emptyHostCheck = EmptyHostCheck() }
       if quitMode == "screen-quit", let argument = quitBindingArgument, let binding = ScreenQuitBinding(argument: argument) {
         quitBindingCheck = ScreenQuitBindingCheck(binding)
       }
@@ -1640,7 +1660,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     // U27j: the onboarding flow imports Arc into the check's db itself, so the window starts with
     // an empty workspace and no seed of any kind.
     let onboardingCheckActive = ["onboarding", "screen-onboarding", ProfileNamesCheck.mode, ArcFaviconCheck.mode, ArcDataImportCheck.mode].contains(browserCheckMode ?? "")
-    let singleCheck = (browserCheckMode != nil && !wheelMotionCheckActive && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !isWebStoreCheck && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window" && browserCheckMode != "relaunch-seed") || (quitMode != nil && quitMode != "quit")
+    let singleCheck = (browserCheckMode != nil && !wheelMotionCheckActive && !profileCheck && !organize && !dockCheckMode && !sidebarCheckActive && !settingsCheckActive && !isWebStoreCheck && !onboardingCheckActive && browserCheckMode != "little-window" && browserCheckMode != "screen-little-window" && browserCheckMode != "relaunch-seed") || (quitMode != nil && quitMode != "quit" && emptyHostCheck == nil)
     let linkCheck = browserCheckMode == "screen-links"
     let profileURL = ["ext-windows", "screen-profiles"].contains(browserCheckMode ?? "")
       ? "chrome-extension://kmgaadhbnkendcanjninlfmfgehagggl/probe.html" : "about:blank"
@@ -10871,6 +10891,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   }
 
   func quitTick() {
+    if let emptyHostCheck { emptyHostCheck.tick(self); return }
     guard let mode = quitMode else { return }
     let sameProfileEmpty = CommandLine.arguments.contains("--ararat-same-profile-empty-quit-check")
     let quitPromptProfile = sameProfileEmpty ? "Default" : "Profile 1"
@@ -11313,6 +11334,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   }
 
   @discardableResult func finishQuitCheck(exitCode: Int32) -> Bool {
+    if let emptyHostCheck { return emptyHostCheck.engineExit(exitCode) }
     guard let mode = quitMode else { return true }
     let quitPromptProfile = CommandLine.arguments.contains("--ararat-same-profile-empty-quit-check") ? "Default" : "Profile 1"
     Launcher.startupWatchdog?.cancel()
@@ -11800,7 +11822,7 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     ?? (browserPerformance ? "--ararat-check=browser-performance" : nil) {
   let screen = argument.hasPrefix("--ararat-screen=")
   let name = String(argument.dropFirst(screen ? 16 : 15))
-  let watchdogSeconds = name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
+  let watchdogSeconds = emptyHostRequested ? 105 : name == "translation" || name == ProfileDeleteFixture.mode ? 240 : name == WebStoreCheck.live ? 250 : browserPerformance ? 180 : screen && ["mediaplayer", "pip"].contains(name) ? 105 : (["atc-routing", "keyboard", "errorpages", "downloads", "toasts", "little-window", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "split-commands", "urlfield", "screen-urlfield", "header", "site-controls", "ext-actions", "password-prompt"].contains(name) ? 120 : 60)
   let timer = DispatchSource.makeTimerSource(queue: .global())
   timer.schedule(deadline: .now() + .seconds(watchdogSeconds))
   timer.setEventHandler {

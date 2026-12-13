@@ -1034,6 +1034,37 @@ a real quit still rolls back on quit cancellation.
    then open a window, use it and retry quit after closing the app window.
    Record unavailable entry points as unverified.
 
+### Observe Quit with a visible Chrome App
+
+Run `screen-quit-emptyhost+oslog` on an unlocked disposable VM. Stage
+`engine/ararat/test_extensions/keep` at `$HOME/fixtures/test_extensions/keep`.
+Use the usual fresh temporary home, nonexistent profile and database, mock
+keychain and `--ararat-screen=quit --ararat-empty-host-check
+--load-extension="$HOME/fixtures/test_extensions/keep"`. Start OSLog capture
+before launch. Keep stdout, stderr and the log even on timeout (105 s).
+
+The check waits for two regular windows and a separate “Ararat Keep 158”
+window, sends ⌘Q and accepts the panel. Use the `accepted` JSON line's
+`epoch` and app `pid` to check process survival externally at +3 and +30 s,
+even if the launcher exits. Read `normal` (visible regular window IDs) and
+`keep` separately at each `sample`. A missing or late sample (`timely=false`)
+leaves visibility unknown. After both samples the check tries sidebar selection
+and ⌘T in one surviving window. Read each `responded` separately. Selection
+requires the requested page to appear. ⌘T must show the new-tab command bar.
+The check also records whether the panel became key. It never submits a URL.
+If selection is unavailable or times out, the check still sends ⌘T when the
+window is key and the bar is closed.
+
+Require `keep=true` at dispatch and acceptance and a subsequent same-PID
+`net.iodine2.ararat` lifecycle event `quit_with_apps_close_browsers`.
+Without both, leave the branch unverified. Exit 3 (`keep_missing`) means
+the two regular windows were ready but Keep was missing at the 35 s setup
+deadline. Exit 1 indicates setup or harness failure. Exit 0 records an
+observation, including loss of focus or an unresponsive window. It never
+establishes a pass. For a skipped probe, read `phase` and `reason` and leave
+that response unknown. A missing sample after `engine_exit` is also unknown.
+The check exits after observation. Run Stay and retry scenarios separately.
+
 ### Run five isolated cancellation checks
 
 Use a disposable VM with an English desktop, jq, the login user's normal TMPDIR
