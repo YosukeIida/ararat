@@ -183,3 +183,43 @@ import Testing
         #expect(QuitEvidence.sampleDue(delay, continuedAt: 100, now: 100 + delay))
     }
 }
+
+@Test func lifecycleRequiresTheCurrentMarkerAndPreservesOrder() {
+    let engine = "quit_confirmation origin=engineAttemptExit outcome=bypassed"
+    let cancel = "quit_downloads_cancelled quit_armed=0"
+    let lines = [engine, cancel, "begin", "unrelated", engine, cancel]
+    #expect(QuitEvidence.lifecycle(lines, after: "begin") == [engine, cancel])
+    #expect(QuitEvidence.lifecycle(lines, after: "missing").isEmpty)
+    #expect(QuitEvidence.lifecycle(["begin", cancel, engine, cancel], after: "begin") == [cancel, engine, cancel])
+}
+
+@Test func leaveRequiresASelectedVisibleItemStillOwnedByB() {
+    var state: [String: Any] = ["selected": "child", "snapshot_selected": "child", "shown": true,
+                                "closing": false, "closing_all": false, "owner": "B", "mapped_live": "live"]
+    func ready(_ result: String = "child") -> Bool {
+        QuitEvidence.canLeave(state, selection: result, item: "child", live: "live", owner: "B")
+    }
+    #expect(ready())
+    #expect(!ready("seed"))
+    for key in Array(state.keys) {
+        let saved = state[key]
+        state[key] = nil
+        #expect(!ready())
+        state[key] = saved
+    }
+    state["selected"] = "seed"
+    state["snapshot_selected"] = "seed"
+    #expect(!ready())
+}
+
+@Test func selectionReturningToSeedDoesNotInvalidateALiveTransfer() {
+    func issue(_ selected: String, _ owner: String, hasLive: Bool, ownedByA: Bool) -> String? {
+        QuitEvidence.transferIssue(atClose: ["selected": selected, "owner": owner], item: "child",
+                                   hasLive: hasLive, ownedByA: ownedByA)
+    }
+    #expect(issue("seed", "A", hasLive: true, ownedByA: true) == nil)
+    #expect(issue("seed", "", hasLive: true, ownedByA: true) == nil)
+    #expect(issue("seed", "", hasLive: false, ownedByA: false) == "selection_changed_and_unowned_at_close")
+    #expect(issue("child", "", hasLive: false, ownedByA: false) == "live_missing_in_A")
+    #expect(issue("seed", "A", hasLive: true, ownedByA: false) == "owner_mismatch")
+}

@@ -609,9 +609,16 @@ test "$failed" = 0
 `native_only` は保存行のない live ID を示す．`matched` は ID と所有窓の一致を示す．URL は別に確認する．
 `unmapped` は未読み込みの行でも生じる．`tabs_3s` では全保存行が `matched` か `unmapped` である必要がある．既存行でも `missing_native` や `mismatch` は失敗とする．
 
+検査は最初の終了要求の直前に固有の `lifecycle_marker` をログに出力する．再試行も含め，この開始行に続くイベントをログの順に判定する．開始行がなければ失敗する．
+`lifecycle_started` は開始行を出力する直前の UTC 時刻である．`lifecycle_entries` には自プロセスの lifecycle ログの時刻と本文を絞り込み前の順に記録する．
+最後に読み取った全項目の件数は `lifecycle_entry_count`，先頭の時刻は `lifecycle_first` で確認する．
 ログが不足した場合は watchdog の出力でも `lifecycle`，`lifecycle_missing`，`lifecycle_reads`，`lifecycle_reading`，`wait_answers` を確認する．
+`overlap` では B の Leave を押す直前に A で B のタブを選ぶ．選択の返り値 `selection_result` と，読み戻した `transfer_before` の `selected`，`snapshot_selected` がすべて `source_item` に一致することを求める．
+A はそのタブのスペースを表示し，閉鎖中でなく，B が引き続き `source_live` を所有している必要がある．
 `overlap` は B が閉じた時点で保留していたキー窓の選択があれば再実行し，直後の状態を `transfer_after_replay` に記録する．`transfer_before`，`transfer_at_close`，`transfer_after` を比較する．
 `a_has_live` は A に同じ item と live ID の組があることを示す．`store_live_window` は A と一致する必要がある．
+B の閉鎖時に A の選択が元のタブに戻っていてもよい．引き継ぎが完了しない場合，閉鎖時に A の選択が変わり，かつ所有窓がなければ，`transfer_issue` に `selection_changed_and_unowned_at_close` を記録する．
+それ以外は A に実タブがなければ `live_missing_in_A`，所有窓が異なれば `owner_mismatch` を記録する．引き継ぎが完了するとこの項目は消える．
 
 各確認の親窓の有無は `has_parent_A` と `has_parent_B` で確認する．検査は親窓と Leave，Cancel（Esc）で確認の窓を識別する．親のない確認では B を閉じ始める前に A の確認を特定する．A の Cancel を押す前に B の確認が出た場合も `alert_A` と `alert_B` を区別し，`early_B` に記録する．
 

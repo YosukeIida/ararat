@@ -989,8 +989,11 @@ logs fail the check. On success both downloads are cancelled before teardown.
   in kept_after.
 - `overlap` identifies A's beforeunload alert before starting B's close.
   Cancel A while both are closing. Both see [false] and only B stays
-  closing with a distinct alert. The fixture sets A's stored selection
-  to B's item so A qualifies to receive that tab. Leave in B must
+  closing with a distinct alert. Immediately before clicking Leave in B,
+  the fixture selects B's item in A's store. It requires `selection_result`
+  and both `transfer_before.selected` and `transfer_before.snapshot_selected`
+  to equal `source_item`. A must show the item's space and remain open,
+  and B must still own `source_live`. Leave in B must
   transfer the same live tab (source_live equals transferred_live) to A and
   leave only A's window record.
 
@@ -1006,12 +1009,21 @@ identity only. Compare URLs separately. An `unmapped` row can be unloaded.
 Every core row must be `matched` or `unmapped` at `tabs_3s`. A `missing_native`
 or `mismatch` binding fails the check even on an original row.
 
+The check writes a unique `lifecycle_marker` immediately before the first quit action.
+Only events after that marker in log order count, including on retry. A missing marker fails the check.
+Compare `lifecycle_started` (UTC before the marker) with `lifecycle_entries` (all lifecycle
+timestamps and messages for this process before filtering). The latest read reports
+the total entry count in `lifecycle_entry_count` and the first entry's time in `lifecycle_first`.
 For missing logs inspect `lifecycle`, `lifecycle_missing`, `lifecycle_reads`,
 `lifecycle_reading` and `wait_answers` in the result, including watchdog failures.
 For overlap compare `transfer_before`, `transfer_at_close` and `transfer_after`.
 Once B closes, the check replays any pending key selection and records
 `transfer_after_replay` immediately. `a_has_live` checks
 the source item and live ID in A. `store_live_window` must equal A.
+Selection can return to A's original tab at close. If the transfer remains incomplete,
+`transfer_issue` reports `selection_changed_and_unowned_at_close` when A had changed
+selection and the item had no owner at close. Otherwise it reports `live_missing_in_A`
+or `owner_mismatch`. The field clears on success.
 
 Check `has_parent_A` and `has_parent_B` for each alert's parent or sheet parent.
 Match Leave and Cancel (Esc) to the parent window. For parentless alerts,

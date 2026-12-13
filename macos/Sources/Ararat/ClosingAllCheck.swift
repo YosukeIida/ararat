@@ -56,6 +56,28 @@ struct QuitEvidence {
         return "matched"
     }
 
+    static func lifecycle(_ messages: [String], after marker: String) -> [String] {
+        guard let start = messages.firstIndex(of: marker) else { return [] }
+        return messages.dropFirst(start + 1).filter { line in
+            line.hasPrefix("quit_confirmation origin=engineAttemptExit ") ||
+                line.hasPrefix("quit_downloads_cancelled ") || line.hasPrefix("appkit_terminate ")
+        }
+    }
+
+    static func canLeave(_ state: [String: Any], selection: String?, item: String, live: String, owner: String) -> Bool {
+        selection == item && state["selected"] as? String == item && state["snapshot_selected"] as? String == item &&
+            state["shown"] as? Bool == true && state["closing"] as? Bool == false && state["closing_all"] as? Bool == false &&
+            state["owner"] as? String == owner && state["mapped_live"] as? String == live
+    }
+
+    static func transferIssue(atClose: [String: Any], item: String, hasLive: Bool, ownedByA: Bool) -> String? {
+        if hasLive && ownedByA { return nil }
+        if let selected = atClose["selected"] as? String, selected != item, atClose["owner"] as? String == "" {
+            return "selection_changed_and_unowned_at_close"
+        }
+        return hasLive ? "owner_mismatch" : "live_missing_in_A"
+    }
+
     static func expected(retry: Bool) -> [String] {
         ["quit_confirmation origin=engineAttemptExit outcome=bypassed", "quit_downloads_cancelled"]
             + (retry ? ["appkit_terminate", "quit_downloads_cancelled"] : [])
@@ -152,7 +174,7 @@ final class ClosingAllCheck {
     var offsets = [Int]()
     var downloads = [String]()
     var initial = [String: String]()
-    var started = Date()
+    private let marker = "closing_all_begin " + UUID().uuidString
     var answers = 0
     var waitTimer: Timer?
     var seed = ""
@@ -223,16 +245,29 @@ final class ClosingAllCheck {
     private var nextRead = 0.0
     private var readDelay = 1.0
 
-    private nonisolated static func lifecycle(since started: Date) throws -> [String] {
+    private struct LifecycleRead {
+        var count = 0
+        var first: Date?
+        var entries: [(date: Date, message: String)] = []
+    }
+
+    private nonisolated static func lifecycle() throws -> LifecycleRead {
         let store = try OSLogStore(scope: .currentProcessIdentifier)
-        let entries = try store.getEntries(at: store.position(date: started))
-        return entries.compactMap { entry -> String? in
-            guard let log = entry as? OSLogEntryLog, log.processIdentifier == getpid(), log.date >= started,
-                  log.subsystem == "net.iodine2.ararat", log.category == "lifecycle" else { return nil }
-            let line = log.composedMessage
-            return line.hasPrefix("quit_confirmation origin=engineAttemptExit ") ||
-                line.hasPrefix("quit_downloads_cancelled ") || line.hasPrefix("appkit_terminate ") ? line : nil
+        var read = LifecycleRead()
+        for entry in try store.getEntries() {
+            if read.count == 0 { read.first = entry.date }
+            read.count += 1
+            guard let log = entry as? OSLogEntryLog, log.processIdentifier == getpid(),
+                  log.subsystem == "net.iodine2.ararat", log.category == "lifecycle" else { continue }
+            read.entries.append((log.date, log.composedMessage))
         }
+        return read
+    }
+
+    private func markQuit() {
+        values["lifecycle_marker"] = marker
+        values["lifecycle_started"] = Date().formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        lifecycleLog.notice("\(self.marker, privacy: .public)")
     }
 
     private func readLifecycle(retry: Bool) {
@@ -241,9 +276,14 @@ final class ClosingAllCheck {
         values["lifecycle_reading"] = true
         values["lifecycle_missing"] = QuitEvidence.missing(values["lifecycle"] as? [String] ?? [], retry: retry)
         values["lifecycle_reads"] = (values["lifecycle_reads"] as? Int ?? 0) + 1
-        Task { [started] in
+        Task {
             do {
-                let lines = try await Task.detached { try Self.lifecycle(since: started) }.value
+                let read = try await Task.detached { try Self.lifecycle() }.value
+                let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+                values["lifecycle_entry_count"] = read.count
+                values["lifecycle_first"] = read.first?.formatted(format)
+                values["lifecycle_entries"] = read.entries.map { ["date": $0.date.formatted(format), "message": $0.message] }
+                let lines = QuitEvidence.lifecycle(read.entries.map { $0.message }, after: marker)
                 values["lifecycle"] = lines
                 values["lifecycle_missing"] = QuitEvidence.missing(lines, retry: retry)
             } catch {
@@ -378,8 +418,12 @@ final class ClosingAllCheck {
                     let hasLive = tabs(a).contains { $0.liveId == childLive && $0.itemId == childItem }
                     values["a_has_live"] = hasLive
                     values["store_live_window"] = transfer["owner"]
+                    let ownedByA = transfer["owner"] as? String == root.windowID
+                    values["transfer_issue"] = QuitEvidence.transferIssue(
+                        atClose: values["transfer_at_close"] as? [String: Any] ?? [:],
+                        item: childItem, hasLive: hasLive, ownedByA: ownedByA)
                     guard hasLive else { progress("a_has_live"); return }
-                    guard transfer["owner"] as? String == root.windowID else { progress("store_live_window"); return }
+                    guard ownedByA else { progress("store_live_window"); return }
                     values["transferred_live"] = childLive
                 }
                 values["child_item_kept"] = childItem
@@ -494,9 +538,8 @@ final class ClosingAllCheck {
                     root.openCommandBar(.newTab)
                     phase = .query
                 } else {
-                    started = Date()
                     armWait()
-                    perform(.wait) { a.checkNavigate("chrome://quit", disposition: "current") }
+                    perform(.wait) { self.markQuit(); a.checkNavigate("chrome://quit", disposition: "current") }
                 }
             case .query:
                 guard let bar = root.commandPresenter?.controller, bar.isOpen else { progress("command bar open"); return }
@@ -505,7 +548,6 @@ final class ClosingAllCheck {
             case .commit:
                 guard let bar = root.commandPresenter?.controller, bar.result.rows.indices.contains(bar.selectedIndex),
                       case .openUrl(let url) = bar.result.rows[bar.selectedIndex].target, QuitEvidence.isQuit(url) else { progress("selected quit URL"); return }
-                started = Date()
                 armWait {
                     guard let rows = root.captureCheckRows(), let urls = QuitEvidence.tabURLs(rows) else {
                         self.values["tabs_modal_error"] = true
@@ -513,7 +555,7 @@ final class ClosingAllCheck {
                     }
                     observe("tabs_modal", rows: rows, urls: urls)
                 }
-                perform(.wait) { bar.commit(forceNewTab: false) }
+                perform(.wait) { self.markQuit(); bar.commit(forceNewTab: false) }
             case .wait, .retry:
                 let retry = phase == .retry
                 let restored = record(retry ? "retry" : "wait", hosts, expected: retry ? [] : [true, false], closing: [false, false])
@@ -637,13 +679,30 @@ final class ClosingAllCheck {
                 values["has_parent_B"] = dialog.window.sheetParent != nil || dialog.window.parent != nil
                 guard record("stay", hosts, expected: [false], closing: [false, true]) else { fail("Stay state"); return }
                 progress("set handoff selection")
-                adapter.beginTabHandoff()
-                _ = try session.queue.sync { try session.store?.selectItem(windowId: root.windowID, id: childItem) }
                 values["source_live"] = childLive
                 values["source_item"] = childItem
                 perform(.closed) {
-                    self.values["transfer_before"] = transferState()
                     self.values["source_tabs"] = strip(b)
+                    adapter.beginTabHandoff()
+                    let selected: String?
+                    do {
+                        selected = try session.queue.sync {
+                            try session.store?.selectItem(windowId: root.windowID, id: self.childItem).selectedId
+                        }
+                    } catch {
+                        adapter.endTabHandoff()
+                        fail(String(describing: error))
+                        return
+                    }
+                    self.values["selection_result"] = selected ?? ""
+                    let before = transferState()
+                    self.values["transfer_before"] = before
+                    guard QuitEvidence.canLeave(before, selection: selected, item: self.childItem,
+                                                live: self.childLive, owner: child.windowID) else {
+                        adapter.endTabHandoff()
+                        fail("handoff selection or ownership changed before Leave B")
+                        return
+                    }
                     self.progress("Leave B", trace: true)
                     dialog.leave.performClick(nil)
                 }

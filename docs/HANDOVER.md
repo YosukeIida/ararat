@@ -62,7 +62,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Swift Testing: a test that dispatches an NSEvent (`NSApp.sendEvent`, `window.sendEvent`) can end the whole test run with exit 0 and no failure; pin event-dependent rules as pure helpers and cover the real click in a VM check.
 - The source of the earlier Local Network alert remains unknown. With fresh permission state on macOS 26.4, Ararat preview.8 (1063a8a9) showed no alert in six launches, and Chrome stable and Arc showed none on first launch.
 - Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`.
-- U10/U11: run the [quit cancellation checks](vm-checks.md#quit-cancellation) after rebuilding the engine.
+- U10/U11: the [quit cancellation checks](vm-checks.md#quit-cancellation) passed on macOS 27.2.1
+  and 26.4 guests at `8905eeda` (2026-12-13), except the new-tab `chrome://quit` case above.
   A host ignores a broadcast cancellation unless it saw the start of a quit. Staying on a page
   cancels quit even with an app window open. After a successful browsers-only close, a surviving
   empty host can still have `closing_all_` set. Check whether such a host remains visible.
