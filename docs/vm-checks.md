@@ -530,6 +530,30 @@ The trace records the mouse hit or key responder and names each wait
 condition as it is met. The snapshot includes loopback requests, browser and
 tab IDs, the last input, and the command bar and import states.
 
+## Little Window stacking
+
+Run `screen-little-window@windows` in a disposable VM with TextEdit closed
+and event posting enabled. The check opens a temporary document in TextEdit
+before each external URL. With no input, expect the new key window above
+TextEdit and the previous Little Window below it (`external_window_key`,
+`external_window_order`).
+
+For the third and fourth URLs, the check simulates another external URL
+being processed so the incoming URL stays queued. The existing Little
+Window receives a click on the third request and a Right Arrow key press
+on the fourth. While Ararat is active, each input must invalidate the same
+window order restoration candidate that was valid before the input
+(`click_cancelled_restore`, `key_cancelled_restore`). If the check brings
+the existing window forward before input, it sets `before_click_forced`
+or `before_key_forced` to `true` in `details`.
+`external_after_click` and `external_after_key` require the new key window
+above the existing window and both above TextEdit. The check then brings
+TextEdit forward, clicks the exposed Little Window to activate it
+(`click_activation`), and invokes New Little Window (`in_app_window_order`).
+Both windows must stay above TextEdit. Inspect `details` for the window
+numbers in front-to-back order. Check that TextEdit exits and the temporary
+`little-window-*.txt` file is gone after the run.
+
 ## Tab focus
 
 `screen-keyboard` checks that the successor tab's renderer gains focus after

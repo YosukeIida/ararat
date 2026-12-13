@@ -20,7 +20,9 @@ final class LittleWindowCheckState {
                         "drag_post_permission", "drag_regions", "drag_points_inside_screen",
                         "bar_gap_drag", "bar_address_drag", "copy_drag_keeps_frame"]
     static let screens = ["capture_bar", "capture_profile_menu", "capture_space_menu", "capture_command_bar",
-                          "manage_extension_profile", "external_window_order", "external_window_key"]
+                          "manage_extension_profile", "external_window_order", "external_window_key",
+                          "click_cancelled_restore", "key_cancelled_restore",
+                          "external_after_click", "external_after_key", "click_activation", "in_app_window_order"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -40,10 +42,15 @@ final class LittleWindowCheckState {
         NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit")
     }
     var externalCount = 0
+    weak var inputWindow: NSWindow?
+    var pendingCandidate: LittleWindowFront.Candidate?
+    var inputMonitor: Any?
+    var receivedInput = false
     var readOrderAfter: TimeInterval = 0
     let document = FileManager.default.temporaryDirectory.appendingPathComponent("little-window-\(UUID()).txt")
 
     func cleanup() -> Bool {
+        stopMonitoring()
         var terminated = true
         if let priorEditors, let app = editors.first(where: { editor in
             let pid = editor.processIdentifier
@@ -60,6 +67,38 @@ final class LittleWindowCheckState {
             details["cleanup_error"] = error.localizedDescription
             return false
         }
+    }
+
+    func stopMonitoring() {
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        inputMonitor = nil
+    }
+
+    func clickPage(_ window: NSWindow) -> Bool {
+        guard let height = NSScreen.screens.first?.frame.maxY else { return false }
+        let frame = window.frame.insetBy(dx: 32, dy: 80)
+        for x in [frame.midX, frame.minX, frame.maxX] {
+            for y in [frame.midY, frame.minY, frame.maxY] {
+                let point = NSPoint(x: x, y: y)
+                guard window.screen?.visibleFrame.contains(point) == true,
+                      NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber else { continue }
+                return SettingsCheckProbe.postMouseClick(at: CGPoint(x: x, y: height - y), eventNumber: nil)
+            }
+        }
+        return false
+    }
+
+    func inFrontOfEditor(_ window: NSWindow, new: NSWindow? = nil, stage: String) -> Bool {
+        let stack = LittleWindowFront.stack()
+        let numbers = stack.map(\.number)
+        let editor = stack.firstIndex { $0.pid == textEditPID }
+        details[stage] = ["front_to_back": numbers, "existing": window.windowNumber,
+                          "new": new?.windowNumber ?? -1, "text_edit_index": editor ?? -1] as [String: Any]
+        guard NSApp.isActive, let editor, let old = numbers.firstIndex(of: window.windowNumber),
+              old < editor else { return false }
+        guard let new else { return window.isKeyWindow }
+        guard let index = numbers.firstIndex(of: new.windowNumber) else { return false }
+        return new.isKeyWindow && index < old
     }
 
     func open(_ app: String, _ item: String) throws {
@@ -723,10 +762,18 @@ extension Runtime {
             guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == "com.apple.TextEdit",
                   LittleWindowFront.stack().first?.pid == app.processIdentifier else { wait("TextEdit in front"); return }
             check.textEditPID = app.processIdentifier
+            if check.externalCount == 4 {
+                guard let existing = littleWindows.last?.window, !NSApp.isActive,
+                      check.clickPage(existing) else { wait("exposed inactive Little Window"); return }
+                browserCheckPhase = 39
+                return
+            }
+            guard !openingExternalURL, externalURLs.isEmpty else { wait("idle external URL queue"); return }
             do {
                 check.externalCount += 1
+                openingExternalURL = check.externalCount > 2
                 try check.open(Bundle.main.bundlePath, check.pageURL + "&front=\(check.externalCount)")
-                browserCheckPhase = 32
+                browserCheckPhase = openingExternalURL ? 37 : 32
             } catch {
                 check.details["open_error"] = error.localizedDescription
                 finish()
@@ -734,7 +781,22 @@ extension Runtime {
         case 32:
             guard littleWindows.count == check.externalCount, let latest = littleWindows.last,
                   latest.initialURL == check.pageURL + "&front=\(littleWindows.count)",
-                  latest.window?.isKeyWindow == true else { wait("external Little Window"); return }
+                  let new = latest.window, new.isKeyWindow else { wait("external Little Window"); return }
+            if check.externalCount > 2 {
+                guard !openingExternalURL, externalURLs.isEmpty else { wait("external URL completion"); return }
+                let name = check.externalCount == 3 ? "external_after_click" : "external_after_key"
+                guard let existing = check.inputWindow else {
+                    check.details["\(name)_error"] = "missing input window"
+                    finish()
+                    return
+                }
+                check.mark(name, check.inFrontOfEditor(existing, new: new, stage: name))
+                if check.externalCount == 4, let visible = new.screen?.visibleFrame {
+                    new.setFrameOrigin(visible.origin)
+                }
+                browserCheckPhase = 27
+                return
+            }
             check.readOrderAfter = ProcessInfo.processInfo.systemUptime + 3
             browserCheckPhase = 33
         case 33:
@@ -752,6 +814,61 @@ extension Runtime {
                 check.mark("external_window_order", new < editor && editor < old)
             }
             check.mark("external_window_key", NSApp.isActive && second.isKeyWindow)
+            browserCheckPhase = 27
+        case 37:
+            guard let entry = externalURLs.first, let existing = littleWindows.last?.window,
+                  NSApp.isActive else { wait("queued external URL"); return }
+            let click = check.externalCount == 3
+            let stage = click ? "before_click" : "before_key"
+            check.details["\(stage)_candidate"] = entry.candidate?.pid ?? -1
+            guard entry.url == check.pageURL + "&front=\(check.externalCount)",
+                  let candidate = entry.candidate, candidate.pid == check.textEditPID,
+                  Launcher.littleWindowFront.canRestore(candidate, active: NSApp.isActive) else { finish(); return }
+            guard check.inFrontOfEditor(existing, stage: stage) else {
+                check.details["\(stage)_forced"] = true
+                existing.makeKeyAndOrderFront(nil)
+                wait(stage)
+                return
+            }
+            check.inputWindow = existing
+            check.pendingCandidate = candidate
+            check.receivedInput = false
+            check.inputMonitor = NSEvent.addLocalMonitorForEvents(matching: click ? .leftMouseDown : .keyDown) { event in
+                if event.window === existing && (click || event.keyCode == 124) { check.receivedInput = true }
+                return event
+            }
+            if click {
+                guard check.clickPage(existing) else { finish(); return }
+            } else {
+                for down in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 124, keyDown: down) else { finish(); return }
+                    CheckWindowWait.postHID(event)
+                }
+            }
+            browserCheckPhase = 38
+        case 38:
+            guard check.receivedInput else { wait("input in existing Little Window"); return }
+            check.stopMonitoring()
+            guard let candidate = check.pendingCandidate, NSApp.isActive else { finish(); return }
+            check.mark(check.externalCount == 3 ? "click_cancelled_restore" : "key_cancelled_restore",
+                       !Launcher.littleWindowFront.canRestore(candidate, active: true))
+            guard let existing = check.inputWindow,
+                  check.inFrontOfEditor(existing, stage: "before_route_\(check.externalCount)") else { finish(); return }
+            openingExternalURL = false
+            browserCheckPhase = 32
+            openNextExternalURL()
+        case 39:
+            guard let existing = littleWindows.last?.window,
+                  check.inFrontOfEditor(existing, stage: "click_activation") else { wait("click activation"); return }
+            check.mark("click_activation")
+            check.inputWindow = existing
+            browserCheckPhase = 40
+            newLittleWindow(nil)
+        case 40:
+            guard littleWindows.count == check.externalCount + 1,
+                  let existing = check.inputWindow,
+                  let new = littleWindows.last?.window, new.isKeyWindow else { wait("in-app Little Window"); return }
+            check.mark("in_app_window_order", check.inFrontOfEditor(existing, new: new, stage: "in_app_window_order"))
             finish()
         default:
             break
