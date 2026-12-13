@@ -84,19 +84,24 @@
 | D-LittleWindow / D-PrivateWindow | 3 | 私用窓から発表する | [mock](mock/index.html#PrivatePresenter) |
 | D-PrivateWindow | 3 | 新しい私用窓 | [mock](mock/index.html#PrivateStart) |
 | D-PrivateWindowEmpty | 3 | 3行とも未選択 | [mock](mock/index.html#NoSelection) |
-| D-PrivateWindow | 3 | 私用タブのクラッシュ（現行） | [mock](mock/index.html#CurrentCrash) |
-| D-PrivateWindow | 3 | 私用タブのクラッシュ（提案） | [mock](mock/index.html#PrivateCrash) |
+| D-PrivateWindow | 3 | 私用タブのクラッシュ（修正前） | [mock](mock/index.html#CurrentCrash) |
+| D-PrivateWindow | 3 | 私用タブのクラッシュ（決定） | [mock](mock/index.html#PrivateCrash) |
 | D-TabSwitcher | 1 | Controlの長押し | [mock](mock/index.html#Hold) |
 | D-TabSwitcher | 1 | 短押し | [mock](mock/index.html#Quick) |
 | D-Toasts | 3 | Todayの消去 | [mock](mock/index.html#Before) |
 | D-Toasts | 3 | Undoにポインタを置く | [mock](mock/index.html#UndoHover) |
 | D-Toasts | 3 | Undoにフォーカス | [mock](mock/index.html#UndoFocus) |
 | D-Toasts | 3 | 下のタブをアーカイブ | [mock](mock/index.html#Below) |
-| D-Toasts | 3 | アーカイブ通知の読み上げ案 | [mock](mock/index.html#BatchProposal) |
+| D-Toasts | 3 | アーカイブ通知の読み上げ（修正前） | [mock](mock/index.html#Batch) |
+| D-Toasts | 3 | アーカイブ通知の読み上げ（決定） | [mock](mock/index.html#BatchProposal) |
 | D-Toasts | 3 | リンクのコピー | [mock](mock/index.html#Copy) |
 | D-Toasts | 3 | 一部の履歴が残った状態 | [mock](mock/index.html#Failure) |
 | D-Toasts | 3 | 再試行の失敗 | [mock](mock/index.html#FailedAgain) |
 | D-Toasts | 3 | 再起動して更新 | [mock](mock/index.html#Ready) |
+
+## SQ-10 の決定（FR-005，FR-008）
+
+私用タブのクラッシュ画面では，アーカイブせずに閉じるため，ボタン名を **Close Tab** とする．一括操作の通知は表示した文に「Undo available.」を続けて読み上げる．Clear では「Tabs cleared. Undo available.」，Archive Tabs Below では「Tabs archived. Undo available.」とする．
 
 ## Screen questions（画面の質問）
 
@@ -111,7 +116,6 @@
 | SQ-7 | [Update › Restart to Update](mock/index.html#Ready) | Aboutと更新ダイアログに加えてU20のUpdate readyとRestartを常時表示するか． | AboutのRestart to Updateを描く．現行に常設の通知はない． | FR-008 |
 | SQ-8 | [Open a page › Pointer over Reef](mock/index.html#Hover)<br>[Open a page › Search and tabs](mock/index.html#Query) | ホバーにU20の強調色を使うか，キー選択を残すか．枠線の太さはどうするか． | Returnの対象に強調色，ホバーに8%の塗りを使う．枠線はU20の1ptに対し現行の2ptとした． | FR-002 |
 | SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | U20の注記どおりページの内側に8pt空けるか． | 現行どおり右上の角にそろえる． | FR-004 |
-| SQ-10 | [Browse privately › Private crash · current label](mock/index.html#CurrentCrash)<br>[Browse privately › Private crash · proposed label](mock/index.html#PrivateCrash)<br>[Undo a batch › Tabs archived · current announcement](mock/index.html#Batch)<br>[Undo a batch › Tabs archived · proposed announcement](mock/index.html#BatchProposal) | 私用のクラッシュ時のボタンと一括操作の読み上げを実際の操作に合わせるか． | 私用ではArchive Tabと表示して閉じる現状に対しClose Tabを示す．Tabs archivedでもTabs clearedと読む現状に対し表示どおり読む．実際の音声は未検証である． | FR-005 / FR-008 |
 | SQ-11 | [Run a command › Space and folder rows](mock/index.html#Travel)<br>[Run a command › Reopen closed tab](mock/index.html#Restore) | U20のようにアーカイブの各項目を候補に加え，移動先の行名を短くするか． | Reopen Closed Tabで直近の項目を戻し，Switch to，Go to，Move Tab toを行名に残す．個別の復元はライブラリで扱う． | FR-002 |
 
 ## 要件
@@ -150,4 +154,4 @@
 
 ## 前提
 
-私用窓の例はNew Tabが1件ある状態から始める．Edit URLは欄を消した時点から描き，そこで初めてアドレスを入力する．閉じると元の通常窓が残る．Focus Searchはどちらの確定キーも初回に失敗し，再試行で成功する例とした．候補が届く前から入力できる．検索候補が有効ならローカルの結果の下に検索サービスの候補が加わる場合がある．Little Windowの例は入力したアドレスだけを使う．4368f242の[§7](../../docs/architecture.md#7-macos-ui)と[比較表](../../docs/mock-parity.md#L110-L124)を参照した．SQ-10では私用窓のクラッシュ時のボタン名とアーカイブの読み上げについて，現行と修正案を並べた．読み上げはアプリが指定する文言であり，実際の音声は未検証である．私用の3行は未選択の例であり，最後のタブを閉じた結果ではない．比較表どおり私用窓ではスペース切替を隠し，Libraryと＋を残す．Libraryでは今回のダウンロードを表示できる．Aで決めた幅240ptで4枠，塗り8%を保つ．ライブラリはBで扱う．設定とブラウザのダイアログは該当箇所だけを示す．Playでは欄を押して例を入力し，ヒントでキー操作を試す．ページを押して時間を進める．実際の通信やシステム操作は行わない．
+私用窓の例はNew Tabが1件ある状態から始める．Edit URLは欄を消した時点から描き，そこで初めてアドレスを入力する．閉じると元の通常窓が残る．Focus Searchはどちらの確定キーも初回に失敗し，再試行で成功する例とした．候補が届く前から入力できる．検索候補が有効ならローカルの結果の下に検索サービスの候補が加わる場合がある．Little Windowの例は入力したアドレスだけを使う．4368f242の[§7](../../docs/architecture.md#7-macos-ui)と[比較表](../../docs/mock-parity.md#L110-L124)を参照した．読み上げはアプリが指定する文言であり，実際の音声は未検証である．私用の3行は未選択の例であり，最後のタブを閉じた結果ではない．比較表どおり私用窓ではスペース切替を隠し，Libraryと＋を残す．Libraryでは今回のダウンロードを表示できる．Aで決めた幅240ptで4枠，塗り8%を保つ．ライブラリはBで扱う．設定とブラウザのダイアログは該当箇所だけを示す．Playでは欄を押して例を入力し，ヒントでキー操作を試す．ページを押して時間を進める．実際の通信やシステム操作は行わない．

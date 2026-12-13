@@ -84,19 +84,24 @@ If the active tab cannot be identified, Return in Focus Search leaves it alone. 
 | D-LittleWindow / D-PrivateWindow | 3 | Private presentation | [mock](mock/index.html#PrivatePresenter) |
 | D-PrivateWindow | 3 | Fresh private window | [mock](mock/index.html#PrivateStart) |
 | D-PrivateWindowEmpty | 3 | Three unselected tabs | [mock](mock/index.html#NoSelection) |
-| D-PrivateWindow | 3 | Private crash · current label | [mock](mock/index.html#CurrentCrash) |
-| D-PrivateWindow | 3 | Private crash · proposed label | [mock](mock/index.html#PrivateCrash) |
+| D-PrivateWindow | 3 | Private crash · previous label | [mock](mock/index.html#CurrentCrash) |
+| D-PrivateWindow | 3 | Private crash · approved label | [mock](mock/index.html#PrivateCrash) |
 | D-TabSwitcher | 1 | Hold Control | [mock](mock/index.html#Hold) |
 | D-TabSwitcher | 1 | Release early | [mock](mock/index.html#Quick) |
 | D-Toasts | 3 | Clear Today | [mock](mock/index.html#Before) |
 | D-Toasts | 3 | Undo hovered | [mock](mock/index.html#UndoHover) |
 | D-Toasts | 3 | Undo focused | [mock](mock/index.html#UndoFocus) |
 | D-Toasts | 3 | Archive below | [mock](mock/index.html#Below) |
-| D-Toasts | 3 | Tabs archived · proposed announcement | [mock](mock/index.html#BatchProposal) |
+| D-Toasts | 3 | Tabs archived · previous announcement | [mock](mock/index.html#Batch) |
+| D-Toasts | 3 | Tabs archived · approved announcement | [mock](mock/index.html#BatchProposal) |
 | D-Toasts | 3 | Copy a link | [mock](mock/index.html#Copy) |
 | D-Toasts | 3 | Partial deletion | [mock](mock/index.html#Failure) |
 | D-Toasts | 3 | Retry failed | [mock](mock/index.html#FailedAgain) |
 | D-Toasts | 3 | Restart to Update | [mock](mock/index.html#Ready) |
+
+## Decision on SQ-10 (FR-005, FR-008)
+
+A crashed private tab closes without entering Archive, so its button reads **Close Tab**. For a batch with Undo, announce the visible message followed by “Undo available.” Clear announces “Tabs cleared. Undo available.” Archive Tabs Below announces “Tabs archived. Undo available.”
 
 ## Screen questions
 
@@ -111,7 +116,6 @@ If the active tab cannot be identified, Return in Focus Search leaves it alone. 
 | SQ-7 | [Update › Restart to Update](mock/index.html#Ready) | Should U20’s persistent Update ready and Restart notice join About and the updater dialog? | Show Restart to Update in About. There is no persistent notice today. | FR-008 |
 | SQ-8 | [Open a page › Pointer over Reef](mock/index.html#Hover)<br>[Open a page › Search and tabs](mock/index.html#Query) | Should hover take the accent as in U20, or leave the keyboard choice visible? Which panel stroke should be used? | Keep the accent on the Return target, 8% tint on hover, and the current 2 pt stroke instead of U20’s 1 pt. | FR-002 |
 | SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | Should Find sit 8 pt inside the page as labelled in U20? | Align the bar to the page corner as in the current window. | FR-004 |
-| SQ-10 | [Browse privately › Private crash · current label](mock/index.html#CurrentCrash)<br>[Browse privately › Private crash · proposed label](mock/index.html#PrivateCrash)<br>[Undo a batch › Tabs archived · current announcement](mock/index.html#Batch)<br>[Undo a batch › Tabs archived · proposed announcement](mock/index.html#BatchProposal) | Should labels and announcements follow the actual action in both cases? | Use Close Tab where Archive Tab currently closes privately. Announce Tabs archived where the app currently requests Tabs cleared. Spoken output is unverified. | FR-005 / FR-008 |
 | SQ-11 | [Run a command › Space and folder rows](mock/index.html#Travel)<br>[Run a command › Reopen closed tab](mock/index.html#Restore) | Should D also offer U20’s individual archive results and abbreviated travel titles? | Use Reopen Closed Tab for the latest entry and keep Switch to, Go to, and Move Tab to in row titles. Individual restore belongs to Library. | FR-002 |
 
 ## Requirements *(mandatory)*
@@ -150,4 +154,4 @@ A result identifies a destination or action. A window owns the current selection
 
 ## Assumptions
 
-The private example begins with one New Tab. Edit URL shows the field after clearing it. Type the first address there. On exit the regular window remains. The two Focus Search submissions both fail on the first attempt and succeed on retry. The field accepts input before suggestions arrive. With suggestions enabled, provider responses can appear below local results. The Little Window example uses only the typed address. Use [§7](../../docs/architecture.md#7-macos-ui) and the [comparison](../../docs/mock-parity.md#L110-L124) at 4368f242. SQ-10 compares the current private crash label and archive announcement with proposed corrections. The speech examples describe the requested announcements. Audio was not tested. The three unselected private rows illustrate a state, not the result of closing the last tab. Private windows hide the space switcher and retain Library and + as shown in the comparison. Library can show session downloads there. Keep A’s four slots at 240 pt and 8% fill. Library belongs to B. Settings and browser dialogs show only the relevant step. In Play, tap fields for sample text and hints for keys. Tap the page to advance time. No network requests or real system actions occur.
+The private example begins with one New Tab. Edit URL shows the field after clearing it. Type the first address there. On exit the regular window remains. The two Focus Search submissions both fail on the first attempt and succeed on retry. The field accepts input before suggestions arrive. With suggestions enabled, provider responses can appear below local results. The Little Window example uses only the typed address. Use [§7](../../docs/architecture.md#7-macos-ui) and the [comparison](../../docs/mock-parity.md#L110-L124) at 4368f242. The speech examples describe the requested announcements. Audio was not tested. The three unselected private rows illustrate a state, not the result of closing the last tab. Private windows hide the space switcher and retain Library and + as shown in the comparison. Library can show session downloads there. Keep A’s four slots at 240 pt and 8% fill. Library belongs to B. Settings and browser dialogs show only the relevant step. In Play, tap fields for sample text and hints for keys. Tap the page to advance time. No network requests or real system actions occur.

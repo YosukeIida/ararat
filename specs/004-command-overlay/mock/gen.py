@@ -302,9 +302,9 @@ titles = {'Home': 'Reading',
  'PrivateSearch': 'Private search results',
  'NoSelection': 'Three unselected tabs',
  'Chosen': 'Selected private tab',
- 'CurrentCrash': 'Private crash · current label',
+ 'CurrentCrash': 'Private crash · previous label',
  'PrivateReload': 'Reloading privately',
- 'PrivateCrash': 'Private crash · proposed label',
+ 'PrivateCrash': 'Private crash · approved label',
  'Closed': 'Last tab closed',
  'ClearedPrivate': 'Cleared without Undo',
  'Hold': 'Hold Control',
@@ -328,8 +328,8 @@ titles = {'Home': 'Reading',
  'Expired': 'Five seconds elapsed',
  'Below': 'Archive below',
  'BelowMenu': 'Today row menu',
- 'Batch': 'Tabs archived · current announcement',
- 'BatchProposal': 'Tabs archived · proposed announcement',
+ 'Batch': 'Tabs archived · previous announcement',
+ 'BatchProposal': 'Tabs archived · approved announcement',
  'BatchCopy': 'Replacement toast',
  'BatchMenu': 'Undo Archive Tabs',
  'Returned': 'Rows restored',
@@ -688,7 +688,7 @@ def toast():
         label+=control("Undo",target,"Undo",center+"margin-left:auto;height:28px;width:52px;border-radius:6px;font-weight:600;"+style)
     else:
         label=icon("Copy Link",14)+label
-    spoken="Tabs cleared" if s=="Batch" else "Tabs archived" if s=="BatchProposal" else ""
+    spoken="Tabs cleared" if s=="Batch" else "Tabs archived" if s=="BatchProposal" else "Tabs cleared" if undo else ""
     if spoken:
         label=f'<span role="status" aria-label="{spoken}. Undo available." style="display:flex;align-items:center;flex:1">{label}</span>'
     return box(label,center+f"position:absolute;bottom:16px;left:50%;transform:translateX(-50%);width:{200 if undo else 144}px;height:40px;gap:8px;background:#000d;color:white;padding:0 14px;border-radius:8px;font-size:13px;z-index:5")
@@ -775,7 +775,7 @@ def overlay():
     if state in ("Switcher","Second","Third"):
         return switcher()
     if state=="BelowMenu":
-        return box(control("Archive Tabs Below","Batch","Archive Tabs Below",mid+"height:26px;padding:0 10px;border-radius:5px",cls="option"),floating+"left:202px;top:358px;padding:5px;width:202px")
+        return box(control("Archive Tabs Below","BatchProposal","Archive Tabs Below",mid+"height:26px;padding:0 10px;border-radius:5px",cls="option"),floating+"left:202px;top:358px;padding:5px;width:202px")
     if state in ("EditMenu","BatchMenu"):
         arch=state=="BatchMenu"
         name="Undo Archive Tabs" if arch else "Undo Clear Tabs"
