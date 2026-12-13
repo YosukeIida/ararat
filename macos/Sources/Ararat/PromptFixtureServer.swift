@@ -556,7 +556,7 @@ final class PromptFixtureServer {
         case "/popup-probe":
           status = "200 OK"; headers = ""
           body = "<!doctype html><script>document.title = location.search.slice(1)</script>"
-        case "/slides", "/presenter":
+        case "/slides", "/private-slides", "/presenter":
           status = "200 OK"; headers = ""
           body = """
             <!doctype html><meta charset="utf-8">

@@ -11,6 +11,10 @@ import Testing
     override var frame: NSRect { reportedFrame ?? super.frame }
 }
 
+@MainActor private final class PopupNavigationTab: NSObject {
+    @objc dynamic var url = "https://private.test/page"
+}
+
 @MainActor private final class LittleWindowNavigationHost: NSObject {
     @objc dynamic weak var delegate: AnyObject?
     let value = LittleWindowTestWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
@@ -41,7 +45,8 @@ import Testing
     @objc func cancelSearchSuggestions() {}
     @objc(querySearchSuggestions:completion:)
     func querySearchSuggestions(_ text: String, completion: ([[String: String]]) -> Void) {}
-    @objc(tabs) func tabs() -> [Any] { [] }
+    var pages: [PopupNavigationTab] = []
+    @objc(tabs) func tabs() -> [Any] { pages }
     @objc(setProfileDirectory:) func setProfileDirectory(_ profile: String) -> Bool { true }
     @objc(extensionManagementURL:) func extensionManagementURL(_ id: String) -> String? { "chrome://extensions/?id=\(id)" }
     @objc(navigationTarget) func navigationTarget() -> NSDictionary? { nil }
@@ -413,4 +418,49 @@ func littleWindowProfileSwitchRetriesOnlyWhileOpen(action: String) throws {
         #expect(session.queue.sync { session.store?.snapshot(windowId: "origin").archive.isEmpty } == true)
         #expect(session.queue.sync { session.store?.keptWindows().map(\.id) } == ["origin"])
     }
+}
+
+@Test @MainActor
+func privatePagePopupLeavesTheRegularFrameArchiveAndRestorePlanUntouched() throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("db").path
+    let session = WorkspaceSession()
+    let origin = Runtime(windowID: "origin")
+    origin.adapter = try EngineAdapter(path: path, windowID: "origin", card: NSView(), seedCheck: true, session: session)
+    origin.workspace = WorkspaceAdapter(windowID: "origin", session: session)
+    let original = LittleWindowFrame(x: 100, y: 120, width: 520, height: 360)
+    origin.workspace?.setLittleWindowFrame(original)
+    let archive = session.queue.sync { session.store!.snapshot(windowId: "origin").archive }
+    let host = LittleWindowNavigationHost()
+    let popup = PopupHost()
+    popup.host = try #require(host as? any ARWindowHostAPI)
+    popup.rootView.addSubview(popup.card)
+    host.value.contentView = popup.rootView
+    origin.installPagePopup(popup, offTheRecord: true, profile: "Default")
+    let bar = try #require(popup.privateBar)
+    class_addProtocol(PopupNavigationTab.self, objc_getProtocol("ARTabAPI")!)
+    let page = PopupNavigationTab()
+    host.pages = [page]
+    let api = try #require(popup.host)
+    popup.windowHost(api, didReceiveTransaction: [:])
+    #expect(bar.checkAddressText == "private.test")
+    page.url = "https://private.test@next.test:8443/other"
+    popup.siteStateChanged(forWindowHost: api)
+    #expect(bar.checkAddressText == "next.test")
+    #expect(popup.littleWindow == nil)
+    #expect(host.value.appearance?.name == .darkAqua)
+    #expect(!host.value.isRestorable)
+    host.value.setFrameOrigin(NSPoint(x: 200, y: 150))
+    NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: host.value)
+    origin.adapter?.shutdown()
+    let reopened = try WorkspaceStore.open(path: path)
+    #expect(reopened.littleWindowFrame() == original)
+    #expect(reopened.snapshot(windowId: "origin").archive == archive)
+    let plan = origin.windowPlan(startup: .restoreWindows, kept: reopened.keptWindows(), openIDs: [],
+                                 reopening: false, newWindow: false)
+    #expect(plan.restores.map(\.id) == ["origin"])
 }
