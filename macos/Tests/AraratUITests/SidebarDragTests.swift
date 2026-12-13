@@ -1171,6 +1171,34 @@ func aCollapsedFolderBoundaryDoesNotLevel() throws {
 }
 
 @Test @MainActor
+func dockCaptureLeavesTheRefusedDotClearAndRegularDragStaysCentered() throws {
+    let (window, sidebar) = dragWindow()
+    defer { window.contentView = nil }
+    let spaces = [dragFixture()] + (1...11).map { dragSpace("s\($0)") } + [dragSpace("named", profile: "other")]
+    sidebar.update(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "s", selectedId: "b", spaces: spaces))
+    sidebar.dockCursor = { _ in }
+    try #require(sidebar.organizeCheckBegin(id: "a", destination: "dock:named", exposeDockDot: true))
+    let sample = try #require(sidebar.dockCheckDrag(over: "named"))
+    let copy = try #require(sidebar.dragCopyView)
+    #expect(sample.point == CGPoint(x: sample.frame.midX, y: sample.frame.minY + 3))
+    #expect(sample.frame.contains(sample.point))
+    #expect(sample.state == .dot && sample.refused && sample.alpha == 0.35)
+    let bottom = sidebar.bounds.height - copy.frame.minY
+    #expect(bottom == sample.point.y + 6)
+    #expect(bottom < sample.frame.midY - 2.5)
+    sidebar.organizeCheckAim(at: CGPoint(x: sample.point.x, y: sample.frame.minY - 1))
+    let outside = try #require(sidebar.dockCheckDrag(over: "named"))
+    #expect(!outside.frame.contains(outside.point) && !outside.refused)
+    try #require(sidebar.organizeCheckEnd(cancel: true))
+    _ = sidebar.organizeCheckEnd()
+    try #require(sidebar.organizeCheckBegin(id: "a", destination: "dock:named"))
+    let regular = try #require(sidebar.dockCheckDrag(over: "named"))
+    #expect(regular.point == CGPoint(x: regular.frame.midX, y: regular.frame.midY))
+    #expect(regular.refused)
+    #expect(sidebar.organizeCheckEnd())
+}
+
+@Test @MainActor
 func foreignDockRefusalDimsCellAndRestoresCursor() throws {
     let (window, sidebar) = dragWindow()
     defer { window.contentView = nil }

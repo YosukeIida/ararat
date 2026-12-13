@@ -35,6 +35,16 @@ final class DockScreenCheck {
     var floatBase: TimeInterval = 0
     var details: [String: Any] = [:]
 
+    func recordRefusal(target: String, point: CGPoint, frame: CGRect, state: String, refused: Bool, alpha: CGFloat, notAllowed: Bool) -> Bool {
+        let inside = frame.contains(point)
+        details["refused"] = [
+            "target": target, "point": ["x": point.x, "y": point.y],
+            "frame": ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height],
+            "inside": inside, "state": state, "refused": refused, "alpha": alpha, "not_allowed": notAllowed
+        ] as [String: Any]
+        return inside && refused && abs(alpha - 0.35) < 0.001 && notAllowed
+    }
+
     static func conditionNames(screen: Bool) -> [String] {
         ["seed", "cells", "wheel_input", "wheel_start", "wheel_settled", "favorites_before", "favorites_mid", "favorites_after", "library_open", "library_closed", "menu", "new_folder", "refused", "escape", "drop_refused", "drop_duration", "tint_initial", "minimum_docked", "minimum_hidden", "delete_space_sheet", "delete_space_count", "delete_space_shown", "delete_space_profile", "space_settings_page", "library_own_width", "library_user_width_kept", "library_closed_width", "library_floating_width"] + (screen ? ["tint_inactive", "tint_active", "wheel_mid", "capture_cells", "capture_mid", "capture_refused", "capture_delete_space", "capture_space_settings", "capture_library_docked", "capture_library_closed", "capture_library_floating"] : ["follow_mid"])
     }
@@ -298,10 +308,14 @@ extension Runtime {
             sidebar.dockCheckEnableDragAnimation()
             window.makeFirstResponder(sidebar)
             FileHandle.standardError.write(Data("ararat-trace: dock begin refused drag\n".utf8))
-            guard sidebar.organizeCheckBegin(id: row.id, destination: "dock:named") else { end("refused", false); return }
-            let index = current.spaces.firstIndex { $0.id == "named" }!
-            FileHandle.standardError.write(Data("ararat-trace: dock inspect refused cursor=\(String(describing: NSCursor.current)) not_allowed=\(NSCursor.current == NSCursor.operationNotAllowed) alpha=\(dock.subviews[index].alphaValue)\n".utf8))
-            let refused = dock.cellStates[index].refused && abs(dock.subviews[index].alphaValue - 0.35) < 0.001 && NSCursor.current == NSCursor.operationNotAllowed
+            let target = "named"
+            guard sidebar.organizeCheckBegin(id: row.id, destination: "dock:\(target)", exposeDockDot: screen),
+                  let sample = sidebar.dockCheckDrag(over: target) else { end("refused", false); return }
+            let cursor = NSCursor.current
+            let notAllowed = cursor == NSCursor.operationNotAllowed
+            let refused = check.recordRefusal(target: target, point: sample.point, frame: sample.frame,
+                state: String(describing: sample.state), refused: sample.refused, alpha: sample.alpha, notAllowed: notAllowed)
+            FileHandle.standardError.write(Data("ararat-trace: dock inspect refused cursor=\(String(describing: cursor)) not_allowed=\(notAllowed) alpha=\(sample.alpha)\n".utf8))
             if screen { check.report("capture_refused", capture("refused")) }
             end("refused", refused)
         case 5:
