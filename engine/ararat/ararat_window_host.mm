@@ -2769,10 +2769,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
             if (strong_host.delegate)
               [strong_host.delegate windowHostWillBeginClosing:strong_host];
           }
-          if (!closing) {
+          if (!closing && was_closing) {
             if (strong_host->closing_window_)
               strong_host->core_->OnCloseCancelled();
-            else if (was_closing) {
+            else {
               if (strong_host.delegate) [strong_host.delegate windowHostClosingAllCancelled:strong_host];
               [strong_host emitCause:@"Engine"];
             }
