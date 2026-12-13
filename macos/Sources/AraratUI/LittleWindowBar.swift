@@ -3,7 +3,7 @@ import AraratKit
 
 /// U27h: the Little Window's bar and its two menus. Values from the D-LittleWindow board
 /// (colours, radii, the 28 pt buttons, the 8 pt dot) with the design's structural step rule:
-/// the bar is 48 pt tall (the board's 46 is not an Arc measurement) and the ⌘L command bar is
+/// the bar is 48 pt tall and the ⌘L command bar is
 /// 504 pt wide (the board's 500).
 @MainActor
 public enum LittleWindowMetrics {
