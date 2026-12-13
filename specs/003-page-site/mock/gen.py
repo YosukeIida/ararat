@@ -157,11 +157,11 @@ flows = [
         ["Midi", "MidiClosed", "MidiBlocked", "NarrowClosed", "NarrowBlocked"],
         ["Auth", "Unauthorized", "Unsaved", "Leave", "ClosedTab"]]),
     ("Manage extensions", [
-        ["Context", "ActionMenu", "Removal", "Removed"],
-        ["TileContext", "TileMenu", "TileRemoval", "TileRemoved"],
-        ["Managed", "ManagedMenu", "Manage", "Unpinned"],
-        ["Store", "Install", "Installed", "InstallNotice"],
-        ["Pinned"]]),
+        ["Context", "ActionMenu", "Removal", "Removed", "GridRemoval", "PinnedRemoval"],
+        ["TileContext", "TileMenu", "TileRemoval", "TileRemoved", "PrivatePopup", "ShortcutNotice"],
+        ["Managed", "ManagedMenu", "Manage", "Unpinned", "FernPopup", "DarkPopup"],
+        ["Store", "Install", "InstallNotice", "Installed", "Grid", "GridPopup"],
+        ["PinGrid", "PinMenu", "PinnedGrid", "UnpinMenu", "Pinned"]]),
     ("Use pinned actions", [
         ["One", "PinHover", "PinPress", "Popup", "PinFocus"],
         ["Two", "Three", "OverflowThree", "ThreeMenu", "OverflowTwo"],
@@ -185,7 +185,7 @@ flows = [
     ("Private transfers", [
         ["PrivateRunDock", "PrivateRun"],
         ["PrivatePaused", "PrivateDock"],
-        ["PrivateList", "PrivateEmpty"],
+        ["PrivateList", "PrivateSeen", "PrivateEmpty"],
         ["PrivateCancelDock", "PrivateCancel"],
         ["PrivatePausedDock"]]),
     ("Capture a page", [
@@ -196,11 +196,12 @@ flows = [
         ["ToolFocus", "ToolHover", "ToolPress", "AllToast"]]),
     ("Track a transfer", [
         ["Start", "Flight", "Ring", "Running", "Paused", "Resumed"],
-        ["Ask", "Save", "Quiet", "PausedDock", "Complete", "Finished"],
+        ["Ask", "Save", "Quiet", "PausedDock", "Missing", "MissingList"],
+        ["Finished", "Done", "Seen", "Complete"],
+        ["InterruptedDock", "Interrupted", "InterruptedSeen"],
         ["Unknown", "Indeterminate", "UnknownDock", "UnknownList", "Cancelled", "CancelledDock"],
-        ["InterruptedDock", "Interrupted", "FailedDock", "Failed", "Missing", "MissingList"],
-        ["BlockedDock", "Unsafe", "Kept", "KeptList"],
-        ["Done", "Idle", "Weighted", "WeightedList", "WeightedHistory"]]),
+        ["FailedDock", "Failed", "FailedSeen", "Weighted", "WeightedList", "WeightedHistory"],
+        ["BlockedDock", "Unsafe", "BlockedSeen", "Kept", "KeptList", "Idle"]]),
     ("Search downloads", [
         ["History", "Recent", "Library", "Filtered", "Cleared"],
         ["Small", "SmallList", "Compact", "NoResults", "SmallActive"],
@@ -217,8 +218,10 @@ flows = [
 titles = dict(Host="Host · 240 pt",Camera="Camera · temporary grant available",Together="Camera and microphone",
     Notifications="Notifications · two buttons",Tooltip="Blocked · Site controls",InternalPanel="Internal page · capture tiles",
     ErrorPanel="Not Secure · red",Offers="One pin · 72 pt for host",TwoOffers="Two pins · overflow",
-    Http="HTTP · no warning glyph",Finished="Complete · idle button",FailedDock="Failed · idle button",
-    Installed="Installed · example",Popup="Extension popup",Running="Running · 240 × 88 pt",Secure="Secure · one permission",
+    Http="HTTP · no warning glyph",Finished="Complete · unseen",FailedDock="Failed · unseen",
+    InterruptedDock="Interrupted · unseen",InterruptedSeen="Interrupted · seen",
+    BlockedDock="Blocked · unseen",PrivateDock="Private · unseen",Seen="Complete · seen",
+    Installed="Installed · open Site controls",PinGrid="Right-click Fern to pin",PinnedGrid="Right-click Fern to unpin",Popup="Extension popup",Running="Running · 240 × 88 pt",Secure="Secure · one permission",
     OverflowTwo="Two overflow tiles · 199 pt",Narrow="Long host · 164 pt",Library="Downloads · 417 pt",Compact="Downloads · 350 pt",
     RejectedMenu="Change refused on selection",LanguageError="Translation unavailable on selection",
     Quiet="Reduce Motion · skip flight",Weighted="Two transfers · 34 of 100 MB",NextBlocked="Next request · camera blocked",
@@ -241,15 +244,16 @@ overlays = dict(Edit="Host",DarkEdit="DarkHost",Secure="Host",DarkSecure="DarkHo
     ToolHover="Capture",ToolPress="Capture",ToolFocus="Capture",Save="Ask",Leave="Unsaved",
     ManagedPanel="ManagedPage",Rejected="RefusedPage",Picture="PictureStart",LanguageError="TranslateFailure",
     TranslationMenu="Translation",OriginalMenu="PlainTranslation",AskPanel="AskPage",ThreeMenu="OverflowThree",
-    ThreeRemoval="OverflowThree",InstallNotice="Installed")
+    ThreeRemoval="OverflowThree",InstallNotice="Installed",ShortcutNotice="Installed",Grid="Installed",GridPopup="Installed",
+    PinGrid="Unpinned",PinMenu="PinGrid",PinnedGrid="Pinned",UnpinMenu="PinnedGrid",FernPopup="Host",PrivatePopup="Private",DarkPopup="DarkHost",GridRemoval="PinGrid",PinnedRemoval="PinnedGrid")
 auto = dict(Press="Edit",DarkPress="DarkEdit",Copied="Host",DarkCopied="DarkHost",CopyPress="Copied",DarkCopyPress="DarkCopied",
     SitePress="Secure",DarkSitePress="DarkSecure",PinPress="Popup",PeekToast="Peek",Translating="Translated",
     Retry="Host",ToolPress="Region",Screenshot="Capture",Capturing="FullToast",FullToast="FullCapture",
     TooLarge="LargeError",LargeError="Large",FailedCapture="FailureToast",FailureToast="CaptureFailure",
-    Flight="Ring",Resumed="Complete",Indeterminate="UnknownDock",Quiet="Ring",FailedTranslation="TranslateFailure",
-    CaptureAll="AllToast",AllToast="Capture",Installed="InstallNotice")
+    Flight="Ring",Resumed="Finished",Indeterminate="UnknownDock",Quiet="Ring",FailedTranslation="TranslateFailure",
+    CaptureAll="AllToast",AllToast="Capture")
 prompts = {"Confirm","Camera","Together","Location","Notifications","LongOrigin","Split","NarrowPrompt","Auth","AnotherRequest","SecondRequest","NextBlocked","Midi"}
-sites = {"Secure","DarkSecure","BlockedPanel","AllowedPanel","DefaultPanel","ManagedPanel","Rejected","Picture","PictureBlock",
+sites = {"Grid","PinGrid","PinnedGrid","Secure","DarkSecure","BlockedPanel","AllowedPanel","DefaultPanel","ManagedPanel","Rejected","Picture","PictureBlock",
          "Warning","ErrorPanel","InternalPanel","FilePanel","OfflinePanel","PrivatePanel","Tools","FullTools","LargeTools","FailureTools",
          "ToolHover","ToolPress","ToolFocus","AskPanel"}
 pin_counts = dict(One=1,PinHover=1,PinPress=1,PinFocus=1,Disabled=1,LongBadge=1,Context=1,Managed=1,Peek=1,PeekToast=1,Pinned=1,
@@ -257,7 +261,7 @@ pin_counts = dict(One=1,PinHover=1,PinPress=1,PinFocus=1,Disabled=1,LongBadge=1,
     Offers=1,TwoOffers=2,HiddenOffer=1,Translated=1,Translating=1)
 private_states = {"Private","PrivateInternal","PrivateDock","PrivateList","PrivateEmpty"}
 blocked = {"Blocked","Tooltip","BlockedPanel","Rejected","CameraMenu","RejectedMenu","PictureBlock","PicturePage","ManagedPage","RefusedPage","LocationBlocked","LongBlocked","NarrowBlocked","SplitBlocked","NextBlocked","MidiBlocked"}
-site_openers = dict(Host="Secure",DarkHost="DarkSecure",Blocked="Tooltip",Tooltip="BlockedPanel",ChangedPage="AllowedPanel",
+site_openers = dict(Installed="Grid",Unpinned="PinGrid",Pinned="PinnedGrid",Host="Secure",DarkHost="DarkSecure",Blocked="Tooltip",Tooltip="BlockedPanel",ChangedPage="AllowedPanel",
     ResetPage="DefaultPanel",PicturePage="PictureBlock",Http="Warning",Bad="ErrorPanel",Internal="InternalPanel",File="FilePanel",
     Offline="OfflinePanel",Private="PrivatePanel",Capture="Tools",FullCapture="FullTools",Large="LargeTools",CaptureFailure="FailureTools",
     SiteHover="SitePress",DarkSiteHover="DarkSitePress",SiteFocus="Secure",DarkSiteFocus="DarkSecure",ManagedPage="ManagedPanel",
@@ -266,7 +270,7 @@ url_examples = dict(Internal="chrome://history",LongInternal="chrome://settings/
     File="cliffs.pdf",LongFile="survey-notes-for-the-western-inlet.pdf",Data="data:",IPv6="[2001:db8::4]",PrivateInternal="chrome://settings",
     Long="charts.western-inlet.coast.test",Narrow="charts.western-inlet.coast.test",Offline="lost.test",Retry="lost.test",Http="pier.test",
     Bad="storm.test",OtherTab="reef.test",LongOrigin="observations.from.the.northern.breakwater.research.coast.test",
-    Location="127.0.0.1",Midi="127.0.0.1",ClosedTab="reef.test",Store="store.test",Installed="store.test",Pinned="store.test",Waiting="reef.test")
+    Location="127.0.0.1",Midi="127.0.0.1",ClosedTab="reef.test",Store="store.test",Installed="store.test",Waiting="reef.test")
 square=center+"width:24px;height:24px;border-radius:6px;"
 floating=column+"position:absolute;background:var(--menu);box-shadow:0 8px 32px #0003,0 0 0 1px #8885;border-radius:10px;z-index:8;"
 focus="box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 55%,transparent);"
@@ -377,16 +381,18 @@ records={
 actions=dict(show=("Show in Finder","Folder"),open=("Open","Launch"),pause=("Pause","Pause"),cancel=("Cancel","Stop"),
     resume=("Resume","Reload"),remove=("Remove","Remove"),keep=("Keep","Tick"),discard=("Discard","Remove"))
 lists={
-    "Running":("Ring","run"),"Paused":("PausedDock","pause"),"Complete":("Finished","done"),"Done":("Finished","done"),
-    "UnknownList":("UnknownDock","unknown"),"Cancelled":("CancelledDock","cancel"),"Interrupted":("InterruptedDock","interrupted"),
-    "Failed":("FailedDock","failed"),"MissingList":("Missing","missing"),"Unsafe":("BlockedDock","unsafe"),
-    "KeptList":("Kept","done"),"PrivateList":("PrivateDock","done"),"Recent":("History","run old older"),
+    "Running":("Ring","run"),"Paused":("PausedDock","pause"),"Complete":("Seen","done"),"Done":("Seen","done"),
+    "UnknownList":("UnknownDock","unknown"),"Cancelled":("CancelledDock","cancel"),"Interrupted":("InterruptedSeen","interrupted"),
+    "Failed":("FailedSeen","failed"),"MissingList":("Missing","missing"),"Unsafe":("BlockedSeen","unsafe"),
+    "KeptList":("Kept","done"),"PrivateList":("PrivateSeen","done"),"Recent":("History","run old older"),
     "SmallList":("Small","run old older"),"ActiveList":("Active","run")
 }
 lists.update(HistoryPauseList=("HistoryPauseDock","pause old older"),HistoryCancelList=("HistoryCancelDock","cancel old older"),
     PrivatePaused=("PrivatePausedDock","pause"),PrivateRun=("PrivateRunDock","run"),PrivateCancel=("PrivateCancelDock","cancel"),
     SmallActiveList=("SmallActiveDock","run"),WeightedList=("Weighted","run second"))
 dock_lists={dock:key for key,(dock,_) in lists.items()}
+unseen={"InterruptedDock":"Interrupted","Finished":"Done","FailedDock":"Failed","BlockedDock":"Unsafe","PrivateDock":"PrivateList"}
+dock_lists.update(unseen,Seen="Complete")
 private_states.update(k for k in dock_lists if k.startswith("Private"))
 progress={"run":.32,"resume":.9,"unknown":.25,"pause":.32,"second":.75}
 library_targets=dict(Recent="Library",SmallList="Compact",ActiveList="ActiveOnly",
@@ -407,12 +413,19 @@ def dock():
     if s in ("Filtered","NoResults","Cleared","Ring","Flight","Indeterminate","Resumed"):
         status=dict(Resumed="resume",Indeterminate="unknown").get(s,"run")
     arc=(31+3)/(96+4) if status=="run second" else progress.get(status.split(" ")[0])
+    ring_color="var(--ink)"
+    if s in unseen and status=="done":
+        ring_color=TEAL
+        arc=1
     ring=""
     if arc:
-        ring=f'<svg width="32" height="32" style="position:absolute;inset:0;color:var(--ink)"><circle cx="16" cy="16" r="12" stroke="currentColor" stroke-width="2" fill="none" pathLength="100" stroke-dasharray="{arc*100} 100"/></svg>'
+        ring=f'<svg width="32" height="32" style="position:absolute;inset:0;color:{ring_color}"><circle cx="16" cy="16" r="12" stroke="currentColor" stroke-width="2" fill="none" pathLength="100" stroke-dasharray="{arc*100} 100"/></svg>'
     style=center+"width:32px;height:32px;border-radius:6px;position:relative;"
     if library and not arc:
         style+="background:var(--ink);color:var(--panel)"
+    if s in unseen:
+        tint=TEAL if status=="done" else "#b3261e"
+        ring+=box("",at(24,1,7,7)+f"border-radius:50%;background:{tint};box-shadow:0 0 0 1.5px var(--panel)","result-dot")
     left=control("Exit Library" if library else "Library (hover 0.2 s or click)" if s in dock_lists else "Library",dest,ring+icon("Library"),style,library,reason="Regular Archive shown in Previous" if not private else "No private history to open")
     dots="" if private else box(box("C",center+"background:var(--field);border-radius:6px;width:34px;height:24px")+box("G",center+"width:34px;height:24px"),center)
     return box(left+dots+control("Add",None,icon("Add"),square),f"position:absolute;bottom:9px;left:9px;right:9px;align-items:center;justify-content:space-between")
@@ -502,6 +515,26 @@ for page_id,permissions in decisions.items():
     if "Block" in permissions.values():
         blocked.add(page_id)
 
+grid_actions=dict(Secure="FernPopup",DarkSecure="DarkPopup",PrivatePanel="PrivatePopup",Grid="GridPopup",PinGrid="PinMenu",PinnedGrid="UnpinMenu")
+
+def extension_grid(key):
+    items=""
+    names=["Fern"] if key=="PrivatePanel" else ["Fern","Swell","Ridge","Sail","Day"]
+    for i,name in enumerate(names):
+        target=None if i else grid_actions[key]
+        style=center+"position:relative;width:40px;height:40px;border-radius:8px;background:var(--field);"
+        image=badge((i+2)%5)
+        if target in ("PinMenu","UnpinMenu"):
+            name+=" (right-click)"
+        if target=="UnpinMenu":
+            image+=box("●",at(2,1,10,10)+"color:var(--ink);font-size:9px")
+        if name=="Swell":
+            image+=box("3",at(25,23,13,13)+center+"background:#be4646;color:white;font:bold 9px system-ui;border-radius:4px")
+        if name=="Day":
+            style+="opacity:.36;"
+        items+=control(name,target,image,style,reason="Unavailable on this site" if name=="Day" else "Run shown in Secure, context menu in Pin Grid")
+    return box("Extensions"+box(items,"justify-content:space-between"),column+"gap:8px;font-size:11px;color:var(--quiet)")
+
 def site_panel(key):
     region=dict(Tools="Region",FullTools="RegionFull",ToolHover="ToolPress",ToolFocus="Region").get(key)
     full=dict(Tools="CaptureAll",FullTools="Capturing",LargeTools="TooLarge",FailureTools="FailedCapture").get(key)
@@ -527,6 +560,10 @@ def site_panel(key):
                            reason="Managed" if readonly else "Permission choices shown in Blocked Panel and Picture")
             body+=box(icon({"Notifications":"Bell","Camera":"Camera","Microphone":"Mic"}.get(name,"Launch"),14)+text(name)+choice,"align-items:center;height:24px;gap:4px;font-size:12px")
         parts+=box(body,column+"gap:8px")
+    if key in grid_actions:
+        parts+=extension_grid(key)
+    elif key=="InternalPanel":
+        parts+=box("Extensions cannot run on Ararat pages.","font-size:11px;color:var(--quiet)")
     label="No connection information" if neutral else "Not Secure" if key in ("Warning","ErrorPanel") else "Secure"
     fill=dict(Warning="#ff9f0a38",ErrorPanel="#ff453a38").get(key,"var(--over)")
     pill=control("Show certificate",dict(Secure="Certificate",ErrorPanel="BadCertificate").get(key),label,
@@ -605,24 +642,33 @@ def overlay():
         if key in ("Restore","OriginalMenu"):
             choices.insert(0,("Show Original","Offers" if key=="Restore" else "Translation"))
         return menu(choices,137,81,208)
-    if key=="InstallNotice":
-        return box(box(badge(2)+"Fern was added","gap:10px;font-weight:600")+button("Pin to Sidebar","Pinned"),floating+"top:90px;left:12px;width:228px;gap:12px;padding:16px")
+    if key in ("PinMenu","UnpinMenu"):
+        locked=True
+        panel=site_panel(overlays[key])
+        locked=False
+        pin=key=="PinMenu"
+        return panel+menu([("Pin" if pin else "Unpin","PinnedGrid" if pin else "PinGrid"),("Manage Extension","Manage"),("Remove…","GridRemoval" if pin else "PinnedRemoval")],139,300)
+    if key in ("InstallNotice","ShortcutNotice"):
+        guidance=box("Find it in Site controls.")
+        if key=="ShortcutNotice":
+            guidance=box("Press ⌘⇧Y to use Fern.")+button("Manage Shortcuts…",None)
+        return box(box(badge(2)+"Fern was added","gap:10px;font-weight:600")+guidance+button("OK","Installed",True),floating+"top:90px;left:12px;width:260px;gap:12px;padding:16px")
     if key=="SaveOffer":
         return sheet("Save password?",box("coast.test",input_style)+box("••••••••••",input_style),button("Never",None)+button("Save",None),300,86)
-    if key in ("Popup","TilePopup"):
+    if key in ("Popup","TilePopup","GridPopup","FernPopup","PrivatePopup","DarkPopup"):
         return box(box(badge(3 if key=="TilePopup" else 2)+("<b>Swell</b>" if key=="TilePopup" else "<b>Fern</b>"),"gap:8px;align-items:center")+box("Reading list · 3","color:var(--quiet)")+
                    box("Inlet survey<br>Coastal atlas<br>North buoy","display:block;line-height:2;border-top:1px solid #8885;padding-top:8px"),
-                   floating+f"left:{8 if key=='TilePopup' else 144}px;top:{126 if key=='TilePopup' else 80}px;width:240px;padding:16px;gap:14px")
+                   floating+f"left:{8 if key=='TilePopup' else w-36 if key!='Popup' else 144}px;top:{126 if key=='TilePopup' else 80}px;width:240px;padding:16px;gap:14px")
     if key in ("ActionMenu","TileMenu","ManagedMenu","ThreeMenu"):
         tile=key in ("TileMenu","ThreeMenu")
         fixed=key=="ManagedMenu"
         return menu([("Unpin",None if fixed else "OverflowTwo" if key=="ThreeMenu" else "TileRemoved" if tile else "Unpinned"),("Manage Extension","Manage"),
                      ("Remove…",None if fixed else "ThreeRemoval" if key=="ThreeMenu" else "TileRemoval" if tile else "Removal")],42 if tile else 148,117 if tile else 78)
-    if key in ("Removal","TileRemoval","ThreeRemoval","Install"):
+    if key in ("Removal","TileRemoval","ThreeRemoval","GridRemoval","PinnedRemoval","Install"):
         add=key=="Install"
-        result="Installed" if add else "OverflowTwo" if key=="ThreeRemoval" else "TileRemoved" if key=="TileRemoval" else "Removed"
+        result="InstallNotice" if add else "OverflowTwo" if key=="ThreeRemoval" else "TileRemoved" if key=="TileRemoval" else "Removed"
         return sheet("Add Fern?" if add else "Remove Fern?",badge(2)+("Read and change your data on coast.test" if add else "Remove this extension from your browser?"),
-                     button("Cancel",s,True)+button("Add extension" if add else "Remove",result,primary=True),350,174)
+                     button("Cancel",overlays[key],True)+button("Add extension" if add else "Remove",result,primary=True),350,174)
     if key in ("Certificate","BadCertificate","Details","BadDetails"):
         bad=key.startswith("Bad")
         details=key.endswith("Details")
@@ -680,7 +726,7 @@ def article(kind,width):
     for label,value in [("Station","N-07"),("Swell","1.4 m"),("Water","12.6 °C")]:
         body+=box(label+box(value,"margin-left:auto;font-variant-numeric:tabular-nums"),"padding-top:8px;border-top:1px solid #8884;font-size:13px")
     dest=dict(Start="Flight",Ask="Save",Unknown="Indeterminate",Store="Install").get(kind)
-    if kind in ("Store","Installed","Pinned"):
+    if kind in ("Store","Installed"):
         body=box(badge(2)+"Fern","font-size:26px;align-items:center;gap:14px")+"Save field notes to your reading list."
     if dest or group in ("Track a transfer","Private transfers","Search downloads","Open the full history"):
         label="Add extension" if kind=="Store" else "Extension added" if kind=="Installed" else "Download cliffs.zip"
@@ -727,7 +773,7 @@ def render():
     source="Midi" if s.startswith("Midi") else "Location" if s.startswith("Location") else "LongOrigin" if s in ("LongClosed","LongBlocked") else s
     host="" if s in ("NoTab","Pending","Blank","NewTab") else url_examples.get(source,"coast.test")
     page_title=dict(Internal="History",PrivateInternal="Settings",LongInternal="Notifications",Manage="Manage Fern",File=host,LongFile=host,
-        Data="Local data",Store="Fern",Installed="Fern",Pinned="Fern",OtherTab="North Inlet",Bad="storm.test",Offline="lost.test").get(s,"North Inlet" if host else "New Tab")
+        Data="Local data",Store="Fern",Installed="Fern",OtherTab="North Inlet",Bad="storm.test",Offline="lost.test").get(s,"North Inlet" if host else "New Tab")
     bg=DARK if dark else "#c0d9d7"
     theme=f"--panel:{bg};--ink:{'#8fd3d7' if dark else TEAL};--shadow:0 1px 2px #0001;"
     theme+=("--quiet:#c3beca;--menu:#37343d;--field:#ffffff1a;--tile:#ffffff14;--selected:#ffffff32;--over:#ffffff14;--press:#ffffff32;--paper:#202829;color:#ebebeb;" if dark else "--quiet:#435158;--menu:#f4f5f6;--field:#ffffff8c;--tile:#00000014;--selected:white;--over:#0000000f;--press:#0000001f;--paper:#fcfcfa;color:#1d1d1f;")
@@ -754,7 +800,7 @@ def render():
         body+=box(icon("File",20),at(143,512,24,24)+center+"transform:rotate(-15deg);background:white;color:var(--ink);box-shadow:0 6px 18px #0003;border-radius:10px")
     locked=False
     if state in overlays:
-        modal=state in ("Certificate","BadCertificate","Details","BadDetails","Install","Removal","TileRemoval","ThreeRemoval","Leave","Save")
+        modal=state in ("Certificate","BadCertificate","Details","BadDetails","Install","GridRemoval","PinnedRemoval","Removal","TileRemoval","ThreeRemoval","Leave","Save")
         if modal:
             body+=box("","position:absolute;inset:0;background:#0002;z-index:6")
         elif state not in auto:
@@ -778,10 +824,15 @@ documents=[]
 for filename in ("spec.md","spec.ja.md"):
     content=(Path(__file__).resolve().parents[1]/filename).read_text()
     starts=re.findall(r"\[mock\]\(mock/index.html#(\w+)\)",content)
-    questions=re.findall(r"\[([^\]]+)\]\(mock/index.html#(\w+)\)",content.split("## Screen questions")[1])
-    assert all(captions[key]==label for label,key in questions)
-    documents.append((starts,questions))
+    answers=re.findall(r"\[([^\]]+)\]\(mock/index.html#(\w+)\)",content.split("## Screen decisions")[1])
+    assert re.findall(r"^\| (SQ-\d+) \|",content,re.M)==[f"SQ-{i}" for i in range(1,8)]
+    assert all(captions[key]==label for label,key in answers)
+    documents.append((starts,answers))
 assert documents[0]==documents[1]
+for key,target in unseen.items():
+    assert 'class="result-dot"' in m.screens[key][1]
+    for after in (target,overlays[target],"Previous","PausedDock","CancelledDock"):
+        assert 'class="result-dot"' not in m.screens[after][1]
 seen=set(starts)
 for _ in m.screens:
     seen.update(t[1][1:] for k in list(seen) for t in m.screens[k][2] if t[1])
