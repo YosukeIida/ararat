@@ -193,17 +193,18 @@ extension Runtime {
             guard let controls = siteControls, controls.isShown else { wait("site controls popover"); return }
             check.mark("actions", controls.checkActionTitles == ["Screenshot a region", "Capture the full page"])
             // P4: one row of icon tiles, their names in the tooltips, 48 pt on the grid.
+            let size = controls.checkContentSize
             let row = controls.checkActionRow
             check.mark("action_row", row.sameRow && row.height == 48 && isGrid(row.height)
                        && row.equalWidth && row.iconOnly && row.tooltipsMatch)
-            let size = controls.checkContentSize
             let frames = controls.checkActionFrames
+            let sections = controls.checkSectionFrames
             let types = controls.checkPermissionRows.map(\.type)
-            FileHandle.standardError.write(Data("ararat-trace: site-controls size=\(size) actions=\(frames) permissions=\(types)\n".utf8))
-            let padded = frames.first.map { $0.minX == controls.checkPadding } == true
-                && frames.last.map { abs($0.maxX - (262 - controls.checkPadding)) < 0.5 } == true
-            check.mark("popover_geometry", size.width == 262 && isGrid(size.height) && padded
-                       && controls.checkPadding == 16 && controls.checkGap == 16)
+            FileHandle.standardError.write(Data("ararat-trace: site-controls size=\(size) actions=\(frames) permissions=\(types) sections=\(sections)\n".utf8))
+            check.mark("popover_geometry", size.width == 262 && isGrid(size.height)
+                       && frames.count == 2 && frames[0].minX == 16 && frames[0].minY == 16
+                       && frames[1].maxX == size.width - 16 && frames[1].minX - frames[0].maxX == 8
+                       && sections.count == 2 && sections[1].minY - sections[0].maxY == 16)
             check.mark("initial_permission_rows", types == [SitePermissionKind.autoPictureInPicture.rawValue])
             // P4: the footer is the security pill and the All Site Settings… link.
             check.mark("footer_pill", controls.checkFooterTitle == "Secure" && controls.checkFooterEnabled

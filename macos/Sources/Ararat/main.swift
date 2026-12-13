@@ -2907,8 +2907,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     // profile's space first when Settings is on another one (the engine opens a tab in the shown
     // space's profile only).
     owner.settings?.setExtensionSettings(host: EngineExtensionSettingsHost.shared) { [weak owner] profile, id in
-      guard let owner, let space = owner.snapshot.spaces.first(where: { $0.profileName == profile }) else { return }
-      owner.openExtensionPage("chrome://extensions/?id=" + id, in: space)
+      owner?.manageExtensionFromSettings(profile: profile, id: id)
     }
     // Its two switches reach a Little Window already open, as the Appearance switches reach the
     // sidebars.
@@ -3749,6 +3748,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let spaces = snapshot.spaces.filter { $0.profileName == profile }
     guard let space = spaces.first(where: { $0.id == snapshot.shownSpaceId }) ?? spaces.first else { return }
     openExtensionPage(url, in: space)
+  }
+
+  func manageExtensionFromSettings(profile: String, id: String) {
+    guard let space = snapshot.spaces.first(where: { $0.profileName == profile }) else { return }
+    openExtensionPage("chrome://extensions/?id=" + id, in: space)
   }
 
   private func openExtensionPage(_ url: String, in space: SpaceSnapshot) {

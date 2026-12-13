@@ -949,8 +949,7 @@ func drawnMeasurementRowIsVisibleInsideTheActualSpaceColumnAndRendersItsPattern(
     sidebar.scrollWheel(with: trackpadEvent(dx: -2, phase: nil, time: 100))
     let outgoing = try #require(scrollDescendants(sidebar).compactMap { $0 as? SpaceWheelDrawnRow }.first { $0.space == 4 })
     #expect(outgoing !== row)
-    #expect(outgoing.convert(outgoing.bounds, to: nil).minY == rect.minY)
-    #expect(outgoing.bounds.size == rect.size)
+    #expect(outgoing.convert(outgoing.bounds, to: nil) == rect.offsetBy(dx: -sidebar.bounds.width, dy: 0))
     #expect(!window.isVisible)
 }
 
