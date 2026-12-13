@@ -102,8 +102,9 @@ See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `
   tab with Downloads or selected the existing Downloads tab in its original window.
   No quit row remained.
   A host ignores a broadcast cancellation unless it saw the start of a quit. Staying on a page
-  cancels quit even with an app window open. After a successful browsers-only close, a surviving
-  empty host can still have `closing_all_` set. Check whether such a host remains visible.
+  cancels quit even with an app window open. In 9zz6 (`42b83610`), macOS 27.2.1 and 26.4 each passed all
+  24 exit checks. A browsers-only quit closed both regular windows, even when both were empty.
+  Keep stayed visible. The ⌘N window reopened a former tab and accepted ⌘T.
 - Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured).
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
