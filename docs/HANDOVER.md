@@ -44,6 +44,44 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 2. Measure on Arc: how long a dragged tab rests on a collapsed folder before it opens (now 0.6 s, ours, `folderHoverDelay`).
 3. Phase 5's units (p5atc through p5docs) are in `develop`'s history, and the full VM suite passed on that tree. Next is the owner's hands-on check for Phase 5's workflow, then Phase 6.
 
+## Local Network on macOS 26.4
+
+Keep Chromium's default `kAsyncDns` and the Local Network usage descriptions. No product patch is
+planned. Treat the prompt as a risk of launching the executable directly in VM checks. Use
+`open -n "$app" --args …` for the initial launch.
+
+Each run used a fresh 26.4 clone and the same ad hoc V3 ZIP (build 1000, `net.iodine2.ararat.lntest`,
+SHA-256 prefix `f55147b4a656`). The PID pair is the main app and its Network Service child.
+DNS counts are UDP sends and replies at `192.168.64.1:53`. The blocked count is OS notifications.
+
+| Run | Launch | PIDs | DNS sent/received | Blocked | Prompt |
+|---|---|---|---|---|---|
+| 9zs | `open -n` | 1425 / 1878 | 12/11 | 0 | No |
+| 9zu | `open -n` | 1398 / 1621 | 12/12 | 0 | No |
+| 9zl (V3) | Direct | 1379 / 1612 | No NetLog | 3 | Yes |
+| 9zv | Direct | 1362 / 1605 | 12/12 | 5 | Yes |
+
+In each of the three NetLogs, all four lookups of `update.googleapis.com` returned A and AAAA
+records without system resolver fallback. Each run also had two IPv6 DNS send errors (`-109`).
+V4 also prompted on direct launch but used a different ZIP with a changed SDK field.
+In a separate runner check (9zw), `open -n` still prompted with the original Preview ID.
+The base VM had rules for that ID and the executable UUID was new. The four runs above used a
+new ID. A user who previously answered the prompt might see it again after an update changes
+the UUID. We have not tested that sequence or established whether macOS normally asks again.
+Chrome stable sent LAN DNS on direct launch without a prompt. Both browsers' Network Services
+had their main app as the responsible process in separate probes. UUID cache timing also fails
+to explain every run. The mechanism remains unknown.
+
+Sparkle 2.10.1 opens the updated bundle through `NSWorkspace.openURL`. The two LaunchServices
+runs suggest that Finder and Dock launches and Sparkle relaunches may avoid the prompt.
+We did not measure those paths directly or repeat this comparison on hardware, on macOS 27.2.1
+or with Developer ID-signed Ararat. Earlier 26.4 checks reported no prompt in six preview.8
+launches (`1063a8a9`) or on the first launch of Chrome stable or Arc. Those runs lack comparable traces.
+
+See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `localnetwork-chrome.md`,
+`localnetwork-variants.md`, `localnetwork-responsibility.md`, `localnetwork-13.md`, `localnetwork-14.md`
+and `normalpreview-11.md`.
+
 ## Known loose ends
 
 - The owner removed `~/chromium-build/src/out/Dev` and `~/chromium-build-next/src/out/Dev`
@@ -51,7 +89,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   `gen --dev` and then `build --dev` before running `smoke --dev`.
 - `macos/Generated/` is a stale leftover (gitignored); delete when allowed.
 - Swift Testing: a test that dispatches an NSEvent (`NSApp.sendEvent`, `window.sendEvent`) can end the whole test run with exit 0 and no failure; pin event-dependent rules as pure helpers and cover the real click in a VM check.
-- The source of the earlier Local Network alert remains unknown. With fresh permission state on macOS 26.4, Ararat preview.8 (1063a8a9) showed no alert in six launches, and Chrome stable and Arc showed none on first launch.
 - Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`.
 - U10/U11: the [quit cancellation checks](vm-checks.md#quit-cancellation) passed on macOS 27.2.1
   and 26.4 guests at `8905eeda` (2026-12-13), except for a new tab opened with `chrome://quit`.
@@ -69,7 +106,8 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   guests with the valid and the invalid feed (2026-12-13).
   In 9zd (`a5496962`, 2026-12-13), both `stay` and `leave` passed on 27.2.1. On 26.4, the Local Network
   prompt blocked foreground activation, so both checks were inconclusive (exit 3).
-  Rerun both on 26.4 after the Local Network investigation. If `alert-blocked.log` shows
+  Both 26.4 reruns are pending. Launch build 1000 via `open -n` for both. The fixture uses the
+  original Preview ID, so the prompt may still block both checks as in 9zw. If `alert-blocked.log` shows
   `ax=false` and `prompt=unknown`, verify the wording against the guest VNC frame.
   The [rebound and unbound Quit checks](vm-checks.md#quit-shortcuts-and-confirmation)
   passed on both versions at `6ba8ca76`. Manual checks remain for physical keys,
