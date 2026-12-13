@@ -65,13 +65,17 @@ import Testing
     }
 }
 
-@Test func commandAllowsOnlyOneAdditionalQuitRow() {
+@Test func commandRequiresOneAdditionalDownloadsRowAndNoQuitRow() {
     let before = ["a": "about:blank"]
-    #expect(QuitEvidence.commandRows(before, before))
-    #expect(QuitEvidence.commandRows(before, ["a": "about:blank", "b": "chrome://quit/"]))
+    let downloads = "chrome://downloads/"
+    #expect(QuitEvidence.commandRows(before, ["a": "about:blank", "d": downloads]))
+    #expect(!QuitEvidence.commandRows(before, before))
+    #expect(!QuitEvidence.commandRows(before, ["a": "about:blank", "q": "chrome://quit/"]))
     #expect(!QuitEvidence.commandRows(before, ["a": "about:blank", "b": "about:blank"]))
-    #expect(!QuitEvidence.commandRows(before, ["a": "chrome://quit", "b": "about:blank"]))
-    #expect(!QuitEvidence.commandRows(before, ["a": "about:blank", "b": "chrome://quit/", "c": "chrome://quit"]))
+    #expect(!QuitEvidence.commandRows(before, ["a": "chrome://quit", "d": downloads]))
+    #expect(!QuitEvidence.commandRows(before, ["a": "about:blank", "d": downloads, "e": downloads]))
+    #expect(!QuitEvidence.commandRows(before, ["b": "about:blank", "d": downloads]))
+    #expect(!QuitEvidence.commandRows(before, ["a": "about:blank", "q": "chrome://quit", "d": downloads]))
 }
 
 @Test @MainActor func closingActionsCanAdvanceInsideNestedModalLoop() throws {
@@ -104,4 +108,78 @@ import Testing
     let finish = try #require(details["action_finished"] as? Double)
     let observed = try #require(details["watchdog_at"] as? Double)
     #expect(start > 0 && start <= finish && finish <= observed)
+}
+
+@Test @MainActor func closingWatchdogRetainsPartialEvidence() throws {
+    let check = ClosingAllCheck("recovery")
+    let lines = ["quit_downloads_cancelled quit_armed=0 browsers=2"]
+    check.values["lifecycle"] = lines
+    check.values["wait_A"] = ["events": [true, false]]
+    check.phase = .wait
+    let evidence = try #require(ClosingAllCheck.watchdogDetails())
+    #expect(evidence["lifecycle"] as? [String] == lines)
+    #expect((evidence["wait_A"] as? [String: [Bool]])?["events"] == [true, false])
+}
+
+@Test func quitEvidenceIdentifiesMissingEventsAndRepeatedCancellation() {
+    let engine = "quit_confirmation origin=engineAttemptExit outcome=bypassed"
+    let wait = "quit_downloads_cancelled quit_armed=0"
+    #expect(QuitEvidence.missing([wait], retry: false) == [engine])
+    #expect(QuitEvidence.missing([engine], retry: false) == ["quit_downloads_cancelled"])
+    #expect(QuitEvidence.missing([engine, wait, "appkit_terminate origin=other"], retry: true) == ["quit_downloads_cancelled"])
+}
+
+@Test func quitEvidenceDistinguishesDownloadsAndUnboundRows() {
+    let strips = ["A": [["item": "d", "live": "chrome-1"]], "B": [["item": "b", "live": "cmd-2"]]]
+    #expect(QuitEvidence.category("chrome://downloads/") == "downloads")
+    #expect(QuitEvidence.category("chrome://downloads.example/") == "other")
+    #expect(QuitEvidence.binding(item: "d", live: "chrome-1", owner: "A", strips: strips) == "matched")
+    #expect(QuitEvidence.binding(item: "d", live: "chrome-1", owner: "B", strips: strips) == "mismatch")
+    #expect(QuitEvidence.binding(item: "q", live: "cmd-2", owner: "B", strips: strips) == "mismatch")
+    #expect(QuitEvidence.binding(item: "q", live: "cmd-3", owner: "A", strips: strips) == "missing_native")
+    #expect(QuitEvidence.binding(item: "q", live: "", owner: "", strips: strips) == "unmapped")
+}
+
+@Test func commandRequiresTheSameSelectedDownloadsTabInA() {
+    let tab = ["item": "d", "live": "chrome-1", "category": "downloads"]
+    func valid(_ strips: [String: [[String: String]]], owner: String = "A", selected: String = "d",
+               active: String = "d", binding: String = "matched", other: String = "unmapped") -> Bool {
+        let core = ["d": ["binding": binding, "category": "downloads", "owner": owner],
+                    "a": ["binding": "matched", "category": "blank"],
+                    "sleeping": ["binding": other, "category": "blank"]]
+        return QuitEvidence.commandNative(strips, core: core, window: "A", selected: selected, active: active)
+    }
+    let original = ["item": "a", "category": "blank"]
+    let strips = ["A": [original, tab], "B": []]
+    #expect(valid(strips))
+    #expect(!valid(strips, selected: "a", active: "a"))
+    #expect(!valid(strips, active: ""))
+    #expect(!valid(strips, selected: "a"))
+    #expect(!valid(strips, binding: "mismatch"))
+    #expect(!valid(strips, other: "missing_native"))
+    #expect(!valid(strips, other: "mismatch"))
+    #expect(!valid(["B": [tab]], owner: "B"))
+    #expect(!valid(["A": [tab], "B": [tab]]))
+    #expect(!valid(["A": [tab], "B": [["category": "quit"]]]))
+    #expect(!valid(["A": [["item": "d", "category": "empty"]]]))
+    #expect(!valid(["A": [tab, ["item": "", "category": "blank"]]]))
+    #expect(!valid(["A": [tab], "B": [["item": "extra", "category": "blank"]]]))
+    #expect(!valid(["A": [tab, ["item": "a", "category": "empty"]]]))
+}
+
+@Test @MainActor func invalidSnapshotReportsCurrentPhase() throws {
+    let check = ClosingAllCheck("overlap")
+    check.values["bad"] = Double.nan
+    check.phase = .closed
+    let evidence = try #require(ClosingAllCheck.watchdogDetails())
+    #expect(evidence["snapshot_error"] as? Bool == true)
+    #expect(evidence["step"] as? String == "closed")
+}
+
+@Test func commandSamplesRequireTheContinueClick() {
+    for delay in [1.0, 3.0] {
+        #expect(!QuitEvidence.sampleDue(delay, continuedAt: 0, now: 100))
+        #expect(!QuitEvidence.sampleDue(delay, continuedAt: 100, now: 99.9 + delay))
+        #expect(QuitEvidence.sampleDue(delay, continuedAt: 100, now: 100 + delay))
+    }
 }

@@ -8,22 +8,77 @@ struct QuitEvidence {
     static func isQuit(_ url: String) -> Bool { url == "chrome://quit" || url == "chrome://quit/" }
 
     static func commandRows(_ before: [String: String], _ after: [String: String]) -> Bool {
-        let ordinary = after.filter { !isQuit($0.value) }
-        return ordinary.keys == before.keys && after.count <= before.count + 1
+        let ordinary = after.filter { category($0.value) != "downloads" }
+        return ordinary.keys == before.keys && after.count == before.count + 1 && !after.values.contains(where: isQuit)
+    }
+
+    static func commandNative(_ strips: [String: [[String: String]]], core: [String: [String: String]],
+                              window: String, selected: String, active: String) -> Bool {
+        guard core.values.allSatisfy({ $0["binding"] == "matched" || $0["binding"] == "unmapped" }) else { return false }
+        let tabs = strips.values.joined()
+        let downloads = tabs.filter { $0["category"] == "downloads" }
+        guard downloads.count == 1, let item = downloads.first?["item"],
+              !item.isEmpty, item == selected, item == active, core[item]?["owner"] == window,
+              core[item]?["category"] == "downloads", core[item]?["binding"] == "matched" else { return false }
+        return tabs.allSatisfy { tab in
+            guard let id = tab["item"], !id.isEmpty, core[id]?["binding"] == "matched" else { return false }
+            return tab["category"] != "quit" && tab["category"] != "empty"
+        }
+    }
+
+    static func sampleDue(_ delay: Double, continuedAt: Double, now: Double) -> Bool {
+        continuedAt > 0 && now - continuedAt >= delay
     }
 
     static func recoveryRows(_ before: [String: String], _ after: [String: String]) -> Bool {
         before.keys == after.keys && !after.values.contains(where: isQuit)
     }
 
-    static func matches(_ lines: [String], retry: Bool) -> Bool {
-        let expected = ["quit_confirmation origin=engineAttemptExit outcome=bypassed", "quit_downloads_cancelled"]
+    static func category(_ url: String) -> String {
+        if isQuit(url) { return "quit" }
+        switch url {
+        case "chrome://downloads", "chrome://downloads/": return "downloads"
+        case "": return "empty"
+        case "about:blank": return "blank"
+        case "about:blank?closing-b": return "child"
+        case "chrome://newtab", "chrome://newtab/": return "newtab"
+        default: return "other"
+        }
+    }
+
+    static func binding(item: String, live: String, owner: String, strips: [String: [[String: String]]]) -> String {
+        let matches = strips.flatMap { window, tabs in
+            tabs.filter { $0["item"] == item || (!live.isEmpty && $0["live"] == live) }.map { (window, $0) }
+        }
+        if matches.isEmpty { return live.isEmpty && owner.isEmpty ? "unmapped" : "missing_native" }
+        guard matches.count == 1, !live.isEmpty, matches[0].0 == owner,
+              matches[0].1["item"] == item, matches[0].1["live"] == live else { return "mismatch" }
+        return "matched"
+    }
+
+    static func expected(retry: Bool) -> [String] {
+        ["quit_confirmation origin=engineAttemptExit outcome=bypassed", "quit_downloads_cancelled"]
             + (retry ? ["appkit_terminate", "quit_downloads_cancelled"] : [])
-        return lines.map { line in
+    }
+
+    static func events(_ lines: [String]) -> [String] {
+        lines.map { line in
             if line.hasPrefix("quit_downloads_cancelled ") { return "quit_downloads_cancelled" }
             if line.hasPrefix("appkit_terminate origin=") { return "appkit_terminate" }
             return line
-        } == expected
+        }
+    }
+
+    static func missing(_ lines: [String], retry: Bool) -> [String] {
+        var remaining = expected(retry: retry)
+        for event in events(lines) {
+            if let index = remaining.firstIndex(of: event) { remaining.remove(at: index) }
+        }
+        return remaining
+    }
+
+    static func matches(_ lines: [String], retry: Bool) -> Bool {
+        events(lines) == expected(retry: retry)
     }
 
     static func tabURLs(_ rows: [[String]]) -> [String: String]? {
@@ -74,8 +129,13 @@ final class ClosingAllCheck {
     private func progress(_ wait: String, trace: Bool = false) {
         let changed = condition != wait
         condition = wait
-        let state = timing.merging(["case": scenario, "pid": getpid(), "step": String(describing: phase),
-            "phase": phase.rawValue, "attempts": attempts, "wait": wait, "ready": values["ready"] ?? [:]]) { _, new in new }
+        var state = result
+        state["phase"] = phase.rawValue
+        state["attempts"] = attempts
+        if !JSONSerialization.isValidJSONObject(state) {
+            state = ["snapshot_error": true, "phase": phase.rawValue, "attempts": attempts, "wait": wait,
+                     "case": scenario, "pid": getpid(), "step": String(describing: phase)]
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: state, options: .sortedKeys) else { return }
         Self.latest.withLock { $0 = data }
         if changed || trace { FileHandle.standardError.write(Data("ararat-trace: closing-all ".utf8) + data + Data([10])) }
@@ -122,7 +182,7 @@ final class ClosingAllCheck {
         return choices.first { $0.keyEquivalent == "\r" && $0.title.lowercased() == "continue downloading" }
     }
 
-    private func armWait() {
+    private func armWait(observe: (() -> Void)? = nil) {
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard let self, let modal = NSApp.modalWindow else { return }
@@ -133,7 +193,10 @@ final class ClosingAllCheck {
                 timer.invalidate()
                 self.answers += 1
                 self.values["wait_answers"] = self.answers
+                observe?()
                 self.progress("dismiss download modal")
+                self.continuedAt = ProcessInfo.processInfo.systemUptime
+                self.values["continued_at"] = self.continuedAt
                 button.performClick(nil)
             }
         }
@@ -155,18 +218,43 @@ final class ClosingAllCheck {
         return matches.count == 1 ? matches[0] : nil
     }
 
-    private func lifecycle(retry: Bool) throws -> Bool {
+    private var continuedAt = 0.0
+    private var reading = false
+    private var nextRead = 0.0
+    private var readDelay = 1.0
+
+    private nonisolated static func lifecycle(since started: Date) throws -> [String] {
         let store = try OSLogStore(scope: .currentProcessIdentifier)
         let entries = try store.getEntries(at: store.position(date: started))
-        let lines = entries.compactMap { entry -> String? in
+        return entries.compactMap { entry -> String? in
             guard let log = entry as? OSLogEntryLog, log.processIdentifier == getpid(), log.date >= started,
                   log.subsystem == "net.iodine2.ararat", log.category == "lifecycle" else { return nil }
             let line = log.composedMessage
             return line.hasPrefix("quit_confirmation origin=engineAttemptExit ") ||
                 line.hasPrefix("quit_downloads_cancelled ") || line.hasPrefix("appkit_terminate ") ? line : nil
         }
-        values["lifecycle"] = lines
-        return QuitEvidence.matches(lines, retry: retry)
+    }
+
+    private func readLifecycle(retry: Bool) {
+        guard !reading, entered >= nextRead else { return }
+        reading = true
+        values["lifecycle_reading"] = true
+        values["lifecycle_missing"] = QuitEvidence.missing(values["lifecycle"] as? [String] ?? [], retry: retry)
+        values["lifecycle_reads"] = (values["lifecycle_reads"] as? Int ?? 0) + 1
+        Task { [started] in
+            do {
+                let lines = try await Task.detached { try Self.lifecycle(since: started) }.value
+                values["lifecycle"] = lines
+                values["lifecycle_missing"] = QuitEvidence.missing(lines, retry: retry)
+            } catch {
+                values["lifecycle_error"] = String(describing: error)
+            }
+            reading = false
+            values["lifecycle_reading"] = false
+            nextRead = ProcessInfo.processInfo.systemUptime + readDelay
+            readDelay = min(16, readDelay * 2)
+            progress(condition, trace: true)
+        }
     }
 
     private func record(_ key: String, _ hosts: [any ARWindowHostAPI], expected: [Bool], closing: [Bool]) -> Bool {
@@ -226,6 +314,25 @@ final class ClosingAllCheck {
         func active(_ host: any ARWindowHostAPI) -> (any ARTabAPI)? {
             tabs(host).first { $0.itemId != nil && $0.itemId == host.activeItemId() && !$0.isLoading && $0.navigationCount > 0 }
         }
+        func strip(_ host: any ARWindowHostAPI) -> [[String: String]] {
+            tabs(host).map { ["item": $0.itemId ?? "", "live": $0.liveId, "url": $0.url, "category": QuitEvidence.category($0.url)] }
+        }
+        func transferState() -> [String: Any] {
+            var state: [String: Any] = ["tabs": strip(a), "active": a.activeItemId() ?? "",
+                                        "closing": a.isClosing(), "closing_all": a.isClosingAll()]
+            session.queue.sync {
+                guard let store = session.store else { return }
+                let snapshot = store.snapshot(windowId: root.windowID)
+                state["selected"] = store.selectedItem(windowId: root.windowID) ?? ""
+                state["snapshot_selected"] = snapshot.selectedId ?? ""
+                state["shown"] = snapshot.spaces.contains { space in
+                    space.id == snapshot.shownSpaceId && (space.today + space.pinned + space.favorites).contains { $0.id == childItem }
+                }
+                state["owner"] = store.liveWindow(item: childItem) ?? ""
+                state["mapped_live"] = store.liveTab(item: childItem) ?? ""
+            }
+            return state
+        }
         let overlap = scenario == "overlap"
         do {
             if phase == .start {
@@ -254,6 +361,11 @@ final class ClosingAllCheck {
             }
             if phase == .closed {
                 guard root.children.isEmpty else { progress("B close"); return }
+                if overlap, values["transfer_at_close"] == nil {
+                    values["transfer_at_close"] = transferState()
+                    adapter.endTabHandoff(replayKeySelection: true)
+                    values["transfer_after_replay"] = transferState()
+                }
                 let remaining = kept()
                 values["kept_after"] = remaining
                 guard remaining == [root.windowID], !a.isClosing(), !a.isClosingAll() else { progress("A only"); return }
@@ -261,10 +373,14 @@ final class ClosingAllCheck {
                 guard let urls = QuitEvidence.tabURLs(rows) else { fail("invalid item after close"); return }
                 guard urls[childItem] != nil else { progress("retained B item"); return }
                 if overlap {
-                    guard tabs(a).contains(where: { $0.liveId == childLive && $0.itemId == childItem }),
-                          session.queue.sync(execute: { session.store?.liveWindow(item: childItem) }) == root.windowID else { progress("live transfer to A"); return }
+                    let transfer = transferState()
+                    values["transfer_after"] = transfer
+                    let hasLive = tabs(a).contains { $0.liveId == childLive && $0.itemId == childItem }
+                    values["a_has_live"] = hasLive
+                    values["store_live_window"] = transfer["owner"]
+                    guard hasLive else { progress("a_has_live"); return }
+                    guard transfer["owner"] as? String == root.windowID else { progress("store_live_window"); return }
                     values["transferred_live"] = childLive
-                    adapter.endTabHandoff(replayKeySelection: false)
                 }
                 values["child_item_kept"] = childItem
                 phase = .teardown
@@ -284,6 +400,37 @@ final class ClosingAllCheck {
             }
             guard let child = root.children.first, let b = child.host else { fail("missing B"); return }
             let hosts = [a, b]
+            func observe(_ stage: String, rows: [[String]], urls: [String: String]) {
+                let strips = [root.windowID: strip(a), child.windowID: strip(b)]
+                let nativeOnly = strips.values.joined().filter { urls[$0["item"] ?? ""] == nil }
+                var core = [String: [String: String]]()
+                session.queue.sync {
+                    guard let store = session.store else { return }
+                    for (item, url) in urls {
+                        let owner = store.liveWindow(item: item) ?? ""
+                        let live = store.liveTab(item: item) ?? ""
+                        core[item] = ["url": url, "category": QuitEvidence.category(url), "owner": owner, "live": live,
+                                      "binding": QuitEvidence.binding(item: item, live: live, owner: owner, strips: strips)]
+                    }
+                }
+                let selected = checkWindowSelection(rows, windowID: root.windowID) ?? ""
+                let active = a.activeItemId() ?? ""
+                if stage == "tabs_3s" {
+                    self.values["tab_records_ok"] = QuitEvidence.commandRows(self.initial, urls)
+                        && urls[selected].map(QuitEvidence.category) == "downloads"
+                    self.values["native_ok"] = QuitEvidence.commandNative(strips, core: core,
+                        window: root.windowID, selected: selected, active: active)
+                }
+                self.values[stage] = [
+                    "at": ProcessInfo.processInfo.systemUptime, "core": core, "native": strips,
+                    "native_only": nativeOnly.map { $0["live"] ?? "" },
+                    "active_A": active, "active_B": b.activeItemId() ?? "",
+                    "selected_A": selected,
+                    "selected_B": checkWindowSelection(rows, windowID: child.windowID) ?? "",
+                    "added": urls.keys.filter { self.initial[$0] == nil }.sorted(),
+                    "removed": self.initial.keys.filter { urls[$0] == nil }.sorted()
+                ] as [String: Any]
+            }
             let items = overlap ? [] : a.downloads()
             func paused() -> Bool {
                 hosts.allSatisfy { $0.checkInProgressDownloadCount() == 2 } && downloads.count == 2 &&
@@ -335,10 +482,11 @@ final class ClosingAllCheck {
                     a.window().makeKeyAndOrderFront(nil)
                     return
                 }
-                guard rows != nil else { progress("read baseline"); return }
+                guard let rows else { progress("read baseline"); return }
                 guard let urls else { fail("invalid baseline item"); return }
                 guard urls[seed] != nil, urls[childItem] != nil else { progress("persisted A and B tabs"); return }
                 initial = urls
+                observe("tabs_baseline", rows: rows, urls: urls)
                 values["tabs_before"] = urls.count
                 guard paused(), !urls.values.contains(where: QuitEvidence.isQuit),
                       record("before", hosts, expected: [], closing: [false, false]) else { fail("baseline"); return }
@@ -358,31 +506,61 @@ final class ClosingAllCheck {
                 guard let bar = root.commandPresenter?.controller, bar.result.rows.indices.contains(bar.selectedIndex),
                       case .openUrl(let url) = bar.result.rows[bar.selectedIndex].target, QuitEvidence.isQuit(url) else { progress("selected quit URL"); return }
                 started = Date()
-                armWait()
+                armWait {
+                    guard let rows = root.captureCheckRows(), let urls = QuitEvidence.tabURLs(rows) else {
+                        self.values["tabs_modal_error"] = true
+                        return
+                    }
+                    observe("tabs_modal", rows: rows, urls: urls)
+                }
                 perform(.wait) { bar.commit(forceNewTab: false) }
             case .wait, .retry:
                 let retry = phase == .retry
                 let restored = record(retry ? "retry" : "wait", hosts, expected: retry ? [] : [true, false], closing: [false, false])
-                let logged = try lifecycle(retry: retry)
-                if !retry {
+                let lines = values["lifecycle"] as? [String] ?? []
+                let logged = QuitEvidence.matches(lines, retry: retry)
+                if !logged, values["lifecycle_error"] == nil, lines.count < QuitEvidence.expected(retry: retry).count {
+                    readLifecycle(retry: retry)
+                }
+                let validState = restored && paused()
+                if !retry { values["quit_reached"] = logged && validState }
+                if !retry, scenario != "command" || values["tabs_3s"] == nil {
                     guard let rows = root.captureCheckRows() else { progress("read after Wait"); return }
                     guard let urls = QuitEvidence.tabURLs(rows) else { fail("invalid item after Wait"); return }
-                    guard let selected = checkWindowSelection(rows, windowID: root.windowID) else { progress("A selection"); return }
                     let quit = urls.filter { QuitEvidence.isQuit($0.value) }
                     values["tabs_after"] = urls.count
+                    if values["tabs_immediate"] == nil {
+                        observe("tabs_immediate", rows: rows, urls: urls)
+                    }
+                    if scenario == "command", QuitEvidence.sampleDue(1, continuedAt: continuedAt, now: entered), values["tabs_1s"] == nil {
+                        observe("tabs_1s", rows: rows, urls: urls)
+                    }
+                    if scenario == "command", QuitEvidence.sampleDue(3, continuedAt: continuedAt, now: entered), values["tabs_3s"] == nil {
+                        observe("tabs_3s", rows: rows, urls: urls)
+                    }
+                    let selected = checkWindowSelection(rows, windowID: root.windowID) ?? ""
                     values["quit_rows"] = quit.count
                     values["selected_id"] = selected
                     values["quit_selected"] = quit[selected] != nil
-                    guard urls[selected] != nil,
-                          scenario == "command" ? QuitEvidence.commandRows(initial, urls) : QuitEvidence.recoveryRows(initial, urls)
-                    else { fail("tab records"); return }
+                    values["downloads_rows"] = urls.values.filter { QuitEvidence.category($0) == "downloads" }.count
+                    if scenario == "recovery" {
+                        guard !selected.isEmpty else { progress("A selection"); return }
+                        let valid = urls[selected] != nil && QuitEvidence.recoveryRows(initial, urls)
+                        if !valid, values["tabs_invalid"] == nil { observe("tabs_invalid", rows: rows, urls: urls) }
+                        values["tab_records_ok"] = valid && values["tabs_invalid"] == nil
+                    }
                 }
-                guard restored, paused() else { fail("Wait state"); return }
+                guard validState else { fail("Wait state"); return }
+                guard values["lifecycle_error"] == nil else { fail("lifecycle read"); return }
                 guard logged else {
-                    progress("lifecycle \((values["lifecycle"] as? [String])?.count ?? 0)/\(retry ? 4 : 2)")
-                    if let lines = values["lifecycle"] as? [String], lines.count >= (retry ? 4 : 2) { fail("lifecycle order") }
+                    let count = QuitEvidence.expected(retry: retry).count
+                    progress("lifecycle \(lines.count)/\(count)")
+                    if lines.count >= count { fail("lifecycle order") }
                     return
                 }
+                if scenario == "command", values["tabs_3s"] == nil { progress("observe command tabs"); return }
+                guard values["tab_records_ok"] as? Bool == true else { fail("tab records"); return }
+                if scenario == "command", values["native_ok"] as? Bool != true { fail("native tabs"); return }
                 if retry || scenario == "command" {
                     phase = .cleanup
                     for id in downloads where !a.performDownloadAction("cancel", identifier: id) { fail("cancel"); return }
@@ -423,6 +601,8 @@ final class ClosingAllCheck {
                 }) else { progress("Quit command"); return }
                 offsets = hosts.map { $0.checkClosingEvents().count }
                 armWait()
+                nextRead = 0
+                readDelay = 1
                 perform(.retry) { bar.commit(row) }
             case .cleanup:
                 guard hosts.allSatisfy({ $0.checkInProgressDownloadCount() == 0 }),
@@ -460,7 +640,13 @@ final class ClosingAllCheck {
                 adapter.beginTabHandoff()
                 _ = try session.queue.sync { try session.store?.selectItem(windowId: root.windowID, id: childItem) }
                 values["source_live"] = childLive
-                perform(.closed) { dialog.leave.performClick(nil) }
+                values["source_item"] = childItem
+                perform(.closed) {
+                    self.values["transfer_before"] = transferState()
+                    self.values["source_tabs"] = strip(b)
+                    self.progress("Leave B", trace: true)
+                    dialog.leave.performClick(nil)
+                }
             default: break
             }
         } catch { fail(String(describing: error)) }

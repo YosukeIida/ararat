@@ -848,12 +848,15 @@ paused and blocking after Continue Downloading. Expect [true,false] in
 wait_A.events and wait_B.events with trying_to_quit, closing_all and closing
 all false. The lifecycle array must show origin=engineAttemptExit followed by
 quit_downloads_cancelled from this PID between dispatch and cleanup. Missing
-logs fail the check. Both downloads are cancelled before teardown.
+logs fail the check. On success both downloads are cancelled before teardown.
 
-- `command` commits chrome://quit in the new-tab command bar. Inspect tabs_before,
-  tabs_after, quit_rows and quit_selected from persisted records. All initial
-  tab IDs must remain, with at most one extra row for the quit URL.
-  Expect tabs_after = tabs_before + quit_rows.
+- `command` commits chrome://quit in the new-tab command bar. After Continue
+  Downloading, expect one additional chrome://downloads row, all original IDs
+  and zero quit rows. Both windows together must have exactly one Downloads
+  tab. A must select that item in storage and on screen. Every native tab
+  must match a stored item, live ID and owner. Reject empty URLs and quit
+  tabs. Existing unloaded rows need no live tab.
+  The current product can fail even when `quit_reached` is true.
 - `recovery` uses checkNavigate with current to call Chromium's Navigate. The
   tab count and IDs must stay unchanged with zero quit rows. Both windows open
   another tab and reselect the original, checking live and persisted selection.
@@ -866,6 +869,25 @@ logs fail the check. Both downloads are cancelled before teardown.
   to B's item so A qualifies to receive that tab. Leave in B must
   transfer the same live tab (source_live equals transferred_live) to A and
   leave only A's window record.
+
+The command check records actual URLs. Use only the isolated profiles above.
+Compare `tabs_baseline`, `tabs_modal` (before clicking), `tabs_immediate`,
+`tabs_1s` and `tabs_3s` by monotonic time `at`. The last two samples start
+one and three seconds after the click begins. Both require `continued_at > 0`.
+The last sample
+decides `tab_records_ok` and `native_ok`. Compare `added` and `removed` IDs,
+`core` by item and `native` by window, including URLs and categories. Check
+`native_only` for live IDs without a stored item. A `matched` binding checks
+identity only. Compare URLs separately. An `unmapped` row can be unloaded.
+Every core row must be `matched` or `unmapped` at `tabs_3s`. A `missing_native`
+or `mismatch` binding fails the check even on an original row.
+
+For missing logs inspect `lifecycle`, `lifecycle_missing`, `lifecycle_reads`,
+`lifecycle_reading` and `wait_answers` in the result, including watchdog failures.
+For overlap compare `transfer_before`, `transfer_at_close` and `transfer_after`.
+Once B closes, the check replays any pending key selection and records
+`transfer_after_replay` immediately. `a_has_live` checks
+the source item and live ID in A. `store_live_window` must equal A.
 
 Check `has_parent_A` and `has_parent_B` for each alert's parent or sheet parent.
 Match Leave and Cancel (Esc) to the parent window. For parentless alerts,

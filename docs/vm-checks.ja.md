@@ -501,11 +501,22 @@ test "$failed" = 0
 ループバックのダウンロードを各1件開始し，2件とも一時停止する．「Continue Downloading」を押した後も2件が終了を妨げる．
 `wait_A` と `wait_B` の `events` はともに `[true,false]`，`trying_to_quit`，`closing_all`，`closing` はすべて false である．
 `lifecycle` は終了要求直前から片付け前までの自プロセスのログである．`origin=engineAttemptExit` に続く
-`quit_downloads_cancelled` が必要で，ログを取得できない場合も失敗する．検査の最後に2件を取り消す．
+`quit_downloads_cancelled` が必要で，ログを取得できない場合も失敗する．成功時は検査の最後に2件を取り消す．
 
-- `command` はコマンドバーの新規タブで `chrome://quit` を確定する．元のタブの ID がすべて残り，増えてよいのは終了 URL の行だけで，最大1件である．保存済みの行で `tabs_after = tabs_before + quit_rows` を確かめ，終了 URL の選択状態を `quit_selected` に記録する．
+- `command` はコマンドバーの新規タブで `chrome://quit` を確定する．取消後は元の ID がすべて残り，`chrome://downloads` の行だけが1件増え，終了 URL の行が0件になることを求める．両窓で唯一の Downloads を A が選択し，画面と保存済みの選択が一致することを確認する．各タブの item，live ID，所有窓が保存行と一致し，空の URL と終了 URL のタブが0件であることを求める．既存の休眠行に live ID は不要である．現行の製品では `quit_reached` が true でも失敗し得る．
 - `recovery` は `checkNavigate` の `current` で Chromium の `Navigate` を呼ぶ．前後でタブの件数と ID が一致し，終了 URL の行は0件になる．両窓で別のタブを開いて元のタブを選び，画面と保存済みの選択を照合する．コマンドバーの Quit で再試行すると `appkit_terminate`，`quit_downloads_cancelled` が続き，`retry_A` と `retry_B` の通知列は空になる．B を閉じると `kept_after` には A だけが残る．
 - `overlap` では A の beforeunload の確認を特定してから B も閉じ始め，A で Cancel を押す．両窓に `[false]` が届き，B だけが閉鎖中で，B の確認が表示されていることを確かめる．A が引き継ぎ先の条件を満たすよう，A の保存済みの選択を B のタブに合わせる．B で Leave を押すと，A に移ったタブの `transferred_live` が `source_live` と一致し，窓の記録は A だけになる．
+
+検査は実際の URL を記録するため，上記の使い捨てプロファイルだけを使う．
+`command` は要求前の `tabs_baseline`，ボタンを押す前の `tabs_modal`，取消直後の `tabs_immediate` を記録する．
+ボタンを押し始めた時刻が `continued_at > 0` を満たす場合だけ，その1秒後と3秒後に `tabs_1s` と `tabs_3s` を記録し，後者で `tab_records_ok` と `native_ok` を判定する．
+単調時計の `at` 順に `added` と `removed` を調べ，item ごとの `core` と窓ごとの `native` で URL と分類を照合する．
+`native_only` は保存行のない live ID を示す．`matched` は ID と所有窓の一致を示す．URL は別に確認する．
+`unmapped` は未読み込みの行でも生じる．`tabs_3s` では全保存行が `matched` か `unmapped` である必要がある．既存行でも `missing_native` や `mismatch` は失敗とする．
+
+ログが不足した場合は watchdog の出力でも `lifecycle`，`lifecycle_missing`，`lifecycle_reads`，`lifecycle_reading`，`wait_answers` を確認する．
+`overlap` は B が閉じた時点で保留していたキー窓の選択があれば再実行し，直後の状態を `transfer_after_replay` に記録する．`transfer_before`，`transfer_at_close`，`transfer_after` を比較する．
+`a_has_live` は A に同じ item と live ID の組があることを示す．`store_live_window` は A と一致する必要がある．
 
 各確認の親窓の有無は `has_parent_A` と `has_parent_B` で確認する．検査は親窓と Leave，Cancel（Esc）で確認の窓を識別する．親のない確認では B を閉じ始める前に A の確認を特定する．A の Cancel を押す前に B の確認が出た場合も `alert_A` と `alert_B` を区別し，`early_B` に記録する．
 
