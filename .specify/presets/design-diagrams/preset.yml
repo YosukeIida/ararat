@@ -1,0 +1,33 @@
+schema_version: "1.0"
+
+preset:
+  id: "design-diagrams"
+  name: "Design Diagrams"
+  version: "0.2.0"
+  description: "Adds Mermaid ERD, state, sequence and context diagrams and a screen map to plan artifacts, drawn only for what each change touches."
+  author: "YosukeIida"
+  repository: "https://github.com/YosukeIida/spec-kit-preset-design-diagrams"
+  license: "MIT"
+
+requires:
+  speckit_version: ">=1.4.0"
+
+provides:
+  templates:
+    - type: "command"
+      name: "speckit.plan"
+      file: "commands/plan-diagrams.md"
+      description: "Add diagram rules to the Phase 1 design artifacts"
+      strategy: "append"
+
+    - type: "command"
+      name: "speckit.analyze"
+      file: "commands/analyze-diagrams.md"
+      description: "Add a diagram consistency pass to the analysis report"
+      strategy: "append"
+
+tags:
+  - "diagrams"
+  - "mermaid"
+  - "data-model"
+  - "uml"

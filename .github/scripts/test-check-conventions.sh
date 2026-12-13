@@ -20,9 +20,22 @@ printf '%s\n' '--- a/messages_ja.xtb' '+++ b/messages_ja.xtb' '@@ -1 +1 @@' \
   '-<translation id="1">以前</translation>' '+<translation id="2">現在</translation>' > "$branding"
 printf 'cp -- "$package_dir/../third_party/x/LICENSE" "$app"\n' > "$repo/macos/scripts/bundle-app.sh"
 printf 'License\n' > "$repo/third_party/x/LICENSE"
+mkdir -p "$repo/.specify/templates" "$repo/specs/001-demo"
+touch "$repo/.specify/templates/spec-template.md" "$repo/specs/001-demo/plan.md" "$repo/specs/001-demo/plan.ja.md"
+for agent in .agents .claude; do
+  mkdir -p "$repo/$agent/skills/speckit-plan"
+  touch "$repo/$agent/skills/speckit-plan/SKILL.md"
+done
+for project in spec-kit spec-kit-preset-design-diagrams spec-kit-screen-flow; do
+  mkdir -p "$repo/third_party/$project"
+  touch "$repo/third_party/$project/LICENSE" "$repo/third_party/$project/NOTICE"
+done
 git -C "$repo" add -A
 uv run --no-project python "$check" "$repo"
 
+mkdir -p "$repo/.agents/skills/speckitx-plan" "$repo/.claude/skills/speckit" "$repo/third_party/spec-kit-extra"
+touch "$repo/specs/001-demo/spec.md" "$repo/.agents/skills/speckitx-plan/SKILL.md" "$repo/.claude/skills/speckit/SKILL.md"
+touch "$repo/third_party/spec-kit-extra/LICENSE" "$repo/third_party/spec-kit/NOTICE.txt"
 printf '# More\n' > "$repo/docs/more.md"
 printf '// 名前を付ける\n' >> "$repo/a.swift"
 printf '%s\n' '--- a/browser.cc' '+++ b/browser.cc' '@@ -0,0 +1 @@' '+// コメント' >> "$branding"
@@ -34,6 +47,11 @@ if output=$(uv run --no-project python "$check" "$repo" 2>&1); then
   exit 1
 fi
 for line in \
+  'specs/001-demo/spec.md: no Japanese translation specs/001-demo/spec.ja.md' \
+  '.agents/skills/speckitx-plan/SKILL.md: no Japanese translation .agents/skills/speckitx-plan/SKILL.ja.md' \
+  '.claude/skills/speckit/SKILL.md: no Japanese translation .claude/skills/speckit/SKILL.ja.md' \
+  'third_party/spec-kit-extra/LICENSE: macos/scripts/bundle-app.sh does not copy it into the app' \
+  'third_party/spec-kit/NOTICE.txt: macos/scripts/bundle-app.sh does not copy it into the app' \
   'docs/more.md: no Japanese translation docs/more.ja.md' \
   'a.swift:3: Japanese outside a string literal; write comments in English' \
   'engine/patches/ararat/0001-host.patch: engine/patches/series sets the order; drop the number prefix' \
