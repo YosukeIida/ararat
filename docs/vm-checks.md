@@ -710,6 +710,27 @@ The trace records the mouse hit or key responder and names each wait
 condition as it is met. The snapshot includes loopback requests, browser and
 tab IDs, the last input, and the command bar and import states.
 
+## Air Traffic destination menus
+
+Run `screen-settings-air-traffic+png` in the VM exit suite with a fresh database.
+The guest runs `--ararat-screen=settings-air-traffic`. Allow event posting and
+screen recording. Keep Settings unobstructed during capture.
+
+In `screen-settings-air-traffic+png.out`, use the following `images` keys to
+inspect the PNGs in order. Each filename contains `ararat-prompts-settings-air-traffic-`
+followed by the key and a UUID.
+
+1. `settings-air-traffic` shows Routes before adding `example.com`.
+2. `settings-air-traffic-row-menu` shows the open destination menu on the new `example.com` row.
+3. `settings-air-traffic-default-before-press` shows the saved row after its menu closes.
+4. `settings-air-traffic-default-menu` shows the open menu on Default destination.
+
+Check that both open menus show Most Recent Space before the check selects it.
+The check waits 0.2 seconds during menu tracking before each capture. Verify that
+`conditions.capture`, `row_destination`, `default_stored`, `default_routes` and
+`command_bar_ime` are true and `failed_conditions` is empty. A successful capture
+alone does not verify which menu is visible.
+
 ## Little Window profile switching
 
 In `screen-little-window@windows`, `profile_switch` checks that one Little Window

@@ -410,6 +410,23 @@ Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKIL
 トレースにはクリック位置のビューまたはキー入力の受け手と，各待機条件の成立を記録する．
 スナップショットにはループバック要求，ブラウザとタブのID，最後の入力，コマンドバーと取り込みの状態も残る．
 
+## Air Trafficの移動先メニュー
+
+VMの終了検査で新規データベースを使い，`screen-settings-air-traffic+png` を実行する．
+ゲストでの引数は `--ararat-screen=settings-air-traffic` である．イベント送信と画面収録を許可し，撮影中は設定ウィンドウに他の窓を重ねない．
+
+`screen-settings-air-traffic+png.out` の `images` で次のキーに対応するPNGを順に確認する．
+ファイル名には `ararat-prompts-settings-air-traffic-` に続いてキーとUUIDが入る．
+
+1. `settings-air-traffic` には，`example.com` を追加する前のRoutesが写る．
+2. `settings-air-traffic-row-menu` では，追加した `example.com` の行で移動先メニューが開いている．
+3. `settings-air-traffic-default-before-press` では，行のメニューが閉じ，保存した移動先が見える．
+4. `settings-air-traffic-default-menu` では，Default destinationのメニューが開いている．
+
+検査はメニューの追跡開始から0.2秒待って撮影し，Most Recent Spaceを選ぶ．
+撮影の成否だけではどのメニューが開いたか分からないため，2枚目と4枚目でメニューの位置とMost Recent Spaceの表示を確認する．
+`conditions` の `capture`，`row_destination`，`default_stored`，`default_routes`，`command_bar_ime` がすべて真で，`failed_conditions` が空であることを確認する．
+
 ## Little Windowのプロファイル切り替え
 
 `screen-little-window@windows` の `profile_switch` では，切り替え後に同じURLを開いたProfile 1のLittle Windowが1つだけ残り，呼び出し元の窓がDefaultのままであることを確認する．
