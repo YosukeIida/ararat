@@ -9,7 +9,9 @@ final class PrivateDownloadsCheckState {
                         "private_list_has_download", "private_regular_list_clean",
                         "private_list_released", "private_file_kept",
                         "regular_txt_quarantine", "regular_zip_quarantine",
-                        "private_txt_quarantine", "private_zip_quarantine"]
+                        "private_txt_quarantine", "private_zip_quarantine",
+                        "regular_txt_where_froms", "regular_zip_where_froms",
+                        "private_txt_where_froms", "private_zip_where_froms"]
     var sources: [String: [String: Any]] = [:]
     var quarantineErrors: [String: Int32] = [:]
     var conditions: [String: Bool] = [:]
@@ -23,9 +25,12 @@ final class PrivateDownloadsCheckState {
         if count < 0 { quarantineErrors[sample] = errno }
         mark(sample + "_quarantine", count > 0)
         let key = "com.apple.metadata:kMDItemWhereFroms"
+        var passed = false
+        defer { mark(sample + "_where_froms", passed) }
         let size = getxattr(path, key, nil, 0, 0, XATTR_NOFOLLOW)
         guard size >= 0 else {
             let error = errno
+            passed = sample.hasPrefix("private_") && error == ENOATTR
             sources[sample] = error == ENOATTR ? ["status": "absent"] : ["status": "read_error", "errno": error]
             return
         }
@@ -38,7 +43,9 @@ final class PrivateDownloadsCheckState {
             sources[sample] = ["status": "invalid_plist"]
             return
         }
-        sources[sample] = ["status": "present", "urls": urls, "source_matches": urls.first == expectedURL]
+        let matches = urls.first == expectedURL
+        sources[sample] = ["status": "present", "urls": urls, "source_matches": matches]
+        passed = sample.hasPrefix("regular_") && matches
     }
 
     func mark(_ name: String, _ value: Bool = true) {

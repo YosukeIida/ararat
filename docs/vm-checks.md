@@ -509,13 +509,12 @@ For a failed attribute lookup, `quarantine_errno` gives the system error number.
 The archive names are `regular-check.zip` and `private-check.zip`.
 The check excludes disk images and executable files.
 
-Review `where_froms` separately for `regular_txt`, `regular_zip`, `private_txt`,
-and `private_zip`. The `status` for `com.apple.metadata:kMDItemWhereFroms`
-is `present`, `absent`, `read_error`, or `invalid_plist`. When present,
-`urls` lists the source first and the referrer second if available.
-`source_matches` compares the first URL with the requested fixture URL.
-Expect a match for regular downloads and `absent` for private downloads.
-Record deviations without changing the pass result.
+All four conditions ending in `_where_froms` must also be true.
+Check `where_froms` for details about `com.apple.metadata:kMDItemWhereFroms`.
+For `regular_txt` and `regular_zip`, require `status: present` and `source_matches: true`.
+The first entry in `urls` must match the requested URL. The second entry, if present, is the referrer.
+For `private_txt` and `private_zip`, require `status: absent` (`ENOATTR` only).
+A missing observation, `read_error`, or `invalid_plist` fails the check.
 
 ## Profile deletion
 

@@ -268,13 +268,12 @@ run=$(mktemp -d "$TMPDIR/ararat-downloads.XXXXXX") || exit 1
 ZIPの保存名は通常時が `regular-check.zip`，プライベート時が `private-check.zip` である．
 ディスクイメージと実行ファイルは対象に含めない．
 
-取得元は `where_froms` の `regular_txt`，`regular_zip`，`private_txt`，`private_zip` で確認する．
-`status` は `com.apple.metadata:kMDItemWhereFroms` の有無を `present`，`absent` で示す．
-読み取りに失敗すると `read_error`，解析に失敗すると `invalid_plist` になる．
-`present` のとき，`urls` の先頭が取得元，2件目が参照元（ある場合）である．
-`source_matches` は先頭のURLが検査で指定したURLと一致するかを示す．
-通常時は一致し，プライベート時は `absent` になると見込んでいる．
-異なる結果が出た場合は合否と分けて記録する．
+末尾が `_where_froms` の4項目もすべて `true` であることを確認する．
+`com.apple.metadata:kMDItemWhereFroms` の検査結果は `where_froms` に記録される．
+通常の `regular_txt` と `regular_zip` では `status: present` と `source_matches: true` を求める．
+`source_matches` は `urls` の先頭が検査で指定したURLと一致するかを示す．2件目は参照元（ある場合）である．
+プライベートの `private_txt` と `private_zip` では `status: absent`（`ENOATTR` のみ）を求める．
+未検査，読み取り失敗（`read_error`），解析失敗（`invalid_plist`）はいずれも不合格とする．
 
 ## プロファイル削除
 
