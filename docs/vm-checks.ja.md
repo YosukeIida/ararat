@@ -400,11 +400,19 @@ run=$(mktemp -d "$TMPDIR/ararat-quit.XXXXXX") || exit 1
   --user-data-dir="$run/profile" --ararat-db="$run/workspace.sqlite"
 ```
 
-合格条件は終了コード0，`ok: true`，失敗した条件がないこと，終了確認パネルの検査が3回とも成功すること，
-`closing_after_offset: [true,true,false,true,true]`である．最初の検査は既定の⌘Qを使う．
+合格条件は終了コード0，`ok: true`，失敗した条件がないこと，終了確認パネルの検査が3回とも成功することである．
+既定の⌘Qでは`closing_after_offset`が`[true,true,false,true,true]`と一致することを確認する．
 残りの2件では`quit_binding`，`quit_steps`，`conditions.quit_binding`も確認する．
 検査では保存した設定を読み直し，Quitメニューのキーと照合する．
 ⌘Qを押しても終了確認が始まらず，パネル上で押しても終了が確定しないことを確認する．
+
+`quit_paths`には取り消した試行を除き，終了を承認した順に経路を記録する．
+各試行を同じプロセスのlifecycleログと照合する．メニュー経由（`menu`）では終了確認の
+`deferred`の直前に`appkit_terminate origin=menu`が1件あり，Chromium経由（`chromium`）では0件である．
+同じキーでも再試行で経路が変わることがある．`closing_after_offset`では`chromium`で`true`が2回，
+`menu`で1回，試行の間にStayの`false`が1回必要である．
+例えば`["chromium","menu"]`なら`[true,true,false,true]`，割り当てを解除した場合は
+2回とも`menu`で`[true,false,true]`となる．
 
 - `--ararat-quit-confirm-check=rebound`では⇧⌘Kでパネルを開く．確定時の記録は`oldKey, repeatKey, shortcut, accepted`である．
 - `--ararat-quit-confirm-check=unbound`ではメニューのQuitでパネルを開く．確定時の記録は`oldKey, enter, accepted`である．

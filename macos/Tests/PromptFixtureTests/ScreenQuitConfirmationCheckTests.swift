@@ -2,7 +2,7 @@ import Testing
 @testable import Ararat
 
 @Test func beforeUnloadClicksRequireTheMatchingQuitAttempt() {
-    let canAnswer = ScreenQuitConfirmationCheck.canAnswerBeforeUnload
+    let canAnswer = ScreenQuitConfirmationCheck.standard.canAnswerBeforeUnload
     #expect(!canAnswer(true, [true], [], false))
     #expect(!canAnswer(true, [true, true], [false], false))
     #expect(!canAnswer(true, [true], [true, true], true))
@@ -13,6 +13,49 @@ import Testing
     #expect(!canAnswer(false, [true, true], [true, true, false, true, true], true))
     #expect(!canAnswer(false, [true, true, true], [true, true, false, true], true))
     #expect(canAnswer(false, [true, true, true], [true, true, false, true, true], true))
+}
+
+@Test func quitPathRequiresAnUnambiguousDispatch() {
+    #expect(ScreenQuitPath(step: .shortcut, menuDispatch: false, origin: .other) == .chromium)
+    #expect(ScreenQuitPath(step: .shortcut, menuDispatch: true, origin: .other) == .menu)
+    #expect(ScreenQuitPath(step: .menu, menuDispatch: true, origin: .other) == .menu)
+    #expect(ScreenQuitPath(step: .menu, menuDispatch: false, origin: .other) == nil)
+    #expect(ScreenQuitPath(step: .oldKey, menuDispatch: false, origin: .other) == nil)
+    #expect(ScreenQuitPath(step: .shortcut, menuDispatch: false, origin: .quitAppleEvent) == nil)
+    #expect(ScreenQuitPath(step: .shortcut, menuDispatch: true, origin: .commandBar) == nil)
+}
+
+@Test func closingNotificationsMustMatchBothAcceptedRoutes() {
+    let cases: [(ScreenQuitPath, ScreenQuitPath, [Bool], [Bool])] = [
+        (.chromium, .chromium, [true, true], [true, true, false, true, true]),
+        (.chromium, .menu, [true, true], [true, true, false, true]),
+        (.menu, .chromium, [true], [true, false, true, true]),
+        (.menu, .menu, [true], [true, false, true]),
+    ]
+    for (first, retry, initial, final) in cases {
+        let start = ScreenQuitConfirmationCheck(paths: [first])
+        let finish = ScreenQuitConfirmationCheck(paths: [first, retry])
+        #expect(start.afterStay == initial + [false])
+        #expect(start.retryQuit == nil)
+        for (_, _, candidate, sequence) in cases {
+            #expect(start.canAnswerBeforeUnload(stay: true, panels: [true, true],
+                closing: candidate, tryingToQuit: true) == (candidate == initial))
+            #expect(finish.canAnswerBeforeUnload(stay: false, panels: [true, true, true],
+                closing: sequence, tryingToQuit: true) == (sequence == final))
+        }
+        for index in final.indices {
+            var missing = final
+            missing.remove(at: index)
+            var extra = final
+            extra.insert(final[index], at: index)
+            #expect(finish.retryQuit != missing)
+            #expect(finish.retryQuit != extra)
+        }
+        #expect(!start.canAnswerBeforeUnload(stay: true, panels: [true, true], closing: [], tryingToQuit: true))
+        #expect(!start.canAnswerBeforeUnload(stay: true, panels: [true, true], closing: initial, tryingToQuit: false))
+    }
+    #expect(ScreenQuitConfirmationCheck(paths: []).afterStay == nil)
+    #expect(ScreenQuitConfirmationCheck(paths: [.menu, .menu, .menu]).retryQuit == nil)
 }
 
 @Test func quitBindingChecksAreExplicit() {

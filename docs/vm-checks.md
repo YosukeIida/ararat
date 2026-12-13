@@ -726,11 +726,22 @@ run=$(mktemp -d "$TMPDIR/ararat-quit.XXXXXX") || exit 1
   --user-data-dir="$run/profile" --ararat-db="$run/workspace.sqlite"
 ```
 
-Require exit 0, `ok: true`, no failed conditions, three successful confirmation
-panels and `closing_after_offset: [true,true,false,true,true]`. The first case
-uses the default ⌘Q. For the other two, check `quit_binding`, `quit_steps` and
-`conditions.quit_binding`. The check reloads the saved shortcut and verifies
-the Quit menu item. ⌘Q must leave the browser open and must never confirm a panel.
+Require exit 0, `ok: true`, no failed conditions and three successful confirmation
+panels. With the default ⌘Q, require `closing_after_offset` to equal
+`[true,true,false,true,true]`. For the other two cases, check `quit_binding`,
+`quit_steps` and `conditions.quit_binding`. The check reloads the saved shortcut
+and verifies the Quit menu item. ⌘Q must leave the browser open and must never
+confirm a panel.
+
+Read `quit_paths` in acceptance order, excluding the cancelled panel. Check
+each entry against the same process's lifecycle log. A Quit menu dispatch
+(`menu`) should have one `appkit_terminate origin=menu` immediately before
+the corresponding deferred confirmation. A shortcut handled by Chromium
+(`chromium`) should have none. The shortcut can take a different path on retry.
+Require exactly two `true` values for `chromium`, one for `menu` and one `false`
+between attempts for Stay. For example, `["chromium","menu"]` requires
+`[true,true,false,true]` in `closing_after_offset`. With no binding, both
+entries must be `menu` and the sequence must be `[true,false,true]`.
 
 - `--ararat-quit-confirm-check=rebound` opens the panel with ⇧⌘K.
   Look for `oldKey, repeatKey, shortcut, accepted` after the panel opens.

@@ -2,14 +2,36 @@ import AppKit
 import AraratKit
 import AraratUI
 
-enum ScreenQuitConfirmationCheck {
-    static let firstQuit = [true, true]
-    static let afterStay = firstQuit + [false]
-    static let retryQuit = afterStay + firstQuit
+enum ScreenQuitPath: String {
+    case chromium, menu
 
-    static func canAnswerBeforeUnload(stay: Bool, panels: [Bool], closing: [Bool], tryingToQuit: Bool) -> Bool {
+    init?(step: ScreenQuitBinding.Step?, menuDispatch: Bool, origin: QuitConfirmation.Origin) {
+        guard origin == .other || origin == .menuKeyboard else { return nil }
+        switch (step, menuDispatch) {
+        case (.shortcut, false): self = .chromium
+        case (.shortcut, true), (.menu, true): self = .menu
+        default: return nil
+        }
+    }
+
+    var closing: [Bool] { self == .chromium ? [true, true] : [true] }
+}
+
+struct ScreenQuitConfirmationCheck {
+    let paths: [ScreenQuitPath]
+
+    static let standard = Self(paths: [.chromium, .chromium])
+
+    var afterStay: [Bool]? { paths.first.map { $0.closing + [false] } }
+
+    var retryQuit: [Bool]? {
+        guard paths.count == 2, let afterStay else { return nil }
+        return afterStay + paths[1].closing
+    }
+
+    func canAnswerBeforeUnload(stay: Bool, panels: [Bool], closing: [Bool], tryingToQuit: Bool) -> Bool {
         guard tryingToQuit else { return false }
-        if stay { return panels == [true, true] && closing == firstQuit }
+        if stay { return panels == [true, true] && closing == paths.first?.closing }
         return panels == [true, true, true] && closing == retryQuit
     }
 }
@@ -40,10 +62,14 @@ enum ScreenQuitBinding: String {
 }
 
 @MainActor
-final class ScreenQuitBindingCheck {
+final class ScreenQuitBindingCheck: NSObject {
     typealias Step = ScreenQuitBinding.Step
     let binding: ScreenQuitBinding
     private(set) var steps: [Step] = []
+    private(set) var paths: [ScreenQuitPath] = []
+    private var openingItem: NSMenuItem?
+    private var menuDispatch = false
+    private var pendingPath: ScreenQuitPath?
     var closingAfterAcceptance: [[Bool]] = []
     private var waitingForPanelKey = false
 
@@ -105,12 +131,38 @@ final class ScreenQuitBindingCheck {
         }
     }
 
+    @objc private func menuWillSend(_ notification: Notification) {
+        guard !menuDispatch, let item = notification.userInfo?["MenuItem"] as? NSMenuItem,
+              item === openingItem else { fail("Unexpected Quit menu dispatch") }
+        menuDispatch = true
+    }
+
+    @objc private func menuDidSend(_ notification: Notification) {
+        fail("Menu dispatch ended without a Quit confirmation")
+    }
+
+    func deferred(origin: QuitConfirmation.Origin) {
+        guard let item = openingItem, item === quitItem,
+              let path = ScreenQuitPath(step: steps.last, menuDispatch: menuDispatch, origin: origin) else {
+            fail("Missing Quit dispatch")
+        }
+        NotificationCenter.default.removeObserver(self)
+        pendingPath = path
+        openingItem = nil
+    }
+
     func open(_ window: NSWindow) {
+        guard openingItem == nil, pendingPath == nil, let item = quitItem, let menu = item.menu,
+              item.action == #selector(NSApplication.terminate(_:)) else { fail("Quit menu item unavailable") }
+        openingItem = item
+        menuDispatch = false
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(menuWillSend), name: NSMenu.willSendActionNotification, object: menu)
+        center.addObserver(self, selector: #selector(menuDidSend), name: NSMenu.didSendActionNotification, object: menu)
         if binding == .rebound {
             send(.shortcut, to: window)
         } else {
-            guard window.isKeyWindow, let item = quitItem, let menu = item.menu, item.isEnabled,
-                  item.keyEquivalent.isEmpty, item.action != nil else { fail("Quit menu item unavailable") }
+            guard window.isKeyWindow, item.isEnabled, item.keyEquivalent.isEmpty else { fail("Quit menu item unavailable") }
             steps.append(.menu)
             menu.performActionForItem(at: menu.index(of: item))
         }
@@ -138,6 +190,9 @@ final class ScreenQuitBindingCheck {
 
     func completed(accepted: Bool) {
         guard !waitingForPanelKey else { fail("Quit panel did not receive the key") }
+        guard let pendingPath else { fail("Quit confirmation has no entry point") }
+        if accepted { paths.append(pendingPath) }
+        self.pendingPath = nil
         steps.append(accepted ? .accepted : .cancelled)
     }
 }

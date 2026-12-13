@@ -610,6 +610,10 @@ final class Runtime: NSObject, NSMenuItemValidation {
     super.init()
   }
   var quitBindingCheck: ScreenQuitBindingCheck?
+  private var screenQuitCheck: ScreenQuitConfirmationCheck {
+    guard let quitBindingCheck else { return .standard }
+    return ScreenQuitConfirmationCheck(paths: quitBindingCheck.paths)
+  }
   var checksQuitConfirmation: Bool {
     quitMode == "screen-quit" && (CommandLine.arguments.contains("--ararat-quit-confirm-check") || quitBindingCheck != nil)
   }
@@ -671,6 +675,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
     let inspect: ((NSPanel) -> Void)?
     if checksQuitConfirmation, let host {
+      quitBindingCheck?.deferred(origin: origin)
       let before = host.checkClosingEvents()
       inspect = { [weak self] panel in
         guard let self else { return }
@@ -10759,7 +10764,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     // Why not find a window by its button alone: the quit panel exposes the same key equivalents.
     if checksQuitConfirmation {
       guard !quitConfirmation.isPending,
-            ScreenQuitConfirmationCheck.canAnswerBeforeUnload(stay: stay, panels: quitConfirmationChecks,
+            screenQuitCheck.canAnswerBeforeUnload(stay: stay, panels: quitConfirmationChecks,
               closing: screenQuitClosingEvents(host), tryingToQuit: host.checkTryingToQuit()) else { return }
     }
     _ = clickScreenDialog(stay: stay)
@@ -11113,7 +11118,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if mode == "screen-quit", screenDialogs == 0 { answerScreenQuitBeforeUnload(host, stay: true); return }
       if checksQuitConfirmation {
         guard hasUsableHost, NSApp.modalWindow == nil,
-              screenQuitClosingEvents(host) == ScreenQuitConfirmationCheck.afterStay else { return }
+              screenQuitClosingEvents(host) == screenQuitCheck.afterStay else { return }
       }
       let seen = mode == "screen-quit" ? screenDialogs : Int(host.checkDialogCount())
       let expectedBrowsers = mode == "quit-cancel" ? 2 : 1
@@ -11232,12 +11237,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       (quitFirst["trying_to_quit"] as? Bool) == false && (quitFirst["browsers"] as? UInt) == (mode == "quit-cancel" ? 2 : 1)
     if mode == "screen-quit", quitTimedOut, let host { quitEvents = host.checkClosingEvents() }
     let events = quitEvents.map(\.boolValue)
-    // The engine notifies closing=true twice per quit attempt: Chromium's AttemptUserExit() path reaches
-    // AttemptExitInternal(), which notifies before platform_part()->AttemptExit() ends in
-    // -[AppController tryToTerminateApplication] and notifies again. So one attempt reads
-    // [true, true], its beforeunload cancel adds [false] (UnloadController::CancelWindowClose),
-    // and the retry adds another [true, true]. The raw shape is asserted rather than a collapse of
-    // it, so a doubled close or a doubled cancel cannot pass; closingTransitions is reported only.
     let closingAfterOffset = Array(events.dropFirst(screenClosingOffset))
     var closingTransitions: [Bool] = []
     for value in closingAfterOffset where closingTransitions.last != value { closingTransitions.append(value) }
@@ -11297,7 +11296,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       // Why the raw shape and not the collapsed one: a collapse would also accept two attempts before
       // the Stay or a cancel notified twice. closingTransitions stays in the result as a diagnostic.
       conditions = ["rows_unchanged": unchanged, "first_passed": firstPassed, "dialog_seen": dialogSeen == 2,
-        "closing_after_offset": closingAfterOffset == ScreenQuitConfirmationCheck.retryQuit,
+        "closing_after_offset": closingAfterOffset == screenQuitCheck.retryQuit,
         "sidebar_lights": screenSidebarLights, "appkit_lights_hidden": screenAppKitLightsHidden]
       if checksQuitConfirmation {
         conditions["quit_confirmations_before_unload"] = screenQuitCancelled && quitConfirmationChecks == [true, true, true]
@@ -11344,6 +11343,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         result["quit_confirmation_cancelled"] = screenQuitCancelled
         result["quit_confirmation_panels"] = quitConfirmationChecks
         if let check = quitBindingCheck {
+          result["quit_paths"] = check.paths.map(\.rawValue)
           result["quit_binding"] = check.binding.rawValue
           result["quit_steps"] = check.steps.map(\.rawValue)
           result["closing_after_acceptance"] = check.closingAfterAcceptance
