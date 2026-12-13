@@ -935,6 +935,27 @@ sidebar URL button's Edit URL mode. While each editor is open, keep it open
 across the switch and verify that the next keystroke reaches that editor.
 Dismiss the panel and verify that subsequent typing reaches the selected page.
 
+## Restore permission bubble capture
+
+Use the `screen-keyboard-mainscope` extra to reproduce the phase 232 check.
+Use `screen-keyboard-mainscope+png` to export the PNG and view tree with the logs.
+Read `restore_bubble_capture` in the corresponding `.out` file.
+
+`state` holds the sampled bubble frame, host frame, anchor coordinates, layout
+direction, and visibility. After observing `visible=true`, the check parses
+the bubble frame and records its `width` and `height`. It evaluates
+`width_ok`, `height_ok`, `anchor_ok`, `window_matched`, and `screenshot_ok`
+in that order. Each field is `true` if the check passed, `false` if it failed,
+or `null` if an earlier check prevented it from running. The window must be
+visible and have exactly the sampled frame. The capture must produce a readable
+PNG with an opaque pixel and save the view tree.
+
+On capture success, all five fields are `true` and `screenshot` matches
+`restore_screenshot`. On `error="restore bubble capture"`, find the first
+`false` in that order. If visibility times out, `visible=false` records the
+last sample and all five fields are `null`. Check the `.err` trace for the
+phase reached when `restore_bubble_capture` is absent.
+
 ## Optional Find spinner observation
 
 Run `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`

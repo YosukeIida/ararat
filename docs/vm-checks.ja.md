@@ -574,6 +574,14 @@ vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-sidebar-r
 
 Findバーにフォーカスがある状態で選択タブを切り替え，入力が検索語に反映されることを確かめる．コマンドバーと，サイドバーのURLボタンから開くURL編集モードでも同じ操作を行う．いずれも編集欄を開いたまま切り替え，次のキー入力がその欄に届くことを確認する．パネルを閉じた後は，選択中のページに入力が届くことを確かめる．
 
+## 権限復元バブルの撮影
+
+VMの追加検査に`screen-keyboard-mainscope`を指定して，フェーズ232を再現する．PNGとビュー階層もログと一緒に持ち出すには，`screen-keyboard-mainscope+png`を指定する．検査名に対応する`.out`で`restore_bubble_capture`を読む．
+
+`state`には，観測したバブルのフレーム，ホストウインドウのフレーム，アンカー座標，レイアウト方向，表示状態が入る．`visible=true`を観測すると，バブルのフレームを読み取り，幅を`width`，高さを`height`に記録する．`width_ok`，`height_ok`，`anchor_ok`，`window_matched`，`screenshot_ok`の順に判定する．合格は`true`，失敗は`false`，手前の判定で止まったため未試行なら`null`になる．照合先は，表示中で観測したフレームと完全に一致するウインドウである．撮影は，不透明なピクセルを含む読み取り可能なPNGとビュー階層を保存できれば成功する．
+
+撮影に成功すると5つの判定がすべて`true`になり，`screenshot`は`restore_screenshot`と一致する．`error="restore bubble capture"`が出たら，判定順で最初に`false`になった項目を確認する．表示待ちで時間切れになった場合，最後の観測は`visible=false`となり，5つの判定はすべて`null`になる．`restore_bubble_capture`自体がなければ，`.err`で到達したフェーズを確認する．
+
 ## Findの検索中に表示されるスピナーの観測（任意）
 
 通常のキーボード検査とは別に，`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '' exit 'screen-find-pending+png'`を実行する．ゲストでは`--ararat-screen=keyboard --ararat-find-pending-check`を指定し，通常の検査とスペース切替検査のフラグは付けない．検索欄が空で一致件数が0件の状態から，ローカルページ`/find-large`に20万回出現する`ararat-pending`を1回だけ検索する．この検査に限り，検索開始時と同じタブとプロファイルで検索欄が検索語と一致し，1件以上見つかれば，今回の検索結果とみなす．要求IDは診断にのみ使う．Findバーは検索前とリセット後に`-1`を返す．初回の要求IDは`0`になり得る．
