@@ -8,6 +8,29 @@ final class DownloadsCheck {
   var images: [String: String] = [:]
   private var pageRowOrigins: [CGFloat] = []
   private var pageRowDeltas: [CGFloat] = []
+  private var syntheticStatus: [String: Any] = ["phase": "not_attempted"]
+  func captureSyntheticStatus(_ field: NSTextField?, capture: () -> Bool) {
+    syntheticStatus = ["phase": "unverified_field"]
+    guard let field, let font = field.font, field.bounds.width > 0 else { return }
+    let width = field.bounds.width
+    let text = "1,023.9/1,024 MB, 23 hours left"
+    let natural = (text as NSString).size(withAttributes: [.font: font]).width
+    syntheticStatus = ["phase": "unverified_fits", "text": text, "text_width_pt": natural,
+                       "field_width_pt": width, "overflows": natural > width]
+    guard natural > width else { return }
+    let original = field.stringValue
+    defer {
+      if field.stringValue == text { field.stringValue = original }
+    }
+    field.stringValue = text
+    field.window?.displayIfNeeded()
+    CATransaction.flush()
+    syntheticStatus["phase"] = "unverified_changed"
+    guard field.stringValue == text, field.bounds.width == width else { return }
+    let captured = capture()
+    guard field.stringValue == text, field.bounds.width == width else { return }
+    syntheticStatus["phase"] = captured ? "awaiting_visual_check" : "unverified_capture"
+  }
   func pageRowsSettled(_ origins: [CGFloat]) -> Bool {
     defer { pageRowOrigins = origins }
     guard origins.count >= 2, origins == pageRowOrigins else { return false }
@@ -44,6 +67,7 @@ final class DownloadsCheck {
             "unverified": ["dangerous and scanning verdicts: no deterministic fixture", "history restoration across relaunch: list rule is covered by Swift unit tests", "private manager observer destruction is not directly instrumented"]]
     if screen {
       result["page_row_deltas_pt"] = pageRowDeltas
+      result["synthetic_status"] = syntheticStatus
     }
     return result
   }
@@ -308,6 +332,9 @@ extension Runtime {
       }
       guard check.pageRowsSettled(origins) else { wait("stable visible Downloads rows"); return }
       check.mark("capture_library_multirow", capture("library-multirow", window: window))
+      check.captureSyntheticStatus(sidebar.downloadsCheckPageStatus(id: check.resumeID)) {
+        capture("library-status-synthetic", window: window)
+      }
       browserCheckPhase = 142
       sidebar.setLibraryOpen(false)
     case 15:

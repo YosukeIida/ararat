@@ -1,6 +1,51 @@
-import Foundation
+import AppKit
 import Testing
 @testable import Ararat
+
+@Test @MainActor func syntheticStatusOnlyCapturesOverflowAndRestoresTheField() throws {
+    let check = DownloadsCheck()
+    let field = NSTextField(labelWithString: "Complete")
+    field.font = .systemFont(ofSize: 11)
+    field.frame.size.width = 100
+    check.captureSyntheticStatus(field) {
+        #expect(field.stringValue == "1,023.9/1,024 MB, 23 hours left")
+        #expect(field.bounds.width == 100)
+        return true
+    }
+    #expect(field.stringValue == "Complete")
+    #expect(check.diagnostics(screen: false)["synthetic_status"] == nil)
+    let data = try JSONSerialization.data(withJSONObject: check.diagnostics(screen: true))
+    let result = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let sample = try #require(result["synthetic_status"] as? [String: Any])
+    #expect(sample["phase"] as? String == "awaiting_visual_check")
+    #expect(sample["field_width_pt"] as? Double == 100)
+    let natural = try #require(sample["text_width_pt"] as? Double)
+    #expect(natural > 100)
+    #expect(sample["overflows"] as? Bool == true)
+    field.frame.size.width = natural
+    check.captureSyntheticStatus(field) { Issue.record("Captured at equal width"); return true }
+}
+
+@Test @MainActor func syntheticStatusReportsUnverifiedSamplesWithoutLosingUpdates() {
+    let check = DownloadsCheck()
+    let field = NSTextField(labelWithString: "Complete")
+    func phase() -> String? {
+        (check.diagnostics(screen: true)["synthetic_status"] as? [String: Any])?["phase"] as? String
+    }
+    field.frame.size.width = 1000
+    check.captureSyntheticStatus(field) { Issue.record("Captured a fitting status"); return true }
+    #expect(phase() == "unverified_fits")
+    field.frame.size.width = 100
+    check.captureSyntheticStatus(field) { false }
+    #expect(phase() == "unverified_capture")
+    #expect(field.stringValue == "Complete")
+    check.captureSyntheticStatus(field) {
+        field.stringValue = "Updated"
+        return true
+    }
+    #expect(phase() == "unverified_changed")
+    #expect(field.stringValue == "Updated")
+}
 
 @Test @MainActor func downloadsCheckWaitsOnlyForUnavailablePrivateSettings() {
     let check = DownloadsCheck()
