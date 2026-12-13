@@ -1564,9 +1564,6 @@ extension SettingsScreenCheck {
 }
 
 extension Runtime {
-    /// Phases 4 to 11 of `settings-spaces` (U27c): with Natural the sidebar's wheel pages to
-    /// the next space; the pane then writes Reversed, the window closes and reopens on the card
-    /// with Reversed still chosen, and the same wheel pages the other way.
     private func settingsSpacesScrollTick(_ probe: SettingsCheckProbe, check: SettingsScreenCheck,
                                           note: (String) -> Void, trace: (String) -> Void,
                                           step: (Int) -> Void, end: (String, Bool) -> Void,
@@ -1654,6 +1651,16 @@ extension Runtime {
             let delta = shown - start
             trace("reversed wheel landed on \(shown) from \(start)")
             check.report("scroll_wheel_reversed", delta == -1 && check.naturalDelta == 1)
+            guard let window = owner.settings?.window, window.isVisible else { end("capture", false); return }
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+            trace("flushed settings drawing")
+            step(12)
+        case 12:
+            guard probe.isVisible, probe.pageID == "spaces", probe.spaceScrollDirection == .reversed else {
+                end("capture", false); return
+            }
             guard capture("spaces") else { end("capture", false); return }
             finish()
         default: break

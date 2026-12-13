@@ -8178,7 +8178,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       task.arguments = ScreenViewTree.regionArguments(frame: frame, screenTop: top, path: path)
     }
     do { try task.run(); task.waitUntilExit() } catch { return nil }
-    guard task.terminationStatus == 0, FileManager.default.fileExists(atPath: path),
+    guard task.terminationStatus == 0, hasOpaquePixel(inPNG: URL(fileURLWithPath: path)),
           ScreenViewTree.write(nextTo: path, name: name, windows: [window] + (overlay.map { [$0] } ?? [])) else { return nil }
     return path
   }
