@@ -639,7 +639,7 @@ Mac 側は先行通知の有無をコントローラに伝え，コントロー�
    許可した場合はプロセスと空のホストが残るかを記録し，新しい窓を開いて操作する．アプリの窓を閉じてから終了を再試行する．
    利用できなかった入口は未検証として記録する．
 
-### 終了の取消と個別閉鎖を3回の起動で検査する
+### 終了の取消と個別閉鎖を5回の起動で検査する
 
 使い捨て VM の英語のデスクトップで，ログイン中のユーザーとして次のコマンドを実行する．
 同じエンジンに今回の Swift を組み込んだ署名済みのアプリを `~/Ararat.app` に置く．
@@ -652,7 +652,7 @@ app="$HOME/Ararat.app/Contents/MacOS/Ararat"
 run=$(mktemp -d "${TMPDIR%/}/closingall.XXXXXX")
 echo "$run"
 failed=0
-for mode in command recovery overlap; do
+for mode in command reusespace reusewindow recovery overlap; do
   d="$run/$mode"
   mkdir -p "$d/home"
   CFFIXED_USER_HOME="$d/home" "$app" --ararat-screen=downloads \
@@ -667,18 +667,28 @@ done
 test "$failed" = 0
 ```
 
-各回とも終了コードは0で，`jq` が true を返す．`command` と `recovery` は同じプロファイルの窓 A，B から
+各回とも終了コードは0で，`jq` が true を返す．`overlap` を除く4件は同じプロファイルの窓 A，B から
 ループバックのダウンロードを各1件開始し，2件とも一時停止する．「Continue Downloading」を押した後も2件が終了を妨げる．
 `wait_A` と `wait_B` の `events` はともに `[true,false]`，`trying_to_quit`，`closing_all`，`closing` はすべて false である．
 `lifecycle` は終了要求直前から片付け前までの自プロセスのログである．`origin=engineAttemptExit` に続く
 `quit_downloads_cancelled` が必要で，ログを取得できない場合も失敗する．成功時は検査の最後に2件を取り消す．
 
-- `command` はコマンドバーの新規タブで `chrome://quit` を確定する．取消後は元の ID がすべて残り，`chrome://downloads` の行だけが1件増え，終了 URL の行が0件になることを求める．両窓で唯一の Downloads を A が選択し，画面と保存済みの選択が一致することを確認する．各タブの item，live ID，所有窓が保存行と一致し，空の URL と終了 URL のタブが0件であることを求める．既存の休眠行に live ID は不要である．現行の製品では `quit_reached` が true でも失敗し得る．
+- `command` はコマンドバーの新規タブで `chrome://quit` を確定する．
+  `tabs_modal` では A が唯一の追加行を選択する．保存 URL は `chrome://quit` で，item と live ID は A の実タブと一致する．この時点では保存行の所有窓と実タブの URL は空でもよい．
+  `tabs_3s` では A が同じ item と live ID の Downloads を選択し，画面と保存済みの選択が一致する．両窓で Downloads は1件だけである．
+  元の保存行は ID と URL を含めて変わらず，`chrome://downloads` の行だけが1件増える．B は `default` で元の選択とアクティブなタブを保つ．
+  各タブの item，live ID，所有窓は保存行と一致する．空の URL のタブ，終了 URL の行とタブはいずれも0件である．既存の休眠行に live ID は不要である．
+  `quit_reached` が true でも，`command_issue` に `missing modal quit tab`（確認中の証拠不足），`command item changed`（item の変更），`command live changed`（live ID の変更）のいずれかがあれば失敗である．
+- `reusespace` は A，`reusewindow` は B の `closing-downloads` に Downloads を開く．両窓で `default` の通常ページに戻り，A で `command` と同じ操作を行う．
+  `reuse_ready` と `reuse_owner_preserved` は true になる．取消の3秒後には元の所有窓が最前面のキー窓になり，`reuse_item` が選択されてアクティブになる．
+  `tabs_3s_reuse` の `space` と `stored_space` はともに `closing-downloads`，両窓のプロファイルは Default，`focus_ok` は true である．
+  所有窓を確認するのは5回の記録時点に限る．3秒後には `other_ok` も true になる．もう一方の窓（`reusespace` では B，`reusewindow` では A）は `default` を表示する．保存済みの選択，スナップショットの選択，アクティブなタブはいずれも元の通常ページを指す．
+  実タブ3件の ID，所有窓，URL は変わらず，休眠行は休眠したままで，保存行の増減はない．
 - `recovery` は `checkNavigate` の `current` で Chromium の `Navigate` を呼ぶ．前後でタブの件数と ID が一致し，終了 URL の行は0件になる．両窓で別のタブを開いて元のタブを選び，画面と保存済みの選択を照合する．コマンドバーの Quit で再試行すると `appkit_terminate`，`quit_downloads_cancelled` が続き，`retry_A` と `retry_B` の通知列は空になる．B を閉じると `kept_after` には A だけが残る．
 - `overlap` では A の beforeunload の確認を特定してから B も閉じ始め，A で Cancel を押す．両窓に `[false]` が届き，B だけが閉鎖中で，B の確認が表示されていることを確かめる．A が引き継ぎ先の条件を満たすよう，A の保存済みの選択を B のタブに合わせる．B で Leave を押すと，A に移ったタブの `transferred_live` が `source_live` と一致し，窓の記録は A だけになる．
 
 検査は実際の URL を記録するため，上記の使い捨てプロファイルだけを使う．
-`command` は要求前の `tabs_baseline`，ボタンを押す前の `tabs_modal`，取消直後の `tabs_immediate` を記録する．
+`command`，`reusespace`，`reusewindow` は要求前の `tabs_baseline`，ボタンを押す前の `tabs_modal`，取消直後の `tabs_immediate` を記録する．
 ボタンを押し始めた時刻が `continued_at > 0` を満たす場合だけ，その1秒後と3秒後に `tabs_1s` と `tabs_3s` を記録し，後者で `tab_records_ok` と `native_ok` を判定する．
 単調時計の `at` 順に `added` と `removed` を調べ，item ごとの `core` と窓ごとの `native` で URL と分類を照合する．
 `native_only` は保存行のない live ID を示す．`matched` は ID と所有窓の一致を示す．URL は別に確認する．

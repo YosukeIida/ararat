@@ -84,6 +84,7 @@
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+#include "chrome/browser/search/search.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
@@ -128,10 +129,14 @@
 #include "chrome/browser/ui/browser_active_state_manager/browser_active_state_manager.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params_utils.h"
+#include "chrome/browser/ui/singleton_tabs.h"
 #include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
@@ -206,6 +211,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/chrome_constants.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
@@ -1034,9 +1040,20 @@ static void AraratInstallAppFocusNotifications() {
 
 static ARWindowHost* AraratActiveHostFor(content::WebContents* source);
 static void AraratInstallPeekRouting();
+static void AraratWaitForDownloads(std::vector<base::WeakPtr<Profile>> profiles);
+static NSString* g_opening_quit_command;
+static NSString* g_attempted_quit_command;
 
 void AraratInstallWindowFactory() {
   AraratInstallPeekRouting();
+  g_ararat_wait_for_downloads = &AraratWaitForDownloads;
+  g_ararat_quit_url = [](base::OnceClosure quit) {
+    if (!g_opening_quit_command) return quit;
+    return base::BindOnce([](NSString* command, base::OnceClosure attempt) {
+      base::AutoReset<NSString*> scope(&g_attempted_quit_command, command);
+      std::move(attempt).Run();
+    }, g_opening_quit_command, std::move(quit));
+  };
   g_ararat_page_translation = [](content::WebContents* source, std::u16string& title) -> base::OnceClosure {
     ARWindowHost* host = AraratActiveHostFor(source);
     id<ARWindowHostDelegate> delegate = host.delegate;
@@ -4748,6 +4765,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     return YES;
   }
   content::WebContents* contents = nullptr;
+  base::AutoReset<NSString*> quit_command(&g_opening_quit_command,
+      parsed_url == GURL(chrome::kChromeUIQuitURL) ? commandId : nil);
   if (external) {
     NavigateParams params(target, parsed_url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
     params.disposition = WindowOpenDisposition::kNewForegroundTab;
@@ -6238,6 +6257,112 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
 @end
 
+static ARTab* QuitCommandTab(NSString* command) {
+  if (!command) return nil;
+  for (ARWindowHost* host in ReportingHosts().allObjects) {
+    if (![host canReportWorkspace]) continue;
+    for (ARTab* tab in host.tabs) {
+      if (![tab.liveId isEqualToString:command]) continue;
+      auto* contents = tab.contents;
+      const GURL& url = contents->GetVisibleURL();
+      if ((url.is_empty() && contents->GetController().IsInitialNavigation()) ||
+          url == url::kAboutBlankURL || url == chrome::ChromeUINewTabURLAsGURL() ||
+          search::IsInstantNTP(contents)) return tab;
+      if (contents->GetLastCommittedURL().is_valid()) {
+        [host noteNavigationForTab:tab];
+        [host emitCause:@"Engine"];
+      }
+      return nil;
+    }
+  }
+  return nil;
+}
+
+static void DiscardQuitTab(ARTab* tab) {
+  ARWindowHost* host = tab.ownerHost;
+  if ([host canReportWorkspace] && [host.delegate respondsToSelector:@selector(windowHost:discardQuitTab:)])
+    [host.delegate windowHost:host discardQuitTab:tab];
+}
+
+static ARWindowHost* WaitHost(BrowserWindowInterface* browser) {
+  if (!browser || browser->IsDeleteScheduled()) return nil;
+  auto name = browser->GetProfile()->GetPath().BaseName().value();
+  for (ARWindowHost* host in ReportingHosts().allObjects) {
+    auto* window = host.hostCore->windowForProfile(name);
+    if (window && window->browser() == browser && [host canReportWorkspace]) return host;
+  }
+  return nil;
+}
+
+static void ShowWaitDownloads(Profile* profile, ARTab* quit, bool retry) {
+  auto* browsers = ProfileBrowserCollection::GetForProfile(profile);
+  auto* last = browsers->GetLastActiveBrowser();
+  auto* first = quit ? browsers->FindBrowserWithTab(quit.contents) : last;
+  bool found = false;
+  ARWindowHost* target = nil;
+  auto visit = [&](BrowserWindowInterface* browser) {
+    if (browser->GetProfile() != profile || browser->IsDeleteScheduled()) return true;
+    auto params = GetSingletonTabNavigateParams(browser, GURL(chrome::kChromeUIDownloadsURL));
+    int index = GetIndexOfExistingTabMatchingURL(browser, params);
+    if (index < 0) return true;
+    ARWindowHost* host = WaitHost(browser);
+    if (!host) return true;
+    found = true;
+    auto* contents = browser->GetTabStripModel()->GetWebContentsAt(index);
+    for (ARTab* tab in host.tabs) {
+      if (tab.contents != contents || ![host.delegate respondsToSelector:@selector(windowHost:revealTab:)] ||
+          ![host.delegate windowHost:host revealTab:tab]) continue;
+      chrome::ShowDownloads(browser);
+      target = host;
+      return false;
+    }
+    return true;
+  };
+  if (!first || visit(first)) {
+    browsers->ForEach([&](BrowserWindowInterface* browser) {
+      return browser == first || visit(browser);
+    }, BrowserCollection::Order::kActivation);
+  }
+  if (target) {
+    DiscardQuitTab(quit);
+    if ([target canReportWorkspace]) {
+      if (target.window.miniaturized) [target.window deminiaturize:nil];
+      [target.window makeKeyAndOrderFront:nil];
+    }
+  } else if (found && !retry) {
+    auto weak = profile->GetWeakPtr();
+    NSString* command = quit.liveId;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+      if (!weak || browser_shutdown::IsTryingToQuit()) return;
+      ShowWaitDownloads(weak.get(), QuitCommandTab(command), true);
+    }));
+  } else if (found) {
+    NSLog(@"ararat: could not select the existing Downloads tab after quit cancellation");
+    DiscardQuitTab(quit);
+  } else if (quit.contents && [quit.ownerHost canReportWorkspace]) {
+    content::NavigationController::LoadURLParams params{GURL(chrome::kChromeUIDownloadsURL)};
+    params.transition_type = ui::PAGE_TRANSITION_AUTO_BOOKMARK;
+    quit.contents->GetController().LoadURLWithParams(params);
+  } else if (WaitHost(last)) {
+    chrome::ShowDownloads(last);
+  }
+}
+
+static void AraratWaitForDownloads(std::vector<base::WeakPtr<Profile>> profiles) {
+  NSString* command = g_attempted_quit_command;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+    if (browser_shutdown::IsTryingToQuit()) return;
+    ARTab* quit = QuitCommandTab(command);
+    for (const auto& profile : profiles) {
+      if (!profile) continue;
+      bool source = quit.contents && quit.contents->GetBrowserContext() == profile.get();
+      ShowWaitDownloads(profile.get(), source ? quit : nil, false);
+      if (source) quit = nil;
+    }
+    DiscardQuitTab(quit);
+  }));
+}
+
 static ARWindowHost* AraratActiveHostFor(content::WebContents* source) {
   if (!source) return nil;
   for (auto* core : AraratHosts()) {
@@ -6298,8 +6423,9 @@ void AraratRevealPictureInPictureTab(content::WebContents* opener) {
   for (ARWindowHost* host in ReportingHosts().allObjects) {
     for (ARTab* tab in host.tabs) {
       if (tab.contents != opener) continue;
-      if ([host.delegate respondsToSelector:@selector(windowHost:revealPictureInPictureTab:)])
-        [host.delegate windowHost:host revealPictureInPictureTab:tab];
+      if ([host.delegate respondsToSelector:@selector(windowHost:revealTab:)] &&
+          [host.delegate windowHost:host revealTab:tab])
+        [tab focus];
       return;
     }
   }

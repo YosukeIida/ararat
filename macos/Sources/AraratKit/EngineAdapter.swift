@@ -1277,8 +1277,27 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         MainActor.assumeIsolated { onWindowFullscreenChanged?(fullscreen) }
     }
 
-    public func windowHost(_ host: any ARWindowHostAPI, revealPictureInPictureTab tab: any ARTabAPI) {
-        guard !selectionClosed, !host.isClosing(), let item = tab.itemId else { return }
+    public func windowHost(_ host: any ARWindowHostAPI, discardQuitTab tab: any ARTabAPI) {
+        guard !selectionClosed, !host.isClosing(), !host.isClosingAll(), let item = tab.itemId else { return }
+        let live = tab.liveId
+        do {
+            let command: LiveCommand? = try queue.sync {
+                guard let store, store.liveTab(item: item) == live else { return nil }
+                let command = try store.liveClose(item: item)
+                if !isPrivate {
+                    do { _ = try store.deleteArchiveItem(windowId: windowID, id: item) }
+                    catch { report(error) }
+                    session.drainHistoryPurges()
+                }
+                return command
+            }
+            guard let command else { return }
+            tab.close(withCommandId: command.id)
+        } catch { report(error) }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, revealTab tab: any ARTabAPI) -> Bool {
+        guard !selectionClosed, !host.isClosing(), !host.isClosingAll(), let item = tab.itemId else { return false }
         let live = tab.liveId
         do {
             let snapshot: WorkspaceSnapshot? = try queue.sync {
@@ -1287,11 +1306,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 return try store.showSpaceSelectingTab(windowId: windowID, spaceId: space, itemId: item)
             }
             guard let snapshot, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
-                  host.setProfileDirectory(space.profileName) else { return }
+                  host.setProfileDirectory(space.profileName) else { return false }
             invalidateSelection()
             MainActor.assumeIsolated { deliverIfCurrent(snapshot) }
-            tab.focus()
-        } catch { report(error) }
+            return true
+        } catch { report(error); return false }
     }
 
     public func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {

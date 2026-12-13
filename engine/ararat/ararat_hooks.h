@@ -10,12 +10,15 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 #include "base/functional/callback.h"
+#include "base/memory/weak_ptr.h"
 #include "components/permissions/permission_prompt.h"
 
 namespace content { class WebContents; }
 namespace content { class NavigationThrottleRegistry; }
 class GURL;
+extern base::OnceClosure (*g_ararat_quit_url)(base::OnceClosure);
 extern bool (*g_ararat_adopt_link_peek)(content::WebContents*, const GURL&,
                                       std::unique_ptr<content::WebContents>&);
 extern base::OnceClosure (*g_ararat_page_translation)(content::WebContents*, std::u16string&);
@@ -46,6 +49,7 @@ class BrowserWindowInterface;
 extern bool (*g_ararat_quit_confirmation)(bool powering_off, bool shortcut,
                                            bool is_repeat, void (^continue_quit)(void));
 extern bool (*g_ararat_reopen)(bool has_visible_windows);
+extern void (*g_ararat_wait_for_downloads)(std::vector<base::WeakPtr<Profile>>);
 extern NSMenu* (*g_ararat_dock_menu)();
 extern void (*g_ararat_open_urls)(NSArray* urls, Profile* profile);
 extern BrowserWindowInterface* (*g_ararat_shown_browser)(NSWindow*, bool*);

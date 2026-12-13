@@ -1034,7 +1034,7 @@ a real quit still rolls back on quit cancellation.
    then open a window, use it and retry quit after closing the app window.
    Record unavailable entry points as unverified.
 
-### Run three isolated cancellation checks
+### Run five isolated cancellation checks
 
 Use a disposable VM with an English desktop, jq, the login user's normal TMPDIR
 and a signed ~/Ararat.app built with the updated Swift and the same engine.
@@ -1048,7 +1048,7 @@ app="$HOME/Ararat.app/Contents/MacOS/Ararat"
 run=$(mktemp -d "${TMPDIR%/}/closingall.XXXXXX")
 echo "$run"
 failed=0
-for mode in command recovery overlap; do
+for mode in command reusespace reusewindow recovery overlap; do
   d="$run/$mode"
   mkdir -p "$d/home"
   CFFIXED_USER_HOME="$d/home" "$app" --ararat-screen=downloads \
@@ -1063,7 +1063,7 @@ done
 test "$failed" = 0
 ```
 
-Each process must exit 0 and jq must print true. In command and recovery,
+Each process must exit 0 and jq must print true. In every case except overlap,
 A and B each start one loopback download in the same profile. Both remain
 paused and blocking after Continue Downloading. Expect [true,false] in
 wait_A.events and wait_B.events with trying_to_quit, closing_all and closing
@@ -1072,12 +1072,32 @@ quit_downloads_cancelled from this PID between dispatch and cleanup. Missing
 logs fail the check. On success both downloads are cancelled before teardown.
 
 - `command` commits chrome://quit in the new-tab command bar. After Continue
-  Downloading, expect one additional chrome://downloads row, all original IDs
+  Downloading, expect one additional chrome://downloads row, all original IDs and URLs
   and zero quit rows. Both windows together must have exactly one Downloads
   tab. A must select that item in storage and on screen. Every native tab
   must match a stored item, live ID and owner. Reject empty URLs and quit
   tabs. Existing unloaded rows need no live tab.
-  The current product can fail even when `quit_reached` is true.
+  At `tabs_modal`, A must select the only added row. Its stored URL is
+  chrome://quit and its item and live ID must match a native tab in A.
+  The stored owner and native URL can still be empty.
+  At `tabs_3s`, A must select Downloads with that same item and live ID.
+  The original core rows must be unchanged. B must keep its original
+  selection and active tab in `default`.
+  Check `command_issue` for `missing modal quit tab`, `command item changed`
+  or `command live changed` even if `quit_reached` is true.
+- `reusespace` and `reusewindow` run the same command in A. The fixture first
+  opens Downloads in space `closing-downloads` in A or B, respectively.
+  Both windows return to their ordinary tabs in `default` before quit.
+  Expect `reuse_ready` and `reuse_owner_preserved` to be true. At three seconds
+  the original owner must be frontmost and key, showing that space with
+  `reuse_item` selected and active. Check `tabs_3s_reuse` for matching
+  `space` and `stored_space`, two Default profiles and `focus_ok` true.
+  Ownership is checked at the five sample times only. At three seconds
+  `other_ok` must be true. The other window (B for `reusespace`, A for
+  `reusewindow`) must show `default`. Its stored selection, snapshot selection
+  and active tab must all point to its original ordinary tab.
+  The three live tabs must retain their IDs, owners and URLs. Unloaded rows
+  stay unloaded. No row may appear or disappear.
 - `recovery` uses checkNavigate with current to call Chromium's Navigate. The
   tab count and IDs must stay unchanged with zero quit rows. Both windows open
   another tab and reselect the original, checking live and persisted selection.
@@ -1094,7 +1114,7 @@ logs fail the check. On success both downloads are cancelled before teardown.
   transfer the same live tab (source_live equals transferred_live) to A and
   leave only A's window record.
 
-The command check records actual URLs. Use only the isolated profiles above.
+The command and reuse checks record actual URLs. Use only the isolated profiles above.
 Compare `tabs_baseline`, `tabs_modal` (before clicking), `tabs_immediate`,
 `tabs_1s` and `tabs_3s` by monotonic time `at`. The last two samples start
 one and three seconds after the click begins. Both require `continued_at > 0`.

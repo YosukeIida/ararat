@@ -9,7 +9,26 @@ struct QuitEvidence {
 
     static func commandRows(_ before: [String: String], _ after: [String: String]) -> Bool {
         let ordinary = after.filter { category($0.value) != "downloads" }
-        return ordinary.keys == before.keys && after.count == before.count + 1 && !after.values.contains(where: isQuit)
+        return ordinary == before && after.count == before.count + 1 && !after.values.contains(where: isQuit)
+    }
+
+    static func modalQuit(added: [String], selected: String, core: [String: [String: String]],
+                          strips: [String: [[String: String]]], window: String) -> (item: String, live: String)? {
+        guard !selected.isEmpty, added == [selected], core[selected]?["category"] == "quit",
+              let live = core[selected]?["live"], !live.isEmpty,
+              binding(item: selected, live: live, owner: window, strips: strips) == "matched" else { return nil }
+        return (selected, live)
+    }
+
+    static func commandIssue(_ modal: (item: String, live: String)?, selected: String, live: String?) -> String? {
+        guard let modal else { return "missing modal quit tab" }
+        guard selected == modal.item else { return "command item changed" }
+        guard live == modal.live else { return "command live changed" }
+        return nil
+    }
+
+    static func ordinaryTab(_ item: String, selected: String, active: String, snapshot: String?, space: String?) -> Bool {
+        selected == item && active == item && snapshot == item && space == "default"
     }
 
     static func commandNative(_ strips: [String: [[String: String]]], core: [String: [String: String]],
@@ -23,6 +42,18 @@ struct QuitEvidence {
         return tabs.allSatisfy { tab in
             guard let id = tab["item"], !id.isEmpty, core[id]?["binding"] == "matched" else { return false }
             return tab["category"] != "quit" && tab["category"] != "empty"
+        }
+    }
+
+    static func reuseNative(_ strips: [String: [[String: String]]], core: [String: [String: String]],
+                            expected: [String: [String: String]], item: String, window: String) -> Bool {
+        guard core == expected, core[item]?["category"] == "downloads", core[item]?["owner"] == window,
+              core[item]?["binding"] == "matched", strips.values.joined().count == 3,
+              strips.values.joined().filter({ $0["category"] == "downloads" }).count == 1,
+              core.values.allSatisfy({ $0["binding"] == "matched" || $0["binding"] == "unmapped" }) else { return false }
+        return strips.values.joined().allSatisfy { tab in
+            guard let id = tab["item"], !id.isEmpty, let url = tab["url"], !url.isEmpty else { return false }
+            return core[id]?["binding"] == "matched" && core[id]?["url"] == url
         }
     }
 
@@ -122,7 +153,7 @@ struct QuitEvidence {
 final class ClosingAllCheck {
     enum Phase: Int {
         case start, seed, windows, pause, ready, query, commit, wait, selection, selected, retry, cleanup
-        case retryQuery, retryCommit, armed, firstDialog, bothClosing, secondDialog, closed, teardown
+        case retryQuery, retryCommit, armed, firstDialog, bothClosing, secondDialog, closed, teardown, openDownloads
     }
 
     let scenario: String
@@ -180,6 +211,11 @@ final class ClosingAllCheck {
     var seed = ""
     var childItem = ""
     var childLive = ""
+    private let otherSpace = "closing-downloads"
+    private var reuseItem = ""
+    private var reuseLive = ""
+    private var baselineCore = [String: [String: String]]()
+    private var modalQuit: (item: String, live: String)?
     var firstAlert: NSWindow?
     var secondAlert: NSWindow?
 
@@ -373,10 +409,12 @@ final class ClosingAllCheck {
             }
             return state
         }
+        let reuse = scenario == "reusespace" || scenario == "reusewindow"
+        let command = scenario == "command" || reuse
         let overlap = scenario == "overlap"
         do {
             if phase == .start {
-                guard ["command", "recovery", "overlap"].contains(scenario) else { fail("unknown case"); return }
+                guard command || overlap || scenario == "recovery" else { fail("unknown case"); return }
                 guard a.window().isKeyWindow else {
                     NSApp.activate(ignoringOtherApps: true)
                     a.window().makeKeyAndOrderFront(nil)
@@ -444,6 +482,8 @@ final class ClosingAllCheck {
             }
             guard let child = root.children.first, let b = child.host else { fail("missing B"); return }
             let hosts = [a, b]
+            let target = scenario == "reusewindow" ? child : root
+            let targetHost = scenario == "reusewindow" ? b : a
             func observe(_ stage: String, rows: [[String]], urls: [String: String]) {
                 let strips = [root.windowID: strip(a), child.windowID: strip(b)]
                 let nativeOnly = strips.values.joined().filter { urls[$0["item"] ?? ""] == nil }
@@ -459,19 +499,74 @@ final class ClosingAllCheck {
                 }
                 let selected = checkWindowSelection(rows, windowID: root.windowID) ?? ""
                 let active = a.activeItemId() ?? ""
-                if stage == "tabs_3s" {
+                let selectedB = checkWindowSelection(rows, windowID: child.windowID) ?? ""
+                let activeB = b.activeItemId() ?? ""
+                let added = urls.keys.filter { self.initial[$0] == nil }.sorted()
+                let baseline = stage == "tabs_baseline"
+                if baseline { self.baselineCore = core }
+                let ordinaryB = QuitEvidence.ordinaryTab(self.childItem, selected: selectedB, active: activeB,
+                    snapshot: child.snapshot.selectedId, space: child.snapshot.shownSpaceId)
+                if reuse {
+                    let ordinaryA = QuitEvidence.ordinaryTab(self.seed, selected: selected, active: active,
+                        snapshot: root.snapshot.selectedId, space: root.snapshot.shownSpaceId)
+                    let otherOK = scenario == "reusewindow" ? ordinaryA : ordinaryB
+                    let window = target.windowID
+                    let snapshot = target.snapshot
+                    let space = snapshot.spaces.first { $0.id == self.otherSpace }
+                    let front = NSApp.orderedWindows.first { $0 === a.window() || $0 === b.window() }
+                    let expectedFront = baseline ? a.window() : targetHost.window()
+                    let focus = NSApp.isActive && front === expectedFront && NSApp.keyWindow === expectedFront
+                    let profiles = hosts.map { $0.profileDirectory() }
+                    let sameProfile = profiles == ["Default", "Default"] && space?.profileName == "Default"
+                    let selection = checkWindowSelection(rows, windowID: window) ?? ""
+                    let shown = snapshot.shownSpaceId ?? ""
+                    let storedSpace = session.queue.sync { session.store?.snapshot(windowId: window).shownSpaceId }
+                    let present = space?.today.contains { $0.id == self.reuseItem } == true
+                    let ownerOK = core[self.reuseItem]?["owner"] == window && core[self.reuseItem]?["live"] == self.reuseLive
+                        && core[self.reuseItem]?["binding"] == "matched"
+                    self.values[stage + "_reuse"] = [
+                        "profiles": profiles, "space": shown, "stored_space": storedSpace ?? "",
+                        "in_other_space": present, "owner_ok": ownerOK, "other_ok": otherOK,
+                        "snapshot_selected": snapshot.selectedId ?? "", "front": front?.windowNumber ?? -1,
+                        "key": NSApp.keyWindow?.windowNumber ?? -1, "focus_ok": focus
+                    ] as [String: Any]
+                    if baseline || stage == "tabs_3s" {
+                        let native = ownerOK && QuitEvidence.reuseNative(strips, core: core, expected: self.baselineCore,
+                            item: self.reuseItem, window: window)
+                        let valid = focus && sameProfile && present && storedSpace == shown && root.children.count == 1 &&
+                            kept() == [root.windowID, child.windowID].sorted()
+                        if baseline {
+                            self.values["reuse_ready"] = valid && native && self.seed != self.reuseItem &&
+                                self.childItem != self.reuseItem && core[self.seed]?["category"] == "blank" &&
+                                core[self.childItem]?["category"] == "child" && ordinaryA && ordinaryB
+                        } else {
+                            self.values["tab_records_ok"] = self.initial == urls && selection == self.reuseItem &&
+                                (scenario == "reusewindow" ? selected == self.seed : selectedB == self.childItem)
+                            self.values["native_ok"] = valid && native && otherOK && self.values["reuse_owner_preserved"] as? Bool == true &&
+                                shown == self.otherSpace &&
+                                snapshot.selectedId == self.reuseItem && targetHost.activeItemId() == self.reuseItem
+                        }
+                    }
+                    if baseline { self.values["reuse_owner_preserved"] = ownerOK }
+                    if !ownerOK { self.values["reuse_owner_preserved"] = false }
+                } else if stage == "tabs_modal" {
+                    self.modalQuit = QuitEvidence.modalQuit(added: added, selected: selected, core: core,
+                        strips: strips, window: root.windowID)
+                } else if stage == "tabs_3s" {
+                    let issue = QuitEvidence.commandIssue(self.modalQuit, selected: selected, live: core[selected]?["live"])
+                    self.values["command_issue"] = issue
                     self.values["tab_records_ok"] = QuitEvidence.commandRows(self.initial, urls)
-                        && urls[selected].map(QuitEvidence.category) == "downloads"
-                    self.values["native_ok"] = QuitEvidence.commandNative(strips, core: core,
+                        && urls[selected].map(QuitEvidence.category) == "downloads" && selected == self.modalQuit?.item
+                    self.values["native_ok"] = issue == nil && ordinaryB &&
+                        core.filter { $0.key != selected } == self.baselineCore &&
+                        QuitEvidence.commandNative(strips, core: core,
                         window: root.windowID, selected: selected, active: active)
                 }
                 self.values[stage] = [
                     "at": ProcessInfo.processInfo.systemUptime, "core": core, "native": strips,
                     "native_only": nativeOnly.map { $0["live"] ?? "" },
-                    "active_A": active, "active_B": b.activeItemId() ?? "",
-                    "selected_A": selected,
-                    "selected_B": checkWindowSelection(rows, windowID: child.windowID) ?? "",
-                    "added": urls.keys.filter { self.initial[$0] == nil }.sorted(),
+                    "active_A": active, "active_B": activeB,
+                    "selected_A": selected, "selected_B": selectedB, "added": added,
                     "removed": self.initial.keys.filter { urls[$0] == nil }.sorted()
                 ] as [String: Any]
             }
@@ -512,6 +607,31 @@ final class ClosingAllCheck {
                 }
                 guard paused() else { progress("paused \(downloads.count)/2 blocking \(a.checkInProgressDownloadCount())"); return }
                 values["downloads"] = downloads
+                if reuse {
+                    guard let next = try session.queue.sync(execute: {
+                        try session.store?.createSpace(windowId: target.windowID, name: "Downloads", spaceId: otherSpace)
+                    }) else { fail("create Downloads space"); return }
+                    target.show(next)
+                    target.adapter?.openCommandURL("chrome://downloads/", expectedSpace: otherSpace, profile: "Default")
+                    phase = .openDownloads
+                    return
+                }
+                a.window().makeKeyAndOrderFront(nil)
+                phase = .ready
+            case .openDownloads:
+                guard let tab = active(targetHost), let item = tab.itemId, QuitEvidence.category(tab.url) == "downloads",
+                      target.snapshot.shownSpaceId == otherSpace, target.snapshot.selectedId == item,
+                      targetHost.profileDirectory() == "Default" else { progress("committed Downloads in other space"); return }
+                reuseItem = item
+                reuseLive = tab.liveId
+                values["reuse_item"] = item
+                values["reuse_live"] = reuseLive
+                values["reuse_window"] = target.windowID
+                let original = target === root ? seed : childItem
+                guard let next = try session.queue.sync(execute: {
+                    try session.store?.showSpaceSelectingTab(windowId: target.windowID, spaceId: "default", itemId: original)
+                }) else { fail("restore ordinary tab"); return }
+                target.showAndSelect(.success(next))
                 a.window().makeKeyAndOrderFront(nil)
                 phase = .ready
             case .ready:
@@ -531,10 +651,11 @@ final class ClosingAllCheck {
                 guard urls[seed] != nil, urls[childItem] != nil else { progress("persisted A and B tabs"); return }
                 initial = urls
                 observe("tabs_baseline", rows: rows, urls: urls)
+                if reuse, values["reuse_ready"] as? Bool != true { progress("reuse baseline"); return }
                 values["tabs_before"] = urls.count
                 guard paused(), !urls.values.contains(where: QuitEvidence.isQuit),
                       record("before", hosts, expected: [], closing: [false, false]) else { fail("baseline"); return }
-                if scenario == "command" {
+                if command {
                     root.openCommandBar(.newTab)
                     phase = .query
                 } else {
@@ -566,7 +687,7 @@ final class ClosingAllCheck {
                 }
                 let validState = restored && paused()
                 if !retry { values["quit_reached"] = logged && validState }
-                if !retry, scenario != "command" || values["tabs_3s"] == nil {
+                if !retry, !command || values["tabs_3s"] == nil {
                     guard let rows = root.captureCheckRows() else { progress("read after Wait"); return }
                     guard let urls = QuitEvidence.tabURLs(rows) else { fail("invalid item after Wait"); return }
                     let quit = urls.filter { QuitEvidence.isQuit($0.value) }
@@ -574,10 +695,10 @@ final class ClosingAllCheck {
                     if values["tabs_immediate"] == nil {
                         observe("tabs_immediate", rows: rows, urls: urls)
                     }
-                    if scenario == "command", QuitEvidence.sampleDue(1, continuedAt: continuedAt, now: entered), values["tabs_1s"] == nil {
+                    if command, QuitEvidence.sampleDue(1, continuedAt: continuedAt, now: entered), values["tabs_1s"] == nil {
                         observe("tabs_1s", rows: rows, urls: urls)
                     }
-                    if scenario == "command", QuitEvidence.sampleDue(3, continuedAt: continuedAt, now: entered), values["tabs_3s"] == nil {
+                    if command, QuitEvidence.sampleDue(3, continuedAt: continuedAt, now: entered), values["tabs_3s"] == nil {
                         observe("tabs_3s", rows: rows, urls: urls)
                     }
                     let selected = checkWindowSelection(rows, windowID: root.windowID) ?? ""
@@ -600,10 +721,11 @@ final class ClosingAllCheck {
                     if lines.count >= count { fail("lifecycle order") }
                     return
                 }
-                if scenario == "command", values["tabs_3s"] == nil { progress("observe command tabs"); return }
+                if command, values["tabs_3s"] == nil { progress("observe command tabs"); return }
+                if let issue = values["command_issue"] as? String { fail(issue); return }
                 guard values["tab_records_ok"] as? Bool == true else { fail("tab records"); return }
-                if scenario == "command", values["native_ok"] as? Bool != true { fail("native tabs"); return }
-                if retry || scenario == "command" {
+                if command, values["native_ok"] as? Bool != true { fail("native tabs"); return }
+                if retry || command {
                     phase = .cleanup
                     for id in downloads where !a.performDownloadAction("cancel", identifier: id) { fail("cancel"); return }
                 } else {
@@ -650,7 +772,7 @@ final class ClosingAllCheck {
                 guard hosts.allSatisfy({ $0.checkInProgressDownloadCount() == 0 }),
                       downloads.allSatisfy({ id in items.contains { $0["id"] as? String == id && $0["state"] as? Int == 2 } }) else { progress("cancelled downloads"); return }
                 values["cancelled"] = downloads
-                if scenario == "command" { root.finishBrowserCheck(ok: true, values: result); return }
+                if command { root.finishBrowserCheck(ok: true, values: result); return }
                 perform(.closed) { b.close() }
             case .armed:
                 guard active(a)?.checkHasBeforeUnload() == true, active(b)?.checkHasBeforeUnload() == true,
