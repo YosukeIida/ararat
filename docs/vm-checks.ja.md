@@ -665,6 +665,56 @@ Mac 側は先行通知の有無をコントローラに伝え，コントロー�
    許可した場合はプロセスと空のホストが残るかを記録し，新しい窓を開いて操作する．アプリの窓を閉じてから終了を再試行する．
    利用できなかった入口は未検証として記録する．
 
+### Chrome Appの窓を表示したまま終了を承認する
+
+使い捨てVMのロックを解除し，`screen-quit-emptyhost+oslog`を実行する．
+`engine/ararat/test_extensions/keep`を`$HOME/fixtures/test_extensions/keep`に置く．
+一時ホーム，未作成のプロファイルとDB，モックキーチェーンを使い，
+`--ararat-screen=quit --ararat-empty-host-check --load-extension="$HOME/fixtures/test_extensions/keep"`を指定する．
+起動前にOSLogの収集を開始し，105秒でタイムアウトした場合も標準出力，標準エラー，OSLogを残す．
+
+別の一時ディレクトリで`screen-quit-emptyhost-allempty+oslog`も実行する．
+同じ引数に`--ararat-empty-host-variant=all-empty`を1つ追加する．
+この検査ではAをキーウィンドウにして両窓の選択処理が終わるのを待ち，AとBの読み込み済みのタブを閉じる．
+Aがキーウィンドウで，両窓が空で選択の予約がなく，全プロファイルのBrowser数が0の状態が1秒続くと⌘Qを送る．
+Aが再びキーウィンドウになると再読込を予約する場合がある．Aがキーウィンドウでなくなるか，選択の予約を検出すると，待ち時間を計り直す．
+`emptying_state`と`cmd_q`で各窓の`pending`を確認する．
+待機中に検査がAを前面に戻すことはない．最初の`discard`に含まれないlive IDが待機中に現れると，Browser数が0の時点を観測できなくても`reload_raced`で失敗する．
+Browser数が0になってから終了を承認するまでにBrowserが再び現れた場合も`reload_raced`で失敗する．
+確認パネルが閉じる際にもAがキーウィンドウに戻りうる．標準エラー出力の`select-origin`，`select cancel before dispatch`，`open-result`を照合する．取り消された予約だけではBrowserが再び現れたとは判断できない．
+`cmd_q`と`accepted`で`browsers=0`であることを確認する．
+`cmd_q.candidates`にはタブを閉じた後に残ったTodayの行のIDを記録する．新しい窓Cで選ぶ`select.item`がこの中にあることを確認する．
+
+両検査とも，`.out`の`cmd_q.hosts`と`select.hosts`，`selection.hosts`を比較する．
+各窓について窓ID，Browserの有無，タブのlive IDと項目ID，選択中とアクティブな項目，キーウィンドウかどうか，終了処理の状態を記録する．
+Cの`item`，`liveTab`，`liveWindow`，`storeSelected`を各窓のタブと照合し，ストアが閉じた窓を参照しているか調べる．
+
+両窓を空にする検査では，`emptying.hosts`に初期状態，`discard`に各タブの閉鎖要求を記録する．
+検査が窓の状態やBrowser数の変化を検出すると`emptying_state`を出力する．数が同じでもlive IDが変われば別のタブである．
+時刻，窓ID，コマンドIDを`.err`の`ararat-trace: empty-host`と照合する．
+`transaction-selection`のコマンドと`close-successor open`，`select-origin`，`execute`を比較してタブを開いた処理を特定する．診断結果は合否判定に使わない．
+
+Araratを前面に置く．両検査とも通常窓A，Bと「Ararat Keep 158」を表示して⌘Qを送る．
+`cmd_q`と`accepted`で`normal`が同じ2枚のIDを含み，`keep=true`であることを確認する．
+`accepted`のepochより後に，同じPIDのOSLog（`net.iodine2.ararat`，`lifecycle`）に`quit_with_apps_close_browsers`が必要である．
+起動コマンドが先に終了しても，承認の3秒後と30秒後に外部からPID，開始時刻，状態，実行ファイルを照合し，同じプロセスの生存を確認する．
+両方の`sample`で`timely=true`，`keep=true`，`normal=[]`を確認する．欠測や遅延があればその時点の表示は未確認とする．
+
+両窓を空にする検査では，観測後またはエンジン終了時に同じプロセスのlifecycleを読む．
+対象の分岐を確認できれば`branch_reached`，別の結果を示す`quit_termination_accepted`か`quit_downloads_cancelled`を確認できれば`branch_not_reached`を記録する．
+欠測，矛盾，読み出し失敗は`branch_unverified`となる．エンジン終了だけでは分岐を判定できない．外部ログとも照合し，外部の証拠がなければ未確認とする．
+
+検査は両時点の観測後にSQLiteから窓のIDを読む．読み出す前に毎回ストアをフラッシュする．
+`kept_after_quit`にはA，Bだけが残る．検査は⌘NのkeyDownをアプリ内で合成し，`NSApp.mainMenu.performKeyEquivalent`に渡す．
+`cmd_n.app_active`を読み，`handled=true`で別のIDの窓Cがキーウィンドウになることを確認する．メニューが処理を受け付けても窓の準備が間に合わなければ`new_window_timeout`になる．
+検査はCのサイドバーで別のタブを選び，⌘TのkeyDownを合成して`NSApp.sendEvent`に渡す．どちらもHIDへの送信は行わない．
+指定したページが表示されて`selection.responded=true`となり，新規タブのバーが開いて`command.responded=true`かつ`key=true`となることを確認する．URLは確定しない．
+`kept_with_new_window`にはA，B，Cがあり，Cを個別に閉じた後の`kept_after_close`にはA，Bだけが残る．
+
+合格には`complete`，`ok=true`，終了コード0と上記の外部記録が必要である．
+準備開始から35秒後に通常窓2枚が準備できてKeepだけがなければ終了コード3（`keep_missing`），検査失敗は1となる．
+最後の段階と理由を読み，検査環境の問題と製品の不具合を区別する．「留まる」と再終了は別に検査する．
+
 ### 終了の取消と個別閉鎖を5回の起動で検査する
 
 使い捨て VM の英語のデスクトップで，ログイン中のユーザーとして次のコマンドを実行する．

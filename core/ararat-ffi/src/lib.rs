@@ -1500,6 +1500,10 @@ impl WorkspaceStore {
         self.live.lock().unwrap().live_tab(&item)
     }
 
+    pub fn live_release_window(&self, window_id: String) {
+        self.live.lock().unwrap().release_window(&window_id);
+    }
+
     pub fn live_window(&self, item: String) -> Option<String> {
         self.live.lock().unwrap().live_window(&item)
     }

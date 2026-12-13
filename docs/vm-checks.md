@@ -1067,6 +1067,83 @@ a real quit still rolls back on quit cancellation.
    then open a window, use it and retry quit after closing the app window.
    Record unavailable entry points as unverified.
 
+### Observe Quit with a visible Chrome App
+
+Run `screen-quit-emptyhost+oslog` on an unlocked disposable VM. Stage
+`engine/ararat/test_extensions/keep` at `$HOME/fixtures/test_extensions/keep`.
+Use the usual fresh temporary home, nonexistent profile and database, mock
+keychain and `--ararat-screen=quit --ararat-empty-host-check
+--load-extension="$HOME/fixtures/test_extensions/keep"`. Start OSLog capture
+before launch. Keep stdout, stderr and the log even on timeout (105 s).
+
+Run `screen-quit-emptyhost-allempty+oslog` separately with fresh paths.
+It adds `--ararat-empty-host-variant=all-empty` once to the same arguments.
+It makes A key and waits for both selections to finish before closing
+the live tabs of A and B. Before sending ⌘Q it requires one continuous
+second with A key, both hosts empty, no pending selection in either host
+and zero Browsers across all profiles. Regaining key status can request
+a reload, so losing key status or observing a pending selection restarts
+the wait. Check `hosts[].pending` in `emptying_state` and `cmd_q`.
+The check does not bring A back to the front while waiting. It fails with
+`reload_raced` if a live ID outside the initial `discard` set appears
+while emptying, even if no sample caught the count at zero. It also fails
+with `reload_raced` if a Browser returns after zero and before or at quit
+acceptance. Dismissing the confirmation panel can make A key again.
+Compare `select-origin`, `select cancel before dispatch` and `open-result`
+in stderr. A cancelled request alone does not prove a Browser returned.
+Require `browsers=0` at `cmd_q` and `accepted`. The `cmd_q.candidates` array lists
+the remaining Today rows. Require C’s `select.item` to be one of those IDs.
+
+For both checks, compare `cmd_q.hosts` with `select.hosts` and
+`selection.hosts` in `.out`. Each host lists its window ID, Browser presence,
+tabs by live and item ID, selected and active items, key and closing flags.
+Match C’s `item`, `liveTab`, `liveWindow` and `storeSelected` against those
+tabs to see whether the store still points to a closed window.
+
+For the all-empty check, start with `emptying.hosts`. Each `discard` marks
+a request. `emptying_state` records changes observed in the hosts or Browser
+count. A new live ID indicates a different tab even if the count stays
+constant. Match timestamps, window IDs and command IDs with the
+`ararat-trace: empty-host` lines in `.err`. Compare `transaction-selection`
+commands with `close-successor open`, `select-origin` and `execute` to
+identify what opened the tab. These diagnostics do not affect the verdict.
+
+Keep Ararat active. Both checks send ⌘Q with two regular windows A and B
+and “Ararat Keep 158” visible.
+Require the same two IDs in `normal` and `keep=true` at `cmd_q` and `accepted`.
+Use the app PID and epoch from `accepted`. Require a later
+`quit_with_apps_close_browsers` event for that PID in the
+`net.iodine2.ararat` lifecycle log. At +3 and +30 s verify the same live
+process externally by PID, start time, state and executable, even if the
+launcher has exited. Both `sample` rows must have `timely=true`, `keep=true`
+and `normal=[]`. A missing or late sample leaves that observation unknown.
+
+The all-empty check also reads the current process’s lifecycle log after
+the samples or on engine exit. `branch_reached` identifies the requested
+event. `branch_not_reached` requires positive evidence of another outcome,
+`quit_termination_accepted` or `quit_downloads_cancelled`. Missing, conflicting
+or unreadable entries produce `branch_unverified`. Check the external log
+even when the local read succeeds. An engine exit alone cannot identify
+the branch. If the external log lacks evidence, leave the branch unverified.
+
+After both samples the check flushes the store and reads the window IDs
+from SQLite. Require only A and B at `kept_after_quit`. The check sends a
+synthetic ⌘N keyDown to `NSApp.mainMenu.performKeyEquivalent`. Inspect
+`cmd_n.app_active` and require `handled=true` and a new key window C with
+a distinct ID. A handled shortcut can still lead to `new_window_timeout`.
+The check selects a different sidebar tab in C and sends a synthetic ⌘T
+keyDown through `NSApp.sendEvent`. Neither shortcut uses HID posting. Require
+`selection.responded=true` with the requested page presented, then
+`command.responded=true` and `key=true` for the new-tab bar. It submits no URL.
+Require A, B and C at `kept_with_new_window` and only A and B at
+`kept_after_close` after closing C individually. Each read follows a flush.
+
+Require `complete`, `ok=true`, exit 0 and the external evidence above.
+Exit 3 (`keep_missing`) means both regular windows were ready without Keep
+at the 35 s deadline. Exit 1 indicates a failed check. Read the last phase
+and any reason before attributing a failure to the product. Run Stay and
+retry separately.
+
 ### Run five isolated cancellation checks
 
 Use a disposable VM with an English desktop, jq, the login user's normal TMPDIR
