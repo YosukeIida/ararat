@@ -53,8 +53,7 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     let probe = try #require(controller.checkProbe())
     func begin(_ controller: OnboardingWindowController, choices: Set<OnboardingImportChoice>,
                workspaceOnly: Bool = false) async throws {
-        #expect(controller.checkClick("onboarding-next"))
-        #expect(controller.checkClick("onboarding-next"))
+        #expect(controller.model.stage == .whatToImport)
         try await waitFor { controller.model.canImport }
         #expect(controller.model.importChoices == choices)
         if workspaceOnly {
@@ -72,7 +71,7 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
 
     try await begin(controller, choices: Set(OnboardingImportChoice.allCases), workspaceOnly: true)
     try await waitFor { model.stage != .checkingImport }
-    #expect(model.stage == .importUnavailable("StorableSidebar.json was not found."))
+    #expect(model.stage == .importUnavailable("StorableSidebar.json was not found. Open Arc once, then try importing again."))
     #expect(probe.buttonTitle("onboarding-start-fresh") == "Start Without Import")
     #expect(runtime.snapshot.spaces == initial.spaces)
 
@@ -89,13 +88,19 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     #expect(runtime.snapshot.spaces == initial.spaces)
 
     try OnboardingFixtures.showcaseSidebar.write(to: file, atomically: true, encoding: .utf8)
+    try Data([0xff]).write(to: directory.appendingPathComponent("StorableWindows.json"))
+    try OnboardingFixtures.badKeyBindings.keyBindings.write(to: directory.appendingPathComponent("StorableKeyBindings.json"),
+                                                            atomically: true, encoding: .utf8)
     #expect(controller.checkClick("onboarding-next"))
     try await waitFor { model.stage == .defaultBrowser }
+    #expect(probe.reportLines.isEmpty)
     try "{".write(to: file, atomically: true, encoding: .utf8)
     #expect(controller.checkClick("onboarding-not-now"))
     try await waitFor { model.stage == .done && sidebar.checkDockShowsSpace("space-work") }
     #expect(model.summary?.spaces == 3)
     #expect(model.report?.missingWindows == true)
+    #expect(probe.reportLines.prefix(2) == ["StorableWindows.json: The file is not UTF-8.",
+                                            "StorableKeyBindings.json: unsupported key bindings version"])
     #expect(!model.lines.contains { $0.id.hasPrefix("history-") || $0.id.hasPrefix("passwords-") })
     #expect(runtime.snapshot.spaces.first { $0.id == "space-work" }?.profileName == "University")
     #expect(runtime.snapshot.spaces.count == initial.spaces.count + 3)
@@ -109,6 +114,7 @@ func arcImportRetryLoadsFromDiskAndPublishesIntoTheOpenSidebar() async throws {
     #expect(secondController.checkClick("onboarding-not-now"))
     try await waitFor { second.stage == .done }
     #expect(second.summary == nil)
+    #expect(!second.lines.contains { $0.text.hasPrefix("Storable") })
     let storedIDs = try session.queue.sync {
         try #require(session.store).snapshot(windowId: runtime.windowID).spaces.map(\.id)
     }

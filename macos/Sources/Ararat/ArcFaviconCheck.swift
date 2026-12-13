@@ -128,8 +128,6 @@ final class ArcFaviconCheck {
                     }
                     self.originalIcon = data
                     self.phase = .importing
-                    self.model.advance()
-                    self.model.advance()
                 }) else {
                     runtime.finishBrowserCheck(ok: false, values: ["error": "Could not seed existing favicon mapping"])
                     return

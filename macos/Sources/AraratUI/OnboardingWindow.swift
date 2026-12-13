@@ -37,7 +37,6 @@ public enum OnboardingColor {
     public static let primaryButton = NSColor(srgbRed: 0x1D / 255, green: 0x1D / 255, blue: 0x1F / 255, alpha: 1)
     public static let primaryButtonPressed = NSColor(srgbRed: 0x34 / 255, green: 0x34 / 255, blue: 0x3A / 255, alpha: 1)
     public static let danger = NSColor(srgbRed: 0xC4 / 255, green: 0x00 / 255, blue: 0x1A / 255, alpha: 1)
-    public static let warning = NSColor(srgbRed: 0xB2 / 255, green: 0x6A / 255, blue: 0x00 / 255, alpha: 1)
     public static let dotOff = NSColor(srgbRed: 0xC8 / 255, green: 0xC8 / 255, blue: 0xCE / 255, alpha: 1)
 }
 
@@ -45,7 +44,19 @@ public enum OnboardingColor {
 /// than SwiftUI so every element carries a marker identifier the VM check reads (the VM's
 /// accessibility tree is empty in process, as `SidebarChecks.swift` says).
 @MainActor
-public final class OnboardingWindowController: NSWindowController {
+public final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
+    public var onDismiss: (() -> Void)?
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard model.stage == .progress else { return true }
+        sender.orderOut(nil)
+        return false
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        onDismiss?()
+    }
+
     public let model: OnboardingModel
     private var hasOpened = false
 
@@ -63,8 +74,7 @@ public final class OnboardingWindowController: NSWindowController {
         window.contentView = content
         super.init(window: window)
         model.onChange = { [weak content] in content?.render() }
-        // The close button ends the flow the way "Start Fresh" does, so the check that walks the
-        // window sees the same end state either way.
+        window.delegate = self
         model.onFinish = { [weak self] in self?.window?.performClose(nil) }
         content.render()
     }
@@ -124,11 +134,7 @@ public final class OnboardingCheckProbe {
     public var subtitle: String { content.text("onboarding-subtitle") }
     public var summaryLine: String { content.text("onboarding-summary") }
     public var errorMessage: String { content.text("onboarding-error") }
-    public var warningMessage: String { content.text("onboarding-warning") }
     public var reportLines: [String] { content.texts(prefix: "onboarding-line-") }
-    public var sourceRows: [(id: String, text: String, later: Bool)] {
-        content.markers(prefix: "onboarding-source-").map { ($0.id, content.text($0.id), $0.id.contains("-later-")) }
-    }
     public var spaceRows: [(id: String, text: String)] {
         content.markers(prefix: "onboarding-space-").map { ($0.id, content.text($0.id)) }
     }
@@ -157,19 +163,13 @@ public final class OnboardingCheckProbe {
         return clicked
     }
 
-    /// `welcome`, `source`, `what-to-import`, `default-browser`, `progress`, `sibling-file`, `done`,
-    /// `error`: the ledger's stage names.
     public static func name(_ stage: OnboardingModel.Stage) -> String {
         switch stage {
-        case .welcome: return "welcome"
-        case .source: return "source"
         case .whatToImport: return "what-to-import"
         case .checkingImport: return "checking-import"
         case .importUnavailable: return "import-unavailable"
-        case .reviewPartialImport: return "review-partial-import"
         case .defaultBrowser: return "default-browser"
         case .progress: return "progress"
-        case .siblingFile: return "sibling-file"
         case .done: return "done"
         case .error: return "error"
         }
@@ -210,17 +210,6 @@ final class OnboardingContentView: NSView {
         var y = OnboardingMetrics.top
 
         switch model.stage {
-        case .welcome:
-            appIcon(y: &y, width: width)
-            title("Welcome to Ararat", width: width, y: &y, centered: true)
-            body("Vertical tabs, spaces and a command bar.", width: width, y: &y, centered: true)
-        case .source:
-            title("Bring your browser with you", width: width, y: &y)
-            body("Bring your workspace, history and saved passwords from Arc.", width: width, y: &y)
-            y += 16
-            let rows = sourceRows()
-            let card = card(rows: rows, x: OnboardingMetrics.margin, y: y, width: contentWidth)
-            addSubview(card)
         case .whatToImport:
             title(importTitle, width: width, y: &y)
             body("Workspace includes your spaces, tabs, favorites, looks and Air Traffic Control routes.",
@@ -268,11 +257,6 @@ final class OnboardingContentView: NSView {
                 y += 16
                 addSubview(detail(message, id: "onboarding-error", color: OnboardingColor.danger, y: y, width: contentWidth))
             }
-        case .reviewPartialImport(let message):
-            title("One Arc file couldn’t be read", width: width, y: &y)
-            body("You can still import your spaces and the rest of your Arc data.", width: width, y: &y)
-            y += 16
-            addSubview(detail(message, id: "onboarding-warning", color: OnboardingColor.warning, y: y, width: contentWidth))
         case .defaultBrowser:
             appIcon(y: &y, width: width)
             title("Make Ararat your default browser?", width: width, y: &y, centered: true)
@@ -294,11 +278,6 @@ final class OnboardingContentView: NSView {
                 let report = card(rows: model.lines.map { lineRow($0) }, x: OnboardingMetrics.margin, y: y, width: contentWidth)
                 addSubview(fitCard(report, height: footerY - y - 12))
             }
-        case .siblingFile(let message):
-            title("One file could not be read", width: width, y: &y)
-            body("The spaces came in. This file did not, so the rest of the import went on without it.", width: width, y: &y)
-            y += 16
-            addSubview(detail(message, id: "onboarding-warning", color: OnboardingColor.warning, y: y, width: contentWidth))
         case .error(let message, let mayHaveImported):
             title("The import stopped", width: width, y: &y, centered: true)
             body(mayHaveImported ? "Nothing in Arc was changed." : "Nothing was imported. Nothing in Arc was changed.",
@@ -397,16 +376,10 @@ final class OnboardingContentView: NSView {
         let action: Selector
     }
 
-    /// Back on the left, the primary action rightmost: the board's footer order.
     private func footerButtons() -> [ButtonSpec] {
         switch model.stage {
-        case .welcome:
-            return [ButtonSpec(id: "onboarding-start-fresh", title: "Start Fresh", primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
-                    ButtonSpec(id: "onboarding-next", title: "Import from Another Browser", primary: true, action: #selector(OnboardingModel.next(_:)))]
-        case .source, .whatToImport:
-            let primary = model.stage == .source ? "Continue" : "Import"
-            return [ButtonSpec(id: "onboarding-back", title: "Back", primary: false, action: #selector(OnboardingModel.back(_:))),
-                    ButtonSpec(id: "onboarding-next", title: primary, primary: true, action: #selector(OnboardingModel.next(_:)))]
+        case .whatToImport:
+            return [ButtonSpec(id: "onboarding-next", title: "Import", primary: true, action: #selector(OnboardingModel.next(_:)))]
         case .defaultBrowser:
             return [ButtonSpec(id: "onboarding-not-now", title: "Not Now", primary: false, action: #selector(OnboardingModel.notNowFromWindow(_:))),
                     ButtonSpec(id: "onboarding-set-default", title: "Set as Default", primary: true, action: #selector(OnboardingModel.setDefaultFromWindow(_:)))]
@@ -416,13 +389,8 @@ final class OnboardingContentView: NSView {
             return [ButtonSpec(id: "onboarding-copy-details", title: "Copy Details", primary: false, action: #selector(OnboardingModel.copyDetailsFromWindow(_:))),
                     ButtonSpec(id: "onboarding-start-fresh", title: model.finishWithoutImportTitle, primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
                     ButtonSpec(id: "onboarding-next", title: "Try Again", primary: true, action: #selector(OnboardingModel.next(_:)))]
-        case .reviewPartialImport:
-            return [ButtonSpec(id: "onboarding-start-fresh", title: model.finishWithoutImportTitle, primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
-                    ButtonSpec(id: "onboarding-next", title: "Import Available Data", primary: true, action: #selector(OnboardingModel.next(_:)))]
         case .done:
             return [ButtonSpec(id: "onboarding-continue", title: "Continue", primary: true, action: #selector(OnboardingModel.finishFromWindow(_:)))]
-        case .siblingFile:
-            return [ButtonSpec(id: "onboarding-continue", title: OnboardingModel.keepImportedTitle, primary: true, action: #selector(OnboardingModel.continueFromWindow(_:)))]
         case .error:
             return [ButtonSpec(id: "onboarding-copy-details", title: "Copy Details", primary: false, action: #selector(OnboardingModel.copyDetailsFromWindow(_:))),
                     ButtonSpec(id: "onboarding-start-fresh", title: model.finishWithoutImportTitle, primary: false, action: #selector(OnboardingModel.startFreshFromWindow(_:))),
@@ -430,28 +398,14 @@ final class OnboardingContentView: NSView {
         }
     }
 
-    private func sourceRows() -> [OnboardingRowView] {
-        var rows: [OnboardingRowView] = []
-        if model.arcInstalled {
-            let subtitle = model.usesArcDirectory ? "Found on this Mac"
-                : "Found on this Mac · \(model.arcSpaceCount) \(model.arcSpaceCount == 1 ? "space" : "spaces")"
-            rows.append(OnboardingRowView(id: "onboarding-source-arc", title: "Arc",
-                                          subtitle: subtitle, dimmed: false))
-        }
-        for name in model.laterBrowsers {
-            rows.append(OnboardingRowView(id: "onboarding-source-later-\(name.lowercased())", title: name, subtitle: "Later", dimmed: true))
-        }
-        return rows
-    }
-
     private func spaceRows() -> [OnboardingRowView] {
         if model.usesArcDirectory && model.spaceRows.isEmpty {
             return [OnboardingRowView(id: "onboarding-spaces", title: "Arc spaces",
-                                      subtitle: "Pinned tabs and folders", dimmed: false)]
+                                      subtitle: "Pinned tabs and folders")]
         }
         return model.spaceRows.map { space in
             OnboardingRowView(id: "onboarding-space-\(space.id)", title: space.title,
-                              subtitle: "Profile \(space.profileName) · \(space.pinnedCount) pinned", dimmed: false)
+                              subtitle: "Profile \(space.profileName) · \(space.pinnedCount) pinned")
         }
     }
 
@@ -482,7 +436,7 @@ final class OnboardingContentView: NSView {
     }
 
     private func lineRow(_ line: OnboardingReportLine) -> OnboardingRowView {
-        let row = OnboardingRowView(id: "onboarding-line-\(line.id)", title: line.text, subtitle: "", dimmed: false, wraps: true)
+        let row = OnboardingRowView(id: "onboarding-line-\(line.id)", title: line.text, subtitle: "", wraps: true)
         return row
     }
 
@@ -605,13 +559,12 @@ final class OnboardingRowView: NSView {
     static let oneLineHeight: CGFloat = 31
     static let twoLineHeight: CGFloat = 48
 
-    init(id: String, title: String, subtitle: String, dimmed: Bool, wraps: Bool = false) {
+    init(id: String, title: String, subtitle: String, wraps: Bool = false) {
         self.wraps = wraps
         titleField = NSTextField(wrappingLabelWithString: title)
         subtitleField = subtitle.isEmpty ? nil : NSTextField(wrappingLabelWithString: subtitle)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(id)
-        alphaValue = dimmed ? 0.45 : 1
         titleField.font = Self.titleFont
         titleField.textColor = OnboardingColor.foreground
         titleField.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
@@ -711,11 +664,9 @@ final class OnboardingButton: NSButton {
 /// exist only to give NSButton its action; they forward to the model's public methods.
 extension OnboardingModel {
     @objc public func next(_ sender: Any?) { advance() }
-    @objc public func back(_ sender: Any?) { goBack() }
     @objc public func startFreshFromWindow(_ sender: Any?) { startFresh() }
     @objc public func setDefaultFromWindow(_ sender: Any?) { setAsDefault() }
     @objc public func notNowFromWindow(_ sender: Any?) { notNow() }
-    @objc public func continueFromWindow(_ sender: Any?) { continueAfterSiblingWarning() }
     @objc public func finishFromWindow(_ sender: Any?) { startFresh() }
     @objc public func retryFromWindow(_ sender: Any?) { retry() }
     @objc public func copyDetailsFromWindow(_ sender: Any?) { copyDetails() }

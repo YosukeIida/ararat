@@ -53,11 +53,12 @@ enum ArcDataImportCheck {
             }
 
             let expected: Set<OnboardingImportChoice> = earlier ? [.history, .passwords] : all
-            let imported = try await runImport(runtime, directory: directory, expected: expected)
+            let imported = try await runImport(runtime, directory: directory, expected: expected, closeOpener: true)
             reports.append(imported.lines.map(\.text))
             conditions["workspace_summary"] = earlier ? imported.summary == nil : imported.summary?.spaces == Self.spaces.count
             conditions["history_writes"] = imported.lines.contains { $0.text == "Default history: 2 added, 0 existing, 0 skipped by retention." }
             conditions["passwords_written"] = imported.lines.contains { $0.text == "Default passwords: 3 added, 1 existing, 0 conflicts." }
+            conditions["opener_closed_browser_data"] = conditions["history_writes"] == true && conditions["passwords_written"] == true
             conditions["unreadable_profiles_reported"] = imported.lines.contains { $0.id == "history-University" && $0.text.contains("could not be read") } &&
                 imported.lines.contains { $0.id == "passwords-University" && $0.text.contains("could not be read") }
             if earlier {
@@ -94,16 +95,19 @@ enum ArcDataImportCheck {
 
     private static func runImport(_ runtime: Runtime, directory: URL,
                                   expected: Set<OnboardingImportChoice>,
-                                  chosen: Set<OnboardingImportChoice>? = nil) async throws -> OnboardingModel {
-        guard let model = runtime.arcImportModel(directory: directory, detector: OnboardingFixtures.FixtureSourceDetector()) else {
+                                  chosen: Set<OnboardingImportChoice>? = nil, closeOpener: Bool = false) async throws -> OnboardingModel {
+        var opener: Runtime?
+        if closeOpener {
+            opener = Runtime()
+            opener?.root = runtime
+            opener?.workspace = runtime.workspace
+        }
+        guard let model = (opener ?? runtime).arcImportModel(directory: directory, detector: OnboardingFixtures.FixtureSourceDetector()) else {
             throw CheckError(description: "Could not open Arc import")
         }
         let window = OnboardingWindowController(model: model)
         window.open()
         defer { window.close() }
-        guard window.checkClick("onboarding-next"), window.checkClick("onboarding-next") else {
-            throw CheckError(description: "Could not reach import choices")
-        }
         try await wait("Import choices") { model.canImport }
         guard model.importChoices == expected else {
             throw CheckError(description: "Unexpected default choices: \(model.importChoices.map(\.rawValue).sorted())")
@@ -119,6 +123,14 @@ enum ArcDataImportCheck {
         try await wait("Default browser screen") { model.stage == .defaultBrowser }
         guard window.checkClick("onboarding-not-now") else {
             throw CheckError(description: "Could not leave default browser unchanged")
+        }
+        if closeOpener {
+            window.window?.performClose(nil)
+            weak var released = opener
+            opener = nil
+            guard released == nil, window.window?.isVisible == false else {
+                throw CheckError(description: "Import did not release the opener or hide progress")
+            }
         }
         try await wait("Done screen") { model.stage == .done }
         return model
