@@ -553,6 +553,43 @@ final class PromptFixtureServer {
           status = "200 OK"; headers = ""
           let row = String(repeating: FindPendingCheck.query + " ", count: 50)
           body = "<!doctype html><title>Find</title>" + String(repeating: "<p>\(row)</p>", count: 4000)
+        case "/popup-probe":
+          status = "200 OK"; headers = ""
+          body = "<!doctype html><script>document.title = location.search.slice(1)</script>"
+        case "/slides", "/presenter":
+          status = "200 OK"; headers = ""
+          body = """
+            <!doctype html><meta charset="utf-8">
+            <style>button {position:fixed; inset:0; background:#193649; color:white;
+              border:6px solid #70ccc0; font:24px system-ui}</style>
+            <button>Open presenter view</button>
+            <script>
+            const button = document.querySelector('button')
+            const probes = location.pathname === '/slides' ? ['popup=1', 'toolbar=no', 'plain'] : []
+            let presenter
+            button.onclick = () => {
+              const feature = probes.shift()
+              if (feature === 'plain') return window.open('/popup-probe?plain', '_blank')
+              if (feature) return window.open('/popup-probe?' + feature, '_blank', feature)
+              presenter = window.open('/presenter', '_blank', 'popup,width=640,height=360,left=180,top=120')
+            }
+            onmessage = event => {
+              if (event.origin !== location.origin) return
+              if (event.source === presenter && event.data === 'ready') {
+                presenter.postMessage('slide 7', location.origin)
+              } else if (event.source === window.opener && event.data === 'slide 7') {
+                button.textContent = 'Presenter view · Slide 7'
+                onresize = () => document.title = 'Slide 7 ' + innerWidth + 'x' + innerHeight
+                onresize()
+                window.opener.postMessage('shown', location.origin)
+              } else if (event.source === presenter && event.data === 'shown') {
+                document.title = 'Presenter acknowledged'
+              }
+            }
+            if (location.pathname === '/presenter') window.opener.postMessage('ready', location.origin)
+            else document.title = 'Slides ready'
+            </script>
+            """
         case "/keyboard":
           status = "200 OK"; headers = ""; body = Self.keyboardPage
         case "/split-keyboard":

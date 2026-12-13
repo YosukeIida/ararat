@@ -238,8 +238,8 @@ func littleWindowNavigatesItsOwnPopupWithoutAWorkspaceTarget() {
     #expect(host.navigated == ["https://example.test/"])
 }
 
-@Test @MainActor
-func littleWindowArchivesOnlyAfterTheWindowActuallyCloses() throws {
+@Test(arguments: [false, true]) @MainActor
+func littleWindowPersistenceAfterCloseAndRelaunch(pagePopup: Bool) throws {
     _ = NSApplication.shared
     class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -255,18 +255,37 @@ func littleWindowArchivesOnlyAfterTheWindowActuallyCloses() throws {
     let popup = PopupHost()
     popup.rootView.addSubview(popup.card)
     popup.host = host as? any ARWindowHostAPI
-    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default", frame: .zero, url: "https://closed.test", commandBarVisible: false)
+    let original = LittleWindowFrame(x: 100, y: 120, width: 520, height: 360)
+    origin.workspace?.setLittleWindowFrame(original)
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default",
+                                            frame: .zero, url: "https://closed.test",
+                                            source: pagePopup ? .page : .user, commandBarVisible: false)
     defer { popup.littleWindow = nil }
+    host.value.reportedFrame = NSRect(x: 200, y: 150, width: 640, height: 408)
+    controller.saveFrame()
+    let expected = pagePopup ? original : LittleWindowFrame(x: 200, y: 150, width: 640, height: 408)
+    #expect(session.queue.sync { session.store?.littleWindowFrame() } == expected)
+    func restoredWindows(_ kept: [KeptWindow]) -> [String] {
+        let plan = origin.windowPlan(startup: .restoreWindows, kept: kept, openIDs: [],
+                                     reopening: false, newWindow: false)
+        return plan.restores.map(\.id)
+    }
+    #expect(restoredWindows(session.queue.sync { session.store!.keptWindows() }) == ["origin"])
     let count = session.queue.sync { session.store!.snapshot(windowId: "origin").archive.count }
     controller.close()
     #expect(host.closeRequests == 1)
     #expect(session.queue.sync { session.store!.snapshot(windowId: "origin").archive.count } == count)
     NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: host.value)
     let archive = session.queue.sync { session.store!.snapshot(windowId: "origin").archive }
-    #expect(archive.count == count + 1)
-    #expect(archive.first?.url == "https://closed.test")
+    let expectedCount = pagePopup ? count : count + 1
+    #expect(archive.count == expectedCount)
+    #expect(archive.contains { $0.url == "https://closed.test" } == !pagePopup)
     NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: host.value)
-    #expect(session.queue.sync { session.store!.snapshot(windowId: "origin").archive.count } == count + 1)
+    adapter.shutdown()
+    let reopened = try WorkspaceStore.open(path: directory.appendingPathComponent("db").path)
+    #expect(reopened.littleWindowFrame() == expected)
+    #expect(reopened.snapshot(windowId: "origin").archive.count == expectedCount)
+    #expect(restoredWindows(reopened.keptWindows()) == ["origin"])
 }
 
 @Test @MainActor
@@ -294,7 +313,7 @@ func littleWindowRefusedProfileSwitchKeepsThePage() throws {
     #expect(controller.profileName == "Default")
 }
 
-@Test(arguments: ["close", "willClose", "retry"]) @MainActor
+@Test(arguments: ["close", "willClose", "retry", "page"]) @MainActor
 func littleWindowProfileSwitchRetriesOnlyWhileOpen(action: String) throws {
     _ = NSApplication.shared
     class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
@@ -324,8 +343,10 @@ func littleWindowProfileSwitchRetriesOnlyWhileOpen(action: String) throws {
     }
     let old = LittleWindowNavigationHost()
     old.closing = false
+    let page = action == "page"
     let controller = LittleWindowController(popup: popup(old), origin: origin, profile: "Default",
-                                            frame: .zero, url: old.pageURL, commandBarVisible: false)
+                                            frame: page ? NSRect(x: 80, y: 100, width: 400, height: 288) : .zero,
+                                            url: old.pageURL, source: page ? .page : .user, commandBarVisible: false)
     defer {
         host.openPopup = nil
         controller.close()
@@ -340,7 +361,7 @@ func littleWindowProfileSwitchRetriesOnlyWhileOpen(action: String) throws {
     #expect(old.closeRequests == 0)
     #expect(host.openedProfiles == ["Profile 1"])
     try #require(retries.count == 1)
-    if action != "retry" {
+    if action == "close" || action == "willClose" {
         if action == "close" { controller.close() }
         else { NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: old.value) }
         retries.removeFirst()(.now())
@@ -363,13 +384,13 @@ func littleWindowProfileSwitchRetriesOnlyWhileOpen(action: String) throws {
     host.openPopup = { url, profile, bounds, external, untrusted in
         #expect(external == untrusted)
         #expect(url == (external ? "https://external.test/" : old.pageURL))
-        #expect(bounds == frame)
+        if !external || !page { #expect(bounds == frame) }
         #expect(old.closeRequests == (external ? 1 : 0))
         if !external {
             origin.openLittleWindow(url: "https://external.test/", profile: "Default", frame: frame,
                                     external: true, untrusted: true) { externalWindow = $0 }
         }
-        Launcher.installLittleWindow(popup(external ? externalHost : replacement), profile: profile)
+        #expect(Launcher.installLittleWindow(popup(external ? externalHost : replacement), profile: profile))
         return true
     }
     retries.removeFirst()(.now())
@@ -384,4 +405,12 @@ func littleWindowProfileSwitchRetriesOnlyWhileOpen(action: String) throws {
     #expect(externalWindow === externalHost.value)
     #expect(origin.littleWindows.map(\.profileName) == ["Profile 1", "Default"])
     #expect(retries.isEmpty)
+    if page {
+        #expect(frame.size == NSSize(width: 400, height: 288))
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: replacement.value)
+        let session = deletion.session
+        #expect(session.queue.sync { session.store?.littleWindowFrame() } == nil)
+        #expect(session.queue.sync { session.store?.snapshot(windowId: "origin").archive.isEmpty } == true)
+        #expect(session.queue.sync { session.store?.keptWindows().map(\.id) } == ["origin"])
+    }
 }
