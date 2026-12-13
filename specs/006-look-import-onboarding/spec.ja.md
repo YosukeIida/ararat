@@ -49,7 +49,7 @@
 
 ### 境界条件
 
-読み込んだグラデーションの各点は半径が異なることがある．回転時は個々の半径を保ち，ドラッグか半径の変更でそろえる．進捗画面を閉じても処理は続き，再度開くと同じ処理が見える．存在しない任意ファイルは警告せずに飛ばす．読めない任意ファイルは最後の報告にだけ載せる．プロファイル名の一覧が壊れているとディレクトリ名を表示することがある．
+読み込んだグラデーションの各点は半径が異なることがある．回転時は個々の半径を保ち，ドラッグか半径の変更でそろえる．進捗画面を閉じても処理は続き，再度開くと同じ処理が見える．存在しない任意ファイルは警告せずに飛ばす．Workspaceを取り込む場合に限り，読めない任意ファイルを最後の報告に載せる．プロファイル名の一覧が壊れているとディレクトリ名を表示することがある．
 
 ## Screens（画面）
 
@@ -103,14 +103,14 @@
 
 ## 2026-12-14 owner 決定（design の推奨）
 
-モックと要件には承認済みの変更を反映した．SQ-1〜SQ-4は製品への実装待ちである．SQ-5は実装済みで，VMでの確認を待つ．
+[計画](plan.ja.md)と[判断の根拠](research.ja.md)を参照．SQ-1〜4は実装済みで，VM検査9zzzb（`94854797`）で確認した．VM検査9zzzf（`ee8e3c93`）でSQ-5の取消と適用を両OSで確認した．
 
-| ID | 画面 | 決定 | 現行版 | 要件 |
+| ID | 画面 | 決定 | 実装 | 要件 |
 |---|---|---|---|---|
-| SQ-1 | [Start an import › Import available](mock/index.html#General)<br>[Start an import › Import command](mock/index.html#Command)<br>[Enter from General › Workspace + History + Passwords](mock/index.html#GPick7)<br>[Enter from Commands › Workspace + History + Passwords](mock/index.html#CPick7) | 両方ともWelcomeと読み込み元の確認を飛ばす．Arcが見つからなければ項目選択時に知らせる． | 両方ともWelcomeと読み込み元の確認を経る． | FR-004 |
-| SQ-2 | [Import via General › Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GSetWork7)<br>[Close during import via General › Hidden · Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GHiddenSetWork7)<br>[Close during import via General › Keychain while hidden · Set as Default · Workspace + History + Passwords](mock/index.html#GSetHiddenKey7)<br>[Close during import via General › System request without import window · Workspace + History + Passwords](mock/index.html#GBackgroundAskDone7)<br>[Close during import via General › Finished while hidden · Workspace + History + Passwords](mock/index.html#GFinishedDone7)<br>[Close during import via Commands › Resume · Importing workspace · Not Now · Workspace](mock/index.html#CResumeWork4)<br>[Close during import via Commands › Finished while hidden · Workspace](mock/index.html#CFinishedDone4) | 非表示でも続け，開き直すと結果を表示する．希望した既定変更の確認は維持する． | 処理は続くが，完了後に開くとWelcomeに戻る． | FR-006 |
-| SQ-3 | [Recover via General › Optional file check](mock/index.html#GWarnCheck)<br>[Recover via General › Report · skipped file](mock/index.html#GSibling)<br>[Import via General › Report · Workspace](mock/index.html#GDone4) | U20に合わせ，読めない任意ファイルは最後の報告にだけ載せる．存在しない任意ファイルは警告せずに飛ばす． | 読めない任意ファイルは読み込みの前後で警告する場合がある．欠落だけなら警告しない． | FR-005 |
-| SQ-4 | [Recover via General › Required file unavailable](mock/index.html#GUnreadable)<br>[Recover via General › Arc not found](mock/index.html#GAbsent) | 読み取りエラーの形を残し，サイドバーのファイルがなければ「Arcを一度起動してから，もう一度取り込む」と案内する． | 「StorableSidebar.json was not found.」とだけ表示する．起動履歴は調べない． | FR-005 |
+| SQ-1 | [Start an import › Import available](mock/index.html#General)<br>[Start an import › Import command](mock/index.html#Command)<br>[Enter from General › Workspace + History + Passwords](mock/index.html#GPick7)<br>[Enter from Commands › Workspace + History + Passwords](mock/index.html#CPick7) | 両方ともWelcomeと読み込み元の確認を飛ばす．Arcが見つからなければ項目選択時に知らせる． | 両方の入口でWelcomeと取り込み元の確認を省いた．Arcが復旧してから再試行すると項目の選択に戻る． | FR-004 |
+| SQ-2 | [Import via General › Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GSetWork7)<br>[Close during import via General › Hidden · Importing workspace · Set as Default · Workspace + History + Passwords](mock/index.html#GHiddenSetWork7)<br>[Close during import via General › Keychain while hidden · Set as Default · Workspace + History + Passwords](mock/index.html#GSetHiddenKey7)<br>[Close during import via General › System request without import window · Workspace + History + Passwords](mock/index.html#GBackgroundAskDone7)<br>[Close during import via General › Finished while hidden · Workspace + History + Passwords](mock/index.html#GFinishedDone7)<br>[Close during import via Commands › Resume · Importing workspace · Not Now · Workspace](mock/index.html#CResumeWork4)<br>[Close during import via Commands › Finished while hidden · Workspace](mock/index.html#CFinishedDone4) | 非表示でも続け，開き直すと結果を表示する．希望した既定変更の確認は維持する． | 完了後に開き直すと結果が戻り，Continueで消える．既定ブラウザー変更の依頼は1回だけ行う． | FR-006 |
+| SQ-3 | [Recover via General › Optional file check](mock/index.html#GWarnCheck)<br>[Recover via General › Report · skipped file](mock/index.html#GSibling)<br>[Import via General › Report · Workspace](mock/index.html#GDone4) | U20に合わせ，Workspaceを取り込む場合に限り，読めない任意ファイルを最後の報告に載せる．存在しない任意ファイルは警告せずに飛ばす． | 読めない任意ファイルはWorkspaceの報告にだけ載せる．欠落だけなら警告しない． | FR-005 |
+| SQ-4 | [Recover via General › Required file unavailable](mock/index.html#GUnreadable)<br>[Recover via General › Arc not found](mock/index.html#GAbsent) | 読み取りエラーの形を残し，サイドバーのファイルがなければ「Arcを一度起動してから，もう一度取り込む」と案内する． | サイドバーが見つからない理由に「Open Arc once, then try importing again.」を加えた．起動履歴は調べない． | FR-005 |
 | SQ-5 | [Share a Look › Apply or reset](mock/index.html#Options)<br>[Share a Look › Confirm overwrite · RowLook](mock/index.html#OptionsConfirm)<br>[Share a Look › Applied to both spaces](mock/index.html#Applied)<br>[Share a Look › Partial failure](mock/index.html#Mixed) | 各スペースのLookを上書きすると元に戻せないため，適用前に確認する． | 保存前に編集画面の中で確認する．CancelとEscapeでは保存しない．承認後は順に保存し，途中で失敗しても保存済みの変更は残る． | FR-003 |
 
 ## 要件
@@ -121,7 +121,7 @@
 - **FR-002** 色は1〜3色とする．追加時は選択した点から120°進める．削除時は直前の点があれば選ぶ．各9色のプリセットを2ページに分け，色数を維持する．2色と3色では選択点を基準に，補色側は180°または−150°と+150°，類似色側は40°または−40°と+40°ずらす．各点は一緒に回転する．左右キーで5°回し，上下キーで半径を6 pt変える．音声操作でも同じ調整ができ，点の番号，色相，明度を読み上げる．
 - **FR-003** 未設定時は1色，Transparency 55%，Grain 5%から始める．操作中は外観に反映し，離すと保存する．途中で閉じれば未確定の変更を破棄する．透明度100%で波形が平らになり，さらに進むと右端の円が点灯する．もう少し進むと触覚で1回知らせ，無着色のGlassに切り替わる．戻すと100%になる．キー操作では1%刻みで100%の次がGlassになる．値はドラッグ中に表示する．Grainは上から時計回りに5%刻みで100%まで調整する．透明度を下げる設定でも粒状感は残る．リセットはLookを解除する．一括適用の前に各スペースのLookを上書きすると元に戻せないことを伝える．キーボードとアクセシビリティの初期フォーカスはCancelに置く．確認中は編集画面の操作項目を無効にしてアクセシビリティツリーから隠し，確認を閉じると元に戻す．CancelとEscapeでは保存しない．確定後は順に保存し，成功した変更を残す．保存に失敗したスペースは以前の色に戻す．
 - **FR-004** 起動時の案内は必須にしない．Arcがあるとき，Generalと通常のコマンドバーから共通のウィンドウを開く．コマンドはタイトルか単語の前方一致で検索する．Welcomeと読み込み元の確認を飛ばし，直接項目の選択に進む．スペース名，プロファイル，ピン数を表示する．ここでArcが見つからなければエラーを出す．確認中は選択できない．初回はWorkspace，History，Passwordsを選択する．以前読み込んだスペースとプロファイルが一致すればWorkspaceを外し，再度追加される旨を示す．読み込みには1項目以上を要する．
-- **FR-005** Arcのデータは変更しない．履歴だけでもサイドバーを確認する．Arcがない場合と必須ファイルを読めない場合はCopy Details，Start Without Import，Try Againを表示する．再試行では読み込み元を再確認する．Arcがインストール済みでサイドバーのファイルがなければ，一度起動して再試行するよう案内する．起動履歴は推定しない．読める分を取り込む．存在しない任意ファイルは警告せずに飛ばす．読めない任意ファイルは最後の報告にだけ載せる．項目を変えるには処理開始前に閉じて開き直す．
+- **FR-005** Arcのデータは変更しない．履歴だけでもサイドバーを確認する．Arcがない場合と必須ファイルを読めない場合はCopy Details，Start Without Import，Try Againを表示する．再試行では読み込み元を再確認する．Arcがインストール済みでサイドバーのファイルがなければ，一度起動して再試行するよう案内する．起動履歴は推定しない．読める分を取り込む．存在しない任意ファイルは警告せずに飛ばす．Workspaceを取り込む場合に限り，読めない任意ファイルを最後の報告に載せる．項目を変えるには処理開始前に閉じて開き直す．
 - **FR-006** Set as DefaultかNot Nowの選択を記録し，処理名と進捗の回転表示を出す．選択したワークスペースを先に処理し，対象プロファイルのブラウザデータを読み込む．変更を希望した場合だけ，読み込み完了後に1回macOSに依頼する．一部のファイルを除外して完了した場合も同様である．拒否すると既定は変わらない．処理中に閉じても，Generalとコマンドバーのどちらからでも進捗に戻れる．窓を閉じても処理を中止せず，Araratも終了しない．閉じたまま処理が終わった場合，どちらから開いても完了報告か失敗の内容を表示する．取り込みや既定変更の依頼は繰り返さない．Continueを押すか，表示中の報告を閉じると，保持していた報告を消す．次に開くと項目選択から始まる．閉じた状態でもパスワードの読み込み中にKeychainの確認が出る可能性がある．既定の変更を希望した場合はその後に確認が出る．どちらも模擬表示とする．
 - **FR-007** 選択時にKeychainの確認が出る可能性を伝える．必要ならパスワードの読み込み中にmacOSがArc Safe Storageへのアクセスを求める．拒否後は再度要求せず，残りのパスワードを読み飛ばす．履歴は続行する．拒否，読み飛ばし，読み取り失敗，非対応，保存先の利用不可を区別する．サインイン状態，アーカイブ，拡張機能は対象外とする．
 - **FR-008** 今回読み込んだスペース，ピン留めタブ，フォルダ，お気に入り，Look，ルートの件数を示す．Workspaceを外した場合は省く．該当する例外とプロファイル別の結果は折り返し，スクロールで読めるようにする．履歴の追加，既存，期限切れとパスワードの追加，既存，競合，除外を区別する．読み込み先がない場合と登録済みのプロファイルが使えない場合を区別する．ContinueでGeneralかコマンドバーを閉じたブラウザに戻る．書き込みが停止したらCopy Detailsと，確認済みデータを使うTry Againを出す．未反映ならStart Without Import，反映済みの可能性があればCloseを表示する．
@@ -142,8 +142,8 @@
 
 [設計書の第7節](../../docs/architecture.md#7-macos-ui)と[照合表](../../docs/mock-parity.md#review-ledger)を参照した．モックでは架空のプロファイルとOS応答を使い，代表的な操作を示す．ドラッグ中の点を押して確定し，進捗画面を押して次に進む．閉じた後は開始元に戻ると仮定した．実行済みのコマンドバーは閉じている．Fの範囲外の設定やブラウザの操作部は表示例とする．
 
-U20のリセット直後は0点だが，現行版は1点から始める．幅380 ptの中の選択領域は現行版が340×300 pt，第7節が264×232 ptである．ボタンの左右の余白は記録上の14 ptに対して現行版が16 ptである．幅240 ptではお気に入り3件を4列の左から並べ，背景に文字色を8%で使う．対象外のLibraryは専用の幅417 ptを維持する．
+U20のリセット直後は0点だが，現行版は1点から始める．幅380 ptの中に340×300 ptの選択領域を置く．円の半径は150 pt，ハンドルの最大半径は134 ptである．ボタンの左右の余白はU20のF-Onboardingが片側14 pt，Swiftが16 ptである．幅240 ptではお気に入り3件を4列の左から並べ，背景に文字色を8%で使う．対象外のLibraryは専用の幅417 ptを維持する．
 
-現行版のWelcomeは「on Chromium」を省き，読み込み元の説明はローカルファイルの扱いから対象項目に変わった．通常版のArc行にラジオボタンとスペース数はない．選択はF-Onboardingに属する．記録名はonboarding-what-to-import，onboarding-progress，onboarding-doneである．onboarding-errorは事前確認の失敗を示す．処理中の停止は別画面である．U20の画面7「No Arc data found」にはBackがある．画面8は停止を示して任意ファイルのエラーを報告だけに載せる．現行版は読み込み前後に警告する．最終画面では5点とも未点灯になる．3aはOSの確認に置き換わった．進捗にはCancelと行別件数がなく，Choose FolderとSave Reportも表示しない．
+SQ-1以前のWelcomeは「on Chromium」を省き，読み込み元の説明はローカルファイルの扱いから対象項目に変わった．当時のArc行にラジオボタンとスペース数はなかった．選択はF-Onboardingに属する．記録名はonboarding-what-to-import，onboarding-progress，onboarding-doneである．onboarding-errorは事前確認の失敗を示す．処理中の停止は別画面である．U20の画面7「No Arc data found」にはBackがある．画面8は停止を示して任意ファイルのエラーを報告だけに載せる．SQ-3で読み込み前の警告を廃止した．最終画面では5点とも未点灯になる．3aはOSの確認に置き換わった．進捗にはCancelと行別件数がなく，Choose FolderとSave Reportも表示しない．
 
 初回の例ではStudioもHomeも未登録とした．Workspaceを外すと両方を除外し，Keychainの確認は出ない．再読み込みの例ではStudioだけが登録済みで，Homeは除外する．Workspaceを選べば両方が対象になる．Lookの保存エラーは表示例で，実際には保存先が返した理由を表示する．
