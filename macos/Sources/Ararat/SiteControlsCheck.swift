@@ -204,7 +204,7 @@ extension Runtime {
             check.mark("popover_geometry", size.width == 262 && isGrid(size.height)
                        && frames.count == 2 && frames[0].minX == 16 && frames[0].minY == 16
                        && frames[1].maxX == size.width - 16 && frames[1].minX - frames[0].maxX == 8
-                       && sections.count == 2 && sections[1].minY - sections[0].maxY == 16)
+                       && sections.count == (extensionItems.isEmpty ? 2 : 3) && sections[1].minY - sections[0].maxY == 16)
             check.mark("initial_permission_rows", types == [SitePermissionKind.autoPictureInPicture.rawValue])
             // P4: the footer is the security pill and the All Site Settings… link.
             check.mark("footer_pill", controls.checkFooterTitle == "Secure" && controls.checkFooterEnabled

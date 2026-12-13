@@ -11,11 +11,13 @@ final class ExtensionActionsCheck {
     static let common = ["fixture", "seed", "pin", "pin_shown", "menu_items", "manage_enabled",
                          "remove_enabled", "badge_text", "badge_icon", "badge_per_tab", "badge_live",
                          "overflow_row", "overflow_geometry", "overflow_restores", "unpin",
+                         "grid_unpinned", "grid_anchor", "grid_popup", "grid_pin",
                          "repin", "action_anchor", "action_popup", "menu_autoenable_off", "ext_actions_labels", "remove_cancel",
                          "multi_fixtures", "pin_three", "fit_three_240", "fit_three_232",
                          "fit_two_232", "fit_two_199", "fit_two_164", "icons16", "gaps4",
                          "favourite_shift", "multi_restores", "manage_opens_page"]
-    static let screens = ["capture_action", "capture_overflow", "capture_three_actions", "capture_two_overflow"]
+    static let screens = ["capture_action", "capture_overflow", "capture_three_actions", "capture_two_overflow",
+                          "capture_site_controls_grid", "capture_grid_popup"]
 
     static func twoOverflowVisible(row: NSRect, tiles: [NSRect], expectedWidth: CGFloat) -> Bool {
         guard row.height == 32, tiles.count == 2,
@@ -85,10 +87,11 @@ extension Runtime {
             let item = extensionItems.first { $0.id == check.fixtureID }
             check.wait(name, "phase=\(browserCheckPhase) key=\(window.isKeyWindow) fixture=\(check.fixtureID.isEmpty ? "nil" : check.fixtureID) items=\(extensionItems.count) pinned=\(item?.pinned ?? false) badge=\(item?.badgeText ?? "-") focused_tab=\(item?.focusedTabId ?? -1) in_field=\(sidebar.checkInFieldActionIDs) row=\(sidebar.checkRowActionIDs) selected=\(snapshot.selectedId ?? "nil") host_active=\(host.activeItemId() ?? "nil") first=\(check.badgeTab) second=\(check.secondTab)")
         }
-        func capture(_ name: String) -> Bool {
+        func capture(_ name: String, overlay: NSWindow? = nil) -> Bool {
             guard screen else { return true }
             check.capturing = true; defer { check.capturing = false }
-            guard let path = promptScreenScreenshot(window, name: "ext-actions-\(name)", withoutShadow: true) else { return false }
+            guard let path = promptScreenScreenshot(window, name: "ext-actions-\(name)", withoutShadow: true,
+                                                    overlay: overlay) else { return false }
             check.images[name] = path
             return true
         }
@@ -281,10 +284,46 @@ extension Runtime {
             refreshExtensionActions()
             check.mark("unpin", !sidebar.checkInFieldActionIDs.contains(check.fixtureID)
                        && !sidebar.checkRowActionIDs.contains(check.fixtureID))
-            guard sidebar.checkPerformMenuCommand(check.fixtureID, title: "Pin") else { wait("pin command"); return }
+            sidebar.checkClickSiteControls()
+            browserCheckPhase = 81
+        case 81:
+            guard phaseTicks() >= 3, let grid = siteControls?.checkExtensionGrid,
+                  let tile = grid.checkButton(check.fixtureID), let overlay = tile.window,
+                  tile.isEnabled, let root = window.contentView else { wait("unpinned grid tile"); return }
+            check.mark("grid_unpinned", !tile.item.pinned && grid.items.map(\.id) == extensionItems.map(\.id)
+                       && grid.checkLabelsComplete && tile.frame.size == NSSize(width: 40, height: 40))
+            if screen { check.mark("capture_site_controls_grid", capture("site-controls-grid", overlay: overlay)) }
+            let button = sidebar.urlFieldSiteControlsButton
+            check.actionAnchor = button.convert(button.bounds, to: root)
+            lastExtensionAnchor = nil
+            tile.performClick(nil)
+            browserCheckPhase = 82
+        case 82:
+            let popup = host.checkExtensionActionPopup()
+            guard siteControls?.isShown == false, popup["shown"] as? Bool == true,
+                  let bubble = popup["window"] as? NSWindow, phaseTicks() >= 5
+            else { wait("grid popup after close"); return }
+            if screen { check.mark("capture_grid_popup", capture("grid-popup", overlay: bubble)) }
+            check.mark("grid_anchor", lastExtensionAnchor != nil && lastExtensionAnchor == check.actionAnchor)
+            check.mark("grid_popup")
+            host.checkDismissExtensionActionPopup()
+            browserCheckPhase = 83
+        case 83:
+            guard host.checkExtensionActionPopup()["shown"] as? Bool != true else { wait("grid popup dismissed"); return }
+            if siteControls?.isShown != true { sidebar.checkClickSiteControls(); return }
+            guard let tile = siteControls?.checkExtensionGrid?.checkButton(check.fixtureID),
+                  let pin = tile.menuProvider?(tile.item, tile)?.item(withTitle: "Pin"),
+                  pin.isEnabled, let action = pin.action, NSApp.sendAction(action, to: pin.target, from: pin)
+            else { wait("grid pin command"); return }
+            browserCheckPhase = 84
+        case 84:
+            guard siteControls?.checkExtensionGrid?.checkButton(check.fixtureID)?.item.pinned == true
+            else { wait("grid pin update"); return }
+            check.mark("grid_pin")
+            siteControls?.close()
             browserCheckPhase = 9
         case 9:
-            guard let item = item(), item.pinned,
+            guard siteControls?.checkExtensionGrid == nil, let item = item(), item.pinned,
                   sidebar.checkInFieldActionIDs.contains(check.fixtureID),
                   let button = sidebar.checkActionButton(check.fixtureID) else { wait("repinned action"); return }
             check.mark("repin")

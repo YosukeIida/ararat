@@ -41,6 +41,10 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     /// U27w W4: the popover's last row opens Settings › Websites on this site's page.
     public var onAllSiteSettings: ((SiteState) -> Void)?
     public var onClose: (() -> Void)?
+    public var onExtensionOpen: ((ExtensionActionItem) -> Void)?
+    public var onExtensionMenu: ((ExtensionActionItem) -> NSMenu?)?
+    private var pendingAction: ExtensionActionItem?
+    public var checkExtensionGrid: ExtensionActionsRow? { content?.extensionGrid }
 
     /// The window the certificate sheet attaches to (the host window, not the popover).
     public var hostWindow: (() -> NSWindow?)?
@@ -64,9 +68,15 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
         return content?.bounds.size ?? .zero
     }
 
-    public func present(relativeTo rect: NSRect, of view: NSView, model: SiteState) {
+    public func present(relativeTo rect: NSRect, of view: NSView, model: SiteState, extensions: [ExtensionActionItem]) {
         self.model = model
         let content = SiteControlsContent(model: model, includesFullPage: Self.includesFullPageCapture)
+        content.extensionGrid.onOpen = { [weak self] item, _ in
+            self?.pendingAction = item
+            self?.close()
+        }
+        content.extensionGrid.onMenu = { [weak self] item, _ in self?.onExtensionMenu?(item) }
+        content.updateExtensions(extensions)
         content.onCaptureRegion = { [weak self] in
             guard let self, let model = self.model else { return }
             self.close()
@@ -104,6 +114,12 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
         popover.contentSize = content.preferredSize
     }
 
+    public func updateExtensions(_ items: [ExtensionActionItem]) {
+        guard popover.isShown, let content else { return }
+        content.updateExtensions(items)
+        popover.contentSize = content.preferredSize
+    }
+
     public func close() {
         guard popover.isShown else { return }
         popover.performClose(nil)
@@ -112,6 +128,10 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     public func popoverDidClose(_ notification: Notification) {
         content = nil
         onClose?()
+        if let item = pendingAction {
+            pendingAction = nil
+            onExtensionOpen?(item)
+        }
     }
 
     // MARK: Certificate panel
@@ -221,6 +241,9 @@ final class SiteControlsContent: NSView {
     var onCertificate: (() -> Void)?
 
     private let stack = NSStackView()
+    let extensionGrid = ExtensionActionsRow()
+    private let extensionScroll = NSScrollView()
+    private lazy var extensionHeight = extensionScroll.heightAnchor.constraint(equalToConstant: 0)
     private let includesFullPage: Bool
     private var model: SiteState
     private var actions: [SiteControlActionButton] = []
@@ -272,6 +295,14 @@ final class SiteControlsContent: NSView {
         wantsLayer = true
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
+        extensionGrid.siteGrid = true
+        extensionScroll.drawsBackground = false
+        extensionScroll.hasVerticalScroller = true
+        extensionScroll.scrollerStyle = .overlay
+        extensionScroll.autohidesScrollers = true
+        extensionScroll.documentView = extensionGrid
+        extensionScroll.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
+        extensionHeight.isActive = true
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = Self.gap
@@ -339,6 +370,29 @@ final class SiteControlsContent: NSView {
         permissionPopups.removeAll()
     }
 
+    func updateExtensions(_ items: [ExtensionActionItem]) {
+        let wasEmpty = extensionGrid.items.isEmpty
+        extensionGrid.update(items: items)
+        let height = extensionGrid.requiredHeight
+        extensionGrid.setFrameSize(NSSize(width: Self.width - Self.padding * 2, height: height))
+        extensionHeight.constant = min(height, 4 * 40 + 3 * 8)
+        if wasEmpty != items.isEmpty && !model.isInternal { build() }
+    }
+
+    private func section(_ title: String) -> NSStackView {
+        let section = NSStackView()
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = 8
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 11, weight: .medium)
+        heading.textColor = .secondaryLabelColor
+        section.addArrangedSubview(heading)
+        section.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
+        stack.addArrangedSubview(section)
+        return section
+    }
+
     private func build() {
         clearStack()
         // P4: the action row is one row of icon buttons; the names live in their tooltips and
@@ -355,19 +409,19 @@ final class SiteControlsContent: NSView {
         stack.addArrangedSubview(actionsRow)
 
         if !model.permissions.isEmpty {
-            let permissionStack = NSStackView()
-            permissionStack.orientation = .vertical
-            permissionStack.alignment = .leading
-            permissionStack.spacing = 8
-            let heading = NSTextField(labelWithString: "Permissions for \(shortOrigin)")
-            heading.font = .systemFont(ofSize: 11, weight: .medium)
-            heading.textColor = .secondaryLabelColor
-            permissionStack.addArrangedSubview(heading)
+            let permissionStack = section("Permissions for \(shortOrigin)")
             for (index, row) in model.permissions.enumerated() {
                 permissionStack.addArrangedSubview(permissionRow(row, index: index))
             }
-            permissionStack.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
-            stack.addArrangedSubview(permissionStack)
+        }
+
+        if model.isInternal {
+            let label = NSTextField(wrappingLabelWithString: "Extensions cannot run on Ararat pages.")
+            label.font = .systemFont(ofSize: 12)
+            label.preferredMaxLayoutWidth = Self.width - Self.padding * 2
+            section("Extensions").addArrangedSubview(label)
+        } else if !extensionGrid.items.isEmpty {
+            section("Extensions").addArrangedSubview(extensionScroll)
         }
 
         // The footer's pill is the page's own verdict; the button opens the certificate panel

@@ -3724,6 +3724,14 @@ final class Runtime: NSObject, NSMenuItemValidation {
       controls.onPermissionChange = { [weak self] _, request in self?.changePermission(request) ?? false }
       controls.onAllSiteSettings = { [weak self] model in self?.openAllSiteSettings(model) }
       controls.onClose = { [weak self] in self?.adapter?.closeSiteControls() }
+      controls.onExtensionOpen = { [weak self] item in
+        self?.anchorExtensionAtSiteControls()
+        self?.invokeExtensionAction(item)
+      }
+      controls.onExtensionMenu = { [weak self] item in
+        self?.anchorExtensionAtSiteControls()
+        return self?.extensionMenu(item)
+      }
       controls.hostWindow = { [weak host] in host?.window() }
       siteControls = controls
     }
@@ -3731,7 +3739,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       controls.close()
       return
     }
-    controls.present(relativeTo: anchor, of: container, model: state)
+    controls.present(relativeTo: anchor, of: container, model: state, extensions: extensionItems)
   }
   @discardableResult
   func changePermission(_ request: [String: Any]) -> Bool {
@@ -3819,10 +3827,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
 
   // MARK: U26e pass 5: extension actions
 
+  private func anchorExtensionAtSiteControls() {
+    guard let sidebar, let root = sidebar.window?.contentView else { return }
+    let button = sidebar.urlFieldSiteControlsButton
+    sidebar.onExtensionAnchor?(button.convert(button.bounds, to: root))
+  }
+
   func refreshExtensionActions() {
     guard hasUsableHost else { return }
     extensionItems = adapter?.extensionActions(iconSize: 16) ?? []
     sidebar?.extensionActions = extensionItems
+    siteControls?.updateExtensions(extensionItems)
   }
 
   func invokeExtensionAction(_ item: ExtensionActionItem) {
