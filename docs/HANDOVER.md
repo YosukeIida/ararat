@@ -23,10 +23,13 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   See `~/.config/herdr-agent-team/ararat/reports/round3-status.md`.
   `develop` includes `feat/pip` at `e63a8a29` and `feat/mediaplayer` at `f5ebbf15`.
 - `vm-unit.sh` starts lume with [`--audio-device null-output`](vm-checks.md#full-vm-gate-criteria).
-  On 2026-12-11, `data/av11.log` recorded exit code 0 for both `pip` and `mediaplayer`.
-  Design confirmed that `av11` ran both checks with `variant=av` and `null-output`
-  on macOS 26.4 (then `ararat-base`, now `ararat-base-pre27`).
-
+  The audio and video checks for `pip` and `mediaplayer` (`variant=av`) passed on
+  macOS 27.2.1 and 26.4 at `develop` commit `60833334` (`vmq/9o`). The runner
+  rejected the output directory in `vmq/9k` before testing the same bundle.
+  Both checks also passed on 26.4 with `null-output` on 2026-12-11 (`data/av11.log`).
+- `screen-fullscreen` passed on macOS 27.2.1 and 26.4 at `8d15ec36`. The AppKit
+  traffic lights appeared in browser fullscreen and stayed hidden in a normal
+  window, including after resizing and after each fullscreen exit.
 - On 2026-12-13, `little-window@windows` and `screen-little-window@windows` passed on
   macOS 27.2.1 at `68e74154` and `2bc604c2`, and on both 27.2.1 and 26.4 at
   `6d56bab2`. The focus and drag failures from the retired `ararat-test` VM did
@@ -40,7 +43,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 1. Owner decisions open (§14): DRM, a date to verify Arc sign-in import, favicon drawing. Owner work: a VoiceOver pass on the Look popover, and the grain's strength on the real app (one gain on the tile's alpha, now 1, U24 part 2).
 2. Measure on Arc: how long a dragged tab rests on a collapsed folder before it opens (now 0.6 s, ours, `folderHoverDelay`).
 3. Phase 5's units (p5atc through p5docs) are in `develop`'s history, and the full VM suite passed on that tree. Next is the owner's hands-on check for Phase 5's workflow, then Phase 6.
-4. Check Design's PiP and media card results for `60833334` on macOS 26.4 and 27.2.1 (queue entry `vmq/9k`).
 
 ## Known loose ends
 
@@ -53,7 +55,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`.
 - `OnClosingAllBrowsers(false)` is a broadcast (multi-window); the quit-with-apps path never resets
   `closing_all_` (U10/U11).
-- Run `screen-fullscreen` to verify that the AppKit traffic lights appear in browser fullscreen and stay hidden in a normal window, including after resizing and after each fullscreen exit.
 - Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured).
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
