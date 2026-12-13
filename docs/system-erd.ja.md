@@ -2,16 +2,28 @@
 
 内容が食い違うときは[英語版](system-erd.md)に従う．対象は `ararat-core` がワークスペースの SQLite データベースに作る18表49列である．最初の3表は[ワークスペースの保存処理](../core/ararat-core/src/storage.rs)が，残りの15表は[同期の保存処理](../core/ararat-core/src/sync/store.rs)が定義する．Chromium のプロファイルと同期の中継サーバーのデータベースは対象外である．
 
+SQLite は `AUTOINCREMENT` の採番に使う内部テーブル `sqlite_sequence` も作成する．この表は18表に含めない．
+
 ## 図の読み方
 
 機能ごとの計画には，その機能が読み書きする表を，属性行，引用符内の制約，該当する `classDef` 行と `class` 行を含めて写す．関連の両端の表を載せるときは線も写す．インデックスと表のオプションを併記する．`records.body` 内の値を参照するときは，[Record](../core/ararat-core/src/model.rs) でレコード種別と JSON のフィールドを確認する．
+
+`sync_outbox` を写すときは，`blob` の注記にある表全体の `CHECK` 制約も写す．`name` と `blob` は両方を NULL にするか，両方に値を入れる．
+
+`sync_clear.item` と `sync_selected.former` は，いずれも `kind = 'item'` の行の `records.id` に対応する．項目がすでに消えている場合もある．これらの対応は図をまたぐため，線を省略した．
 
 | 記号 | 意味 |
 | --- | --- |
 | 青枠，`ararat` | Ararat の表．SQLite の物理名で示す． |
 | 破線（`..`） | Ararat 内の論理的な対応．現在のレコードに対応する履歴は0件以上ある．削除すると現在の行が消えるため，履歴の `(kind, id)` に対応する現在の行は0件か1件である．SQLite の外部キー宣言はない． |
 | 黄褐色の枠，`chromium`，接頭辞 `chromium_` | 今後 Chromium の表を追加するときに使う．図の ID を `chromium_<database>_<table>` とし，ラベルに物理名を表示する． |
-| `profile_ref` と記した実線（`--`） | 今後，Ararat が Chromium のプロファイルを参照する処理を確認できたときに使う． |
+| `profile_ref` と記した実線（`--`） | 今後，Ararat が Chromium のプロファイルを参照する処理を確認できたときに使う．このラベルに限り，Mermaid の通常の識別関係よりも，アプリによる参照という凡例の意味を優先する． |
+
+今後 Chromium の表を追加するときは，次のクラスを使う．
+
+```text
+classDef chromium fill:#fef3c7,stroke:#b45309,color:#78350f
+```
 
 `PK` は主キーを構成する列を宣言順に，`UK` は単独で一意な列を示す．引用符内には保存する値の制約を記した．`INTEGER PRIMARY KEY` は rowid の別名で，必ず整数が入る．挿入時に NULL を渡すと SQLite が採番する．キーを1に制限する表には最大1行を保存できる．
 
@@ -51,11 +63,11 @@ erDiagram
 | `records` | `id` | 種別内のキー．`profile_binding` ではディレクトリ名 |
 | `records` | `body` | 現在の値を表す JSON．`profile_binding` では論理プロファイル ID |
 | `journal` | `seq` | 変更を記録した順序 |
-| `journal` | `kind` | 変更したレコードの種別 |
+| `journal` | `kind` | 変更したレコードの種別．同期対象の種別の一部を記録する． |
 | `journal` | `id` | 変更したレコードの種別内のキー |
 | `journal` | `body` | 書き込み時の値を表す JSON．削除時は SQL の NULL |
 | `profile_deletion_revision` | `id` | 唯一の行を識別する値（1） |
-| `profile_deletion_revision` | `revision` | プロファイルを削除するたびに増やす番号．削除前に開いたセッションからの書き込みを防ぐ |
+| `profile_deletion_revision` | `revision` | プロファイル削除の開始（`Begin`），取り消し（`Cancel`），完了（`Finish`）の各段階で，変更を確定するたびに増える番号．古い番号に基づく書き込みを拒む． |
 
 ## 同期の設定と時刻
 
@@ -165,7 +177,7 @@ erDiagram
 | 表 | 列 | 意味 |
 | --- | --- | --- |
 | `sync_anchor` | `only_row` | 唯一の行を識別する値（1） |
-| `sync_anchor` | `pins` | 別の保存先と照合する JSON．グループ，メンバー一覧の版番号とハッシュ，基点，各ストリームの末尾，書き込み端末と世代を保持する |
+| `sync_anchor` | `pins` | 別の保存先と照合する JSON．グループ，エポック，メンバー一覧の版番号とハッシュ，基点，各ストリームの末尾，書き込み端末の ID と世代を保持する |
 | `sync_fence` | `only_row` | 唯一の行を識別する値（1） |
 | `sync_fence` | `reason` | 現在の書き込み端末の同期を禁止した理由 |
 | `sync_pair_anchor` | `rendezvous` | ペアリングの招待 ID |
@@ -220,7 +232,7 @@ erDiagram
 | 表 | 列 | 意味 |
 | --- | --- | --- |
 | `sync_selected` | `former` | 選択中だったページの元の項目 ID |
-| `sync_selected` | `page` | ページが消えたときに復元するため，項目本体とウィンドウ ID の一覧を保存した JSON |
+| `sync_selected` | `page` | ページが消えたときに復元するため，項目本体（`Item`）とウィンドウ ID の一覧を保存した JSON |
 | `sync_previous_local` | `revision` | 置き換えを識別する承認またはメンバー一覧のダイジェスト |
 | `sync_previous_local` | `records` | 置き換え前の端末の `records` 全行を保存した JSON |
 | `sync_previous_local` | `intents` | 置き換え前の送信待ちの編集をバイト列のまま送信順に並べた JSON 配列 |

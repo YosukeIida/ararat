@@ -4,16 +4,28 @@
 
 This is the canonical system-wide ERD for feature plans. It covers the 18 SQLite tables and 49 columns that `ararat-core` creates in the workspace database. [Workspace storage](../core/ararat-core/src/storage.rs) defines the first three tables. [Sync storage](../core/ararat-core/src/sync/store.rs) defines the other 15. Chromium profile databases and the sync relay are outside this scope.
 
+SQLite also creates `sqlite_sequence` to track `AUTOINCREMENT` values. The count of 18 excludes this internal table.
+
 ## Reading guide
 
 For a feature plan, copy the tables it reads or changes, including the attribute lines, quoted constraints, and applicable `classDef` and `class` lines. Copy a relationship when you include both ends. Keep the index and table options with their tables. For a field inside `records.body`, identify the record kind and JSON field using [Record](../core/ararat-core/src/model.rs).
+
+When copying `sync_outbox`, keep the table-level `CHECK` in the `blob` annotation. It requires `name` and `blob` to be NULL together or both present.
+
+Both `sync_clear.item` and `sync_selected.former` correspond to `records.id` where `kind = 'item'`. The item may already be gone. These matches span separate diagrams, so they have no connecting lines.
 
 | Mark | Meaning |
 | --- | --- |
 | Blue border, `ararat` | Ararat table with its physical SQLite name |
 | Dotted line (`..`) | Logical match within Ararat. A current record can have zero or more journal entries. Each entry matches at most one current record by `(kind, id)` because deletion removes the current row. SQLite declares no foreign keys. |
 | Amber border, `chromium`, prefix `chromium_` | Reserved for future Chromium tables. Use `chromium_<database>_<table>` as the diagram ID and show the physical name as the label. |
-| Solid line (`--`) labeled `profile_ref` | Reserved for a verified reference into a Chromium profile. The line denotes an application lookup. |
+| Solid line (`--`) labeled `profile_ref` | Reserved for a verified lookup by Ararat in a Chromium profile. For this label, the lookup convention overrides Mermaid's usual identifying relationship. |
+
+Use this class for future Chromium tables.
+
+```text
+classDef chromium fill:#fef3c7,stroke:#b45309,color:#78350f
+```
 
 `PK` marks each component of the primary key in declaration order. `UK` marks a unique column. Quoted notes describe stored values. An `INTEGER PRIMARY KEY` aliases the rowid and always stores an integer. Inserting NULL asks SQLite to assign the key. A key checked against 1 allows at most one row.
 
@@ -53,11 +65,11 @@ The partial unique index `profile_binding_id` applies to `records(body) WHERE ki
 | `records` | `id` | Key within the type, such as the directory for `profile_binding` |
 | `records` | `body` | Current JSON value, such as the logical profile ID for `profile_binding` |
 | `journal` | `seq` | Append order of journal entries |
-| `journal` | `kind` | Type of the changed record |
+| `journal` | `kind` | Type of the changed record. The journal includes a subset of the record types eligible for sync. |
 | `journal` | `id` | Key of the changed record within its type |
 | `journal` | `body` | JSON value at the time of the write, or SQL NULL for a deletion |
 | `profile_deletion_revision` | `id` | Singleton key (1) |
-| `profile_deletion_revision` | `revision` | Counter incremented on profile deletion to reject writes from stale sessions |
+| `profile_deletion_revision` | `revision` | Each committed profile deletion step (`Begin`, `Cancel`, or `Finish`) increments this counter. The store rejects writes based on an older value. |
 
 ## Sync settings and time
 
@@ -167,7 +179,7 @@ erDiagram
 | Table | Column | Meaning |
 | --- | --- | --- |
 | `sync_anchor` | `only_row` | Singleton key (1) |
-| `sync_anchor` | `pins` | JSON copy of the group, roster, base, stream heads, and writer identity and generation checked against independent storage |
+| `sync_anchor` | `pins` | JSON copy of the group, epoch, roster revision and hash, base, stream heads, writer ID, and generation. The store checks it against independent storage. |
 | `sync_fence` | `only_row` | Singleton key (1) |
 | `sync_fence` | `reason` | Reason for barring the current writer from syncing |
 | `sync_pair_anchor` | `rendezvous` | Pairing invitation ID |
@@ -222,7 +234,7 @@ erDiagram
 | Table | Column | Meaning |
 | --- | --- | --- |
 | `sync_selected` | `former` | Original item ID of a selected page |
-| `sync_selected` | `page` | Item and window IDs saved as JSON to recreate the page if it disappears |
+| `sync_selected` | `page` | The complete `Item` and a list of window IDs, saved as JSON to recreate the page if it disappears |
 | `sync_previous_local` | `revision` | Approval or roster digest identifying the replacement |
 | `sync_previous_local` | `records` | JSON snapshot of local `records` rows before replacement |
 | `sync_previous_local` | `intents` | JSON array of previous outbox intent bytes in send order |
