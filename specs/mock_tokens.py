@@ -13,6 +13,10 @@ for entry in values:
         if name in metrics:
             assert metrics[name] + sum(map(float, offset)) == entry["expected"], key
 
+def dimension(file, name):
+    source=(UI / (file+".swift")).read_text()
+    return int(re.search(r"let "+name+r": CGFloat = (\d+)",source)[1])
+
 def metric(name):
     return metrics[name]
 
@@ -23,6 +27,10 @@ def color(key, source):
     assert channels and all(rgb == [round(c * 255) for c in item[:3]] for item in channels), key
     return "#" + bytes(rgb).hex()
 
+RAIL = int(metric("archiveRailContentWidth")+metric("archiveRailDividerWidth"))
+LIBRARY = RAIL + int(metric("archiveListWidth"))
+PAGE_RESERVE = dimension("SidebarContainerView","minimumPageWidth") + int(metric("cardInset"))
+PAGE_BUTTON = dimension("URLFieldButton","height")
 TEAL = color("SpaceAccent.teal", UI.parent / "AraratKit/SpaceAccent.swift")
 DARK = color("SidebarPanelView.defaultDarkBackground", UI / "SidebarPanelView.swift")
 FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif"

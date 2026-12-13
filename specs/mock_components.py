@@ -1,7 +1,7 @@
 from html import escape
 
 from mock_tokens import (
-    DARK, FIELD, FILL, HEADER_RADIUS, LABEL, LIGHT, PITCH, PRESS, QUIET, R, RING,
+    DARK, FIELD, FILL, HEADER_RADIUS, LABEL, LIGHT, PAGE_BUTTON, PITCH, PRESS, QUIET, R, RING,
     TEAL, TILE, TILES, metric,
 )
 
@@ -66,6 +66,10 @@ def appearance(dark):
     shadow="none" if dark else "0 1px 2px rgba(0,0,0,.08)"
     return f"--panel:{bg};background:{bg};color:{LABEL[dark]};--quiet:{QUIET[dark]};--ink:{TEAL};--field:{FIELD[dark]};--tile:{TILES[dark]};--selected:{selected};--shadow:{shadow};--over:rgba({rgb},{metric('rowHoverFillAlpha'+theme)});--press:rgba({rgb},{metric('rowPressedFillAlpha'+theme)});--ring:{RING};"
 
+def row_close(control, label, target, *, pinned=False, style=""):
+    return control(label,target,icon("Close" if pinned else "Stop"),
+                   center+"width:28px;height:28px;border-radius:4px"+style)
+
 def row(control, label, target, symbol, *, selected=False, fill="", depth=0, detail="", faded=False, extra="", edit=False):
     bg = "var(--selected)" if selected else f"var(--{fill})" if fill else "transparent"
     shadow = "var(--shadow)" if selected else "none"
@@ -126,13 +130,20 @@ def window_lights(control=None, *, inactive=False, fullscreen=None):
             items+=box("",style)
     return box(items,"gap:9px;width:80px;padding-left:12.5px"+(";align-items:center;height:46px" if control else ""),name="Window controls")
 
+def page_button(control, name, target, *, reason, style="", symbol="", indicator="", suffix=""):
+    shape=center+f"width:{PAGE_BUTTON}px;height:{PAGE_BUTTON}px;border-radius:6px"
+    return control(name+suffix,target,(symbol or icon(name))+indicator,shape+style,reason=reason)
+
 def navigation(control, buttons, host):
-    bar = box(buttons,"height:46px;align-items:center;padding-top:1px",name="Navigation")
     field = control("Edit URL",None,text(host or "Search or enter URL"),"flex:1;min-width:0;align-items:center",reason="Command bar in D")
     if host:
         for label in ["Copy Link","Site controls"]:
-            field+=control(label,None,icon(label),center+"width:24px;height:24px;border-radius:6px",reason="Page actions in C")
-    return bar+box(field,f"margin:0 8px 8px;padding:0 4px 0 8px;align-items:center;height:36px;gap:4px;font-size:13px;background:var(--field);border-radius:{R}px",name="URL field")
+            field+=page_button(control,label,None,reason="Page actions in C")
+    return navigation_fields(buttons,field)
+
+def navigation_fields(buttons, field, style=""):
+    bar = box(buttons,"height:46px;align-items:center;padding-top:1px",name="Navigation")
+    return bar+box(field,f"margin:0 8px 8px;padding:0 4px 0 8px;align-items:center;height:36px;gap:4px;font-size:13px;background:var(--field);border-radius:{R}px"+style,name="URL field")
 
 def split_row(control, segments, focus, *, unloaded=False, loading=False):
     cells = ""
@@ -150,13 +161,13 @@ def split_row(control, segments, focus, *, unloaded=False, loading=False):
         cells+=control(action,target,mark+text(label),style,reason="Focused pane" if active else "Outside this example")
     return box(cells,f"height:{PITCH}px;align-items:center;margin:0 8px;gap:{metric('splitSegmentGap')}px",name="Split row")
 
-def bottom_dock(control, width, spaces, active, *, library, add, library_style="", add_style="", back=False, layout=""):
+def bottom_dock(control, width, spaces, active, *, library, add, library_style="", add_style="", back=False, layout="", indicator=""):
     button=metric("libraryButtonSize")
     square=center+f"width:{button:g}px;height:{button:g}px;border-radius:8px;"
-    left=control(*library,icon("Library"),square+library_style,back=back)
+    left=control(*library,indicator+icon("Library"),square+library_style,back=back)
     cells=""
     count=len(spaces)
-    share=min(34,((width-83)*2//count)/2)
+    share=min(34,((width-83)*2//count)/2) if count else 0
     for i,(label,target,glyph,extra) in enumerate(spaces):
         dense=share<22 and i!=active
         size=((width-105)*2//(count-1))/2 if dense else max(22,share)

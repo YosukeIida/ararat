@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-13
 
-**Status**: Screen decisions approved on 2026-12-14. SQ-6 and SQ-7 were unimplemented at the baseline `89872b77`.
+**Status**: Screen decisions approved on 2026-12-14. SQ-6 and SQ-7 are implemented in `develop` (`b545ea99`).
 
 **Input**: Compare the seven U20 C boards and the review ledger with the current browser.
 
@@ -134,7 +134,7 @@ A tab with no address keeps a disabled Copy Link. An empty selection has neither
 
 ## Screen decisions
 
-On 2026-12-14 the owner accepted the design recommendations. SQ-1 through SQ-5 retain current behavior. Stage 1 shows the approved changes for SQ-6 and SQ-7. Current behavior below refers to `89872b77`.
+On 2026-12-14 the owner accepted the design recommendations. SQ-1 through SQ-5 retain current behavior. Stage 1 shows the approved changes for SQ-6 and SQ-7. The implementation includes both changes as of `b545ea99`.
 
 | ID | Screen | Decision | Requirement |
 |---|---|---|---|
@@ -143,8 +143,8 @@ On 2026-12-14 the owner accepted the design recommendations. SQ-1 through SQ-5 r
 | SQ-3 | [Inspect the connection › Internal page · capture tiles](mock/index.html#InternalPanel)<br>[Inspect the connection › File Panel](mock/index.html#FilePanel)<br>[Inspect the connection › Offline Panel](mock/index.html#OfflinePanel)<br>[Inspect the connection › Not Secure · red](mock/index.html#ErrorPanel) | Keep both capture tiles on internal pages, files and failed loads. Verify capture on each in the product VM. Show grey No connection information when data is absent and red Not Secure for a connection error. The ungoogled patch removes Safe Browsing, so Dangerous does not occur. | FR-004, FR-005 |
 | SQ-4 | [Use page offers › One pin · 72 pt for host](mock/index.html#Offers)<br>[Use page offers › Two pins · overflow](mock/index.html#TwoOffers) | From left to right, pins, password, translation, Copy Link and site controls. One pin leaves 72 pt. Two would leave 44 pt, so both move down. | FR-002 |
 | SQ-5 | [Inspect the connection › HTTP · no warning glyph](mock/index.html#Http)<br>[Inspect the connection › Warning](mock/index.html#Warning) | Keep the host and sliders unchanged. Show the amber warning in the footer. | FR-001 |
-| SQ-6 | [Track a transfer › Complete · unseen](mock/index.html#Finished)<br>[Track a transfer › Interrupted · unseen](mock/index.html#InterruptedDock)<br>[Track a transfer › Failed · unseen](mock/index.html#FailedDock)<br>[Track a transfer › Blocked · unseen](mock/index.html#BlockedDock) | At `89872b77` only running and paused transfers had a ring. Mark unseen completions, interruptions (even when resumable), failures and blocks on Library. Opening the list clears the mark across the profile. | FR-006 |
-| SQ-7 | [Read the address › Secure · one permission](mock/index.html#Secure)<br>[Use pinned actions › Two overflow tiles · 199 pt](mock/index.html#OverflowTwo)<br>[Manage extensions › Install Notice](mock/index.html#InstallNotice)<br>[Manage extensions › Shortcut Notice](mock/index.html#ShortcutNotice) | At `89872b77` the page exposed only pinned actions and the Web Store management text pointed to Window › Extensions. Restore the grid of all extensions in Site controls and change only the management text (when `show_how_to_manage()` is true) to point there. Keep shortcut guidance when a key is assigned. | FR-002 |
+| SQ-6 | [Track a transfer › Complete · unseen](mock/index.html#Finished)<br>[Track a transfer › Interrupted · unseen](mock/index.html#InterruptedDock)<br>[Track a transfer › Failed · unseen](mock/index.html#FailedDock)<br>[Track a transfer › Blocked · unseen](mock/index.html#BlockedDock) | Mark unseen completions, interruptions (even when resumable), failures and blocks on Library. Opening the list clears the mark across the profile. | FR-006 |
+| SQ-7 | [Read the address › Secure · one permission](mock/index.html#Secure)<br>[Use pinned actions › Two overflow tiles · 199 pt](mock/index.html#OverflowTwo)<br>[Manage extensions › Install Notice](mock/index.html#InstallNotice)<br>[Manage extensions › Shortcut Notice](mock/index.html#ShortcutNotice) | Show all extension actions in Site controls. Point the management text there when `show_how_to_manage()` is true. Keep shortcut guidance when a key is assigned. | FR-002 |
 
 ## Requirements *(mandatory)*
 
@@ -173,7 +173,7 @@ A tab owns a live address and pending dialogs. A site decision belongs to an ori
 
 ## Assumptions
 
-The [decisions in §7](../../docs/architecture.md#7-macos-ui) and [review ledger](../../docs/mock-parity.md#review-ledger) define the scope. At `89872b77` the field menu, extension grid and Library marks were unimplemented. Portrait capture and the translation tile are deferred. No built-in blocker is planned. The examples assume a teal Look, two or four favourite columns at the 228 pt threshold and 8% favourite fill. Clicks stand in for time, hover, typing and drag. Clicking the permission sheet text simulates Esc. System sheets and destinations outside C are illustrative.
+The [decisions in §7](../../docs/architecture.md#7-macos-ui) and [review ledger](../../docs/mock-parity.md#review-ledger) define the scope. The URL field menu remains unimplemented. Portrait capture and the translation tile are deferred. No built-in blocker is planned. The examples assume a teal Look, two or four favourite columns at the 228 pt threshold and 8% favourite fill. Clicks stand in for time, hover, typing and drag. Clicking the permission sheet text simulates Esc. System sheets and destinations outside C are illustrative.
 
 ### Settled differences and examples
 
