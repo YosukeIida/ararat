@@ -485,6 +485,16 @@ Chromiumの登録解除後，workspaceでの削除確定後にそれぞれSIGKIL
 トレースにはクリック位置のビューまたはキー入力の受け手と，各待機条件の成立を記録する．
 スナップショットにはループバック要求，ブラウザとタブのID，最後の入力，コマンドバーと取り込みの状態も残る．
 
+## パスワードの詳細と未保存の変更
+
+開発用の検査版で，架空のデータを使って`screen-settings-passwords+png`を実行する．
+`screen-settings-passwords+png.out`の`conditions.detail`は，表示した値が検査用の値と一致し，
+`passwords-revealed`があることを示す．詳細の撮影前に値を伏せる．
+`settings-passwords-detail`では`passwords-hidden`があり，`passwords-revealed`が表示されていないことを確かめる．
+
+`conditions`の`discard_prompt`，`keep_editing`，`filtered_back`で，編集中にBackを押すと
+破棄の確認が出ること，Keep Editingで入力が残ること，Discardで絞り込み後の一覧に戻ることを確かめる．認証は模擬する．
+
 ## Air Trafficの移動先メニュー
 
 VMの終了検査で新規データベースを使い，`screen-settings-air-traffic+png` を実行する．

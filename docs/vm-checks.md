@@ -793,6 +793,18 @@ The trace records the mouse hit or key responder and names each wait
 condition as it is met. The snapshot includes loopback requests, browser and
 tab IDs, the last input, and the command bar and import states.
 
+## Password details and unsaved changes
+
+Run `screen-settings-passwords+png` with the development check bundle and synthetic entries.
+In `screen-settings-passwords+png.out`, `conditions.detail` confirms that the revealed fixture
+matches the expected value and the `passwords-revealed` marker is present. The check masks
+the field before taking the detail screenshot. The `settings-passwords-detail` capture must
+contain `passwords-hidden` and no visible `passwords-revealed` marker.
+
+Check `discard_prompt`, `keep_editing` and `filtered_back` under `conditions`. Back asks
+before discarding a draft. Keep Editing preserves it and Discard restores the filtered list.
+The check uses simulated authentication.
+
 ## Air Traffic destination menus
 
 Run `screen-settings-air-traffic+png` in the VM exit suite with a fresh database.

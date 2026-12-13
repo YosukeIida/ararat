@@ -173,8 +173,8 @@ func aSettingsScreenArgumentReachesItsModeAndBackThroughTheCheckMode() {
         "unresolved_keeps_locked", "cancel_keeps_locked", "success_unlocks", "fill_fixture",
         "fill_refusal", "fill_success", "capture",
     ])
-    #expect(SettingsScreenCheck.conditionNames(.passwords).suffix(7) == [
-        "fake_auth", "fixtures", "locked", "search", "detail", "discard_password_edit", "capture",
+    #expect(SettingsScreenCheck.conditionNames(.passwords).suffix(11) == [
+        "fake_auth", "fixtures", "locked", "search", "detail", "discard_password_edit", "header_fade", "discard_prompt", "keep_editing", "filtered_back", "capture",
     ])
     #expect(SettingsScreenCheck.Mode.about.paneID == "about")
     #expect(SettingsScreenCheck.conditionNames(.about).suffix(2) == ["rows", "capture"])

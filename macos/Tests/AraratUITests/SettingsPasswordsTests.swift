@@ -68,6 +68,127 @@ private final class PasswordsFixture: NSObject, ARPasswordsAPI {
 
 @Suite @MainActor
 struct SettingsPasswordsTests {
+    @Test(arguments: ["site", "user", "password"])
+    func backAndCancelProtectEachAddField(field: String) {
+        let (settings, engine) = unlockedSettings()
+        let passwords = settings.passwords
+        passwords.add()
+        if field == "site" { passwords.website = "https://sample.test" }
+        if field == "user" { passwords.username = "Sam" }
+        if field == "password" { passwords.input.objectValue = "fixture" as NSString }
+        settings.go(-1)
+        #expect(passwords.confirmDiscardChanges)
+        passwords.confirmDiscardChanges = false
+        #expect(passwords.page == .add)
+        passwords.backToList()
+        #expect(passwords.confirmDiscardChanges)
+        #expect(engine.added == nil)
+        passwords.configure(profile: "Other", openWebsite: { _ in }) { $0(PasswordsFixture()) }
+        #expect(!passwords.confirmDiscardChanges)
+        #expect(passwords.state == .locked)
+        #expect(passwords.input.stringValue.isEmpty && passwords.username.isEmpty && passwords.website.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func saveConsumesEditorAndCutsOffPreviousForwardPage(add: Bool) {
+        let (settings, engine) = unlockedSettings()
+        let passwords = settings.passwords
+        settings.navigate(.general)
+        settings.go(-1)
+        passwords.unlock()
+        engine.auth?(true)
+        engine.snapshots.last?(.ready, [PasswordRow("1", "https://calendar.test", "Sam")])
+        if add {
+            passwords.add()
+            passwords.website = "https://sample.test"
+            passwords.input.objectValue = "fixture" as NSString
+            passwords.write()
+            #expect(engine.added != nil)
+        } else {
+            passwords.detail(passwords.rows[0])
+            passwords.username = "Alex"
+            settings.go(-1)
+            #expect(passwords.confirmDiscardChanges)
+            passwords.confirmDiscardChanges = false
+            #expect(passwords.username == "Alex")
+            passwords.saveDetail()
+            #expect(engine.edited?.username == "Alex")
+        }
+        #expect(passwords.page == .list)
+        settings.go(1)
+        #expect(settings.page == .passwords)
+        settings.go(-1)
+        #expect(settings.page == .spaces)
+        #expect(passwords.state == .locked)
+    }
+
+    @Test func backProtectsRevealedEditSeparatelyFromHide() {
+        let (settings, engine) = unlockedSettings()
+        let passwords = settings.passwords
+        passwords.detail(passwords.rows[0])
+        passwords.toggleReveal()
+        Array("fixture".utf16).withUnsafeBufferPointer { engine.reveal?($0.baseAddress, UInt($0.count)) }
+        passwords.revealed.objectValue = "edited" as NSString
+        passwords.passwordDidChange()
+        settings.go(-1)
+        #expect(passwords.confirmDiscardChanges)
+        #expect(!passwords.confirmDiscardPassword)
+        passwords.confirmDiscardChanges = false
+        #expect(passwords.revealed.stringValue == "edited")
+        passwords.backToList()
+        #expect(passwords.confirmDiscardChanges)
+        passwords.list()
+        #expect(passwords.revealed.stringValue.isEmpty)
+        #expect(passwords.state == .ready)
+    }
+
+    private func unlockedSettings() -> (SettingsModel, PasswordsFixture) {
+        let adapter = WorkspaceAdapter(windowID: "password-navigation")
+        let settings = SettingsModel(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []),
+            adapter: adapter, publish: { _ in }, resetWidth: {},
+            keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+        let engine = PasswordsFixture()
+        settings.navigate(.passwords)
+        settings.passwords.configure(profile: "Default", openWebsite: { _ in }) { $0(engine) }
+        settings.passwords.unlock()
+        engine.auth?(true)
+        engine.snapshots.last?(.ready, [PasswordRow("1", "https://calendar.test", "Sam")])
+        return (settings, engine)
+    }
+
+    @Test func backRestoresFilteredListThenLocksWhenLeaving() {
+        let (settings, engine) = unlockedSettings()
+        let passwords = settings.passwords
+        passwords.query = "cal"
+        passwords.detail(passwords.rows[0])
+        passwords.toggleReveal()
+        settings.go(-1)
+        #expect(settings.page == .passwords)
+        #expect(passwords.page == .list)
+        #expect(passwords.filtered.count == 1)
+        #expect(passwords.query == "cal")
+        engine.reveal?(nil, 0)
+        #expect(passwords.error == nil)
+        #expect(!passwords.busy)
+        settings.go(-1)
+        #expect(settings.page == .spaces)
+        #expect(passwords.state == .locked)
+        settings.go(1)
+        #expect(passwords.page == .list)
+        #expect(passwords.state == .locked)
+    }
+
+    @Test func backFromBlankAddRestoresEmptyList() {
+        let (settings, engine) = unlockedSettings()
+        engine.changed?()
+        engine.snapshots.last?(.ready, [])
+        settings.passwords.add()
+        settings.go(-1)
+        #expect(settings.page == .passwords)
+        #expect(settings.passwords.page == .list)
+        #expect(settings.passwords.state == .empty)
+    }
+
     @Test func authenticationGatesSnapshotsAndSearchMatchesWebsiteAndUserName() {
         let model = SettingsPasswordsModel()
         let engine = PasswordsFixture()
