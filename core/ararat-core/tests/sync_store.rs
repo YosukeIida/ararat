@@ -3,18 +3,25 @@ mod sync_support;
 use std::sync::Arc;
 
 use ararat_core::{
-    model::{DownloadDevice, ItemKind, Lifecycle},
+    model::{DownloadDevice, ItemKind, Lifecycle, Membership},
     storage::Store,
     sync::{
         records::{self, Body},
         snapshot::{self, Purpose},
-        wire::{Key, unhex},
+        wire::{Key, Operation, hex, unhex},
     },
 };
 use rusqlite::Connection;
 use zeroize::Zeroizing;
 
 use sync_support::*;
+
+fn sealed_membership(operation: &Operation) -> Membership {
+    match records::parse(&operation.key, operation.body.as_deref().unwrap()).unwrap() {
+        Some(Body::Item(item)) => item.membership,
+        _ => panic!("expected an item in the restore batch"),
+    }
+}
 
 fn drain(
     origin: &Store,
@@ -134,6 +141,12 @@ fn confirmed_edits_and_ordered_intents_survive_restart_then_replicate_without_lo
     drain(&origin, &peer, &epoch, now);
     let state = peer.sync_state().unwrap();
     let dot = state.head(&device(&A)).unwrap().dot;
+    let restore = &state.winners()[&Key::v1("item", &split.split)];
+    assert_eq!(restore.dot, dot);
+    assert_eq!(
+        sealed_membership(&restore.operation),
+        replicated.items[&split.split].membership
+    );
     let stamps: Vec<_> = state
         .frontiers()
         .into_iter()
@@ -154,6 +167,95 @@ fn confirmed_edits_and_ordered_intents_survive_restart_then_replicate_without_lo
         state.workspace(&replicated).unwrap().items[&split.split].kind,
         ItemKind::Split { .. }
     ));
+}
+
+#[test]
+fn restore_to_today_and_concurrent_reorder_converge_on_the_later_placement() {
+    let (epoch, genesis, _, _) = fixture();
+    let now = now_millis();
+    for (reorder_at, expected_index) in [(now + 1, 0), (now + 3, 1)] {
+        let path_a = temporary("restore");
+        let path_b = temporary("reorder");
+        let (origin, mut local) = store(&path_a, &A, &epoch, &genesis, "Default");
+        let (peer, _) = store(&path_b, &B, &epoch, &genesis, "Default");
+        let mut ops = local.create_space("w", "Personal", "space").unwrap();
+        ops.extend(local.create_tab("w", "https://example.test/other").unwrap());
+        ops.extend(local.create_tab("w", "https://example.test/tab").unwrap());
+        origin.write_confirmed(ops).unwrap();
+        drain(&origin, &peer, &epoch, now);
+        let id = local.selected("w").unwrap().to_owned();
+        let today = local.spaces[0].today.clone();
+        let pinned = local.spaces[0].pinned.clone();
+
+        let mut remote = reopen(&path_b).1;
+        peer.write_confirmed(remote.move_item(&id, &today, 1, false).unwrap())
+            .unwrap();
+        let reorder = peer
+            .seal_sync(epoch.clone(), Zeroizing::new(B), reorder_at)
+            .unwrap()
+            .unwrap();
+        let reordered = peer
+            .receive_sync(
+                epoch.clone(),
+                reorder.header.name,
+                reorder.raw.clone(),
+                reorder_at,
+            )
+            .unwrap();
+        assert_eq!(reordered.children(&today)[1].id, id);
+
+        origin
+            .write_confirmed(
+                local
+                    .create_folder("folder", "Folder", &pinned, 0, std::slice::from_ref(&id))
+                    .unwrap(),
+            )
+            .unwrap();
+        origin
+            .write_confirmed(local.delete_folder("folder").unwrap())
+            .unwrap();
+        drain(&origin, &peer, &epoch, now);
+        let mut archived = reopen(&path_a).1;
+        assert!(archived.is_archived(&id));
+        let key = Key::v1("item", &id);
+        let before = sealed_membership(&origin.sync_state().unwrap().winners()[&key].operation);
+        assert_eq!(archived.items[&id].membership, before);
+        assert_eq!(before.parent, None);
+        origin
+            .write_confirmed(archived.restore_item("w", &id).unwrap())
+            .unwrap();
+        drain(&origin, &peer, &epoch, now + 2);
+        let restored = reopen(&path_a).1;
+        assert_eq!(restored.children(&today)[0].id, id);
+        let restore = &origin.sync_state().unwrap().winners()[&key];
+        let membership = sealed_membership(&restore.operation);
+        assert_eq!(restored.items[&id].membership, membership);
+        let clock = membership.hlc;
+        assert!(clock > before.hlc);
+        let batch = restore.clock;
+        assert_eq!(
+            (clock.millis, clock.counter, clock.node),
+            (batch.millis, batch.counter, hex(&batch.device))
+        );
+
+        let merged = origin
+            .receive_sync(epoch.clone(), reorder.header.name, reorder.raw, now + 3)
+            .unwrap();
+        assert_eq!(origin.sync_state().unwrap().frontiers()[&key].len(), 2);
+        let expected = if expected_index == 0 {
+            &restored
+        } else {
+            &reordered
+        };
+        for workspace in [merged, reopen(&path_b).1] {
+            assert!(!workspace.is_archived(&id));
+            assert_eq!(workspace.children(&today)[expected_index].id, id);
+            assert_eq!(
+                workspace.items[&id].membership,
+                expected.items[&id].membership
+            );
+        }
+    }
 }
 
 #[test]
