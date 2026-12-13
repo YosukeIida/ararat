@@ -272,13 +272,18 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url, forType: .string)
         checkActions["copy", default: 0] += 1
-        showToast("Link copied")
+        showLinkCopied()
     }
 
-    func showToast(_ message: String) {
+    func showLinkCopied() {
+        showToast(ToastPresentation.linkCopied, showsLinkIcon: true)
+        ToastPresentation.announce(ToastPresentation.linkCopied, from: toast, checking: checkToastAnnouncement)
+    }
+
+    private func showToast(_ message: String, showsLinkIcon: Bool = false) {
         toastGeneration += 1
         let generation = toastGeneration
-        toast.show(message)
+        toast.show(message, showsLinkIcon: showsLinkIcon)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.toastGeneration == generation else { return }
             self.toast.hide()
@@ -287,6 +292,9 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
 
     var checkToastVisible: Bool { !toast.isHidden }
     var checkToastMessage: String { toast.message }
+    var checkToastAnnouncement: ((String) -> Void)?
+    var checkToastFrame: NSRect { toast.frame }
+    var checkToastIcon: NSImageView? { toast.icon.isHidden || toast.icon.image == nil ? nil : toast.icon }
 
     /// The profile menu: every profile of the workspace, the current one checked. Choosing
     /// another profile reopens the page in it, because a popup hosts one profile's Browser.
@@ -772,10 +780,12 @@ final class LittleWindowCommandStore: CommandBarStore {
     func searchTerms(_ text: String) -> String { session.searchTerms(text: text) }
 }
 
-/// The Link copied toast: the board's 36 pt dark bar at the bottom centre of the page.
 @MainActor
-final class LittleWindowToastView: NSView {
+private final class LittleWindowToastView: NSView {
     private let label = NSTextField(labelWithString: "")
+    private lazy var toastHeight = heightAnchor.constraint(equalToConstant: LittleWindowMetrics.toastHeight)
+    private lazy var labelLeading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12)
+    private(set) lazy var icon = ToastPresentation.addLinkIcon(to: self, beside: label)
     private(set) var message = ""
 
     init() {
@@ -784,13 +794,13 @@ final class LittleWindowToastView: NSView {
         layer?.backgroundColor = LittleWindowMetrics.toastBackground.cgColor
         layer?.cornerRadius = LittleWindowMetrics.toastRadius
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: LittleWindowMetrics.toastHeight).isActive = true
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .white
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            toastHeight,
+            labelLeading,
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -800,9 +810,12 @@ final class LittleWindowToastView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func show(_ text: String) {
+    func show(_ text: String, showsLinkIcon: Bool) {
         message = text
         label.stringValue = text
+        icon.isHidden = !showsLinkIcon
+        labelLeading.constant = 12 + (showsLinkIcon ? ToastPresentation.linkIconSpace : 0)
+        toastHeight.constant = showsLinkIcon ? ToastPresentation.height : LittleWindowMetrics.toastHeight
         setAccessibilityValue(text)
         isHidden = false
         alphaValue = 1
