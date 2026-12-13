@@ -309,6 +309,19 @@ C1の `inactive_pinned_split_click` には，ピン留めした分割の非ア�
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．
 この結果はチェックの合否に含めない．
 
+## Library の Downloads の行間隔
+
+VM の exit スイートで `screen-downloads+png` を実行する．ゲストでの引数は
+`--ararat-screen=downloads`．phase 14 で Default に戻ったあと，完了した 2 件を
+Library で撮影する．Library を閉じてからプライベートウィンドウを開く．
+
+`screen-downloads+png.out` で `conditions.capture_library_multirow` が true であることを確かめる．
+`images.library-multirow` の PNG を開き，`complete-check.txt` と `resume-check.bin` が
+写っていることを確認する．先に撮った `images.library` には実行中の 1 件が写る．
+
+`page_row_deltas_pt` には，表示中の隣り合う行の原点の y 座標の差が，上から順に pt で入る．
+2 行なら値は 1 つになる．値を記録し，合否の基準は設けない．文字列が収まる場合，省略表示は未確認とする．
+
 ## ダウンロードしたファイルの隔離属性
 
 ゲストのコンソールで，検査用アプリの実行ファイルのパスを `app` に設定する．
