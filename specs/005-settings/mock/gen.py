@@ -197,7 +197,7 @@ def screen(
 ):
     name, subtitle = panes[pane]
     if subtitle.startswith("SettingsModel"):
-        subtitle = "Links other apps hand to Ararat follow these routes once the browser engine arrives."
+        subtitle = "Links other apps hand to Ararat follow these routes."
     rail = '<div class="lights"><i></i><i></i><i></i></div>'
     if k == "Search":
         rail += (

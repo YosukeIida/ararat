@@ -111,12 +111,15 @@ An unavailable engine, a last profile, a refused shortcut and a build without up
 | Unavailable search engines | 1 | Picker unavailable | [mock](mock/index.html#NoEngine) |
 | Fill authentication failure | 2 | Previous value retained | [mock](mock/index.html#FillDenied) |
 
+## Decision on SQ-2
+
+Ararat already routes links from other apps. The subtitle in [Air Traffic Control](mock/index.html#Air) reads “Links other apps hand to Ararat follow these routes.”
+
 ## Screen questions
 
 | ID | Screen | Question | Drawn guess | FR / user story |
 |---|---|---|---|---|
 | SQ-1 | [Find a setting › General](mock/index.html#General) · [Find a setting › Already default](mock/index.html#Default) | Should the non-default subtitle explicitly say Ararat is not the default, as on U20? | Keep the current “Ararat opens links from other apps” and Make Default. Only the subtitle changes to a status after acceptance. | 1 |
-| SQ-2 | [Route external links › Air Traffic Control](mock/index.html#Air) | Should routing still say “once the browser engine arrives” even though rules already work? | Retain the current subtitle for review. | 1 |
 | SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) | Should Clear… lose its ellipsis to signal immediate sign-out? | Keep the current label and immediate action without confirmation. | 2 |
 | SQ-4 | [Manage spaces › Harbor](mock/index.html#Space) · [Manage spaces › Confirm deletion](mock/index.html#DeleteSpace) | Should the row mention favorites as the alert does? | Keep favorites in the alert only. All three kinds move to Archive. | 1 |
 | SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | Should Back also traverse password detail and Add, as the pushed board suggests? | Saved passwords and Cancel return within the pane. Toolbar Back leaves it and discards unsaved edits. | 2 |

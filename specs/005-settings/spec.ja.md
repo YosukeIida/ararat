@@ -111,12 +111,15 @@
 | 検索エンジンなし | 1 | 選択不可 | [mock](mock/index.html#NoEngine) |
 | 入力時の認証設定 | 2 | 認証失敗時は変更前の値を維持 | [mock](mock/index.html#FillDenied) |
 
+## SQ-2 の決定
+
+他のアプリから受け取ったリンクはすでに振り分けているため，[Air Traffic Control](mock/index.html#Air) の副題には「Links other apps hand to Ararat follow these routes.」と表示する．
+
 ## Screen questions（画面の質問）
 
 | ID | 画面 | 質問 | モックの仮定 | 利用場面 |
 |---|---|---|---|---|
 | SQ-1 | [Find a setting › General](mock/index.html#General) · [Find a setting › Already default](mock/index.html#Default) | 既定でない場合，U20のようにその旨を明記するか． | 現行のArarat opens links from other appsとMake Defaultを示し，承認後は副題で状態を伝える． | 1 |
-| SQ-2 | [Route external links › Air Traffic Control](mock/index.html#Air) | 振り分けが動く今もエンジンの導入を待つという説明を残すか． | 比較のため現行の副題を残した． | 1 |
 | SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) | すぐにサインアウトすることが伝わるようにClear…の末尾の記号を外すか． | 現行の表記を残し，確認なしで消去する． | 2 |
 | SQ-4 | [Manage spaces › Harbor](mock/index.html#Space) · [Manage spaces › Confirm deletion](mock/index.html#DeleteSpace) | 削除行の副題にもお気に入りを明記するか． | 確認画面だけに明記した．3種類ともアーカイブに移る． | 1 |
 | SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | U20の詳細画面のように，詳細や追加も履歴に含めるか． | 一覧にはSaved passwordsかCancelで戻る．ツールバーで戻ると画面を離れ，未保存の編集は消える． | 2 |
