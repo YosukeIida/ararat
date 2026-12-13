@@ -81,6 +81,49 @@ private func faviconRow(_ id: String = "item", _ url: String = "https://example.
 
 @Suite @MainActor
 struct SidebarFaviconCacheTests {
+    @Test func unloadedSplitRequiresItsOwnTwoPanesInOrderWithoutLiveTabs() {
+        var split = faviconRow("copy")
+        split.kind = .split
+        split.url = nil
+        var red = faviconRow("left", "http://127.0.0.1/switcher/red?favicon", parent: split.id)
+        let search = faviconRow("right", "http://localhost/search", parent: split.id)
+        let ids = [split.id, red.id, search.id]
+        let urls = [red, search].compactMap(\.url)
+        func matches(live: Set<String> = []) -> Bool {
+            SplitCommandsCheck.unloaded([split, red, search], ids: ids, urls: urls, live: live)
+        }
+        #expect(matches())
+        #expect(!matches(live: [search.id]))
+        split.unloaded = false
+        #expect(!matches())
+        split.unloaded = true
+        red.unloaded = false
+        #expect(!matches())
+        red.unloaded = true
+        red.parentId = "original"
+        #expect(!matches())
+        red.parentId = split.id
+        red.url = search.url
+        #expect(!matches())
+    }
+
+    @Test func splitFaviconRequiresYellowFixturePixels() {
+        func icon(_ color: NSColor) -> NSImage {
+            NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+                color.setFill()
+                rect.fill()
+                return true
+            }
+        }
+        #expect(SplitCommandsCheck.yellow(icon(.yellow)))
+        #expect(!SplitCommandsCheck.yellow(icon(.red)))
+        #expect(!SplitCommandsCheck.yellow(nil))
+        let check = SplitCommandsCheck()
+        let capture = "capture_unloaded-favicon"
+        #expect((check.diagnostics(screen: true)["failed_conditions"] as? [String])?.contains(capture) == true)
+        #expect((check.diagnostics(screen: false)["failed_conditions"] as? [String])?.contains(capture) == false)
+    }
+
     @Test(arguments: [false, true])
     func commandBarLooksUpSiteRowsInTheirOwnProfiles(privateWindow: Bool) async throws {
         _ = NSApplication.shared
