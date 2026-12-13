@@ -48,6 +48,64 @@ private func alertContents(_ element: AXUIElement, depth: Int = 0) -> [AXUIEleme
     }
 }
 
+#if ARARAT_SPARKLE_VM
+@main
+struct UpdateAlert {
+    static func prompt(_ text: [String]) -> String {
+        text.contains { normalized($0) == #"Allow "Ararat Preview" to find devices on local networks?"# }
+            ? "preview-local-network" : "unknown"
+    }
+
+    @MainActor
+    static func main() {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--self-test"]) {
+            precondition(prompt(["Allow “Ararat Preview” to find devices on\nlocal networks?"]) == "preview-local-network")
+            precondition(prompt([]) == "unknown")
+            precondition(prompt(["Allow “Ararat” to find devices on local networks?"]) == "unknown")
+            precondition(prompt(["Allow “Ararat Preview” to send notifications?"]) == "unknown")
+            return
+        }
+        var guest: Int32 = 0
+        var size = MemoryLayout.size(ofValue: guest)
+        guard sysctlbyname("kern.hv_vmm_present", &guest, &size, nil, 0) == 0, guest == 1 else { exit(2) }
+        let front = NSWorkspace.shared.frontmostApplication
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]]
+        let trusted = AXIsProcessTrusted()
+        print("front=\(front?.bundleIdentifier ?? "-") frontPID=\(front?.processIdentifier ?? -1) ax=\(trusted) windowList=\(windows != nil)")
+        for owner in NSRunningApplication.runningApplications(withBundleIdentifier: notificationCenterID) {
+            let pid = owner.processIdentifier
+            var text: [String] = []
+            for window in windows ?? [] where window[kCGWindowOwnerPID as String] as? pid_t == pid {
+                let title = window[kCGWindowName as String] as? String
+                if let title { text.append(title) }
+                let layer = window[kCGWindowLayer as String] as? Int
+                let bounds = window[kCGWindowBounds as String] as? [String: NSNumber]
+                print("pid=\(pid) layer=\(layer ?? -1) bounds=\(bounds ?? [:]) title=\(title?.debugDescription ?? "unknown")")
+            }
+            if trusted {
+                let app = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(app, 0.5)
+                for window in elements(kAXWindowsAttribute, of: app) {
+                    for element in alertContents(window) {
+                        guard let role = attribute(kAXRoleAttribute, of: element) as? String,
+                              role == kAXStaticTextRole || role == kAXButtonRole || role == kAXWindowRole else { continue }
+                        for name in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] {
+                            if let value = attribute(name, of: element) as? String, !value.isEmpty {
+                                print("pid=\(pid) \(role) \(name)=\(value.debugDescription)")
+                                text.append(value)
+                            }
+                        }
+                    }
+                }
+            }
+            if front?.processIdentifier == pid {
+                print("UserNotificationCenter pid=\(pid) prompt=\(prompt(text))")
+            }
+        }
+    }
+}
+#else
 private func denyButtons() -> [AXUIElement] {
     NSRunningApplication.runningApplications(withBundleIdentifier: notificationCenterID).flatMap { owner in
         let application = AXUIElementCreateApplication(owner.processIdentifier)
@@ -262,3 +320,4 @@ struct LocalNetworkSetup {
         print(pressed ? "denied" : "no-alert")
     }
 }
+#endif

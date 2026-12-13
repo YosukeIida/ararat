@@ -8,7 +8,9 @@ import Sparkle
 final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, SettingsUpdater {
     private static var delegateKey: UInt8 = 0
     private let channels: Set<String>
-    private(set) var isRelaunching = false
+    private enum Relaunch { case idle, pending, consumed }
+    private var relaunch = Relaunch.idle
+    var isRelaunching: Bool { relaunch != .idle }
     @ObservationIgnored private var sparkle: SPUUpdater?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var installNow: (() -> Void)?
@@ -53,7 +55,11 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
         #if ARARAT_SPARKLE_VM && DEBUG
         if SparkleVM.build == "1000", !SparkleVM.requestedRestart {
             SparkleVM.requestedRestart = true
-            DispatchQueue.main.async { self.restartToUpdate() }
+            if SparkleVM.stay {
+                Task { SparkleVM.observeStay(self) }
+            } else {
+                DispatchQueue.main.async { self.restartToUpdate() }
+            }
         }
         #endif
     }
@@ -118,19 +124,24 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
     }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
-        isRelaunching = true
+        relaunch = .pending
         #if ARARAT_SPARKLE_VM && DEBUG
+        SparkleVM.trace("will-relaunch")
         SparkleVM.record("relaunch")
         #endif
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
-        isRelaunching = false
+        #if ARARAT_SPARKLE_VM && DEBUG
+        let observingRelaunch = SparkleVM.stay && isRelaunching
+        SparkleVM.trace("cycle-finished " + ((error as NSError?).map { "\($0.domain) \($0.code)" } ?? "ok"))
+        #endif
+        relaunch = .idle
         installNow = nil
         defer { candidate = nil }
         if let error = error as NSError? {
             #if ARARAT_SPARKLE_VM && DEBUG
-            SparkleVM.failed(error)
+            if !observingRelaunch { SparkleVM.failed(error) }
             #endif
             if error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue) {
                 let reason = (error.userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber)
@@ -151,8 +162,13 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
         }
     }
 
-    static func isRelaunching(owner: (any NSApplicationDelegate)?) -> Bool {
-        attached(to: owner)?.isRelaunching == true
+    static func quitSource(updates: AppUpdates?, poweringOff: Bool, quitReason: OSType?,
+                           checkBypass: Bool) -> QuitConfirmation.Source {
+        let source = QuitConfirmation.source(poweringOff: poweringOff, quitReason: quitReason,
+                                             sparkleRelaunching: updates?.relaunch == .pending,
+                                             checkBypass: checkBypass)
+        if source == .sparkle { updates?.relaunch = .consumed }
+        return source
     }
 
     static func attached(to owner: (any NSApplicationDelegate)?) -> AppUpdates? {

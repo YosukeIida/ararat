@@ -521,6 +521,81 @@ Sparkle が同じパスで 1001 を別の PID で起動することを確認す�
 2 番目の手順を `mode=invalid` で繰り返す．Sparkle が署名を改変したフィードを拒否し，
 ZIP を要求せずに 1000 が残ることを確認する．
 
+`stay`と`leave`の終了コード3は**判定不能**を表す．
+UserNotificationCenterが前面にあり，1000が復帰時の`active`か`frontmost`で時間切れになった場合に返す．
+ランナーも時間切れになり，`timed-out`が`started-1000`と一致し，サーバーと1000がともに稼働中であることを条件とする．
+`failed`があれば時間切れの後でも不合格とする．
+終了コードを保持し，通常のログと一緒に`alert-before.log`，`alert-launch.log`，`alert-blocked.log`，`blocked.log`を回収する．
+検査用ヘルパーはウィンドウ情報を読み，既に許可がある場合だけアクセシビリティの情報も読む．
+前面にあった同じPIDから取得した文面がPreviewのLocal Networkの英文と一致した場合に限り，確認の種類を記録する．
+`ax=false`でウィンドウの題からも判別できない場合，`prompt=unknown`のままゲストのVNC画面と照合する．
+infoレベルのログは時間切れまでに消えることがあるため，別途，起動前からストリームで採取する．
+
+確認が表示されている間に，ホストの別端末で同じ`unit`を指定する．権限設定の手順は実行せず，`lume ls`にある対象クローンの値を`CUA_VNC_SERVER=127.0.0.1:PORT`と`CUA_VNC_PASSWORD`に設定する．
+`cua-driver permissions vnc shot ".scratch/$unit-$(date -u +%Y%m%dT%H%M%SZ).png"`でゲスト画面を保存し，
+ゲストOS，モード，PIDとともに質問，説明，ボタンの表示を原文のまま記録する．読めない箇所は不明とする．
+ボタンの操作，確認を閉じる操作，権限の変更，同じクローンでの再試行は行わない．
+
+Sparkleからの終了要求を取り消した後の⌘Qを調べるには，新しいクローンで
+2番目の手順を`mode=stay`に変えて実行する．転送元は同じ`$guest`である．
+1000は`http://127.0.0.1:8765/stay`でbeforeunloadを有効にしてから，
+署名済みの1001への更新に伴う再起動を要求する．検査版は「Stay」を押し，
+同じPIDとタブで終了処理が解除された後に，合成した⌘Qを1回送る．
+
+両OSでクローンを停止する前に，ゲストが表示したディレクトリから`events`，`started-1000`，
+`relaunch`，`observed`，`timed-out`，`failed`，`http.log`，`browser.log`，`lifecycle.log`のうち生成されたものを回収する．
+VMの停止時にヘルパーが終了し，`browser.log`にエラーが残る場合がある．
+検査版はモーダル表示と終了処理の状態変化を最長150秒間，同じログに記録する．
+ランナーは再起動予告から最長160秒間待つ．
+「Stay」の後にPreviewが非アクティブか背面にある場合，ゲストのヘルパーが実行中のPreviewのPIDを指定して1回だけ前面化を要求する．
+検査版は⌘Qの送信前に，前面のPID，アプリのアクティブ状態，ブラウザのキーウィンドウとその表示状態，終了確認の設定，Quitメニューのショートカットを確認する．
+復帰しないときは`browser.log`のUTC時刻，`gate`，各条件の実測値を確認する．
+
+検査中はゲストを操作しない．ランナーは失敗時も1000のPIDのログを取得する．
+検査版が操作を始める前に，`sparkle_vm will-relaunch`に続いて，最初の終了要求
+`appkit_terminate origin=other`，`quit_confirmation origin=sparkle outcome=bypassed`，
+`quit_termination_accepted`が順に1回ずつ必要である．Swiftは終了のApple eventが見えず，
+Sparkleの更新中として確認を省略したときに`quit local sparkle`を記録する．
+これらの記録から要求元を直接識別することはできない．
+
+検査版は同じホスト，タブ，`liveId`であることを確認する．再起動の要求前と「Stay」を押した後に，
+終了イベントの発火が必要かを確認する．ダイアログの表示中は不要と判定される場合がある．
+Chromiumが終了処理で全ウインドウを閉じていて，終了確認が保留中でない場合に限り，
+ホストとは別のモーダルウインドウが表示されるのを待つ．
+英語環境で表示中かつ有効なボタンが「Leave」と「Cancel」（Esc）の2個だけなら，「Cancel」を押す．
+検査版は両ボタンのキーを記録する．「Leave」のキーは27.2.1ではReturn，26.4では空であり，判定には使わない．
+合成⌘Qを送る前に`quit_appkit_cancelled`とタブの復帰を確認する．
+停止した場合は`browser.log`の末尾で`gate`，ウインドウ番号，ボタンの状態を確認する．キーウインドウかどうかは記録だけに使う．
+
+検査版は合成⌘Qの送信中に終了判断が呼ばれるまで，同じ終了項目を監視する．
+Chromiumは項目を一時的に強調表示するために，actionを`cr_executeDummyCommand:`に差し替える．
+その開始と完了が順に1回ずつあり，2回目の`appkit_terminate`がない場合に限り，
+Chromium経由と推定する（`cmd-q chromium flash didSend`）．
+`cmd-q menu terminate`では，`terminate:`の実行中に終了判断が呼ばれ，
+エンジンが`appkit_terminate origin=menu`を1回記録する必要がある．
+`appkit_terminate origin=other`の再出現，未知のaction，経路の混在，通知の欠落，重複，順序違いがあれば判定できない．
+Sparkleの再起動予告による確認の省略は，最初の終了要求で使い切る．
+「Stay」で取り消した後は，新たな予告がない限り，インストーラの再試行にも通常の確認条件を適用する．
+
+`stay`の合格には，更新サイクルが続いている間に⌘Qで確認が出る必要がある．
+`Observed Cmd+Q confirmation: shown`と，保留と取消で同じorigin（`menuKeyboard`または`other`）を確認する．
+検査版は確認を取り消し，同じPIDの1000でbeforeunloadが有効なことを確かめる．
+2回目もSparkleの確認を省略した場合は，直ちに`bypassed`と`failed`を記録して不合格とする．
+確認の表示前にサイクルが終わった場合や記録が不足した場合も合格にしない．
+出力には`cycle-finished`の位置を記す．記録がない場合は`will-relaunch`から最後のイベントまでを観測区間として示す．
+検査後もインストーラが動いている場合がある．
+
+手動終了後の更新は，新しいクローンで2番目の手順を`mode=leave`に変えて別に観測する．手動で再起動しない．
+検査版は「Stay」後の⌘Qで確認を承認し，同じ条件でbeforeunloadの「Leave」を押す．
+保留と承認で同じorigin，終了の受理，元のPIDの正常終了を確認する．
+この場合は`observed`を待たず，先のログと`exited-1000`，`observation.log`を回収する．
+`restart`，`started-1001`，`exited-1001`があれば併せて回収する．
+
+ランナーは終了を検出してから60秒待ち，再起動の有無にかかわらず元のパスの`CFBundleVersion`を読む．
+ログには終了記録と観測終了の時刻をUTCで記す．自動再起動を検出した場合は新しいPIDとプロセス開始時刻も記す．
+起動完了の記録があればその時刻も示す．記録の不足や不一致と，観測中に再起動がなかった場合を区別する．
+再起動がなくても観測は成立する．インストールされたビルド番号と再起動の有無は合否に含めない．
+
 ## 終了の取り消し
 
 使い捨ての VM で通常の窓を2つ開く．各ホストの `checkClosingEvents()` について，開始時の件数より後の通知を重複も含めて記録する．

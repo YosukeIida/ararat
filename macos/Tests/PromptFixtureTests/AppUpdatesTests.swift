@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Sparkle
 import Testing
 @testable import Ararat
@@ -48,24 +49,38 @@ func previewUpdaterRejectsUntaggedStableItems() throws {
 }
 
 @Test @MainActor
-func sparkleRelaunchDelegateBypassesQuitConfirmationUntilTheCycleEnds() {
+func sparkleRelaunchDelegateBypassesQuitConfirmationOncePerNotice() {
     let updates = AppUpdates(channels: [])
     let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: updates, userDriverDelegate: nil)
 
-    func shouldAsk() -> Bool {
-        let source = QuitConfirmation.source(poweringOff: false, quitReason: nil,
-                                             sparkleRelaunching: updates.isRelaunching, checkBypass: false)
-        return QuitConfirmation.shouldAsk(source: source, warn: true, visible: [.regular])
+    func source(poweringOff: Bool = false, reason: OSType? = nil, check: Bool = false) -> QuitConfirmation.Source {
+        AppUpdates.quitSource(updates: updates, poweringOff: poweringOff, quitReason: reason, checkBypass: check)
     }
 
     let delegate: any SPUUpdaterDelegate = updates
     for code: SUError? in [nil, .installationError, .installationCanceledError, .installationAuthorizeLaterError] {
         let error = code.map { NSError(domain: SUSparkleErrorDomain, code: Int($0.rawValue)) }
-        #expect(shouldAsk())
+        #expect(source() == .user)
         delegate.updaterWillRelaunchApplication?(controller.updater)
-        #expect(!shouldAsk())
+        #expect(source(poweringOff: true) == .sessionEnd)
+        #expect(source(reason: kAELogOut) == .sessionEnd)
+        #expect(source() == .sparkle)
+        #expect(updates.isRelaunching)
+        for requested: QuitConfirmation.Origin? in [.menuKeyboard, .commandBar, nil] {
+            let next = source()
+            #expect(next == .user)
+            #expect(QuitConfirmation.origin(source: next, requested: requested, quitAppleEvent: false,
+                                            shortcut: false) == (requested ?? .other))
+            #expect(QuitConfirmation.shouldAsk(source: next, warn: true, visible: [.regular]))
+        }
+        #expect(source(check: true) == .check)
+        delegate.updaterWillRelaunchApplication?(controller.updater)
+        #expect(source(check: true) == .sparkle)
+        #expect(source() == .user)
+        delegate.updaterWillRelaunchApplication?(controller.updater)
         delegate.updater?(controller.updater, didFinishUpdateCycleFor: .updates, error: error)
-        #expect(shouldAsk())
+        #expect(source() == .user)
+        #expect(!updates.isRelaunching)
         if code == .installationError, let error {
             #expect(updates.state == .failed(error.localizedDescription))
         } else {

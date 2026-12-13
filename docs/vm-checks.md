@@ -877,6 +877,103 @@ Collect the printed guest directory's logs before running
 `mode=invalid`. Sparkle must reject the altered feed signature before requesting
 the ZIP. Build 1000 must remain installed.
 
+For `stay` and `leave`, exit 3 means **inconclusive**. Build 1000 timed out
+recovering at `active` or `frontmost` with UserNotificationCenter in front.
+The runner must also time out, with a matching `timed-out` marker and
+both the server and build 1000 still running. A `failed` marker takes
+precedence even if the deadline has passed.
+Keep the nonzero status. Collect `alert-before.log`, `alert-launch.log`,
+`alert-blocked.log` and `blocked.log` alongside the run logs.
+The observer reads window metadata and uses Accessibility only if already
+trusted. Only the exact English Preview Local Network question from the same
+foreground PID identifies that prompt. If `ax=false` and the window title
+does not identify the prompt, keep `prompt=unknown` and check the wording
+against the guest VNC frame. Collect info-level logs separately with a live
+stream started before launch. Those entries can expire before the timeout.
+
+While the dialog is visible, before stopping the clone, set `CUA_VNC_SERVER`
+and `CUA_VNC_PASSWORD` from that clone’s `lume ls` entry. Use only its local
+VNC endpoint (`127.0.0.1:PORT`). Skip permission setup. From another host
+terminal run `cua-driver permissions vnc shot ".scratch/$unit-$(date -u +%Y%m%dT%H%M%SZ).png"`
+with the same `unit`. Record the question, explanation and button labels
+verbatim with the guest OS, mode and PID. Keep unavailable text unknown.
+Do not click, dismiss, grant permissions or retry in that clone.
+
+To test Cmd+Q after cancelling Sparkle's quit request, repeat the second
+block with `mode=stay` on a fresh clone. Transfer the same `$guest` directory.
+Build 1000 loads `http://127.0.0.1:8765/stay` and arms beforeunload before
+requesting the signed 1001 update's restart. The fixture clicks **Stay**,
+waits for the same tab and PID to recover, then sends one synthetic Cmd+Q.
+
+On both guest OS versions, collect `events`, `started-1000`, `relaunch`,
+`observed`, `timed-out` or `failed`, `http.log`, `browser.log` and `lifecycle.log` from
+the printed guest path before stopping the clone. Shutdown can terminate
+helpers and add errors to `browser.log`. The probe logs changes in modal
+and quit state there for up to 150 seconds. The runner waits up to 160
+seconds after the relaunch notice.
+After Stay, if Preview is inactive or in the background, the probe asks a
+guest helper once to activate the running Preview PID. Before Cmd+Q, it
+checks the foreground PID, app activity, key and visible browser window,
+quit warning setting and Quit menu shortcut. Check the UTC timestamps,
+`gate` and observed values in `browser.log` if recovery stalls.
+
+Leave the guest untouched during the check. The runner collects lifecycle
+logs for build 1000's PID even on failure. After `sparkle_vm will-relaunch`,
+the first request must log `appkit_terminate origin=other`, then
+`quit_confirmation origin=sparkle outcome=bypassed` and
+`quit_termination_accepted` exactly once, before the probe sends any input.
+Swift records `quit local sparkle` when it sees no quit Apple event and
+applies the Sparkle bypass. These records do not identify the sender.
+
+The probe checks the same host, tab and `liveId` throughout the attempt.
+It checks that the page needs to fire close events before restart and
+after each Stay. That check can return false while the dialog is open.
+While Chromium is quitting and closing all windows, the probe looks
+for a visible modal window separate from the host, with no quit
+confirmation pending. It requires exactly two visible, enabled buttons
+in the English guest, **Leave** and **Cancel** (Esc). The probe records both
+key equivalents. Leave had Return on 27.2.1 and no equivalent on 26.4. It clicks
+**Cancel** and requires `quit_appkit_cancelled` and recovery before Cmd+Q.
+If it stalls, check the last `gate`, window numbers and button details
+in `browser.log`. The key-window flag is diagnostic only.
+
+The probe watches the same Quit item until the synchronous quit callback
+during synthetic Cmd+Q. Chromium can briefly highlight that item by
+substituting `cr_executeDummyCommand:`. The probe infers the Chromium
+route (`cmd-q chromium flash didSend`) only from that action's start
+and completion in order, with no second `appkit_terminate`.
+For `cmd-q menu terminate`, the callback must occur inside `terminate:`
+and the engine must log `appkit_terminate origin=menu` once.
+A repeated `appkit_terminate origin=other`, an unknown action, mixed
+routes or missing, repeated or reordered notifications are inconclusive.
+The first quit consumes the Sparkle exemption even if the user stays.
+Installer retries follow normal confirmation rules until another relaunch notice.
+
+`stay` passes only if Cmd+Q shows the panel while the cycle is pending.
+Expect `Observed Cmd+Q confirmation: shown` and the same origin
+(`menuKeyboard` or `other`) for deferral and cancellation. The probe cancels
+the panel and checks that build 1000 is alive with beforeunload armed.
+A second Sparkle bypass records `bypassed` and `failed` immediately.
+A cycle end before the panel or incomplete evidence cannot establish a pass.
+The output locates `cycle-finished` or reports its absence only from
+`will-relaunch` through the last recorded event. The installer may still be running.
+
+For a separate observation, repeat the second block with `mode=leave` on
+a fresh clone. Do not relaunch manually. After Stay and Cmd+Q the probe
+accepts the panel, checks the same beforeunload dialog and clicks **Leave**.
+Require the matching deferred and accepted origin, termination acceptance
+and clean exit of the original PID. Collect `exited-1000`, `observation.log`
+and any `restart`, `started-1001` and `exited-1001` records with the logs above
+instead of expecting `observed`.
+
+The runner waits 60 seconds after detecting exit and reads the installed
+`CFBundleVersion` at the original path even if no restart was observed.
+The log gives UTC timestamps for the exit marker, observation end and any
+new process entry and completed startup. A restart marker records process
+entry. A missing startup marker leaves startup unconfirmed. Missing or
+inconsistent evidence is reported separately. Neither the installed version
+nor a restart determines success. No restart during the window is valid.
+
 ## Quit cancellation
 
 Use a disposable VM and two regular windows. Record each host's raw

@@ -46,15 +46,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 
 ## Known loose ends
 
-- **Quit cancellation from a new tab** awaits a rebuilt engine and VM checks.
-  On macOS 27 and 26.4 at `376c690c`, Continue Downloading left two extra
-  tabs in A. The selected empty WebContents mapped to the saved `chrome://quit`
-  row. A separate tab showed Downloads. Apply `quit-downloads.patch` after
-  `quit-early-cancellation.patch`, refresh the manifest and rerun the
-  [command check](vm-checks.md#run-three-isolated-cancellation-checks).
-  Verify that the new tab becomes Downloads or closes when a live Downloads
-  tab already exists. Check both windows, including B on a different space.
-  The existing tab must keep its owner and live ID. No quit row may remain.
 - The owner removed `~/chromium-build/src/out/Dev` and `~/chromium-build-next/src/out/Dev`
   to tidy the Spotlight index. If `out/Dev` is missing in `~/chromium-build`, run
   `gen --dev` and then `build --dev` before running `smoke --dev`.
@@ -63,7 +54,10 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - The source of the earlier Local Network alert remains unknown. With fresh permission state on macOS 26.4, Ararat preview.8 (1063a8a9) showed no alert in six launches, and Chrome stable and Arc showed none on first launch.
 - Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`.
 - U10/U11: the [quit cancellation checks](vm-checks.md#quit-cancellation) passed on macOS 27.2.1
-  and 26.4 guests at `8905eeda` (2026-12-13), except the new-tab `chrome://quit` case above.
+  and 26.4 guests at `8905eeda` (2026-12-13), except for a new tab opened with `chrome://quit`.
+  At `e805688e`, both guests passed all five checks. Continue Downloading replaced the new
+  tab with Downloads or selected the existing Downloads tab in its original window.
+  No quit row remained.
   A host ignores a broadcast cancellation unless it saw the start of a quit. Staying on a page
   cancels quit even with an app window open. After a successful browsers-only close, a surviving
   empty host can still have `closing_all_` set. Check whether such a host remains visible.
@@ -73,8 +67,12 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   hardware.
 - The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) passed on macOS 27.2.1 and 26.4
   guests with the valid and the invalid feed (2026-12-13).
+  After Stay, Cmd+Q showed confirmation on 27.2.1. On 26.4 UserNotificationCenter
+  blocked foreground activation in both `stay` and `leave`. The updated runner
+  reports this as inconclusive (exit 3). If `alert-blocked.log` shows
+  `ax=false` and `prompt=unknown`, verify the wording against the guest VNC frame.
   The [rebound and unbound Quit checks](vm-checks.md#quit-shortcuts-and-confirmation)
-  still need VM runs on both versions. Manual checks remain for physical keys,
+  passed on both versions at `6ba8ca76`. Manual checks remain for physical keys,
   Cmd+Q after a failed or cancelled Sparkle install, logout and restart.
 - Not run on the VM (owner checks by eye): system accent change for native focus rings, Glass over
   contrasting wallpapers, Increase Contrast, the brightest opaque dark Look and gradient Looks (unit
