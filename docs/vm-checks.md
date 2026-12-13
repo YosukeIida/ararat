@@ -793,6 +793,18 @@ The trace records the mouse hit or key responder and names each wait
 condition as it is met. The snapshot includes loopback requests, browser and
 tab IDs, the last input, and the command bar and import states.
 
+## Password details and unsaved changes
+
+Run `screen-settings-passwords+png` with the development check bundle and synthetic entries.
+In `screen-settings-passwords+png.out`, `conditions.detail` confirms that the revealed fixture
+matches the expected value and the `passwords-revealed` marker is present. The check masks
+the field before taking the detail screenshot. The `settings-passwords-detail` capture must
+contain `passwords-hidden` and no visible `passwords-revealed` marker.
+
+Check `discard_prompt`, `keep_editing` and `filtered_back` under `conditions`. Back asks
+before discarding a draft. Keep Editing preserves it and Discard restores the filtered list.
+The check uses simulated authentication.
+
 ## Air Traffic destination menus
 
 Run `screen-settings-air-traffic+png` in the VM exit suite with a fresh database.
@@ -934,6 +946,27 @@ typing still edits the Find query. Repeat with the command bar and with the
 sidebar URL button's Edit URL mode. While each editor is open, keep it open
 across the switch and verify that the next keystroke reaches that editor.
 Dismiss the panel and verify that subsequent typing reaches the selected page.
+
+## Restore permission bubble capture
+
+Use the `screen-keyboard-mainscope` extra to reproduce the phase 232 check.
+Use `screen-keyboard-mainscope+png` to export the PNG and view tree with the logs.
+Read `restore_bubble_capture` in the corresponding `.out` file.
+
+`state` holds the sampled bubble frame, host frame, anchor coordinates, layout
+direction, and visibility. After observing `visible=true`, the check parses
+the bubble frame and records its `width` and `height`. It evaluates
+`width_ok`, `height_ok`, `anchor_ok`, `window_matched`, and `screenshot_ok`
+in that order. Each field is `true` if the check passed, `false` if it failed,
+or `null` if an earlier check prevented it from running. The window must be
+visible and have exactly the sampled frame. The capture must produce a readable
+PNG with an opaque pixel and save the view tree.
+
+On capture success, all five fields are `true` and `screenshot` matches
+`restore_screenshot`. On `error="restore bubble capture"`, find the first
+`false` in that order. If visibility times out, `visible=false` records the
+last sample and all five fields are `null`. Check the `.err` trace for the
+phase reached when `restore_bubble_capture` is absent.
 
 ## Optional Find spinner observation
 

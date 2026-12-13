@@ -5,105 +5,34 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 
                        / ".specify/extensions/screen-flow/scripts/python"))
 from screen_flow import Mock
 
-import json
 from html import escape
 
-ROOT = Path(__file__).resolve().parents[3]
-UI = ROOT / "macos/Sources/AraratUI"
-values = json.loads((ROOT / "docs/research/mock-values.json").read_text())
-metrics = {k: float(v) for k, v in re.findall(r"static let (\w+): CGFloat = ([\d.]+)", (UI / "SidebarState.swift").read_text())}
-for entry in values:
-    key = entry["swift"]
-    if key.startswith("SidebarMetrics.") and key != "SidebarMetrics.spaceChevronSize":
-        name, *offset = key.split(".")[1].split(" + ")
-        if name in metrics:
-            assert metrics[name] + sum(map(float, offset)) == entry["expected"], key
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from mock_components import (
+    toast as render_toast,
+    CSS, appearance, badge, bottom_dock, box, center, column, header_button, icon,
+    navigation_fields, page_button, paths, row, row_close, split_row, text, tile, window_lights,
+)
+from mock_tokens import (
+    DARK, FONT, GAP, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, RING, TEAL, TOAST_TOKENS,
+    UI, color, dimension, favorite_columns, values,
+)
 
-def metric(name):
-    return metrics[name]
-
-def color(key):
-    channels = next(v["expected"] for v in values if v["swift"] == key)
-    return "#" + "".join(f"{round(c * 255):02x}" for c in channels[:3])
-
-TEAL = color("SpaceAccent.teal")
-DARK = color("SidebarPanelView.defaultDarkBackground")
-FONT = "-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif"
-R = metric("cornerRadius")
-TILE = 47
-GAP = 8
-
-def favorite_columns(width):
-    return 4 if width >= 5 * GAP + 4 * TILE else 2
-
-assert [favorite_columns(w) for w in [164, 173, 178, 227.99, 228, 240, 500]] == [2, 2, 2, 2, 4, 4, 4]
-PITCH = metric("rowHeight")
-FILL = metric("rowFillHeight")
-CSS = """
-body{margin:0}
-a.hot{color:inherit;text-decoration:none;position:relative}
-a.hot:focus-visible{outline:3px solid #158a95;outline-offset:1px}
-.proto,.proto *{box-sizing:border-box;flex-shrink:0}
-.proto{font-size:14px;line-height:1.2;white-space:normal}
-.proto svg{display:block}
-.proto .text{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1}
-.proto a.hot:not([data-kind="tile"]):hover{filter:brightness(.92);box-shadow:inset 0 0 0 1px currentColor}
-.proto a.hot:not([aria-label="Dismiss"]):not([aria-label="(by itself)"]):before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);min-width:44px;min-height:44px;width:100%;height:100%;z-index:-1}
-.proto a.hot{isolation:isolate}
-.proto a.hot[data-kind="action"]:hover{background:var(--over)}
-.proto a.hot[data-kind="option"]:hover{background:#2f6f73;color:white}
-"""
 m = Mock("command-overlay", "Ararat command bar", dict(canvas="#f1f3f3", fg="#182a2e", muted="#495d61",
          accent=TEAL, border="#c4cecf"), FONT, CSS, "2026-12-13T14:08:00Z", size=(1040, 700))
-
-def box(content="", style="", cls=""):
-    return f'<div class="{cls}" style="display:flex;{style}">{content}</div>'
-
-def text(label, style=""):
-    return f'<span class="text" style="{style}">{escape(label)}</span>'
-
-paths = {
-    "Back": "M15 5l-7 7 7 7", "Forward": "M9 5l7 7-7 7", "Down": "M5 9l7 7 7-7",
-    "Reload": "M19 9a8 8 0 1 0 .5 5M19 3v6h-6", "Stop": "M6 6l12 12M6 18L18 6",
-    "Toggle Sidebar": "M2 4h20v16H2zM9 4v16M5 8h1M5 12h1",
-    "Copy Link": "M10 14l4-4M7 12l-2 2a4 4 0 0 0 6 6l3-3M10 7l3-3a4 4 0 0 1 6 6l-2 2",
-    "Site controls": "M3 7h4m5 0h9M3 17h10m5 0h3M7 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
-    "Library": "M3 4h4v16H3zM10 4v16M14 5l4-1 4 15-4 1z", "Add": "M12 3v18M3 12h18",
-    "Close": "M5 12h14", "Folder": "M2 6h8l2 2h10v12H2z",
-    "Open": "M2 19V5h8l2 2h9v3M2 19l4-9h17l-4 9z",
-    "Globe": "M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20",
-    "Warning": "M12 2L1 21h22zM12 9v5m0 3v.2", "Loading": "M12 2a10 10 0 1 1-10 10",
-    "Audio": "M2 9h4l6-5v16l-6-5H2zM16 8q4 4 0 8M19 5q7 7 0 14",
-    "Muted": "M2 9h4l6-5v16l-6-5H2zM3 2l18 20",
-    "More": "M4 12h.1M12 12h.1M20 12h.1",
-    "Peak": "M2 18l7-12 6 10 3-5 5 7z", "Wave": "M2 9q5-6 10 0t10 0M2 15q5-6 10 0t10 0",
-    "Leaf": "M4 20L16 8M6 18Q1 5 21 3q0 18-15 15",
-    "Book": "M5 4h14v16H5zM9 4v16M12 9h4",
-    "Sun": "M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M4 12h16",
-}
-
-def icon(name, size=16):
-    weight = 4 if name == "More" else 2
-    return f'<svg aria-hidden="true" width="{size}" height="{size}" viewBox="0 0 24 24"><path d="{paths[name]}" stroke="currentColor" stroke-width="{weight}" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-
-center = "align-items:center;justify-content:center;"
-column = "flex-direction:column;"
-def badge(i):
-    bg = ["#326c70", "#9c563c", "#476441", "#495a91", "#805077"][i % 5]
-    return box(icon(["Peak","Wave","Leaf","Book","Sun"][i % 5], 14), center+f"background:{bg};color:white;width:16px;height:16px;border-radius:5px")
 
 def at(x,y,w,h):
     return f"position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px;"
 
 def control(label, target, body="", style="", back=False, reason="Unchanged window control (A or B)", cls="action"):
     if locked:
-        return box(body,style)
+        return box(body,style,name=label)
     if not target:
         links.append((label,None,reason))
-        return box(body,style)
+        return box(body,style,name=label)
     assert target != state
     links.append((label,"#"+target,"back") if back else (label,"#"+target))
-    return f'<a class="hot" href="#{target}" aria-label="{escape(label)}" data-kind="{cls}" style="display:flex;{style}">{body}</a>'
+    return f'<a class="hot" data-name="{escape(label)}" href="#{target}" aria-label="{escape(label)}" data-kind="{cls}" style="display:flex;{style}">{body}</a>'
 
 flows = [
  ('Open a page', [
@@ -358,19 +287,53 @@ paths.update({
     "Command":"M8 8H5a3 3 0 1 1 3-3v14a3 3 0 1 1-3-3h14a3 3 0 1 1-3 3V5a3 3 0 1 1 3 3z",
     "Puzzle":"M3 4h6a3 3 0 1 1 6 0h5v6a3 3 0 1 1 0 6v5H3v-6a3 3 0 1 0 0-6z",
 })
-for file,group in [("CommandBarController","CommandBarMetrics"),("LittleWindowBar","LittleWindowMetrics")]:
-    source=(UI/(file+".swift")).read_text()
-    for entry in values:
-        if entry["swift"].startswith(group+".") and isinstance(entry["expected"],(int,float)):
-            field=entry["swift"].split(".")[1]
-            assert float(re.search(r"let "+field+r": CGFloat = ([\d.]+)",source)[1])==entry["expected"]
+command = (UI/"CommandBarController.swift").read_text()
+little_source = (UI/"LittleWindowBar.swift").read_text()
+sizes = {}
+fills = {}
+backdrop = next(entry["expected"] for entry in values if entry["swift"]=="CommandBarMetrics.backdropFill")
+for entry in values:
+    group, _, key = entry["swift"].partition(".")
+    if group not in ("CommandBarMetrics","LittleWindowMetrics"):
+        continue
+    source = command if group=="CommandBarMetrics" else little_source
+    value = entry["expected"]
+    if isinstance(value,(int,float)):
+        sizes[key] = dimension("CommandBarController" if group=="CommandBarMetrics" else "LittleWindowBar",key)
+        assert sizes[key]==value
+    else:
+        line = next(line for line in source.splitlines() if "let "+key+" =" in line)
+        r,g,b = [round(c*255) for c in value[:3]]
+        alpha = value[3]
+        if key=="hintFill":
+            assert "backdropFill.withAlphaComponent(0.62)" in line and value[:3]==backdrop[:3] and alpha==0.62
+        elif "white:" in line:
+            assert r==g==b==255 and f"white: 1, alpha: {alpha}" in line
+        else:
+            rgb = [int(v,0) for v in re.findall(r"(0x[0-9A-F]+|[0-9]+) / 255",line)]
+            assert rgb==[r,g,b] and f"alpha: {alpha:g})" in line
+        fills[key] = f"rgba({r},{g},{b},{alpha})" if alpha!=1 else "#"+bytes([r,g,b]).hex()
+
+BAR = dimension("CommandBarController","width")
+SMALL = dimension("LittleWindowBar","commandBarWidth")
+assert (sizes["menuInset"],sizes["menuRowRadius"])==(MENU_INSET,OPTION_RADIUS)
+assert MENU_RADIUS==MENU_INSET+OPTION_RADIUS
+assert "previewWidth * 104 / 156" in (UI/"TabSwitcher.swift").read_text()
+assert "let width = min(380, rect.width)" in (UI/"SidebarContainerView.swift").read_text()
+view = (UI/"CommandBarView.swift").read_text()
+assert "border.lineWidth = 2" in view and "dark ? 0.12 : 0.08" in view
+assert "ofSize: 15, weight: .semibold" in view and "ofSize: 14, weight: .medium" in view
+assert "ofSize: 20, weight: .regular" in (UI/"CommandTextField.swift").read_text()
+STROKE = ("rgba(0,0,0,0.08)","rgba(255,255,255,0.12)")
+LITTLE_RADIUS = dimension("LittleWindowBar","toastRadius")
+
 
 shadow="box-shadow:0 12px 38px #1114,0 2px 6px #1112;"
 floating="position:absolute;z-index:6;background:var(--menu);border-radius:12px;"+shadow
 mid="align-items:center;"
 square=center+"width:28px;height:28px;border-radius:8px;"
 full="position:absolute;inset:0;"
-graphite=color("SpaceAccent.privateColor")
+graphite=color("SpaceAccent.privateColor",UI.parent/"AraratKit/SpaceAccent.swift")
 little_states=set("Little LittlePage Blank Switched Refusal Stayed Keep Kept OpenHover OpenPress OpenFocus Chevron LittleCopy".split())
 popups=set("Popup Orphan Nested Parent PrivatePopup Detached".split())
 private_states=set("PrivateStart Private PrivateSearch TwoPrivate NoSelection Chosen CurrentCrash PrivateCrash PrivateReload PrivatePresenter PrivatePopup Detached".split())
@@ -425,17 +388,17 @@ panels={
 }
 openers={**menus,**{key:v[0] for key,v in panels.items()}}
 def lights(target=None):
-    return box("".join(control(name,dest,"",f"background:{c};width:14px;height:14px;border-radius:50%;border:1px solid #0001")
-        for name,c,dest in [("Close window","#fe6058",target),("Minimize","#ffbe30",None),("Enter fullscreen","#29c842",None)]),
-        mid+"gap:9px;width:80px;height:46px;padding-left:12px")
+    def light(label,dest,body,style):
+        return control(label,target if label=="Close window" else dest,body,style)
+    return window_lights(light)
 
 def button(label,dest,primary=False,back=False,reason="Outside the example"):
     return control(label,dest,label,center+"border-radius:7px;font-weight:500;font-size:13px;padding:0 15px;height:30px;"+
         ("background:var(--accent);color:white" if primary else "background:var(--tile);border:1px solid #8884"),back,reason)
 
 def hints(items):
-    return box("".join(control(label,dest,label,center+"background:rgba(20,20,24,.62);color:white;border-radius:6px;font-size:12px;padding:4px 10px",
-        label.startswith("Esc"),"Key has no separate outcome in this example") for label,dest in items),center+"gap:20px;margin-top:16px")
+    return box("".join(control(label,dest,label,center+f"background:{fills['hintFill']};color:white;border-radius:{sizes['hintRadius']}px;font-size:{sizes['hintFontSize']}px;padding:{sizes['hintPaddingY']}px {sizes['hintPaddingX']}px",
+        label.startswith("Esc"),"Key has no separate outcome in this example") for label,dest in items),center+f"gap:{sizes['hintGap']}px;margin-top:{sizes['hintOffset']}px")
 
 def panel():
     owner,query,edit,rows=panels[state]
@@ -447,7 +410,7 @@ def panel():
     selection="background:#75b7ff80;" if state in ("Edit","LittleEdit") else ""
     input_text=box(escape(query or placeholder),selection+("color:var(--quiet)" if not query else ""))
     field=control("Type or clear query",edit,icon("Info" if editing else "Search",22)+input_text,
-        mid+"padding:0 22px;gap:14px;height:60px;font-size:22px;"+("padding-bottom:16px" if state=="Unavailable" else ""),reason="Fixed sample query")
+        mid+f"padding:0 22px;gap:14px;height:{sizes['fieldHeight']}px;font-size:20px;"+("padding-bottom:16px" if state=="Unavailable" else ""),reason="Fixed sample query")
     if state=="Unavailable":
         field+=box("Search engine unavailable.",at(22,40,340,16)+"font-size:12px;color:var(--quiet)")
     body=""
@@ -460,25 +423,25 @@ def panel():
         tail=(" — "+("reef.test/survey" if name=="Reef survey" else "harbour.test")) if tab else ""
         fill="background:var(--accent);color:white;" if active else "background:var(--tile);" if state=="Hover" and i==1 else ""
         line=box(glyph,center+"width:26px;height:26px;background:var(--tile);border-radius:6px")
-        line+=box("<b>"+escape(name)+"</b>"+text(tail,"font-weight:400"),mid+"gap:4px;flex:1;min-width:0;font-size:15px")
+        line+=box(escape(name)+text(tail,"font-weight:400"),mid+"gap:4px;flex:1;min-width:0;font-size:15px;font-weight:600",name="Result title")
         line+=box(detail,mid+"font-weight:500;font-size:14px")+(box("→",center+"width:22px;height:22px;border-radius:6px;background:#8883") if tab else "")
         if detail=="Search suggestion" and i==3:
             fill+="box-shadow:0 -1px #8884;"
-        body+=control(name+" · "+detail,dest,line,mid+"height:50px;gap:14px;padding:0 14px;border-radius:10px;"+fill,
+        body+=control(name+" · "+detail,dest,line,mid+f"height:{sizes['rowHeight']}px;gap:14px;padding:0 14px;border-radius:10px;"+fill,
                       reason="Other search terms use the same path as reef",cls="result")
     if body:
-        field+=box(body,column+"padding:10px;gap:2px;box-shadow:0 -1px #8883")
+        field+=box(body,column+f"padding:{sizes['rowInset']}px;gap:{sizes['rowGap']}px;box-shadow:0 -1px #8883",name="Results")
     if private:
         field+=box("Nothing is added to history in a private window.",center+"height:32px;font-size:12px;color:var(--quiet)")
-    card=box(field,column+shadow+"position:relative;border-radius:14px;outline:2px solid #8883;background:var(--glass);backdrop-filter:blur(30px)")
+    card=box(field,column+shadow+"position:relative;border-radius:14px;outline:2px solid var(--stroke);background:var(--glass);backdrop-filter:blur(30px)")
     if small:
-        card=box(card,column+"--quiet:#cbcbd1;--glass:#18181bf5;--tile:#ffffff24;color:#ebebeb")
-    if not small:
+        card=box(card,column+f"--stroke:{STROKE[1]};--quiet:#cbcbd1;--glass:#18181bf5;--tile:#ffffff24;color:#ebebeb")
+    else:
         dest=rows[chosen][2] if rows else "Queued" if state=="Preparing" else None
         arrow={"Query":"Arrow","Hover":"Refreshed","Refreshed":"BackToSearch","BackToSearch":"Refreshed"}.get(state)
         force={"Edit":"Duplicate","ClearedEdit":"Reef","Address":"NewToday","Terms":"Unavailable","Unavailable":"SearchResults"}.get(state,dest if not editing else None)
         card+=hints([("↑ ↓ Select",arrow),("↩ Open",dest),("⌘↩ Open in new tab",force),("Esc Close",owner)])
-    return box(card,column+("position:absolute;top:80px;left:68px;width:504px;" if small else "position:absolute;top:180px;left:252px;width:766px;")+"z-index:7;")
+    return box(card,column+f"width:{SMALL if small else BAR}px;",name="Command bar")
 
 pin="Harbour log"
 inlet="North Inlet"
@@ -543,44 +506,39 @@ def sidebar():
     close={"Popup":"Orphan","PrivatePopup":"Detached"}.get(s)
     content=lights(close)
     for name in ("Toggle Sidebar","Back","Forward","Reload","More"):
-        content+=control(name,None,icon(name),square+("margin:0 4px 0 auto" if name=="More" else "margin-right:4px"))
-    content=box(content,mid)
+        content+=header_button(control,name,None,gap=0 if name=="Toggle Sidebar" else 4,reason="Navigation in A")
     edit={"Home":"Edit","PrivateStart":"PrivateEdit"}.get(s)
     copy={"Copy":"Copied","Clear":"Replace","Batch":"BatchCopy","BatchProposal":"BatchCopy"}.get(s)
     field=icon("Mask") if private else ""
     field+=control("Edit URL",edit,text(host or "Search or enter URL"),mid+"flex:1;min-width:0;height:36px;font-size:13px",reason="Edit example in Reading")
     if host:
-        field+=control("Copy Link",copy,icon("Tick" if s in ("Copied","Replace","BatchCopy") else "Copy Link"),square,reason="Copy a link example")
-    field+=control("Site controls",None,icon("Site controls"),square,reason="Site actions in C")
-    content+=box(field,mid+"margin:0 8px 8px;gap:4px;padding:0 4px 0 10px;height:36px;background:var(--field);border-radius:10px")
+        field+=page_button(control,"Copy Link",copy,symbol=icon("Tick") if s in ("Copied","Replace","BatchCopy") else "",reason="Copy a link example")
+    field+=page_button(control,"Site controls",None,reason="Site actions in C")
+    content=navigation_fields(content,field)
     if not private:
-        tiles="".join(control("Favourite "+str(i+1),None,badge(i),center+f"width:{(240-GAP)/favorite_columns(240)-GAP}px;height:{TILE}px;background:var(--tile);border-radius:11px") for i in range(4))
-        content+=box(tiles,"gap:8px;margin:0 8px 8px")
+        tiles="".join(tile(control,"Favourite "+str(i+1),None,badge(i),reason="Favourites in A") for i in range(favorite_columns(240)))
+        content+=box(tiles,f"gap:{GAP}px;margin:0 8px 8px",name="Favourites")
     name="Private" if private else "Range" if s in ("Range","SentRange") else "Coast"
     content+=box(("" if private else icon("Wave"))+name+("" if private else icon("Down",12)),
                  mid+"padding:0 16px;gap:8px;font-weight:600;height:36px")
-    def row(label,index,level=0):
+    def tab(label,index,level=0):
         active=label==selected
         image=icon("Warning") if active and s in crashes else icon("Globe") if label==blank else badge(index)
-        style=mid+f"height:{FILL}px;gap:10px;padding:0 8px 0 {8+level*20}px;margin:{(PITCH-FILL)/2}px 8px;border-radius:{R}px;"
-        if active:
-            style+="background:var(--selected);box-shadow:var(--shadow);"
-        if (s=="Unloaded" and label==pin) or (s in ("Undone","Returned") and label!=selected and label!=pin):
-            style+="opacity:.58;"
+        faded=(s=="Unloaded" and label==pin) or (s in ("Undone","Returned") and label!=selected and label!=pin)
         dest="Chosen" if s=="NoSelection" and label==inlet else None
-        item=control(label,dest,image+text(label),mid+"gap:10px;flex:1;min-width:0;height:100%")
+        extra=""
         if s=="Private" and active:
-            item+=control("Close last tab","Closed",icon("Stop",12),square)
+            extra=row_close(control,"Close last tab","Closed")
         if s=="Below" and active:
-            item+=control("Open row menu","BelowMenu",icon("More"),square)
-        return box(item,style)
+            extra=control("Open row menu","BelowMenu",icon("More"),square)
+        return row(control,label,dest,image,selected=active,depth=level,faded=faded,extra=extra)
     if not private and name=="Coast" and s!="Solo":
-        content+=row(pin,2)
+        content+=tab(pin,2)
         content+=control("Range notes",None,icon("Open" if s in ("OpenedFolder","MovedFolder") else "Folder")+"Range notes",mid+"gap:10px;height:41px;padding:0 16px")
         if s in ("OpenedFolder","MovedFolder"):
-            content+=row("Field guide",3,1)
+            content+=tab("Field guide",3,1)
             if s=="MovedFolder":
-                content+=row(inlet,0,1)
+                content+=tab(inlet,0,1)
     if today:
         clear="Clear" if s=="Before" else "ClearedPrivate" if s in ("Private","TwoPrivate","Chosen","NoSelection") else None
         content+=box(box("","height:1px;background:#8885;flex:1")+control("Clear",clear,"Clear",center+"height:26px;width:44px"),
@@ -588,17 +546,16 @@ def sidebar():
     newtab={"Home":"Recent","Solo":"NoRecent","DarkHome":"DarkRecent","Private":"PrivateBar"}.get(s)
     content+=control("New Tab",newtab,icon("Add")+"New Tab",mid+"height:41px;gap:10px;margin:0 16px;color:var(--quiet)")
     for i,label in enumerate(today):
-        content+=row(label,{survey:1,inlet:0}.get(label,i+2))
+        content+=tab(label,{survey:1,inlet:0}.get(label,i+2))
     if s in ("Failure","Retrying","FailedAgain"):
         warning=icon("Warning",15)+text("History not fully deleted","font-weight:600")+control("Dismiss warning","Dismissed",icon("Stop",12),center+"width:19px;height:20px")
         content+=box(box(warning,mid+"gap:5px")+box("Some history files could not be removed. Ararat will try again.","font-size:11px;color:var(--quiet)")+
             control("Try Again","Retrying" if s!="Retrying" else None,"Try Again",center+"background:var(--tile);padding:3px 9px;border-radius:10px;align-self:flex-start"),
             column+"margin:auto 8px 8px;padding:10px;gap:6px;background:var(--field);border-radius:10px;font-size:12px")
-    dock_style=center+"width:32px;height:32px;border-radius:6px;"
-    spaces="" if private else box(icon("Wave",16)+icon("Peak",15),"gap:14px;color:var(--quiet)")
-    dock=control("Library",None,icon("Library",18),dock_style)+spaces+control("Add",None,icon("Add",18),dock_style)
-    content+=box(dock,mid+"justify-content:space-between;height:50px;padding:9px 10px 9px 9px;"+("" if s in ("Failure","Retrying","FailedAgain") else "margin-top:auto"))
-    return box(content,column+"width:240px;height:100%")
+    spaces=[] if private else [("Coast",None,icon("Wave"),""),("Range",None,icon("Peak"),"")]
+    content+=bottom_dock(control,240,spaces,int(name=="Range"),library=("Library",None),add=("Add",None),
+                         layout="margin-top:auto" if s not in ("Failure","Retrying","FailedAgain") else "")
+    return box(content,column+"width:240px;height:100%",name="Sidebar")
 
 def coast():
     return """<svg aria-hidden="true" viewBox="0 0 580 135" width="100%" style="border-radius:12px;display:block;background:#d8e8df">
@@ -645,7 +602,7 @@ def findbar():
     count=f"{index} of 3" if index else {"Single":"1 of 1","Zero":"Not found","Pending":icon("Loading",14)}.get(s,"")
     field=control("Enter search text",{"Find":"First","Single":"Zero","Zero":"Find"}.get(s,"Single"),query,
         mid+"padding-left:4px;width:215px;height:30px;font-size:13px;"+("color:var(--quiet)" if s=="Find" else ""))
-    field+=box(count,mid+"width:64px;font-size:12px;color:"+("#c6242a" if s=="Zero" else "var(--quiet)"))
+    field+=box(count,mid+"width:64px;font-size:12px;color:"+("#c6242a" if s=="Zero" else "var(--quiet)"),name="Match count")
     prev,nxt={1:("Last","Next"),2:("Count","Last"),3:("Next","Count")}.get(index,(None,None))
     if s=="Focus":
         nxt="Pressed"
@@ -654,11 +611,11 @@ def findbar():
         if (s,glyph) in (("Previous","Up"),("Pressed","Down")):
             style+="background:#0002;"
         if s=="Focus" and glyph=="Stop":
-            style+="outline:3px solid #3983f2;"
+            style+="outline:3px solid var(--ring);"
         if s=="Zero" and glyph!="Stop":
             style+="opacity:.35;"
         field+=control(name,dest,icon(glyph,12),style,glyph=="Stop","No other match to show")
-    return box(field,mid+shadow+at(410,0,380,36)+"gap:2px;padding:0 8px;background:var(--menu);border-radius:8px;z-index:3")
+    return box(field,mid+shadow+"width:380px;height:36px;gap:2px;padding:0 8px;background:var(--menu);border-radius:8px;z-index:3",name="Find controls")
 
 def failure():
     crashed=s in crashes
@@ -678,22 +635,17 @@ def toast():
     undo=s in ("Clear","UndoHover","UndoPress","UndoFocus","Batch","BatchProposal")
     if not undo and s not in ("Copied","Replace","BatchCopy","LittleCopy"):
         return ""
+    position="position:absolute;bottom:16px;left:50%;transform:translateX(-50%);"
+    if not undo:
+        return render_toast("Link copied",position,little_radius=LITTLE_RADIUS if s=="LittleCopy" else None)
     archived=s in batch
-    label=("Tabs archived" if archived else "Tabs cleared") if undo else "Link copied"
-    if undo:
-        style={"UndoHover":"background:#fff2","UndoPress":"background:#fff4","UndoFocus":"outline:3px solid #6cb3ff"}.get(s,"")
-        target="Returned" if archived else "UndoPress" if s=="UndoHover" else "Undone"
-        label+=control("Undo",target,"Undo",center+"margin-left:auto;height:28px;width:52px;border-radius:6px;font-weight:600;"+style)
-    else:
-        label=f'<span role="status" aria-label="{label}" style="display:flex;align-items:center;gap:8px">{icon("Copy Link",14)}{label}</span>'
-        if s=="LittleCopy":
-            return box(label,center+"position:absolute;bottom:16px;left:50%;transform:translateX(-50%);height:40px;background:#2b2b30;color:white;padding:0 12px;border-radius:11px;font-size:13px;font-weight:500")
-    spoken="Tabs cleared" if s=="Batch" else "Tabs archived" if s=="BatchProposal" else "Tabs cleared" if undo else ""
-    if spoken:
-        label=f'<span role="status" aria-label="{spoken}. Undo available." style="display:flex;align-items:center;flex:1">{label}</span>'
-    return box(label,center+f"position:absolute;bottom:16px;left:50%;transform:translateX(-50%);width:{200 if undo else 144}px;height:40px;gap:8px;background:#000d;color:white;padding:0 14px;border-radius:8px;font-size:13px;z-index:5")
+    style={"UndoHover":"background:#fff2","UndoPress":"background:#fff4","UndoFocus":"outline:3px solid var(--ring)"}.get(s,"")
+    target="Returned" if archived else "UndoPress" if s=="UndoHover" else "Undone"
+    return render_toast("Tabs archived" if archived else "Tabs cleared",position,
+        undo=lambda base:control("Undo",target,"Undo",base+style),
+        spoken="Tabs archived" if s=="BatchProposal" else "Tabs cleared")
 
-def little(popup=False,back=False):
+def little_bar(popup=False,back=False):
     empty=s in ("Blank","Kept")
     profile="Lab" if s=="Switched" else "Default"
     dest="Lake" if s=="Switched" else "Coast"
@@ -705,19 +657,31 @@ def little(popup=False,back=False):
     else:
         linked=s=="Little" and not back
         bar+=control("Profile","Profiles" if linked else None,box("","background:#82c8c3;width:8px;height:8px;border-radius:50%")+profile+icon("Down",11),
-            center+"width:88px;gap:5px;height:28px;background:#ffffff1f;border-radius:8px",reason="Requires associated window" if s in ("Orphan","Nested","Parent") else "Example in Little Window")
+            center+f"width:88px;gap:5px;height:{sizes['buttonSize']}px;background:{fills['buttonFill']};border-radius:8px",reason="Requires associated window" if s in ("Orphan","Nested","Parent") else "Example in Little Window")
         address="Search or enter URL" if empty else "slides.test" if popup else "buoy.test" if s=="LittlePage" else "coast.test"
         bar+=control("⌘L","LittleEdit" if linked else "BlankEdit" if s=="Blank" else None,icon("Lock",12)+address,
             center+"flex:1;min-width:0;padding-left:16px;white-space:nowrap;gap:6px;color:#ddd;padding-right:"+("28px" if empty else "94px"),reason="Keyboard example in Little Window")
         bar+=control("Copy Link","LittleCopy" if linked else None,icon("Copy Link"),square+"margin-right:5px;"+("opacity:.4" if empty else ""),reason="Disabled without URL" if empty else "Copy shown in Little Window")
         bar+=control("Extensions","Extensions" if linked else None,icon("Puzzle"),square+"margin-right:8px",reason="Extension actions in C")
         open_target={"Little":"Sent","OpenHover":"OpenPress","OpenPress":"Sent","OpenFocus":"Sent","Keep":"Kept","Refusal":"Stayed"}.get(s)
-        style={"OpenHover":"background:#fff3","OpenPress":"background:#ffffff4d","OpenFocus":"outline:3px solid #6499ff"}.get(s,"")
+        def open_style(hover):
+            fill="disabledFill" if empty else "buttonHoverFill" if s==hover else "buttonPressedFill" if s=="OpenPress" and hover=="OpenHover" else "buttonFill"
+            style=center+f"height:{sizes['buttonSize']}px;background:{fills[fill]};"
+            if empty:
+                style+=f"color:{fills['disabledText']};"
+            if s=="OpenFocus" and hover=="OpenHover":
+                style+="outline:3px solid var(--ring);z-index:1;"
+            return style
         main=control("Open in "+dest+" (⌘O)",open_target,"Open in "+dest+box("⌘O","opacity:.8;font-size:11px"),
-            center+"border-radius:7px 0 0 7px;gap:7px;width:135px;height:28px;"+style,reason="Disabled without URL" if empty else "Move shown in Little Window")
-        main+=control("Choose space","Spaces" if linked else "ChevronMenu" if s=="Chevron" else None,icon("Down",12),center+"height:28px;width:24px;border-left:1px solid #fff2;"+("background:#fff3" if s=="Chevron" else ""),reason="Disabled without URL" if empty else "Menu shown in Little Window")
-        bar+=box(main,"background:#ffffff1f;border-radius:7px;margin-right:8px;"+("opacity:.4" if empty else ""))
-    bar=box(bar,mid+f"height:48px;background:{color('LittleWindowMetrics.barBackground')};color:{color('LittleWindowMetrics.barText')};font-size:13px;box-shadow:inset 0 -1px #ffffff14")
+            open_style("OpenHover")+"border-radius:7px 0 0 7px;gap:7px;width:135px",reason="Disabled without URL" if empty else "Move shown in Little Window")
+        main+=control("Choose space","Spaces" if linked else "ChevronMenu" if s=="Chevron" else None,icon("Down",12),
+            open_style("Chevron")+"width:24px;border-left:1px solid #fff2;border-radius:0 7px 7px 0",reason="Disabled without URL" if empty else "Menu shown in Little Window")
+        bar+=box(main,"margin-right:8px",name="Open in space")
+    bar=box(bar,mid+f"height:{sizes['barHeight']}px;background:{fills['barBackground']};color:{fills['barText']};font-size:13px;box-shadow:inset 0 -1px {fills['hairline']}",name="Window bar")
+    return bar
+
+def little(popup=False,back=False):
+    bar=little_bar(popup,back)
     if popup:
         action=button("Present again","Nested",True) if s in ("Orphan","Parent") and not back else ""
         body=box(box("07　 /　 ESTUARY STUDY","letter-spacing:2px;font-size:12px")+box("Reading the current","font:34px Georgia,serif")+coast()+action,column+center+"gap:17px;width:500px;margin:auto;color:#255253")
@@ -737,8 +701,8 @@ def little_menu():
     for name,dest in rows:
         selected=name in ("Default","Coast")
         fill="background:#fff2;" if selected and not profiles else ""
-        content+=control(name,dest,box(icon("Tick",13) if selected and profiles else "","width:16px")+name,mid+"padding:0 5px;height:24px;gap:4px;border-radius:5px;"+fill,name=="Default",cls="option")
-    return box(content,column+floating+"top:45px;background:#2c2c30;color:white;padding:5px;font-size:13px;"+("left:80px;width:200px" if profiles else "right:8px;width:210px"))
+        content+=control(name,dest,box(icon("Tick",13) if selected and profiles else "","width:16px")+name,mid+f"padding:0 5px;height:{sizes['menuRowHeight']}px;gap:4px;border-radius:{OPTION_RADIUS}px;"+fill,name=="Default",cls="option")
+    return box(content,column+shadow+f"background:#2c2c30;color:white;padding:{MENU_INSET}px;font-size:13px;border-radius:{MENU_RADIUS}px;width:{200 if profiles else 210}px")
 
 def switcher():
     choice=["Switcher","Second","Third"].index(state)
@@ -752,7 +716,7 @@ def switcher():
     body=box(tiles,shadow+"background:var(--menu);padding:10px;gap:4px;border-radius:14px")
     body+=hints([("⌃Tab Next",["Second","Third","Switcher"][choice]),("⌃⇧Tab Previous",["Third","Switcher","Second"][choice]),
                  ("Release ⌃ Switch",["SwitchedTab","BlankTab","SwitchPin"][choice]),("Esc Cancel","Cancelled")])
-    return box(body,column+"position:absolute;left:50%;transform:translateX(-50%);top:265.5px;z-index:7;align-items:center")
+    return box(body,column+"align-items:center",name="Tab switcher")
 
 def settings():
     ready=state=="Ready"
@@ -771,9 +735,10 @@ def settings():
 
 def overlay():
     if state in panels:
-        return panel()
+        position="top:80px;left:68px" if s in little_states else f"top:{sizes['topInset']}px;left:252px"
+        return box(panel(),"position:absolute;z-index:7;"+position)
     if state in ("Switcher","Second","Third"):
-        return switcher()
+        return box(switcher(),"position:absolute;left:50%;transform:translateX(-50%);top:265.5px;z-index:7")
     if state=="BelowMenu":
         return box(control("Archive Tabs Below","BatchProposal","Archive Tabs Below",mid+"height:26px;padding:0 10px;border-radius:5px",cls="option"),floating+"left:202px;top:358px;padding:5px;width:202px")
     if state in ("EditMenu","BatchMenu"):
@@ -786,7 +751,9 @@ def overlay():
     if state=="Password":
         return box(box("Save password?","font-weight:600")+box("coast.test　 ·　 maren")+box("••••••••")+
             box(button("Cancel","Home",back=True)+button("Save",None,True,reason="Password flow in C"),"gap:12px"),column+floating+"top:88px;left:12px;width:285px;padding:18px;gap:16px")
-    return little_menu()
+    if state=="Extensions":
+        return little_menu()
+    return box(little_menu(),"position:absolute;top:45px;z-index:6;"+("left:80px" if state=="Profiles" else "right:8px"))
 
 def browser_error():
     if s=="Refused":
@@ -814,7 +781,7 @@ def regular():
         if s in ("First","Pending"):
             locked=False
             content+=control("(by itself)",automatic[s],"",full)
-        content+=findbar()
+        content+=box(findbar(),"position:absolute;right:0;top:0;z-index:3",name="Find")
     if s=="Read":
         content+=control("⌘F","Find","",full)
     if s in ("Clear","Batch","BatchProposal"):
@@ -824,7 +791,7 @@ def regular():
     content+=toast()
     return bar+box(content,"position:relative;width:790px;height:680px;margin-top:10px;border-radius:11px;background:var(--paper);box-shadow:0 1px 5px #0002")
 
-def render():
+def prepare():
     global s,locked,private,selected,today,host
     s="Home" if state in ("Closed","ClearedPrivate") else openers.get(state,state)
     private=s in private_states
@@ -832,8 +799,13 @@ def render():
     locked=state in openers or state in automatic
     selected,today,host=workspace()
     bg=DARK if dark else "#c0d9d7"
-    theme=f"--accent:{graphite if private else TEAL};--shadow:0 1px 2px #0001;"
-    theme+=("--quiet:#c3beca;--menu:#37343d;--field:#ffffff1a;--tile:#ffffff14;--selected:#ffffff32;--over:#ffffff14;--paper:#202829;--glass:#18181bf5;--ink:#8fd3d7;color:#ebebeb;" if dark else "--quiet:#435158;--menu:#f4f5f6;--field:#ffffff8c;--tile:#00000014;--selected:white;--over:#0000000f;--paper:#fcfcfa;--glass:#ffffffeb;--ink:#2f6f73;color:#1d1d1f;")
+    theme=appearance(dark)+f"--stroke:{STROKE[dark]};--accent:{graphite if private else TEAL};"
+    theme+=("--menu:#37343d;--paper:#202829;--glass:#18181bf5;--ink:#8fd3d7;" if dark else "--menu:#f4f5f6;--paper:#fcfcfa;--glass:#ffffffeb;")
+    return theme,bg
+
+def render():
+    global locked
+    theme,bg=prepare()
     small=s in little_states
     if small:
         body=little()
@@ -850,7 +822,7 @@ def render():
         body=regular()
     if state in openers:
         locked=state in automatic
-        dim="background:rgba(20,20,24,.28);" if state in panels else ""
+        dim=f"background:{fills['backdropFill']};" if state in panels else ""
         if state in ("Settings","Switcher","Second","Third"):
             body+=box("",full+"z-index:5")
         else:
@@ -891,4 +863,70 @@ for key,normal,forced in [("Terms","Unavailable","Unavailable"),("Unavailable","
     assert outcomes["↩ Open"]=="#"+normal and outcomes["⌘↩ Open in new tab"]=="#"+forced
 assert url not in m.screens["PrivateEdit"][1] and url in m.screens["PrivateTyped"][1]
 assert all(m.screens[key][1]==m.screens["Home"][1] for key in ("Closed","ClearedPrivate"))
+
+tokens={key:list(items) for key,items in TOAST_TOKENS.items()}
+tokens["color"] += [
+    ("Private accent",graphite,"SpaceAccent.privateColor"),("Focus ring",RING,"Keyboard focus"),
+    ("Coast","#c0d9d7","Sample Look"),("Find miss","#c6242a","Red sample"),
+    ("Command light","#ffffffeb","Glass sample"),("Command dark","#18181bf5","Glass sample"),
+    ("Command border dark",STROKE[1],"Dark label sample at 12%"),
+    ("Little toast","#2b2b30","LittleWindowMetrics.toastBackground"),
+    ("Little menu","#2c2c30","LittleWindowMetrics.menuBackground"),
+]
+for key,value in fills.items():
+    group="CommandBarMetrics" if key in ("backdropFill","hintFill") else "LittleWindowMetrics"
+    tokens["color"].append((key,value,group+"."+key))
+tokens["type"] += [("Command input","20 pt regular"),("Command result","15 pt semibold"),
+                   ("Command detail","14 pt medium"),("Key hint",f"{sizes['hintFontSize']} pt regular"),
+                   ("Find count","12 pt regular"),("Little bar","13 pt regular")]
+tokens["spacing"] += [(BAR,"Command width"),(SMALL,"Little command width"),
+                      (156,"Preview width"),(104,"Preview height"),
+                      (380,"Find maximum width"),(36,"Find height"),(2,"Command stroke")]
+tokens["radius"] += [(14,"Command panel"),(10,"Command row"),(8,"Find"),(LITTLE_RADIUS,"Little toast"),
+                     (MENU_RADIUS,"Little menu"),(6,"Preview"),(10,"Switch tile")]
+for key,value in sizes.items():
+    tokens["radius" if key.endswith("Radius") else "spacing"].append((value,key))
+m.set_tokens(intro="Ararat metrics from Swift and mock-values.json. Glass, system colours, fonts and site images are offline examples.",**tokens)
+
+def parts(name,intro,states,draw,width,height):
+    global state,locked
+    cells=""
+    for state in states.split():
+        theme,bg=prepare()
+        locked=True
+        style=theme+column+f"background:{bg};position:relative;width:{width}px;"
+        part=box(draw(),style,"proto",name)
+        cells+=box(box(titles[state],"font-size:13px;font-weight:500")+part,column+"gap:8px")
+    heading=box(name,"font-size:24px;font-weight:650")+box(intro,"max-width:76ch;font-size:15px;line-height:1.45")
+    root=box(heading+box(cells,"flex-wrap:wrap;align-items:start;gap:24px"),column+f"gap:16px;padding:16px;width:{m.pw}px;box-sizing:border-box;font-family:{FONT};color:#182a2e")
+    m.sheet("Parts-"+name.replace(" ","-"),name,root,height)
+
+parts("Command input","Edit selects the address. A failed search keeps the text editable. Return waits for the index.",
+      "NoRecent Edit ClearedEdit Preparing Queued SearchOnly Unavailable",panel,BAR,2200)
+parts("Results","The accent marks Return. Hover adds a tint. Only arrow keys preview a different value.",
+      "Recent Query Hover Arrow Refreshed Suggested DarkMiss PrivateQuery",panel,BAR,3400)
+parts("Actions","The first destination stays above eligible offers. A space or folder action never takes its place.",
+      "Travel Offer Translate Restore SettingsQuery",panel,BAR,2000)
+parts("Tab switcher","Control release commits the selected tile. A missing preview leaves the icon centred.",
+      "Switcher Second Third",switcher,560,1000)
+parts("Find","The count stays blank until a result or the 250 ms delay. Zero matches disable both arrows.",
+      "Find First Pending Count Single Zero Focus Pressed Previous",findbar,380,680)
+parts("Page recovery","Retry affects one page. Closing a loaded pin keeps the saved item. A private tab never enters Archive.",
+      "Offline DNS Crash PinCrash PrivateCrash",failure,480,1450)
+parts("Little Window","The address takes the remaining width. The chevron selects a space once. A private popup has a read-only address.",
+      "Blank Little OpenHover OpenPress OpenFocus Chevron Switched Orphan Detached",lambda:little_bar(s in popups),640,1250)
+parts("Destinations","The inset and row radius add up to the menu radius. Filtering keeps the default unchanged.",
+      "Spaces Filter Profiles",little_menu,210,440)
+parts("Little editor","The editor stays in the source window. An empty address has no destination.",
+      "BlankEdit LittleEdit LittleURL",panel,SMALL,650)
+parts("Notifications","Copy lasts two seconds. Undo expires after five seconds even when another message replaces the toast.",
+      "Copied LittleCopy Clear UndoHover UndoPress UndoFocus BatchProposal Replace",
+      lambda:box(toast(),"position:relative;height:72px"),320,620)
+parts("Private workspace","Library and Add remain when there is no space switcher. Closing the last row closes the window.",
+      "PrivateStart Private NoSelection PrivateCrash",lambda:box(sidebar(),"height:700px"),240,1700)
+parts("Restored split","Undo restores the group in order. Its pages stay unloaded until selected.",
+      "Returned",lambda:split_row(control,[(inlet,inlet,None),(survey,survey,None)],0,unloaded=True),240,260)
+parts("History deletion","Retry keeps the warning above the dock until deletion succeeds or the user dismisses it.",
+      "Failure Retrying FailedAgain Dismissed",lambda:box(sidebar(),"height:700px"),240,1700)
+
 m.build(flows,__file__)

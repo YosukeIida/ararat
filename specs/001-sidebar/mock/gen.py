@@ -9,9 +9,10 @@ sys.path.insert(0, str(SPECS.parent / ".specify/extensions/screen-flow/scripts/p
 from screen_flow import Mock
 from mock_tokens import (
     CHEVRON, FILL, FONT, GAP, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, R,
-    RELOAD_WIDTH, TEAL, TOGGLE_WIDTH, TOKENS, favorite_columns, metric,
+    RELOAD_WIDTH, TEAL, TOGGLE_WIDTH, TOAST_TOKENS, favorite_columns, metric,
 )
 from mock_components import (
+    toast as render_toast,
     CSS, appearance, badge, bottom_dock, box, center, column, header_button, icon,
     navigation, row, row_close, split_row, text, tile, window_lights,
 )
@@ -416,7 +417,7 @@ def feedback(state, sample=False):
         return box(box(label,name="Action")+caps,position+"align-items:center;color:white;background:#25282c;gap:4px;padding:5px 10px;font-size:12px;border-radius:16px;box-shadow:0 3px 10px #0003",name="Shortcut hint")
     if state=="Cleared":
         position="" if sample else "position:absolute;left:282px;bottom:24px;"
-        return box(box("Tabs cleared",name="Message")+control("Undo","Restored","Undo",center+"height:44px;width:56px;color:#abebed"),position+"align-items:center;gap:12px;padding:0 12px;border-radius:11px;background:#242a30;color:white",name="Undo toast")
+        return render_toast("Tabs cleared",position,undo=lambda style:control("Undo","Restored","Undo",style))
     return ""
 
 def render(state, group):
@@ -480,7 +481,7 @@ for menu,source in menus.items():
 
 m.set_tokens(
     intro="Ararat AppKit values in points. SidebarMetrics and mock-values.json supply the mapped values. SQ-3 sets the grid and SQ-11 keeps the 16 pt disclosure. Label colours approximate the system appearance.",
-    **TOKENS,
+    **TOAST_TOKENS,
 )
 
 def sheet(title, intro, states, draw, height):

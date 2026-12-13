@@ -116,7 +116,7 @@ An unavailable engine, a last profile, a refused shortcut and a build without up
 
 ## Screen decisions
 
-On 2026-12-14 the owner accepted the design recommendations. SQ-2 was already settled. Stage 1 shows the approved behavior. SQ-5 and SQ-8 await product implementation and verification.
+On 2026-12-14 the owner accepted the design recommendations. SQ-2 was already settled. Stage 1 shows the approved behavior.
 
 | ID | Screen | Decision | Story |
 |---|---|---|---|
@@ -124,10 +124,10 @@ On 2026-12-14 the owner accepted the design recommendations. SQ-2 was already se
 | SQ-2 | [Route external links › Air Traffic Control](mock/index.html#Air) | Keep the present tense in `574c2726`. Ararat already routes links from other apps. The subtitle reads “Links other apps hand to Ararat follow these routes.” | 1 |
 | SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) · [Manage site permissions › Confirm site data removal](mock/index.html#ConfirmSite) | Keep Clear… and ask before clearing site data. Signing out cannot be undone. Cancel leaves the data intact. | 2 |
 | SQ-4 | [Manage spaces › Harbor](mock/index.html#Space) · [Manage spaces › Confirm deletion](mock/index.html#DeleteSpace) | Keep favorites in the confirmation only. Deletion archives favorites, pinned tabs and Today tabs. | 1 |
-| SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Discard unsaved sign-in changes › Discard changes from Both fields edited](mock/index.html#DiscardEdited) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | Include details and Add in Settings history. Toolbar Back restores the list directly if the editor is unchanged. If it has unsaved edits or input, show Discard changes? Show the same prompt when the user cancels Add after entering text. Discard restores the list. Keep Editing preserves the input. Saving removes the editor from Settings history. Currently, Back leaves Passwords and locks the list. | 2 |
+| SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Discard unsaved sign-in changes › Discard changes from Both fields edited](mock/index.html#DiscardEdited) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | Include details and Add in Settings history. Toolbar Back restores the list directly if the editor is unchanged. If it has unsaved edits or input, show Discard changes? Show the same prompt when the user cancels Add after entering text. Discard restores the list. Keep Editing preserves the input. Saving removes the editor from Settings history. Back from the list leaves Passwords and locks it. | 2 |
 | SQ-6 | [Set up sync › Set up sync](mock/index.html#Sync) · [Set up sync › Deployment details](mock/index.html#Create) · [Manage synced Macs › Devices](mock/index.html#Devices) | Keep relay origin, deployment generation and operator public key visible. Omit the three unbuilt controls for choosing what syncs, changing server and turning sync off. | 3 |
 | SQ-7 | [Manage extensions › No extensions](mock/index.html#EmptyExtensions) · [Manage extensions › Installing](mock/index.html#Installing) | Use an Install button under Installed in Other Profiles. Disable it while installation is in progress. | 2 |
-| SQ-8 | [Unlock saved sign-ins › Locked passwords](mock/index.html#Passwords) · [Unlock saved sign-ins › Scrolled passwords](mock/index.html#SavedScrolled) | Use the shared 56 pt `key` icon and fade the page heading on scroll. Passwords currently uses a dedicated heading with `key.fill`. The heading stays opaque as the toolbar title appears on scroll. | 2 |
+| SQ-8 | [Unlock saved sign-ins › Locked passwords](mock/index.html#Passwords) · [Unlock saved sign-ins › Scrolled passwords](mock/index.html#SavedScrolled) | Use the shared 56 pt `key` icon and fade the page heading on scroll. | 2 |
 
 ## Requirements *(mandatory)*
 

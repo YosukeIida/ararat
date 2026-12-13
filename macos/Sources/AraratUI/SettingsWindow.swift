@@ -597,7 +597,7 @@ struct SettingsDetail: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 10) {
-                    if model.page != .passwords { header }
+                    if !model.editingPassword { header }
                     switch model.page {
                     case .sync:
                         if let sync = model.workspaceSync {
@@ -700,7 +700,7 @@ struct SettingsDetail: View {
             }.safeAreaInset(edge: .top, spacing: 0) {
                 if model.page == .profiles { SettingsProfileDeletionBanner(model: model) }
             }
-                .onScrollGeometryChange(for: Double.self) { max(0, $0.contentOffset.y) } action: { _, y in model.headerProgress = min(1, y / 100) }
+                .onScrollGeometryChange(for: Double.self) { max(0, $0.contentOffset.y) } action: { _, y in model.headerProgress = model.editingPassword ? 0 : min(1, y / 100) }
                 .onChange(of: model.highlighted) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
                 .onChange(of: model.page) { _, _ in if let id = model.highlighted { proxy.scrollTo(id, anchor: .center) } else { proxy.scrollTo("header", anchor: .top) } }
         }.background(SettingsColor.page)

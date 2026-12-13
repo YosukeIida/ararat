@@ -20,6 +20,7 @@ final class SettingsPasswordsModel: ObservableObject {
     @Published var query = ""
     @Published var website = ""
     @Published var username = ""
+    @Published var confirmDiscardChanges = false
     @Published var confirmDelete = false
     @Published var confirmDiscardPassword = false
 
@@ -159,7 +160,20 @@ final class SettingsPasswordsModel: ObservableObject {
         page = .detail
     }
 
+    func backToList() {
+        switch page {
+        case .list: return
+        case .detail:
+            confirmDiscardChanges = passwordChanged || username != selected?.username
+        case .add:
+            let length = (input.currentEditor() as? NSTextView)?.textStorage?.length ?? (input.objectValue as? NSString)?.length ?? 0
+            confirmDiscardChanges = !website.isEmpty || !username.isEmpty || length > 0
+        }
+        if !confirmDiscardChanges { list() }
+    }
+
     func list() {
+        confirmDiscardChanges = false
         clearPassword()
         clearInput()
         confirmDelete = false
@@ -311,19 +325,14 @@ struct SettingsPasswordsSection: View {
             if let error = model.error {
                 Text(error).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
             }
+        }.alert("Discard changes?", isPresented: $model.confirmDiscardChanges) {
+            Button("Keep Editing", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button("Discard", role: .destructive, action: model.list)
         }
     }
 
     private var list: some View {
         VStack(spacing: SettingsMetrics.cardGap) {
-            VStack(spacing: 8) {
-                Image(systemName: "key.fill").font(.system(size: 48)).frame(height: 56)
-                    .background(SettingsMarker(id: SettingsModel.headerIconMarker))
-                Text("Passwords").font(.title.bold())
-                    .background(SettingsMarker(id: SettingsModel.headerTitleMarker))
-                Text("Saved sign-ins.").foregroundStyle(.secondary)
-                    .background(SettingsMarker(id: SettingsModel.headerSubtitleMarker))
-            }.padding(.vertical, 18).id("header")
             SettingsGroupCard {
                 SettingsCardRow(first: true, hit: highlighted == "password-manager",
                                 marker: SettingsModel.rowMarker("password-manager")) {
@@ -417,7 +426,7 @@ struct SettingsPasswordsSection: View {
     private func detail(_ row: any ARPasswordRowAPI) -> some View {
         VStack(spacing: SettingsMetrics.cardGap) {
             HStack {
-                Button("Saved passwords", systemImage: "chevron.left", action: model.list)
+                Button("Saved passwords", systemImage: "chevron.left", action: model.backToList)
                 Spacer()
             }
             VStack(spacing: 6) {
@@ -489,7 +498,7 @@ struct SettingsPasswordsSection: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel", action: model.list).keyboardShortcut(.cancelAction)
+                Button("Cancel", action: model.backToList).keyboardShortcut(.cancelAction)
                 Button("Save", action: model.write).keyboardShortcut(.defaultAction)
             }
         }
