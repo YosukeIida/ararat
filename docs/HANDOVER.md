@@ -121,6 +121,4 @@ See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `
 - Not run on the VM (owner checks by eye): system accent change for native focus rings, Glass over
   contrasting wallpapers, Increase Contrast, the brightest opaque dark Look and gradient Looks (unit
   tests cover the last two).
-- Follow-ups: the history failure card lays out its title centred and its body without the icon inset;
-  the downloads popover opens with a focus ring on Open in Library.
 - The 15 GTests (`passwords_unit_tests`) are not linked into a test binary and were not run.
