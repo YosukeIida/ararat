@@ -104,7 +104,6 @@ See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `
   A host ignores a broadcast cancellation unless it saw the start of a quit. Staying on a page
   cancels quit even with an app window open. After a successful browsers-only close, a surviving
   empty host can still have `closing_all_` set. Check whether such a host remains visible.
-- Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
 - The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) passed on macOS 27.2.1 and 26.4
