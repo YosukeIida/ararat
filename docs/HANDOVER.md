@@ -50,8 +50,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
 - A failed click selection leaves the old split unreclaimed until the next key change.
-- The Sparkle update path is not verified: `vm-update-test` needs Xcode and uv in the VM and a manual
-  Cmd-Q. The review VM checks that need hand steps (rebound and unbound Quit, Cmd+Q after a failed or
+- The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) passed on macOS 27.2.1 and 26.4
+  guests with the valid and the invalid feed (2026-12-13).
+  The manual review checks (rebound and unbound Quit, Cmd+Q after a failed or
   cancelled Sparkle install, logout and restart) were not run.
 - Not run on the VM (owner checks by eye): system accent change for native focus rings, Glass over
   contrasting wallpapers, Increase Contrast, the brightest opaque dark Look and gradient Looks (unit

@@ -28,9 +28,13 @@ USAGE
 die() { printf 'bundle-app: %s\n' "$*" >&2; exit 1; }
 
 [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { usage; exit 0; }
+vm_build=
 release=0
 if [[ "${1:-}" == --release ]]; then
   release=1
+  shift
+elif [[ "${1:-}" == --vm-update ]]; then
+  vm_build=1
   shift
 fi
 [[ $# == 2 ]] || { usage >&2; exit 2; }
@@ -111,7 +115,15 @@ prepare_output_dir() (
 out_dir="$(prepare_output_dir "$2")"
 destination="$out_dir/$app_name.app"
 case "$engine_app/" in "$destination/"*) die "output bundle contains the engine: $destination" ;; esac
-products_dir="$(swift build -c release --show-bin-path --package-path "$package_dir")"
+artifacts="$package_dir/.build"
+if [[ -n "$vm_build" ]]; then
+  [[ "$release_channel" == preview && "$feed_url" == http://localhost:8765/appcast.xml && -z "$team" ]] ||
+    die "expected ad-hoc localhost Preview for VM update"
+  artifacts="${package_dir%/*}/.scratch/sparkle-build"
+  products_dir="$(swift build --scratch-path "$artifacts" --show-bin-path --package-path "$package_dir")"
+else
+  products_dir="$(swift build -c release --show-bin-path --package-path "$package_dir")"
+fi
 exe="$products_dir/Ararat"
 
 # The engine's entitlements live in its source tree (the ad-hoc engine build
@@ -126,7 +138,7 @@ if [[ "$release" == 1 ]]; then
   env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$scratch_root" ARARAT_SRC_DIR="$engine_src" \
     ARARAT_BUILD_ROOT="$(dirname -- "$engine_src")" \
     /bin/bash "$package_dir/../engine/scripts/series-check" --release
-elif [[ ! -x "$exe" ]]; then
+elif [[ -z "$vm_build" && ! -x "$exe" ]]; then
   products_dir="$(swift build -c debug --show-bin-path --package-path "$package_dir")"
   exe="$products_dir/Ararat"
 fi
@@ -185,6 +197,11 @@ check_bundle_links "$app"
 
 rm -f -- "$app/Contents/MacOS/Chromium"
 cp -- "$exe" "$app/Contents/MacOS/Ararat"
+if LC_ALL=C grep -aqF ARARAT_SPARKLE_VM_ONLY "$app/Contents/MacOS/Ararat"; then
+  [[ -n "$vm_build" ]] || die "refusing VM update executable"
+else
+  [[ $? == 1 && -z "$vm_build" ]] || die "cannot verify executable for bundle"
+fi
 ditto "$sparkle" "$app/Contents/Frameworks/Sparkle.framework"
 check_bundle_links "$app"
 cp -- "$package_dir/../LICENSE" "$app/Contents/Resources/Ararat-LICENSE.txt"
@@ -195,7 +212,7 @@ cp -- "$package_dir/../third_party/cra/LICENSE" "$app/Contents/Resources/Cra-LIC
 cp -- "$package_dir/../third_party/yab/LICENSE" "$app/Contents/Resources/Yab-LICENSE.txt"
 cp -- "$package_dir/../third_party/yab/NOTICE" "$app/Contents/Resources/Yab-NOTICE.txt"
 cp -- "$package_dir/../third_party/rust-sync/NOTICE" "$app/Contents/Resources/Rust-Sync-NOTICE.txt"
-cp -- "$package_dir/.build/artifacts/sparkle/Sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+cp -- "$artifacts/artifacts/sparkle/Sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 for language in en ja; do
   resources="$app/Contents/Resources/$language.lproj"
   mkdir -p -- "$resources"

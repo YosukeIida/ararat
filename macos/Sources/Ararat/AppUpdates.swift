@@ -50,6 +50,12 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
     fileprivate func readyToRestart(_ install: @escaping () -> Void) {
         installNow = install
         state = .ready(candidate ?? "")
+        #if ARARAT_SPARKLE_VM && DEBUG
+        if SparkleVM.build == "1000", !SparkleVM.requestedRestart {
+            SparkleVM.requestedRestart = true
+            DispatchQueue.main.async { self.restartToUpdate() }
+        }
+        #endif
     }
 
     fileprivate func setExpectedBytes(_ count: UInt64) { expectedBytes = count }
@@ -113,6 +119,9 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         isRelaunching = true
+        #if ARARAT_SPARKLE_VM && DEBUG
+        SparkleVM.record("relaunch")
+        #endif
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
@@ -120,6 +129,9 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
         installNow = nil
         defer { candidate = nil }
         if let error = error as NSError? {
+            #if ARARAT_SPARKLE_VM && DEBUG
+            SparkleVM.failed(error)
+            #endif
             if error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue) {
                 let reason = (error.userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber)
                     .flatMap { SPUNoUpdateFoundReason(rawValue: $0.int32Value) }

@@ -386,3 +386,42 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 を実行する。検査ページはゲスト内のループバックHTTPサーバーが配信する。
 結果のJSONには、使用した翻訳器（導入済みのApple言語対または模擬翻訳器）、
 スクリーンショットのパス、プライベートページの識別子が一時プロファイルやワークスペースDBに残ったかを記録する。
+
+## Sparkle による Preview の更新と再起動
+
+ホストのリポジトリ直下で検査用の Preview を作る．スクリプトは1000 と 1001 に
+アドホック署名を付ける．Ed25519 の秘密鍵は `.scratch` に作り，終了時に削除する．
+ゲストに渡すのは，出力された guest ディレクトリの中身だけである．
+
+```sh
+set -e
+macos/scripts/build-core.sh
+guest=$(direnv exec . env -u SDKROOT DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  CPATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/include \
+  macos/scripts/build-vm-update.sh "$HOME/chromium-build/src/out/Ararat/Chromium.app")
+```
+
+ホストで `ARARAT_VM_STORAGE` を設定し，ゲスト OS ごとに次のコマンドを実行する．
+モードごとに新しいクローンを使う．転送時に ZIP に隔離属性を付けない．
+ゲストでは macOS 標準のコマンドと Ruby を使う．
+
+```sh
+mode=valid
+unit=sparkle-$mode
+macos/scripts/vm-unit.sh start "$unit"
+share=$(mktemp -d "$HOME/ararat-vm-share/sparkle.XXXXXX")
+ditto "$guest" "$share"
+lume ssh --storage "$ARARAT_VM_STORAGE" --timeout 750 "ararat-$unit" \
+  "ditto '/Volumes/My Shared Files/ararat-vm-share/${share##*/}' ~/sparkle-guest &&
+   cd ~/sparkle-guest && bash vm-run-in-console.sh 700 /usr/bin/env ARARAT_TEST_VM=ararat-$unit /bin/bash vm-update-test.sh $mode"
+```
+
+ゲストは `http://localhost:8765/appcast.xml` と ZIP を `127.0.0.1` だけで配信する．
+`http.log` では送信が完了した要求を確認する．スクリプトが起動するのは 1000 の一度だけである．
+Sparkle が同じパスで 1001 を別の PID で起動することを確認する．
+1000 と 1001 が同じ一時プロファイル，DB，mock keychain を使う．
+合格には 1000 と 1001 の起動完了と正常終了の記録，更新後の `codesign --verify --deep --strict` の成功が必要である．
+
+ゲストが表示したディレクトリからログを回収し，ホストで `macos/scripts/vm-unit.sh stop "$unit"` を実行する．
+2 番目の手順を `mode=invalid` で繰り返す．Sparkle が署名を改変したフィードを拒否し，
+ZIP を要求せずに 1000 が残ることを確認する．

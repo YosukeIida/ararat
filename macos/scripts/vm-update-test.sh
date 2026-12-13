@@ -2,70 +2,75 @@
 set -euo pipefail
 
 vm=${ARARAT_TEST_VM:-}
-[[ $# == 1 && $vm =~ ^ararat-[a-z0-9]+(-[a-z0-9]+)*$ && $vm != ararat-base && $vm != ararat-secretary &&
-  $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 ]] || {
-  printf 'In the disposable guest, run ARARAT_TEST_VM=ararat-<unit> %s <engine-app>\n' "${0##*/}" >&2
+mode=${1:-valid}
+[[ $# -le 1 && ( $mode == valid || $mode == invalid ) &&
+   $vm =~ ^ararat-[a-z0-9]+(-[a-z0-9]+)*$ && $vm != ararat-base && $vm != ararat-secretary && $vm != ararat-test &&
+   $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) == 1 && $(id -un) == lume &&
+   $(stat -f %Su /dev/console) == lume ]] || {
+  echo "Run ARARAT_TEST_VM=ararat-<unit> $0 [valid|invalid] in the disposable guest console" >&2
   exit 2
 }
-command -v uv >/dev/null
-scripts="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+scripts="$(cd -- "$(dirname -- "$0")" && pwd)"
 umask 077
-scratch="$(mktemp -d "${TMPDIR:?}/ararat-update.XXXXXX")"
-server=
-trap 'if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; fi' EXIT
+mkdir -p "$HOME/Applications"
+scratch="$(mktemp -d "$HOME/Applications/ararat-update.XXXXXX")"
 printf 'Test files and logs are in %s\n' "$scratch"
-mkdir -p "$scratch/feed" "$scratch/home"
-
-export ARARAT_PREVIEW_FEED_URL=http://localhost:8765/appcast.xml
-ARARAT_ED_PUBLIC_KEY="$(env -u DEVELOPER_DIR -u SDKROOT /usr/bin/swift - "$scratch/private-key" <<'SWIFT'
-import CryptoKit
-import Foundation
-
-let key = Curve25519.Signing.PrivateKey()
-try key.rawRepresentation.base64EncodedData().write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
-print(key.publicKey.rawRepresentation.base64EncodedString())
-SWIFT
-)"
-export ARARAT_ED_PUBLIC_KEY
-ARARAT_VERSION=0.0.1-preview.1 ARARAT_BUILD_VERSION=1000 "$scripts/bundle-app.sh" "$1" "$scratch/installed"
-ARARAT_VERSION=0.0.1-preview.2 ARARAT_BUILD_VERSION=1001 "$scripts/bundle-app.sh" "$1" "$scratch/candidate"
-app="$scratch/installed/Ararat Preview.app"
+app="$scratch/Ararat Preview.app"
 plist="$app/Contents/Info.plist"
-[[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" == 1000 ]]
+ditto -x -k "$scripts/installed.zip" "$scratch"
+codesign --verify --deep --strict "$app"
+[[ $(plutil -extract CFBundleVersion raw -o - "$plist") == 1000 &&
+   $(plutil -extract SUFeedURL raw -o - "$plist") == http://localhost:8765/appcast.xml ]]
+LC_ALL=C grep -aqF ARARAT_SPARKLE_VM_ONLY "$app/Contents/MacOS/Ararat"
 
-# Stage the update for install on quit so Sparkle does not relaunch Chromium without --use-mock-keychain.
-CFFIXED_USER_HOME="$scratch/home" defaults write net.iodine2.ararat.preview SUEnableAutomaticChecks -bool true
-CFFIXED_USER_HOME="$scratch/home" defaults write net.iodine2.ararat.preview SUAutomaticallyUpdate -bool true
-CFFIXED_USER_HOME="$scratch/home" defaults write net.iodine2.ararat.preview SULastCheckTime -date '2000-01-01 00:00:00 +0000'
-ditto -c -k --keepParent "$scratch/candidate/Ararat Preview.app" "$scratch/feed/Ararat-Preview-1001.zip"
-CFFIXED_USER_HOME="$scratch/home" "$scripts/make-appcast.sh" --key-file "$scratch/private-key" preview 1001 "$scratch/feed"
-rm -- "$scratch/private-key"
-grep -q '<sparkle:channel>preview</sparkle:channel>' "$scratch/feed/appcast.xml"
-
-uv run --no-project python -m http.server 8765 --bind 127.0.0.1 --directory "$scratch/feed" > "$scratch/http.log" 2>&1 &
+log="$scratch/http.log"
+/usr/bin/ruby "$scripts/vm-update-server.rb" "$scripts/feed" "$mode" > "$log" 2>&1 &
 server=$!
-for ((i = 0; i < 30; i++)); do
-  kill -0 "$server"
-  if curl --fail --silent --output /dev/null "$ARARAT_PREVIEW_FEED_URL"; then break; fi
-  sleep 1
-done
-curl --fail --silent --show-error "$ARARAT_PREVIEW_FEED_URL" | cmp - "$scratch/feed/appcast.xml"
-
-cat <<'STEPS'
-Wait for Sparkle to download and stage the update in the background.
-Then quit with Command-Q to install it without relaunching Ararat.
-STEPS
-CFFIXED_USER_HOME="$scratch/home" "$app/Contents/MacOS/Ararat" --use-mock-keychain \
-  --user-data-dir="$scratch/profile" --ararat-db="$scratch/workspace.sqlite" > "$scratch/browser.log" 2>&1
-
-for ((i = 0; i < 60; i++)); do
-  if [[ "$(plutil -extract CFBundleVersion raw -o - "$plist" 2>/dev/null)" == 1001 ]]; then
-    codesign --verify --deep --strict "$app"
-    grep -q 'GET /Ararat-Preview-1001.zip' "$scratch/http.log"
-    printf 'Build 1000 found and installed build 1001.\n'
-    exit 0
-  fi
-  sleep 1
-done
-printf 'Ararat did not install build 1001. See %s\n' "$scratch" >&2
-exit 1
+trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+await_stage() {
+  local deadline=$((SECONDS + $1)) stage=$2
+  shift 2
+  until "$@"; do
+    if (( SECONDS >= deadline )) || ! kill -0 "$server" 2>/dev/null || [[ -e "$scratch/failed" ]]; then
+      echo "Failed waiting for $stage in $scratch" >&2
+      tail -n 30 "$log" "$scratch/browser.log" >&2 || true
+      exit 1
+    fi
+    sleep 1
+  done
+  echo "Observed $stage"
+}
+gone() { ! kill -0 "$1" 2>/dev/null; }
+await_stage 10 listener grep -qx listening "$log"
+"$app/Contents/MacOS/Ararat" --use-mock-keychain --user-data-dir="$scratch/profile" \
+  --ararat-db="$scratch/workspace.sqlite" > "$scratch/browser.log" 2>&1 &
+old=$!
+await_stage 60 startup test -f "$scratch/started-1000"
+[[ $(<"$scratch/started-1000") == "1000 $old $app" ]]
+await_stage 60 appcast grep -qx 'sent /appcast.xml' "$log"
+if [[ $mode == invalid ]]; then
+  await_stage 60 rejection test -f "$scratch/invalid-signature"
+  cmp "$scratch/started-1000" "$scratch/invalid-signature"
+else
+  await_stage 120 download grep -qx 'sent /Ararat-Preview-1001.zip' "$log"
+  await_stage 120 relaunch test -f "$scratch/relaunch"
+  cmp "$scratch/started-1000" "$scratch/relaunch"
+fi
+await_stage 60 quit gone "$old"
+wait "$old"
+cmp "$scratch/started-1000" "$scratch/exited-1000"
+if [[ $mode == invalid ]]; then
+  [[ ! -e "$scratch/relaunch" && ! -e "$scratch/started-1001" &&
+     $(plutil -extract CFBundleVersion raw -o - "$plist") == 1000 ]]
+  if grep -q 'GET /Ararat-Preview-1001.zip' "$log"; then exit 1; fi
+  echo "Sparkle rejected the invalid feed signature before downloading the ZIP."
+  exit 0
+fi
+await_stage 120 restart test -f "$scratch/started-1001"
+read -r build new path < "$scratch/started-1001"
+[[ $build == 1001 && $new =~ ^[1-9][0-9]*$ && $new != "$old" && $path == "$app" ]]
+await_stage 60 shutdown gone "$new"
+cmp "$scratch/started-1001" "$scratch/exited-1001"
+[[ $(plutil -extract CFBundleVersion raw -o - "$plist") == 1001 ]]
+codesign --verify --deep --strict "$app"
+printf 'Sparkle relaunched 1000 (%s) as 1001 (%s) at %s\n' "$old" "$new" "$app"
