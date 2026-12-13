@@ -20,6 +20,45 @@ import AraratUI
 /// same drawn sidebar.
 @MainActor
 final class WindowDragCheckState {
+    struct PrivateLights {
+        struct Button {
+            let visible: Bool
+            let offset: CGFloat?
+
+            var details: [String: Any] {
+                ["present": offset != nil, "visible": visible, "offset_y": offset.map { $0 as Any } ?? NSNull()]
+            }
+        }
+
+        enum Result { case waiting, ready, timedOut }
+
+        private(set) var start: TimeInterval?
+        private var samples = 0
+        private(set) var details: [String: Any] = [:]
+
+        mutating func sample(_ buttons: [String: Button], at now: TimeInterval) -> Result {
+            let elapsed = now - (start ?? now)
+            let current = buttons.mapValues(\.details)
+            if start == nil {
+                start = now
+                details["first"] = current
+            }
+            samples += 1
+            details["last"] = current
+            details["samples"] = samples
+            details["elapsed_seconds"] = elapsed
+            details["timed_out"] = elapsed >= 2
+            if elapsed >= 2 { return .timedOut }
+            let centered = buttons.count == 3 && buttons.values.allSatisfy { button in
+                guard button.visible, let offset = button.offset else { return false }
+                return abs(offset) <= 0.5
+            }
+            return centered ? .ready : .waiting
+        }
+    }
+
+    var privateLights = PrivateLights()
+
     /// One posted gesture: where the press lands, how far the pointer travels, and whether the
     /// window is expected to follow it.
     struct Step {
@@ -53,7 +92,9 @@ final class WindowDragCheckState {
     static let screens = probes + ["capture_sidebar", "capture_scroller", "capture_scroller_later",
                           "capture_scroller_horizontal", "little_window_only",
                           "popup", "popup_drag", "capture_popup", "nested", "nested_drag", "capture_nested",
-                          "nested_drag_room", "sibling_keeps_frame"]
+                          "nested_drag_room", "sibling_keeps_frame",
+                          "private_popup", "private_drag", "capture_private", "private_no_frame_save",
+                          "private_no_archive", "private_no_restore"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -85,6 +126,8 @@ final class WindowDragCheckState {
     var capturing = false
     var opener: (any ARTabAPI)?
     var openerProfile = ""
+    typealias Persistence = (frame: LittleWindowFrame?, archive: [ArchiveEntry], windows: Set<String>)
+    var beforePrivate: Persistence?
 
     func mark(_ name: String, _ value: Bool = true) {
         conditions[name] = value
@@ -130,8 +173,14 @@ final class WindowDragCheckState {
 extension Runtime {
     func windowDragCheckTick(screen: Bool) {
         if windowDragCheck == nil { windowDragCheck = WindowDragCheckState() }
-        guard let check = windowDragCheck, !check.capturing,
-              let window = browserCheckPhase >= 4 ? popups.last?.host?.window() : host?.window() else { return }
+        let child = children.first { $0.isPrivateWindow }
+        let target: (any ARWindowHostAPI)?
+        switch browserCheckPhase {
+        case 6...8, 11...15: target = popups.last?.host
+        case 4, 5: target = child?.host
+        default: target = host
+        }
+        guard let check = windowDragCheck, !check.capturing, let window = target?.window() else { return }
         func wait(_ name: String) {
             check.wait(name, "phase=\(browserCheckPhase) step=\(check.stepIndex) frame=\(window.frame) key=\(window.isKeyWindow) visible=\(window.isVisible)")
         }
@@ -231,6 +280,14 @@ extension Runtime {
         func restore() {
             window.setFrame(check.baseFrame, display: false)
         }
+        func persistence() -> WindowDragCheckState.Persistence? {
+            guard let session = adapter?.session else { return nil }
+            return session.queue.sync {
+                guard let store = session.store else { return nil }
+                return (store.littleWindowFrame(), store.snapshot(windowId: windowID).archive,
+                        Set(store.keptWindows().map(\.id)))
+            }
+        }
         func finish() {
             let result = check.diagnostics(screen: screen)
             finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty, values: result)
@@ -294,7 +351,7 @@ extension Runtime {
             ]
             start(check.steps[0])
             browserCheckPhase = 1
-        case 1, 5, 8:
+        case 1, 7, 12, 15:
             guard ProcessInfo.processInfo.systemUptime >= check.dragDeadline else { wait("drag \(check.stepIndex)"); return }
             let step = check.steps[check.stepIndex]
             let after = window.frame
@@ -324,7 +381,7 @@ extension Runtime {
                                                               movedFull: movedFull, movedFromHandOver: movedFromHandOver),
                                         "after": ["x": after.origin.x, "y": after.origin.y],
                                         "delta": ["x": check.dragDelta.x, "y": check.dragDelta.y]]
-            if browserCheckPhase == 8 {
+            if browserCheckPhase == 15 {
                 let sibling = littleWindows.first?.window?.frame
                 details["sibling_before"] = NSStringFromRect(check.siblingBefore)
                 details["sibling_after"] = sibling.map(NSStringFromRect) ?? "missing"
@@ -332,13 +389,18 @@ extension Runtime {
             }
             check.details[step.name] = details
             if browserCheckPhase != 1 {
-                let name = browserCheckPhase == 5 ? "popup" : "nested"
+                let name = step.point
                 check.mark("capture_\(name)", capture(name))
                 check.opener = nil
-                if browserCheckPhase == 8 { finish(); return }
+                if browserCheckPhase == 7 {
+                    browserCheckPhase = 8
+                    child?.host?.close()
+                    return
+                }
+                if browserCheckPhase == 15 { finish(); return }
                 guard let visible = window.screen?.visibleFrame else { finish(); return }
                 window.setFrameOrigin(NSPoint(x: visible.maxX - after.width - 24, y: visible.minY + 24))
-                browserCheckPhase = 6
+                browserCheckPhase = 13
                 host?.close()
                 return
             }
@@ -367,13 +429,105 @@ extension Runtime {
             check.mark("scroller_hidden_immediately", !sidebar.checkListScroller.hasVerticalScroller)
             if screen { check.mark("capture_scroller_horizontal", capture("scroller-horizontal")) }
             guard screen else { finish(); return }
+            browserCheckPhase = 3
+        case 3:
+            guard window.isKeyWindow,
+                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                      context: nil, characters: "n", charactersIgnoringModifiers: "N", isARepeat: false, keyCode: 45)
+            else { wait("regular window before private shortcut"); return }
+            check.beforePrivate = persistence()
+            browserCheckPhase = 4
+            NSApp.sendEvent(event)
+        case 4:
+            guard let port = promptFixturePort, let target, target.isPrivateWindow(), target.hasBrowser() else {
+                wait("private browser"); return
+            }
+            guard window.isKeyWindow else {
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                wait("private key window"); return
+            }
+            guard let selected = child?.snapshot.selectedId, target.activeItemId() == selected,
+                  let navigation = target.navigationTarget(),
+                  target.navigateURL("http://127.0.0.1:\(port)/private-slides", target: navigation)
+            else { wait("private slides navigation"); return }
+            browserCheckPhase = 5
+        case 5:
+            guard let tab = (target?.tabs() as? [any ARTabAPI])?.first(where: { $0.title == "Slides ready" }),
+                  !tab.isLoading, openPresenter(tab) else { wait("private slides"); return }
+            browserCheckPhase = 6
+        case 6:
+            guard popups.count == 1, let popup = popups.last, let bar = popup.privateBar, let target, window.isKeyWindow,
+                  let tab = (target.tabs() as? [any ARTabAPI])?.first, !tab.isLoading,
+                  let opener = check.opener, opener.title == "Presenter acknowledged",
+                  tab.title == "Slide 7 640x360", bar.checkAddressText == "127.0.0.1",
+                  let visible = window.screen?.visibleFrame else { wait("private presenter"); return }
+            if check.privateLights.start == nil { popup.rootView.layoutSubtreeIfNeeded() }
+            let card = popup.card.frame
+            let step = WindowDragCheckState.Step(name: "private_drag", point: "private",
+                                                 delta: NSPoint(x: 60, y: -40), movesWindow: true)
+            let room = visible.contains(window.frame.union(window.frame.offsetBy(dx: step.delta.x, dy: step.delta.y)))
+            let press = bar.convert(NSPoint(x: bar.bounds.maxX - 40, y: bar.bounds.midY), to: nil)
+            guard NSWindow.windowNumber(at: appKitScreen(press), belowWindowWithWindowNumber: 0) == window.windowNumber else {
+                wait("private bar unobstructed"); return
+            }
+            let controls = bar.subviews.contains { $0 is NSButton || ($0 as? NSTextField)?.isEditable == true }
+            let lights: [String: NSWindow.ButtonType] = ["close": .closeButton, "miniaturize": .miniaturizeButton, "zoom": .zoomButton]
+            let buttons = lights.mapValues { type in
+                let button = window.standardWindowButton(type)
+                return WindowDragCheckState.PrivateLights.Button(
+                    visible: button?.isHiddenOrHasHiddenAncestor == false,
+                    offset: button.map { bar.convert($0.bounds, from: $0).midY - bar.bounds.midY })
+            }
+            let result = check.privateLights.sample(buttons, at: ProcessInfo.processInfo.systemUptime)
+            check.details["private_lights"] = check.privateLights.details
+            guard result != .waiting else { wait("private lights"); return }
+            let centered = result == .ready
+            check.details["private"] = ["opener": opener.title, "viewport": tab.title, "address": bar.checkAddressText,
+                                        "mask": bar.checkMaskVisible, "controls": controls, "room": room, "lights": centered,
+                                        "card": NSStringFromRect(card), "bar": NSStringFromRect(bar.frame)]
+            check.mark("private_popup", room && centered && target.isPrivateWindow() && child?.host?.isPrivateWindow() == true &&
+                       target.profileDirectory() == child?.host?.profileDirectory() && target.checkStockBrowsers() == 0 &&
+                       opener.liveId != tab.liveId && opener.view?.window === child?.host?.window() &&
+                       popup.littleWindow == nil && littleWindows.isEmpty && !controls && bar.checkMaskVisible &&
+                       window.appearance?.name == .darkAqua && !window.isRestorable &&
+                       card == NSRect(x: 0, y: 0, width: 640, height: 360) &&
+                       bar.frame == NSRect(x: 0, y: 360, width: 640, height: 48))
+            guard room else { finish(); return }
+            check.baseFrame = window.frame
+            check.neutralPoint = NSPoint(x: card.midX, y: card.midY)
+            check.points[step.point] = press
+            check.stepIndex = check.steps.count
+            check.steps.append(step)
+            browserCheckPhase = 7
+            start(step)
+        case 8:
+            guard children.isEmpty, let target, target.isPrivateWindow(), window.isVisible,
+                  popups.last?.privateBar?.checkAddressText == "127.0.0.1",
+                  (target.tabs() as? [any ARTabAPI])?.first?.title == "Slide 7 640x360" else {
+                wait("private presenter after opener close"); return
+            }
+            browserCheckPhase = 9
+            target.close()
+            host?.window().makeKeyAndOrderFront(nil)
+        case 9:
+            guard children.isEmpty, popups.isEmpty, window.isKeyWindow,
+                  let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
+                  unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)() == 1 else {
+                wait("regular window after private close"); return
+            }
+            guard let before = check.beforePrivate, let after = persistence() else { finish(); return }
+            check.mark("private_no_frame_save", after.frame == before.frame)
+            check.mark("private_no_archive", after.archive == before.archive)
+            check.mark("private_no_restore", after.windows == before.windows)
             guard let port = promptFixturePort, let host, let target = host.navigationTarget(),
                   host.navigateURL("http://127.0.0.1:\(port)/slides", target: target) else {
                 wait(promptFixtureError ?? "slides navigation"); return
             }
             check.openerProfile = host.profileDirectory()
-            browserCheckPhase = 3
-        case 3:
+            browserCheckPhase = 10
+        case 10:
             let tabs = host?.tabs() as? [any ARTabAPI] ?? []
             let probe = WindowDragCheckState.probes.first { check.conditions[$0] == nil }
             if let probe, let opener = check.opener {
@@ -396,8 +550,8 @@ extension Runtime {
             }
             guard popups.isEmpty, let tab = tabs.first(where: { $0.title == "Slides ready" }),
                   !tab.isLoading, openPresenter(tab) else { wait("slides"); return }
-            if probe == nil { browserCheckPhase = 4 }
-        case 6:
+            if probe == nil { browserCheckPhase = 11 }
+        case 13:
             guard host == nil, children.isEmpty, popups.count == 1,
                   let symbol = dlsym(Launcher.handle, "AraratBrowserCount"),
                   unsafeBitCast(symbol, to: (@convention(c) () -> UInt).self)() == 1,
@@ -405,9 +559,9 @@ extension Runtime {
                 wait("only the presenter remains"); return
             }
             check.mark("little_window_only")
-            browserCheckPhase = 7
-        case 4, 7:
-            let nested = browserCheckPhase == 7
+            browserCheckPhase = 14
+        case 11, 14:
+            let nested = browserCheckPhase == 14
             let step = WindowDragCheckState.Step.presenter(nested: nested)
             let name = step.point
             guard littleWindows.count == (nested ? 2 : 1), popups.count == littleWindows.count,

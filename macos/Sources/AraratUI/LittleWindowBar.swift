@@ -323,38 +323,11 @@ final class LittleWindowBarButton: NSButton {
     }
 }
 
-/// The bar itself: the profile chip and its menu, the address, Copy Link, Extensions, and the
-/// Open-in pair. It draws nothing outside its own 48 pt band.
 @MainActor
-public final class LittleWindowBarView: NSView {
-    public var onProfile: (() -> Void)?
-    public var onCopy: (() -> Void)?
-    public var onPasswordOffer: (() -> Void)?
-    public var onExtensions: (() -> Void)?
-    public var onOpen: (() -> Void)?
-    public var onChooseSpace: (() -> Void)?
-
-    public var model = LittleWindowBarModel() {
-        didSet { if model != oldValue { apply() } }
-    }
-
-    private let profileButton = LittleWindowProfileChip()
-    public var profileEnabled: Bool {
-        get { profileButton.isEnabled }
-        set {
-            profileButton.isEnabled = newValue
-            profileButton.alphaValue = newValue ? 1 : 0.5
-        }
-    }
-    private let glyph = NSImageView()
-    private let address = NSTextField(labelWithString: "")
-    private let copyButton = LittleWindowBarButton(style: .icon, symbol: "link", title: "Copy Link")
-    private let passwordOfferButton = URLFieldButton(role: .passwordOffer)
-    private var passwordOfferWidth: NSLayoutConstraint!
-    private var passwordOfferSpacing: NSLayoutConstraint!
-    private let extensionsButton = LittleWindowBarButton(style: .icon, symbol: "square.grid.2x2", title: "Extensions")
-    private let openButton = LittleWindowBarButton(style: .text, symbol: nil, title: "Open in", caps: "⌘O")
-    private let chevronButton = LittleWindowBarButton(style: .chevron, symbol: "chevron.down", title: "Choose a space")
+public class PopupBarView: NSView {
+    public var checkAddressText: String { address.stringValue }
+    fileprivate let glyph = NSImageView()
+    fileprivate let address = NSTextField(labelWithString: "")
     private var windowDrag: WindowDrag.Held?
 
     public override init(frame: NSRect) {
@@ -369,12 +342,6 @@ public final class LittleWindowBarView: NSView {
         hairline.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hairline)
 
-        // The profile chip: the board's 8 pt dot, the profile's name and a chevron.
-        profileButton.target = self
-        profileButton.action = #selector(profileClicked(_:))
-        profileButton.setAccessibilityLabel("Profile")
-        addSubview(profileButton)
-
         address.font = .systemFont(ofSize: 13)
         address.textColor = LittleWindowMetrics.barText
         address.alignment = .left
@@ -386,87 +353,13 @@ public final class LittleWindowBarView: NSView {
         addSubview(glyph)
         addSubview(address)
 
-        copyButton.target = self
-        copyButton.action = #selector(copyClicked(_:))
-        copyButton.setAccessibilityLabel("Copy Link")
-        copyButton.toolTip = "Copy Link"
-        addSubview(copyButton)
-        passwordOfferButton.target = self
-        passwordOfferButton.action = #selector(passwordOfferClicked(_:))
-        passwordOfferButton.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(passwordOfferButton)
-        passwordOfferWidth = passwordOfferButton.widthAnchor.constraint(equalToConstant: 0)
-        passwordOfferSpacing = passwordOfferButton.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor,
-                                                                              constant: -copyButton.alignmentRectInsets.left)
-        extensionsButton.target = self
-        extensionsButton.action = #selector(extensionsClicked(_:))
-        extensionsButton.setAccessibilityLabel("Extensions")
-        extensionsButton.toolTip = "Extensions"
-        addSubview(extensionsButton)
-        openButton.target = self
-        openButton.action = #selector(openClicked(_:))
-        openButton.setAccessibilityLabel("Open in")
-        addSubview(openButton)
-        chevronButton.target = self
-        chevronButton.action = #selector(spaceClicked(_:))
-        chevronButton.setAccessibilityLabel("Choose a space")
-        chevronButton.toolTip = "Choose a space"
-        addSubview(chevronButton)
-
-        let addressArea = NSLayoutGuide()
-        let addressGroup = NSLayoutGuide()
-        addLayoutGuide(addressArea)
-        addLayoutGuide(addressGroup)
-        let centreAddress = addressGroup.centerXAnchor.constraint(equalTo: addressArea.centerXAnchor)
-        // Keep as much of the address visible as will fit when the profile crowds the centre.
-        centreAddress.priority = .init(rawValue: NSLayoutConstraint.Priority.defaultLow.rawValue - 1)
-
         NSLayoutConstraint.activate([
             hairline.leadingAnchor.constraint(equalTo: leadingAnchor),
             hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
             hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
             hairline.heightAnchor.constraint(equalToConstant: 1),
-
-            profileButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LittleWindowMetrics.profileInset),
-            profileButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            chevronButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -LittleWindowMetrics.trailingInset),
-            chevronButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            openButton.trailingAnchor.constraint(equalTo: chevronButton.leadingAnchor, constant: -1),
-            openButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            extensionsButton.trailingAnchor.constraint(equalTo: openButton.leadingAnchor, constant: -8),
-            extensionsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            copyButton.trailingAnchor.constraint(equalTo: extensionsButton.leadingAnchor, constant: -4),
-            copyButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            passwordOfferWidth,
-            passwordOfferSpacing,
-            passwordOfferButton.heightAnchor.constraint(equalToConstant: 24),
-            passwordOfferButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            addressArea.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LittleWindowMetrics.addressInset),
-            addressArea.trailingAnchor.constraint(equalTo: passwordOfferButton.leadingAnchor),
-            addressArea.topAnchor.constraint(equalTo: topAnchor),
-            addressArea.bottomAnchor.constraint(equalTo: bottomAnchor),
-            addressGroup.leadingAnchor.constraint(equalTo: glyph.leadingAnchor, constant: -glyph.alignmentRectInsets.left),
-            addressGroup.trailingAnchor.constraint(equalTo: address.trailingAnchor, constant: address.alignmentRectInsets.right),
-            addressGroup.topAnchor.constraint(equalTo: glyph.topAnchor),
-            addressGroup.bottomAnchor.constraint(equalTo: glyph.bottomAnchor),
-            centreAddress,
-            addressGroup.leadingAnchor.constraint(greaterThanOrEqualTo: profileButton.trailingAnchor,
-                                                  constant: profileButton.alignmentRectInsets.right + 16),
-            addressGroup.trailingAnchor.constraint(lessThanOrEqualTo: addressArea.trailingAnchor, constant: -16),
-
-            glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
-            glyph.widthAnchor.constraint(equalToConstant: 12),
-            glyph.heightAnchor.constraint(equalToConstant: 12),
-            address.centerYAnchor.constraint(equalTo: centerYAnchor),
-            glyph.trailingAnchor.constraint(equalTo: address.leadingAnchor, constant: -6),
         ])
-        apply()
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -512,9 +405,162 @@ public final class LittleWindowBarView: NSView {
     // AppKit's title-strip drag must not run beside WindowDrag's stored-press drag.
     public override var mouseDownCanMoveWindow: Bool { false }
 
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+@MainActor
+public final class PrivatePopupBarView: PopupBarView {
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+        glyph.image = PrivateMaskGlyph.image(size: 16)
+        glyph.setAccessibilityElement(false)
+        address.setAccessibilityLabel("Private Browsing, Address")
+        let center = address.centerXAnchor.constraint(equalTo: centerXAnchor, constant: 12)
+        center.priority = .init(rawValue: 249)
+        NSLayoutConstraint.activate([
+            glyph.widthAnchor.constraint(equalToConstant: 16),
+            glyph.heightAnchor.constraint(equalToConstant: 16),
+            glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
+            glyph.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: LittleWindowMetrics.profileInset),
+            address.leadingAnchor.constraint(equalTo: glyph.trailingAnchor, constant: 8),
+            address.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            address.centerYAnchor.constraint(equalTo: centerYAnchor),
+            center,
+        ])
+    }
+
+    public func update(url: String?) {
+        let content = URLFieldContent(url: url, hasTab: url != nil)
+        address.stringValue = content.text
+        address.lineBreakMode = content.isHost ? .byTruncatingHead : .byTruncatingTail
+    }
+
+    public var checkMaskVisible: Bool {
+        glyph.image != nil && !glyph.isHidden && glyph.frame.maxX < address.frame.minX && bounds.contains(glyph.frame)
+    }
+}
+
+/// The bar itself: the profile chip and its menu, the address, Copy Link, Extensions, and the
+/// Open-in pair. It draws nothing outside its own 48 pt band.
+@MainActor
+public final class LittleWindowBarView: PopupBarView {
+    public var onProfile: (() -> Void)?
+    public var onCopy: (() -> Void)?
+    public var onPasswordOffer: (() -> Void)?
+    public var onExtensions: (() -> Void)?
+    public var onOpen: (() -> Void)?
+    public var onChooseSpace: (() -> Void)?
+
+    public var model = LittleWindowBarModel() {
+        didSet { if model != oldValue { apply() } }
+    }
+
+    private let profileButton = LittleWindowProfileChip()
+    public var profileEnabled: Bool {
+        get { profileButton.isEnabled }
+        set {
+            profileButton.isEnabled = newValue
+            profileButton.alphaValue = newValue ? 1 : 0.5
+        }
+    }
+    private let copyButton = LittleWindowBarButton(style: .icon, symbol: "link", title: "Copy Link")
+    private let passwordOfferButton = URLFieldButton(role: .passwordOffer)
+    private var passwordOfferWidth: NSLayoutConstraint!
+    private var passwordOfferSpacing: NSLayoutConstraint!
+    private let extensionsButton = LittleWindowBarButton(style: .icon, symbol: "square.grid.2x2", title: "Extensions")
+    private let openButton = LittleWindowBarButton(style: .text, symbol: nil, title: "Open in", caps: "⌘O")
+    private let chevronButton = LittleWindowBarButton(style: .chevron, symbol: "chevron.down", title: "Choose a space")
+
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+        // The profile chip: the board's 8 pt dot, the profile's name and a chevron.
+        profileButton.target = self
+        profileButton.action = #selector(profileClicked(_:))
+        profileButton.setAccessibilityLabel("Profile")
+        addSubview(profileButton)
+
+
+        copyButton.target = self
+        copyButton.action = #selector(copyClicked(_:))
+        copyButton.setAccessibilityLabel("Copy Link")
+        copyButton.toolTip = "Copy Link"
+        addSubview(copyButton)
+        passwordOfferButton.target = self
+        passwordOfferButton.action = #selector(passwordOfferClicked(_:))
+        passwordOfferButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(passwordOfferButton)
+        passwordOfferWidth = passwordOfferButton.widthAnchor.constraint(equalToConstant: 0)
+        passwordOfferSpacing = passwordOfferButton.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor,
+                                                                              constant: -copyButton.alignmentRectInsets.left)
+        extensionsButton.target = self
+        extensionsButton.action = #selector(extensionsClicked(_:))
+        extensionsButton.setAccessibilityLabel("Extensions")
+        extensionsButton.toolTip = "Extensions"
+        addSubview(extensionsButton)
+        openButton.target = self
+        openButton.action = #selector(openClicked(_:))
+        openButton.setAccessibilityLabel("Open in")
+        addSubview(openButton)
+        chevronButton.target = self
+        chevronButton.action = #selector(spaceClicked(_:))
+        chevronButton.setAccessibilityLabel("Choose a space")
+        chevronButton.toolTip = "Choose a space"
+        addSubview(chevronButton)
+
+        let addressArea = NSLayoutGuide()
+        let addressGroup = NSLayoutGuide()
+        addLayoutGuide(addressArea)
+        addLayoutGuide(addressGroup)
+        let centreAddress = addressGroup.centerXAnchor.constraint(equalTo: addressArea.centerXAnchor)
+        // Keep as much of the address visible as will fit when the profile crowds the centre.
+        centreAddress.priority = .init(rawValue: NSLayoutConstraint.Priority.defaultLow.rawValue - 1)
+
+        NSLayoutConstraint.activate([
+
+            profileButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LittleWindowMetrics.profileInset),
+            profileButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            chevronButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -LittleWindowMetrics.trailingInset),
+            chevronButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            openButton.trailingAnchor.constraint(equalTo: chevronButton.leadingAnchor, constant: -1),
+            openButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            extensionsButton.trailingAnchor.constraint(equalTo: openButton.leadingAnchor, constant: -8),
+            extensionsButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            copyButton.trailingAnchor.constraint(equalTo: extensionsButton.leadingAnchor, constant: -4),
+            copyButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            passwordOfferWidth,
+            passwordOfferSpacing,
+            passwordOfferButton.heightAnchor.constraint(equalToConstant: 24),
+            passwordOfferButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            addressArea.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LittleWindowMetrics.addressInset),
+            addressArea.trailingAnchor.constraint(equalTo: passwordOfferButton.leadingAnchor),
+            addressArea.topAnchor.constraint(equalTo: topAnchor),
+            addressArea.bottomAnchor.constraint(equalTo: bottomAnchor),
+            addressGroup.leadingAnchor.constraint(equalTo: glyph.leadingAnchor, constant: -glyph.alignmentRectInsets.left),
+            addressGroup.trailingAnchor.constraint(equalTo: address.trailingAnchor, constant: address.alignmentRectInsets.right),
+            addressGroup.topAnchor.constraint(equalTo: glyph.topAnchor),
+            addressGroup.bottomAnchor.constraint(equalTo: glyph.bottomAnchor),
+            centreAddress,
+            addressGroup.leadingAnchor.constraint(greaterThanOrEqualTo: profileButton.trailingAnchor,
+                                                  constant: profileButton.alignmentRectInsets.right + 16),
+            addressGroup.trailingAnchor.constraint(lessThanOrEqualTo: addressArea.trailingAnchor, constant: -16),
+
+            glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
+            glyph.widthAnchor.constraint(equalToConstant: 12),
+            glyph.heightAnchor.constraint(equalToConstant: 12),
+            address.centerYAnchor.constraint(equalTo: centerYAnchor),
+            glyph.trailingAnchor.constraint(equalTo: address.leadingAnchor, constant: -6),
+        ])
+        apply()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
     public var checkBarFrame: NSRect { frame }
     public var checkProfileTitle: String { model.profileName }
-    public var checkAddressText: String { address.stringValue }
     public var checkAddressPlaceholder: Bool { model.address.showsPlaceholder }
     public var checkOpenTitle: String { model.openInTitle }
     public var checkOpenEnabled: Bool { openButton.isEnabled }

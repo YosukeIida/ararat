@@ -487,6 +487,23 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   var host: (any ARWindowHostAPI)?
   /// U27h: set for a Little Window; nil for every other page-only popup.
   var littleWindow: LittleWindowController?
+  private(set) var privateBar: PrivatePopupBarView?
+
+  func installPrivateBar(in window: NSWindow) {
+    let bar = PrivatePopupBarView()
+    privateBar = bar
+    window.appearance = NSAppearance(named: .darkAqua)
+    window.isRestorable = false
+    installBar(bar, in: window, title: "Private Browsing",
+               frame: LittleWindowController.popupFrame(client: window.frame), source: .page)
+    bar.update(url: nil)
+  }
+
+  private func updateBar(_ host: any ARWindowHostAPI) {
+    littleWindow?.update()
+    privateBar?.update(url: (host.tabs() as? [any ARTabAPI])?.first?.url)
+  }
+
   func isLittleWindow(forWindowHost host: any ARWindowHostAPI) -> Bool { littleWindow != nil }
   func windowHost(_ host: any ARWindowHostAPI, savedFaviconsChangedForProfile profile: String, changedHosts: Set<String>) {
     littleWindow?.savedFaviconsChanged(profile: profile, hosts: changedHosts)
@@ -503,7 +520,7 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     pageDialogDim.update(identifier, container: container, frame: frame, visible: visible)
   }
   func windowHost(_ host: any ARWindowHostAPI, didReceiveTransaction transaction: [String: Any]) {
-    littleWindow?.update()
+    updateBar(host)
     guard let strips = transaction["strips"] as? [[String: Any]],
           let strip = strips.first(where: { $0["window"] as? String == windowID }) else { return }
     let active = strip["active"] as? String
@@ -528,7 +545,7 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     failureLiveID = live
   }
   func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {}
-  func siteStateChanged(forWindowHost host: any ARWindowHostAPI) { littleWindow?.update() }
+  func siteStateChanged(forWindowHost host: any ARWindowHostAPI) { updateBar(host) }
   func extensionActionsChanged(forWindowHost host: any ARWindowHostAPI) { littleWindow?.update() }
   func windowHostClosingAllCancelled(_ host: any ARWindowHostAPI) {}
   func windowHostBrowsersOnlyClosed(_ host: any ARWindowHostAPI) {}
@@ -897,6 +914,18 @@ final class Runtime: NSObject, NSMenuItemValidation {
       adapter?.openExternalURLs([entry], completion: completion)
     }
   }
+  func installPagePopup(_ value: PopupHost, offTheRecord: Bool, profile: String) {
+    guard let host = value.host else { return }
+    if offTheRecord {
+      value.installPrivateBar(in: host.window())
+    } else if !Launcher.installLittleWindow(value, profile: profile) {
+      let windows = regularWindows(forProfile: profile)
+      let origin = windows.first { $0.host?.window().isKeyWindow == true } ?? windows.first ?? self
+      let frame = LittleWindowController.popupFrame(client: host.window().frame)
+      origin.attachLittleWindow(value, profile: profile, frame: frame, url: nil, source: .page)
+    }
+  }
+
   func createHost(kind: AraratHostKind, offTheRecord: Bool, profilePointer: UInt?, profile: String, bounds: NSRect) -> UnsafeMutableRawPointer? {
     if ["incognito", "keyboard", "private-window"].contains(browserCheckMode ?? "") {
       FileHandle.standardError.write(Data("ararat-trace: create-host phase=\(browserCheckPhase) kind=\(kind.rawValue) profile=\(profile)\n".utf8))
@@ -912,12 +941,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       guard value.create(bounds: bounds), let host = value.host else { return fallback("popup-create") }
       guard host.setProfileDirectory(profile) else { return fallback("popup-profile") }
       popups.append(value)
-      if kind == AraratHostPopup, !offTheRecord, !Launcher.installLittleWindow(value, profile: profile) {
-        let windows = regularWindows(forProfile: profile)
-        let origin = windows.first { $0.host?.window().isKeyWindow == true } ?? windows.first ?? self
-        let frame = LittleWindowController.popupFrame(client: host.window().frame)
-        origin.attachLittleWindow(value, profile: profile, frame: frame, url: nil, source: .page)
-      }
+      if kind == AraratHostPopup { installPagePopup(value, offTheRecord: offTheRecord, profile: profile) }
       value.closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: host.window(), queue: .main) { [weak self, weak value] _ in
         DispatchQueue.main.async {
           MainActor.assumeIsolated {

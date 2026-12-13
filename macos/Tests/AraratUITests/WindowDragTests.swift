@@ -278,3 +278,52 @@ func aPressOnAnInnerViewIsNotTheDragAreasToTake() throws {
     #expect(WindowDrag.Held(in: area, with: try mouseDown(NSPoint(x: 60, y: 60))) == nil)
     #expect(WindowDrag.Held(in: area, with: try mouseDown(NSPoint(x: 300, y: 200))) != nil)
 }
+
+@MainActor
+private final class PopupDragWindow: NSWindow {
+    var presses: [NSEvent] = []
+    var actions: [WindowDoubleClickAction] = []
+    override func performDrag(with event: NSEvent) { presses.append(event) }
+    override func zoom(_ sender: Any?) { actions.append(.zoom) }
+    override func performMiniaturize(_ sender: Any?) { actions.append(.minimize) }
+}
+
+@Test @MainActor
+func privatePopupBarDragsFromBlankSpaceAndFollowsTheSystemDoubleClickSetting() throws {
+    _ = NSApplication.shared
+    let window = PopupDragWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 48),
+                                 styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+    let bar = PrivatePopupBarView()
+    window.contentView = bar
+    defer { window.contentView = nil }
+    bar.update(url: "https://pretend.test@actual.test:8443/path")
+    bar.layoutSubtreeIfNeeded()
+    #expect(bar.checkAddressText == "actual.test")
+    #expect(bar.checkMaskVisible)
+    #expect(!bar.subviews.contains { $0 is NSButton })
+    #expect(bar.subviews.compactMap { $0 as? NSTextField }.map(\.isEditable) == [false])
+    #expect(bar.acceptsFirstMouse(for: nil))
+    #expect(!bar.mouseDownCanMoveWindow)
+    func event(_ type: NSEvent.EventType, x: CGFloat, count: Int) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 24), modifierFlags: [],
+                                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                         eventNumber: 0, clickCount: count, pressure: 1))
+    }
+    let down = try event(.leftMouseDown, x: 600, count: 1)
+    #expect(WindowDrag.pressTarget(in: window, at: down.locationInWindow) === bar)
+    bar.mouseDown(with: down)
+    bar.mouseDragged(with: try event(.leftMouseDragged, x: 596, count: 1))
+    bar.mouseUp(with: try event(.leftMouseUp, x: 590, count: 1))
+    #expect(window.presses.count == 1 && window.presses.first === down)
+    #expect(window.actions.isEmpty)
+    bar.mouseDown(with: try event(.leftMouseDown, x: 600, count: 2))
+    bar.mouseUp(with: try event(.leftMouseUp, x: 600, count: 2))
+    let action = WindowDoubleClickAction.fromDefaults()
+    #expect(window.actions == (action == .nothing ? [] : [action]))
+    bar.update(url: "https://next.test")
+    #expect(bar.checkAddressText == "next.test")
+    bar.update(url: nil)
+    #expect(bar.checkAddressText.isEmpty)
+    bar.update(url: "about:blank")
+    #expect(bar.checkAddressText.isEmpty)
+}

@@ -3,6 +3,32 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+extension PopupHost {
+    func installBar(_ bar: PopupBarView, in window: NSWindow, title: String, frame: NSRect, source: LittleWindowController.Source) {
+        rootView.addSubview(bar)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            bar.topAnchor.constraint(equalTo: rootView.topAnchor),
+            bar.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight),
+            card.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            card.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
+            card.topAnchor.constraint(equalTo: bar.bottomAnchor),
+        ])
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = title
+        rootView.wantsLayer = true
+        rootView.layer?.cornerRadius = LittleWindowMetrics.contentRadius
+        rootView.layer?.masksToBounds = true
+        let target = frame.isEmpty ? LittleWindowController.defaultFrame() : frame
+        window.minSize = source.minimumSize(for: target)
+        window.setFrame(LittleWindowController.clampedFrame(target, source: source), display: false)
+    }
+}
+
 /// U27h: one Little Window: a page-only popup host with our bar above the page, the profile
 /// menu, the address, Copy Link, Extensions, and Open in <space> ⌘O. The page is not a
 /// workspace row; Open in moves it into a space as a Today tab with its contents (the §4.6
@@ -93,19 +119,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
 
     private func installBar(frame: NSRect) {
         guard let host = popup.host else { return }
-        let window = host.window()
-        popup.rootView.addSubview(bar)
-        popup.card.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: popup.rootView.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: popup.rootView.trailingAnchor),
-            bar.topAnchor.constraint(equalTo: popup.rootView.topAnchor),
-            bar.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight),
-            popup.card.leadingAnchor.constraint(equalTo: popup.rootView.leadingAnchor),
-            popup.card.trailingAnchor.constraint(equalTo: popup.rootView.trailingAnchor),
-            popup.card.bottomAnchor.constraint(equalTo: popup.rootView.bottomAnchor),
-            popup.card.topAnchor.constraint(equalTo: bar.bottomAnchor),
-        ])
+        popup.installBar(bar, in: host.window(), title: "Little Window", frame: frame, source: source)
         popup.rootView.addSubview(toast)
         NSLayoutConstraint.activate([
             toast.centerXAnchor.constraint(equalTo: popup.card.centerXAnchor),
@@ -113,16 +127,6 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             toast.widthAnchor.constraint(lessThanOrEqualTo: popup.card.widthAnchor, constant: -32),
         ])
         toast.isHidden = true
-
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.title = "Little Window"
-        popup.rootView.wantsLayer = true
-        popup.rootView.layer?.cornerRadius = LittleWindowMetrics.contentRadius
-        popup.rootView.layer?.masksToBounds = true
-        let target = frame.isEmpty ? Self.defaultFrame() : frame
-        window.minSize = source.minimumSize(for: target)
-        window.setFrame(Self.clampedFrame(target, source: source), display: false)
 
         bar.onProfile = { [weak self] in self?.showProfileMenu() }
         bar.onCopy = { [weak self] in self?.copyLink() }
