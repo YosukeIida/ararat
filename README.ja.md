@@ -6,7 +6,7 @@ Arc の操作感を Chromium の上に作る macOS ブラウザ。設計中。
 
 ## Ararat のインストール
 
-Homebrew で Stable と Preview をインストールできる。
+StableとPreviewはどちらもmacOS 15以降で動作する．Homebrewでインストールできる．
 
 ```sh
 brew install --cask yosukeiida/casks-personal/ararat

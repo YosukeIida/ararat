@@ -94,10 +94,19 @@ EOF
 
 cat > "$scratch/bin/swift" <<'EOF'
 #!/bin/bash
+if [[ "$1" == package ]]; then
+  echo '{"platforms":[{"platformName":"ios","version":"16.0"},{"platformName":"macos","version":"14.2"}]}'
+  exit
+fi
 printf '%s/products\n' "$(cd "$(dirname "$0")/.." && pwd -P)"
 EOF
 printf '#!/bin/bash\nexit 0\n' > "$scratch/products/Ararat"
 printf '#!/bin/bash\necho "fixture reached Sparkle copy" >&2\nexit 1\n' > "$scratch/bin/ditto"
+cat > "$scratch/bin/vtool" <<'VTOOL'
+#!/bin/bash
+[[ "$1" == -show-build && "$2" == */Contents/MacOS/Ararat ]] || exit 1
+printf 'cmd LC_BUILD_VERSION\n platform MACOS\n minos %s\n sdk 26.0\n' "${STUB_MINOS-14.2}"
+VTOOL
 chmod +x "$scratch/bin/"* "$scratch/products/Ararat"
 
 export PATH="$scratch/bin:$PATH"
@@ -144,7 +153,7 @@ repo="$scratch/repo"
 mkdir -p "$repo/macos/scripts" "$repo/macos/.build/artifacts/sparkle/Sparkle" "$repo/engine/scripts"
 scripts="$(dirname -- "$bundler")"
 cp -- "$bundler" "$repo/macos/scripts/bundle-app.sh"
-cp -- "$scripts/release-version.sh" "$scripts/sign-bundle.sh" "$repo/macos/scripts/"
+cp -- "$scripts/release-version.sh" "$scripts/sign-bundle.sh" "$scripts/minimum-macos.sh" "$repo/macos/scripts/"
 ln -s "$scripts/../Resources" "$repo/macos/Resources"
 ln -s "$scripts/../../LICENSE" "$repo/LICENSE"
 ln -s "$scripts/../../third_party" "$repo/third_party"
@@ -174,6 +183,7 @@ plutil -create xml1 "$plist"
 for key in CFBundleExecutable CFBundleName CFBundleDisplayName CFBundleIdentifier CFBundleIconName CFBundleShortVersionString CFBundleVersion; do
   plutil -insert "$key" -string 1 "$plist"
 done
+plutil -insert LSMinimumSystemVersion -string 13.0 "$plist"
 plutil -insert CFBundleURLTypes -json '[{}, {}, {"CFBundleURLSchemes":["chromium"]}]' "$plist"
 
 expect_signatures() {
@@ -204,12 +214,33 @@ EOF
 /bin/bash "$bundler" "$input" "$scratch/adhoc"
 [[ ! -s "$STUB_CALLS" ]]
 expect_signatures Ararat
+[[ "$(plutil -extract LSMinimumSystemVersion raw -o - "$scratch/adhoc/Ararat.app/Contents/Info.plist")" == 14.2 ]]
 [[ ! -e "$scratch/adhoc/Ararat.app/Contents/embedded.provisionprofile" ]]
 /usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.camera' "$STUB_ENTITLEMENTS/Ararat.app" > /dev/null
 if /usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$STUB_ENTITLEMENTS/Ararat.app" > /dev/null 2>&1; then
   echo 'Ad-hoc app must not carry a team entitlement' >&2
   exit 1
 fi
+
+cp "$scripts/make-appcast.sh" "$repo/macos/scripts/"
+generator="$repo/macos/.build/artifacts/sparkle/Sparkle/bin/generate_appcast"
+mkdir -p "${generator%/*}" "$scratch/feed"
+printf '#!/bin/bash\nexit 0\n' > "$generator"
+chmod +x "$generator"
+echo fixture > "$scratch/key"
+for version in 14.2 13.0 ''; do
+  cat > "$scratch/feed/preview.xml" <<EOF
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
+  <item><sparkle:version>123</sparkle:version><sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion></item>
+  <item><sparkle:version>122</sparkle:version>${version:+<sparkle:minimumSystemVersion>$version</sparkle:minimumSystemVersion>}</item>
+</channel></rss>
+EOF
+  if "$repo/macos/scripts/make-appcast.sh" --key-file "$scratch/key" preview 123 "$scratch/feed" > "$scratch/log" 2>&1; then
+    [[ "$version" == 14.2 ]]
+  else
+    [[ "$version" != 14.2 ]] && grep -Fq 'sparkle:minimumSystemVersion' "$scratch/log" || exit 1
+  fi
+done
 
 team=ABCDE12345
 hash=00000000000000000000000000000000000000A1
@@ -294,11 +325,18 @@ if ARARAT_VERSION=1.2.3 ARARAT_BUILD_VERSION=123 /bin/bash "$bundler" --release 
   exit 1
 fi
 grep -Fq -- '--release requires ARARAT_SIGNING_IDENTITY' "$scratch/log"
+if ARARAT_VERSION=1.2.3 ARARAT_BUILD_VERSION=123 ARARAT_SIGNING_IDENTITY="$hash" STUB_MINOS=13.0 \
+  /bin/bash "$bundler" --release "$input" "$scratch/release" > "$scratch/log" 2>&1; then
+  echo 'Expected --release to reject mismatched minos' >&2
+  exit 1
+fi
+grep -Fq 'LSMinimumSystemVersion 14.2' "$scratch/log"
 ARARAT_VERSION=1.2.3-preview.1 ARARAT_BUILD_VERSION=123 ARARAT_SIGNING_IDENTITY="$hash" STUB_CERTIFICATE="$hash" \
   STUB_TIMESTAMP=--timestamp /bin/bash "$bundler" --release "$input" "$scratch/release"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$STUB_ENTITLEMENTS/Ararat Preview.app")" == \
   "$team.net.iodine2.ararat.preview.sync" ]]
 expect_signatures 'Ararat Preview' team
+[[ "$(plutil -extract LSMinimumSystemVersion raw -o - "$scratch/release/Ararat Preview.app/Contents/Info.plist")" == 14.2 ]]
 
 printf 'ARARAT_SPARKLE_VM_ONLY\n' >> "$scratch/products/Ararat"
 cp "$scripts/release.sh" "$repo/macos/scripts/"

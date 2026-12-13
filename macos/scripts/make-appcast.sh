@@ -29,4 +29,14 @@ fi
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 generator="$script_dir/../.build/artifacts/sparkle/Sparkle/bin/generate_appcast"
 [[ -x "$generator" ]] || die "resolve the macos Swift package to install Sparkle's generate_appcast"
-exec "$generator" "${args[@]}" "$archives"
+minimum_macos="$("$script_dir/minimum-macos.sh")"
+"$generator" "${args[@]}" "$archives"
+/usr/bin/ruby -rrexml/document - "$minimum_macos" "$4" "$archives"/*.xml <<'RUBY'
+minimum, build, *paths = ARGV
+items = paths.flat_map { |path| REXML::Document.new(File.read(path)).get_elements("rss/channel/item") }
+abort "make-appcast: missing build #{build}" unless items.any? { |item| item.text("sparkle:version") == build }
+items.each do |item|
+  versions = item.get_elements("sparkle:minimumSystemVersion").map(&:text)
+  abort "make-appcast: expected sparkle:minimumSystemVersion #{minimum} in every item" unless versions == [minimum]
+end
+RUBY
