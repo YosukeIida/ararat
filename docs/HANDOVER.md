@@ -33,7 +33,6 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - `macos/scripts/build-core.sh` exits non-zero in a checkout whose path contains spaces
   (uniffi step, "No such file or directory"); not fixed yet.
 - `macos/Generated/` is a stale leftover (gitignored); delete when allowed.
-- Synthetic fixture exists twice (`core/ararat-core/tests/fixtures/`, `macos/Sources/AraratHarness/Fixtures/`).
 - Swift Testing: a test that dispatches an NSEvent (`NSApp.sendEvent`, `window.sendEvent`) can end the whole test run with exit 0 and no failure; pin event-dependent rules as pure helpers and cover the real click in a VM check.
 - The Little Window check was unstable in the former `ararat-test` VM. On 2026-12-01, fresh-boot runs of main (`01fec145`) and `fix/winframe` failed at phase 1 (the visible Little Window never became key), and one branch run failed at phase 0 (seed page). Review's first main run after a fresh boot passed. Earlier branch runs reached the drag sequence at phase 28 and finished at phase 27 with `bar_gap_drag`, `bar_address_drag`, and `copy_drag_keeps_frame` failing. A separate run timed out waiting for the Little Window to become key at phase 28.
   The source of the earlier Local Network alert remains unknown. With fresh permission state on macOS 26.4, Ararat preview.8 (1063a8a9) showed no alert in six launches, and Chrome stable and Arc showed none on first launch.
