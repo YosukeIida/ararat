@@ -14,6 +14,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
   `env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$PWD/.scratch" /bin/bash engine/scripts/<cmd>`.
   Test and check launches use `--use-mock-keychain` with disposable profiles. Normal Preview startup
   uses its real Safe Storage Keychain item.
+- An inherited `CARGO_TARGET_DIR` could put the core outside the directory UniFFI reads.
+  Spaces in the checkout path alone did not reproduce the error. Since 3f8525fc,
+  `build-core.sh` sets the target directory to `core/target`.
 - Round 2 is merged into `develop`: Gate 3 (profile deletion, its resume race fix, Cancel Deletion, the Peek input-router wait) and `fix/folderrelease`. Results: `~/.config/herdr-agent-team/ararat/reports/round2-orchestrator-*.md`.
 - `feat/pip` and `feat/mediaplayer` are not merged. PiP passed every phase on the video-only clip (VM run pip4, `reports/pip-implementation-4.md`). Audio output hangs in the lume guest itself, so checks that play sound cannot pass in the VM ([VM checks](vm-checks.md#full-vm-gate-criteria), `reports/audiohang-result.md`).
 - Round 3 (owner approved 2026-12-11) lists the open units: `~/.config/herdr-agent-team/ararat/envelopes/round3-orchestrator-1.md`.
@@ -45,12 +48,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Little Window: Manage now opens the extension page in the Little Window's profile in the origin
   window. Verify `manage_extension_profile` in `screen-little-window@windows` on the VM.
   Two overlapping profile switches could leave two windows. A refused reopen is silent.
-  page-only-popup phase 42 fails now and then (3 of 31 full suites).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
-- split-commands phase 28 (add split key tab, selected and active differ) was seen in p5split-2 and
-  sfsingle r2 and not reproduced since; a failed click selection leaves the old split unreclaimed until
-  the next key change.
+- A failed click selection leaves the old split unreclaimed until the next key change.
 - The Sparkle update path is not verified: `vm-update-test` needs Xcode and uv in the VM and a manual
   Cmd-Q. The review VM checks that need hand steps (rebound and unbound Quit, Cmd+Q after a failed or
   cancelled Sparkle install, logout and restart) were not run.
