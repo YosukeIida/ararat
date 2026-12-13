@@ -900,11 +900,31 @@ separately from the keyboard gates. The guest uses `--ararat-screen=keyboard
 for `ararat-pending` on the local `/find-large` page with 200,000 occurrences.
 
 In `screen-find-pending+png.out`, check for `case` equal to `find-pending`.
-`find_pending_elapsed_ms` measures time from the search request until the check
-observes the final update, including polling and capture time. If
-`find_pending_final` is false, the value covers only the 15-second observation window.
+`find_pending_request_before` is the Find bar's request ID immediately before
+the search. Compare `find_pending_first` and `find_pending_last` for the first
+and last polls. Each records `elapsed_ms` since the request, the unmodified
+request ID (`request`), whether the field equals `ararat-pending` (`text_matched`),
+the bar's `raw_final` flag, match count (`matches`) and `spinner_visible` in the host window.
+`find_pending_elapsed_ms` equals the last poll's `elapsed_ms` and includes polling and capture time.
 
-The check attempts one capture after at least 0.25 seconds. It sets
+Read the following times in milliseconds from the same request. The check omits
+each key if it never observed the corresponding state.
+
+| Key | First observation |
+| --- | --- |
+| `find_pending_first_new_request_ms` | The ID exceeded `find_pending_request_before`, regardless of field text. |
+| `find_pending_first_current_ms` | The ID exceeded that baseline and the field matched. |
+| `find_pending_first_spinner_ms` | The spinner was visible, regardless of ID or field text. |
+
+`find_pending_final` requires a newer ID, matching text and `raw_final=true`
+in the same poll. If false at the first poll at or after 15 seconds, check
+whether a newer ID appeared, whether the field matched, and whether the last
+matching request was still pending. The timeout alone cannot establish search duration.
+
+`find_pending_capture_attempted` records whether the check tried to capture a
+visible spinner for a matching pending request at least 0.25 seconds after the
+search started. It tries at most once. A failed save also counts as an attempt.
+The check sets
 `find_pending_captured` to true only if the same new request is pending and the
 spinner is visible before and after capture. Inspect `find-pending_screenshot`
 for the spinner and a blank count. A false flag, including a fast search, leaves
