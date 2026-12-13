@@ -3,6 +3,56 @@ import Testing
 @testable import Ararat
 
 @Test @MainActor
+func privateLightsWaitForAllThreeAndKeepTheHalfPointTolerance() {
+    typealias Lights = WindowDragCheckState.PrivateLights
+    let aligned = Lights.Button(visible: true, offset: 0.5)
+    let ready = ["close": aligned, "miniaturize": aligned, "zoom": Lights.Button(visible: true, offset: -0.5)]
+    var immediate = Lights()
+    let firstResult = immediate.sample(ready, at: 10)
+    #expect(firstResult == .ready)
+    var lights = Lights()
+    for (index, button) in [Lights.Button(visible: false, offset: nil),
+                            Lights.Button(visible: false, offset: 0),
+                            Lights.Button(visible: true, offset: -0.501)].enumerated() {
+        var buttons = ready
+        buttons["zoom"] = button
+        let result = lights.sample(buttons, at: 10 + Double(index) / 2)
+        #expect(result == .waiting)
+    }
+    let recovered = lights.sample(ready, at: 11.999)
+    #expect(recovered == .ready)
+    #expect(lights.details["samples"] as? Int == 4)
+    #expect(lights.details["timed_out"] as? Bool == false)
+    let first = lights.details["first"] as? [String: [String: Any]]
+    let last = lights.details["last"] as? [String: [String: Any]]
+    #expect(first?["zoom"]?["present"] as? Bool == false)
+    #expect(last?["zoom"]?["offset_y"] as? CGFloat == -0.5)
+}
+
+@Test(arguments: [2.0, 2.25]) @MainActor
+func privateLightsCannotRecoverAtOrAfterTheDeadline(elapsed: Double) {
+    typealias Lights = WindowDragCheckState.PrivateLights
+    let aligned = Lights.Button(visible: true, offset: 0)
+    var lights = Lights()
+    let first = lights.sample(["close": aligned, "miniaturize": aligned], at: 20)
+    #expect(first == .waiting)
+    let last = lights.sample(["close": aligned, "miniaturize": aligned, "zoom": aligned], at: 20 + elapsed)
+    #expect(last == .timedOut)
+    #expect(lights.details["timed_out"] as? Bool == true)
+    #expect(lights.details["elapsed_seconds"] as? Double == elapsed)
+}
+
+@Test @MainActor
+func privateLightsDoNotRestartTheWaitForAMisalignedButton() {
+    typealias Lights = WindowDragCheckState.PrivateLights
+    let aligned = Lights.Button(visible: true, offset: 0)
+    let buttons = ["close": aligned, "miniaturize": Lights.Button(visible: true, offset: 1), "zoom": aligned]
+    var lights = Lights()
+    let results = [100.0, 101.9, 102.0].map { lights.sample(buttons, at: $0) }
+    #expect(results == [.waiting, .waiting, .timedOut])
+}
+
+@Test @MainActor
 func windowDragCheckPresentersHaveSeparateEndpoints() {
     let frame = CGRect(x: 180, y: 552, width: 640, height: 408)
     let popup = WindowDragCheckState.Step.presenter(nested: false).delta

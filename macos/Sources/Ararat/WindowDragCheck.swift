@@ -20,6 +20,45 @@ import AraratUI
 /// same drawn sidebar.
 @MainActor
 final class WindowDragCheckState {
+    struct PrivateLights {
+        struct Button {
+            let visible: Bool
+            let offset: CGFloat?
+
+            var details: [String: Any] {
+                ["present": offset != nil, "visible": visible, "offset_y": offset.map { $0 as Any } ?? NSNull()]
+            }
+        }
+
+        enum Result { case waiting, ready, timedOut }
+
+        private(set) var start: TimeInterval?
+        private var samples = 0
+        private(set) var details: [String: Any] = [:]
+
+        mutating func sample(_ buttons: [String: Button], at now: TimeInterval) -> Result {
+            let elapsed = now - (start ?? now)
+            let current = buttons.mapValues(\.details)
+            if start == nil {
+                start = now
+                details["first"] = current
+            }
+            samples += 1
+            details["last"] = current
+            details["samples"] = samples
+            details["elapsed_seconds"] = elapsed
+            details["timed_out"] = elapsed >= 2
+            if elapsed >= 2 { return .timedOut }
+            let centered = buttons.count == 3 && buttons.values.allSatisfy { button in
+                guard button.visible, let offset = button.offset else { return false }
+                return abs(offset) <= 0.5
+            }
+            return centered ? .ready : .waiting
+        }
+    }
+
+    var privateLights = PrivateLights()
+
     /// One posted gesture: where the press lands, how far the pointer travels, and whether the
     /// window is expected to follow it.
     struct Step {
@@ -424,7 +463,7 @@ extension Runtime {
                   let opener = check.opener, opener.title == "Presenter acknowledged",
                   tab.title == "Slide 7 640x360", bar.checkAddressText == "127.0.0.1",
                   let visible = window.screen?.visibleFrame else { wait("private presenter"); return }
-            popup.rootView.layoutSubtreeIfNeeded()
+            if check.privateLights.start == nil { popup.rootView.layoutSubtreeIfNeeded() }
             let card = popup.card.frame
             let step = WindowDragCheckState.Step(name: "private_drag", point: "private",
                                                  delta: NSPoint(x: 60, y: -40), movesWindow: true)
@@ -434,11 +473,17 @@ extension Runtime {
                 wait("private bar unobstructed"); return
             }
             let controls = bar.subviews.contains { $0 is NSButton || ($0 as? NSTextField)?.isEditable == true }
-            let lights: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-            let centered = lights.allSatisfy { type in
-                guard let button = window.standardWindowButton(type), !button.isHiddenOrHasHiddenAncestor else { return false }
-                return abs(bar.convert(button.bounds, from: button).midY - bar.bounds.midY) <= 0.5
+            let lights: [String: NSWindow.ButtonType] = ["close": .closeButton, "miniaturize": .miniaturizeButton, "zoom": .zoomButton]
+            let buttons = lights.mapValues { type in
+                let button = window.standardWindowButton(type)
+                return WindowDragCheckState.PrivateLights.Button(
+                    visible: button?.isHiddenOrHasHiddenAncestor == false,
+                    offset: button.map { bar.convert($0.bounds, from: $0).midY - bar.bounds.midY })
             }
+            let result = check.privateLights.sample(buttons, at: ProcessInfo.processInfo.systemUptime)
+            check.details["private_lights"] = check.privateLights.details
+            guard result != .waiting else { wait("private lights"); return }
+            let centered = result == .ready
             check.details["private"] = ["opener": opener.title, "viewport": tab.title, "address": bar.checkAddressText,
                                         "mask": bar.checkMaskVisible, "controls": controls, "room": room, "lights": centered,
                                         "card": NSStringFromRect(card), "bar": NSStringFromRect(bar.frame)]
