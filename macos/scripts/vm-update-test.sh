@@ -29,7 +29,12 @@ server=$!
 trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
 if [[ $mode == stay ]]; then
   touch "$scratch/stay"
-  trap 'echo "Could not reproduce Stay sequence. Inspect $scratch" >&2; cat "$scratch/events" >&2 2>/dev/null || true' ERR
+  capture_lifecycle() {
+    [[ -n ${old:-} ]] || return 1
+    /usr/bin/log show --last 15m --style compact --predicate \
+      "processIdentifier == $old AND subsystem == \"net.iodine2.ararat\" AND category == \"lifecycle\"" > "$scratch/lifecycle.log"
+  }
+  trap '[[ -s "$scratch/lifecycle.log" ]] || capture_lifecycle || true; echo "Could not reproduce Stay sequence. Inspect $scratch" >&2; cat "$scratch/events" >&2 2>/dev/null || true' ERR
 fi
 await_stage() {
   local deadline=$((SECONDS + $1)) stage=$2
@@ -61,13 +66,14 @@ else
   cmp "$scratch/started-1000" "$scratch/relaunch"
 fi
 if [[ $mode == stay ]]; then
-  await_stage 60 observation test -f "$scratch/observed"
+  await_stage 160 observation test -f "$scratch/observed"
   cmp "$scratch/started-1000" "$scratch/observed"
   grep -qx "sent /stay" "$log"
   [[ ! -e "$scratch/failed" && ! -e "$scratch/invalid-signature" && ! -e "$scratch/exited-1000" &&
      ! -e "$scratch/started-1001" && $(plutil -extract CFBundleVersion raw -o - "$plist") == 1000 ]]
   kill -0 "$old"
-  /usr/bin/ruby "$scripts/vm-update-stay.rb" "$scratch/events"
+  capture_lifecycle
+  /usr/bin/ruby "$scripts/vm-update-stay.rb" "$scratch/events" "$scratch/lifecycle.log"
   echo "Preview 1000 ($old) survived at $app"
   exit 0
 fi

@@ -812,8 +812,21 @@ Build 1000 loads `http://127.0.0.1:8765/stay` and arms beforeunload before
 requesting the signed 1001 update's restart. The fixture clicks **Stay**,
 waits for the same tab and PID to recover, then sends one synthetic Cmd+Q.
 
-Collect `events`, `started-1000`, `relaunch`, `observed`, `http.log` and
-`browser.log` from the printed guest path before stopping the clone.
+On both guest OS versions, collect `events`, `started-1000`, `relaunch`,
+`observed` or `failed`, `http.log`, `browser.log` and `lifecycle.log` from
+the printed guest path before stopping the clone. Shutdown can terminate
+helpers and add errors to `browser.log`. The probe logs changes in modal
+and quit state there for up to 150 seconds. The runner waits up to 160
+seconds after the relaunch notice.
+
+The runner uses `log show` for build 1000's PID even on failure. Between
+`sparkle_vm will-relaunch` and `sparkle_vm cmd-q`, require one
+`appkit_terminate origin=quitAppleEvent`, Sparkle's confirmation bypass,
+`quit_termination_accepted` and `quit_appkit_cancelled`, in order.
+Swift records whether it still sees the Apple event as `apple` or `local`.
+Neither value identifies the sender. An initial AppKit origin of `other`
+or `menu` leaves attribution unresolved. Keep the guest free of other
+quit requests. Check the second decision inside the synthetic key dispatch.
 Read the result at the moment Ararat handles Cmd+Q.
 
 - `shown` means the fixture saw the quit panel and cancelled it.

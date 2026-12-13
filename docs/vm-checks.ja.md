@@ -468,8 +468,19 @@ Sparkleからの終了要求を取り消した後の⌘Qを調べるには，新
 署名済みの1001への更新に伴う再起動を要求する．検査版は「Stay」を押し，
 同じPIDとタブで終了処理が解除された後に，合成した⌘Qを1回送る．
 
-クローンを停止する前に，ゲストが表示したディレクトリから`events`，`started-1000`，
-`relaunch`，`observed`，`http.log`，`browser.log`を回収する．
+両OSでクローンを停止する前に，ゲストが表示したディレクトリから`events`，`started-1000`，
+`relaunch`，`observed`または`failed`，`http.log`，`browser.log`，`lifecycle.log`を回収する．
+VMの停止時にヘルパーが終了し，`browser.log`にエラーが残る場合がある．
+検査版はモーダル表示と終了処理の状態変化を最長150秒間，同じログに記録する．
+ランナーは再起動予告から最長160秒間待つ．
+
+ランナーは失敗時も`log show`で1000のPIDの記録を取得する．
+`sparkle_vm will-relaunch`から`sparkle_vm cmd-q`までに，
+`appkit_terminate origin=quitAppleEvent`，Sparkleによる終了確認の省略，
+`quit_termination_accepted`，`quit_appkit_cancelled`が順に1回ずつ必要である．
+SwiftはApple eventが見えた場合に`apple`，見えなかった場合に`local`を記録する．
+どちらの値からも送信元は特定できない．最初のAppKitの記録が`other`か`menu`なら判定は未確定である．
+検査中はゲストに別の終了要求を送らない．2回目の終了判断は合成キーの送信中に確認する．
 判定の基準はAraratが⌘Qによる終了要求を処理した時点である．
 
 - `shown`では終了確認が表示され，検査版が取り消した．

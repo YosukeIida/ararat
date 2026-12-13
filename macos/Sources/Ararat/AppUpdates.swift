@@ -54,7 +54,7 @@ final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation, Sett
         if SparkleVM.build == "1000", !SparkleVM.requestedRestart {
             SparkleVM.requestedRestart = true
             if SparkleVM.stay {
-                Task { await SparkleVM.observeStay(self) }
+                Task { SparkleVM.observeStay(self) }
             } else {
                 DispatchQueue.main.async { self.restartToUpdate() }
             }

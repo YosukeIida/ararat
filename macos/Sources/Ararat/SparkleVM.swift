@@ -16,14 +16,20 @@ enum SparkleVM {
 
     @MainActor static func trace(_ event: String) {
         guard stay else { return }
-        if event.hasPrefix("quit apple "), events.contains("quit apple ") {
-            record("failed")
+        if event.hasPrefix("quit ") {
+            let expected = events.contains("cmd-q\n") ? 1 : 0
+            if events.split(separator: "\n").filter({ $0.hasPrefix("quit ") }).count != expected {
+                record("failed")
+            }
+        }
+        if ["will-relaunch", "cmd-q", "dispatched", "alive"].contains(event) {
+            lifecycleLog.notice("sparkle_vm \(event, privacy: .public)")
         }
         events += "\(event)\n"
         try! events.write(to: root.appendingPathComponent("events"), atomically: true, encoding: .utf8)
     }
 
-    @MainActor static func observeStay(_ updates: AppUpdates) async {
+    @MainActor static func observeStay(_ updates: AppUpdates) {
         guard let runtime = Launcher.runtime, let host = runtime.host, let adapter = runtime.adapter,
               let space = runtime.snapshot.shownSpaceId else { record("failed"); return }
         let url = "http://127.0.0.1:8765/stay"
@@ -32,53 +38,81 @@ enum SparkleVM {
         var phase = Phase.loading
         var live = ""
         let deadline = ProcessInfo.processInfo.systemUptime + 150
-        while ProcessInfo.processInfo.systemUptime < deadline {
-            try? await Task.sleep(for: .milliseconds(100))
-            guard host.tabs().count == 1, let tab = host.tabs().first as? any ARTabAPI,
-                  host.activeItemId() == tab.itemId, tab.url == url, !tab.isLoading, tab.navigationCount > 0 else { continue }
+        var previous = ""
+        @MainActor func tick(_ timer: Timer) {
+            let modal = NSApp.modalWindow
+            let trying = host.checkTryingToQuit()
+            let closing = host.isClosingAll()
+            let tabs = host.tabs()
+            let page = tabs.first as? any ARTabAPI
+            let ready = tabs.count == 1 && page != nil && host.activeItemId() == page?.itemId &&
+                page?.url == url && page?.isLoading == false && (page?.navigationCount ?? 0) > 0
+            let armed = ready && page?.liveId == live && page?.checkHasBeforeUnload() == true
+            let state = "\(phase) ready=\(ready) armed=\(armed) modal=\(modal != nil) pending=\(runtime.quitConfirmation.isPending) trying=\(trying) closing=\(closing)"
+            if state != previous {
+                FileHandle.standardError.write(Data("\(state)\n".utf8))
+                previous = state
+            }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                timer.invalidate()
+                trace("blocked \(phase)")
+                record("failed")
+                return
+            }
+            guard ready, let tab = page else { return }
             if phase == .loading {
                 live = tab.liveId
                 tab.prepareCheckBeforeUnload()
                 phase = .arming
-                continue
+                return
             }
-            guard tab.liveId == live, tab.checkHasBeforeUnload(), !runtime.quitConfirmation.isPending,
-                  NSApp.modalWindow == nil else { continue }
-            let idle = runtime.hasUsableHost && !host.checkTryingToQuit()
+            guard armed, !runtime.quitConfirmation.isPending else { return }
+            let idle = modal == nil && runtime.hasUsableHost && !trying
             switch phase {
             case .loading:
                 break
             case .arming:
-                guard idle else { continue }
+                guard idle else { return }
                 trace("armed")
-                updates.restartToUpdate()
                 phase = .installer
+                updates.restartToUpdate()
             case .installer, .manual:
-                guard host.checkTryingToQuit(), host.isClosingAll(), runtime.clickScreenDialog(stay: true) else {
-                    if phase == .manual && idle && events.contains("cancelled\n") { phase = .settled }
-                    continue
+                if phase == .manual && idle && events.contains("cancelled\n") {
+                    phase = .settled
+                    return
                 }
-                trace("stay")
+                guard trying, closing, let modal, modal !== host.window(), modal.isVisible,
+                      let content = modal.contentView else { return }
+                func buttons(_ view: NSView) -> [NSButton] {
+                    (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+                }
+                let cancel = buttons(content).filter { $0.keyEquivalent == "\u{1b}" && $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
+                guard cancel.count == 1 else { return }
                 phase = phase == .installer ? .recovering : .settled
+                cancel[0].performClick(nil)
+                trace("stay")
             case .recovering:
-                guard idle else { continue }
+                guard idle else { return }
                 NSApp.activate()
                 host.window().makeKeyAndOrderFront(nil)
                 guard NSApp.isActive, host.window().isKeyWindow, host.window().isVisible,
                       adapter.session.queue.sync(execute: { adapter.session.store?.settings().warnBeforeQuitting }) == true
-                else { continue }
+                else { return }
                 trace("survived")
-                runtime.sendQuitKey(host)
                 phase = .manual
+                runtime.sendQuitKey(host)
             case .settled:
-                guard idle else { continue }
+                guard idle else { return }
+                timer.invalidate()
                 trace("alive")
                 record("observed")
-                return
             }
         }
-        trace("blocked \(phase)")
-        record("failed")
+        let timer = Timer(timeInterval: 0.1, repeats: true) { timer in
+            MainActor.assumeIsolated { tick(timer) }
+        }
+        RunLoop.main.add(timer, forMode: .default)
+        RunLoop.main.add(timer, forMode: .modalPanel)
     }
 
     static func prepare() {

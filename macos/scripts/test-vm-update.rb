@@ -40,22 +40,45 @@ require_relative "vm-update-stay"
 prefix = ["armed", "will-relaunch", "quit apple sparkle", "stay", "survived", "cmd-q"]
 shown = prefix + ["quit local user", "dispatched", "panel", "cancelled", "alive"]
 bypassed = prefix + ["quit local sparkle", "dispatched", "stay", "alive"]
-raise unless stay_result(shown) == "shown"
-raise unless stay_result(shown.dup.insert(4, "cycle-finished ok")) ==
+accepted = "quit_termination_accepted quit_armed=0 browsers=1 activation_policy=0 app_controller_keep_alive=1"
+cancelled = "quit_appkit_cancelled quit_armed=1 browsers=1 activation_policy=0 app_controller_keep_alive=1"
+bypass = "quit_confirmation origin=sparkle outcome=bypassed"
+request = ["sparkle_vm will-relaunch", "appkit_terminate origin=quitAppleEvent", bypass, accepted, cancelled,
+           "sparkle_vm cmd-q"]
+panel = request + ["quit_confirmation origin=other outcome=deferred", "sparkle_vm dispatched",
+                   "quit_confirmation origin=other outcome=cancelled", "sparkle_vm alive"]
+second = request + [bypass, accepted, "sparkle_vm dispatched", cancelled, "sparkle_vm alive"]
+raise unless stay_result(shown, panel) == "shown"
+raise unless stay_result(shown.dup.insert(4, "cycle-finished ok"), panel) ==
   "shown-after-cycle-end (cycle-finished ok before survived)"
-raise unless stay_result(shown.dup.insert(5, "cycle-finished Sparkle 7")) ==
+raise unless stay_result(shown.dup.insert(5, "cycle-finished Sparkle 7"), panel) ==
   "shown-after-cycle-end (cycle-finished Sparkle 7 before cmd-q)"
-raise unless stay_result(shown.dup.insert(6, "cycle-finished ok")).start_with?("shown-after-cycle-end ")
-raise unless stay_result(bypassed.dup.insert(7, "cycle-finished ok")).start_with?("bypassed (")
-raise if stay_result(shown.dup.insert(4, "cycle-finished ok", "cycle-finished ok"))
-raise if stay_result(shown.dup.insert(4, "cycle-finished unknown"))
-raise unless stay_result(bypassed) == "bypassed"
-[shown, bypassed].each do |events|
-  events.each_index do |index|
-    missing = events.dup
-    missing.delete_at(index)
-    raise if stay_result(missing)
+raise unless stay_result(shown.dup.insert(6, "cycle-finished ok"), panel).start_with?("shown-after-cycle-end ")
+raise unless stay_result(bypassed.dup.insert(7, "cycle-finished ok"), second).start_with?("bypassed (")
+raise if stay_result(shown.dup.insert(4, "cycle-finished ok", "cycle-finished ok"), panel)
+raise if stay_result(shown.dup.insert(4, "cycle-finished unknown"), panel)
+raise unless stay_result(bypassed, second) == "bypassed"
+raise if stay_result(shown, second) || stay_result(bypassed, panel)
+[[shown, panel], [bypassed, second]].each do |events, log|
+  local = events.dup
+  local[2] = "quit local sparkle"
+  raise unless stay_result(local, log.map { |line| "Ararat[1053:1] [net.iodine2.ararat:lifecycle] #{line}" })
+  %w[other menu].each do |origin|
+    ambiguous = log.dup
+    ambiguous[1] = "appkit_terminate origin=#{origin}"
+    raise if stay_result(local, ambiguous) || stay_result(events, ambiguous)
   end
-  raise if stay_result(events.dup.insert(5, "quit apple sparkle"))
-  raise if stay_result(events.rotate)
+  raise if stay_result(local, log.dup.insert(6, log[1]))
+  [events, log].each_with_index do |sequence, side|
+    sequence.each_index do |index|
+      missing = sequence.dup
+      missing.delete_at(index)
+      duplicate = sequence.dup.insert(index, sequence[index])
+      [missing, duplicate, sequence.rotate].each do |bad|
+        pair = [events, log]
+        pair[side] = bad
+        raise if stay_result(*pair)
+      end
+    end
+  end
 end
