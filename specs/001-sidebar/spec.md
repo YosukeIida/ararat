@@ -78,30 +78,35 @@ With no tab, show Search or enter URL without page actions. Disable Clear Cache 
 | A6 Dock | 3 | Sparse, dense, selected, Library, add menu | [mock](mock/index.html#Dock) |
 | A7 Space name | 3 | Hover, collapsed, menu, rename | [mock](mock/index.html#Space) |
 
-## Screen questions
+## Screen decisions
 
-These questions concern how to depict differences. Keep recorded decisions unless the owner revises them.
+### Owner decisions on 14 December 2026 (design recommendations)
 
-| ID | Location | Question | Drawn guess | FR / user story |
-|---|---|---|---|---|
-| SQ-6 | [Focus a pane › Unloaded split · 240 pt](mock/index.html#Globe)<br>[Manage tabs › Crashed · 240 pt](mock/index.html#Crashed)<br>[Open favourites › Tiles · 240 pt](mock/index.html#Tiles) | Keep the board’s initial when a row lacks an icon and fixed 45% text? | Use a globe for rows, initials for tiles and raise text contrast as needed. | FR-004 |
-| SQ-9 | [Clear Today › New Tab hidden · 240 pt](mock/index.html#Hidden)<br>[Switch spaces › Creation menu · 240 pt](mock/index.html#Plus) | Should + also open a new tab? | Show New Space then New Folder. Use ⌘T when New Tab is hidden. | FR-007 |
-| SQ-11 | [Manage a space › Custom space icon · 240 pt](mock/index.html#Icon)<br>[Manage a space › Space hover · 240 pt](mock/index.html#SpaceHover) | Omit space icons and use a 14 pt chevron as in U20? | Show the configured icon and a 16 pt control. Keep the name unfilled on hover. | FR-006 |
-| SQ-12 | [Switch spaces › Five spaces · 240 pt](mock/index.html#Dock) | Keep U20’s 28 pt dock cells? | Centre the current 24 pt fill between the 32 pt end buttons. | FR-008 |
-| SQ-13 | [Manage tabs › Media · 240 pt](mock/index.html#Media) | Show the media card here or with window states? | Show it above the dock here. | FR-004 |
-| SQ-14 | [Clear Today › Today · 240 pt](mock/index.html#Today) | Adopt the reference shortcut for Clear? | Leave Clear unassigned. | FR-007 |
-| SQ-15 | [Organize folders › Closed folder · 240 pt](mock/index.html#Folder)<br>[Organize folders › Nested · 240 pt](mock/index.html#Nested) | Specify the board’s 120 ms folder motion? | Show the before and after states only. | FR-006 |
-| SQ-16 | [Open favourites › Tile menu · 240 pt](mock/index.html#TileMenu)<br>[Open favourites › Tile rename · 240 pt](mock/index.html#TileRename) | How should favourites close and rename? | Use the tile menu and edit on the tile. Keep Remove Favorite separate. | FR-005 |
+These nine decisions retain current behavior.
 
-### SQ-2 on hold until the outer shape is defined
+| ID | Location | Decision | Requirement |
+|---|---|---|---|
+| SQ-2 | [Navigate a page › Page controls · 240 pt](mock/index.html#Header)<br>[Navigate a page › Page menu · 240 pt](mock/index.html#More)<br>[Resize the sidebar › Maximum width · 500 pt](mock/index.html#Max) | Keep the 4 pt radius for hover and pressed fills on header buttons. | FR-001 |
+| SQ-6 | [Focus a pane › Unloaded split · 240 pt](mock/index.html#Globe)<br>[Manage tabs › Crashed · 240 pt](mock/index.html#Crashed)<br>[Open favourites › Tiles · 240 pt](mock/index.html#Tiles) | For missing images, use a globe on rows and an initial on tiles. Raise text contrast as needed. | FR-003, FR-004 |
+| SQ-9 | [Clear Today › New Tab hidden · 240 pt](mock/index.html#Hidden)<br>[Switch spaces › Creation menu · 240 pt](mock/index.html#Plus) | The + menu lists only New Space and New Folder, in that order. Use ⌘T when New Tab is hidden. | FR-007 |
+| SQ-11 | [Manage a space › Custom space icon · 240 pt](mock/index.html#Icon)<br>[Manage a space › Space hover · 240 pt](mock/index.html#SpaceHover) | Show the configured icon and a 16 pt control. Keep the name unfilled on hover. | FR-006 |
+| SQ-12 | [Switch spaces › Five spaces · 240 pt](mock/index.html#Dock) | Centre the current 24 pt fill between the 32 pt end buttons. | FR-008 |
+| SQ-13 | [Manage tabs › Media · 240 pt](mock/index.html#Media) | Keep the media card in A above the dock. | FR-004 |
+| SQ-14 | [Clear Today › Today · 240 pt](mock/index.html#Today) | Leave Clear unassigned. | FR-007 |
+| SQ-15 | [Organize folders › Closed folder · 240 pt](mock/index.html#Folder)<br>[Organize folders › Nested · 240 pt](mock/index.html#Nested) | Show only the closed and open states in the mock. See the timings below. | FR-006 |
+| SQ-16 | [Open favourites › Tile menu · 240 pt](mock/index.html#TileMenu)<br>[Open favourites › Tile rename · 240 pt](mock/index.html#TileRename) | Use the tile menu and edit on the tile. Keep Remove Favorite separate. | FR-005 |
 
-[Navigate a page › Page controls · 240 pt](mock/index.html#Header)<br>[Navigate a page › Page menu · 240 pt](mock/index.html#More)<br>[Resize the sidebar › Maximum width · 500 pt](mock/index.html#Max)
+**SQ-2 Why the radius stays at 4 pt**
 
-Keep the current 4 pt radius for hover and pressed fills while design confirms the outer shape with the owner. The [nested corner rule](../../docs/research/arc-sidebar-layout.md) subtracts the inset from the outer radius. It does not apply if the inset equals or exceeds that radius.
+The docked panel has a 0 pt radius. The header has no rounded background. The first button starts 80 pt from the left, clear of the window corner. No outer corner surrounds the buttons, so the [nested corner rule](../../docs/research/arc-sidebar-layout.md) does not apply. Design withdrew the proposal to subtract the 12 pt top inset from the window radius. U20 uses 6 pt.
 
-The docked sidebar panel has a 0 pt radius. The 24 pt header has no rounded background of its own. Each 24 pt square button starts at the header top, 12 pt below the panel top (36 − 24). More sits 4 pt from the right. The docked panel cannot supply a concentric radius here. The measured 11 pt applies to the URL field, tiles and selected rows. The floating panel also uses 11 pt.
+Each 24 pt square button starts at the header top, 12 pt below the panel top (36 − 24). Space the centres 28 pt apart, or 32 pt at widths of 232 pt or more. Align More 4 pt from the right. Use 8% on hover and 18% on press. The measured 11 pt radius applies to the URL field, tiles and selected rows. The floating panel also uses 11 pt.
 
-Keep the assumed placement at x 80 pt with a 28 pt pitch, increasing to 32 pt at widths of 232 pt or more. Align More to the right. Use 8% on hover and 18% on press.
+**SQ-15 Folder timings**
+
+A click updates the child rows on release with no dedicated opening or closing animation. U20’s A-Folders board specifies about 120 ms in both directions.
+
+During a drag, hovering over a folder for [600 ms](../../macos/Sources/AraratUI/SidebarDrag.swift#L13) triggers temporary expansion. During that drag, the [child rows](../../macos/Sources/AraratUI/SidebarView.swift#L3547) animate for 220 ms on opening and 140 ms on closing, about 100 ms and 20 ms longer than U20 respectively. Reduce Motion skips both animations.
 
 ### Decisions on 13 December 2026
 
@@ -128,14 +133,14 @@ Keep the current fill at 8% of the label colour on hover, press and selection. T
 
 ### Functional Requirements
 
-- **FR-001** Allow widths of 164 to 500 pt. New windows and Reset Sidebar Width use 173 pt. Show Toggle Sidebar from 232 pt and Reload from 200 pt. Keep both commands in More. Show shortcut feedback on the visible control, including More for hidden buttons.
+- **FR-001** Allow widths of 164 to 500 pt. New windows and Reset Sidebar Width use 173 pt. Show Toggle Sidebar from 232 pt and Reload from 200 pt. Keep both commands in More. Show shortcut feedback on the visible control, including More for hidden buttons. Use a 4 pt radius on hover and press for header buttons.
 - **FR-002** Show the focused host. Move all pinned extensions below the field if the host would have less than 64 pt. Show one segment per pane and highlight only the focused segment.
-- **FR-003** Keep favourites per space. Use two columns below 228 pt and four at or above it. Keep every tile 47 pt tall and leave 8 pt between tiles and at each side. Use the same 8% label colour fill in every state without a selection border. Hide the grid when empty. Retain the icon during loading and mark unread, playing and muted items.
-- **FR-004** Select one row. Replace the icon with a spinner during loading or a warning on crash. Mark title changes only on loaded tabs outside the current view. Clear the mark on display. A speaker click toggles mute. Crashed and unloaded rows start at 45% opacity with a text contrast floor. For background playback, show the media card above the dock with source, playback, mute, picture in picture and hide controls.
-- **FR-005** On hover offer Close Tab for a loaded pin and Archive Tab for an unloaded pin or Today tab. Show the close shortcut only for the current tab. Closing a loaded pin preserves its saved destination. Folder and split rows omit this button. Use the favourite menu for Close Tab or Rename…. Show Double-click to rename for three seconds after pinning and an 11 pt host away from home.
-- **FR-006** Toggle folders on release. Keep the active pin and its parent folders at their original depths through collapsed groups. Rename folders and spaces from their menus. Open new folders in rename mode.
-- **FR-007** Show Clear and the divider only with Today entries. Archive them together and offer Undo for five seconds. Place New Tab first unless hidden in Appearance. Keep ⌘T available.
-- **FR-008** Keep the active space identifiable when other cells become dots. Offer the same space menu on the name and dock cell. Keep Library and the creation menu at opposite ends.
+- **FR-003** Keep favourites per space. Use two columns below 228 pt and four at or above it. Keep every tile 47 pt tall and leave 8 pt between tiles and at each side. Use the same 8% label colour fill in every state without a selection border. Hide the grid when empty. Retain the icon during loading and mark unread, playing and muted items. Show an initial when the tile has no image.
+- **FR-004** Select one row. Replace the icon with a spinner during loading or a warning on crash. Mark title changes only on loaded tabs outside the current view. Clear the mark on display. A speaker click toggles mute. Crashed and unloaded rows start at 45% opacity with a text contrast floor. For background playback, show the media card above the dock with source, playback, mute, picture in picture and hide controls. Use a globe for a row without an image.
+- **FR-005** On hover offer Close Tab for a loaded pin and Archive Tab for an unloaded pin or Today tab. Show the close shortcut only for the current tab. Closing a loaded pin preserves its saved destination. Folder and split rows omit this button. Keep Close Tab separate from Remove Favorite in the favourite menu. Rename… edits the name on the tile. Show Double-click to rename for three seconds after pinning and an 11 pt host away from home.
+- **FR-006** Toggle folders on release. Keep the active pin and its parent folders at their original depths through collapsed groups. Rename folders and spaces from their menus. Open new folders in rename mode. Show or hide child rows without animation on click. Show the configured space icon and a 16 pt disclosure control. Leave the name row unfilled on hover.
+- **FR-007** Show Clear and the divider only with Today entries. Archive them together and offer Undo for five seconds. Place New Tab first unless hidden in Appearance. Keep ⌘T available. Leave Clear without a default shortcut. List only New Space and New Folder in that order under +.
+- **FR-008** Keep the active space identifiable when other cells become dots. Offer the same space menu on the name and dock cell. Keep Library and the creation menu at opposite ends. Centre the 24 pt cell fill vertically between the 32 pt end buttons.
 
 ### Key Entities
 

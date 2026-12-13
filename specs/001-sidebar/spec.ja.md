@@ -78,30 +78,35 @@
 | A6 ドック | 3 | 少数，過密，選択，Library，作成メニュー | [mock](mock/index.html#Dock) |
 | A7 スペース名 | 3 | ホバー，折り畳み，メニュー，名前変更 | [mock](mock/index.html#Space) |
 
-## Screen questions（画面の確認事項）
+## 画面の決定
 
-現行の動作とU20の差を図にどう反映するかを確認する．決定済みの項目は変更の指示があるまで維持する．
+### 2026年12月14日のオーナー決定（designの推奨）
 
-| ID | 場所 | 確認事項 | モックでの扱い | 要件 |
-|---|---|---|---|---|
-| SQ-6 | [Focus a pane › Unloaded split · 240 pt](mock/index.html#Globe)<br>[Manage tabs › Crashed · 240 pt](mock/index.html#Crashed)<br>[Open favourites › Tiles · 240 pt](mock/index.html#Tiles) | アイコンのない行に頭文字を置き，薄い文字を45%に固定するか． | 行は地球，タイルは頭文字とし，文字は必要に応じてコントラストを上げる． | FR-004 |
-| SQ-9 | [Clear Today › New Tab hidden · 240 pt](mock/index.html#Hidden)<br>[Switch spaces › Creation menu · 240 pt](mock/index.html#Plus) | 「＋」から新しいタブも開けるようにするか． | 現行のNew Space，New Folderの順とする．New Tabを非表示にした場合は⌘Tを使う． | FR-007 |
-| SQ-11 | [Manage a space › Custom space icon · 240 pt](mock/index.html#Icon)<br>[Manage a space › Space hover · 240 pt](mock/index.html#SpaceHover) | U20のようにアイコンを省き，開閉ボタンを14ptにするか． | 設定したアイコンと16ptの開閉ボタンを表示する．ホバー時も行の背景を塗らない． | FR-006 |
-| SQ-12 | [Switch spaces › Five spaces · 240 pt](mock/index.html#Dock) | U20のドックのセル高28ptを残すか． | 両端の32ptボタンの間に高さ24ptの塗りを置く． | FR-008 |
-| SQ-13 | [Manage tabs › Media · 240 pt](mock/index.html#Media) | メディアカードをここに置くか，ウィンドウの状態とともに扱うか． | ここでドックの上に描く． | FR-004 |
-| SQ-14 | [Clear Today › Today · 240 pt](mock/index.html#Today) | 参考例のClearのショートカットを採用するか． | 割り当てない． | FR-007 |
-| SQ-15 | [Organize folders › Closed folder · 240 pt](mock/index.html#Folder)<br>[Organize folders › Nested · 240 pt](mock/index.html#Nested) | U20の開閉時間120msを指定するか． | 開閉の前後だけを描く． | FR-006 |
-| SQ-16 | [Open favourites › Tile menu · 240 pt](mock/index.html#TileMenu)<br>[Open favourites › Tile rename · 240 pt](mock/index.html#TileRename) | お気に入りの終了と名前変更をどう示すか． | タイルのメニューから閉じ，名前はタイル上で変更する．Remove Favoriteは別項目にする． | FR-005 |
+以下の9件は現行の動作を維持する．
 
-### 保留中のSQ-2　ヘッダーボタンの角
+| ID | 場所 | 決定 | 要件 |
+|---|---|---|---|
+| SQ-2 | [Navigate a page › Page controls · 240 pt](mock/index.html#Header)<br>[Navigate a page › Page menu · 240 pt](mock/index.html#More)<br>[Resize the sidebar › Maximum width · 500 pt](mock/index.html#Max) | ヘッダーボタンのホバーと押下の塗りは角半径4ptとする． | FR-001 |
+| SQ-6 | [Focus a pane › Unloaded split · 240 pt](mock/index.html#Globe)<br>[Manage tabs › Crashed · 240 pt](mock/index.html#Crashed)<br>[Open favourites › Tiles · 240 pt](mock/index.html#Tiles) | 画像がない場合，行は地球，タイルは頭文字とし，文字は必要に応じてコントラストを上げる． | FR-003，FR-004 |
+| SQ-9 | [Clear Today › New Tab hidden · 240 pt](mock/index.html#Hidden)<br>[Switch spaces › Creation menu · 240 pt](mock/index.html#Plus) | 「＋」にはNew Space，New Folderの2項目をこの順に置く．New Tabを非表示にした場合は⌘Tを使う． | FR-007 |
+| SQ-11 | [Manage a space › Custom space icon · 240 pt](mock/index.html#Icon)<br>[Manage a space › Space hover · 240 pt](mock/index.html#SpaceHover) | 設定したアイコンと16ptの開閉ボタンを表示する．ホバー時も行の背景を塗らない． | FR-006 |
+| SQ-12 | [Switch spaces › Five spaces · 240 pt](mock/index.html#Dock) | 両端の32ptボタンの間に高さ24ptの塗りを置く． | FR-008 |
+| SQ-13 | [Manage tabs › Media · 240 pt](mock/index.html#Media) | メディアカードはAで扱い，ドックの上に表示する． | FR-004 |
+| SQ-14 | [Clear Today › Today · 240 pt](mock/index.html#Today) | Clearに既定のショートカットを割り当てない． | FR-007 |
+| SQ-15 | [Organize folders › Closed folder · 240 pt](mock/index.html#Folder)<br>[Organize folders › Nested · 240 pt](mock/index.html#Nested) | モックは開閉の前後だけを示す．操作別の時間は下記のとおりである． | FR-006 |
+| SQ-16 | [Open favourites › Tile menu · 240 pt](mock/index.html#TileMenu)<br>[Open favourites › Tile rename · 240 pt](mock/index.html#TileRename) | タイルのメニューから閉じ，名前はタイル上で変更する．Remove Favoriteは別項目にする． | FR-005 |
 
-[Navigate a page › Page controls · 240 pt](mock/index.html#Header)<br>[Navigate a page › Page menu · 240 pt](mock/index.html#More)<br>[Resize the sidebar › Maximum width · 500 pt](mock/index.html#Max)
+**SQ-2　角半径4ptの根拠**
 
-designがオーナーに外側の形を確認するまで，ホバーと押下の塗りは現行の角半径4ptを維持する．[入れ子の規則](../../docs/research/arc-sidebar-layout.md)では外側の角半径から余白を引く．余白が角半径以上なら適用できない．
+固定パネルの角半径は0ptで，ヘッダーにも丸い背景はない．最初のボタンは左端から80ptの位置にあり，窓の角から離れている．[入れ子の規則](../../docs/research/arc-sidebar-layout.md)を適用できる外側の角がないため，窓の角半径から上余白12ptを引く案は取り下げた．U20の角半径は6ptである．
 
-固定時のサイドバーパネルは角半径0ptである．高さ24ptのヘッダーに独立した丸い背景はない．24pt角のボタンはヘッダー上端から0pt，パネル上端から12pt（36 − 24）にある．「…」の右余白は4ptである．固定パネルを外側とすると規則を適用できない．URL欄，タイル，選択行で実測した11ptや，フローティングパネルの11ptは固定パネルの値ではない．
+24pt角のボタンはヘッダー上端から0pt，パネル上端から12pt（36 − 24）にある．間隔は中心間で28pt，幅232pt以上では32ptとする．「…」は右端から4ptの位置に置く．塗りの不透明度はホバー時8%，押下時18%である．角半径11ptはURL欄，タイル，選択行の実測値で，フローティングパネルにも使う．
 
-位置は従来の推測を維持し，左端80ptから28pt間隔（幅232pt以上なら32pt間隔）で並べ，「…」だけを右に寄せる．ホバーは8%，押下は18%とする．
+**SQ-15　フォルダの開閉時間**
+
+通常のクリックでは，ボタンを離すと子の行が切り替わる．開閉とも専用のアニメーションはない．U20のA-Foldersでは開閉とも約120msである．
+
+ドラッグ中にフォルダに重ねてから一時展開を始めるまでの待ち時間は[600ms](../../macos/Sources/AraratUI/SidebarDrag.swift#L13)である．ドラッグ中の[子の行のアニメーション](../../macos/Sources/AraratUI/SidebarView.swift#L3547)は開くとき220ms，閉じるとき140msで，U20よりそれぞれ約100ms，約20ms長い．「視差効果を減らす」が有効ならアニメーションを省く．
 
 ### 2026年12月13日の決定
 
@@ -128,14 +133,14 @@ designがオーナーに外側の形を確認するまで，ホバーと押下�
 
 ### 機能要件
 
-- **FR-001** 幅は164〜500ptとする．新しいウィンドウと幅のリセットには173ptを使う．232pt以上でToggle Sidebar，200pt以上でReloadを表示する．両方を「…」にも置き，キーを押すと対応するボタンが押下状態になる．ボタンが隠れていれば「…」が押下状態になる．
+- **FR-001** 幅は164〜500ptとする．新しいウィンドウと幅のリセットには173ptを使う．232pt以上でToggle Sidebar，200pt以上でReloadを表示する．両方を「…」にも置き，キーを押すと対応するボタンが押下状態になる．ボタンが隠れていれば「…」が押下状態になる．ヘッダーボタンのホバーと押下の角半径は4ptとする．
 - **FR-002** フォーカス中のホストを表示する．ホストに64ptを確保できない場合は固定した拡張機能をすべてURL欄の下に移す．分割行はペインごとに区切り，フォーカス中の区画だけを強調する．
-- **FR-003** スペースごとにお気に入りを幅228pt未満では2列，228pt以上では4列に並べる．タイルの高さは47pt，タイル間と左右の余白は8ptとする．全状態で文字色を不透明度8%で塗り，選択枠を付けない．0件なら枠を省く．読み込み中もアイコンを残し，未読，再生中，消音中を区別する．
-- **FR-004** 選択する行は1行とする．読み込み中はアイコンを回転表示に，クラッシュ時は警告に替える．読み込み済みで表示していないタブのタイトルが変わると未読にし，表示すると印を消す．スピーカーで消音を切り替える．クラッシュ時と未読み込み時は不透明度45%を基準に文字のコントラストを確保する．非表示タブで再生中はドック上にメディアカードを表示する．元のタブへの移動，再生操作，消音，ピクチャインピクチャ，非表示の操作を置く．
-- **FR-005** ポインタを重ねると，読み込み済みのピンにはClose Tab，未読み込みのピンとTodayのタブにはArchive Tabを表示する．ショートカットは現在のタブだけに示す．読み込み済みのピンを閉じても保存先を残す．フォルダ行と分割行にはこのボタンを置かない．お気に入りはメニューのClose TabやRename…で操作する．ピン留め直後は3秒間Double-click to rename，保存先から移動したときは11ptでホストを表示する．
-- **FR-006** ボタンを離したときにフォルダを開閉する．折り畳んでも現在のピンと親フォルダを元の深さに残す．フォルダ名とスペース名はメニューから変更する．新規フォルダは名前を入力できる状態で開く．
-- **FR-007** Todayに項目があるときだけ区切り線とClearを表示する．一括でアーカイブし，5秒間Undoを表示する．外観設定で非表示にしない限り，先頭にNew Tabを置く．⌘Tは常に使える．
-- **FR-008** 他のセルが点になっても現在のスペースを識別できるようにする．名前とドックのセルで同じメニューを開く．両端にLibraryと作成メニューを置く．
+- **FR-003** スペースごとにお気に入りを幅228pt未満では2列，228pt以上では4列に並べる．タイルの高さは47pt，タイル間と左右の余白は8ptとする．全状態で文字色を不透明度8%で塗り，選択枠を付けない．0件なら枠を省く．読み込み中もアイコンを残し，未読，再生中，消音中を区別する．画像がなければ頭文字を表示する．
+- **FR-004** 選択する行は1行とする．読み込み中はアイコンを回転表示に，クラッシュ時は警告に替える．読み込み済みで表示していないタブのタイトルが変わると未読にし，表示すると印を消す．スピーカーで消音を切り替える．クラッシュ時と未読み込み時は不透明度45%を基準に文字のコントラストを確保する．非表示タブで再生中はドック上にメディアカードを表示する．元のタブへの移動，再生操作，消音，ピクチャインピクチャ，非表示の操作を置く．画像のない行には地球を表示する．
+- **FR-005** ポインタを重ねると，読み込み済みのピンにはClose Tab，未読み込みのピンとTodayのタブにはArchive Tabを表示する．ショートカットは現在のタブだけに示す．読み込み済みのピンを閉じても保存先を残す．フォルダ行と分割行にはこのボタンを置かない．お気に入りのメニューではClose TabとRemove Favoriteを分け，Rename…でタイル上の名前を編集する．ピン留め直後は3秒間Double-click to rename，保存先から移動したときは11ptでホストを表示する．
+- **FR-006** ボタンを離したときにフォルダを開閉する．折り畳んでも現在のピンと親フォルダを元の深さに残す．フォルダ名とスペース名はメニューから変更する．新規フォルダは名前を入力できる状態で開く．通常の開閉では子の行をアニメーションなしで切り替える．スペース名には設定したアイコンと16ptの開閉ボタンを表示し，ホバー時も背景を塗らない．
+- **FR-007** Todayに項目があるときだけ区切り線とClearを表示する．一括でアーカイブし，5秒間Undoを表示する．外観設定で非表示にしない限り，先頭にNew Tabを置く．⌘Tは常に使える．Clearに既定のショートカットを割り当てない．「＋」の項目はNew Space，New Folderの順で，この2つに限る．
+- **FR-008** 他のセルが点になっても現在のスペースを識別できるようにする．名前とドックのセルで同じメニューを開く．両端にLibraryと作成メニューを置く．両端の32ptボタンの間で，高さ24ptのセルの塗りを上下中央に置く．
 
 ### 主な項目
 

@@ -39,4 +39,4 @@ The first draft omitted checks for extension placement, column counts, folder re
 - Story 2, cases 1–6 cover FR-003 through 005, 007 and SC-002.
 - Story 3, cases 1–4 cover FR-006 and FR-008. Together with story 2, case 1, they cover SC-003.
 
-Checks apply to the description of current behavior. Screen questions await a decision before planning.
+The owner approved the nine design recommendations on 14 December 2026. All screen decisions are settled. We checked the SQ-2 radius and SQ-15 timings by interaction against the code. SQ-3 specifies approved column counts that still require an app change. The mock shows the states before and after a folder toggle.

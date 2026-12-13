@@ -112,13 +112,14 @@ notes = {
     "Wide":"SQ-1 · The 240 pt reference width. Drag the edge to resize.",
     "Max":"SQ-2 · Keep the first control at x 80 pt and More 4 pt from the right.",
     "More":"SQ-2 · Keep the current 4 pt radius on the pressed button.",
-    "W178":"SQ-3 · Two 77 pt tiles per row at 178 pt.",
+    "W178":"SQ-3 · Two 77 pt tiles per row at 178 pt. The app still shows three columns.",
     "Three":"SQ-3 · Three 50 pt tiles. The fourth slot stays empty.",
     "One":"SQ-3 · One 74.5 pt tile in the first of two slots.",
     "Empty":"SQ-4 · An empty grid leaves just 8 pt below the field.",
     "TileLoading":"SQ-4 · The 16 pt image stays inside its 20 pt box.",
     "TileRead":"SQ-5 · All tiles use label colour at 8%. The host changes without a selection border.",
-    "Globe":"SQ-6 · Saved image on the left. No image on the right.",
+    "Globe":"SQ-6 · Saved image on the left. A globe replaces the missing image on the right.",
+    "Tiles":"SQ-6 · Herbs has no image. Its tile shows H.",
     "Rows":"SQ-7 · One selection. Multiple selection is deferred.",
     "OffHover":"Archive Tab removes the unloaded pin.",
     "Hidden":"SQ-9 · Use ⌘T. The bottom + creates a folder or space.",
@@ -128,9 +129,9 @@ notes = {
     "Icon":"SQ-11 · Show the space’s icon when set.",
     "SpaceHover":"SQ-11 · 16 pt chevron control. The row stays unfilled.",
     "Dock":"SQ-12 · A 24 pt fill sits between 32 pt buttons.",
-    "Header":"SQ-2 · Keep the 4 pt button radius until the outer shape is defined.",
+    "Header":"SQ-2 · 4 pt radius. The docked panel has square corners. Buttons start 80 pt from the left.",
     "Extensions":"The field cannot keep 64 pt for the host. All actions move below it.",
-    "Crashed":"SQ-6 · Warning at 45%. Keep the page title readable.",
+    "Crashed":"SQ-6 · Warning at 45%. Increase text contrast as needed.",
     "Data":"Site actions are unavailable for this address.",
     "Kept":"The active pin stays visible when the group closes.",
     "Library":"Library selected. Its contents belong to the Library flow.",
@@ -483,11 +484,9 @@ def overlay(s,w):
 
 def review(s,group):
     ref=notes.get(state,notes.get(s,""))
-    label="RECORDED" if ref.split(" ·")[0] in ["SQ-1","SQ-4","SQ-5","SQ-7","SQ-10"] else "ASSUMPTION" if ref.startswith("SQ-") else "OBSERVE"
-    if ref.startswith("SQ-2 ·"):
-        label="ON HOLD"
-    elif s=="W178":
-        label="DECISION"
+    label="RECORDED" if ref.startswith("SQ-") else "OBSERVE"
+    if state in ("One","Three"):
+        label="ASSUMPTION"
     body=box("SIDEBAR   /   "+str(group+1).zfill(2),"color:#30676b","marker")
     body+=box(flows[group][0],"font-size:22px;letter-spacing:-.6px;font-weight:650;margin-top:10px")
     body+=box("750 pt window · left 522 pt","font-size:12px;color:#53636a;margin-top:8px")
@@ -566,8 +565,8 @@ def render(state, group):
 notes.update(Unloaded="Close Tab keeps the pin and returns to Tide times, the last page in use.",
              Removed="The pin is archived. Tide times stays selected.",
              Media="SQ-13 · A hidden tab is playing. Select its heading to return.",
-             Today="SQ-14 · No shortcut is assigned to Clear.", Folder="SQ-15 · Release toggles the folder. Compare the two static states.",
-             TileMenu="SQ-16 · Close and Remove Favorite are distinct.", TileRename="SQ-16 · Rename on the tile.",
+             Today="SQ-14 · No shortcut is assigned to Clear.", Folder="SQ-15 · Release toggles the folder without animation. Compare the two states.",
+             TileMenu="SQ-16 · Close Tab keeps the favourite. Remove Favorite deletes it.", TileRename="SQ-16 · Rename on the tile.",
              Dark="Same layout in dark appearance.", NarrowMenu="Reload and Toggle Sidebar remain available.",
              BusyMenu="Dismiss to return to the loading page.", RowMenu="Right-click a Today tab.",
              TileHover="SQ-5 · Hover keeps the 8% fill.", TilePress="SQ-5 · Press keeps the 8% fill.")
