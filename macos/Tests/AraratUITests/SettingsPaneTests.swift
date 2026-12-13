@@ -29,6 +29,23 @@ private let settingsPaneIDs = [
 private let builtSettingsPaneIDs = settingsPaneIDs
 
 @Test @MainActor
+func airTrafficHeaderDescribesCurrentLinkRouting() async throws {
+    _ = NSApplication.shared
+    let model = settingsTestModel()
+    model.navigate(.airTraffic)
+    let controller = SettingsWindowController(model: model)
+    let window = try #require(controller.window)
+    defer { window.contentViewController = nil }
+    let probe = try #require(controller.checkProbe())
+    try await waitUntil { probe.layout(); return probe.marker(SettingsModel.headerSubtitleMarker) != nil }
+
+    let content = try #require(window.contentView)
+    let subtitle = try #require(probe.marker(SettingsModel.headerSubtitleMarker))
+    #expect(!subtitle.isEmpty && content.bounds.contains(subtitle))
+    #expect(model.subtitle == "Links other apps hand to Ararat follow these routes.")
+}
+
+@Test @MainActor
 func theProbeSeesTheFrameTheRailAndTheHitTheScreenCheckReads() async throws {
     _ = NSApplication.shared
     let spaces = [settingsTestSpace("a", title: "Alpha"), settingsTestSpace("b", title: "Beta")]
