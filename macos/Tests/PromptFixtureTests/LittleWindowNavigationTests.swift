@@ -294,6 +294,35 @@ func littleWindowPersistenceAfterCloseAndRelaunch(pagePopup: Bool) throws {
 }
 
 @Test @MainActor
+func littleWindowCopyToastShowsAndAnnouncesLinkCopiedOnce() throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let origin = Runtime()
+    let host = LittleWindowNavigationHost()
+    let popup = PopupHost()
+    popup.rootView.addSubview(popup.card)
+    popup.host = host as? any ARWindowHostAPI
+    let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default", frame: .zero, url: nil, commandBarVisible: false)
+    defer { controller.close(); popup.littleWindow = nil }
+    var announcements: [String] = []
+    controller.checkToastAnnouncement = { announcements.append($0) }
+    popup.rootView.frame = NSRect(x: 0, y: 0, width: 640, height: 400)
+
+    controller.showLinkCopied()
+    popup.rootView.layoutSubtreeIfNeeded()
+
+    #expect(popup.card.frame.width == 640)
+    #expect(popup.card.frame.contains(controller.checkToastFrame))
+    #expect(controller.checkToastVisible)
+    #expect(controller.checkToastMessage == "Link copied")
+    #expect(controller.checkToastFrame.height == 40)
+    let windowToastIcon = controller.checkToastIcon
+    #expect(windowToastIcon.map { $0.alignmentRect(forFrame: $0.frame).size } == NSSize(width: 14, height: 14))
+    #expect(windowToastIcon?.isAccessibilityHidden() == true)
+    #expect(announcements == ["Link copied"])
+}
+
+@Test @MainActor
 func littleWindowRefusedProfileSwitchKeepsThePage() throws {
     _ = NSApplication.shared
     class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
@@ -311,9 +340,10 @@ func littleWindowRefusedProfileSwitchKeepsThePage() throws {
     #expect(controller.checkToastVisible)
     #expect(controller.checkToastMessage == "Couldn’t switch profiles")
     #expect(controller.bar.profileEnabled)
-    controller.showToast("Link copied")
+    controller.showLinkCopied()
     controller.reopenInProfile("Removed")
     #expect(controller.checkToastMessage == "Couldn’t switch profiles")
+    #expect(controller.checkToastIcon == nil)
     #expect(host.closeRequests == 0)
     #expect(controller.profileName == "Default")
 }

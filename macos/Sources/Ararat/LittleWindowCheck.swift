@@ -18,11 +18,13 @@ final class LittleWindowCheckState {
                         "handoff_no_reload", "window_closed", "menu_destination", "menu_handoff",
                         "profile_switch", "extension_fixture", "extension_row", "open_button",
                         "drag_post_permission", "drag_regions", "drag_points_inside_screen",
-                        "bar_gap_drag", "bar_address_drag", "copy_drag_keeps_frame"]
+                        "bar_gap_drag", "bar_address_drag", "copy_drag_keeps_frame",
+                        "copy_toast_geometry", "copy_toast_announcement"]
     static let screens = ["capture_bar", "capture_profile_menu", "capture_space_menu", "capture_command_bar",
                           "manage_extension_profile", "external_window_order", "external_window_key",
                           "click_cancelled_restore", "key_cancelled_restore",
-                          "external_after_click", "external_after_key", "click_activation", "in_app_window_order"]
+                          "external_after_click", "external_after_key", "click_activation", "in_app_window_order",
+                          "capture_copy_toast"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -486,9 +488,26 @@ extension Runtime {
             browserCheckPhase = check.dragIndex < LittleWindowCheckState.dragNames.count ? 28 : 30
         case 30:
             guard let controller = controller() else { wait("little window"); return }
+            var announcements: [String] = []
+            controller.checkToastAnnouncement = { announcements.append($0) }
             controller.bar.checkClickCopy()
+            controller.checkToastAnnouncement = nil
+            controller.popup.rootView.layoutSubtreeIfNeeded()
             check.mark("copy_link", NSPasteboard.general.string(forType: .string) == check.pageURL
                        && controller.checkToastVisible && controller.checkToastMessage == "Link copied")
+            let frame = controller.checkToastFrame
+            let card = controller.popup.card.frame
+            let icon = controller.checkToastIcon
+            let iconSize = icon.map { $0.alignmentRect(forFrame: $0.frame).size }
+            check.mark("copy_toast_geometry", frame.height == 40 && iconSize == NSSize(width: 14, height: 14)
+                       && card.contains(frame) && abs(card.midX - frame.midX) < 1 && abs(frame.minY - card.minY - 16) < 1)
+            check.mark("copy_toast_announcement", announcements == ["Link copied"] && icon?.isAccessibilityHidden() == true)
+            if screen {
+                let popup = controller.window
+                popup?.displayIfNeeded()
+                CATransaction.flush()
+                check.mark("capture_copy_toast", capture(popup, "copy-toast"))
+            }
             controller.bar.checkClickExtensions()
             browserCheckPhase = 9
         case 9:
