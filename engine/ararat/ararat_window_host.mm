@@ -2384,6 +2384,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL remote_before_unload_;
   BOOL hidden_before_unload_;
   BOOL closing_all_;
+  BOOL browsers_only_confirmed_;
   BOOL closing_window_;
   BOOL handoff_ready_;
   BOOL switching_for_close_;
@@ -2394,6 +2395,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL cookie_isolated_;
   NSMutableArray<NSNumber*>* check_closing_events_;
   base::CallbackListSubscription closing_all_subscription_;
+  base::CallbackListSubscription browsers_only_subscription_;
   ARPagePositionView* page_position_view_;
   NSView* devtools_view_;
   ARDevToolsClipView* devtools_clip_;
@@ -2787,6 +2789,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
               [strong_host.delegate windowHostWillBeginClosing:strong_host];
           }
           if (!closing && was_closing) {
+            strong_host->browsers_only_confirmed_ = NO;
             if (strong_host->closing_window_)
               strong_host->core_->OnCloseCancelled();
             else {
@@ -2794,6 +2797,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
               [strong_host emitCause:@"Engine"];
             }
           }
+        }));
+    browsers_only_subscription_ = chrome::AddAraratBrowsersOnlyConfirmedCallback(
+        base::BindRepeating(^{
+          ARWindowHost* strong_host = host;
+          if (!strong_host || !strong_host->closing_all_) return;
+          strong_host->browsers_only_confirmed_ = YES;
+          [strong_host finishBrowsersOnlyCloseIfEmpty];
         }));
   }
   return self;
@@ -4198,6 +4208,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
 }
 
+- (void)finishBrowsersOnlyCloseIfEmpty {
+  if (!browsers_only_confirmed_ || !core_->windows().empty() || core_->popup() ||
+      core_->private_window() || core_->devtools() || self.isClosing) return;
+  browsers_only_confirmed_ = NO;
+  [self.delegate windowHostBrowsersOnlyClosed:self];
+}
+
 - (void)browserDestroyed:(BrowserWindowInterface*)browser {
   if (strip_observers_.erase(browser)) {
     if (browser_ == browser) { browser_ = nullptr; [self updateDownloads]; }
@@ -4219,6 +4236,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     }
     empty_reported_ = NO;
   }
+  [self finishBrowsersOnlyCloseIfEmpty];
   if (pending_opens_.count) {
     __weak ARWindowHost* host = self;
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
