@@ -819,14 +819,27 @@ helpers and add errors to `browser.log`. The probe logs changes in modal
 and quit state there for up to 150 seconds. The runner waits up to 160
 seconds after the relaunch notice.
 
-The runner uses `log show` for build 1000's PID even on failure. Between
-`sparkle_vm will-relaunch` and `sparkle_vm cmd-q`, require one
-`appkit_terminate origin=quitAppleEvent`, Sparkle's confirmation bypass,
-`quit_termination_accepted` and `quit_appkit_cancelled`, in order.
-Swift records whether it still sees the Apple event as `apple` or `local`.
-Neither value identifies the sender. An initial AppKit origin of `other`
-or `menu` leaves attribution unresolved. Keep the guest free of other
-quit requests. Check the second decision inside the synthetic key dispatch.
+Leave the guest untouched during the check. The runner collects lifecycle
+logs for build 1000's PID even on failure. After `sparkle_vm will-relaunch`,
+the first request must log `appkit_terminate origin=other`, then
+`quit_confirmation origin=sparkle outcome=bypassed` and
+`quit_termination_accepted` exactly once, before the probe sends any input.
+Swift records `quit local sparkle` when it sees no quit Apple event and
+applies the Sparkle bypass. These records do not identify the sender.
+
+The probe checks the same tab's `liveId` and the need to fire page close
+events before restart and after each Stay. During the dialog that check
+can return false. The probe requires one enabled Return button and one enabled Esc
+button. It clicks Esc while Chromium
+is quitting and closing all windows. It requires `quit_appkit_cancelled`
+and recovery before sending Cmd+Q.
+
+During synthetic Cmd+Q dispatch, the probe watches the Quit menu item.
+For `cmd-q menu`, the Quit action must start and AppKit must log
+`appkit_terminate origin=menu` once. The probe infers `cmd-q chromium`
+from a synchronous quit callback without a Quit menu action or an
+AppKit termination record. A second `appkit_terminate origin=other`,
+missing, repeated or out-of-order events leave the result unknown.
 Read the result at the moment Ararat handles Cmd+Q.
 
 - `shown` means the fixture saw the quit panel and cancelled it.

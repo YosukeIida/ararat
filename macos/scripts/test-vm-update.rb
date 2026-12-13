@@ -37,14 +37,14 @@ Dir.mktmpdir do |feed|
 end
 
 require_relative "vm-update-stay"
-prefix = ["armed", "will-relaunch", "quit apple sparkle", "stay", "survived", "cmd-q"]
+prefix = ["armed", "will-relaunch", "quit local sparkle", "stay", "survived", "cmd-q", "cmd-q chromium"]
 shown = prefix + ["quit local user", "dispatched", "panel", "cancelled", "alive"]
 bypassed = prefix + ["quit local sparkle", "dispatched", "stay", "alive"]
 accepted = "quit_termination_accepted quit_armed=0 browsers=1 activation_policy=0 app_controller_keep_alive=1"
 cancelled = "quit_appkit_cancelled quit_armed=1 browsers=1 activation_policy=0 app_controller_keep_alive=1"
 bypass = "quit_confirmation origin=sparkle outcome=bypassed"
-request = ["sparkle_vm will-relaunch", "appkit_terminate origin=quitAppleEvent", bypass, accepted, cancelled,
-           "sparkle_vm cmd-q"]
+request = ["sparkle_vm will-relaunch", "appkit_terminate origin=other", bypass, accepted, cancelled,
+           "sparkle_vm cmd-q", "sparkle_vm cmd-q chromium"]
 panel = request + ["quit_confirmation origin=other outcome=deferred", "sparkle_vm dispatched",
                    "quit_confirmation origin=other outcome=cancelled", "sparkle_vm alive"]
 second = request + [bypass, accepted, "sparkle_vm dispatched", cancelled, "sparkle_vm alive"]
@@ -54,30 +54,36 @@ raise unless stay_result(shown.dup.insert(4, "cycle-finished ok"), panel) ==
 raise unless stay_result(shown.dup.insert(5, "cycle-finished Sparkle 7"), panel) ==
   "shown-after-cycle-end (cycle-finished Sparkle 7 before cmd-q)"
 raise unless stay_result(shown.dup.insert(6, "cycle-finished ok"), panel).start_with?("shown-after-cycle-end ")
-raise unless stay_result(bypassed.dup.insert(7, "cycle-finished ok"), second).start_with?("bypassed (")
+raise unless stay_result(bypassed.dup.insert(8, "cycle-finished ok"), second).start_with?("bypassed (")
 raise if stay_result(shown.dup.insert(4, "cycle-finished ok", "cycle-finished ok"), panel)
 raise if stay_result(shown.dup.insert(4, "cycle-finished unknown"), panel)
 raise unless stay_result(bypassed, second) == "bypassed"
 raise if stay_result(shown, second) || stay_result(bypassed, panel)
 [[shown, panel], [bypassed, second]].each do |events, log|
-  local = events.dup
-  local[2] = "quit local sparkle"
-  raise unless stay_result(local, log.map { |line| "Ararat[1053:1] [net.iodine2.ararat:lifecycle] #{line}" })
-  %w[other menu].each do |origin|
-    ambiguous = log.dup
-    ambiguous[1] = "appkit_terminate origin=#{origin}"
-    raise if stay_result(local, ambiguous) || stay_result(events, ambiguous)
-  end
-  raise if stay_result(local, log.dup.insert(6, log[1]))
-  [events, log].each_with_index do |sequence, side|
-    sequence.each_index do |index|
-      missing = sequence.dup
-      missing.delete_at(index)
-      duplicate = sequence.dup.insert(index, sequence[index])
-      [missing, duplicate, sequence.rotate].each do |bad|
-        pair = [events, log]
-        pair[side] = bad
-        raise if stay_result(*pair)
+  menu = events.map { |line| line.sub("cmd-q chromium", "cmd-q menu") }
+  via_menu = log.map { |line| line.sub("cmd-q chromium", "cmd-q menu") }.insert(6, "appkit_terminate origin=menu")
+  raise if stay_result(menu, log) || stay_result(events, via_menu)
+  raise if stay_result(events, log.dup.insert(6, via_menu[6]))
+  raise if stay_result(menu, via_menu.dup.tap { |lines| lines.delete_at(6) })
+  [[events, log], [menu, via_menu]].each do |steps, records|
+    raise unless stay_result(steps, records.map { |line| "Ararat[1050:1] [net.iodine2.ararat:lifecycle] #{line}" }) ==
+      (events == shown ? "shown" : "bypassed")
+    raise if stay_result(steps, records.dup.insert(6, log[1]))
+    raise if stay_result(steps, records.dup.tap { |lines| lines[6] = log[1] })
+    raise if stay_result(steps, records.dup.tap { |lines| lines[1] = via_menu[6] })
+    raise if stay_result(steps.dup.tap { |lines| lines[2] = "quit apple sparkle" }, records)
+    [steps, records].each_with_index do |sequence, side|
+      sequence.each_index do |index|
+        missing = sequence.dup
+        missing.delete_at(index)
+        duplicate = sequence.dup.insert(index, sequence[index])
+        swapped = sequence.dup
+        swapped[index], swapped[index - 1] = swapped[index - 1], swapped[index]
+        [missing, duplicate, swapped].each do |bad|
+          pair = [steps, records]
+          pair[side] = bad
+          raise if stay_result(*pair)
+        end
       end
     end
   end

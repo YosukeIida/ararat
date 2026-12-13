@@ -14,15 +14,33 @@ enum SparkleVM {
     static let stay = build == "1000" && FileManager.default.fileExists(atPath: root.appendingPathComponent("stay").path)
     @MainActor private static var events = ""
 
+    @MainActor private final class QuitDispatch: NSObject {
+        let item: NSMenuItem
+        var menu = false
+
+        init(_ item: NSMenuItem) { self.item = item }
+
+        @objc func willSend(_ notification: Notification) {
+            guard !menu, let sender = notification.userInfo?["MenuItem"] as? NSMenuItem,
+                  sender === item else { record("failed"); return }
+            menu = true
+        }
+    }
+
+    @MainActor private static var dispatch: QuitDispatch?
+
     @MainActor static func trace(_ event: String) {
         guard stay else { return }
         if event.hasPrefix("quit ") {
+            if let dispatch {
+                trace(dispatch.menu ? "cmd-q menu" : "cmd-q chromium")
+            }
             let expected = events.contains("cmd-q\n") ? 1 : 0
             if events.split(separator: "\n").filter({ $0.hasPrefix("quit ") }).count != expected {
                 record("failed")
             }
         }
-        if ["will-relaunch", "cmd-q", "dispatched", "alive"].contains(event) {
+        if ["will-relaunch", "cmd-q", "cmd-q menu", "cmd-q chromium", "dispatched", "alive"].contains(event) {
             lifecycleLog.notice("sparkle_vm \(event, privacy: .public)")
         }
         events += "\(event)\n"
@@ -48,7 +66,7 @@ enum SparkleVM {
             let ready = tabs.count == 1 && page != nil && host.activeItemId() == page?.itemId &&
                 page?.url == url && page?.isLoading == false && (page?.navigationCount ?? 0) > 0
             let armed = ready && page?.liveId == live && page?.checkHasBeforeUnload() == true
-            let state = "\(phase) ready=\(ready) armed=\(armed) modal=\(modal != nil) pending=\(runtime.quitConfirmation.isPending) trying=\(trying) closing=\(closing)"
+            let state = "\(phase) live=\(page?.liveId ?? "-") ready=\(ready) armed=\(armed) modal=\(modal != nil) pending=\(runtime.quitConfirmation.isPending) trying=\(trying) closing=\(closing)"
             if state != previous {
                 FileHandle.standardError.write(Data("\(state)\n".utf8))
                 previous = state
@@ -66,13 +84,13 @@ enum SparkleVM {
                 phase = .arming
                 return
             }
-            guard armed, !runtime.quitConfirmation.isPending else { return }
+            guard tab.liveId == live, !live.isEmpty, !runtime.quitConfirmation.isPending else { return }
             let idle = modal == nil && runtime.hasUsableHost && !trying
             switch phase {
             case .loading:
                 break
             case .arming:
-                guard idle else { return }
+                guard idle, armed else { return }
                 trace("armed")
                 phase = .installer
                 updates.restartToUpdate()
@@ -81,28 +99,43 @@ enum SparkleVM {
                     phase = .settled
                     return
                 }
-                guard trying, closing, let modal, modal !== host.window(), modal.isVisible,
+                let attempt: [Substring] = phase == .installer ? ["will-relaunch", "quit local sparkle"] : ["quit local sparkle", "dispatched"]
+                let steps = events.split(separator: "\n").filter { !$0.hasPrefix("cycle-finished ") }
+                guard steps.suffix(2).elementsEqual(attempt), trying, closing,
+                      let modal, modal !== host.window(), modal.isVisible,
                       let content = modal.contentView else { return }
                 func buttons(_ view: NSView) -> [NSButton] {
                     (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
                 }
-                let cancel = buttons(content).filter { $0.keyEquivalent == "\u{1b}" && $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
-                guard cancel.count == 1 else { return }
+                let actions = buttons(content).filter { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
+                let cancel = actions.filter { $0.keyEquivalent == "\u{1b}" }
+                guard cancel.count == 1, actions.filter({ $0.keyEquivalent == "\r" }).count == 1 else { return }
                 phase = phase == .installer ? .recovering : .settled
                 cancel[0].performClick(nil)
                 trace("stay")
             case .recovering:
-                guard idle else { return }
+                guard idle, armed else { return }
                 NSApp.activate()
                 host.window().makeKeyAndOrderFront(nil)
                 guard NSApp.isActive, host.window().isKeyWindow, host.window().isVisible,
                       adapter.session.queue.sync(execute: { adapter.session.store?.settings().warnBeforeQuitting }) == true
                 else { return }
+                guard let item = NSApp.mainMenu?.items.compactMap({ $0.submenu?.item(withTag: 34031) }).first,
+                      let menu = item.menu, item.action == #selector(NSApplication.terminate(_:)),
+                      item.keyEquivalent == "q", item.keyEquivalentModifierMask == .command else { return }
+                let observer = QuitDispatch(item)
+                dispatch = observer
+                NotificationCenter.default.addObserver(observer, selector: #selector(QuitDispatch.willSend),
+                                                       name: NSMenu.willSendActionNotification, object: menu)
+                defer {
+                    NotificationCenter.default.removeObserver(observer)
+                    dispatch = nil
+                }
                 trace("survived")
                 phase = .manual
                 runtime.sendQuitKey(host)
             case .settled:
-                guard idle else { return }
+                guard idle, armed else { return }
                 timer.invalidate()
                 trace("alive")
                 record("observed")

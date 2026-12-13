@@ -474,13 +474,22 @@ VMの停止時にヘルパーが終了し，`browser.log`にエラーが残る�
 検査版はモーダル表示と終了処理の状態変化を最長150秒間，同じログに記録する．
 ランナーは再起動予告から最長160秒間待つ．
 
-ランナーは失敗時も`log show`で1000のPIDの記録を取得する．
-`sparkle_vm will-relaunch`から`sparkle_vm cmd-q`までに，
-`appkit_terminate origin=quitAppleEvent`，Sparkleによる終了確認の省略，
-`quit_termination_accepted`，`quit_appkit_cancelled`が順に1回ずつ必要である．
-SwiftはApple eventが見えた場合に`apple`，見えなかった場合に`local`を記録する．
-どちらの値からも送信元は特定できない．最初のAppKitの記録が`other`か`menu`なら判定は未確定である．
-検査中はゲストに別の終了要求を送らない．2回目の終了判断は合成キーの送信中に確認する．
+検査中はゲストを操作しない．ランナーは失敗時も1000のPIDのログを取得する．
+検査版が操作を始める前に，`sparkle_vm will-relaunch`に続いて，最初の終了要求
+`appkit_terminate origin=other`，`quit_confirmation origin=sparkle outcome=bypassed`，
+`quit_termination_accepted`が順に1回ずつ必要である．Swiftは終了のApple eventが見えず，
+Sparkleの更新中として確認を省略したときに`quit local sparkle`を記録する．
+これらの記録から要求元を直接識別することはできない．
+
+検査版は再起動の要求前と「Stay」を押すたびに，同じタブの`liveId`と終了イベントの発火の要否を確認する．
+ダイアログの表示中は発火が不要と判定される場合がある．検査版はChromiumが終了処理で全ウインドウを
+閉じている間に，ReturnとEscに対応する有効なボタンが各1個あれば，Escのボタンを押す．
+`quit_appkit_cancelled`の記録とタブの復帰が合成⌘Qの前に必要である．
+
+検査版は合成⌘Qの送信中に終了メニューの操作を監視する．`cmd-q menu`では終了項目の実行通知と
+`appkit_terminate origin=menu`が1回ずつ必要である．終了項目の通知もAppKitの終了記録もなく，
+送信中に終了判断を呼び出した場合は，Chromium経由と推定して`cmd-q chromium`を記録する．
+`appkit_terminate origin=other`の再出現，記録の欠落，重複，順序違いがあれば判定できない．
 判定の基準はAraratが⌘Qによる終了要求を処理した時点である．
 
 - `shown`では終了確認が表示され，検査版が取り消した．
