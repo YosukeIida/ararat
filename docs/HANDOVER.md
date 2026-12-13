@@ -48,8 +48,7 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - `OnClosingAllBrowsers(false)` is a broadcast (multi-window); the quit-with-apps path never resets
   `closing_all_` (U10/U11).
 - Run `screen-fullscreen` to verify that the AppKit traffic lights appear in browser fullscreen and stay hidden in a normal window, including after resizing and after each fullscreen exit.
-- Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured);
-  a focused tile loses focus when the column count changes.
+- Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured).
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on
   hardware.
