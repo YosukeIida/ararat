@@ -302,8 +302,7 @@ public final class SettingsModel: ObservableObject {
         }
         return SettingsRegistry.pane(page: page).subtitle
     }
-    /// The pane says in plain words that the routing arrives with the engine.
-    static let airTrafficSubtitle = "Links other apps hand to Ararat follow these routes once the browser engine arrives."
+    static let airTrafficSubtitle = "Links other apps hand to Ararat follow these routes."
     /// The id the search result for the Air Traffic Control pane carries, and the id the pane's
     /// default destination card carries: a result scrolls to and fills the same row (§7).
     public static let airTrafficCardId = "air-traffic"
