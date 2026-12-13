@@ -52,8 +52,9 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - A failed click selection leaves the old split unreclaimed until the next key change.
 - The [Sparkle VM check](vm-checks.md#sparkle-preview-update-and-relaunch) passed on macOS 27.2.1 and 26.4
   guests with the valid and the invalid feed (2026-12-13).
-  The manual review checks (rebound and unbound Quit, Cmd+Q after a failed or
-  cancelled Sparkle install, logout and restart) were not run.
+  The [rebound and unbound Quit checks](vm-checks.md#quit-shortcuts-and-confirmation)
+  still need VM runs on both versions. Manual checks remain for physical keys,
+  Cmd+Q after a failed or cancelled Sparkle install, logout and restart.
 - Not run on the VM (owner checks by eye): system accent change for native focus rings, Glass over
   contrasting wallpapers, Increase Contrast, the brightest opaque dark Look and gradient Looks (unit
   tests cover the last two).

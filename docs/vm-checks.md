@@ -712,6 +712,38 @@ The JSON result names the installed Apple language pair or the fixture translato
 lists the screenshots, and reports whether the private URL marker appeared in
 the scratch Chromium profile or workspace database.
 
+## Quit shortcuts and confirmation
+
+In the unlocked guest console, set `app` to the regular test bundle's executable.
+Run one flag per fresh clone on macOS 27.2.1 and 26.4. Use a fresh temporary
+profile and database. The new binding stays in that database.
+Keep the browser in front. Use the US keyboard layout for the synthetic key events.
+
+```sh
+flag=--ararat-quit-confirm-check
+run=$(mktemp -d "$TMPDIR/ararat-quit.XXXXXX") || exit 1
+"$app" --ararat-screen=quit "$flag" --use-mock-keychain \
+  --user-data-dir="$run/profile" --ararat-db="$run/workspace.sqlite"
+```
+
+Require exit 0, `ok: true`, no failed conditions, three successful confirmation
+panels and `closing_after_offset: [true,true,false,true,true]`. The first case
+uses the default ⌘Q. For the other two, check `quit_binding`, `quit_steps` and
+`conditions.quit_binding`. The check reloads the saved shortcut and verifies
+the Quit menu item. ⌘Q must leave the browser open and must never confirm a panel.
+
+- `--ararat-quit-confirm-check=rebound` opens the panel with ⇧⌘K.
+  Look for `oldKey, repeatKey, shortcut, accepted` after the panel opens.
+- `--ararat-quit-confirm-check=unbound` opens the panel through the Quit menu item.
+  Look for `oldKey, enter, accepted` after the panel opens.
+
+Both cases cancel with Escape first, choose Stay at the page's beforeunload
+prompt after confirmation, then retry and leave. The checks use the shortcut
+recorder and synthetic key-down events. The browser receives one old ⌘Q before
+the first attempt. The check does not count renderer deliveries or send key-up
+events. Physical input, Cmd+Q after a failed or cancelled
+Sparkle install, logout and restart still need manual checks.
+
 ## Sparkle Preview update and relaunch
 
 Build the fixture on the host from the repository root. The script signs both

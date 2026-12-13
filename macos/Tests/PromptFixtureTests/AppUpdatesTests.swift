@@ -59,11 +59,19 @@ func sparkleRelaunchDelegateBypassesQuitConfirmationUntilTheCycleEnds() {
     }
 
     let delegate: any SPUUpdaterDelegate = updates
-    #expect(shouldAsk())
-    delegate.updaterWillRelaunchApplication?(controller.updater)
-    #expect(!shouldAsk())
-    delegate.updater?(controller.updater, didFinishUpdateCycleFor: .updates, error: nil)
-    #expect(shouldAsk())
+    for code: SUError? in [nil, .installationError, .installationCanceledError, .installationAuthorizeLaterError] {
+        let error = code.map { NSError(domain: SUSparkleErrorDomain, code: Int($0.rawValue)) }
+        #expect(shouldAsk())
+        delegate.updaterWillRelaunchApplication?(controller.updater)
+        #expect(!shouldAsk())
+        delegate.updater?(controller.updater, didFinishUpdateCycleFor: .updates, error: error)
+        #expect(shouldAsk())
+        if code == .installationError, let error {
+            #expect(updates.state == .failed(error.localizedDescription))
+        } else {
+            #expect(updates.state == .notChecked)
+        }
+    }
 }
 
 @Test @MainActor

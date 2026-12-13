@@ -387,6 +387,33 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 結果のJSONには、使用した翻訳器（導入済みのApple言語対または模擬翻訳器）、
 スクリーンショットのパス、プライベートページの識別子が一時プロファイルやワークスペースDBに残ったかを記録する。
 
+## Quitのショートカットと終了確認
+
+ロックを解除したゲストのコンソールで，通常の検査用バンドルの実行ファイルを`app`に指定する．
+macOS 27.2.1と26.4で，引数ごとに新しいクローンと一時プロファイル，DBを用意する．変更した割り当てはDBに残る．
+ブラウザを前面に置き，合成キー入力には米国配列を使う．
+
+```sh
+flag=--ararat-quit-confirm-check
+run=$(mktemp -d "$TMPDIR/ararat-quit.XXXXXX") || exit 1
+"$app" --ararat-screen=quit "$flag" --use-mock-keychain \
+  --user-data-dir="$run/profile" --ararat-db="$run/workspace.sqlite"
+```
+
+合格条件は終了コード0，`ok: true`，失敗した条件がないこと，終了確認パネルの検査が3回とも成功すること，
+`closing_after_offset: [true,true,false,true,true]`である．最初の検査は既定の⌘Qを使う．
+残りの2件では`quit_binding`，`quit_steps`，`conditions.quit_binding`も確認する．
+検査では保存した設定を読み直し，Quitメニューのキーと照合する．
+⌘Qを押しても終了確認が始まらず，パネル上で押しても終了が確定しないことを確認する．
+
+- `--ararat-quit-confirm-check=rebound`では⇧⌘Kでパネルを開く．確定時の記録は`oldKey, repeatKey, shortcut, accepted`である．
+- `--ararat-quit-confirm-check=unbound`ではメニューのQuitでパネルを開く．確定時の記録は`oldKey, enter, accepted`である．
+
+両方の検査で初回はEscで取り消す．次は終了を確定してページのbeforeunloadでStayを選び，再試行してLeaveを選ぶ．
+検査にはショートカットの記録機能と合成したkeyDownを使う．初回の終了操作の前にブラウザに旧⌘Qを1回送る．
+レンダラーでの受信回数は計測せず，keyUpは送らない．物理キーの操作，Sparkleのインストール失敗・取消後の⌘Q，
+ログアウトと再起動は手動で確認する．
+
 ## Sparkle による Preview の更新と再起動
 
 ホストのリポジトリ直下で検査用の Preview を作る．スクリプトは1000 と 1001 に
