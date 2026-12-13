@@ -733,6 +733,13 @@ panels. With the default ⌘Q, require `closing_after_offset` to equal
 and verifies the Quit menu item. ⌘Q must leave the browser open and must never
 confirm a panel.
 
+Check all three attempts in `quit_dispatches`, including the cancelled panel.
+Chromium briefly sets the Quit item's action to `cr_executeDummyCommand:` to
+flash the menu. Expect `flash, didSend, deferred` for this shortcut path.
+For a real `terminate:` action, expect `terminate` followed by one `didSend`
+and one `deferred` in either order. After Stay, the check restores the key
+window and updates the menu before retrying. On timeout, inspect `quit_state`.
+
 Read `quit_paths` in acceptance order, excluding the cancelled panel. Check
 each entry against the same process's lifecycle log. A Quit menu dispatch
 (`menu`) should have one `appkit_terminate origin=menu` immediately before

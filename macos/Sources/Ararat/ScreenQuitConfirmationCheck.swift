@@ -5,11 +5,29 @@ import AraratUI
 enum ScreenQuitPath: String {
     case chromium, menu
 
-    init?(step: ScreenQuitBinding.Step?, menuDispatch: Bool, origin: QuitConfirmation.Origin) {
-        guard origin == .other || origin == .menuKeyboard else { return nil }
-        switch (step, menuDispatch) {
-        case (.shortcut, false): self = .chromium
-        case (.shortcut, true), (.menu, true): self = .menu
+    enum Event: String {
+        case flash, terminate, didSend, deferred
+
+        init?(action: Selector?) {
+            switch action {
+            case #selector(NSApplication.terminate(_:)): self = .terminate
+            case NSSelectorFromString("cr_executeDummyCommand:"): self = .flash
+            default: return nil
+            }
+        }
+
+        init?(origin: QuitConfirmation.Origin) {
+            guard origin == .other || origin == .menuKeyboard else { return nil }
+            self = .deferred
+        }
+    }
+
+    init?(step: ScreenQuitBinding.Step, events: [Event]) {
+        switch (step, events) {
+        case (.shortcut, [.flash, .didSend, .deferred]): self = .chromium
+        case (.shortcut, [.terminate, .deferred, .didSend]), (.menu, [.terminate, .deferred, .didSend]),
+             (.shortcut, [.terminate, .didSend, .deferred]), (.menu, [.terminate, .didSend, .deferred]):
+            self = .menu
         default: return nil
         }
     }
@@ -68,8 +86,10 @@ final class ScreenQuitBindingCheck: NSObject {
     private(set) var steps: [Step] = []
     private(set) var paths: [ScreenQuitPath] = []
     private var openingItem: NSMenuItem?
-    private var menuDispatch = false
     private var pendingPath: ScreenQuitPath?
+    private var events: [ScreenQuitPath.Event] = []
+    private(set) var dispatches: [[String]] = []
+    private weak var hostWindow: NSWindow?
     var closingAfterAcceptance: [[Bool]] = []
     private var waitingForPanelKey = false
 
@@ -120,7 +140,7 @@ final class ScreenQuitBindingCheck: NSObject {
 
     func send(_ step: Step, to window: NSWindow) {
         guard NSApp.isActive, window.isKeyWindow, let event = keyEvent(step, window) else {
-            fail("Quit check has no active key window or event")
+            fail("Cannot send \(step.rawValue) \(state)")
         }
         steps.append(step)
         if NSApp.modalWindow === window {
@@ -131,38 +151,61 @@ final class ScreenQuitBindingCheck: NSObject {
         }
     }
 
-    @objc private func menuWillSend(_ notification: Notification) {
-        guard !menuDispatch, let item = notification.userInfo?["MenuItem"] as? NSMenuItem,
-              item === openingItem else { fail("Unexpected Quit menu dispatch") }
-        menuDispatch = true
+    var state: String {
+        let item = quitItem
+        return "binding=\(binding.rawValue) step=\(steps.last?.rawValue ?? "none") accepted=\(paths.count) " +
+            "active=\(NSApp.isActive) host=\(hostWindow?.windowNumber ?? -1) key=\(NSApp.keyWindow?.windowNumber ?? -1) " +
+            "isKey=\(hostWindow?.isKeyWindow == true) enabled=\(item?.isEnabled == true) " +
+            "equivalent=\(String(reflecting: item?.keyEquivalent)) action=\(String(describing: item?.action)) " +
+            "opening=\(openingItem != nil) pending=\(String(describing: pendingPath)) events=\(events.map(\.rawValue))"
     }
 
-    @objc private func menuDidSend(_ notification: Notification) {
-        fail("Menu dispatch ended without a Quit confirmation")
+    func ready(_ window: NSWindow) -> Bool {
+        hostWindow = window
+        guard NSApp.isActive, NSApp.modalWindow == nil else { return false }
+        if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+        guard window.isKeyWindow else { return false }
+        guard let menu = quitItem?.menu else { fail("Missing Quit menu \(state)") }
+        menu.update()
+        return window.isKeyWindow && quitItem?.isEnabled == true
+    }
+
+    @objc private func menuAction(_ notification: Notification) {
+        guard let item = notification.userInfo?["MenuItem"] as? NSMenuItem, item === openingItem else {
+            fail("Unexpected menu item at \(notification.name.rawValue) \(state)")
+        }
+        if notification.name == NSMenu.didSendActionNotification {
+            events.append(.didSend)
+        } else if let event = ScreenQuitPath.Event(action: item.action) {
+            events.append(event)
+        } else {
+            fail("Unexpected Quit action \(state)")
+        }
     }
 
     func deferred(origin: QuitConfirmation.Origin) {
-        guard let item = openingItem, item === quitItem,
-              let path = ScreenQuitPath(step: steps.last, menuDispatch: menuDispatch, origin: origin) else {
-            fail("Missing Quit dispatch")
+        guard let item = openingItem, item === quitItem, let event = ScreenQuitPath.Event(origin: origin) else {
+            fail("Unexpected Quit confirmation origin=\(origin) \(state)")
         }
-        NotificationCenter.default.removeObserver(self)
-        pendingPath = path
-        openingItem = nil
+        events.append(event)
     }
 
     func open(_ window: NSWindow) {
-        guard openingItem == nil, pendingPath == nil, let item = quitItem, let menu = item.menu,
-              item.action == #selector(NSApplication.terminate(_:)) else { fail("Quit menu item unavailable") }
+        guard openingItem == nil, pendingPath == nil else { fail("Overlapping Quit attempts \(state)") }
+        guard let item = quitItem, let menu = item.menu, item.action == #selector(NSApplication.terminate(_:)) else {
+            fail("Missing Quit item, menu or terminate action \(state)")
+        }
+        guard NSApp.isActive, window.isKeyWindow, item.isEnabled else { fail("Lost Quit readiness \(state)") }
         openingItem = item
-        menuDispatch = false
+        events = []
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(menuWillSend), name: NSMenu.willSendActionNotification, object: menu)
-        center.addObserver(self, selector: #selector(menuDidSend), name: NSMenu.didSendActionNotification, object: menu)
+        for name in [NSMenu.willSendActionNotification, NSMenu.didSendActionNotification] {
+            center.addObserver(self, selector: #selector(menuAction), name: name, object: menu)
+        }
         if binding == .rebound {
             send(.shortcut, to: window)
         } else {
-            guard window.isKeyWindow, item.isEnabled, item.keyEquivalent.isEmpty else { fail("Quit menu item unavailable") }
+            guard item.keyEquivalent.isEmpty else { fail("Unbound Quit has a shortcut \(state)") }
             steps.append(.menu)
             menu.performActionForItem(at: menu.index(of: item))
         }
@@ -173,10 +216,17 @@ final class ScreenQuitBindingCheck: NSObject {
     }
 
     func inspect(_ panel: NSPanel, cancel: Bool, ready: @escaping @MainActor () -> Bool) {
+        guard let step = steps.last, let path = ScreenQuitPath(step: step, events: events) else {
+            fail("Invalid Quit dispatch sequence \(state)")
+        }
+        NotificationCenter.default.removeObserver(self)
+        dispatches.append(events.map(\.rawValue))
+        pendingPath = path
+        openingItem = nil
         steps.append(.panel)
         var keys: [Step] = cancel ? [.escape] : binding == .rebound ? [.oldKey, .repeatKey, .shortcut] : [.oldKey, .enter]
         func advance() {
-            guard NSApp.modalWindow === panel, ready() else { fail("Quit advanced before confirmation") }
+            guard NSApp.modalWindow === panel, ready() else { fail("Quit advanced before confirmation \(state)") }
             if !waitingForPanelKey { send(keys.removeFirst(), to: panel) }
             if !keys.isEmpty {
                 let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
@@ -189,8 +239,8 @@ final class ScreenQuitBindingCheck: NSObject {
     }
 
     func completed(accepted: Bool) {
-        guard !waitingForPanelKey else { fail("Quit panel did not receive the key") }
-        guard let pendingPath else { fail("Quit confirmation has no entry point") }
+        guard !waitingForPanelKey else { fail("Quit panel did not receive the key \(state)") }
+        guard let pendingPath else { fail("Quit confirmation has no entry point \(state)") }
         if accepted { paths.append(pendingPath) }
         self.pendingPath = nil
         steps.append(accepted ? .accepted : .cancelled)

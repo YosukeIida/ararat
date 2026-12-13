@@ -11088,6 +11088,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if checksQuitConfirmation {
         guard hasUsableHost, NSApp.modalWindow == nil, host.checkClosingEvents().last?.boolValue == false else { return }
       }
+      if let quitBindingCheck, !quitBindingCheck.ready(host.window()) { return }
       screenClosingOffset = host.checkClosingEvents().count
       screenDialogs = 0
       if let quitBindingCheck {
@@ -11104,12 +11105,14 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
             !host.checkTryingToQuit(), screenQuitClosingEvents(host).isEmpty, host.tabs().count == 1 else {
         fail("Cmd+Q still initiated Quit")
       }
+      guard quitBindingCheck.ready(host.window()) else { return }
       quitPhase = 8
       sendQuitKey(host)
       return
     }
     if quitPhase == 8, mode == "screen-quit", let host {
       guard screenQuitCancelled, hasUsableHost, NSApp.modalWindow == nil else { return }
+      if let quitBindingCheck, !quitBindingCheck.ready(host.window()) { return }
       quitPhase = 3
       sendQuitKey(host)
       return
@@ -11179,6 +11182,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
                    "window_records_changed": windowRecordsChanged, "selected_matches_active": selectedMatches,
                    "during_diff": duringDiff, "cancel_diff": cancelDiff]
       if mode == "quit-cancel" { quitBefore = rows }
+      if let quitBindingCheck, !quitBindingCheck.ready(host.window()) { return }
       quitEvents = host.checkClosingEvents()
       quitPhase = 4
       if mode == "close" { host.expectCheckDialogs(2); container?.sidebarCloseButton?.performClick(nil) }
@@ -11343,11 +11347,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         result["quit_confirmation_cancelled"] = screenQuitCancelled
         result["quit_confirmation_panels"] = quitConfirmationChecks
         if let check = quitBindingCheck {
+          result["quit_dispatches"] = check.dispatches
           result["quit_paths"] = check.paths.map(\.rawValue)
           result["quit_binding"] = check.binding.rawValue
           result["quit_steps"] = check.steps.map(\.rawValue)
           result["closing_after_acceptance"] = check.closingAfterAcceptance
           if quitTimedOut, let host {
+            result["quit_state"] = check.state
             result["trying_to_quit"] = host.checkTryingToQuit()
             result["quit_pending"] = quitConfirmation.isPending
             result["stay_button_found"] = screenDialogButton(stay: true) != nil

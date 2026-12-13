@@ -1,3 +1,4 @@
+import AppKit
 import Testing
 @testable import Ararat
 
@@ -15,14 +16,39 @@ import Testing
     #expect(canAnswer(false, [true, true, true], [true, true, false, true, true], true))
 }
 
+@Test func quitDispatchRequiresKnownActionsAndOrigins() {
+    typealias Event = ScreenQuitPath.Event
+    #expect(Event(action: NSSelectorFromString("terminate:")) == .terminate)
+    #expect(Event(action: NSSelectorFromString("cr_executeDummyCommand:")) == .flash)
+    #expect(Event(action: NSSelectorFromString("hide:")) == nil)
+    #expect(Event(action: nil) == nil)
+    #expect(Event(origin: .other) == .deferred)
+    #expect(Event(origin: .menuKeyboard) == .deferred)
+    #expect(Event(origin: .quitAppleEvent) == nil)
+    #expect(Event(origin: .commandBar) == nil)
+}
+
 @Test func quitPathRequiresAnUnambiguousDispatch() {
-    #expect(ScreenQuitPath(step: .shortcut, menuDispatch: false, origin: .other) == .chromium)
-    #expect(ScreenQuitPath(step: .shortcut, menuDispatch: true, origin: .other) == .menu)
-    #expect(ScreenQuitPath(step: .menu, menuDispatch: true, origin: .other) == .menu)
-    #expect(ScreenQuitPath(step: .menu, menuDispatch: false, origin: .other) == nil)
-    #expect(ScreenQuitPath(step: .oldKey, menuDispatch: false, origin: .other) == nil)
-    #expect(ScreenQuitPath(step: .shortcut, menuDispatch: false, origin: .quitAppleEvent) == nil)
-    #expect(ScreenQuitPath(step: .shortcut, menuDispatch: true, origin: .commandBar) == nil)
+    let flash: [ScreenQuitPath.Event] = [.flash, .didSend, .deferred]
+    #expect(ScreenQuitPath(step: .shortcut, events: flash) == .chromium)
+    #expect(ScreenQuitPath(step: .menu, events: flash) == nil)
+    let sequences: [[ScreenQuitPath.Event]] = [[.terminate, .deferred, .didSend], [.terminate, .didSend, .deferred]]
+    for sequence in sequences {
+        #expect(ScreenQuitPath(step: .shortcut, events: sequence) == .menu)
+        #expect(ScreenQuitPath(step: .menu, events: sequence) == .menu)
+        #expect(ScreenQuitPath(step: .oldKey, events: sequence) == nil)
+        #expect(ScreenQuitPath(step: .shortcut, events: [.flash, .didSend] + sequence) == nil)
+    }
+    for sequence in sequences + [flash] {
+        for index in sequence.indices {
+            var missing = sequence
+            missing.remove(at: index)
+            var extra = sequence
+            extra.insert(sequence[index], at: index)
+            #expect(ScreenQuitPath(step: .shortcut, events: missing) == nil)
+            #expect(ScreenQuitPath(step: .shortcut, events: extra) == nil)
+        }
+    }
 }
 
 @Test func closingNotificationsMustMatchBothAcceptedRoutes() {

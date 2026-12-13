@@ -406,6 +406,13 @@ run=$(mktemp -d "$TMPDIR/ararat-quit.XXXXXX") || exit 1
 検査では保存した設定を読み直し，Quitメニューのキーと照合する．
 ⌘Qを押しても終了確認が始まらず，パネル上で押しても終了が確定しないことを確認する．
 
+`quit_dispatches`で取り消した試行を含む3回の記録を確認する．
+Chromiumはメニューを点滅させるため，Quit項目のactionを一時的に`cr_executeDummyCommand:`に変更する．
+この経路では`flash, didSend, deferred`の順に記録される．
+メニューから`terminate:`を実行すると，`terminate`に続いて`didSend`と`deferred`が順不同で1回ずつ記録される．
+検査はStayの後にブラウザをキーウィンドウに戻し，メニューを更新してから再試行する．
+時間切れの場合は`quit_state`を確認する．
+
 `quit_paths`には取り消した試行を除き，終了を承認した順に経路を記録する．
 各試行を同じプロセスのlifecycleログと照合する．メニュー経由（`menu`）では終了確認の
 `deferred`の直前に`appkit_terminate origin=menu`が1件あり，Chromium経由（`chromium`）では0件である．
