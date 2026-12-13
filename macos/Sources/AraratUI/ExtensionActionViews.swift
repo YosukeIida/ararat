@@ -40,6 +40,27 @@ public final class ExtensionActionButton: NSButton {
 
     public var checkIconSize: NSSize { image?.size ?? .zero }
 
+    fileprivate var gridTile = false
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    public override func mouseEntered(with event: NSEvent) { hovered = true }
+    public override func mouseExited(with event: NSEvent) { hovered = false }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        if gridTile && isEnabled && (hovered || isHighlighted) {
+            let fill = SiteControlsContent.overlay(isHighlighted ? 0.14 : 0.07, appearance: effectiveAppearance)
+            NSGraphicsContext.current?.cgContext.setFillColor(fill)
+            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        }
+        super.draw(dirtyRect)
+        guard gridTile, item.pinned else { return }
+        let mark = NSRect(x: bounds.maxX - 14, y: isFlipped ? 0 : bounds.maxY - 14, width: 14, height: 14)
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(ovalIn: mark).fill()
+        let symbol = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
+        symbol?.withSymbolConfiguration(.init(paletteColors: [.white]))?.draw(in: mark.insetBy(dx: 2, dy: 2))
+    }
+
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateTileFill()
@@ -127,16 +148,16 @@ public final class ExtensionActionsStrip: NSView {
     }
 }
 
-/// The pinned actions when the URL field cannot keep them (the host would drop below 64 pt).
-/// Tiles are 32 pt tall with 16 pt icons on the favourites' column pitch; when they do not fit
-/// one line they wrap onto further 32 pt lines rather than dropping an action (D4: the
-/// site-controls grid that would hold the rest is not built yet).
 @MainActor
 public final class ExtensionActionsRow: NSView {
     public private(set) var items: [ExtensionActionItem] = []
     public var onOpen: ((ExtensionActionItem, ExtensionActionButton) -> Void)?
     public var onMenu: ((ExtensionActionItem, ExtensionActionButton) -> NSMenu?)?
     public var columns = 4
+    var siteGrid = false
+    private var columnCount: Int { siteGrid ? 5 : max(1, min(4, columns)) }
+    private var tileHeight: CGFloat { siteGrid ? 40 : 32 }
+    private var linePitch: CGFloat { siteGrid ? 48 : 32 }
     private var buttons: [String: ExtensionActionButton] = [:]
 
     public var checkLabelsComplete: Bool {
@@ -147,13 +168,10 @@ public final class ExtensionActionsRow: NSView {
     }
     public var checkFrames: [String: NSRect] { buttons.mapValues { convert($0.bounds, from: $0) } }
     public func checkButton(_ id: String) -> ExtensionActionButton? { buttons[id] }
-    /// Wraps onto further 32 pt lines rather than hiding actions that do not fit one line.
     public var checkRowHeight: CGFloat { requiredHeight }
     public var requiredHeight: CGFloat {
         guard !items.isEmpty else { return 0 }
-        let columns = max(1, min(4, self.columns))
-        let lines = (items.count + columns - 1) / columns
-        return 32 * CGFloat(lines)
+        return tileHeight + linePitch * CGFloat((items.count - 1) / columnCount)
     }
 
     public override var isFlipped: Bool { true }
@@ -167,7 +185,12 @@ public final class ExtensionActionsRow: NSView {
             if let button = buttons[item.id] {
                 button.update(item: item)
             } else {
-                let button = ExtensionActionButton(item: item, size: 32)
+                let button = ExtensionActionButton(item: item, size: tileHeight)
+                if siteGrid {
+                    button.gridTile = true
+                    button.addTrackingArea(NSTrackingArea(rect: .zero,
+                        options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow], owner: button))
+                }
                 button.wantsLayer = true
                 button.layer?.cornerRadius = 8
                 button.updateTileFill()
@@ -189,13 +212,14 @@ public final class ExtensionActionsRow: NSView {
     public override func layout() {
         super.layout()
         guard !items.isEmpty else { return }
-        let columns = max(1, min(4, self.columns))
-        let tile = (bounds.width + 8) / CGFloat(columns) - 8
+        let columns = columnCount
+        let tile = siteGrid ? tileHeight : (bounds.width + 8) / CGFloat(columns) - 8
+        let pitch = siteGrid ? (bounds.width - tile) / CGFloat(columns - 1) : tile + 8
         for (index, item) in items.enumerated() {
             guard let button = buttons[item.id] else { continue }
             let column = index % columns
             let line = index / columns
-            button.frame = NSRect(x: (tile + 8) * CGFloat(column), y: 32 * CGFloat(line), width: tile, height: 32)
+            button.frame = NSRect(x: pitch * CGFloat(column), y: linePitch * CGFloat(line), width: tile, height: tileHeight)
         }
     }
 

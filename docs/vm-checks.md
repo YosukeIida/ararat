@@ -654,6 +654,15 @@ suite. The guest uses `--ararat-screen=ext-actions` and
 `--load-extension=$X/windows,$X/urlfield-one,$X/urlfield-two` with
 `X=$HOME/fixtures/test_extensions` and a fresh profile.
 
+Check `conditions.capture_grid_popup` in `screen-ext-actions+png.out`.
+`details.grid-popup` gives the popup and capture rectangles in screen points
+(`popup_pt`, `capture_pt`). Both `contained` and `painted` must be true.
+The check samples the teal and purple halves at two heights in the PNG.
+Use `images.grid-popup` to identify the final capture and verify that
+“Ararat extension popup” is legible. In `images.site-controls-grid`, check
+that the connection label ends in an ellipsis and leaves 8 pt before
+“All Site Settings…”. The site controls check verifies the gap in `internal_footer`.
+
 In `screen-ext-actions+png.out`, verify that `conditions.capture_two_overflow`
 and `details.two-overflow.visible` are true. Match the UUID in
 `images.two-overflow` to the collected `ext-actions-two-overflow` PNG and
