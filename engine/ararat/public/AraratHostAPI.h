@@ -324,7 +324,8 @@ typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
 - (ARPeekRouting)windowHost:(id<ARWindowHostAPI>)host routePeekFromTab:(id<ARTabAPI>)tab
                 activation:(ARPeekActivation)activation crossSite:(BOOL)crossSite destination:(NSString*)destination;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host retainPeek:(id<ARPeekAPI>)peek source:(id<ARTabAPI>)source;
-- (void)windowHost:(id<ARWindowHostAPI>)host revealPictureInPictureTab:(id<ARTabAPI>)tab;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host revealTab:(id<ARTabAPI>)tab;
+- (void)windowHost:(id<ARWindowHostAPI>)host discardQuitTab:(id<ARTabAPI>)tab;
 - (void)peekStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)siteStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)mediaSessionsChangedForWindowHost:(id<ARWindowHostAPI>)host;

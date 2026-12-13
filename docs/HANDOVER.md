@@ -46,16 +46,15 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 
 ## Known loose ends
 
-- **Quit cancellation from a new tab** needs a separate product fix. On
-  macOS 27 and 26.4 at `3eadf7eb`, Continue Downloading after `chrome://quit`
-  left a selected quit row and raised the stored tab count from three to five.
-  A's active item matched the selection on 27 and was empty on 26.4. The
-  second added URL and its live binding were not captured. Check whether
-  ShowDownloads opened another tab. The intended behavior is to reuse the
-  new empty WebContents as for an NTP or about:blank, including the empty
-  URL case on Option+Return. Expect one Downloads tab selected in A and
-  no quit row. Compare both windows with the core in the
+- **Quit cancellation from a new tab** awaits a rebuilt engine and VM checks.
+  On macOS 27 and 26.4 at `376c690c`, Continue Downloading left two extra
+  tabs in A. The selected empty WebContents mapped to the saved `chrome://quit`
+  row. A separate tab showed Downloads. Apply `quit-downloads.patch` after
+  `quit-early-cancellation.patch`, refresh the manifest and rerun the
   [command check](vm-checks.md#run-three-isolated-cancellation-checks).
+  Verify that the new tab becomes Downloads or closes when a live Downloads
+  tab already exists. Check both windows, including B on a different space.
+  The existing tab must keep its owner and live ID. No quit row may remain.
 - The owner removed `~/chromium-build/src/out/Dev` and `~/chromium-build-next/src/out/Dev`
   to tidy the Spotlight index. If `out/Dev` is missing in `~/chromium-build`, run
   `gen --dev` and then `build --dev` before running `smoke --dev`.

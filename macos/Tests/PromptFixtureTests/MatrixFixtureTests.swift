@@ -2918,3 +2918,59 @@ func selectionReopensOnlyAfterBothCloseFlagsClear() {
     #expect(WindowCloseState(closing: true, closingAll: false) == .closingWindow)
     #expect(WindowCloseState(closing: false, closingAll: false) == .open)
 }
+
+@Test(arguments: [false, true]) @MainActor
+func waitForDownloadsKeepsTheLiveOwnerAndRevealsItsSpace(otherWindow: Bool) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let path = dir.appendingPathComponent("db").path
+    let first = try EngineAdapter(path: path, windowID: "A", card: NSView(), session: session)
+    let second = try EngineAdapter(path: path, windowID: "B", card: NSView(), session: session)
+    let (a, aHost) = matrixFake()
+    let (b, bHost) = matrixFake()
+    first.attach(aHost)
+    second.attach(bHost)
+    defer { first.shutdown(); second.shutdown() }
+    let owner = otherWindow ? second : first
+    let host = otherWindow ? bHost : aHost
+    let fake = otherWindow ? b : a
+    let window = owner.windowID
+    let (downloads, quit) = try session.queue.sync {
+        let store = try #require(session.store)
+        _ = try store.createSpace(windowId: "A", name: "Home", spaceId: "default")
+        try store.showSpace(windowId: "A", spaceId: "default")
+        _ = try store.createSpace(windowId: window, name: "Downloads", spaceId: "downloads")
+        try store.showSpace(windowId: window, spaceId: "downloads")
+        let downloads = try #require(store.createTab(windowId: window, url: "chrome://downloads/").selectedId)
+        try store.showSpace(windowId: window, spaceId: "default")
+        let quit = try #require(store.createTab(windowId: "A", url: "chrome://quit").selectedId)
+        return (downloads, quit)
+    }
+    let page = MatrixFakeTab(item: downloads, live: "existing", profile: "Default", owner: fake)
+    page.url = "chrome://downloads/"
+    fake.entries.append(page)
+    let empty = MatrixFakeTab(item: quit, live: "empty", profile: "Default", owner: a)
+    empty.url = ""
+    a.entries.append(empty)
+    a.active = quit
+    first.windowHost(aHost, didReceiveTransaction: matrixTransaction(a, window: "A", epoch: 1, rev: 0, command: nil))
+    second.windowHost(bHost, didReceiveTransaction: matrixTransaction(b, window: "B", epoch: 1, rev: 1, command: nil))
+    try await matrixWait { session.queue.sync { session.store?.liveWindow(item: downloads) == window } }
+    owner.windowHostWillBeginClosing(host)
+    #expect(!owner.windowHost(host, revealTab: page as! any ARTabAPI))
+    owner.windowHostClosingAllCancelled(host)
+    #expect(owner.windowHost(host, revealTab: page as! any ARTabAPI))
+    first.windowHost(aHost, discardQuitTab: empty as! any ARTabAPI)
+    try await matrixWait { a.closed.count == 1 }
+    let snapshot = session.queue.sync { session.store!.snapshot(windowId: window) }
+    #expect(snapshot.shownSpaceId == "downloads")
+    #expect(snapshot.selectedId == downloads)
+    #expect(session.queue.sync { session.store?.liveTab(item: downloads) == "existing" })
+    #expect(session.queue.sync { session.store?.liveWindow(item: downloads) == window })
+    #expect(session.queue.sync { session.store?.liveTab(item: quit) == nil })
+    let records = try #require(checkRecords(path))
+    #expect(!records.contains { $0[0] == "item" && $0[1] == quit })
+    #expect(a.transferAttempts == 0 && b.transferAttempts == 0)
+}
