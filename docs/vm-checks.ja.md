@@ -309,6 +309,24 @@ C1の `inactive_pinned_split_click` には，ピン留めした分割の非ア�
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．
 この結果はチェックの合否に含めない．
 
+## 別プロファイルへのドロップ拒否
+
+macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
+初回は点が見えるように，行の下端から6pt上をつかみ，対象セルの上端から3pt下へ運ぶ．
+2回目と撮影を伴わない検査では，行とセルの中央を使う．
+
+`screen-dock+png.out`の`details.refused`に撮影直前の値が残る．
+合成入力の`point`（x，y）と対象セルの`frame`（x，y，幅，高さ）は，
+サイドバー左上を原点に右と下を正とするpt単位の座標である．
+`target`が`named`，`state`が`dot`，`inside`，`refused`，`not_allowed`がtrueで，
+実測した`alpha`と0.35の差が0.001未満であることを確かめる．
+最上位のセルとカーソルの値は検査終了時のものである．
+
+`conditions`の`capture_refused`，`refused`，`escape`，`drop_duration`，`drop_refused`が
+すべてtrueであることを確認する．`images.refused`の末尾の点を`images.cells`の同じ点と比べ，
+複製に隠れず見えるか，薄く見えるかを記録する．窓の撮影にはカーソルが写らず，
+記録した値から禁止バッジの外観は判断できない．`drop_duration`で確認できるのは設定時間だけである．
+
 ## Library の Downloads の行間隔とステータス
 
 VM の exit スイートで `screen-downloads+png` を実行する．ゲストでの引数は
