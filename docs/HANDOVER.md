@@ -94,7 +94,7 @@ See `~/.config/herdr-agent-team/ararat/reports/` for `localnetwork-builds.md`, `
   to tidy the Spotlight index. If `out/Dev` is missing in `~/chromium-build`, run
   `gen --dev` and then `build --dev` before running `smoke --dev`.
 - `macos/Generated/` is a stale leftover (gitignored); delete when allowed.
-- Swift Testing: a test that dispatches an NSEvent (`NSApp.sendEvent`, `window.sendEvent`) can end the whole test run with exit 0 and no failure; pin event-dependent rules as pure helpers and cover the real click in a VM check.
+- Swift Testing: a test that dispatches an NSEvent (`NSApp.sendEvent`, `window.sendEvent`) can end the whole test run with exit 0 and no failure. Pin event-dependent rules as pure helpers and cover the real click in a VM check. Use the serial test script to detect incomplete runs ([README](../README.md#development), [日本語](../README.ja.md#開発)).
 - Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`.
 - U10/U11: the [quit cancellation checks](vm-checks.md#quit-cancellation) passed on macOS 27.2.1
   and 26.4 guests at `8905eeda` (2026-12-13), except for a new tab opened with `chrome://quit`.

@@ -306,6 +306,8 @@ v1で同期するのはspace，ピン留めした行，お気に入り，フォ�
 
 ## 11. テストと計測
 
+- Swift が成功を返しても途中終了を検出できるように，`macos/scripts/test-swift.rb` で [Swift の全テストを直列に実行する](../README.ja.md#開発)．
+
 - Chrome Web Store．テスト用ゲストにはuvが無いため，ホストで`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . webstore-fixture`を実行する（[VMチェック](vm-checks.ja.md#チェックの実行)）．ランナーは，ホストのuvが管理するPython 3.12（`uv python find --managed-python --no-project 3.12`）と，`site-packages`を除いたその`lib/`をステージにコピーする．ゲストはそのコピーで`python3.12 -I -S webstore-check.py fixture /path/to/Ararat.app --fixture-dir /path/to/webstore-fixture`を実行する．ゲストで手作業で実行するときも，同じ方法でPythonを置く．fixtureはGitの管理外に置く．実運用の発行者による署名，再起動後の破損検知と無効化，自動更新確認が発生しないことを検証する．署名付きfixtureをプロファイルAにインストールした後，プロファイルBで権限ダイアログを開いたままSettingsを閉じ，2回目はダイアログでキャンセルし，3回目は承認する．Bに1件だけインストールされ，Aのインストールとピン留めが保持されることを検証する．接続可能なホストでは同じスクリプトに`live /path/to/Ararat.app`を渡し，ストアの商品ページで追加ボタンを押す．どちらの検査でも一時ユーザーデータディレクトリ，一時ワークスペース，mock Keychainを使い，Settingsのボタンを押して更新を確認する．更新先，資格情報を省く設定，送信項目名を出力する．
 
 - コア: 誤っているとデータを失うか漏らすもの（merge、ツリーの不変条件、クラッシュ時の照合、インポート、ATC の照合、archive の規則）と、出荷済みのバグ（Ardia ledger 1.9）に対するユニットテスト。
