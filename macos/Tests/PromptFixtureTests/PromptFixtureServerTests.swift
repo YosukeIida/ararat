@@ -73,6 +73,14 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         return (try #require(response as? HTTPURLResponse), String(decoding: data, as: UTF8.self))
     }
 
+    for (path, name) in [("/zip-download", "regular-check.zip"), ("/private-zip-download", "private-check.zip")] {
+        let url = try #require(URL(string: "http://127.0.0.1:\(port)\(path)"))
+        let (data, reply) = try await session.data(from: url)
+        #expect(reply.suggestedFilename == name)
+        #expect(reply.mimeType == "application/zip")
+        #expect(data == PromptFixtureServer.readmeZip)
+    }
+
     for (path, marker) in [
         ("/permissions", "requestNotifications"),
         ("/dialogs", "runAlert"),

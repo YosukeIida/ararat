@@ -545,6 +545,33 @@ On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
 
+## Download quarantine
+
+In the guest console, set `app` to the test bundle's executable path.
+Use a fresh directory for each run.
+
+```sh
+run=$(mktemp -d "$TMPDIR/ararat-downloads.XXXXXX") || exit 1
+"$app" --ararat-check=private-downloads --use-mock-keychain \
+  --user-data-dir="$run/profile" --ararat-db="$run/workspace.sqlite"
+```
+
+The loopback server serves a text file and a ZIP containing only `readme.txt`
+to both regular and private windows. The check reads the saved files without
+opening the archive. Require `ok: true` and an empty `failed_conditions`.
+Under `conditions`, all four keys ending in `_quarantine` must be true.
+Each requires a nonempty `com.apple.quarantine` attribute.
+For a failed attribute lookup, `quarantine_errno` gives the system error number.
+The archive names are `regular-check.zip` and `private-check.zip`.
+The check excludes disk images and executable files.
+
+All four conditions ending in `_where_froms` must also be true.
+Check `where_froms` for details about `com.apple.metadata:kMDItemWhereFroms`.
+For `regular_txt` and `regular_zip`, require `status: present` and `source_matches: true`.
+The first entry in `urls` must match the requested URL. The second entry, if present, is the referrer.
+For `private_txt` and `private_zip`, require `status: absent` (`ENOATTR` only).
+A missing observation, `read_error`, or `invalid_plist` fails the check.
+
 ## Profile deletion
 
 Apply the profile deletion runner patch to the design scripts. Run
