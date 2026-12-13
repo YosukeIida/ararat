@@ -30,10 +30,11 @@ LIST_INSET=dimension("DownloadsPageView","contentInset")
 FADE=dimension("URLFieldButton","fadeLength")
 PROMPT=340
 RESERVE=64
-PIN=32
+GRID_TILE,PIN=map(int,re.search(
+    r"var tileHeight: CGFloat \{ siteGrid \? (\d+) : (\d+) \}",
+    (UI/"ExtensionActionViews.swift").read_text()).groups())
 assert f"dialog->set_fixed_width({PROMPT})" in (ROOT/"engine/ararat/ararat_permission_prompt.cc").read_text()
 assert f"actionsWidth >= {RESERVE}" in (UI/"SidebarView.swift").read_text()
-assert f"height: {PIN})" in (UI/"ExtensionActionViews.swift").read_text()
 assert MENU_RADIUS == MENU_INSET + OPTION_RADIUS
 download_source=(UI/"DownloadsPopover.swift").read_text()
 PROBLEM_DARK,PROBLEM_LIGHT,BORDER_DARK,BORDER_LIGHT=("#"+bytes(map(int,rgb)).hex() for rgb in re.findall(
@@ -484,7 +485,7 @@ def extension_grid(key):
     names=["Fern"] if key=="PrivatePanel" else ["Fern","Swell","Ridge","Sail","Day"]
     for i,name in enumerate(names):
         target=None if i else grid_actions[key]
-        style=center+"position:relative;width:40px;height:40px;border-radius:8px;background:var(--field);"
+        style=center+f"position:relative;width:{GRID_TILE}px;height:{GRID_TILE}px;border-radius:8px;background:var(--field);"
         image=badge((i+2)%5)
         if target in ("PinMenu","UnpinMenu"):
             name+=" (right-click)"
@@ -848,13 +849,13 @@ tokens["type"] += [("Permission title","17 pt semibold"),("Permission choice","1
                    ("Download name","12 pt medium"),("Download status","11 pt regular")]
 tokens["spacing"] += [
     (ACTION,"Transfer action"),(SYMBOL,"Transfer symbol"),(BAR,"Progress bar"),(REFUSAL,"Refusal dot"),
-    (FADE,"Host fade"),(PAGE_BUTTON,"Page button"),(RESERVE,"Minimum host"),(PIN,"Pin row"),
+    (FADE,"Host fade"),(PAGE_BUTTON,"Page button"),(RESERVE,"Minimum host"),(PIN,"Pin row"),(GRID_TILE,"Extension grid tile"),
     (PANEL,"Site controls width"),(INSET,"Site inset"),(CAPTURE,"Capture height"),
     (ACTION_GAP,"Capture gap"),(PROMPT,"Maximum permission width"),(DOWNLOAD,"Transfers width"),
     (TRANSFER,"Transfer row"),(COMPACT,"Compact threshold"),(HISTORY,"History pitch"),
     (metric("libraryButtonSize"),"Library button")]
 tokens["radius"] += [(ACTION_RADIUS,"Capture tile"),(MENU_RADIUS,"Action menu"),(OPTION_RADIUS,"Menu option")]
-m.set_tokens(intro="Ararat values from Swift, mock-values.json and the Chromium permission prompt. System colours, site content and the approved extension grid are examples.",**tokens)
+m.set_tokens(intro="Ararat values from Swift, mock-values.json and the Chromium permission prompt. System colours, site content and extension icons are examples.",**tokens)
 
 def parts(name,intro,states,draw,height):
     global state

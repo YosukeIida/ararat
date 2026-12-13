@@ -33,4 +33,4 @@
 
 ## Notes
 
-Story 1 tests FR-001–002 and SC-001. Story 2 tests FR-003–005 and SC-002. Story 3 tests FR-006–008 and SC-003. The owner resolved SQ-1 through SQ-7 on 2026-12-14. Story 1 covers Web Store guidance with and without an assigned shortcut and running an unpinned extension. Story 3 covers clearing marks across windows, private isolation and restored history. These are acceptance criteria for SQ-6 and SQ-7. The changes were unimplemented at `89872b77`.
+Story 1 tests FR-001–002 and SC-001. Story 2 tests FR-003–005 and SC-002. Story 3 tests FR-006–008 and SC-003. The owner resolved SQ-1 through SQ-7 on 2026-12-14. Story 1 covers Web Store guidance with and without an assigned shortcut and running an unpinned extension. Story 3 covers clearing marks across windows, private isolation and restored history. These are acceptance criteria for SQ-6 and SQ-7. Both are implemented in `b545ea99`.
