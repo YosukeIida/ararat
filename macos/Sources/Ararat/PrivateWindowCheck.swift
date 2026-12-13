@@ -5,7 +5,10 @@ import AraratUI
 
 @MainActor
 final class PrivateWindowCheckState {
+    static let siblingURL = "about:blank?private-sibling"
     static let names = [
+        "private_command_on_key", "private_command_today_once", "private_command_page_selected",
+        "private_link_target",
         "private_window", "private_one_space_today_only", "private_sidebar", "private_badge", "private_mask",
         "private_dark", "private_close_label", "private_selected_active", "private_second_shares",
         "private_sibling_rows", "private_sibling_selection", "private_cross_move_refused",
@@ -17,16 +20,24 @@ final class PrivateWindowCheckState {
         "private_rows_unchanged", "private_disk_recorded",
     ]
     var conditions: [String: Bool] = [:]
+    var details: [String: Any] = ["second_key_fallback": false]
     var images: [String: String] = [:]
     var waitName = ""
     var waitCount = 0
     var siblingSelectionAttempts = 0
+    var secondKeyObserver: NSObjectProtocol?
     var capturing = false
     var title = ""
     var closable = ""
     var db = ""
     var userDataDir = ""
     var diskBefore: [String: Any] = [:]
+
+    static func initialTabState(_ items: [String?]?) -> String {
+        guard let items, items.count <= 1 else { return "unknown" }
+        guard !items.isEmpty else { return "no_tab" }
+        return items[0] == nil ? "unassigned" : "adopted"
+    }
 
     func mark(_ name: String, _ value: Bool = true) {
         conditions[name] = value
@@ -45,7 +56,7 @@ final class PrivateWindowCheckState {
         ["check": "private-window",
          "conditions": Dictionary(uniqueKeysWithValues: Self.names.map { ($0, conditions[$0] == true) }),
          "failed_conditions": Self.names.filter { conditions[$0] != true },
-         "wait": waitName, "images": images,
+         "wait": waitName, "images": images, "details": details,
          "private_title": title, "private_db": db, "private_profile": userDataDir,
          "private_disk_before": diskBefore,
          "private_disk_command": "AraratHarness --private-disk --db \(db) --profile-dir \(userDataDir) --title \(title)"]
@@ -64,6 +75,33 @@ final class PrivateWindowCheckState {
 /// under the profile, History included, after a clean quit and after a SIGKILL.
 @MainActor
 extension Runtime {
+    private func privateSecondBecameKey(_ window: NSWindow) {
+        guard window.isKeyWindow,
+              let second = children.first(where: {
+                  $0.isPrivateWindow && $0.windowID != privateFirstWindowID && $0.host?.window() === window
+              }), let check = privateWindowCheck, let observer = check.secondKeyObserver else { return }
+        NotificationCenter.default.removeObserver(observer)
+        check.secondKeyObserver = nil
+        second.openCommandBar(.newTab)
+        guard let controller = second.commandPresenter?.controller else {
+            check.details["submission_error"] = "second private command bar did not open"
+            check.mark("private_command_on_key", false)
+            return
+        }
+        let commit = controller.onCommit
+        controller.onCommit = { [weak second] row, mode, forceNew in
+            commit(row, mode, forceNew)
+            let tabs = second?.host?.tabs() as? [any ARTabAPI]
+            check.details["initial_tab_at_dispatch"] = PrivateWindowCheckState.initialTabState(tabs?.map(\.itemId))
+        }
+        controller.update(query: PrivateWindowCheckState.siblingURL)
+        controller.commit(forceNewTab: false)
+        check.details["store_ready_at_submission"] = controller.storeReadyAtSubmission
+        let tabs = second.host?.tabs() as? [any ARTabAPI]
+        check.details["initial_tab_at_submission"] = PrivateWindowCheckState.initialTabState(tabs?.map(\.itemId))
+        check.mark("private_command_on_key")
+    }
+
     func privateWindowCheckTick(_ host: any ARWindowHostAPI, screen: Bool) {
         if privateWindowCheck == nil { privateWindowCheck = PrivateWindowCheckState() }
         guard let check = privateWindowCheck, !check.capturing else { return }
@@ -74,6 +112,14 @@ extension Runtime {
         func privateChildren() -> [Runtime] { children.filter { $0.isPrivateWindow && $0.host != nil } }
         func privateSnapshot(_ child: Runtime) -> WorkspaceSnapshot? {
             child.adapter?.session.queue.sync { child.adapter?.session.store?.snapshot(windowId: child.windowID) }
+        }
+        func selectedPage(_ child: Runtime, item: String, url: String) -> Bool {
+            guard child.snapshot.selectedId == item, child.sidebar?.selectedRowID == item,
+                  let host = child.host, host.activeItemId() == item,
+                  let tab = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == item }),
+                  tab.url == url, tab.navigationCount > 0, !tab.isLoading, !tab.crashed,
+                  let page = tab.view else { return false }
+            return page.window === host.window() && !page.isHiddenOrHasHiddenAncestor
         }
         func regularRowsUnchanged() -> Bool {
             guard let before = quitBefore else { wait("regular rows baseline missing"); return false }
@@ -236,9 +282,34 @@ extension Runtime {
             let profile = first.privateProfile ?? "Default"
             first.adapter?.openCommandURL("data:text/html,<title>\(check.title)</title>", expectedSpace: space, profile: profile)
             // Two private windows of one OTR profile share the workspace.
-            first.host?.checkCreateIncognito()
             browserCheckPhase = 3
+            check.secondKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil
+            ) { [weak self] notification in
+                guard let window = notification.object as? NSWindow else { return }
+                MainActor.assumeIsolated { self?.privateSecondBecameKey(window) }
+            }
+            first.host?.checkCreateIncognito()
+            fallthrough
         case 3:
+            if check.conditions["private_command_on_key"] == false {
+                finishBrowserCheck(ok: false, values: check.diagnostics())
+                return
+            }
+            guard check.conditions["private_command_on_key"] == true else {
+                let window = privateChildren().first(where: { $0.windowID != privateFirstWindowID })?.host?.window()
+                if check.secondKeyObserver != nil, let window, !CheckWindowWait.keyWindowReady(window.isKeyWindow) {
+                    check.details["second_key_fallback"] = true
+                    NSApp.activate(ignoringOtherApps: true)
+                    window.makeKeyAndOrderFront(nil)
+                }
+                check.wait("second private key notification and command bar submission",
+                           "observer=\(check.secondKeyObserver != nil) second_key=\(window?.isKeyWindow == true)")
+                return
+            }
+            guard check.details["initial_tab_at_dispatch"] != nil else {
+                wait("second private command bar dispatch"); return
+            }
             guard privateChildren().count == 2,
                   let first = privateChildren().first(where: { $0.windowID == privateFirstWindowID }),
                   let second = privateChildren().first(where: { $0 !== first }),
@@ -247,24 +318,29 @@ extension Runtime {
                   s1.spaces == s2.spaces,
                   s1.spaces.first?.today.map(\.id).contains(privateFirstItem) == true,
                   PrivateWorkspaces.liveCount == 2,
-                  let titleRow = s1.spaces.first?.today.first(where: { $0.title == check.title })?.id else {
+                  s1.spaces.first?.today.contains(where: { $0.title == check.title }) == true else {
                 wait("second private window shares rows"); return
             }
             check.mark("private_second_shares")
-            // A tab opened in window 2 must appear in window 1's rows (not the same store read twice).
-            let space = second.snapshot.shownSpaceId ?? "private"
-            second.adapter?.openCommandURL("about:blank?private-sibling", expectedSpace: space, profile: second.privateProfile ?? "Default")
             browserCheckPhase = 4
         case 4:
             guard privateChildren().count == 2,
                   let first = privateChildren().first(where: { $0.windowID == privateFirstWindowID }),
                   let second = privateChildren().first(where: { $0 !== first }),
                   let s1 = privateSnapshot(first), let s2 = privateSnapshot(second),
-                  let sibling = s2.spaces.first?.today.first(where: { $0.url == "about:blank?private-sibling" })?.id,
-                  s1.spaces.first?.today.map(\.id).contains(sibling) == true,
-                  let titleRow = s1.spaces.first?.today.first(where: { $0.title == check.title })?.id else {
+                  let matches = s2.spaces.first?.today.filter({ $0.url == PrivateWindowCheckState.siblingURL }),
+                  s1.spaces.first?.today.contains(where: { $0.title == check.title }) == true else {
                 wait("sibling tab in window 1"); return
             }
+            check.details["command_today_matches"] = matches.count
+            guard matches.count == 1, let sibling = matches.first?.id,
+                  s1.spaces.first?.today.contains(where: { $0.id == sibling }) == true, s2.selectedId == sibling,
+                  selectedPage(second, item: sibling, url: PrivateWindowCheckState.siblingURL) else {
+                check.wait("second private command page", "matches=\(matches.count) selected=\(s2.selectedId ?? "nil") sidebar=\(second.sidebar?.selectedRowID ?? "nil") active=\(second.host?.activeItemId() ?? "nil")")
+                return
+            }
+            check.mark("private_command_today_once")
+            check.mark("private_command_page_selected")
             check.mark("private_sibling_rows")
             if screen, !CheckWindowWait.keyWindowReady(first.host?.window().isKeyWindow == true) {
                 first.host?.window().makeKeyAndOrderFront(nil)
@@ -292,7 +368,7 @@ extension Runtime {
             guard let first = privateChildren().first(where: { $0.windowID == privateFirstWindowID }),
                   let second = privateChildren().first(where: { $0 !== first }),
                   let sibling = first.adapter?.session.queue.sync(execute: {
-                      first.adapter?.session.store?.snapshot(windowId: first.windowID).spaces.first?.today.first(where: { $0.url == "about:blank?private-sibling" })?.id
+                      first.adapter?.session.store?.snapshot(windowId: first.windowID).spaces.first?.today.first(where: { $0.url == PrivateWindowCheckState.siblingURL })?.id
                   }) else { wait("sibling row lookup"); return }
             let firstHasTab = (first.host?.tabs() as? [any ARTabAPI])?.contains(where: { $0.itemId == sibling }) == true
             let secondHasTab = (second.host?.tabs() as? [any ARTabAPI])?.contains(where: { $0.itemId == sibling }) == true
@@ -415,6 +491,25 @@ extension Runtime {
             guard privateChildren().isEmpty, PrivateWorkspaces.liveCount == 0 else { wait("private window closed by Clear"); return }
             guard regularRowsUnchanged() else { return }
             check.mark("private_last_tab_closes_window")
+            host.checkNavigateOffTheRecord()
+            browserCheckPhase = 27
+        case 27:
+            let target = "data:text/html,<title>ararat-otr-navigation</title>"
+            guard privateChildren().count == 1, let child = privateChildren().first,
+                  child.host?.isPrivateWindow() == true,
+                  let tabs = child.host?.tabs() as? [any ARTabAPI], tabs.count == 1,
+                  tabs[0].title == "ararat-otr-navigation",
+                  let snap = privateSnapshot(child), let today = snap.spaces.first?.today,
+                  today.count == 1, let row = today.first, row.url == target, snap.selectedId == row.id,
+                  selectedPage(child, item: row.id, url: target) else {
+                wait("private link opens with original target selected"); return
+            }
+            check.mark("private_link_target")
+            child.host?.close()
+            browserCheckPhase = 28
+        case 28:
+            guard privateChildren().isEmpty, PrivateWorkspaces.liveCount == 0 else { wait("private link window closed"); return }
+            guard regularRowsUnchanged() else { return }
             check.mark("private_rows_unchanged")
             let result = check.diagnostics()
             finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty &&

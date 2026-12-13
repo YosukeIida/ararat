@@ -3,6 +3,15 @@ import Testing
 @testable import Ararat
 
 @Test @MainActor
+func privateCommandTimingDistinguishesInitialTabAdoption() {
+    #expect(PrivateWindowCheckState.initialTabState([]) == "no_tab")
+    #expect(PrivateWindowCheckState.initialTabState([nil]) == "unassigned")
+    #expect(PrivateWindowCheckState.initialTabState(["initial"]) == "adopted")
+    #expect(PrivateWindowCheckState.initialTabState(nil) == "unknown")
+    #expect(PrivateWindowCheckState.initialTabState(["initial", nil]) == "unknown")
+}
+
+@Test @MainActor
 func commandBarActivationUsesAnExternalAppWithAnOnscreenNormalWindow() {
     let windows: [[String: Any]] = [
         [kCGWindowOwnerPID as String: 1 as pid_t, kCGWindowLayer as String: 0],

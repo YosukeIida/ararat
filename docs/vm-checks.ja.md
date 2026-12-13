@@ -149,6 +149,30 @@ ScreenCaptureKitは報告専用であり，タイミングの計測時は `--ara
 
 試験用のVMは，lume 0.10以降で動かす．`vm-unit.sh`は，すべてのクローンを`--audio-device null-output`で起動する．ゲストには音声の出力装置があり，アプリはそこへ再生できるが，音はホストに届かない．lumeの既定の，ホストにつないだ音声装置では，ゲストのChromiumの音声サービスが`OutputController::RecreateStream_Open`で1分以上止まった．このため音のある動画の再生位置が進まず，音声付きのPiPとメディアカードの検査は時間切れになった．`null-output`では，`RecreateStream_Open`の最長は74ミリ秒であった（2026-12-11）．BlackHoleは入れず，ゲストの既定の出力も変えない．
 
+## プライベートウィンドウの起動
+
+ゲストのコンソールで`--ararat-check=private-window`と`--ararat-screen=private-window`を別々に実行する．
+毎回`--use-mock-keychain`を指定し，`--user-data-dir`と`--ararat-db`に新しい一時パスを使う．
+`ok`が真で，`failed_conditions`が空であることを確認する．
+
+2枚目のプライベートウィンドウがキーになると，検査は初期タブの取り込みを待たずにコマンドバーで`about:blank?private-sibling`を確定する．
+`private_command_on_key`，`private_command_today_once`，`private_command_page_selected`を確認する．
+TodayにこのURLが1件だけあり，サイドバーの選択と表示中のページがその行と一致すればよい．
+検査が進まないときは，最後の`second private command page`のログにある`matches=`と`details.command_today_matches`を比べる．2以上なら行が重複している．
+
+両モードを数回実行し，`details`で確定操作直後の`initial_tab_at_submission`とコマンドバーの送信処理直後の`initial_tab_at_dispatch`を比べる．
+`store_ready_at_submission`が偽なら，コマンドバーは送信を保留し得る．送信時の記録がなければ，送信処理はまだ実行されていない．
+
+- `no_tab`はホストが返したタブが0件，`unassigned`は唯一のタブに項目IDがないことを示す．この検査ではどちらも取り込み前に当たる．
+- `adopted`は項目IDの割り当て後を示す．ホストを参照できない場合やタブが複数ある場合は`unknown`になる．
+- `second_key_fallback`は，検査側からキーウィンドウへの切り替えを要求したかを示す．
+
+合格しただけでは，取り込み前に送信したかは分からない．キー通知待ちで時間切れになったら，ログの`observer=`と`second_key=`を確認する．
+コマンドバーが開かなかった場合は`details.submission_error`に理由が残る．
+
+Clearで最後のプライベートウィンドウを閉じてから，Chromiumがリンクを新しいプライベートウィンドウで開く．
+`private_link_target`は，唯一のタブが元のURLとタイトル`ararat-otr-navigation`を保ち，Todayでその行が選択されていることを確認する．
+
 ## リンクPeek
 
 準備済みのゲストコンソールから，新規の一時パスを `--user-data-dir` と `--ararat-db` に指定し，
