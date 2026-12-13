@@ -184,6 +184,8 @@ Arc's private window has not been verified (ours).
 
 ### 6.2 Storage
 
+Use the [system-wide ERD](system-erd.md) as the source for SQLite tables and constraints in feature plans.
+
 SQLite (WAL) for the workspace, archive and the sync journal. Writes run off the main thread. Cra's JSON files cost about 30 ms per write of a 2,000-item archive on the main thread before it moved writes off-main (Cra ledger 16); SQLite gives the transactions 5.2 needs.
 
 LastSelected stays local. Sync v1 shares its activity time at minute resolution (§8.4).
