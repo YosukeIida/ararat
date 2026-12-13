@@ -6,7 +6,7 @@ import AraratUI
 @MainActor
 final class ToastsCheck {
   static let common = ["seed", "url_copy", "row_copy", "command_copy", "pasteboard", "replacement", "expiry", "geometry", "window_isolation", "failure_two_windows", "profile_isolation", "retry_clears", "dismiss", "dismiss_tracks", "dismiss_retry_silent", "new_failure", "toast_announcement", "banner_announcement", "clear_undo", "clear_undo_menu", "clear_replacement", "link_click_through", "clear_click_through", "undo_hit", "split_undo"]
-  static let screens = ["capture_toast", "capture_banner"]
+  static let screens = ["capture_toast", "capture_banner", "capture_banner_retrying", "capture_retry_success"]
   var conditions: [String: Bool] = [:]
   var images: [String: String] = [:]
   var capturing = false
@@ -19,6 +19,7 @@ final class ToastsCheck {
   var succeed = false
   var purgeAttempts = 0
   var retryAttempts = 0
+  var held: [(item: String, complete: (Bool) -> Void)] = []
   var firstID = ""
   var secondID = ""
   var failureProfile = ""
@@ -31,6 +32,12 @@ final class ToastsCheck {
   var clearOrder: [String] = []
   var clearSelected = ""
   var clearGeneration = 0
+  func retryingBoth(_ pending: [HistoryPurge]?) -> Bool {
+    guard let pending, pending.count == 2, held.count == 2 else { return false }
+    let items = Set(held.map(\.item))
+    return firstID != secondID && Set(pending.map(\.id)) == [firstID, secondID] &&
+      items.count == 2 && items == Set(pending.map(\.item))
+  }
   func mark(_ name: String, _ value: Bool = true) {
     conditions[name] = value
     FileHandle.standardError.write(Data("ararat-trace: toasts \(name)=\(value)\n".utf8))
@@ -68,12 +75,17 @@ extension Runtime {
     func capture(_ name: String) -> Bool {
       guard screen else { return true }
       check.capturing = true; defer { check.capturing = false }
+      window.displayIfNeeded()
+      CATransaction.flush()
       guard let path = promptScreenScreenshot(window, name: "toasts-\(name)", withoutShadow: true) else { return false }
       check.images[name] = path
       return true
     }
+    func pendingPurges() -> [HistoryPurge]? {
+      session.queue.sync { try? session.store?.pendingHistoryPurges() }
+    }
     func pending(_ id: String) -> Bool {
-      session.queue.sync { (try? session.store?.pendingHistoryPurges().contains { $0.id == id }) ?? false }
+      pendingPurges()?.contains { $0.id == id } ?? false
     }
     func createFailure(next: Int) {
       browserCheckPhase = 100
@@ -206,11 +218,30 @@ extension Runtime {
     case 12:
       guard sidebar.checkHistoryVisible, check.same?.sidebar?.checkHistoryVisible == true else { wait("new purge failure"); return }
       check.mark("new_failure"); check.succeed = true
-      sidebar.checkClickHistoryRetry(); browserCheckPhase = 13
+      if screen {
+        session.purgeHistory = { _, item, _, completion in check.held.append((item, completion)) }
+      }
+      sidebar.checkClickHistoryRetry(); browserCheckPhase = screen ? 121 : 13
+    case 121:
+      guard check.held.count >= 2 else { wait("both history retries submitted"); return }
+      guard check.retryingBoth(pendingPurges()), session.historyPurgeFailed(profile: check.failureProfile),
+            sidebar.checkHistoryVisible, check.same?.sidebar?.checkHistoryVisible == true else {
+        fail("expected both history retries pending with both banners visible"); return
+      }
+      check.mark("capture_banner_retrying", capture("banner-retrying"))
+      for retry in check.held { retry.complete(true) }
+      check.held.removeAll()
+      browserCheckPhase = 13
     case 13:
       guard !pending(check.firstID), !pending(check.secondID), !sidebar.checkHistoryVisible,
             check.same?.sidebar?.checkHistoryVisible == false else { wait("successful retry"); return }
       check.mark("retry_clears")
+      if screen {
+        guard pendingPurges()?.isEmpty == true, !session.historyPurgeFailed(profile: check.failureProfile) else {
+          fail("history retry success unconfirmed"); return
+        }
+        check.mark("capture_retry_success", capture("retry-success"))
+      }
       if let original = check.originalPurge { session.purgeHistory = original }
       workspace.createTab(url: "data:text/html,<title>undo one</title>") { result in
         guard case .success = result else { fail("create undo fixture"); return }

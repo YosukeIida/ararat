@@ -343,6 +343,21 @@ JSON のビュー階層と `details.two-overflow` を照合する．
 両タイルの高さは32 pt，幅は `expected_tile_width_pt`，間隔は8 pt で，幅と間隔の許容差は1 pt である．
 幅240 pt で URL 欄内に3件並ぶ状態は `images.three-actions` で別に確認する．
 
+## Historyの再試行中と成功後のバナー
+
+macOS 27と26.4のVMで
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . exit 'screen-toasts+png'`
+を実行する．ゲストの引数は`--ararat-screen=toasts`．検査では履歴の削除に失敗する状況を作り，
+「Try Again」を押した後に2件の完了通知を保留する．
+
+1. `toasts-banner-retrying`と`toasts-banner`のPNGと同名のJSONを比較する．
+   再試行中の撮影前に，2件とも削除待ちで，同じプロファイルの両ウィンドウに警告が残ることを検査する．
+   PNGには操作したウィンドウが写る．バナーには引き続き「Try Again」が表示される．
+2. `toasts-retry-success`でバナーが消えたことを確認する．検査では2件とも成功を返し，
+   削除待ちが0件になり，両ウィンドウでバナーが消えてから撮影する．
+3. `screen-toasts+png.out`で`failed_conditions`が空であることを確認する．
+   `conditions`の`capture_banner_retrying`，`retry_clears`，`capture_retry_success`はすべてtrueになる．
+
 ## Library の Downloads の行間隔とステータス
 
 VM の exit スイートで `screen-downloads+png` を実行する．ゲストでの引数は
