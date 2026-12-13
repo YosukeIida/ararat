@@ -69,6 +69,7 @@ import Testing
     let before = ["a": "about:blank"]
     let downloads = "chrome://downloads/"
     #expect(QuitEvidence.commandRows(before, ["a": "about:blank", "d": downloads]))
+    #expect(!QuitEvidence.commandRows(before, ["a": "about:blank?changed", "d": downloads]))
     #expect(!QuitEvidence.commandRows(before, before))
     #expect(!QuitEvidence.commandRows(before, ["a": "about:blank", "q": "chrome://quit/"]))
     #expect(!QuitEvidence.commandRows(before, ["a": "about:blank", "b": "about:blank"]))
@@ -138,6 +139,37 @@ import Testing
     #expect(QuitEvidence.binding(item: "q", live: "cmd-2", owner: "B", strips: strips) == "mismatch")
     #expect(QuitEvidence.binding(item: "q", live: "cmd-3", owner: "A", strips: strips) == "missing_native")
     #expect(QuitEvidence.binding(item: "q", live: "", owner: "", strips: strips) == "unmapped")
+}
+
+@Test func commandFollowsTheProvisionalQuitTabIntoDownloads() throws {
+    let core = ["q": ["category": "quit", "live": "cmd-1", "owner": "", "binding": "mismatch"]]
+    let tab = ["item": "q", "live": "cmd-1", "url": ""]
+    func modal(_ added: [String], selected: String = "q", window: String = "A",
+               live: String = "cmd-1") -> (item: String, live: String)? {
+        var rows = core
+        rows["q"]?["live"] = live
+        return QuitEvidence.modalQuit(added: added, selected: selected, core: rows, strips: [window: [tab]], window: "A")
+    }
+    let quit = try #require(modal(["q"]))
+    #expect(QuitEvidence.commandIssue(quit, selected: "q", live: "cmd-1") == nil)
+    #expect(QuitEvidence.commandIssue(nil, selected: "q", live: "cmd-1") == "missing modal quit tab")
+    #expect(QuitEvidence.commandIssue(quit, selected: "d", live: "cmd-1") == "command item changed")
+    #expect(QuitEvidence.commandIssue(quit, selected: "q", live: "chrome-2") == "command live changed")
+    #expect(modal([]) == nil)
+    #expect(modal(["q", "extra"]) == nil)
+    #expect(modal(["q"], selected: "a") == nil)
+    #expect(modal(["q"], window: "B") == nil)
+    #expect(modal(["q"], live: "") == nil)
+    #expect(modal(["q"], live: "other") == nil)
+}
+
+@Test(arguments: ["seed", "child"])
+func nonOwnerKeepsItsOrdinaryTab(_ item: String) {
+    #expect(QuitEvidence.ordinaryTab(item, selected: item, active: item, snapshot: item, space: "default"))
+    #expect(!QuitEvidence.ordinaryTab(item, selected: "quit", active: item, snapshot: item, space: "default"))
+    #expect(!QuitEvidence.ordinaryTab(item, selected: item, active: "quit", snapshot: item, space: "default"))
+    #expect(!QuitEvidence.ordinaryTab(item, selected: item, active: item, snapshot: "quit", space: "default"))
+    #expect(!QuitEvidence.ordinaryTab(item, selected: item, active: item, snapshot: item, space: "closing-downloads"))
 }
 
 @Test func commandRequiresTheSameSelectedDownloadsTabInA() {
@@ -222,4 +254,49 @@ import Testing
     #expect(issue("seed", "", hasLive: false, ownedByA: false) == "selection_changed_and_unowned_at_close")
     #expect(issue("child", "", hasLive: false, ownedByA: false) == "live_missing_in_A")
     #expect(issue("seed", "A", hasLive: true, ownedByA: false) == "owner_mismatch")
+}
+
+@Test func reuseKeepsTheSameLiveTabsAndLeavesDormantDownloadsUnloaded() {
+    let a = ["item": "a", "live": "1", "url": "about:blank", "category": "blank"]
+    let b = ["item": "b", "live": "2", "url": "about:blank?closing-b", "category": "child"]
+    let d = ["item": "d", "live": "3", "url": "chrome://downloads/", "category": "downloads"]
+    let dormant = ["item": "pin", "live": "4", "url": "chrome://downloads/", "category": "downloads"]
+    for window in ["A", "B"] {
+        let original = ["A": window == "A" ? [a, d] : [a], "B": window == "B" ? [b, d] : [b]]
+        func core(_ strips: [String: [[String: String]]]) -> [String: [String: String]] {
+            var rows = [String: [String: String]]()
+            for tab in [a, b, d, dormant] {
+                let id = tab["item"]!
+                let owner = strips.first { $0.value.contains { $0["item"] == id } }?.key ?? ""
+                let live = strips[owner]?.first { $0["item"] == id }?["live"] ?? ""
+                rows[id] = ["url": tab["url"]!, "category": tab["category"]!, "owner": owner, "live": live,
+                            "binding": QuitEvidence.binding(item: id, live: live, owner: owner, strips: strips)]
+            }
+            return rows
+        }
+        let expected = core(original)
+        func valid(_ strips: [String: [[String: String]]]) -> Bool {
+            QuitEvidence.reuseNative(strips, core: core(strips), expected: expected, item: "d", window: window)
+        }
+        #expect(valid(original))
+        #expect(!valid(["A": [a], "B": [b]]))
+        #expect(!valid(["A": [a, d], "B": [b, d]]))
+        #expect(!valid(["A": [a, dormant], "B": [b]]))
+        var moved = original
+        moved[window]!.removeLast()
+        moved[window == "A" ? "B" : "A"]!.append(d)
+        #expect(!valid(moved))
+        var replaced = original
+        replaced[window]![1]["live"] = "new"
+        #expect(!valid(replaced))
+        var changed = original
+        changed["A"]![0]["url"] = "about:blank?changed"
+        #expect(!valid(changed))
+        var orphan = original
+        orphan["A"]![0]["item"] = "unknown"
+        #expect(!valid(orphan))
+        var extra = original
+        extra["A"]!.append(a)
+        #expect(!valid(extra))
+    }
 }
