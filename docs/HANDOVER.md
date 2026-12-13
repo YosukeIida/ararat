@@ -46,6 +46,16 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 
 ## Known loose ends
 
+- **Quit cancellation from a new tab** needs a separate product fix. On
+  macOS 27 and 26.4 at `3eadf7eb`, Continue Downloading after `chrome://quit`
+  left a selected quit row and raised the stored tab count from three to five.
+  A's active item matched the selection on 27 and was empty on 26.4. The
+  second added URL and its live binding were not captured. Check whether
+  ShowDownloads opened another tab. The intended behavior is to reuse the
+  new empty WebContents as for an NTP or about:blank, including the empty
+  URL case on Option+Return. Expect one Downloads tab selected in A and
+  no quit row. Compare both windows with the core in the
+  [command check](vm-checks.md#run-three-isolated-cancellation-checks).
 - The owner removed `~/chromium-build/src/out/Dev` and `~/chromium-build-next/src/out/Dev`
   to tidy the Spotlight index. If `out/Dev` is missing in `~/chromium-build`, run
   `gen --dev` and then `build --dev` before running `smoke --dev`.
@@ -53,8 +63,11 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - Swift Testing: a test that dispatches an NSEvent (`NSApp.sendEvent`, `window.sendEvent`) can end the whole test run with exit 0 and no failure; pin event-dependent rules as pure helpers and cover the real click in a VM check.
 - The source of the earlier Local Network alert remains unknown. With fresh permission state on macOS 26.4, Ararat preview.8 (1063a8a9) showed no alert in six launches, and Chrome stable and Arc showed none on first launch.
 - Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`.
-- `OnClosingAllBrowsers(false)` is a broadcast (multi-window); the quit-with-apps path never resets
-  `closing_all_` (U10/U11).
+- U10/U11: the [quit cancellation checks](vm-checks.md#quit-cancellation) passed on macOS 27.2.1
+  and 26.4 guests at `8905eeda` (2026-12-13), except the new-tab `chrome://quit` case above.
+  A host ignores a broadcast cancellation unless it saw the start of a quit. Staying on a page
+  cancels quit even with an app window open. After a successful browsers-only close, a surviving
+  empty host can still have `closing_all_` set. Check whether such a host remains visible.
 - Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured).
 - Restoring an archived tab does not stamp the membership HLC; do it with the sync merge (phase 8).
 - Little Window shortcut: whether Carbon's exclusive answer covers another process is not verified on

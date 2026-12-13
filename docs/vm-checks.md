@@ -876,3 +876,174 @@ Collect the printed guest directory's logs before running
 `macos/scripts/vm-unit.sh stop "$unit"`. Repeat the second block with
 `mode=invalid`. Sparkle must reject the altered feed signature before requesting
 the ZIP. Build 1000 must remain installed.
+
+## Quit cancellation
+
+Use a disposable VM and two regular windows. Record each host's raw
+`checkClosingEvents()` after the starting offset, `checkTryingToQuit()` and
+`isClosingAll()`. The table uses T for true and F for false. Use one page
+with a beforeunload handler for the exact Stay sequences.
+
+| Entry | Cancel confirmation | Wait for downloads | Accept | Accept then Stay |
+| --- | --- | --- | --- | --- |
+| AppKit or command bar | empty | empty | T | TF |
+| Chromium AttemptUserExit | empty | TF | TT | TTF |
+| Chromium AttemptExit | no Swift prompt | TF | TT | TTF |
+
+Swift schedules the confirmation before `AttemptUserExitConfirmed` or before
+AppKit continues. Chromium's `AttemptExitInternal` sends the first T and calls
+the Mac platform code synchronously. The controller sends the second T only
+when it proceeds to close browsers. The platform passes the early notification
+to the controller directly. A wait returns NO even when the download profile
+has no browser and `g_ararat_reopen` prevents creating one. Only an outstanding
+early T needs an F here. A nested broadcast during the prompt supersedes it.
+The broadcast carries no request ID, so a concurrent individual close during
+a real quit still rolls back on quit cancellation.
+
+1. Run each case separately with the flags in the second column.
+   Check `closing_after_offset`
+   equals `[true, true, false, true, true]` for Stay then retry in the screen
+   checks. Each rejected confirmation must leave the offset unchanged.
+   Additional browsers may independently broadcast F during unload reset.
+
+   | Case | Check flags |
+   | --- | --- |
+   | `quit-cancel` | `--ararat-check=quit-cancel` |
+   | `quit-multiple` | `--ararat-check=quit-cancel --ararat-multiple-quit-check` |
+   | `close-multiple` | `--ararat-check=profiles --ararat-multiple-close-check` |
+   | `quit-split` | `--ararat-check=quit-cancel --ararat-split-close-check` |
+   | `screen-quit` | `--ararat-screen=quit` |
+   | `screen-quit-confirm` | `--ararat-screen=quit --ararat-quit-confirm-check` |
+
+2. Start a blocking download. Open `chrome://quit` as a new tab from the
+   command bar. Confirm the engine logged `origin=engineAttemptExit` before
+   treating this as an AttemptExit test. Also probe a Chromium IDC_EXIT
+   invocation and identify its actual entry from the confirmation log.
+   If the URL or command is unavailable, record that and exercise AttemptExit
+   through the engine's AraratQuit entry in a VM fixture.
+3. Choose Wait and verify `quit_downloads_cancelled`. Repeat with a download
+   from a profile whose last browser has closed, verifying the no-browser
+   branch in the debugger. Compare both cases with direct AppKit quit.
+   Repeat during the prompt and again after cancelling. A nested Chromium
+   request adds no events. A fresh retry gets its own sequence.
+4. After each cancellation both flags must be false in each window. Select
+   another tab in each, retry Quit from the command bar and cancel. Close
+   one window and verify handoff and removal of only that window's record.
+   Separately hold B's handoff, cancel A's individual close and release B.
+   B must finish closing. If both were closing for quit, Stay must restore both.
+5. With a visible eligible extension app window, check for
+   `quit_with_apps_close_browsers`. Test Stay and acceptance separately.
+   On acceptance record whether the process and any empty host survive,
+   then open a window, use it and retry quit after closing the app window.
+   Record unavailable entry points as unverified.
+
+### Run three isolated cancellation checks
+
+Use a disposable VM with an English desktop, jq, the login user's normal TMPDIR
+and a signed ~/Ararat.app built with the updated Swift and the same engine.
+Allow chrome://quit by policy. Run this in the logged-in GUI session without
+interacting with the windows. Collect result.out and stderr for each fresh
+profile and database under the printed directory.
+
+```bash
+set -eu
+app="$HOME/Ararat.app/Contents/MacOS/Ararat"
+run=$(mktemp -d "${TMPDIR%/}/closingall.XXXXXX")
+echo "$run"
+failed=0
+for mode in command recovery overlap; do
+  d="$run/$mode"
+  mkdir -p "$d/home"
+  CFFIXED_USER_HOME="$d/home" "$app" --ararat-screen=downloads \
+    --ararat-closing-all="$mode" --disable-features=SystemNotifications \
+    --use-mock-keychain --user-data-dir="$d/profile" --ararat-db="$d/workspace.sqlite" \
+    >"$d/result.out" 2>"$d/stderr" &
+  pid=$!
+  wait "$pid" || failed=1
+  jq -se --arg mode "$mode" --argjson pid "$pid" \
+    'length == 1 and (.[0] | .case == $mode and .pid == $pid and .ok == true and .exit == 0)' "$d/result.out" || failed=1
+done
+test "$failed" = 0
+```
+
+Each process must exit 0 and jq must print true. In command and recovery,
+A and B each start one loopback download in the same profile. Both remain
+paused and blocking after Continue Downloading. Expect [true,false] in
+wait_A.events and wait_B.events with trying_to_quit, closing_all and closing
+all false. The lifecycle array must show origin=engineAttemptExit followed by
+quit_downloads_cancelled from this PID between dispatch and cleanup. Missing
+logs fail the check. On success both downloads are cancelled before teardown.
+
+- `command` commits chrome://quit in the new-tab command bar. After Continue
+  Downloading, expect one additional chrome://downloads row, all original IDs
+  and zero quit rows. Both windows together must have exactly one Downloads
+  tab. A must select that item in storage and on screen. Every native tab
+  must match a stored item, live ID and owner. Reject empty URLs and quit
+  tabs. Existing unloaded rows need no live tab.
+  The current product can fail even when `quit_reached` is true.
+- `recovery` uses checkNavigate with current to call Chromium's Navigate. The
+  tab count and IDs must stay unchanged with zero quit rows. Both windows open
+  another tab and reselect the original, checking live and persisted selection.
+  Quit from the command bar adds appkit_terminate then quit_downloads_cancelled.
+  Both retry_A.events and retry_B.events must be empty. Closing B leaves only A
+  in kept_after.
+- `overlap` identifies A's beforeunload alert before starting B's close.
+  Cancel A while both are closing. Both see [false] and only B stays
+  closing with a distinct alert. Immediately before clicking Leave in B,
+  the fixture selects B's item in A's store. It requires `selection_result`
+  and both `transfer_before.selected` and `transfer_before.snapshot_selected`
+  to equal `source_item`. A must show the item's space and remain open,
+  and B must still own `source_live`. Leave in B must
+  transfer the same live tab (source_live equals transferred_live) to A and
+  leave only A's window record.
+
+The command check records actual URLs. Use only the isolated profiles above.
+Compare `tabs_baseline`, `tabs_modal` (before clicking), `tabs_immediate`,
+`tabs_1s` and `tabs_3s` by monotonic time `at`. The last two samples start
+one and three seconds after the click begins. Both require `continued_at > 0`.
+The last sample
+decides `tab_records_ok` and `native_ok`. Compare `added` and `removed` IDs,
+`core` by item and `native` by window, including URLs and categories. Check
+`native_only` for live IDs without a stored item. A `matched` binding checks
+identity only. Compare URLs separately. An `unmapped` row can be unloaded.
+Every core row must be `matched` or `unmapped` at `tabs_3s`. A `missing_native`
+or `mismatch` binding fails the check even on an original row.
+
+The check writes a unique `lifecycle_marker` immediately before the first quit action.
+Only events after that marker in log order count, including on retry. A missing marker fails the check.
+Compare `lifecycle_started` (UTC before the marker) with `lifecycle_entries` (all lifecycle
+timestamps and messages for this process before filtering). The latest read reports
+the total entry count in `lifecycle_entry_count` and the first entry's time in `lifecycle_first`.
+For missing logs inspect `lifecycle`, `lifecycle_missing`, `lifecycle_reads`,
+`lifecycle_reading` and `wait_answers` in the result, including watchdog failures.
+For overlap compare `transfer_before`, `transfer_at_close` and `transfer_after`.
+Once B closes, the check replays any pending key selection and records
+`transfer_after_replay` immediately. `a_has_live` checks
+the source item and live ID in A. `store_live_window` must equal A.
+Selection can return to A's original tab at close. If the transfer remains incomplete,
+`transfer_issue` reports `selection_changed_and_unowned_at_close` when A had changed
+selection and the item had no owner at close. Otherwise it reports `live_missing_in_A`
+or `owner_mismatch`. The field clears on success.
+
+Check `has_parent_A` and `has_parent_B` for each alert's parent or sheet parent.
+Match Leave and Cancel (Esc) to the parent window. For parentless alerts,
+identify A before starting B's close. The check tracks alert_A and alert_B
+separately even when B appears before Cancel in A (early_B).
+
+On failure, compare step and wait with the last `ararat-trace: closing-all`
+line in stderr. At ready, is_key, app_active and key_window describe focus.
+rows_nil indicates a failed read. If rows_nil is false, urls_nil indicates
+invalid item data. The check reactivates A until it becomes key.
+After startup the watchdog reports the latest step and attempts. If
+tick_started exceeds tick_finished (seconds since boot), the last tick
+had not returned when the watchdog took its snapshot.
+The same clock timestamps action_started, action_finished and watchdog_at.
+An action_started greater than action_finished means the operation named
+by action was still running. A nested operation temporarily replaces its
+caller in this record. Compare watchdog_at with tick_finished to see how
+long ago the last tick returned. Ticks can continue inside a modal loop.
+
+Holding the handoff itself, the no-browser g_ararat_reopen branch, nested quit,
+IDC_EXIT and extension app windows remain unverified. The existing Chromium
+test WaitForDownloadsCancelsOnlyAnAnnouncedQuit substitutes the shared NO
+result of both Wait paths.

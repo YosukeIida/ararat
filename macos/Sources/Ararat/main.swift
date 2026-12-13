@@ -1243,6 +1243,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   var downloadCloseConditions: [String: Bool] = [:]
   var regularDownloadCloseSample: (id: String, received: Int64, time: TimeInterval)?
   var downloadsCheck: DownloadsCheck?
+  var closingAllCheck: ClosingAllCheck?
   var toastsCheck: ToastsCheck?
   var splitFocusCheck: SplitFocusCheck?
   var splitCommandsCheck: SplitCommandsCheck?
@@ -1472,6 +1473,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
       if screenName == "space-name" { browserCheckMode = "screen-space-name" }
       if screenName == "errorpages" { browserCheckMode = "screen-errorpages" }
       if screenName == "downloads" { browserCheckMode = "screen-downloads" }
+      if screenName == "downloads", let option = arguments.first(where: { $0.hasPrefix("--ararat-closing-all=") }) {
+        closingAllCheck = ClosingAllCheck(String(option.dropFirst("--ararat-closing-all=".count)))
+      }
       if screenName == "toasts" { browserCheckMode = "screen-toasts" }
       if screenName == "private-window" { browserCheckMode = "screen-private-window" }
       if screenName == "split-focus" { browserCheckMode = "screen-split-focus" }
@@ -2126,6 +2130,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       browserCheckTimer?.invalidate()
       browserCheckTimer = timer
       RunLoop.main.add(timer, forMode: .common)
+      if closingAllCheck != nil { RunLoop.main.add(timer, forMode: .modalPanel) }
     } else if quitMode != nil {
       if quitMode == "screen-quit" {
         NSApp.activate(ignoringOtherApps: true)
@@ -2210,7 +2215,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           self?.windowPlacementObservers.removeAll()
           self?.container?.onPresentationChanged = nil
           self?.captureCheckState(host)
-          self?.adapter?.closeWindow(quitting: host.isClosingAll())
+          self?.adapter?.closeWindow(host)
         }
       }
       DispatchQueue.main.async { [weak self, weak weakHost] in
@@ -2722,8 +2727,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     FileHandle.standardError.write(Data("ararat-trace: commandbar \(text())\n".utf8))
   }
 
-  func performWorkspaceCommand(_ command: String, quitOrigin: QuitConfirmation.Origin = .menuKeyboard) {
-    guard host?.isClosing() != true, host?.isClosingAll() != true else { return }
+  func performWorkspaceCommand(_ command: String, quitOrigin: QuitConfirmation.Origin = .menuKeyboard,
+                               terminate: () -> Void = { NSApp.terminate(nil) }) {
+    guard WindowCloseState(host) == .open else { return }
     if peek.performWorkspaceCommand(command) { return }
     // A private workspace is one space with Today only: pins, folders, duplicates, space
     // switching and moves are not its operations (the core would refuse them).
@@ -2750,7 +2756,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let previousOrigin = owner.requestedQuitOrigin
       owner.requestedQuitOrigin = quitOrigin
       defer { owner.requestedQuitOrigin = previousOrigin }
-      NSApp.terminate(nil)
+      terminate()
     case "new_tab": openCommandBar(.newTab)
     case "new_space", "rename_space":
       if container?.sidebarState == "hidden" { container?.toggleSidebar() }
@@ -5012,6 +5018,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     if mode == "profiles" { profileCheckTick(host); return }
     if mode == "incognito" { incognitoCheckTick(host); return }
     if mode == "download-close" { downloadCloseCheckTick(host); return }
+    if let closingAllCheck { closingAllCheck.tick(self, host); return }
     if mode == "downloads" || mode == "screen-downloads" { downloadsCheckTick(host, screen: mode == "screen-downloads"); return }
     if mode == "toasts" || mode == "screen-toasts" { toastsCheckTick(host, screen: mode == "screen-toasts"); return }
     if mode == "private-window" || mode == "screen-private-window" { privateWindowCheckTick(host, screen: mode == "screen-private-window"); return }
@@ -10575,6 +10582,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     Launcher.startupWatchdog?.cancel()
     Launcher.browserCheckFinished = true
     var result = values.merging(focus) { earlier, _ in earlier }
+    if let closingAllCheck { result.merge(closingAllCheck.result) { _, new in new } }
     if !ok, browserCheckMode == "profiles", [503, 504].contains(browserCheckPhase),
        CommandLine.arguments.contains("--ararat-multiple-close-check"), let host {
       let state = host.checkProfileCloseState()
@@ -10760,7 +10768,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     result["ok"] = ok
     result["exit"] = ok ? 0 : 1
     if result["stock_browsers"] == nil { result["stock_browsers"] = host?.checkStockBrowsers() ?? browserCheckStock }
-    result["phase"] = browserCheckPhase
+    result["phase"] = closingAllCheck?.phase.rawValue ?? browserCheckPhase
     result["attempts"] = browserCheckAttempts
     result["style_mask"] = host?.window().styleMask.rawValue ?? browserCheckStyleMask
     let traceTeardown = browserCheckMode == "profiles" && CommandLine.arguments.contains {
@@ -10780,7 +10788,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       FileHandle.standardError.write(Data("ararat-teardown: result serialization failed\n".utf8))
     }
     // Why not AttemptExit on a failed check: armed fixtures can cancel quit after the result.
-    if !ok, CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") }) { exit(1) }
+    if !ok, closingAllCheck != nil || CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-check=") }) { exit(1) }
     if let symbol = dlsym(Launcher.handle, "AraratFinishSliceCheck") {
       if traceTeardown { FileHandle.standardError.write(Data("ararat-teardown: finish symbol found; calling\n".utf8)) }
       unsafeBitCast(symbol, to: (@convention(c) (Bool) -> Void).self)(ok)
@@ -11789,6 +11797,11 @@ if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--ararat-ch
     if name == "split-focus" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-focus check" }
     if name == "split-commands" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the split-commands check" }
     if name == "downloads" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the downloads check" }
+    if name == "downloads", let details = ClosingAllCheck.watchdogDetails() {
+      result.merge(details) { _, observed in observed }
+      result.removeValue(forKey: "phase_is_placeholder")
+      result.removeValue(forKey: "attempts_are_placeholder")
+    }
     if name == "header" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the header check" }
     if name == "urlfield" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the urlfield check" }
     if name == "site-controls" { result["failed_conditions"] = ["watchdog"]; result["wait"] = "main thread did not finish the site-controls check" }
