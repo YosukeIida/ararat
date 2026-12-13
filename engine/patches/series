@@ -95,3 +95,4 @@ ararat/page-translation-menu.patch
 ararat/bindings-generation-pool.patch
 ararat/web-accessibility.patch
 ararat/quit-early-cancellation.patch
+ararat/quit-downloads.patch
