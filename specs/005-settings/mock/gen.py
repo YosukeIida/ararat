@@ -1760,6 +1760,15 @@ for file in ("spec.md", "spec.ja.md"):
                 seen.add(target[1:])
                 pending.append(target[1:])
     assert seen == set(m.screens), set(m.screens) - seen
+m.question("SQ-1", "How should General show the default browser status?", screens=["General", "Default"], decision="Show “Ararat opens links from other apps” and Make Default. Once Ararat is the default, show that status in the subtitle and hide the button.")
+m.question("SQ-2", "How should the routing subtitle describe links from other apps?", screens=["Air"], decision="Use “Links other apps hand to Ararat follow these routes.”")
+m.question("SQ-3", "Should clearing site data require confirmation?", screens=["Site", "ConfirmSite"], decision="Keep Clear… and confirm before clearing. Cancel preserves the data.")
+m.question("SQ-4", "Where should space deletion mention favorites?", screens=["Space", "DeleteSpace"], decision="Mention favorites only in the confirmation. Archive favorites, pinned tabs and Today tabs.")
+m.question("SQ-5", "How should Back and Cancel handle password edits?", screens=["Detail", "Add", "DiscardEdited", "PasswordBack"], decision="Include details and Add in Settings history. Back returns to the list if unchanged. Prompt before discarding edits on Back or cancelling Add with input. Discard returns to the list. Keep Editing preserves the draft. Saving removes the editor from history. Back from the list leaves and locks Passwords.")
+m.question("SQ-6", "Which Sync details and controls should appear?", screens=["Sync", "Create", "Devices"], decision="Show relay origin, deployment generation and operator public key. Omit controls for choosing what syncs, changing servers or turning sync off.")
+m.question("SQ-7", "How should users install extensions from another profile?", screens=["EmptyExtensions", "Installing"], decision="Show an Install button under Installed in Other Profiles. Disable it during installation.")
+m.question("SQ-8", "How should the Passwords heading behave on scroll?", screens=["Passwords", "SavedScrolled"], decision="Use the shared 56 pt key icon and fade the heading as the page scrolls.")
+
 m.set_tokens(intro="Ararat settings and shared tokens from Swift and mock-values.json. Secondary text, button ink and native controls are offline samples.", **tokens)
 
 def sheet(title, intro, samples, keys, size=542):
@@ -1799,4 +1808,5 @@ notes = [
 ]
 for (title, grid), note in zip(flows, notes, strict=True):
     sheet(title, note, parts, [key for line in grid for key in line if key and key not in ("Page", "UpdatedPage")])
+
 m.build(flows, __file__)

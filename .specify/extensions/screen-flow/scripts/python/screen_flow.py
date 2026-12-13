@@ -19,9 +19,21 @@ INDEX_CSS = """body{margin:0;background:var(--canvas);color:var(--fg)}
 .sf-bar nav a[aria-current]{color:var(--fg);border-bottom-color:var(--accent)}
 .sf-page{padding:0 0 48px}
 .sf-tools{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;padding:20px 48px 0;font-size:13.5px;color:var(--muted)}
+.sf-finder{position:relative;width:min(270px,100%);z-index:8;color:var(--fg)}
+.sf-finder input{box-sizing:border-box;width:100%;padding:6px 10px;border-radius:6px;border:1px solid var(--muted);background:var(--canvas);color:inherit;font:inherit}
+.sf-finder input::placeholder{color:var(--muted);opacity:1}
+.sf-popup{position:absolute;top:calc(100% + 4px);left:0;width:min(380px,100vw - 96px);max-height:42vh;overflow:auto;overscroll-behavior:contain;background:var(--canvas);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 22px #0003;overflow-wrap:anywhere}
+.sf-popup a:not([hidden]),.sf-popup [role=status]:not([hidden]){display:block;padding:9px 12px;color:inherit;text-decoration:none;line-height:1.4}
+.sf-popup small{display:block;font-size:12px;color:var(--muted)}
+.sf-popup a:hover,.sf-popup [aria-selected=true]{background:color-mix(in srgb,var(--accent) 14%,var(--canvas))}
+.sf-popup [aria-selected=true]{box-shadow:inset 3px 0 var(--accent)}
+.sf-frame.sf-found{outline:5px solid var(--accent);outline-offset:7px}
 .sf-tools label{display:flex;gap:6px;align-items:center;color:var(--fg)}
+.sf-steps .sf-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sf-steps [role=status]{white-space:nowrap}
+.sf-steps:not([hidden]){display:flex;flex:1 1 440px;min-width:0;align-items:center;gap:6px;color:var(--fg);font-variant-numeric:tabular-nums}
 .sf-zoombar{display:flex;gap:4px}
-.sf-zoombar button{font:inherit;color:var(--fg);background:none;border:1px solid var(--border);border-radius:6px;padding:3px 10px;min-width:34px;cursor:pointer}
+.sf-steps button,.sf-zoombar button{font:inherit;color:var(--fg);background:none;border:1px solid var(--border);border-radius:6px;padding:3px 10px;min-width:34px;cursor:pointer}
 #sf-z100{min-width:62px;font-variant-numeric:tabular-nums}
 .sf-key{display:flex;gap:6px;align-items:center}
 .sf-key svg{margin-left:10px}
@@ -112,7 +124,13 @@ body:has(.sf-frame:target) .sf-wires{display:none}
 @media (max-width:1099px){.sf-dev{grid-template-columns:minmax(0,1fr);grid-template-areas:"canvas" "inspect" "layers"}
 .sf-layers,.sf-inspect{position:static;height:auto;border:0;border-top:1px solid var(--border)}
 .sf-inspect{position:sticky;bottom:0;top:auto;max-height:45vh;box-shadow:0 -8px 24px rgba(0,0,0,.25)}}
-@media (max-width:600px){.sf-bar,.sf-tools{padding-left:16px;padding-right:16px}.sf-mapwrap{margin:12px 16px 0}.sf-sheets{padding:24px 16px 0}}"""
+.sf-review{display:flex;flex-direction:column;height:calc(100dvh - var(--sf-top))}
+.sf-review .sf-mapwrap{flex:1;min-height:140px}
+@media (max-width:1024px),(max-height:600px){.sf-review .sf-hint{display:none}}
+@media (max-width:600px){
+.sf-finder{width:100%}
+.sf-popup{width:100%;box-sizing:border-box}
+.sf-bar,.sf-tools{padding-left:16px;padding-right:16px}.sf-mapwrap{margin:12px 16px 0}.sf-sheets{padding:24px 16px 0}}"""
 
 INDEX_JS = r"""(() => {
   const map = document.querySelector(".sf-map"), svg = map.querySelector(".sf-wires"), NS = "http://www.w3.org/2000/svg";
@@ -284,7 +302,7 @@ INDEX_JS = r"""(() => {
   pct.addEventListener("click", () => zoomCenter(1));
   document.getElementById("sf-zfit").addEventListener("click", fitAll);
   document.addEventListener("keydown", e => {
-    if (playing()) return;
+    if (playing() || e.target === search) return;
     if (e.key === "Escape" && pinned) return pin(null);
     if (!over && !wrap.contains(document.activeElement)) return;
     const ui = e.target.closest && e.target.closest("button, a, input, select, textarea");
@@ -309,6 +327,76 @@ INDEX_JS = r"""(() => {
   const pages = [...document.querySelectorAll(".sf-page")], tabs = [...document.querySelectorAll(".sf-bar nav a")];
   const dev = document.getElementById("sf-components");
   let showParts = () => {};
+  const search = document.querySelector(".sf-finder input"), popup = search.nextElementSibling;
+  const options = [...popup.querySelectorAll("[role=option]")];
+  let matches = [], active, highlighted, timer;
+  function choose(item) {
+    if (active) active.setAttribute("aria-selected", "false");
+    active = item;
+    if (item) {
+      item.setAttribute("aria-selected", "true");
+      search.setAttribute("aria-activedescendant", item.id);
+      if (item.offsetTop < popup.scrollTop) popup.scrollTop = item.offsetTop;
+      if (item.offsetTop + item.offsetHeight > popup.scrollTop + popup.clientHeight)
+        popup.scrollTop = item.offsetTop + item.offsetHeight - popup.clientHeight;
+    } else search.removeAttribute("aria-activedescendant");
+  }
+  function filter() {
+    const q = search.value.trim().toLowerCase();
+    const number = /^(?:sq-)?([0-9]+)$/.exec(q);
+    matches = options.filter(a => {
+      const id = a.querySelector("strong");
+      const match = id ? id.textContent.toLowerCase().startsWith(number ? "sq-" + number[1] : q)
+        : frames[a.dataset.screens].querySelector(".sf-pin").textContent.toLowerCase().includes(q);
+      a.hidden = !match;
+      return match;
+    });
+    popup.hidden = false;
+    popup.lastElementChild.hidden = !!matches.length;
+    search.setAttribute("aria-expanded", "true");
+    choose((number && matches.find(a => a.hash === "#sq-" + number[1])) || matches[0]);
+  }
+  function closeSearch() {
+    popup.hidden = true;
+    search.setAttribute("aria-expanded", "false");
+    choose(null);
+  }
+  search.addEventListener("focus", filter);
+  search.addEventListener("click", filter);
+  search.addEventListener("input", filter);
+  search.addEventListener("blur", closeSearch);
+  popup.addEventListener("mousedown", e => e.preventDefault());
+  popup.addEventListener("click", e => {
+    const a = e.target.closest("a");
+    if (!a) return;
+    e.preventDefault();
+    search.value = "";
+    search.blur();
+    if (location.hash === a.hash) route();
+    else location.hash = a.hash;
+  });
+  search.addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      search.value = "";
+      closeSearch();
+    } else if (e.key === "Enter" && active) {
+      e.preventDefault();
+      active.click();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (popup.hidden) return filter();
+      const i = matches.indexOf(active) + (e.key === "ArrowDown" ? 1 : -1);
+      if (matches.length) choose(matches[(i + matches.length) % matches.length]);
+    }
+  });
+  const steps = document.querySelector(".sf-steps");
+  const [position, summary, previous, next] = steps.children;
+  function fadeHighlight() {
+    clearTimeout(timer);
+    if (highlighted) timer = setTimeout(() => highlighted.classList.remove("sf-found"), 1600);
+  }
   function route() {
     const h = location.hash.slice(1), t = h && document.getElementById(h), page = (t && t.closest(".sf-page")) || pages[0], was = page.hidden;
     pages.forEach(p => { p.hidden = p !== page; });
@@ -316,6 +404,35 @@ INDEX_JS = r"""(() => {
     document.documentElement.style.setProperty("--sf-top", bar.offsetHeight + "px");
     if (page === flowsPage && (stale || was)) draw();
     if (page === dev) showParts();
+    const [, anchor, index] = /^(#sq-[0-9]+)(?:\/([1-9][0-9]*))?$/.exec(location.hash) || [];
+    const result = options.find(a => a.hash === (anchor || location.hash));
+    const targets = result ? result.dataset.screens.split(" ") : [];
+    const i = Number(index || 1) - 1;
+    wrap.parentElement.classList.toggle("sf-review", !!targets[i]);
+    steps.hidden = !anchor || !targets[i];
+    previous.hidden = next.hidden = targets.length < 2;
+    if (!steps.hidden) {
+      position.textContent = result.querySelector("strong").textContent + (next.hidden ? "" : " " + (i + 1) + "/" + targets.length);
+      summary.textContent = summary.title = (result.querySelector(".sf-decision") || result.querySelector(".sf-question")).textContent;
+      const jump = n => { location.hash = anchor + (n ? "/" + (n + 1) : ""); };
+      previous.onclick = () => jump((i + targets.length - 1) % targets.length);
+      next.onclick = () => jump((i + 1) % targets.length);
+    }
+    clearTimeout(timer);
+    if (highlighted) highlighted.classList.remove("sf-found");
+    if (targets[i]) {
+      pin(null);
+      highlighted = frames[targets[i]];
+      fitScreen(highlighted.id);
+      highlighted.classList.add("sf-found");
+      if (document.readyState === "complete") fadeHighlight();
+      if (!steps.hidden && !next.hidden && document.activeElement !== search && !steps.contains(document.activeElement))
+        next.focus({preventScroll:true});
+      window.scrollTo(0, 0);
+    } else if (page === flowsPage && !playing() && highlighted) {
+      highlighted = null;
+      fitAll();
+    }
     if (t && !t.classList.contains("sf-frame")) { if (t === page) window.scrollTo(0, 0); else t.scrollIntoView(); }
   }
   if (dev) {
@@ -572,9 +689,11 @@ INDEX_JS = r"""(() => {
   }
   window.addEventListener("resize", () => {
     document.documentElement.style.setProperty("--sf-top", bar.offsetHeight + "px");
-    if (fitted && !flowsPage.hidden) fitAll();
+    if (flowsPage.hidden || playing()) return;
+    if (fitted) fitAll();
+    else if (highlighted) fitScreen(highlighted.id);
   });
-  window.addEventListener("load", () => { draw(); if (dev && !dev.hidden) showParts(); });
+  window.addEventListener("load", () => { draw(); fadeHighlight(); if (dev && !dev.hidden) showParts(); });
   window.addEventListener("hashchange", route);
   route();
   draw();
@@ -606,6 +725,7 @@ class Mock:
         self.name, self.title, self.c, self.font, self.css, self.created = name, title, colors, font, css, created
         self.w, self.h = size
         self.pw = sheet_width
+        self.questions = {}
         self.screens = {}
         self.sheets = []
         self.ids = {"Main", "Tokens"}
@@ -621,6 +741,14 @@ class Mock:
             drawn = isinstance(l[1], str) and l[1].startswith("#")
             assert (drawn and (len(l) == 2 or (len(l) == 3 and l[2] == "back"))) or (l[1] is None and len(l) == 3), (id, l)
         self.screens[id] = (title, root, links)
+
+    def question(self, id, text, *, screens, decision=None):
+        assert re.fullmatch(r"SQ-[0-9]+", id) and id not in self.questions, f"invalid or duplicate question {id!r}"
+        assert isinstance(text, str) and text.strip(), f"{id}: missing question"
+        assert decision is None or isinstance(decision, str) and decision.strip(), f"{id}: missing decision"
+        assert isinstance(screens, list) and screens and all(isinstance(s, str) for s in screens), f"{id}: list screen ids"
+        assert len(set(screens)) == len(screens), f"{id}: repeated screen"
+        self.questions[id] = (text, screens.copy(), decision)
 
     def set_tokens(self, **tokens):
         assert tokens and set(tokens) <= TOKEN_KEYS, f"set_tokens takes {sorted(TOKEN_KEYS)}, not {sorted(set(tokens) - TOKEN_KEYS) or 'nothing'}"
@@ -654,6 +782,10 @@ class Mock:
         return sum(1 for _, _, ls in self.screens.values() for l in ls if not l[1])
 
     def _check(self, flows):
+        for id, (_, screens, _) in self.questions.items():
+            missing = set(screens) - self.screens.keys()
+            assert not missing, f"{id}: unknown screens {sorted(missing)}"
+            assert id.lower() not in self.ids, f"{id}: anchor already in use"
         drawn = {(s, t) for s, (_, root, _) in self.screens.items() for t in HREF.findall(root)}
         listed = {(s, l[1][1:]) for s, (_, _, ls) in self.screens.items() for l in ls if l[1]}
         assert drawn == listed, {"drawn, not in the table": sorted(drawn - listed), "in the table, not drawn": sorted(listed - drawn)}
@@ -700,6 +832,34 @@ class Mock:
                     out.setdefault(s, []).append({"to": l[1][1:], "label": l[0], "kind": kind})
         return json.dumps(out, ensure_ascii=False).replace("</", "<\\/")
 
+    def _finder(self, flows):
+        places = {n: f"{html.escape(title)} › {html.escape(self.screens[n][0])}"
+                  for title, grid in flows for row in grid for n in row if n}
+        options = []
+
+        def option(anchor, screens, label):
+            options.append(f'<a role="option" id="sf-option-{len(options)}" tabindex="-1" href="#{anchor}" data-screens="{" ".join(screens)}">{label}</a>')
+
+        for id, (text, screens, decision) in self.questions.items():
+            label = f'<strong>{id}</strong> <span class="sf-question">{html.escape(text)}</span>'
+            if decision:
+                label += f'<small class="sf-decision">Decided · {html.escape(decision)}</small>'
+            more = f" (+{len(screens) - 1})" if len(screens) > 1 else ""
+            option(id.lower(), screens, f'{label}<small>{places[screens[0]]}{more}</small>')
+        for screen, place in places.items():
+            option(f"sf-find/{screen}", [screen], place)
+        prompt = "Find a screen"
+        count = len(self.questions)
+        if count:
+            prompt = f"Screen or {next(iter(self.questions))} · {count} {'question' if count == 1 else 'questions'}"
+        return (f'<div class="sf-finder"><input type="search" role="combobox" aria-label="{prompt}" placeholder="{prompt}" '
+                'aria-controls="sf-results" aria-expanded="false" aria-autocomplete="list" autocomplete="off">'
+                '<div class="sf-popup" hidden><div role="listbox" id="sf-results" aria-label="Matches">'
+                + "".join(options) + '</div><div role="status" hidden>No matches</div></div></div>'
+                '<span class="sf-steps" hidden><span role="status"></span><span class="sf-summary"></span>'
+                '<button type="button" aria-label="Previous screen">←</button>'
+                '<button type="button" aria-label="Next screen">→</button></span>')
+
     def _index(self, flows, flow_root):
         c = self.c
         hexc = c["canvas"].lstrip("#")
@@ -721,7 +881,7 @@ class Mock:
         strips = "".join('<div class="sf-line">' + "".join(section(i) for i in line) + "</div>" for line in pack(sizes, 160))
         labels = "".join(f'<h2><button class="sf-flowname" type="button" data-flow="{i}" title="{html.escape(t)}">{t}</button></h2>' for i, (t, _) in enumerate(flows))
         nav = [("sf-flows", "Flows")] + [("sf-components", "Components")] * bool(self.sheets) + [("sf-tokens", "Tokens")] * bool(self.tokens)
-        tools = ('<div class="sf-tools"><label><input type="checkbox" id="sf-show" checked> Arrows</label>'
+        tools = (f'<div class="sf-tools">{self._finder(flows)}<label><input type="checkbox" id="sf-show" checked> Arrows</label>'
                  '<label><input type="checkbox" id="sf-back"> Back and close</label>'
                  '<span class="sf-zoombar"><button type="button" id="sf-zout" aria-label="Zoom out" title="Zoom out (Shift+-)">−</button>'
                  '<button type="button" id="sf-z100" title="Zoom to 100% (Shift+0)">100%</button>'
@@ -733,8 +893,8 @@ class Mock:
                  '<span class="sf-hint">Drag or scroll to move; pinch or ⌘/Ctrl + scroll to zoom. Shift+1 fits everything, Shift+2 the selected screen, Shift+0 is 100%. '
                  'Click a flow\'s name to zoom to it. Each arrow starts at the control you tap; a control that repeats on the screens of a flow shows its arrow on the first of them. Point at a screen to follow its arrows; click it to keep them, and click empty space or press Esc to let go. '
                  'Play opens a screen alone to tap through.</span></div>')
-        body = (f'<section class="sf-page" id="sf-flows">{tools}<div class="sf-mapwrap" tabindex="0" aria-label="Flow map"><div class="sf-map no-back">'
-                f'<svg class="sf-wires" aria-hidden="true"></svg>{strips}</div><div class="sf-labels">{labels}</div></div>'
+        body = (f'<section class="sf-page" id="sf-flows"><div>{tools}<div class="sf-mapwrap" tabindex="0" aria-label="Flow map"><div class="sf-map no-back">'
+                f'<svg class="sf-wires" aria-hidden="true"></svg>{strips}</div><div class="sf-labels">{labels}</div></div></div>'
                 f'<div class="sf-sheets"><div id="sf-taps">{flow_root}</div></div></section>')
         if self.sheets:
             body += ('<section class="sf-page" id="sf-components" hidden><div class="sf-dev">'

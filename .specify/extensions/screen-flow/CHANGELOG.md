@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- Register screen questions and decisions with `m.question`. On Flows, search by question number or screen title, then step through related screens. Links such as `#sq-9` zoom to a question on the map. Screen IDs still open Play.
+
 ## 0.3.0
 
 - Stage 1 runs before `/speckit-plan`, from spec.md, and again after it. The Screens table lives in spec.md, and each decision the drawing needs that the spec does not make is written to spec.md's `## Screen questions` with the guess drawn. The build checks the Screens table in spec.md instead of plan.md. Pair with the design-diagrams preset 0.2.0.

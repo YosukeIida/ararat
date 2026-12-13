@@ -479,6 +479,22 @@ assert seen==set(m.screens),set(m.screens)-seen
 for menu,source in menus.items():
     assert {k for k,(_,_,items) in m.screens.items() if any(t[1]=="#"+menu for t in items)}=={source},menu
 
+m.question("SQ-1", "What width should the sidebar start at?", screens=["Home", "Wide"], decision="Start at 173 pt and show 240 pt separately.")
+m.question("SQ-2", "How rounded should header buttons be on hover and press?", screens=["Header", "More", "Max"], decision="Keep a 4 pt corner radius for both fills.")
+m.question("SQ-3", "How many columns should favourites use?", screens=["Home", "W178", "One", "Three"], decision="Use two below 228 pt and four at 228 pt or wider. Reserve empty slots without drawing placeholders.")
+m.question("SQ-4", "How much space should empty favourites and tile icons take?", screens=["Empty", "TileLoading"], decision="Leave an 8 pt gap when empty. Fit each 16 pt icon in a 20 pt box.")
+m.question("SQ-5", "Should the tile fill change on hover, press or selection?", screens=["TileHover", "TilePress", "TileRead"], decision="Keep the label colour at 8% for all three. The URL field identifies the open page.")
+m.question("SQ-6", "What replaces a missing image?", screens=["Globe", "Crashed", "Tiles"], decision="Use a globe on rows and an initial on tiles. Increase text contrast as needed.")
+m.question("SQ-7", "How many rows can be selected at once?", screens=["Rows"], decision="Select one row. Multiple selection is deferred until after Phase 5.")
+m.question("SQ-9", "How do I open a tab when New Tab is hidden?", screens=["Hidden", "Plus"], decision="Use ⌘T. The + menu lists only New Space followed by New Folder.")
+m.question("SQ-10", "How should the dock distinguish the current space?", screens=["Dense", "DenseDark"], decision="Keep its glyph in the normal label colour and show dots for the rest. Use white at 55% in light mode and 10% in dark mode.")
+m.question("SQ-11", "How should the space name look on hover?", screens=["Icon", "SpaceHover"], decision="Show the configured icon and a 16 pt disclosure control. Keep the name unfilled.")
+m.question("SQ-12", "Where should the dock highlight sit?", screens=["Dock"], decision="Centre the 24 pt fill between the two 32 pt end buttons.")
+m.question("SQ-13", "Where should the media card appear?", screens=["Media"], decision="Keep it in the sidebar above the dock.")
+m.question("SQ-14", "Which shortcut clears Today by default?", screens=["Today"], decision="Leave Clear unassigned.")
+m.question("SQ-15", "How should folders open and close?", screens=["Folder", "Nested"], decision="Show only the two states. Clicks toggle on release without animation. During a drag, expand after 600 ms of hover. Animate opening for 220 ms and closing for 140 ms unless Reduce Motion is on.")
+m.question("SQ-16", "How do I close or rename a favourite?", screens=["TileMenu", "TileRename"], decision="Choose Close Tab in the tile menu to keep the favourite. Rename on the tile. Remove Favorite is separate.")
+
 m.set_tokens(
     intro="Ararat AppKit values in points. SidebarMetrics and mock-values.json supply the mapped values. SQ-3 sets the grid and SQ-11 keeps the 16 pt disclosure. Label colours approximate the system appearance.",
     **TOAST_TOKENS,

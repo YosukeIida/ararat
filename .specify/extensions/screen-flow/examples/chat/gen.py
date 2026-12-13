@@ -393,6 +393,9 @@ add("Changes", "Changes sheet", screen("Changes sheet", INERT, turn1(), composer
     [("edit", "src/dashboard/useTimeRange.ts", "+38 −4"), ("edit", "src/dashboard/TimeSlider.tsx", "+61"), ("edit", "src/dashboard/Dashboard.tsx", "+3 −9")], NOTE)),
     [("Done, or outside", "#Chat", "back")])
 
+m.question("SQ-9", "What happens if an upload fails?", screens=["Chat-Sending", "Chat-UploadFailed"])
+m.question("SQ-10", "Where can I open the terminal?", screens=["Chat-More"], decision="Use the More menu.")
+
 COLORS = [("background", C["bg"], "screens"), ("raised", C["raised"], "composer card, buttons"), ("popover", C["pop"], "menus, popovers, toasts"),
           ("border", C["bd"], "1 pt edges and rules"), ("foreground", C["fg"], "text"), ("muted", C["mu"], "secondary text; 4.5:1 or more"),
           ("dim", C["dim"], "placeholder only"), ("accent", C["ac"], "Send, links, ring under 80 %, checks"),

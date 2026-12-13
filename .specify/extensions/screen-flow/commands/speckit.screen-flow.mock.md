@@ -54,6 +54,7 @@ Draw only the screens this feature adds or changes. Existing screens that the fl
 4. **Write `mock/gen.py`** (edit it if it exists). Follow the structure of `.specify/extensions/screen-flow/examples/chat/gen.py`, a chat page with 24 screens: constants for the app's colours and sizes, each part as a function, and screens composed from the parts, so that a part cannot drift between screens. Keep its first lines, which import `Mock` from `.specify/extensions/screen-flow/scripts/python/screen_flow.py`.
    - `Mock(name, title, colors, font, css, created, size, sheet_width)`: `title` names the page in two to four words ("Chat mock"). `colors` holds `canvas`, `fg`, `muted`, `accent` and `border`. `css` holds the rules every screen and sheet relies on (`a.hot` and the like). `created` is the time you first make the mock, and stays fixed.
    - `m.screen(id, title, root, links)` for each screen. `links` holds `(control, "#target")` for each drawn transition, `(control, "#target", "back")` for one that closes or dismisses back to an earlier screen (an overlay's backdrop, Cancel, Done, a toast going away), and `(control, None, what happens)` for each one not drawn. The flow map draws tap arrows solid, back arrows dashed (hidden until the viewer turns them on), and "(by itself)" arrows dotted.
+   - After writing the questions in step 5, return here to register each question once after the screens and before the stage 2 block or `m.build`, for example `m.question("SQ-9", "What happens if an upload fails?", screens=["Sending", "Failed"])`. Use the spec's ID and list all affected screen IDs in review order. Reserve the lowercase anchor (`sq-9`) for the question.
    - `m.build(flows, __file__)` at the end. `flows` lists `(flow title, grid)` in the order a user meets them; a grid is a list of rows, each a list of screen ids or `None` for an empty cell, written so that it looks like the map:
 
      ```python
@@ -81,11 +82,12 @@ Draw only the screens this feature adds or changes. Existing screens that the fl
    | ID | Screen | Question | Drawn guess | FR / user story |
    |---|---|---|---|---|
 
-   IDs run SQ-1, SQ-2, ... and keep their numbers across runs. List only real gaps: what spec.md answers is not one. When a question is answered (by the user, `/speckit-clarify` or the plan's research.md), draw the answer and delete the row. Leave the section out when no question is open.
+   IDs run SQ-1, SQ-2, ... and keep their numbers across runs. List only real gaps: what spec.md answers is not one. When a question is answered (by the user, `/speckit-clarify` or the plan's research.md), draw the answer and delete the row from spec.md. Keep the call in gen.py with the same ID and add a short summary, for example `decision="Keep the images and offer Retry."`. Preserve decided questions on later runs and never reuse their IDs. Leave the section out when no question is open.
 
 6. **Build** with `"${SPECKIT_PYTHON_EXECUTABLE:-python3}" FEATURE_DIR/mock/gen.py`. It writes `mock/index.html` and stops with an assertion when:
    - a screen's hot links and its `links` disagree
    - a link points at a screen that does not exist
+   - a question repeats an ID, has no text, or names missing, repeated or no screens
    - a part sheet contains a link
    - a screen sits in no flow, or in two cells, or a flow is not a grid
    - `m.set_tokens` gets a key it does not take
@@ -95,6 +97,7 @@ Draw only the screens this feature adds or changes. Existing screens that the fl
 
 7. **Look at it.** If you can drive a browser, open `mock/index.html` and check:
    - The flow map shows every flow, side by side with its name, on opening (Shift+1 brings it back). Click a flow's name to zoom to it: its main path reads left to right, and each column holds one step with its variations below it. Point at a few screens: each arrow leaves the control the table names. A control that repeats on later screens of a flow (the header's buttons, the composer) shows its arrow only on the first of them until you point at the others. Click one screen: its arrows stay highlighted after the pointer leaves, until you click empty space or press Esc.
+   - On Flows, check that the search field shows a real question ID and the total count including decisions. If there are no questions, it should say “Find a screen”. Open the field. Check that each question appears once with its location and any decision. Open a question link such as `#sq-9`, step through its screens and go Back. Search by number and by screen title, then use the arrow keys and Enter to visit a match.
    - Each screen shows nothing twice (the same information, or two controls for one action), and no text is cut so short that items can no longer be told apart.
    - Play on one screen, tap through a few controls, and tap outside one overlay.
    - In stage 2, open Components: nothing on the part sheets is clipped or overlapping, and clicking a part lists its layers under their names. Open Tokens.
@@ -110,7 +113,7 @@ Draw only the screens this feature adds or changes. Existing screens that the fl
    - the path of `mock/index.html` (`#<screen id>` opens one screen alone) and the Artifact page's link, if one was published
    - the Design artifact's link, if one was published
    - the stage reached, and that stage 2 can be asked for if it was not done
-   - the screen questions, one line each, for the user or `/speckit-clarify` to answer before `/speckit-plan` (before the plan), or the ones still open (after it)
+   - the screen questions, one line each with a link such as `mock/index.html#sq-9`, for the user or `/speckit-clarify` to answer before `/speckit-plan` (before the plan), or the ones still open (after it)
    - the inventory decisions, such as the controls that had nowhere to go
    - what was not drawn
    - what was not checked

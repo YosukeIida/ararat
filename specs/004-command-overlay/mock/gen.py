@@ -897,6 +897,18 @@ tokens["radius"] += [(14,"Command panel"),(10,"Command row"),(8,"Find"),(LITTLE_
                      (MENU_RADIUS,"Little menu"),(6,"Preview"),(10,"Switch tile")]
 for key,value in sizes.items():
     tokens["radius" if key.endswith("Radius") else "spacing"].append((value,key))
+m.question("SQ-1", "What happens on a miss, after clearing Edit URL or while preparing?", screens=["Miss", "ClearedEdit", "Preparing", "Queued"], decision="Keep only Search on a miss. Clearing shows recent tabs and Return opens the first. Queue early input without a progress line.")
+m.question("SQ-2", "Which command bar rows count toward the limit?", screens=["SearchOnly", "Unavailable", "Offer", "Translate", "Suggested"], decision="Allow five local rows followed by up to three provider suggestions. Keep Search… and Search engine unavailable. Put eligible password or translation actions second when a first row exists.")
+m.question("SQ-3", "What should the private search notice say?", screens=["PrivateQuery"], decision="Show “Nothing is added to history in a private window.” without an icon.")
+m.question("SQ-4", "How should Little Window confirm a copied link?", screens=["Copied", "LittleCopy"], decision="Match the regular window’s 40 pt Link copied toast, 14 pt link icon and VoiceOver announcement request.")
+m.question("SQ-5", "What should a private window show with no selection?", screens=["NoSelection", "Private"], decision="Show Private Browsing and one sentence about history and the workspace. Keep Library and +. Omit the deletion footnote.")
+m.question("SQ-6", "Which connection failures use Ararat’s error page?", screens=["Offline", "DNS", "Refused"], decision="Use it only for offline and the two name resolution errors. Chromium handles refusals, timeouts and resets.")
+m.question("SQ-7", "Where should users restart after an update?", screens=["Ready"], decision="Offer Restart to Update in About and keep the updater dialog. Omit the persistent restart toast.")
+m.question("SQ-8", "How should hover differ from the Return target?", screens=["Hover", "Query"], decision="Use the accent for the Return target, an 8% tint on hover and a 2 pt stroke.")
+m.question("SQ-9", "Where should Find appear?", screens=["Find", "Count"], decision="Align it with the page’s upper right corner without an inset.")
+m.question("SQ-10", "How should a private crash action and batch Undo be worded?", screens=["CurrentCrash", "PrivateCrash", "Batch", "BatchProposal"], decision="Use Close Tab because private tabs skip Archive. For batches with Undo, announce the visible message followed by “Undo available.”")
+m.question("SQ-11", "Which tabs can the command bar restore?", screens=["Travel", "Restore"], decision="Reopen Closed Tab restores the latest entry. Choose individual entries in Library. Keep Switch to, Go to and Move Tab to in row titles.")
+
 m.set_tokens(intro="Ararat metrics from Swift and mock-values.json. Glass, system colours, fonts and site images are offline examples.",**tokens)
 
 def parts(name,intro,states,draw,width,height):
