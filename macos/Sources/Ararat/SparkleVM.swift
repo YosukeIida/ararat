@@ -76,7 +76,13 @@ enum SparkleVM {
         var live = ""
         let deadline = ProcessInfo.processInfo.systemUptime + 150
         var previous = ""
+        var activation: Process?
+        func log(_ message: String, at date: Date = .now) {
+            let time = date.ISO8601Format(.init(includingFractionalSeconds: true))
+            FileHandle.standardError.write(Data("\(time) pid=\(getpid()) \(message)\n".utf8))
+        }
         @MainActor func tick(_ timer: Timer) {
+            let sampled = Date.now
             let modal = NSApp.modalWindow
             let trying = host.checkTryingToQuit()
             let closing = host.isClosingAll()
@@ -87,17 +93,26 @@ enum SparkleVM {
             let armed = ready && original === page && page?.liveId == live && page?.checkHasBeforeUnload() == true
             if ProcessInfo.processInfo.systemUptime >= deadline {
                 timer.invalidate()
-                FileHandle.standardError.write(Data("blocked \(previous)\n".utf8))
+                log("blocked \(previous)")
                 trace("blocked \(phase)")
                 record("failed")
                 return
             }
             var state = "\(phase) hostSame=\(runtime.host === host) live=\(page?.liveId ?? "-") ready=\(ready) armed=\(armed) modal=\(modal != nil) pending=\(runtime.quitConfirmation.isPending) trying=\(trying) closing=\(closing)"
             var gate = "page"
+            let window = host.window()
+            let front = NSWorkspace.shared.frontmostApplication
+            let usable = runtime.hasUsableHost
+            let active = NSApp.isActive
+            let key = window.isKeyWindow
+            let visible = window.isVisible
+            state += " usable=\(usable) active=\(active) appKey=\(NSApp.keyWindow?.windowNumber ?? -1)"
+            state += " host=\(window.windowNumber) hostKey=\(key) hostVisible=\(visible)"
+            state += " front=\(front?.bundleIdentifier ?? "-") frontPID=\(front?.processIdentifier ?? -1)"
             defer {
                 state += " gate=\(gate)"
                 if state != previous {
-                    FileHandle.standardError.write(Data("\(state)\n".utf8))
+                    log(state, at: sampled)
                     previous = state
                 }
             }
@@ -114,7 +129,7 @@ enum SparkleVM {
             gate = "quit-panel"
             guard !runtime.quitConfirmation.isPending else { return }
             gate = "idle-armed"
-            let idle = modal == nil && runtime.hasUsableHost && !trying
+            let idle = modal == nil && usable && !trying
             switch phase {
             case .loading:
                 break
@@ -137,7 +152,7 @@ enum SparkleVM {
                 }
                 guard phase == .installer || leave else { return }
                 let attempt: [Substring] = phase == .installer ? ["will-relaunch", "quit local sparkle"] : ["panel", "accepted"]
-                state += " steps=\(steps.suffix(2)) host=\(host.window().windowNumber)"
+                state += " steps=\(steps.suffix(2))"
                 func buttons(_ view: NSView) -> [NSButton] {
                     (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
                 }
@@ -175,15 +190,60 @@ enum SparkleVM {
                 cancel.performClick(nil)
                 trace("stay")
             case .recovering:
-                guard idle, armed else { return }
-                NSApp.activate()
-                host.window().makeKeyAndOrderFront(nil)
-                guard NSApp.isActive, host.window().isKeyWindow, host.window().isVisible,
-                      adapter.session.queue.sync(execute: { adapter.session.store?.settings().warnBeforeQuitting }) == true
-                else { return }
-                guard let item = NSApp.mainMenu?.items.compactMap({ $0.submenu?.item(withTag: 34031) }).first,
-                      let menu = item.menu, item.action == #selector(NSApplication.terminate(_:)),
-                      item.keyEquivalent == "q", item.keyEquivalentModifierMask == .command else { return }
+                let warn = adapter.session.queue.sync { adapter.session.store?.settings().warnBeforeQuitting }
+                let quit = NSApp.mainMenu?.items.compactMap { $0.submenu?.item(withTag: 34031) }.first
+                state += " warn=\(warn.map(String.init) ?? "nil") menu=\(quit?.menu != nil) action=\(quit?.action.map(NSStringFromSelector) ?? "-")"
+                state += " enabled=\(quit?.isEnabled == true) shortcut=\(quit?.keyEquivalent.debugDescription ?? "-") modifiers=\(quit?.keyEquivalentModifierMask.rawValue ?? 0)"
+                gate = "modal"
+                guard modal == nil else { return }
+                gate = "usable"
+                guard usable else { return }
+                gate = "trying"
+                guard !trying else { return }
+                gate = "armed"
+                guard armed else { return }
+                gate = "activation"
+                if activation == nil && (!active || front?.processIdentifier != getpid()) {
+                    let helper = Process()
+                    helper.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                    helper.arguments = ["-l", "JavaScript", "-e", """
+                        ObjC.import("AppKit")
+                        const target = $.NSRunningApplication.runningApplicationWithProcessIdentifier(\(getpid()))
+                        if (ObjC.unwrap(target.bundleIdentifier) !== "net.iodine2.ararat.preview" ||
+                            !target.activateWithOptions(0)) throw Error("Preview activation failed")
+                        """]
+                    activation = helper
+                    do {
+                        try helper.run()
+                    } catch {
+                        log("activation failed: \(error)")
+                        timer.invalidate()
+                        record("failed")
+                    }
+                    return
+                }
+                if let activation {
+                    guard !activation.isRunning else { return }
+                    state += " activationStatus=\(activation.terminationStatus)"
+                }
+                if !key || !visible { window.makeKeyAndOrderFront(nil) }
+                gate = "active"
+                guard active else { return }
+                gate = "frontmost"
+                guard front?.processIdentifier == getpid() else { return }
+                gate = "key"
+                guard key else { return }
+                gate = "visible"
+                guard visible else { return }
+                gate = "warn"
+                guard warn == true else { return }
+                gate = "menu"
+                guard let item = quit, let menu = item.menu else { return }
+                gate = "action"
+                guard item.action == #selector(NSApplication.terminate(_:)) else { return }
+                gate = "shortcut"
+                guard item.keyEquivalent == "q", item.keyEquivalentModifierMask == .command else { return }
+                gate = "dispatch"
                 let observer = QuitDispatch(item)
                 dispatch = observer
                 for name in [NSMenu.willSendActionNotification, NSMenu.didSendActionNotification] {

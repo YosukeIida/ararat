@@ -889,6 +889,11 @@ the printed guest path before stopping the clone. Shutdown can terminate
 helpers and add errors to `browser.log`. The probe logs changes in modal
 and quit state there for up to 150 seconds. The runner waits up to 160
 seconds after the relaunch notice.
+After Stay, if Preview is inactive or in the background, the probe asks a
+guest helper once to activate the running Preview PID. Before Cmd+Q, it
+checks the foreground PID, app activity, key and visible browser window,
+quit warning setting and Quit menu shortcut. Check the UTC timestamps,
+`gate` and observed values in `browser.log` if recovery stalls.
 
 Leave the guest untouched during the check. The runner collects lifecycle
 logs for build 1000's PID even on failure. After `sparkle_vm will-relaunch`,
