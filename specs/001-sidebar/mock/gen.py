@@ -8,11 +8,12 @@ sys.path.insert(0, str(SPECS))
 sys.path.insert(0, str(SPECS.parent / ".specify/extensions/screen-flow/scripts/python"))
 from screen_flow import Mock
 from mock_tokens import (
-    CHEVRON, FILL, FONT, GAP, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, PITCH, R,
-    TEAL, TOKENS, favorite_columns, metric,
+    CHEVRON, FILL, FONT, GAP, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, R,
+    RELOAD_WIDTH, TEAL, TOGGLE_WIDTH, TOKENS, favorite_columns, metric,
 )
 from mock_components import (
-    CSS, appearance, badge, box, center, column, header_button, icon, row, text, tile,
+    CSS, appearance, badge, bottom_dock, box, center, column, header_button, icon,
+    navigation, row, split_row, text, tile, window_lights,
 )
 
 m = Mock("sidebar", "Ararat sidebar", dict(canvas="#f1f3f3", fg="#182a2e", muted="#495d61",
@@ -180,16 +181,15 @@ def control(label, target, body, style="", back=False, reason="Outside this side
     return box(anchor+touch,"position:relative;flex:1;min-width:0")
 
 def header(s, w, host):
-    lights = "".join(box("",f"background:{c};width:14px;height:14px;border-radius:50%;border:1px solid #0001") for c in ["#fe6058","#ffbe30","#29c842"])
     if not locked:
         links.extend((label,None,"Window controls belong to B") for label in ["Close window","Minimize","Zoom window"])
-    buttons = box(lights,"gap:9px;width:80px;padding-left:12.5px",name="Window controls")
+    buttons = window_lights()
     busy = s in ("Loading","Retry","TileLoading") or state in loading_base
     items = []
-    if w >= 232:
+    if w >= TOGGLE_WIDTH:
         items.append(("Toggle Sidebar",None))
     items += [("Back","History" if s!="History" else None),("Forward","Header" if s=="History" else None)]
-    if w >= 200:
+    if w >= RELOAD_WIDTH:
         items.append(("Stop","Stopped") if busy else ("Reload","Retry" if s=="Crashed" else reloads.get(s,"Loading")))
     items.append(("More",s+"Menu" if s+"Menu" in menus else {"Loading":"BusyMenu","Data":"DataMenu","NarrowKey":"NarrowMenu"}.get(s,"More")))
     for label,target in items:
@@ -198,17 +198,12 @@ def header(s, w, host):
             target="History"
         disabled = label in ["Back","Forward"] and not target or not host and label in ["Back","Forward","Reload"]
         buttons += header_button(
-            control, label, target, gap=0 if label==items[0][0] else 8 if w>=232 else 4,
+            control, label, target, gap=0 if label==items[0][0] else 8 if w>=TOGGLE_WIDTH else 4,
             raised=s=="Loading", hovered=hovered, focused=label=="Toggle Sidebar" and s=="Focus",
             pressed=label=="More" and state in ["More","NarrowKey","BusyMenu","NarrowMenu","DataMenu","HomeMenu","MinMenu","W199Menu","EmptyMenu","HiddenEmptyMenu"] or label=="Back" and s=="Keys",
             disabled=disabled, reason="Unavailable" if disabled else "Sidebar visibility belongs to B",
         )
-    bar = box(buttons,"height:46px;align-items:center;padding-top:1px",name="Navigation")
-    field = control("Edit URL",None,text(host or "Search or enter URL"),"flex:1;min-width:0;align-items:center",reason="Command bar in D")
-    if host:
-        for label in ["Copy Link","Site controls"]:
-            field+=control(label,None,icon(label),center+"width:24px;height:24px;border-radius:6px",reason="Page actions in C")
-    return bar+box(field,f"margin:0 8px 8px;padding:0 4px 0 8px;align-items:center;height:36px;gap:4px;font-size:13px;background:var(--field);border-radius:{R}px",name="URL field")
+    return navigation(control, buttons, host)
 
 def favorites(s,w):
     if s in ["NewHover","NewFocus","NewPress","Empty","HiddenEmpty","NoPins","HiddenToday","Other","Single","Cleared","Today","ClearHover","ClearPress","Restored","ClearFocus","HiddenPins","Hidden"]:
@@ -255,21 +250,10 @@ def space(s):
 def split(s):
     triple = s in ["Triple","Middle","Third"]
     labels = ["Bay","Reef","Port"] if triple else ["Bay","Reef"]
-    cells = ""
-    for i,label in enumerate(labels):
-        active = i=={"Right":1,"Third":2,"Middle":1}.get(s,0) and s!="Globe"
-        radius = metric("splitSegmentRadius")
-        left,right = (R if i==0 else radius),(R if i==len(labels)-1 else radius)
-        style = f"flex:1;min-width:0;height:{FILL}px;align-items:center;padding:0 6px 0 10px;gap:6px;font-size:{metric('splitSegmentTitleSize')}px;border-radius:{left}px {right}px {right}px {left}px;"
-        style+="background:var(--selected);box-shadow:var(--shadow)" if active else "background:var(--over)"
-        mark = icon("Globe") if s=="Globe" and i else badge(i)
-        if active and state in loading_base:
-            mark=icon("Loading")
-        if s=="Globe":
-            mark=box(mark,f"opacity:{metric('unloadedOpacity')}")
-        dest = (["Triple","Middle","Third"] if triple else ["Split","Right"])[i]
-        cells+=control("Focus "+label,None if active else dest,mark+text(label),style,reason="Focused pane")
-    return box(cells,f"height:{PITCH}px;align-items:center;margin:0 8px;gap:{metric('splitSegmentGap')}px",name="Split row")
+    focus = {"Right":1,"Third":2,"Middle":1}.get(s,0)
+    targets = ["Triple","Middle","Third"] if triple else ["Split","Right"]
+    segments = [(label,"Focus "+label,None if i==focus and s!="Globe" else targets[i]) for i,label in enumerate(labels)]
+    return split_row(control,segments,focus,unloaded=s=="Globe",loading=state in loading_base)
 
 def pins(s):
     if s in ["Collapsed","CollapsedHover","Empty","Other","HiddenEmpty","NoPins","HiddenToday"]:
@@ -332,22 +316,16 @@ def today(s):
 def dock(s,w):
     count = 12 if s in ["Dense","DenseDark"] else 1 if s in ["Single","SingleSpace"] else 5 if s in ["Dock","DockPress","DockHover","DockFocus","Other","Library","NewFolder"] else 3
     active = 1 if s in ["Other","Empty","HiddenEmpty"] else 0
-    left = control("Library","Library",icon("Library"),center+"width:32px;height:32px;border-radius:8px;"+("background:#2f6f73;color:white" if s=="Library" else "border:2px solid #2f6f73;border-right-color:transparent;border-radius:50%" if s=="Progress" else ""))
-    cells=""
-    share=min(34,((w-83)*2//count)/2)
+    spaces=[]
     for i,letter in enumerate("CGNRTFWAPVKL"[:count]):
-        dense=share<22 and i!=active
-        size=((w-105)*2//(count-1))/2 if dense else max(22,share)
-        style=center+f"width:{size}px;height:24px;border-radius:6px;font-size:15px;"
-        if i==active:
-            style+="background:var(--field);font-weight:700;"
-        if i==1:
-            style+={"DockHover":"background:rgba(0,0,0,.045)","DockFocus":"outline:3px solid var(--ring)","DockPress":"background:rgba(0,0,0,.078)"}.get(s,"")
-        glyph = box("","width:5px;height:5px;background:currentColor;opacity:.55;border-radius:50%") if dense else "✳" if s=="Icon" and i==0 else "W" if s=="Renamed" and i==0 else letter
+        extra={"DockHover":"background:rgba(0,0,0,.045)","DockFocus":"outline:3px solid var(--ring)","DockPress":"background:rgba(0,0,0,.078)"}.get(s,"") if i==1 else ""
+        glyph = "✳" if s=="Icon" and i==0 else "W" if s=="Renamed" and i==0 else letter
         target="Dock" if i==0 and active else "DockPress" if i==1 and not active else None
-        cells+=control("Space "+letter,target,glyph,style,reason="Current space" if i==active else "Same switch with another destination")
-    plus=control("Add","Plus",icon("Add"),center+"width:32px;height:32px;border-radius:8px;"+("background:var(--press)" if state=="Plus" else ""))
-    return box(left+box(cells,center+"flex:1",name="Space cells")+plus,"padding:0 10px 9px 9px;align-items:center;"+("" if s in ["Media","Paused","Quiet"] else "margin-top:auto;"),name="Dock")
+        spaces.append(("Space "+letter,target,glyph,extra))
+    return bottom_dock(control,w,spaces,active,library=("Library","Library"),add=("Add","Plus"),
+        library_style="background:#2f6f73;color:white" if s=="Library" else "border:2px solid #2f6f73;border-right-color:transparent;border-radius:50%" if s=="Progress" else "",
+        add_style="background:var(--press)" if state=="Plus" else "",
+        layout="" if s in ["Media","Paused","Quiet"] else "margin-top:auto;")
 
 def media(s):
     top=control("Show source tab","Source",text("Ocean radio"),"align-items:center;flex:1;font-size:12px;font-weight:500")
