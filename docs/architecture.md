@@ -326,6 +326,8 @@ The owner chose Workers Free at `sync.iodine2.net` in the account that owns `iod
 
 ## 12. Distribution
 
+Pair each tracked `.md` file with a tracked `.ja.md` translation unless it already ends in `.ja.md`, is `docs/HANDOVER.md`, ends in `-codex.md` under `docs/reviews/`, is under `.specify/` or a `speckit-*` skill directory in `.agents/skills/` or `.claude/skills/`, or is anywhere under `backlog/`, where translation copies of Backlog.md records would duplicate IDs.
+
 - `macos/Package.swift` sets the minimum macOS version for Stable and Preview. `bundle-app.sh` writes it to the main app's `LSMinimumSystemVersion` and checks it against the executable's `LC_BUILD_VERSION` (`minos`). Sparkle reads the plist for new items. `make-appcast.sh` rejects any item whose `sparkle:minimumSystemVersion` is missing or differs from the package target. If an older item fails this check, leave the signed output untouched and regenerate the feed after you set `sparkle:minimumSystemVersion` to `15.0` in the input item or remove that item.
 - Publish the feed and archives to the owner's chosen host (GitHub Releases or iodine2.net).
 - Bundle id, team id, entitlements (keychain access group for passkeys, Bluetooth usage) and helper signing are settled in the phase-3 spike, because credential storage depends on them.

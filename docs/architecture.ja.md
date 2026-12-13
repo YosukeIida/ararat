@@ -327,6 +327,8 @@ v1で同期するのはspace，ピン留めした行，お気に入り，フォ�
 
 ## 12. 配布
 
+Gitで追跡する`.md`ファイルには対応する`.ja.md`も登録し，`.ja.md`で終わるファイル，`docs/HANDOVER.md`，`docs/reviews/`配下で`-codex.md`で終わるファイル，`.specify/`配下，`.agents/skills/`と`.claude/skills/`にある`speckit-*`スキルディレクトリの配下，および翻訳ファイルを作るとBacklog.mdが管理するIDが重複する`backlog/`配下を例外とする．
+
 - StableとPreviewが対応するmacOSの最低版は`macos/Package.swift`で指定する．`bundle-app.sh`は主アプリの`LSMinimumSystemVersion`にこの値を書き込み，主実行ファイルの`LC_BUILD_VERSION`の`minos`と照合する．Sparkleは新しい項目を作るときにplistの値を使う．`make-appcast.sh`は，`sparkle:minimumSystemVersion`がない項目や最低版が異なる項目があれば失敗する．古い項目がこの検査に通らない場合は，署名済みの出力には手を加えず，入力側でその項目の`sparkle:minimumSystemVersion`に`15.0`を指定するか，項目を削除してからフィードを再生成する．
 - フィードとアーカイブは，オーナーが選ぶ配布先（GitHub Releases または iodine2.net）に公開する．
 - bundle id，team id，entitlement（passkey 用のキーチェーンのアクセスグループ，Bluetooth の使用），ヘルパーの署名は，資格情報の保存がこれらに依存するため，phase 3 の spike で確定する．
