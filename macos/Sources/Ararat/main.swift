@@ -4960,6 +4960,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
         timeoutValues.merge(dockCheckDiagnostics(screen: mode == "screen-dock")) { _, new in new }
       }
       if mode == "look" || mode == "screen-look" {
+        if mode == "screen-look" {
+          if lookCheck?.capturing == true { return }
+          timeoutValues["timeout_windows"] = lookTimeoutWindows()
+        }
         timeoutValues.merge(lookCheckDiagnostics(screen: mode == "screen-look")) { _, new in new }
       }
       if mode == "screen-space-wheel-motion" {

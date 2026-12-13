@@ -473,6 +473,7 @@ public final class LookCheckProbe {
     public var contentSize: NSSize? { popover.contentViewController?.view.frame.size }
     public static let designedContentWidth: CGFloat = LookPopoverView.width
     public var look: Look? { model()?.look }
+    public var confirmingUseForAll: Bool? { model()?.confirmingUseForAll }
     public var editing: Bool { model()?.editing == true }
     public var transparencyTag: String? { model()?.checkTransparencyTag }
     private func frame(_ view: NSView?) -> NSRect? {

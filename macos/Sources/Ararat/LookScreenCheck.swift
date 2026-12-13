@@ -11,6 +11,7 @@ final class LookScreenCheck {
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
     var menuItems: [String]?
+    var menuSelection: [String: Any] = [:]
     var menuObserver: NSObjectProtocol?
     var menuSending = false
     var menuSkipLogged = false
@@ -154,6 +155,7 @@ final class LookScreenCheck {
         return up
     }
     func watchMenu(choose title: String? = nil) {
+        menuSelection = title.map { ["requested": $0, "performed": false] } ?? [:]
         menuObserver = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] note in
             guard let menu = note.object as? NSMenu else { return }
             MainActor.assumeIsolated {
@@ -164,8 +166,18 @@ final class LookScreenCheck {
                 RunLoop.main.perform(inModes: [.eventTracking]) { [weak self, weak menu] in
                     MainActor.assumeIsolated {
                         if let self, let menu {
-                            if let title, let index = menu.items.firstIndex(where: { $0.title == title && $0.isEnabled }) {
-                                menu.performActionForItem(at: index)
+                            if let title {
+                                self.menuSelection["matched"] = menu.items.contains { $0.title == title }
+                                if let index = menu.items.firstIndex(where: { $0.title == title && $0.isEnabled }) {
+                                    let item = menu.items[index]
+                                    self.menuSelection["index"] = index
+                                    self.menuSelection["action"] = item.action.map(NSStringFromSelector) as Any? ?? NSNull()
+                                    self.menuSelection["confirming_before"] = self.probe?.confirmingUseForAll as Any? ?? NSNull()
+                                    menu.performActionForItem(at: index)
+                                    self.menuSelection["performed"] = true
+                                    self.menuSelection["confirming_after"] = self.probe?.confirmingUseForAll as Any? ?? NSNull()
+                                }
+                                FileHandle.standardError.write(Data("ararat-trace: look-menu selection=\(self.menuSelection)\n".utf8))
                             }
                             self.cancelMenu(menu)
                             FileHandle.standardError.write(Data("ararat-trace: look-menu cancel ran\n".utf8))
@@ -282,6 +294,30 @@ extension LookScreenCheck {
 }
 
 extension Runtime {
+    func lookTimeoutWindows() -> [String: Any] {
+        guard let check = lookCheck else { return [:] }
+        check.capturing = true
+        defer { check.capturing = false }
+        var windows: [String: Any] = [:]
+        func record(_ window: NSWindow?, _ name: String) {
+            guard let window else { return }
+            let buttons = check.elements(window).filter { $0.accessibilityRole() == .button }.map { button -> [String: Any] in
+                ["label": button.accessibilityLabel() as Any? ?? NSNull(),
+                 "title": button.accessibilityTitle() as Any? ?? NSNull(),
+                 "enabled": button.isAccessibilityEnabled(),
+                 "frame": rectFields(button.accessibilityFrame())]
+            }
+            let image = promptScreenScreenshot(window, name: "look-timeout-\(name)", withoutShadow: true)
+            check.images["timeout_\(name)"] = image
+            windows[name] = ["number": window.windowNumber, "visible": window.isVisible,
+                             "ax_buttons": buttons, "captured": image != nil] as [String: Any]
+            if let sheet = window.attachedSheet { record(sheet, "\(name)-sheet") }
+        }
+        record(host?.window(), "window")
+        record(check.probe?.window, "popover")
+        return windows
+    }
+
     func lookCheckDiagnostics(screen: Bool) -> [String: Any] {
         let check = lookCheck
         let result = LookScreenCheck.conditionResults(check?.conditions ?? [:], screen: screen)
@@ -300,12 +336,14 @@ extension Runtime {
         let point = check?.trackPoint(1)
         let probe: [String: Any] = ["look": LookScreenCheck.lookFields(check?.probe?.look),
             "editing": check?.probe?.editing as Any? ?? NSNull(),
+            "confirming_use_for_all": check?.probe?.confirmingUseForAll as Any? ?? NSNull(),
             "transparency_tag": check?.probe?.transparencyTag as Any? ?? NSNull(),
             "haptics": check?.probe?.haptics as Any? ?? NSNull(),
             "transparency_has_focus": check?.probe?.hasFocus("Transparency") as Any? ?? NSNull(),
             "grain_has_focus": check?.probe?.hasFocus("Grain") as Any? ?? NSNull()]
         return ["conditions": result.values, "failed_conditions": result.failed,
             "phase": check?.phase ?? browserCheckPhase, "menu_items": check?.menuItems as Any? ?? NSNull(),
+            "menu_selection": check?.menuSelection ?? [:],
             "probe": probe, "stored_look": LookScreenCheck.lookFields(stored ?? nil),
             "journal_count": check?.journalCount(quitPath) as Any? ?? NSNull(),
             "journal_baseline": check?.count as Any? ?? NSNull(), "database_path": quitPath as Any? ?? NSNull(),

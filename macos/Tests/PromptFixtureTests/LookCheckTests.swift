@@ -58,24 +58,26 @@ func lookCheckSendsKeysOnlyAfterFocusArrives() {
 }
 
 @MainActor
-private final class LookMenuRunLoopFixture {
+private final class LookMenuRunLoopFixture: NSObject {
     let menu = NSMenu()
+    var selections: [String] = []
+    @objc func selectItem(_ sender: NSMenuItem) { selections.append(sender.title) }
 }
 
-@Test @MainActor
-func lookMenuCancelsFromEventTrackingRunLoop() {
+@Test(arguments: [nil, "Use for All Spaces", "Missing"] as [String?]) @MainActor
+func lookMenuCancelsFromEventTrackingRunLoop(choice: String?) {
     _ = NSApplication.shared
     let check = LookScreenCheck()
     let fixture = LookMenuRunLoopFixture()
     let menu = fixture.menu
-    menu.addItem(withTitle: "Use for All Spaces", action: nil, keyEquivalent: "")
+    menu.addItem(withTitle: "Use for All Spaces", action: #selector(LookMenuRunLoopFixture.selectItem(_:)), keyEquivalent: "").target = fixture
     menu.addItem(withTitle: "Reset Look", action: nil, keyEquivalent: "")
     var cancelled = 0
     check.cancelMenu = { observed in
         #expect(observed === menu)
         cancelled += 1
     }
-    check.watchMenu()
+    check.watchMenu(choose: choice)
     RunLoop.main.perform(inModes: [.eventTracking]) {
         MainActor.assumeIsolated {
             NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: fixture.menu)
@@ -88,6 +90,14 @@ func lookMenuCancelsFromEventTrackingRunLoop() {
         RunLoop.main.run(mode: .eventTracking, before: deadline)
     }
     #expect(cancelled == 1)
+    let selected = choice == "Use for All Spaces"
+    #expect(fixture.selections == (selected ? ["Use for All Spaces"] : []))
+    #expect(check.menuSelection["requested"] as? String == choice)
+    if choice != nil {
+        #expect(check.menuSelection["performed"] as? Bool == selected)
+        #expect(check.menuSelection["matched"] as? Bool == selected)
+    }
+    #expect(JSONSerialization.isValidJSONObject(check.menuSelection))
 }
 
 @Test @MainActor
