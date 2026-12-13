@@ -1,5 +1,20 @@
+import AraratKit
 import Testing
 @testable import Ararat
+
+@MainActor
+@Test func emptyHostUsesTheShownSpaceAndItsProfileForTheSecondWindow() throws {
+    let space = SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "named", pinnedId: "pinned", todayId: "today",
+                              favoritesId: nil, archiveAfter: .hours12, profileName: "Profile 1", profile: .named("Profile 1"),
+                              id: "seed", title: "Space", icon: nil, look: nil, pinnedCollapsed: false,
+                              favorites: [], pinned: [], today: [])
+    var snapshot = WorkspaceSnapshot(archive: [], shownSpaceId: "seed", selectedId: nil, spaces: [space])
+    let target = try #require(EmptyHostCheck.shownSpace(snapshot))
+    #expect(target.id == "seed")
+    #expect(target.profileName == "Profile 1")
+    snapshot.shownSpaceId = "missing"
+    #expect(EmptyHostCheck.shownSpace(snapshot) == nil)
+}
 
 @Test func emptyHostDoesNotProbeBeforeBothDeadlinesOrBackdateALateSample() {
     #expect(!EmptyHostSample.early.due(2.99))

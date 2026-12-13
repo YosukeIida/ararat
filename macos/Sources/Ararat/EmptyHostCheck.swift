@@ -34,6 +34,11 @@ final class EmptyHostCheck {
     private var deadline = 0.0
     private weak var target: Runtime?
     private var windows: [ObjectIdentifier: String] = [:]
+    private let childURL = "about:blank?emptyhost"
+
+    static func shownSpace(_ snapshot: WorkspaceSnapshot) -> SpaceSnapshot? {
+        snapshot.spaces.first { $0.id == snapshot.shownSpaceId }
+    }
 
     private var keep: Bool {
         NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.title == "Ararat Keep 158" && windows[ObjectIdentifier($0)] == nil }
@@ -96,7 +101,12 @@ final class EmptyHostCheck {
                     && root.children.first?.host?.activeItemId() != nil
             }
             let result = EmptyHostExit.timeout(ready: ready, keep: keep)
-            finish(result == .keepMissing ? "keep_missing" : "setup_timeout", result, ["waiting": String(describing: phase)])
+            let child = root.children.first
+            finish(result == .keepMissing ? "keep_missing" : "setup_timeout", result, [
+                "waiting": String(describing: phase), "space": root.snapshot.shownSpaceId ?? "",
+                "child_space": child?.snapshot.shownSpaceId ?? "", "child_selected": child?.snapshot.selectedId ?? "",
+                "child_active": child?.host?.activeItemId() ?? "", "root_key": root.host?.window().isKeyWindow == true
+            ])
         }
         switch phase {
         case .start:
@@ -107,15 +117,21 @@ final class EmptyHostCheck {
         case .secondWindow:
             guard let host = root.host, let seed = root.sliceRows.first, host.activeItemId() == seed.id,
                   let tab = (host.tabs() as? [any ARTabAPI])?.first, !tab.isLoading, tab.navigationCount > 0 else { return }
+            guard let space = Self.shownSpace(root.snapshot) else {
+                finish("second_window_failed", .setupFailed, ["reason": "missing_shown_space", "space": root.snapshot.shownSpaceId ?? ""])
+            }
             do {
-                let child = try root.openRegularWindow(space: "default")
+                let child = try root.openRegularWindow(space: space.id)
                 child.host?.window().makeKeyAndOrderFront(nil)
-                child.adapter?.openCommandURL("about:blank?emptyhost", expectedSpace: "default", profile: "Default")
+                child.adapter?.openCommandURL(childURL, expectedSpace: space.id, profile: space.profileName)
                 phase = .ready
-            } catch { finish("second_window_failed", .setupFailed, ["reason": String(describing: error)]) }
+            } catch {
+                finish("second_window_failed", .setupFailed, ["reason": String(describing: error), "space": space.id, "profile": space.profileName])
+            }
         case .ready:
             guard let host = root.host, let child = root.children.first, let other = child.host,
-                  (other.tabs() as? [any ARTabAPI])?.contains(where: { $0.url == "about:blank?emptyhost" && !$0.isLoading }) == true else { return }
+                  let item = child.snapshot.selectedId, other.activeItemId() == item,
+                  (other.tabs() as? [any ARTabAPI])?.contains(where: { $0.itemId == item && $0.url == childURL && !$0.isLoading }) == true else { return }
             windows = [ObjectIdentifier(host.window()): root.windowID, ObjectIdentifier(other.window()): child.windowID]
             guard NSApp.isActive, host.window().isKeyWindow else {
                 NSApp.activate(ignoringOtherApps: true)
