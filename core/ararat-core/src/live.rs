@@ -138,7 +138,13 @@ impl Live {
         self.map.get(item).cloned()
     }
 
-    pub fn forget_items(&mut self, items: &std::collections::HashSet<Id>) {
+    pub fn release_window(&mut self, window: &str) {
+        let items = self.windows.iter().filter(|(_, owner)| *owner == window)
+            .filter_map(|(live, _)| self.reverse.get(live).cloned()).collect();
+        self.release_items(&items);
+    }
+
+    fn release_items(&mut self, items: &HashSet<Id>) {
         for id in items {
             if let Some(live) = self.map.remove(id) {
                 self.reverse.remove(&live);
@@ -149,6 +155,10 @@ impl Live {
         self.close_undo.retain(|command, _| self.pending.contains_key(command));
         self.selection_intents.retain(|command, _| self.pending.contains_key(command));
         self.open_selections.retain(|command, _| self.pending.contains_key(command));
+    }
+
+    pub fn forget_items(&mut self, items: &HashSet<Id>) {
+        self.release_items(items);
         for selection in self.open_selections.values_mut() {
             if selection.previous.as_ref().is_some_and(|(id, _)| items.contains(id.as_str())) { selection.previous = None; }
             selection.departures.retain(|_, (id, _)| !id.as_ref().is_some_and(|id| items.contains(id.as_str())));

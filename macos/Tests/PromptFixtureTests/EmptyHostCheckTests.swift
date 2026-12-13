@@ -30,6 +30,35 @@ import Testing
     #expect(EmptyHostBranch.classify([event, "quit_termination_accepted"]) == .unknown)
 }
 
+@Test func bothHostsMustStayEmptyAndIdleForASecondAfterTheKeyWindowReturns() {
+    var state = EmptyHostReadiness()
+    func observe(_ time: Double, empty: Bool = true, key: Bool = true, pending: Bool = false) -> EmptyHostReadiness.Result {
+        state.observe(now: time, browsers: 0, liveIDs: [], hostsEmpty: empty, key: key, pending: pending)
+    }
+    #expect(observe(0, empty: false) == .waiting)
+    #expect(observe(1) == .waiting)
+    #expect(observe(2, key: false) == .waiting)
+    #expect(observe(3, pending: true) == .waiting)
+    #expect(observe(4) == .waiting)
+    #expect(observe(4.99) == .waiting)
+    #expect(observe(5) == .ready)
+}
+
+@Test func browserReturningWhileASelectionIsPendingFailsBeforeQuit() {
+    var state = EmptyHostReadiness()
+    #expect(state.observe(now: 0, browsers: 1, liveIDs: [], hostsEmpty: false, key: true, pending: false) == .waiting)
+    #expect(state.observe(now: 1, browsers: 0, liveIDs: [], hostsEmpty: false, key: true, pending: false) == .waiting)
+    #expect(state.observe(now: 2, browsers: 1, liveIDs: [], hostsEmpty: false, key: false, pending: true) == .reloadRaced)
+}
+
+@Test func replacementTabRevealsAReloadEvenWhenNoSampleSawZeroBrowsers() {
+    var state = EmptyHostReadiness()
+    state.discarded = ["a", "b"]
+    #expect(state.observe(now: 0, browsers: 2, liveIDs: ["a", "b"], hostsEmpty: false, key: true, pending: false) == .waiting)
+    #expect(state.observe(now: 1, browsers: 1, liveIDs: ["b"], hostsEmpty: false, key: true, pending: false) == .waiting)
+    #expect(state.observe(now: 2, browsers: 1, liveIDs: ["new"], hostsEmpty: false, key: true, pending: false) == .reloadRaced)
+}
+
 @MainActor
 @Test func emptyingReportsReplacementEvenWhenBrowserCountIsUnchanged() {
     let check = EmptyHostCheck(variant: .allEmpty)

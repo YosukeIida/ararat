@@ -58,6 +58,29 @@ enum EmptyHostSample: Int {
     }
 }
 
+struct EmptyHostReadiness {
+    enum Result { case waiting, ready, reloadRaced }
+
+    var discarded: Set<String> = []
+    private var sawZero = false
+    private var idleSince: Double?
+
+    mutating func observe(now: Double, browsers: UInt, liveIDs: [String], hostsEmpty: Bool, key: Bool, pending: Bool) -> Result {
+        guard discarded.isSuperset(of: liveIDs) else { return .reloadRaced }
+        if browsers == 0 { sawZero = true }
+        else if sawZero { return .reloadRaced }
+        guard browsers == 0, liveIDs.isEmpty, hostsEmpty, key, !pending else {
+            idleSince = nil
+            return .waiting
+        }
+        guard let idleSince else {
+            idleSince = now
+            return .waiting
+        }
+        return now - idleSince >= 1 ? .ready : .waiting
+    }
+}
+
 @MainActor
 final class EmptyHostCheck {
     private enum Phase {
@@ -78,6 +101,7 @@ final class EmptyHostCheck {
     private var acceptedAt: Date?
     private var remainingIDs: [String]?
     private var previousEmptying: NSDictionary?
+    private var readiness = EmptyHostReadiness()
 
     private func hostStates(_ root: Runtime) -> [[String: Any]] {
         root.windowTree.map { runtime in
@@ -86,7 +110,8 @@ final class EmptyHostCheck {
             return ["window": runtime.windowID, "browser": host?.hasBrowser() == true,
                     "tabs": tabs as Any? ?? NSNull(), "active": host?.activeItemId() ?? "",
                     "selected": runtime.snapshot.selectedId ?? "", "key": host?.window().isKeyWindow == true,
-                    "closing": host?.isClosing() == true, "closing_all": host?.isClosingAll() == true]
+                    "closing": host?.isClosing() == true, "closing_all": host?.isClosingAll() == true,
+                    "pending": runtime.adapter?.hasPendingSelectionForCheck == true]
         }
     }
 
@@ -101,6 +126,34 @@ final class EmptyHostCheck {
         let hosts = hostStates(root)
         let event = previousEmptying == nil ? "emptying" : "emptying_state"
         if emptyingChanged(hosts: hosts, browsers: browserCount) { record(event, ["hosts": hosts]) }
+    }
+
+    private func checkEmptying(_ root: Runtime, now: Double) {
+        recordEmptying(root)
+        guard let host = root.host, let child = root.children.first, let other = child.host,
+              let browsers = browserCount else { return }
+        guard let first = host.tabs() as? [any ARTabAPI], let second = other.tabs() as? [any ARTabAPI]
+        else { finish("missing_tabs", .failed) }
+        let empty = !host.hasBrowser() && !other.hasBrowser() && Set(visible) == originals && keep
+        let key = NSApp.isActive && host.window().isKeyWindow
+        let pending = root.adapter?.hasPendingSelectionForCheck != false || child.adapter?.hasPendingSelectionForCheck != false
+        switch readiness.observe(now: now, browsers: browsers, liveIDs: (first + second).map(\.liveId),
+                                 hostsEmpty: empty, key: key, pending: pending) {
+        case .reloadRaced:
+            finish("reload_raced", .failed, ["hosts": hostStates(root)])
+        case .waiting:
+            return
+        case .ready:
+            guard let session = root.adapter?.session,
+                  let current = session.queue.sync(execute: { session.store?.snapshot(windowId: root.windowID) })
+            else { finish("missing_session", .failed) }
+            let candidates = Self.shownSpace(current)?.today.filter { $0.url != nil }.map(\.id) ?? []
+            guard !candidates.isEmpty else { finish("no_rows_after_emptying", .failed) }
+            remainingIDs = candidates
+            phase = .confirming
+            record("cmd_q", ["candidates": candidates, "hosts": hostStates(root)])
+            root.sendQuitKey(host)
+        }
     }
 
     private func selectionState(_ root: Runtime, item: String) -> [String: Any] {
@@ -190,7 +243,7 @@ final class EmptyHostCheck {
     func accepted() {
         guard case .confirming = phase else { return }
         guard keep, Set(visible) == originals else { finish("windows_changed_before_acceptance", .failed) }
-        if variant == .allEmpty && browserCount != 0 { finish("browser_before_acceptance", .failed) }
+        if variant == .allEmpty && browserCount != 0 { finish("reload_raced", .failed) }
         origin = ProcessInfo.processInfo.systemUptime
         phase = .sample(.early)
         record("accepted")
@@ -222,7 +275,6 @@ final class EmptyHostCheck {
 
     func tick(_ root: Runtime) {
         let now = ProcessInfo.processInfo.systemUptime
-        if case .emptying = phase { recordEmptying(root) }
         if origin == nil && now - started > 35 {
             var ready = false
             if case .ready = phase {
@@ -271,41 +323,29 @@ final class EmptyHostCheck {
             guard Set(visible) == originals, originals.count == 2, keep else { return }
             if variant == .allEmpty {
                 guard browserCount != nil else { finish("browser_count_unavailable", .failed) }
+                guard root.adapter?.hasPendingSelectionForCheck == false,
+                      child.adapter?.hasPendingSelectionForCheck == false else { return }
                 phase = .emptying
                 recordEmptying(root)
                 for runtime in [root, child] {
                     guard let owner = runtime.host, let adapter = runtime.adapter,
                           let tabs = owner.tabs() as? [any ARTabAPI], !tabs.isEmpty else { finish("missing_tabs", .failed) }
                     for tab in tabs {
+                        readiness.discarded.insert(tab.liveId)
                         record("discard", ["window": runtime.windowID, "live": tab.liveId, "item": tab.itemId ?? ""])
                         adapter.windowHost(owner, discardQuitTab: tab)
                     }
                 }
-                recordEmptying(root)
+                checkEmptying(root, now: ProcessInfo.processInfo.systemUptime)
                 return
             }
             phase = .confirming
             record("cmd_q", ["hosts": hostStates(root)])
             root.sendQuitKey(host)
         case .emptying:
-            guard let host = root.host, let other = root.children.first?.host,
-                  !host.hasBrowser(), !other.hasBrowser(), browserCount == 0,
-                  Set(visible) == originals, keep else { return }
-            guard NSApp.isActive, host.window().isKeyWindow else {
-                NSApp.activate(ignoringOtherApps: true)
-                host.window().makeKeyAndOrderFront(nil)
-                return
-            }
-            guard let session = root.adapter?.session,
-                  let current = session.queue.sync(execute: { session.store?.snapshot(windowId: root.windowID) })
-            else { finish("missing_session", .failed) }
-            let candidates = Self.shownSpace(current)?.today.filter { $0.url != nil }.map(\.id) ?? []
-            guard !candidates.isEmpty else { finish("no_rows_after_emptying", .failed) }
-            remainingIDs = candidates
-            phase = .confirming
-            record("cmd_q", ["candidates": candidates, "hosts": hostStates(root)])
-            root.sendQuitKey(host)
+            checkEmptying(root, now: now)
         case .confirming:
+            if variant == .allEmpty && browserCount != 0 { finish("reload_raced", .failed) }
             return
         case .sample(let sample):
             guard let origin, sample.due(now - origin) else { return }

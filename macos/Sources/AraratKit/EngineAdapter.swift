@@ -1381,6 +1381,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             guard let self, let host, self.host === host, self.handoffGeneration == generation,
                   host.isClosingAll(), !host.isClosing(), !host.hasBrowser() else { return }
             self.closedWithBrowsers = true
+            self.queue.sync { self.store?.liveReleaseWindow(windowId: self.windowID) }
             host.close()
         }
     }
@@ -1964,6 +1965,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         precondition(Thread.isMainThread)
         guard let request = selectionRequest, request.item == item else { return nil }
         return (request.command, request.resolved, request.activated)
+    }
+
+    @MainActor package var hasPendingSelectionForCheck: Bool {
+        selectionRequest != nil || !openingSelections.isEmpty || queue.sync { !pendingSelectionCommands.isEmpty }
     }
 
     public func checkSelectionState() -> [String: Any] {

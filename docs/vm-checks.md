@@ -1045,8 +1045,20 @@ before launch. Keep stdout, stderr and the log even on timeout (105 s).
 
 Run `screen-quit-emptyhost-allempty+oslog` separately with fresh paths.
 It adds `--ararat-empty-host-variant=all-empty` once to the same arguments.
-It closes the live tabs of A and B before ⌘Q. Require `browsers=0` across
-all profiles at `cmd_q` and `accepted`. The `cmd_q.candidates` array lists
+It makes A key and waits for both selections to finish before closing
+the live tabs of A and B. Before sending ⌘Q it requires one continuous
+second with A key, both hosts empty, no pending selection in either host
+and zero Browsers across all profiles. Regaining key status can request
+a reload, so losing key status or observing a pending selection restarts
+the wait. Check `hosts[].pending` in `emptying_state` and `cmd_q`.
+The check does not bring A back to the front while waiting. It fails with
+`reload_raced` if a live ID outside the initial `discard` set appears
+while emptying, even if no sample caught the count at zero. It also fails
+with `reload_raced` if a Browser returns after zero and before or at quit
+acceptance. Dismissing the confirmation panel can make A key again.
+Compare `select-origin`, `select cancel before dispatch` and `open-result`
+in stderr. A cancelled request alone does not prove a Browser returned.
+Require `browsers=0` at `cmd_q` and `accepted`. The `cmd_q.candidates` array lists
 the remaining Today rows. Require C’s `select.item` to be one of those IDs.
 
 For both checks, compare `cmd_q.hosts` with `select.hosts` and

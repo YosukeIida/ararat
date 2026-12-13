@@ -85,6 +85,7 @@ private final class MatrixFakeHost: NSObject {
     var presentationOverride: [String: Any]?
     @objc func isClosing() -> Bool { closing }
     @objc func isClosingAll() -> Bool { closingAll }
+    @objc func hasBrowser() -> Bool { !entries.isEmpty }
     @objc func window() -> NSWindow { fakeWindow }
     @objc func profileDirectory() -> String { shownProfile }
     @objc(setProfileDirectory:) func setProfile(_ name: String) -> Bool {
@@ -1024,6 +1025,66 @@ func closeFromAnotherWindowReachesTheOwningHost() async throws {
     #expect(target.closed.isEmpty)
     owner.shutdown()
     requester.shutdown()
+}
+
+@Test @MainActor
+func newWindowLoadsTheRowOfAWindowClosedByBrowsersOnlyQuit() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let path = dir.appendingPathComponent("db").path
+    let owner = try EngineAdapter(path: path, windowID: "A", card: NSView(), seedCheck: true, session: session)
+    let (source, sourceHost) = matrixFake()
+    owner.attach(sourceHost)
+    let store = try #require(session.store)
+    let space = try #require(EmptyHostCheck.shownSpace(store.snapshot(windowId: "A")))
+    let row = try #require(space.today.first)
+    let other = try #require(space.today.last)
+    try store.showSpace(windowId: "B", spaceId: space.id)
+    let strips = [("A", row.id), ("B", other.id)].map { window, item in
+        LiveStrip(window: window, tabs: [LiveTab(offTheRecord: false, profile: .default, liveId: window,
+            item: item, opener: nil, navigated: false, url: nil, title: nil)], active: window)
+    }
+    let result = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine, strips: strips))
+    try #require(result.applied && store.liveWindow(item: row.id) == "A")
+    source.closingAll = true
+    owner.windowHostWillBeginClosing(sourceHost)
+    #expect(store.liveWindow(item: row.id) == "A")
+    owner.windowHostBrowsersOnlyClosed(sourceHost)
+    source.closingAll = false
+    await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    #expect(store.liveWindow(item: row.id) == "A" && source.closeRequests == 0)
+    source.closingAll = true
+    source.entries = [MatrixFakeTab(item: row.id, live: "A", profile: "Default", owner: source)]
+    owner.windowHostBrowsersOnlyClosed(sourceHost)
+    await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    #expect(store.liveWindow(item: row.id) == "A" && source.closeRequests == 0)
+    source.entries.removeAll()
+    owner.windowHostBrowsersOnlyClosed(sourceHost)
+    try await matrixWait { source.closeRequests == 1 }
+    owner.closeWindow(sourceHost)
+    owner.shutdown()
+    #expect(Set(store.keptWindows().map(\.id)) == ["A", "B"])
+    #expect(store.liveTab(item: other.id) == "B" && store.liveWindow(item: other.id) == "B")
+    #expect(store.liveTab(item: row.id) == nil && store.liveWindow(item: row.id) == nil)
+    let destination = try EngineAdapter(path: path, windowID: "C", card: NSView(), session: session)
+    let (target, targetHost) = matrixFake()
+    try store.showSpace(windowId: "C", spaceId: space.id)
+    destination.attach(targetHost)
+    defer { destination.shutdown() }
+    destination.select(id: row.id, url: try #require(row.url), wholeSplit: false)
+    #expect(destination.hasPendingSelectionForCheck)
+    try await matrixWait { target.opened.count == 1 }
+    #expect(destination.hasPendingSelectionForCheck)
+    var applied = false
+    destination.onTransaction = { _, accepted in applied = accepted }
+    destination.windowHost(targetHost, didReceiveTransaction: matrixTransaction(target, window: "C", epoch: 1, rev: 1, command: target.opened[0]))
+    try await matrixWait { applied }
+    #expect(!destination.hasPendingSelectionForCheck)
+    #expect(target.active == row.id && store.snapshot(windowId: "C").selectedId == row.id)
+    #expect(store.liveWindow(item: row.id) == "C" && store.liveTab(item: row.id) == target.opened[0])
+    #expect(store.liveWindow(item: other.id) == "B")
 }
 
 @Test @MainActor

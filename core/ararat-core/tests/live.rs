@@ -1601,6 +1601,37 @@ fn a_closed_window_arrives_as_an_empty_strip() {
 }
 
 #[test]
+fn releasing_a_closed_window_keeps_other_tabs_and_rejects_its_late_activation() {
+    let mut ws = workspace();
+    let mut live = Live::new();
+    let strips = [("one", "a"), ("two", "b"), ("three", "c")].into_iter().map(|(window, item)| {
+        let (_, command) = live.open(&mut ws, item, "https://example.test/").unwrap();
+        live.command_sent(&command);
+        Strip { window: window.into(), ..strip(&live, &[item], Some(item)) }
+    }).collect();
+    assert!(live.apply(&mut ws, snapshot_tx(strips)).1.applied);
+    let before = ws.clone();
+    let old = live.live_tab("a").unwrap();
+    let activation = live.activate(&ws, "a").unwrap();
+    live.command_sent(&activation);
+    let surviving = live.activate(&ws, "b").unwrap();
+    live.command_sent(&surviving);
+    live.release_window("one");
+    assert_eq!(live.live_tab("a"), None);
+    assert_eq!(live.live_window("a"), None);
+    assert_eq!(live.item_for(&old), None);
+    assert_eq!(live.live_window("b").as_deref(), Some("two"));
+    assert_eq!(live.live_window("c").as_deref(), Some("three"));
+    assert!(live.selection_intent(&surviving.id, "two"));
+    let late = Transaction { rev: 1, cause: Cause::Command(activation.id), ..snapshot_tx(vec![strip_empty("one")]) };
+    assert!(!live.apply(&mut ws, late).1.applied);
+    assert_eq!(ws, before);
+    let (_, command) = live.open(&mut ws, "a", "https://a.example/").unwrap();
+    assert_eq!(command.kind, CommandKind::Open);
+    assert_ne!(command.id, old);
+}
+
+#[test]
 fn closing_a_window_keeps_rows_and_allows_the_selected_tab_to_reopen() {
     let mut ws = workspace();
     let mut live = Live::new();

@@ -649,7 +649,14 @@ Mac 側は先行通知の有無をコントローラに伝え，コントロー�
 
 別の一時ディレクトリで`screen-quit-emptyhost-allempty+oslog`も実行する．
 同じ引数に`--ararat-empty-host-variant=all-empty`を1つ追加する．
-この検査では⌘Qの前に通常窓A，Bの読み込み済みのタブを閉じる．`cmd_q`と`accepted`で全プロファイルを通じて`browsers=0`であることを確認する．
+この検査ではAをキーウィンドウにして両窓の選択処理が終わるのを待ち，AとBの読み込み済みのタブを閉じる．
+Aがキーウィンドウで，両窓が空で選択の予約がなく，全プロファイルのBrowser数が0の状態が1秒続くと⌘Qを送る．
+Aが再びキーウィンドウになると再読込を予約する場合がある．Aがキーウィンドウでなくなるか，選択の予約を検出すると，待ち時間を計り直す．
+`emptying_state`と`cmd_q`で各窓の`pending`を確認する．
+待機中に検査がAを前面に戻すことはない．最初の`discard`に含まれないlive IDが待機中に現れると，Browser数が0の時点を観測できなくても`reload_raced`で失敗する．
+Browser数が0になってから終了を承認するまでにBrowserが再び現れた場合も`reload_raced`で失敗する．
+確認パネルが閉じる際にもAがキーウィンドウに戻りうる．標準エラー出力の`select-origin`，`select cancel before dispatch`，`open-result`を照合する．取り消された予約だけではBrowserが再び現れたとは判断できない．
+`cmd_q`と`accepted`で`browsers=0`であることを確認する．
 `cmd_q.candidates`にはタブを閉じた後に残ったTodayの行のIDを記録する．新しい窓Cで選ぶ`select.item`がこの中にあることを確認する．
 
 両検査とも，`.out`の`cmd_q.hosts`と`select.hosts`，`selection.hosts`を比較する．
