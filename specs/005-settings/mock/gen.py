@@ -10,140 +10,41 @@ sys.path.insert(
 )
 from screen_flow import Mock
 
-import json
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from mock_components import (
+    ABOUT_VERSION, SETTINGS_CSS, UPDATE_READY, box, settings_about, settings_action as action,
+    settings_card as card, settings_header, settings_rail, settings_row as row,
+    settings_toggle as toggle, settings_window,
+)
+from mock_tokens import FONT, SETTINGS_METRICS as metrics, SETTINGS_TOKENS, TEAL, TOKENS, metric
 from html import escape, unescape
 
 feature = Path(__file__).resolve().parents[1]
-root = feature.parents[1]
-ui = root / "macos/Sources/AraratUI"
-values = {v["swift"]: v.get("expected") for v in json.loads((root / "docs/research/mock-values.json").read_text())}
-metrics = dict(re.findall(r"static let (\w+): CGFloat = (\d+)", (ui / "SettingsGroupCard.swift").read_text()))
-for key, value in values.items():
-    if key.startswith("SettingsMetrics."):
-        assert int(metrics[key.split(".")[1]]) == value, key
-
-width = int(re.search(r"static let defaultWidth: CGFloat = (\d+)", (ui / "SidebarState.swift").read_text())[1])
-assert width == values["SidebarMetrics.defaultWidth"] == 173
-
-
-def color(key):
-    return "#" + "".join(f"{round(c * 255):02x}" for c in values[key][:3])
-
-
-teal = color("SpaceAccent.teal")
-font = "-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif"
-css = (
-    """
-figure:target>div:has(>.e){zoom:1.7;flex-shrink:0}
-.e{width:760px;height:540px;display:flex;position:relative;overflow:hidden;
---page:#fff;--rail:#f3f3f3;--card:#f7f7f7;--line:#ebebeb;--sel:#d7d7d7;--field:#ececec;--txt:#232323;--sub:#595959;--accent:TEAL;--ink:white;--red:#b3261e;
-color:var(--txt);background:var(--page);font:13px/16px FONT;text-align:left;letter-spacing:-.12px}
-.e.night{--page:#272727;--rail:#2a2a2a;--card:#2e2e2e;--line:#393939;--sel:#3d3d3d;--field:#474747;--txt:#ebebeb;--sub:#c0c0c0;--accent:DARK;--ink:#152627;--red:#ff9690}
-.e *{box-sizing:border-box}
-.e .rail{width:180px;padding:0 10px;background:var(--rail);box-shadow:inset -1px 0 var(--line)}
-.e .lights{display:flex;gap:8px;padding:16px 4px 8px}
-.e .lights i{width:12px;height:12px;border-radius:50%;background:#ff6058}
-.e .lights i+i{background:#ffbd44}.e .lights i+i+i{background:#28c840}
-.e .hot,.e .idle{display:inline-flex;align-items:center;justify-content:center;min-width:26px;min-height:26px;text-decoration:none;color:inherit;gap:7px;border-radius:6px;vertical-align:middle}
-.e .hot:hover{box-shadow:inset 0 0 0 30px #80808025}.e .hot:focus-visible{outline:2px solid var(--accent)}
-.e .rail .nav,.e .find,.e .choice{width:100%;justify-content:flex-start;padding:0 8px;height:26px;white-space:nowrap}
-.e .find{background:var(--field);border-radius:20px;height:32px;margin:8px 0;color:var(--sub)}
-.e .nav+.nav{margin-top:2px}.e .nav+.nav.group{margin-top:16px}.e .selected{background:var(--sel)}.e .rail svg{width:16px;height:16px}
-.e .detail{width:580px;padding:0 19px;position:relative}
-.e .bar,.e .row,.e .actions{display:flex;align-items:center;gap:8px}
-.e .bar{height:52px;gap:14px;font-weight:600}.e .pager{display:flex;border-radius:20px;background:var(--field);overflow:hidden}
-.e .pager>*{width:38px;height:36px;font-size:21px;font-weight:400}.e .pager>*+*{border-left:1px solid var(--sel)}
-.e .hero{display:flex;flex-direction:column;align-items:center;gap:8px;padding:18px 0 16px}
-.e .hero svg,.e .letter{width:56px;height:56px;font-size:40px;line-height:56px;text-align:center}
-.e .title{font-size:24px;line-height:29px;font-weight:700;letter-spacing:-.6px}
-.e .sub{font-size:12px;color:var(--sub);display:block;line-height:16px}
-.e .card{background:var(--card);border-radius:12px;padding:0 10px;margin-bottom:10px}
-.e .row{min-height:54px;padding:5px 2px}.e .row+.row{border-top:1px solid var(--line)}
-.e .label{flex:1}.e .heading{font-size:12px;font-weight:600;margin:14px 12px 6px}
-.e .hit{background:var(--sel);border:3px solid var(--card);border-radius:12px;padding:2px 6px;margin:0 -7px}
-.e .btn,.e .field,.e .key{background:var(--page);box-shadow:0 1px 3px #0002,0 0 0 .6px #80808042;padding:3px 10px}
-.e .field{min-width:150px;justify-content:flex-start}.e .key{background:var(--field);font-weight:500}
-.e .primary,.e .choice:hover{background:var(--accent);color:var(--ink)}
-.e .danger,.e .error{color:var(--red)}.e .error{margin:6px 0}
-.e .disabled{opacity:.45}.e .record{outline:3px solid var(--accent)}
-.e .track{display:flex;width:32px;height:20px;padding:2px;background:#898989;border-radius:12px}
-.e .track.on{background:var(--accent);justify-content:flex-end}.e .track i{width:16px;background:white;border-radius:50%;box-shadow:0 1px 3px #0003}
-.e .actions{justify-content:flex-end;padding:6px 0}
-.e .edge{position:absolute;right:0;bottom:10px;height:84px}.e .edge i{width:5px;height:60px;background:#90909080;border-radius:8px}
-.e .veil{position:absolute;inset:0;background:#0003;border-radius:0}.e .modal{position:absolute;left:470px;top:260px;transform:translate(-50%,-50%);width:370px;padding:18px;background:var(--rail);box-shadow:0 15px 45px #0004,0 0 0 1px #8886;border-radius:14px}
-.e .modal.menu{left:auto;right:28px;transform:none;width:226px;padding:5px;border-radius:9px}
-.e .modal strong{display:block;font-size:15px;margin-bottom:10px}.e .modal .actions{margin-top:12px}
-.e .busy{position:absolute;inset:0}.e .clear{background:#b3261e;color:white}.e .tile{display:inline-flex;align-items:center;justify-content:center;border-radius:7px;width:24px;height:24px;background:var(--accent);color:var(--ink);font-weight:600}
-.e .meter{height:6px;border-radius:4px;background:var(--field);margin:8px 0}.e .meter i{display:block;height:6px;border-radius:4px;background:var(--accent)}
-.e .compact .row{min-height:44px}.e .bindings .row{min-height:39px}.e .pages{justify-content:space-between}.e .spacecards .card{margin-bottom:7px}.e .spacecards .row{min-height:46px}.e .page{width:100%;padding:24px;background:#dcecea}.e .paper{margin-top:22px;border-radius:12px;height:436px;background:#fff;padding:54px;color:#425457}
-""".replace("TEAL", teal)
-    .replace("DARK", color("SettingsColor.darkAccent"))
-    .replace("FONT", font)
-)
+width = int(metric("defaultWidth"))
+tokens = {key: items + SETTINGS_TOKENS[key] for key, items in TOKENS.items()}
+css = SETTINGS_CSS + "figure:target>div:has(>.e){zoom:1.7;flex-shrink:0}"
 m = Mock(
     "settings",
     "Ararat Settings",
-    dict(canvas="#eef2f2", fg="#202626", muted="#526163", accent=teal, border="#c4cecf"),
-    font,
+    dict(canvas="#eef2f2", fg="#202626", muted="#526163", accent=TEAL, border="#c4cecf"),
+    FONT,
     css,
     "2026-12-13T15:00:00Z",
     size=(760, 540),
 )
 
-paths = {
-    "General": "M9 3H15L16 6L19 5L22 10L20 12L22 15L19 20L16 19L15 22H9L8 19L5 20L2 15L4 12L2 9L5 5L8 6Z M16 12a4 4 0 1 1-8 0a4 4 0 1 1 8 0",
-    "Appearance": "M13 22C0 23 -2 4 11 2C23 1 26 16 17 15Q11 14 14 19Q16 22 13 22Z M6 10h1M10 6h1M15 7h1M18 11h1",
-    "Websites": "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0 M2 12H22M12 2Q3 12 12 22Q21 12 12 2Z",
-    "Tabs": "M7 7V3H21V17H17M3 7H17V21H3Z",
-    "Shortcuts": "M2 5H22V19H2Z M5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8",
-    "Air": "M2 10L22 2L15 22L11 13Z M11 13L22 2",
-    "Spaces": "M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z",
-    "Profiles": "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0M16 9a4 4 0 1 1-8 0a4 4 0 1 1 8 0M5 19Q12 11 19 19",
-    "Little": "M2 4h20v16H2Z M11 10h8v7h-8Z",
-    "Passwords": "M12 12A6 6 0 1 0 8 8L2 14V21H7V18H10V15Z M16 6h1",
-    "Privacy": "M6 13V6Q8 3 10 6V12V3Q12 1 14 3V12V5Q16 3 18 5V13V8Q21 6 21 9V15Q19 25 9 21L2 13Q1 10 4 11L6 13",
-    "Extensions": "M3 4H9C8 -1 16 -1 15 4H20V10C25 9 25 17 20 16V21H14C15 15 8 15 9 21H3Z",
-    "Sync": "M3 12A9 9 0 0 1 19 6L21 9M21 4V9H16M21 12A9 9 0 0 1 5 18L3 15M3 20V15H8",
-    "About": "M2 20L10 5L14 12L17 8L23 20ZM6 13L10 11L13 14L16 13",
-}
-registry = re.findall(
-    r'SettingsPane\(id: \.\w+, title: "(.*?)", icon: ".*?",\s*subtitle: (".*?"|SettingsModel.airTrafficSubtitle)',
-    (ui / "SettingsPane.swift").read_text(),
-)
-assert len(paths) == len(registry)
-panes = dict(zip(paths, registry))
 flows = []
 drawings = {}
 owners = {}
+rails = {}
+headers = {}
+parts = {}
 
 
 def flow(title, *rows):
     grid = [[None if k == "-" else k for k in row.split()] for row in rows]
     width = max(map(len, grid))
     flows.append((title, [r + [None] * (width - len(r)) for r in grid]))
-
-
-def icon(p):
-    return f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="{paths[p]}"/></svg>'
-
-
-def action(text, dest="", style="btn", label=""):
-    name = escape(label or re.sub("<[^>]*>", "", text), quote=True)
-    attrs = f'aria-label="{name}"'
-    if not dest or dest.startswith("!"):
-        return f'<span class="idle {style}" {attrs} data-note="{escape(dest[1:], quote=True)}">{text}</span>'
-    return (
-        f'<a class="hot {style}" href="#{dest.lstrip("~")}" {attrs} data-back="{int(dest.startswith("~"))}">{text}</a>'
-    )
-
-
-def row(name, controls="", note="", hit=False):
-    sub = f'<span class="sub">{note}</span>' if note else ""
-    return f'<div class="row{" hit" if hit else ""}"><div class="label">{name}{sub}</div>{controls}</div>'
-
-
-def card(*rows):
-    return '<div class="card">' + "".join(rows) + "</div>"
 
 
 def heading(text):
@@ -154,25 +55,12 @@ def error(text):
     return f'<div class="error">{text}</div>'
 
 
-def toggle(name, on, dest, note=""):
-    return row(
-        name,
-        action(
-            f'<span class="track{" on" if on else ""}"><i></i></span>',
-            dest,
-            "switch" if dest else "switch disabled",
-            re.sub("<[^>]*>", "", name) + (" on" if on else " off"),
-        ),
-        note,
-    )
-
-
 def pick(text, dest):
     return action(text + "　⌄", dest)
 
 
 def buttons(*parts):
-    return '<div class="actions">' + "".join(parts) + "</div>"
+    return '<div data-name="Actions" class="actions">' + "".join(parts) + "</div>"
 
 
 def field(text, dest):
@@ -195,12 +83,8 @@ def screen(
     result="",
     compact=False,
 ):
-    name, subtitle = panes[pane]
-    if subtitle.startswith("SettingsModel"):
-        subtitle = "Links other apps hand to Ararat follow these routes."
-    rail = '<div class="lights"><i></i><i></i><i></i></div>'
     if k == "Search":
-        rail += (
+        search = (
             '<div class="find" style="display:flex">'
             + action("⌕　width", "NoMatch", "", "Type widthz")
             + '<span class="label"></span>'
@@ -208,7 +92,7 @@ def screen(
             + "</div>"
         )
     else:
-        rail += action(
+        search = action(
             "⌕　" + (query or "Search"),
             "~Cleared"
             if query and k == "Hit"
@@ -220,16 +104,6 @@ def screen(
             "find",
             "Clear search" if query else "Search settings",
         )
-    if query:
-        rail += result
-    else:
-        for key, (caption, _) in panes.items():
-            current = pane == key
-            rail += action(
-                icon(key) + caption,
-                "" if current else key,
-                "nav" + (" group" if key in ("Tabs", "Passwords", "About") else "") + (" selected" if current else ""),
-            )
     previous = (
         "~" + back
         if back
@@ -237,19 +111,11 @@ def screen(
         if k == "FirstSpaces"
         else "!Back returns to the previous page in this window. Rail entry varies."
     )
-    nav = action("‹", previous, "" if previous else "disabled", "Back") + action(
-        "›", forward, "" if forward else "disabled", "Forward"
-    )
-    header = (
-        f'<div class="bar"><div class="pager">{nav}</div>{name if hero == "" else ""}</div>'
-    )
-    if hero is not False and hero != "":
-        picture = icon(pane) if hero is None else f'<div class="letter">{hero[0].upper()}</div>' if hero else ""
-        header += f'<div class="hero">{picture}<div class="title">{"Ararat" if pane == "About" else hero or name}</div><div class="sub">{subtitle.strip(chr(34)) if sub is None else sub}</div></div>'
+    rails[k] = settings_rail(pane, search, result if query else None)
+    headers[k] = settings_header(pane, previous, forward, hero, sub)
     edge = action("<i></i>", scroll, "edge", "Scroll") if scroll else ""
-    drawings[k] = (
-        f'<div class="e{" night" if dark else ""}"><div class="rail">{rail}</div><div class="detail{" compact" if compact else ""}">{header}{body}{edge}</div></div>'
-    )
+    parts[k] = f'<div class="{"compact" if compact else ""}">{body}</div>'
+    drawings[k] = settings_window(rails[k], headers[k], parts[k], edge, dark)
     register(k, title, drawings[k])
 
 
@@ -275,17 +141,17 @@ def register(k, title, html):
     m.screen(k, title, html, links_for(k, html))
 
 
-def inert(k):
+def inert(html):
     return re.sub(
-        r'<a class="hot ([^"]*)"[^>]*>', r'<span class="idle \1">', re.sub(r' data-note="[^"]*"', "", drawings[k])
+        r'<a class="hot ([^"]*)"[^>]*>', r'<span class="idle \1">', re.sub(r' data-note="[^"]*"', "", html)
     ).replace("</a>", "</span>")
 
 
 def overlay(k, title, owner, body, top=0):
     owners[k] = owner
     shade = action("", "~" + owner, "veil", "Dismiss")
-    kind = f'menu" style="top:{top}px' if top else ""
-    drawings[k] = inert(owner)[:-6] + shade + f'<div class="modal {kind}">{body}</div></div>'
+    parts[k] = f'<div class="modal {"menu" if top else ""}" style="top:{top if top else 260}px">{body}</div>'
+    drawings[k] = inert(drawings[owner])[:-6] + shade + parts[k] + "</div>"
     register(k, title, drawings[k])
 
 
@@ -311,7 +177,7 @@ def confirm(k, title, owner, question, note, yes, target):
 
 def advance(k, target):
     title = m.screens[k][0]
-    html = inert(k)[:-6] + action("", target, "busy", "(by itself)") + "</div>"
+    html = inert(drawings[k])[:-6] + action("", target, "busy", "(by itself)") + "</div>"
     m.screens[k] = (title, html, links_for(k, html))
 
 
@@ -527,7 +393,8 @@ def spaces(k):
                 action("☰", "Reordered" if k == "Spaces" and n == 1 else other, "", "Drag " + s)
                 + f'　<span class="tile">{s[0]}</span>　'
                 + s,
-                f"{7 if s == 'Harbor' else 3} tabs　　 ⌃ {n} "
+                f'<span style="width:{metrics["spaceCountColumn"]}px;text-align:right">{7 if s == "Harbor" else 3} tabs</span>'
+                f'<span style="width:{metrics["spaceKeysColumn"]}px;text-align:right">⌃ {n}</span>'
                 + action("›", destinations[s], "", s),
             )
             for n, s in enumerate(names, 1)
@@ -1303,7 +1170,7 @@ for k, t in [
             rows.append(
                 row(
                     '<span class="tile">L</span>　Leaf notes',
-                    action('<span class="track on"><i></i></span>', other, "", "Enable Leaf notes")
+                    action('<span data-name="Switch" class="track on"><i></i></span>', other, "", "Enable Leaf notes")
                     + action("…", "Actions" if k == "Extensions" else other, "", "Leaf notes actions"),
                     "Collect notes while reading",
                 )
@@ -1311,7 +1178,7 @@ for k, t in [
         if not alpine:
             control = (
                 action(
-                    '<span class="track' + (" on" if k == "Reviewed" else "") + '"><i></i></span>',
+                    '<span data-name="Switch" class="track' + (" on" if k == "Reviewed" else "") + '"><i></i></span>',
                     "Disabled" if k == "Reviewed" else "Reviewed",
                     "",
                     "Enable Tides",
@@ -1471,7 +1338,7 @@ for k, t in [
     dirty = k in ("UserDraft", "Edited", "NameOnly")
     name = "robin" if dirty or k == "Updated" else "lark"
     fieldValue = ("sample-edit" if k == "Edited" else "sample-only") if shown else "••••••••"
-    body = '<div class="hero"><div class="tile">B</div><div class="title">bay.test</div><div class="sub">Saved password</div></div>'
+    body = '<div data-name="Page heading" class="hero"><div class="tile">B</div><div class="title">bay.test</div><div class="sub">Saved password</div></div>'
     body += card(
         row(
             "User name",
@@ -1538,7 +1405,7 @@ for k, t in [
     filled = k in ("AddFilled", "EmptyFilled", "AddError")
     first = k in ("AddEmpty", "EmptyFilled")
     target = "EmptyFilled" if first else "AddFilled"
-    body = '<div class="hero"><div class="title">Add password</div></div>' + card(
+    body = '<div data-name="Page heading" class="hero"><div class="title">Add password</div></div>' + card(
         *(
             row(label, field(value if filled else label, target if not filled or k == "AddError" else other))
             for label, value in [
@@ -1630,7 +1497,8 @@ for k, t in [
             action("Not Now", "~" + owner),
             action(verb, owner, "btn primary"),
         )
-    register(k, t, inert(owner)[:-6] + f'<div class="modal" style="left:380px">{body}</div></div>')
+    parts[k] = f'<div class="modal" style="left:380px">{body}</div>'
+    register(k, t, inert(drawings[owner])[:-6] + parts[k] + "</div>")
 
 flow(
     "Set up sync",
@@ -1887,7 +1755,7 @@ updates = {
     "Available": ("Ararat 1.4 is available", "", "Check for Updates"),
     "Download": ("Downloading Ararat 1.4…", "", ""),
     "Unknown": ("Downloading Ararat 1.4…", "", ""),
-    "Ready": ("Ararat 1.4 is ready", "Restarting brings your windows back", "Restart to Update"),
+    "Ready": UPDATE_READY,
     "Failed": ("Couldn’t check for updates", "Connection lost.", "Try Again"),
 }
 for k, (title, detail, button) in updates.items():
@@ -1908,32 +1776,16 @@ for k, (title, detail, button) in updates.items():
         titleFace = action(title, "Download", "", "(by itself)")
     else:
         titleFace = title
-    body = card(row(titleFace, control, detail)) + card(
-        toggle(
-            "Check for updates automatically",
-            k not in ("Automatic", "Dev"),
-            "Automatic" if k == "About" else "" if k == "Dev" else other,
-        )
-    )
-    body += card(
-        row("Licence", action("›", system, "", "Licence"), "GNU General Public License v3.0"),
-        row(
-            "Source code",
-            action("›", system if k != "Dev" else "", "", "Source code"),
-            "Unavailable for this build" if k == "Dev" else "",
-        ),
-        row(
-            "Acknowledgements",
-            action("›", "Credits" if k == "About" else other, "", "Acknowledgements"),
-            "Chromium, Ardia, Cra and other open-source software",
-        ),
+    body = settings_about(
+        titleFace, control, detail, "Automatic" if k == "About" else other,
+        "Credits" if k == "About" else other, enabled=k != "Automatic", dev=k == "Dev", system=system,
     )
     screen(
         k,
         {"About": "About Ararat", "Automatic": "Automatic checks off", "Unknown": "Unknown total"}.get(k, title),
         "About",
         body,
-        sub="Development build · built on Chromium" if k == "Dev" else "Version 1.3 · built on Chromium",
+        sub="Development build · built on Chromium" if k == "Dev" else ABOUT_VERSION,
         compact=True,
     )
 for k, d in [("Checking", "Available"), ("Download", "Ready"), ("Unknown", "Ready")]:
@@ -2001,4 +1853,43 @@ for file in ("spec.md", "spec.ja.md"):
                 seen.add(target[1:])
                 pending.append(target[1:])
     assert seen == set(m.screens), set(m.screens) - seen
+m.set_tokens(intro="Ararat settings and shared tokens from Swift and mock-values.json. Secondary text, button ink and native controls are offline samples.", **tokens)
+
+def sheet(title, intro, samples, keys, size=542):
+    cells = ""
+    for key in keys:
+        caption = m.screens[key][0]
+        mode = " night" if 'class="e night"' in drawings.get(key, "") else ""
+        part = box(inert(samples[key]), f"width:{size}px", "e sample" + mode, title + " · " + caption)
+        cells += box(box(escape(caption), "font-size:13px;font-weight:600") + part, f"flex-direction:column;gap:8px;width:{size}px")
+    head = box(title, "font-size:24px;font-weight:650") + box(intro, "max-width:76ch;font-size:15px;line-height:1.45")
+    root = box(head + box(cells, "flex-wrap:wrap;align-items:start;gap:24px"), f"flex-direction:column;gap:16px;padding:16px;width:{m.pw}px;box-sizing:border-box;font-family:{FONT};color:#182a2e")
+    columns = (m.pw - 8) // (size + 24)
+    m.sheet("Parts-" + title.replace(" ", "-"), title, root, 180 + 600 * ((len(keys) + columns - 1) // columns))
+
+sheet("Pane list", "Search replaces the fourteen panes. The detail stays open when no row matches.", rails, ["General", "Dark", "Search", "Hit", "NoMatch"], 180)
+sheet("History and heading", "The capsule keeps its width as the page heading gives way to the toolbar title.", headers, ["FirstSpaces", "Previous", "Passwords", "SavedScrolled", "Space", "Site", "Dark", "About"])
+notes = [
+    "The value follows the label. Make Default disappears when the Mac reports success.",
+    "Reset uses the shared sidebar width. The interval belongs to the displayed profile.",
+    "The app theme changes the card colours. Look applies only to the sidebar.",
+    "The name fills the space before two fixed columns. The pager stops at either end.",
+    "Deletion waits for downloads and can stop before the profile is removed.",
+    "The first match takes the link. The default receives unmatched addresses.",
+    "A refused global shortcut leaves the previous binding in place.",
+    "The recorder captures one chord. A conflict names the command that holds it.",
+    "Defaults limit the menu choices. Reset leaves the separate site data action available.",
+    "The sheet keeps the profile and time range visible. Clear needs at least one category.",
+    "Install runs once. Pending work disables installation across the list.",
+    "Unlock precedes the list. Filtering narrows it without changing the saved entries.",
+    "Hide can discard the password alone. Saving ends the temporary Back step.",
+    "Cancel returns to the same editor with its draft.",
+    "Keep Editing preserves both fields. Discard restores the list.",
+    "Prompts stay over their page. Automatic changes need only acknowledgement.",
+    "The first merge waits for review of the deployment and profile mappings.",
+    "The devices remain visible during pairing. Compare identities before approval.",
+    "A known length fills the bar proportionally. Restart appears only when ready.",
+]
+for (title, grid), note in zip(flows, notes, strict=True):
+    sheet(title, note, parts, [key for line in grid for key in line if key and key not in ("Page", "UpdatedPage")])
 m.build(flows, __file__)
