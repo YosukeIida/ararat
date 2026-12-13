@@ -440,6 +440,48 @@ bash macos/scripts/check-safe-storage.sh ~/ararat-app/Ararat.app/Contents/MacOS/
 結果のJSONには、使用した翻訳器（導入済みのApple言語対または模擬翻訳器）、
 スクリーンショットのパス、プライベートページの識別子が一時プロファイルやワークスペースDBに残ったかを記録する。
 
+## Quitのショートカットと終了確認
+
+ロックを解除したゲストのコンソールで，通常の検査用バンドルの実行ファイルを`app`に指定する．
+macOS 27.2.1と26.4で，引数ごとに新しいクローンと一時プロファイル，DBを用意する．変更した割り当てはDBに残る．
+ブラウザを前面に置き，合成キー入力には米国配列を使う．
+
+```sh
+flag=--ararat-quit-confirm-check
+run=$(mktemp -d "$TMPDIR/ararat-quit.XXXXXX") || exit 1
+"$app" --ararat-screen=quit "$flag" --use-mock-keychain \
+  --user-data-dir="$run/profile" --ararat-db="$run/workspace.sqlite"
+```
+
+合格条件は終了コード0，`ok: true`，失敗した条件がないこと，終了確認パネルの検査が3回とも成功することである．
+既定の⌘Qでは`closing_after_offset`が`[true,true,false,true,true]`と一致することを確認する．
+残りの2件では`quit_binding`，`quit_steps`，`conditions.quit_binding`も確認する．
+検査では保存した設定を読み直し，Quitメニューのキーと照合する．
+⌘Qを押しても終了確認が始まらず，パネル上で押しても終了が確定しないことを確認する．
+
+`quit_dispatches`で取り消した試行を含む3回の記録を確認する．
+Chromiumはメニューを点滅させるため，Quit項目のactionを一時的に`cr_executeDummyCommand:`に変更する．
+この経路では`flash, didSend, deferred`の順に記録される．
+メニューから`terminate:`を実行すると，`terminate`に続いて`didSend`と`deferred`が順不同で1回ずつ記録される．
+検査はStayの後にブラウザをキーウィンドウに戻し，メニューを更新してから再試行する．
+時間切れの場合は`quit_state`を確認する．
+
+`quit_paths`には取り消した試行を除き，終了を承認した順に経路を記録する．
+各試行を同じプロセスのlifecycleログと照合する．メニュー経由（`menu`）では終了確認の
+`deferred`の直前に`appkit_terminate origin=menu`が1件あり，Chromium経由（`chromium`）では0件である．
+同じキーでも再試行で経路が変わることがある．`closing_after_offset`では`chromium`で`true`が2回，
+`menu`で1回，試行の間にStayの`false`が1回必要である．
+例えば`["chromium","menu"]`なら`[true,true,false,true]`，割り当てを解除した場合は
+2回とも`menu`で`[true,false,true]`となる．
+
+- `--ararat-quit-confirm-check=rebound`では⇧⌘Kでパネルを開く．確定時の記録は`oldKey, repeatKey, shortcut, accepted`である．
+- `--ararat-quit-confirm-check=unbound`ではメニューのQuitでパネルを開く．確定時の記録は`oldKey, enter, accepted`である．
+
+両方の検査で初回はEscで取り消す．次は終了を確定してページのbeforeunloadでStayを選び，再試行してLeaveを選ぶ．
+検査にはショートカットの記録機能と合成したkeyDownを使う．初回の終了操作の前にブラウザに旧⌘Qを1回送る．
+レンダラーでの受信回数は計測せず，keyUpは送らない．物理キーの操作，Sparkleのインストール失敗・取消後の⌘Q，
+ログアウトと再起動は手動で確認する．
+
 ## Sparkle による Preview の更新と再起動
 
 ホストのリポジトリ直下で検査用の Preview を作る．スクリプトは1000 と 1001 に
