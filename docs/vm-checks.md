@@ -874,6 +874,40 @@ All three must be present and have `alphaValue` equal to 1.
 On timeout, look under `completed`. Compare `width` before and after the
 `setFrame` call. This check does not drag the window edge.
 
+## Today menu and Favorite favicon
+
+Run the screen check with a fresh test profile. The guest argument is
+`--ararat-screen=sidebar-rows`.
+
+```sh
+vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-sidebar-rows+png'
+```
+
+In `exit/screen-sidebar-rows+png.out`, require `ok=true` and an empty
+`failed_conditions`. For each path under `images`, find the PNG whose name
+ends with the path's basename.
+
+1. Compare all eight items in `tab-menu` with `details.today_menu.titles`.
+   Check the margin below **Archive Tabs Below** and compare its enabled state
+   with `details.today_menu.below_enabled`. The check aligns the last item with today-b for capture.
+   It does not test the position of a right-click menu.
+2. Compare the four entries below under `details` with their matching images.
+   Require the same `id`, `parent` and `saved_url` throughout. The ID must differ
+   from `details.source`. The check duplicates the Today tab at
+   `http://localhost:<port>/switcher/red?favicon` into Favorites.
+   Earlier pages use `127.0.0.1` so host fallback cannot reuse their icons.
+3. In `favorite_saved`, check for a yellow tile icon, `unloaded=true`,
+   `selected=false` and empty `live` and `owner`. In `favorite_live`, check
+   that the loaded, selected tile still shows the yellow icon.
+   The last three entries must share the same nonempty live ID and window owner.
+4. In `favorite_unread`, the background tab has loaded a data page titled
+   **Changed**. Check that the yellow icon disappears and the unread dot appears.
+   In `favorite_read`, reselection clears the dot. The icon stays absent.
+
+This check covers one session. It cannot distinguish an exact URL lookup
+from fallback on the fixture host or prove persistence after restart.
+The Favorite steps use no audio or mute commands.
+
 ## Tab focus
 
 `screen-keyboard` checks that the successor tab's renderer gains focus after
