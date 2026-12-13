@@ -587,7 +587,7 @@ On C1, `inactive_pinned_split_click` reports whether the first cross-site
 link click in an inactive pane of a pinned split opens Peek or navigates that
 pane. This observation is informational.
 
-## Downloads row spacing in the Library
+## Downloads row spacing and status in the Library
 
 Run `screen-downloads+png` in the VM exit suite. The guest runs
 `--ararat-screen=downloads`. After phase 14 returns to Default, the check
@@ -601,8 +601,24 @@ shows the running download.
 
 `page_row_deltas_pt` lists the vertical distances in points between consecutive
 visible row origins, in table order. Two rows yield one value. Record the
-values without applying a threshold. If the text fits, truncation remains
-untested.
+values without applying a threshold.
+
+After the multirow capture, phase 141 measures the synthetic status
+`1,023.9/1,024 MB, 23 hours left` for the completed `resume-check.bin` row.
+The buttons still belong to the completed download. The check changes only
+the status label for the extra capture and restores it immediately.
+This sample makes no claim about the text Chromium generates.
+
+Read `synthetic_status` in the same output. Compare `text_width_pt` (the
+full string in the label font, excluding cell padding) with `field_width_pt`
+(the actual label width). If the text fits, the check skips the extra PNG
+and reports `unverified_fits`.
+
+Only inspect `images["library-status-synthetic"]` when `overflows` is true
+and `synthetic_status.phase` is `awaiting_visual_check`. Look for an ellipsis
+between the visible beginning and end of the status on one line, clear of
+the buttons. If the image is missing or ambiguous, or the phase differs,
+leave truncation unverified. The existing pass criteria do not cover it.
 
 ## Download quarantine
 

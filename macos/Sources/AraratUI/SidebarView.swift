@@ -708,6 +708,13 @@ public final class SidebarView: NSView {
         if privateWindow { downloadsPopover?.clear.performClick(nil) }
         else { library.downloadsPage.clear.performClick(nil) }
     }
+    public func downloadsCheckPageStatus(id: String) -> NSTextField? {
+        let page = library.downloadsPage
+        guard downloadsCheckEnabled, let index = page.entries.firstIndex(where: { $0.id == id }),
+              let row = page.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? DownloadRowView,
+              row.itemID == id, !row.status.isHiddenOrHasHiddenAncestor, !row.status.visibleRect.isEmpty else { return nil }
+        return row.status
+    }
     public func downloadsCheckDragURL(id: String, page: Bool) -> String? {
         guard downloadsCheckEnabled else { return nil }
         let row: DownloadRowView?

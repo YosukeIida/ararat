@@ -309,7 +309,7 @@ C1の `inactive_pinned_split_click` には，ピン留めした分割の非ア�
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．
 この結果はチェックの合否に含めない．
 
-## Library の Downloads の行間隔
+## Library の Downloads の行間隔とステータス
 
 VM の exit スイートで `screen-downloads+png` を実行する．ゲストでの引数は
 `--ararat-screen=downloads`．phase 14 で Default に戻ったあと，完了した 2 件を
@@ -320,7 +320,20 @@ Library で撮影する．Library を閉じてからプライベートウィン�
 写っていることを確認する．先に撮った `images.library` には実行中の 1 件が写る．
 
 `page_row_deltas_pt` には，表示中の隣り合う行の原点の y 座標の差が，上から順に pt で入る．
-2 行なら値は 1 つになる．値を記録し，合否の基準は設けない．文字列が収まる場合，省略表示は未確認とする．
+2 行なら値は 1 つになる．値を記録し，合否の基準は設けない．
+
+phase 141で2行を撮影したあと，完了した `resume-check.bin` の行で合成文
+`1,023.9/1,024 MB, 23 hours left` の幅を測る．追加撮影の間だけステータス欄の文字列を
+差し替え，直後に戻す．ボタンは完了時のままである．Chromiumが実際にこの文言を出すかは検査しない．
+
+同じ出力の `synthetic_status` で，欄のフォントで測った全文幅 `text_width_pt` と
+実際の欄幅 `field_width_pt` を比べる．全文幅にセルの余白は含まない．
+欄に収まるときは追加撮影を省き，`unverified_fits` を記録する．
+
+`overflows` がtrueで，`synthetic_status.phase` が `awaiting_visual_check` のときだけ
+`images["library-status-synthetic"]` を開く．ステータスの先頭と末尾の間に省略記号があり，
+ボタンと重ならずに1行に収まるかを目視する．画像がない場合，判別できない場合，
+ほかのphaseの場合は中央省略を未確認とする．既存の合否判定には含めない．
 
 ## ダウンロードしたファイルの隔離属性
 
