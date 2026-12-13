@@ -1,6 +1,18 @@
 import AppKit
 import AraratEngineAPI
 
+package enum WindowCloseState {
+    case open, closingWindow, quitting
+
+    init(closing: Bool, closingAll: Bool) {
+        self = closingAll ? .quitting : (closing ? .closingWindow : .open)
+    }
+
+    package init(_ host: (any ARWindowHostAPI)?) {
+        self.init(closing: host?.isClosing() == true, closingAll: host?.isClosingAll() == true)
+    }
+}
+
 public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private struct SelectionContext {
         let generation: Int
@@ -696,7 +708,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public func select(id: String, url: String, restoring: RestorationCandidate? = nil, wholeSplit: Bool = true, source: String = #fileID, line: UInt = #line) {
         precondition(Thread.isMainThread)
         tracePrivate("select item=\(id) whole=\(wholeSplit) generation=\(selectionGeneration) displayed=\(displayedSelection ?? "nil") active=\(host?.activeItemId() ?? "nil") lone=\(loneSplitPane ?? "nil")")
-        guard !selectionClosed, let host, !host.isClosing(), !host.isClosingAll() else { tracePrivate("select refused item=\(id) closed or missing host"); return }
+        guard !selectionClosed, let host, WindowCloseState(host) == .open else { tracePrivate("select refused item=\(id) closed or missing host"); return }
         // U25d S4/SF1: the split this window is drawing right now, read before anything clears it.
         // A member of *that* split is never taken alone here: the window already lays the split out.
         let drawing = displayedSplit?.id
@@ -1567,7 +1579,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
 
-    public func closeWindow(quitting: Bool) {
+    public func closeWindow(_ host: any ARWindowHostAPI) {
+        let quitting = WindowCloseState(host) == .quitting
         queue.async {
             do { try self.store?.closeWindow(windowId: self.windowID, quitting: quitting) }
             catch { self.report(error) }

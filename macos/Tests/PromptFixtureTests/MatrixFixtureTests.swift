@@ -2839,3 +2839,43 @@ func keySpaceSwitchCountsWorkspaceReadsThroughActivationReply() async throws {
     let work = try #require(sidebar.workCountsForCheck)
     #expect(work.reloads <= 1 && work.rowOrderChanges <= 1 && work.statusSweeps == 0)
 }
+
+@Test @MainActor
+func quitCancellationAllowsCommandsAndIndividualWindowRemoval() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "quit", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (fake, host) = matrixFake()
+    let runtime = Runtime(windowID: "quit")
+    runtime.host = host
+    var attempts = 0
+    func windowKept() -> Bool {
+        session.queue.sync { session.store?.keptWindows().contains { $0.id == "quit" } == true }
+    }
+    #expect(windowKept())
+    fake.closingAll = true
+    runtime.performWorkspaceCommand("quit", quitOrigin: .commandBar) { attempts += 1 }
+    #expect(attempts == 0)
+    engine.closeWindow(host)
+    #expect(windowKept())
+
+    fake.closingAll = false
+    runtime.performWorkspaceCommand("quit", quitOrigin: .commandBar) { attempts += 1 }
+    #expect(attempts == 1)
+    fake.closing = true
+    runtime.performWorkspaceCommand("quit", quitOrigin: .commandBar) { attempts += 1 }
+    #expect(attempts == 1)
+    engine.closeWindow(host)
+    #expect(!windowKept())
+}
+
+@Test
+func selectionReopensOnlyAfterBothCloseFlagsClear() {
+    #expect(WindowCloseState(closing: false, closingAll: true) == .quitting)
+    #expect(WindowCloseState(closing: true, closingAll: true) == .quitting)
+    #expect(WindowCloseState(closing: true, closingAll: false) == .closingWindow)
+    #expect(WindowCloseState(closing: false, closingAll: false) == .open)
+}

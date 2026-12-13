@@ -2181,7 +2181,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           self?.windowPlacementObservers.removeAll()
           self?.container?.onPresentationChanged = nil
           self?.captureCheckState(host)
-          self?.adapter?.closeWindow(quitting: host.isClosingAll())
+          self?.adapter?.closeWindow(host)
         }
       }
       DispatchQueue.main.async { [weak self, weak weakHost] in
@@ -2693,8 +2693,9 @@ final class Runtime: NSObject, NSMenuItemValidation {
     FileHandle.standardError.write(Data("ararat-trace: commandbar \(text())\n".utf8))
   }
 
-  func performWorkspaceCommand(_ command: String, quitOrigin: QuitConfirmation.Origin = .menuKeyboard) {
-    guard host?.isClosing() != true, host?.isClosingAll() != true else { return }
+  func performWorkspaceCommand(_ command: String, quitOrigin: QuitConfirmation.Origin = .menuKeyboard,
+                               terminate: () -> Void = { NSApp.terminate(nil) }) {
+    guard WindowCloseState(host) == .open else { return }
     if peek.performWorkspaceCommand(command) { return }
     // A private workspace is one space with Today only: pins, folders, duplicates, space
     // switching and moves are not its operations (the core would refuse them).
@@ -2721,7 +2722,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
       let previousOrigin = owner.requestedQuitOrigin
       owner.requestedQuitOrigin = quitOrigin
       defer { owner.requestedQuitOrigin = previousOrigin }
-      NSApp.terminate(nil)
+      terminate()
     case "new_tab": openCommandBar(.newTab)
     case "new_space", "rename_space":
       if container?.sidebarState == "hidden" { container?.toggleSidebar() }
@@ -11172,12 +11173,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let firstPassed = (quitFirst["rows_unchanged"] as? Bool) == true &&
       (quitFirst["trying_to_quit"] as? Bool) == false && (quitFirst["browsers"] as? UInt) == (mode == "quit-cancel" ? 2 : 1)
     let events = quitEvents.map(\.boolValue)
-    // The engine notifies closing=true twice per quit attempt: Chromium's AttemptUserExit() path reaches
-    // AttemptExitInternal(), which notifies before platform_part()->AttemptExit() ends in
-    // -[AppController tryToTerminateApplication] and notifies again. So one attempt reads
-    // [true, true], its beforeunload cancel adds [false] (UnloadController::CancelWindowClose),
-    // and the retry adds another [true, true]. The raw shape is asserted rather than a collapse of
-    // it, so a doubled close or a doubled cancel cannot pass; closingTransitions is reported only.
     let closingAfterOffset = Array(events.dropFirst(screenClosingOffset))
     var closingTransitions: [Bool] = []
     for value in closingAfterOffset where closingTransitions.last != value { closingTransitions.append(value) }

@@ -38,8 +38,10 @@ Read `AGENTS.md` and `docs/architecture.md` first.
 - The Little Window check was unstable in the former `ararat-test` VM. On 2026-12-01, fresh-boot runs of main (`01fec145`) and `fix/winframe` failed at phase 1 (the visible Little Window never became key), and one branch run failed at phase 0 (seed page). Review's first main run after a fresh boot passed. Earlier branch runs reached the drag sequence at phase 28 and finished at phase 27 with `bar_gap_drag`, `bar_address_drag`, and `copy_drag_keeps_frame` failing. A separate run timed out waiting for the Little Window to become key at phase 28.
   The source of the earlier Local Network alert remains unknown. With fresh permission state on macOS 26.4, Ararat preview.8 (1063a8a9) showed no alert in six launches, and Chrome stable and Arc showed none on first launch.
   Review's HID ⌘N close-cascade comparison passed 0/2 on main (1063a8a9) and 0/2 on fix/newwindow, and both still failed with no dialog on screen. With Ararat frontmost and its window key, the fixture posted the CGEvent and AppKit received nothing. Review suspected Accessibility event-posting permission for freshly signed builds. HID checks now report `CGPreflightPostEventAccess()`. Rerun Little Window on `develop` in fresh `ararat-base` clones, then remove this entry.
-- `OnClosingAllBrowsers(false)` is a broadcast (multi-window); the quit-with-apps path never resets
-  `closing_all_` (U10/U11).
+- U10/U11: run the [quit cancellation checks](vm-checks.md#quit-cancellation) after rebuilding the engine.
+  A host ignores a broadcast cancellation unless it saw the start of a quit. Staying on a page
+  cancels quit even with an app window open. After a successful browsers-only close, a surviving
+  empty host can still have `closing_all_` set. Check whether such a host remains visible.
 - Verify that the AppKit traffic lights stay hidden after resizing and entering full screen.
 - Harness sidebar: empty favorites keep both gaps above the space name (Arc's empty state unmeasured);
   a focused tile loses focus when the column count changes.

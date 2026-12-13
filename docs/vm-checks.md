@@ -752,3 +752,53 @@ Collect the printed guest directory's logs before running
 `macos/scripts/vm-unit.sh stop "$unit"`. Repeat the second block with
 `mode=invalid`. Sparkle must reject the altered feed signature before requesting
 the ZIP. Build 1000 must remain installed.
+
+## Quit cancellation
+
+Use a disposable VM and two regular windows. Record each host's raw
+`checkClosingEvents()` after the starting offset, `checkTryingToQuit()` and
+`isClosingAll()`. The table uses T for true and F for false. Use one page
+with a beforeunload handler for the exact Stay sequences.
+
+| Entry | Cancel confirmation | Wait for downloads | Accept | Accept then Stay |
+| --- | --- | --- | --- | --- |
+| AppKit or command bar | empty | empty | T | TF |
+| Chromium AttemptUserExit | empty | TF | TT | TTF |
+| Chromium AttemptExit | no Swift prompt | TF | TT | TTF |
+
+Swift schedules the confirmation before `AttemptUserExitConfirmed` or before
+AppKit continues. Chromium's `AttemptExitInternal` sends the first T and calls
+the Mac platform code synchronously. The controller sends the second T only
+when it proceeds to close browsers. The platform passes the early notification
+to the controller directly. A wait returns NO even when the download profile
+has no browser and `g_ararat_reopen` prevents creating one. Only an outstanding
+early T needs an F here. A nested broadcast during the prompt supersedes it.
+The broadcast carries no request ID, so a concurrent individual close during
+a real quit still rolls back on quit cancellation.
+
+1. Run `quit-cancel`, `quit-multiple`, `close-multiple`, `quit-split`,
+   `screen-quit` and `screen-quit-confirm`. Check `closing_after_offset`
+   equals `[true, true, false, true, true]` for Stay then retry in the screen
+   checks. Each rejected confirmation must leave the offset unchanged.
+   Additional browsers may independently broadcast F during unload reset.
+2. Start a blocking download. Open `chrome://quit` as a new tab from the
+   command bar. Confirm the engine logged `origin=engineAttemptExit` before
+   treating this as an AttemptExit test. Also probe a Chromium IDC_EXIT
+   invocation and identify its actual entry from the confirmation log.
+   If the URL or command is unavailable, record that and exercise AttemptExit
+   through the engine's AraratQuit entry in a VM fixture.
+3. Choose Wait and verify `quit_downloads_cancelled`. Repeat with a download
+   from a profile whose last browser has closed, verifying the no-browser
+   branch in the debugger. Compare both cases with direct AppKit quit.
+   Repeat during the prompt and again after cancelling. A nested Chromium
+   request adds no events. A fresh retry gets its own sequence.
+4. After each cancellation both flags must be false in each window. Select
+   another tab in each, retry Quit from the command bar and cancel. Close
+   one window and verify handoff and removal of only that window's record.
+   Separately hold B's handoff, cancel A's individual close and release B.
+   B must finish closing. If both were closing for quit, Stay must restore both.
+5. With a visible eligible extension app window, check for
+   `quit_with_apps_close_browsers`. Test Stay and acceptance separately.
+   On acceptance record whether the process and any empty host survive,
+   then open a window, use it and retry quit after closing the app window.
+   Record unavailable entry points as unverified.
