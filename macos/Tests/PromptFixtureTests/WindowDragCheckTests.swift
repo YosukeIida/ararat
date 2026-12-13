@@ -3,6 +3,21 @@ import Testing
 @testable import Ararat
 
 @Test @MainActor
+func windowDragCheckPresentersHaveSeparateEndpoints() {
+    let frame = CGRect(x: 180, y: 552, width: 640, height: 408)
+    let popup = WindowDragCheckState.Step.presenter(nested: false).delta
+    let step = WindowDragCheckState.Step.presenter(nested: true)
+    let nested = step.delta
+    #expect(frame.offsetBy(dx: popup.x, dy: popup.y).origin == CGPoint(x: 240, y: 512))
+    #expect(frame.offsetBy(dx: nested.x, dy: nested.y).origin == CGPoint(x: 100, y: 432))
+    let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    let sibling = CGRect(x: 1256, y: 24, width: 640, height: 408)
+    #expect(step.hasRoom(from: frame, beside: sibling, in: screen))
+    #expect(!step.hasRoom(from: frame, beside: frame.offsetBy(dx: popup.x, dy: popup.y), in: screen))
+    #expect(!step.hasRoom(from: frame, beside: sibling, in: screen.insetBy(dx: 110, dy: 0)))
+}
+
+@Test @MainActor
 func littleWindowPopupReservesTheBarAboveTheRequestedViewport() {
     let client = CGRect(x: 120, y: 210, width: 400, height: 240)
     let frame = LittleWindowController.popupFrame(client: client)

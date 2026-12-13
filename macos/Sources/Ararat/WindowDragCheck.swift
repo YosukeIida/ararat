@@ -28,6 +28,17 @@ final class WindowDragCheckState {
         var delta: NSPoint
         var movesWindow: Bool
 
+        static func presenter(nested: Bool) -> Step {
+            let name = nested ? "nested" : "popup"
+            let delta = nested ? NSPoint(x: -80, y: -120) : NSPoint(x: 60, y: -40)
+            return Step(name: "\(name)_drag", point: name, delta: delta, movesWindow: true)
+        }
+
+        func hasRoom(from frame: NSRect, beside sibling: NSRect, in visible: NSRect) -> Bool {
+            let path = frame.union(frame.offsetBy(dx: delta.x, dy: delta.y))
+            return visible.contains(path) && visible.contains(sibling) && !path.intersects(sibling)
+        }
+
         func anchor(frameUnchanged: Bool, movedFull: Bool, movedFromHandOver: Bool) -> String {
             if !movesWindow && frameUnchanged { return "none" }
             return movedFull ? "full" : (movedFromHandOver ? "hand_over" : "none")
@@ -41,15 +52,16 @@ final class WindowDragCheckState {
     static let probes = ["popup=1", "toolbar=no", "plain"]
     static let screens = probes + ["capture_sidebar", "capture_scroller", "capture_scroller_later",
                           "capture_scroller_horizontal", "little_window_only",
-                          "popup", "popup_drag", "capture_popup", "nested", "nested_drag", "capture_nested"]
+                          "popup", "popup_drag", "capture_popup", "nested", "nested_drag", "capture_nested",
+                          "nested_drag_room", "sibling_keeps_frame"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
     var details: [String: Any] = [:]
     var waitName = ""
     var waitTicks = 0
-    /// The frame phase 0 recorded; every step starts from it and the check asserts it.
     var baseFrame = NSRect.zero
+    var siblingBefore = NSRect.zero
     /// A point on the page, away from every drag area: each gesture parks the pointer there, so
     /// the window server cannot chain two presses into a double click.
     var neutralPoint = NSPoint.zero
@@ -304,7 +316,7 @@ extension Runtime {
                 // the window in this run; otherwise it passes because nothing was delivered.
                 check.mark(step.name, check.movedPositive && after == check.frameBefore)
             }
-            check.details[step.name] = ["from": step.point, "moves": step.movesWindow,
+            var details: [String: Any] = ["from": step.point, "moves": step.movesWindow,
                                         "before": ["x": check.frameBefore.origin.x, "y": check.frameBefore.origin.y],
                                         "expected": ["x": full.x, "y": full.y],
                                         "expected_from_hand_over": ["x": handOver.x, "y": handOver.y],
@@ -312,11 +324,20 @@ extension Runtime {
                                                               movedFull: movedFull, movedFromHandOver: movedFromHandOver),
                                         "after": ["x": after.origin.x, "y": after.origin.y],
                                         "delta": ["x": check.dragDelta.x, "y": check.dragDelta.y]]
+            if browserCheckPhase == 8 {
+                let sibling = littleWindows.first?.window?.frame
+                details["sibling_before"] = NSStringFromRect(check.siblingBefore)
+                details["sibling_after"] = sibling.map(NSStringFromRect) ?? "missing"
+                check.mark("sibling_keeps_frame", sibling == check.siblingBefore)
+            }
+            check.details[step.name] = details
             if browserCheckPhase != 1 {
                 let name = browserCheckPhase == 5 ? "popup" : "nested"
                 check.mark("capture_\(name)", capture(name))
                 check.opener = nil
                 if browserCheckPhase == 8 { finish(); return }
+                guard let visible = window.screen?.visibleFrame else { finish(); return }
+                window.setFrameOrigin(NSPoint(x: visible.maxX - after.width - 24, y: visible.minY + 24))
                 browserCheckPhase = 6
                 host?.close()
                 return
@@ -387,7 +408,8 @@ extension Runtime {
             browserCheckPhase = 7
         case 4, 7:
             let nested = browserCheckPhase == 7
-            let name = nested ? "nested" : "popup"
+            let step = WindowDragCheckState.Step.presenter(nested: nested)
+            let name = step.point
             guard littleWindows.count == (nested ? 2 : 1), popups.count == littleWindows.count,
                   let controller = littleWindows.last, controller.window === window, window.isKeyWindow,
                   let tab = controller.checkPasswordTab, !tab.isLoading,
@@ -409,10 +431,20 @@ extension Runtime {
                        card == NSRect(x: 0, y: 0, width: 640, height: 360) &&
                        bar.frame == NSRect(x: 0, y: 360, width: 640, height: 48))
             check.baseFrame = window.frame
+            if nested {
+                guard let sibling = littleWindows.first?.window, let visible = window.screen?.visibleFrame else {
+                    finish(); return
+                }
+                check.siblingBefore = sibling.frame
+                let room = step.hasRoom(from: window.frame, beside: sibling.frame, in: visible)
+                check.mark("nested_drag_room", room)
+                check.details["nested_drag_room"] = ["visible": NSStringFromRect(visible),
+                                                     "sibling": NSStringFromRect(sibling.frame),
+                                                     "target": NSStringFromRect(window.frame.offsetBy(dx: step.delta.x, dy: step.delta.y))]
+                guard room else { finish(); return }
+            }
             check.neutralPoint = NSPoint(x: card.midX, y: card.midY)
             check.points[name] = bar.convert(NSPoint(x: bar.bounds.midX, y: bar.bounds.maxY - 8), to: nil)
-            let step = WindowDragCheckState.Step(name: "\(name)_drag", point: name,
-                                                 delta: NSPoint(x: 60, y: -40), movesWindow: true)
             check.stepIndex = check.steps.count
             check.steps.append(step)
             browserCheckPhase += 1
