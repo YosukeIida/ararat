@@ -110,3 +110,64 @@ TOAST_TOKENS["color"].append(("Copy toast",TOAST_FILL,"SidebarContainerView"))
 TOAST_TOKENS["spacing"] += [(TOAST_HEIGHT,"Toast height"),(LINK_SIZE,"Link icon")]
 TOAST_TOKENS["radius"].append((TOAST_RADIUS,"Regular toast"))
 TOAST_TOKENS["type"].append(("Toast","13 pt medium"))
+
+
+SETTINGS_PANES = re.findall(
+    r'SettingsPane\(id: \.\w+, title: "(.*?)", icon: ".*?",\s*subtitle: (".*?"|SettingsModel.airTrafficSubtitle),\s*page: \.\w+',
+    (UI / "SettingsPane.swift").read_text(),
+)
+SETTINGS_COUNT = len(SETTINGS_PANES)
+assert SETTINGS_COUNT == 14
+
+
+def settings_tokens():
+    window = UI / "SettingsWindow.swift"
+    source = window.read_text()
+    metrics = {k: int(v) for k, v in re.findall(r"static let (\w+): CGFloat = (\d+)", (UI / "SettingsGroupCard.swift").read_text())}
+    for entry in values:
+        key = entry["swift"]
+        if key.startswith("SettingsMetrics."):
+            assert metrics[key.split(".")[1]] == entry["expected"], key
+    assert metrics["cardRadius"] == metrics["hitInset"] + metrics["hitRadius"]
+    tokens = {key: [] for key in TOKENS}
+    for name, value in metrics.items():
+        tokens["radius" if name.endswith("Radius") else "spacing"].append((value, "Settings " + name))
+
+    themes = [dict(accent=TEAL, sub="#595959", ink="#ffffff"), dict(accent=color("SettingsColor.darkAccent", window), sub="#c0c0c0", ink="#152627")]
+    for key, light, dark in re.findall(r"static let (\w+) = grey\((\d+), (\d+)\)", source):
+        for theme, channel in zip(themes, (light, dark)):
+            theme[key] = "#" + f"{int(channel):02x}" * 3
+    for theme, rgb in zip(reversed(themes), re.findall(r"srgbRed: 0x(\w+) / 255, green: 0x(\w+) / 255, blue: 0x(\w+) / 255", source), strict=True):
+        theme["destructive"] = "#" + "".join(rgb).lower()
+    for theme, mode in zip(themes, ("light", "dark")):
+        for name, value in theme.items():
+            origin = "Offline sample" if name in ("sub", "ink") else "SpaceAccent.teal" if name == "accent" and mode == "light" else "SettingsColor"
+            tokens["color"].append((f"Settings {name} {mode}", value, origin))
+    pane = source.split("private var paneList: some View {")[1].split("private var resultList")[0]
+    header = source.split("var header: some View {")[1].split('.id("header")')[0]
+    metrics["paneHeight"] = int(re.search(r"padding\(\.horizontal, 8\)\.frame\(height: (\d+)", pane)[1])
+    metrics["paneRadius"] = int(re.search(r"RoundedRectangle\(cornerRadius: (\d+)", pane)[1])
+    title = re.search(r"\.font\(model.page == .about \? .system\(size: (\d+), weight: .bold\) : (\.\w+\.bold\(\))\)", header)
+    metrics["aboutTitle"] = int(title[1])
+    metrics["titleSize"] = {".title.bold()": 22}[title[2]]
+    assert (title[2], metrics["titleSize"]) == (".title.bold()", 22)
+    assert (metrics["paneHeight"], metrics["paneRadius"], metrics["aboutTitle"]) == (26, 6, 26)
+    for layout in ("width: 180", "height: 32", "width: 38, height: 36", "height: 56", "minHeight: 54", "cornerRadius: 7"):
+        assert layout in source, layout
+    tokens["type"] += [
+        ("Settings title", f"{metrics['titleSize']} pt bold · SwiftUI {title[2]}"),
+        ("About title", f"{metrics['aboutTitle']} pt bold"),
+        ("Settings row", "13 pt regular"), ("Settings caption", "12 pt regular"), ("Settings heading", "12 pt semibold"),
+    ]
+    tokens["spacing"] += [
+        (SETTINGS_COUNT, "Settings panes (count)"), (180, "Settings rail"), (metrics["paneHeight"], "Settings pane row"),
+        (32, "Settings search"), (38, "History button width"), (36, "History button height"),
+        (56, "Settings icon"), (54, "Settings row"),
+    ]
+    tokens["radius"] += [(metrics["paneRadius"], "Settings selection"), (7, "Settings space tile")]
+    tokens["color"] += [("Switch off", "#898989", "Offline sample"), ("Paper surround", "#dcecea", "Offline sample"),
+                        ("Paper text", "#425457", "Offline sample")]
+    return metrics, themes, tokens
+
+
+SETTINGS_METRICS, SETTINGS_THEMES, SETTINGS_TOKENS = settings_tokens()
