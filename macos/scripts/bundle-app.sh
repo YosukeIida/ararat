@@ -220,6 +220,8 @@ for language in en ja; do
 done
 
 plist="$app/Contents/Info.plist"
+minimum_macos="$("$script_dir/minimum-macos.sh")"
+plutil -replace LSMinimumSystemVersion -string "$minimum_macos" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable Ararat" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $app_name" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $app_name" "$plist"
@@ -293,6 +295,12 @@ fi
 if [[ -n "$feed_url" ]]; then
   configure_updates "$plist" "$feed_url"
 fi
+
+declared="$(plutil -extract LSMinimumSystemVersion raw -expect string -o - "$plist")"
+minos="$(vtool -show-build "$app/Contents/MacOS/Ararat" |
+  awk '$1 == "cmd" { build = $2 == "LC_BUILD_VERSION" } build && $1 == "minos" { print $2 }' | sort -u)"
+[[ "$declared" == "$minimum_macos" && "$declared" == "$minos" ]] ||
+  die "LSMinimumSystemVersion $declared, Ararat LC_BUILD_VERSION minos '$minos', Package.swift $minimum_macos must match"
 
 entitlements() {
   local name="$1"

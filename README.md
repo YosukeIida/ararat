@@ -6,7 +6,7 @@ Licensed under GPL-3.0 (`LICENSE`).
 
 ## Installing Ararat
 
-Install either or both Homebrew casks.
+Stable and Preview require macOS 15 or later. Install either or both Homebrew casks.
 
 ```sh
 brew install --cask yosukeiida/casks-personal/ararat

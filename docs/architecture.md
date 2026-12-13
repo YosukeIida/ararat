@@ -318,6 +318,7 @@ The owner chose Workers Free at `sync.iodine2.net` in the account that owns `iod
 
 ## 12. Distribution
 
+- `macos/Package.swift` sets the minimum macOS version for Stable and Preview. `bundle-app.sh` writes it to the main app's `LSMinimumSystemVersion` and checks it against the executable's `LC_BUILD_VERSION` (`minos`). Sparkle reads the plist for new items. `make-appcast.sh` rejects any item whose `sparkle:minimumSystemVersion` is missing or differs from the package target.
 - Publish the feed and archives to the owner's chosen host (GitHub Releases or iodine2.net).
 - Bundle id, team id, entitlements (keychain access group for passkeys, Bluetooth usage) and helper signing are settled in the phase-3 spike, because credential storage depends on them.
 - Passkey creation through iCloud Keychain or the Touch ID profile authenticator requires the team-bound browser credential or keychain access-group entitlement, respectively. The ad-hoc bundle omits both. Production capability approval and verification require the owner's Developer ID setup (ours).
