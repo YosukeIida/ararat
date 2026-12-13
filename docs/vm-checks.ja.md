@@ -343,7 +343,18 @@ macOS 27と26.4のVMでexitスイートの`screen-space-name+png`を実行する
 
 待ち時間は各phaseの最初の出力から数える．途中でフォーカスが外れて戻っても，時間は数え直さない．両方のphaseと `apply_escape_input`，`apply_escape_no_write` を含む全条件がtrueであることを確認する．時間切れの場合は `menu_selection`，`probe.cancel_frame`，`probe.apply_frame`，`probe.cancel_has_focus`，`probe.editor_restored` と `images.timeout_popover` を照合する．
 
-アプリ内から取得したアクセシビリティツリーは空になることがある．`ax_snapshots` とアクセシビリティフォーカスは診断用に記録し，合否には使わない．ツリーは別のプロセスから確認する．VoiceOverの実際の読み上げは未確認である．
+アプリ内から取得したアクセシビリティツリーは空になることがある．`ax_snapshots` とアクセシビリティフォーカスは診断用に記録し，合否には使わない．
+
+外部からの確認には `screen-look+png+ax` を使う．Cua Driverの `accessibility` と `daemon_running` が両方ともtrueのときだけ，ランナーが外部から読み取る．読み取らずにアプリの検査に合格することもある．その場合，外部からの確認は未実施とする．
+
+9zzzfでは，Cua Driverにポップオーバーの窓番号（`look_ax_window`）を渡すと `ax_window_unresolved` が返った．ポップオーバーは親窓の `AXPopover` として読める．各phaseで `list_windows` を使い，同じPIDでポップオーバーのほかに画面に出ている800 × 600の親窓を1つに特定する．同じセッションの `get_window_state` にその親窓の番号を渡す．
+
+9zzzg（`ee8e3c93`）ではmacOS 27.2.1（親窓133）と26.4（親窓118）で次の結果を得た．番号はこの実行に限る．
+
+- `look-ax-confirm.txt` には警告の見出し，本文，CancelとUse for All Spacesの `AXButton` があり，どちらも `press` に対応した．親窓のツリー全体で `AXButton` は17件だった．
+- Cancel後の `look-ax-editor.txt` にはLook options，Transparency，Grainがあり，ツリー全体で `AXButton` は33件だった．
+
+両方のJSONは `elements_complete=false` なので，記録にない要素の有無は判断できない．アクセシビリティフォーカスの実際の位置とVoiceOverの読み上げは未確認である．
 
 ## スペースのスクロール方向を反転した後の設定画面
 

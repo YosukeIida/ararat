@@ -639,9 +639,31 @@ not restart it. Check that both phases, `apply_escape_input`,
 `menu_selection`, `probe.cancel_frame`, `probe.apply_frame`,
 `probe.cancel_has_focus` and `probe.editor_restored` with `images.timeout_popover`.
 The in-process accessibility tree can be empty. The check records
-`ax_snapshots` and accessibility focus for diagnosis only. Verify the
-accessibility tree separately from another process. Actual VoiceOver speech
-has not been verified.
+`ax_snapshots` and accessibility focus for diagnosis only.
+
+Use `screen-look+png+ax` for an external check. The runner starts the reader
+only if `accessibility` and `daemon_running` are both true in the Cua Driver
+status. If the reader does not run, the app check can still pass. Treat
+external accessibility as unverified in that case.
+
+In 9zzzf Cua Driver returned `ax_window_unresolved` for the popover’s
+window ID (`look_ax_window`). The parent window exposes the popover as an `AXPopover`.
+At each phase use `list_windows` to identify the single visible 800 × 600
+parent window with the same PID alongside the popover. Pass the parent ID
+to `get_window_state` in the same session.
+
+In 9zzzg (`ee8e3c93`), macOS 27.2.1 (parent 133) and 26.4 (parent 118)
+gave the following results. The IDs apply only to this run.
+
+- `look-ax-confirm.txt` showed the warning heading and text, and Cancel and
+  Use for All Spaces as `AXButton` elements supporting `press`. The whole
+  parent tree contained 17 `AXButton` entries.
+- After Cancel, `look-ax-editor.txt` showed Look options, Transparency and
+  Grain. The whole tree contained 33 `AXButton` entries.
+
+Both JSON responses reported `elements_complete=false`, so an omitted
+element cannot be assumed absent. Actual accessibility focus and VoiceOver
+speech remain unverified.
 
 ## Settings screenshot after reversing the space wheel
 
