@@ -652,6 +652,15 @@ Mac 側は先行通知の有無をコントローラに伝え，コントロー�
 この検査では⌘Qの前に通常窓A，Bの読み込み済みのタブを閉じる．`cmd_q`と`accepted`で全プロファイルを通じて`browsers=0`であることを確認する．
 `cmd_q.candidates`にはタブを閉じた後に残ったTodayの行のIDを記録する．新しい窓Cで選ぶ`select.item`がこの中にあることを確認する．
 
+両検査とも，`.out`の`cmd_q.hosts`と`select.hosts`，`selection.hosts`を比較する．
+各窓について窓ID，Browserの有無，タブのlive IDと項目ID，選択中とアクティブな項目，キーウィンドウかどうか，終了処理の状態を記録する．
+Cの`item`，`liveTab`，`liveWindow`，`storeSelected`を各窓のタブと照合し，ストアが閉じた窓を参照しているか調べる．
+
+両窓を空にする検査では，`emptying.hosts`に初期状態，`discard`に各タブの閉鎖要求を記録する．
+検査が窓の状態やBrowser数の変化を検出すると`emptying_state`を出力する．数が同じでもlive IDが変われば別のタブである．
+時刻，窓ID，コマンドIDを`.err`の`ararat-trace: empty-host`と照合する．
+`transaction-selection`のコマンドと`close-successor open`，`select-origin`，`execute`を比較してタブを開いた処理を特定する．診断結果は合否判定に使わない．
+
 Araratを前面に置く．両検査とも通常窓A，Bと「Ararat Keep 158」を表示して⌘Qを送る．
 `cmd_q`と`accepted`で`normal`が同じ2枚のIDを含み，`keep=true`であることを確認する．
 `accepted`のepochより後に，同じPIDのOSLog（`net.iodine2.ararat`，`lifecycle`）に`quit_with_apps_close_browsers`が必要である．

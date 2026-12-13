@@ -77,6 +77,46 @@ final class EmptyHostCheck {
     private let variant: EmptyHostVariant
     private var acceptedAt: Date?
     private var remainingIDs: [String]?
+    private var previousEmptying: NSDictionary?
+
+    private func hostStates(_ root: Runtime) -> [[String: Any]] {
+        root.windowTree.map { runtime in
+            let host = runtime.host
+            let tabs = (host?.tabs() as? [any ARTabAPI])?.map { ["live": $0.liveId, "item": $0.itemId ?? ""] }
+            return ["window": runtime.windowID, "browser": host?.hasBrowser() == true,
+                    "tabs": tabs as Any? ?? NSNull(), "active": host?.activeItemId() ?? "",
+                    "selected": runtime.snapshot.selectedId ?? "", "key": host?.window().isKeyWindow == true,
+                    "closing": host?.isClosing() == true, "closing_all": host?.isClosingAll() == true]
+        }
+    }
+
+    func emptyingChanged(hosts: [[String: Any]], browsers: UInt?) -> Bool {
+        let state: NSDictionary = ["hosts": hosts, "browsers": browsers as Any? ?? NSNull()]
+        guard previousEmptying != state else { return false }
+        previousEmptying = state
+        return true
+    }
+
+    private func recordEmptying(_ root: Runtime) {
+        let hosts = hostStates(root)
+        let event = previousEmptying == nil ? "emptying" : "emptying_state"
+        if emptyingChanged(hosts: hosts, browsers: browserCount) { record(event, ["hosts": hosts]) }
+    }
+
+    private func selectionState(_ root: Runtime, item: String) -> [String: Any] {
+        var fields: [String: Any] = ["item": item, "hosts": hostStates(root)]
+        if let target, let session = target.adapter?.session {
+            let window = target.windowID
+            fields["window"] = window
+            session.queue.sync {
+                guard let store = session.store else { return }
+                fields["liveTab"] = store.liveTab(item: item) ?? ""
+                fields["liveWindow"] = store.liveWindow(item: item) ?? ""
+                fields["storeSelected"] = store.selectedItem(windowId: window) ?? ""
+            }
+        }
+        return fields
+    }
 
     init(variant: EmptyHostVariant = .standard) {
         self.variant = variant
@@ -182,6 +222,7 @@ final class EmptyHostCheck {
 
     func tick(_ root: Runtime) {
         let now = ProcessInfo.processInfo.systemUptime
+        if case .emptying = phase { recordEmptying(root) }
         if origin == nil && now - started > 35 {
             var ready = false
             if case .ready = phase {
@@ -231,16 +272,20 @@ final class EmptyHostCheck {
             if variant == .allEmpty {
                 guard browserCount != nil else { finish("browser_count_unavailable", .failed) }
                 phase = .emptying
-                record("emptying")
+                recordEmptying(root)
                 for runtime in [root, child] {
                     guard let owner = runtime.host, let adapter = runtime.adapter,
                           let tabs = owner.tabs() as? [any ARTabAPI], !tabs.isEmpty else { finish("missing_tabs", .failed) }
-                    for tab in tabs { adapter.windowHost(owner, discardQuitTab: tab) }
+                    for tab in tabs {
+                        record("discard", ["window": runtime.windowID, "live": tab.liveId, "item": tab.itemId ?? ""])
+                        adapter.windowHost(owner, discardQuitTab: tab)
+                    }
                 }
+                recordEmptying(root)
                 return
             }
             phase = .confirming
-            record("cmd_q")
+            record("cmd_q", ["hosts": hostStates(root)])
             root.sendQuitKey(host)
         case .emptying:
             guard let host = root.host, let other = root.children.first?.host,
@@ -258,7 +303,7 @@ final class EmptyHostCheck {
             guard !candidates.isEmpty else { finish("no_rows_after_emptying", .failed) }
             remainingIDs = candidates
             phase = .confirming
-            record("cmd_q", ["candidates": candidates])
+            record("cmd_q", ["candidates": candidates, "hosts": hostStates(root)])
             root.sendQuitKey(host)
         case .confirming:
             return
@@ -309,7 +354,7 @@ final class EmptyHostCheck {
                   let select = runtime.sidebar?.onSelect else {
                 finish("no_selection_target", .failed)
             }
-            record("select", ["window": runtime.windowID, "item": row.id])
+            record("select", selectionState(root, item: row.id))
             phase = .selection(row.id)
             deadline = now + 3
             select(row)
@@ -321,7 +366,12 @@ final class EmptyHostCheck {
             let presented = tab.map { host?.checkPagePresentation($0.liveId)["presented"] as? Bool == true } ?? false
             let responded = EmptyHostSample.selectionResponded(item: item, selected: selected, active: active, presented: presented)
             guard responded || now >= deadline else { return }
-            record("selection", ["responded": responded, "selected": selected ?? "", "active": active ?? "", "presented": presented])
+            var fields = selectionState(root, item: item)
+            fields["responded"] = responded
+            fields["selected"] = selected ?? ""
+            fields["active"] = active ?? ""
+            fields["presented"] = presented
+            record("selection", fields)
             guard responded else { finish("selection_failed", .failed) }
             tryCommand(now)
         case .command:

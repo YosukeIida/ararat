@@ -31,6 +31,17 @@ import Testing
 }
 
 @MainActor
+@Test func emptyingReportsReplacementEvenWhenBrowserCountIsUnchanged() {
+    let check = EmptyHostCheck(variant: .allEmpty)
+    let hosts = [["window": "A", "tabs": [["live": "first", "item": "one"]]]] as [[String: Any]]
+    #expect(check.emptyingChanged(hosts: hosts, browsers: 1))
+    #expect(!check.emptyingChanged(hosts: hosts, browsers: 1))
+    #expect(check.emptyingChanged(hosts: [["window": "A", "tabs": [["live": "second", "item": "one"]]]], browsers: 1))
+    #expect(check.emptyingChanged(hosts: [], browsers: 1))
+    #expect(check.emptyingChanged(hosts: [], browsers: 0))
+}
+
+@MainActor
 private final class EmptyHostTab: NSObject {
     @objc var itemId: String?
     @objc var liveId = ""

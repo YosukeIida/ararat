@@ -24,7 +24,12 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         guard CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-cross-window-reverse-check=") || $0.hasPrefix("--ararat-cross-window-selection-check") || $0 == "--ararat-space-matrix-check" }) else { return }
         FileHandle.standardError.write(Data("ararat-trace: matrix window=\(windowID) \(message())\n".utf8))
     }
+    private let tracingEmptyHost = CommandLine.arguments.contains("--ararat-empty-host-check")
     private func tracePrivate(_ message: @autoclosure () -> String) {
+        if tracingEmptyHost {
+            FileHandle.standardError.write(Data("ararat-trace: empty-host epoch=\(Date().timeIntervalSince1970) window=\(windowID) \(message())\n".utf8))
+            return
+        }
         guard CommandLine.arguments.contains(where: { ["--ararat-check=private-window", "--ararat-screen=private-window", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=organize", "--ararat-screen=organize"].contains($0) }) else { return }
         FileHandle.standardError.write(Data("ararat-trace: private-selection window=\(windowID) \(message())\n".utf8))
     }
@@ -708,6 +713,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     public func select(id: String, url: String, restoring: RestorationCandidate? = nil, wholeSplit: Bool = true, reclaiming: Bool = false, source: String = #fileID, line: UInt = #line) {
         precondition(Thread.isMainThread)
+        if tracingEmptyHost { tracePrivate("select-origin item=\(id) source=\(source):\(line)") }
         tracePrivate("select item=\(id) whole=\(wholeSplit) generation=\(selectionGeneration) displayed=\(displayedSelection ?? "nil") active=\(host?.activeItemId() ?? "nil") lone=\(loneSplitPane ?? "nil")")
         guard !selectionClosed, let host, WindowCloseState(host) == .open else { tracePrivate("select refused item=\(id) closed or missing host"); return }
         // U25d S4/SF1: the split this window is drawing right now, read before anything clears it.
@@ -1293,6 +1299,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 return command
             }
             guard let command else { return }
+            if tracingEmptyHost { tracePrivate("discard live=\(live) item=\(item) command=\(command.id)") }
             tab.close(withCommandId: command.id)
         } catch { report(error) }
     }
@@ -1524,7 +1531,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 } else {
                     chromeSuccessor = nil
                 }
-                self.traceLittleWindow("transaction-selection rev=\(rev) before=\(before.selectedId ?? "nil") selected=\(snapshot.selectedId ?? "nil") commands=\(outcome.commands.map { "\($0.kind):\($0.id):\($0.item):\($0.targetWindow ?? "nil")" })")
+                func transactionSelection() -> String {
+                    "transaction-selection rev=\(rev) before=\(before.selectedId ?? "nil") selected=\(snapshot.selectedId ?? "nil") commands=\(outcome.commands.map { "\($0.kind):\($0.id):\($0.item):\($0.targetWindow ?? "nil")" })"
+                }
+                if self.tracingEmptyHost { self.tracePrivate(transactionSelection()) }
+                else { self.traceLittleWindow(transactionSelection()) }
                 self.tracePrivate("transaction applied epoch=\(epoch) rev=\(rev) cause=\(cause) applied=\(outcome.applied) strips=\(transaction.strips.map { "\($0.window):active=\($0.active ?? "nil")" }) adopted=\(outcome.adopted.map { "\($0.liveId):\($0.item)" }) beforeSelected=\(before.selectedId ?? "nil") beforeSpace=\(before.shownSpaceId ?? "nil") selected=\(snapshot.selectedId ?? "nil") storedSelected=\(store.selectedItem(windowId: self.windowID) ?? "nil") shownSpace=\(snapshot.shownSpaceId ?? "nil")")
                 let movedLives = transaction.strips.flatMap { strip in strip.tabs.compactMap { tab -> (String, String)? in
                     guard let item = tab.item, let before = previousOwners[tab.liveId],
@@ -2172,6 +2183,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     accepted = host.openURL(url, commandId: command.id, itemId: command.item, profile: profile,
                                             external: external != nil, untrusted: external ?? false, historyStamp: admission.stamp)
                 }
+                if tracingEmptyHost { tracePrivate("open-result command=\(command.id) accepted=\(accepted)") }
                 if accepted { return }
                 openingSelections.removeValue(forKey: command.id)
             }

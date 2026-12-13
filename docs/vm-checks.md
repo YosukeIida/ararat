@@ -1049,6 +1049,20 @@ It closes the live tabs of A and B before ⌘Q. Require `browsers=0` across
 all profiles at `cmd_q` and `accepted`. The `cmd_q.candidates` array lists
 the remaining Today rows. Require C’s `select.item` to be one of those IDs.
 
+For both checks, compare `cmd_q.hosts` with `select.hosts` and
+`selection.hosts` in `.out`. Each host lists its window ID, Browser presence,
+tabs by live and item ID, selected and active items, key and closing flags.
+Match C’s `item`, `liveTab`, `liveWindow` and `storeSelected` against those
+tabs to see whether the store still points to a closed window.
+
+For the all-empty check, start with `emptying.hosts`. Each `discard` marks
+a request. `emptying_state` records changes observed in the hosts or Browser
+count. A new live ID indicates a different tab even if the count stays
+constant. Match timestamps, window IDs and command IDs with the
+`ararat-trace: empty-host` lines in `.err`. Compare `transaction-selection`
+commands with `close-successor open`, `select-origin` and `execute` to
+identify what opened the tab. These diagnostics do not affect the verdict.
+
 Keep Ararat active. Both checks send ⌘Q with two regular windows A and B
 and “Ararat Keep 158” visible.
 Require the same two IDs in `normal` and `keep=true` at `cmd_q` and `accepted`.
