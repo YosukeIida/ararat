@@ -558,6 +558,12 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 
 検査は検索開始から0.25秒以上経過した後に1回だけ撮影を試みる．撮影前後に同じ新規の検索要求が処理中で，スピナーが表示されていた場合に限り，`find_pending_captured`がtrueになる．`find-pending_screenshot`の画像でスピナーが見え，件数欄が空であることを確認する．検索が早く終了するなどして撮影できなかった場合はfalseになり，表示は未確認のまま検査を正常終了する．終了コード0だけでは撮影の成否は分からない．
 
+## 未読み込みの分割に表示する保存済み favicon
+
+`vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-split-commands+png'`でVMの終了検査を実行する．ゲストの起動引数は`--ararat-screen=split-commands`である．3ペインの検査後，127.0.0.1の`/switcher/red?favicon`を開き，黄色のfaviconが付くまで待つ．Add Split Viewで右にペインを追加し，localhostの`/search`を開く．`duplicateItem`で分割を複製し，複製は選択しない．
+
+`screen-split-commands+png.out`で，`ok`と`conditions`内の`unloaded_split`，`saved_favicon`，`no_favicon`，`capture_unloaded-favicon`がすべて真であることを確認する．`unloaded_favicon.ids`には複製した分割，左ペイン，右ペインの順でIDが並ぶ．`unloaded`には3件すべてが含まれ，`live`は空で，`icons`には左ペインのIDだけが入る．終了検査の出力から，名前の末尾が`images.unloaded-favicon`のファイル名と一致するPNGを開く．元の分割のすぐ下にある未選択の行で，左に黄色のアイコン，右に地球儀が見えることを確かめる．
+
 ## Safe Storageの起動時検査
 
 使い捨てVMに検査対象のアプリを配置する．ロックを解除したGUIセッションで，バンドル内の実行ファイルを指定して次を実行する．

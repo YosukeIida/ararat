@@ -22,7 +22,26 @@ final class SplitCommandsCheck {
                       "key_split", "key_focus", "key_new_page", "command_split", "command_focus",
                       "command_new_page", "menu_split", "menu_focus", "menu_new_page", "split_third",
                       "split_third_focus"]
-  static let screenNames = ["capture_menu", "capture_menu-open", "capture_vertical", "capture_split", "capture_drop-target"]
+  static let screenNames = ["capture_menu", "capture_menu-open", "capture_vertical", "capture_split", "capture_drop-target",
+                            "unloaded_split", "saved_favicon", "no_favicon", "capture_unloaded-favicon"]
+  var faviconTab = ""
+  var faviconCopy: [String] = []
+  var faviconDetails: [String: Any] = [:]
+
+  static func yellow(_ image: NSImage?) -> Bool {
+    guard let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+          let pixel = NSBitmapImageRep(cgImage: cg).colorAt(x: cg.width / 2, y: cg.height / 2)?.usingColorSpace(.sRGB)
+    else { return false }
+    return pixel.alphaComponent > 0.9 && pixel.redComponent > 0.7 && pixel.greenComponent > 0.55 && pixel.blueComponent < 0.4
+  }
+
+  static func unloaded(_ rows: [Row], ids: [String], urls: [String], live: Set<String>) -> Bool {
+    guard ids.count == 3, Set(ids).count == 3, live.isDisjoint(with: ids),
+          let split = rows.first(where: { $0.id == ids[0] }), split.kind == .split, split.unloaded else { return false }
+    let panes = rows.filter { $0.parentId == split.id }
+    return panes.map(\.id) == Array(ids.dropFirst()) && panes.map(\.url) == urls
+      && panes.allSatisfy { $0.kind == .tab && $0.unloaded }
+  }
   var conditions: [String: Bool] = [:]
   var images: [String: String] = [:]
   var capturing = false
@@ -61,11 +80,13 @@ final class SplitCommandsCheck {
   }
   func diagnostics(screen: Bool) -> [String: Any] {
     let required = Self.names + (screen ? Self.screenNames : [])
-    return ["conditions": Dictionary(uniqueKeysWithValues: required.map { ($0, conditions[$0] == true) }),
+    var result: [String: Any] = ["conditions": Dictionary(uniqueKeysWithValues: required.map { ($0, conditions[$0] == true) }),
             "failed_conditions": required.filter { conditions[$0] != true }, "wait": waitName,
             "images": images, "split": split, "member": loneMember,
             "add_split": ["key": keySplit, "command": commandSplit, "menu": menuSplit],
             "phase": conditions.count]
+    if screen { result["unloaded_favicon"] = faviconDetails }
+    return result
   }
 }
 
@@ -654,6 +675,89 @@ extension Runtime {
       check.mark("split_third")
       guard ready("add split third focus", members.last.map { sidebar.focusedPane?.id == $0 && host.activeItemId() == $0 } == true) else { return }
       check.mark("split_third_focus")
+      if screen { browserCheckPhase = 36; return }
+      let result = check.diagnostics(screen: screen)
+      finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty, values: result)
+    case 36...40:
+      guard screen, let port = promptFixturePort else { fail("missing split favicon fixture"); return }
+      let red = "http://127.0.0.1:\(port)/switcher/red?favicon"
+      let search = "http://localhost:\(port)/search"
+      let today = snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.today ?? []
+      if browserCheckPhase == 36 {
+        browserCheckPhase = 100
+        workspace.createTab(url: red) { [weak self] result in
+          guard let self, case .success(let next) = result, let id = next.id else {
+            self?.splitCommandsFail("create favicon tab", screen: true); return
+          }
+          check.faviconTab = id
+          self.showAndSelect(result.map(\.snapshot))
+          self.browserCheckPhase = 37
+        }
+        return
+      }
+      let source = tabs.first { $0.itemId == check.faviconTab }
+      let yellow = SplitCommandsCheck.yellow(source?.favicon)
+      check.faviconDetails["source"] = check.faviconTab
+      check.faviconDetails["url"] = source?.url ?? ""
+      check.faviconDetails["yellow"] = yellow
+      if browserCheckPhase == 37 {
+        guard ready("source favicon", host.activeItemId() == check.faviconTab && source?.url == red && yellow) else { return }
+        guard sidebar.runTabMenuItemForCheck(id: check.faviconTab, titled: "Add Split View") else {
+          fail("split favicon tab"); return
+        }
+        browserCheckPhase = 38
+        return
+      }
+      if browserCheckPhase == 38 {
+        let members = splitHolding(check.faviconTab).map { adapter.checkSplitMembers($0) } ?? []
+        guard ready("favicon split", members.count == 2 && members.first == check.faviconTab
+                    && host.activeItemId() == members.last && awaitTab(members[1])) else { return }
+        host.checkNavigate(search, disposition: "current")
+        browserCheckPhase = 39
+        return
+      }
+      if browserCheckPhase == 39 {
+        guard let original = splitHolding(check.faviconTab) else { fail("lost source split"); return }
+        let panes = adapter.checkSplitMembers(original)
+        let urls = panes.map { rowURL($0) ?? "" }
+        check.faviconDetails["source_urls"] = urls
+        guard ready("favicon source URLs", urls == [red, search] && panes.first == check.faviconTab
+                    && awaitTab(panes[1]) && yellow) else { return }
+        do {
+          let copy = try adapter.session.queue.sync {
+            try adapter.session.store?.duplicateItem(windowId: windowID, id: original)
+          }
+          let before = Set(today.map(\.id))
+          let added = copy?.spaces.first { $0.id == snapshot.shownSpaceId }?.today.filter { !before.contains($0.id) } ?? []
+          let ids = added.map(\.id)
+          guard let copy, SplitCommandsCheck.unloaded(added, ids: ids, urls: urls, live: Set(tabs.compactMap(\.itemId))),
+                !ids.contains(copy.selectedId ?? "") else {
+            fail("duplicate favicon split: \(added)"); return
+          }
+          check.faviconCopy = ids
+          show(copy)
+          browserCheckPhase = 40
+        } catch { fail("duplicate favicon split: \(error)") }
+        return
+      }
+      let ids = check.faviconCopy
+      let live = Set(ids.filter { adapter.checkLiveWindow($0) != nil }).union(tabs.compactMap(\.itemId))
+      let icons = sidebar.rowPresentation.favicons
+      check.faviconDetails["ids"] = ids
+      check.faviconDetails["live"] = ids.filter(live.contains)
+      check.faviconDetails["unloaded"] = today.filter { ids.contains($0.id) && $0.unloaded }.map(\.id)
+      check.faviconDetails["icons"] = ids.filter { icons[$0] != nil }
+      check.faviconDetails["selected"] = snapshot.selectedId ?? ""
+      guard SplitCommandsCheck.unloaded(today, ids: ids, urls: [red, search], live: live),
+            !ids.contains(snapshot.selectedId ?? "") else { fail("expected unloaded favicon split"); return }
+      let saved = SplitCommandsCheck.yellow(icons[ids[1]])
+      check.faviconDetails["saved_yellow"] = saved
+      guard ready("stored split favicon", saved && sidebar.paneRows(of: ids[0]).map(\.id) == Array(ids.dropFirst())
+                  && sidebar.rowFrameForCheck(ids[0]) != nil) else { return }
+      check.mark("unloaded_split")
+      check.mark("saved_favicon")
+      check.mark("no_favicon", icons[ids[2]] == nil)
+      capture("unloaded-favicon")
       let result = check.diagnostics(screen: screen)
       finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty, values: result)
     default: break

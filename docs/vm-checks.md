@@ -910,6 +910,23 @@ spinner is visible before and after capture. Inspect `find-pending_screenshot`
 for the spinner and a blank count. A false flag, including a fast search, leaves
 the spinner unverified and does not fail the run. Exit 0 alone does not confirm capture.
 
+## Saved favicon in an unloaded split
+
+Run the VM exit suite with `vm-u16matrix.sh "$PWD" "$BUNDLE_DIR" "$OUT" "$BUILD_ID" . exit 'screen-split-commands+png'`.
+The guest runs `--ararat-screen=split-commands`. After the three-pane check,
+it opens `/switcher/red?favicon` on 127.0.0.1, waits for the yellow favicon,
+and uses Add Split View to open `/search` on localhost on the right.
+It duplicates the split with `duplicateItem` and leaves the copy unselected.
+
+In `screen-split-commands+png.out`, require `ok` and all four conditions
+`unloaded_split`, `saved_favicon`, `no_favicon` and `capture_unloaded-favicon`.
+Under `unloaded_favicon`, `ids` lists the copy and its left and right panes.
+All three IDs must appear in `unloaded`, `live` must be empty and `icons`
+must contain only the left pane ID. Open the PNG in the exit results whose
+name ends with the basename of `images.unloaded-favicon`. On the unselected
+row immediately below the original, verify a yellow icon on the left and
+a globe on the right.
+
 ## Safe Storage startup
 
 With the candidate app staged in the disposable VM, run this in
