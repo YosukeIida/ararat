@@ -25,6 +25,15 @@ public final class SettingsCheckProbe: NSObject {
     }
 
     public var model: SettingsModel { controller.model }
+    public var aboutUpdater: (any SettingsUpdater)? {
+        get { model.aboutUpdater }
+        set {
+            model.aboutUpdater = newValue
+            layout()
+            window.displayIfNeeded()
+            CATransaction.flush()
+        }
+    }
     public var windowFrame: NSRect { window.frame }
     public var isVisible: Bool { window.isVisible }
     public var isKey: Bool { window.isKeyWindow }

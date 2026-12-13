@@ -1034,6 +1034,34 @@ the first attempt. The check does not count renderer deliveries or send key-up
 events. Physical input, Cmd+Q after a failed or cancelled
 Sparkle install, logout and restart still need manual checks.
 
+## Update states in Settings → About
+
+Run `screen-settings-about+png` in the VM exit suite on macOS 27 and 26.4
+with a development build without an attached updater. The guest argument is
+`--ararat-screen=settings-about`. In `screen-settings-about+png.out`, check
+`ok=true`, `failed_conditions=[]`, `conditions.rows=true` and `conditions.capture=true`.
+Row presence and capture success cannot distinguish update states. Compare
+all ten PNGs in `images` with the table.
+
+| Image key | Title and detail | Button or progress |
+| --- | --- | --- |
+| `about` | Updates are unavailable | — |
+| `about-notChecked` | No recent update check | Check for Updates |
+| `about-checking` | Checking for updates… | spinner |
+| `about-upToDate` | Ararat is up to date · Checked … | Check for Updates |
+| `about-available` | Ararat 1.2 is available | Check for Updates |
+| `about-downloading` | Downloading Ararat 1.2… | 45% progress bar |
+| `about-downloading-unknown` | Downloading Ararat 1.2… | indeterminate bar |
+| `about-ready` | Ararat 1.2 is ready · Restarting brings your windows back | Restart to Update |
+| `about-failed` | Couldn’t check for updates · The Internet connection appears to be offline. | Try Again |
+| `about-noCompatibleUpdate` | No compatible update · Requires a newer version of macOS. | Check for Updates |
+
+Check that “Check for updates automatically” is disabled in `about` and enabled
+and on in the other nine images. After the first capture the check substitutes
+mock updaters and restores the original updater on completion or capture failure.
+Leave the controls untouched. This check does not exercise Sparkle transitions,
+update checks, downloads, installation or restart.
+
 ## Sparkle Preview update and relaunch
 
 Build the fixture on the host from the repository root. The script signs both

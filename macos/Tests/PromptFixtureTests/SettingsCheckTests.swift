@@ -288,3 +288,47 @@ func searchSuggestionsSettingsReadAndWriteWithoutABrowserWindowHost() throws {
     runtime.openSettings(searchSuggestions: engine)
     #expect(!probe.searchSuggestionsEnabled)
 }
+
+@Test(arguments: [nil, "about", "about-downloading"] as [String?])
+@MainActor
+func aboutCapturesRestoreTheUpdater(failure: String?) throws {
+    _ = NSApplication.shared
+    let adapter = WorkspaceAdapter(windowID: "about")
+    let model = SettingsModel(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []),
+                              adapter: adapter, publish: { _ in }, resetWidth: {},
+                              keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+    let settings = SettingsWindowController(model: model, orderWindowFront: { _ in })
+    defer { settings.window?.contentViewController = nil }
+    let probe = try #require(settings.checkProbe())
+    let original = failure == nil ? nil : AboutCheckUpdater(.unavailable)
+    model.aboutUpdater = original
+    let check = SettingsScreenCheck()
+    var names: [String] = []
+    var result: Bool?
+    for _ in 0..<10 where result == nil {
+        result = check.captureAbout(probe) { name in
+            names.append(name)
+            let updater = model.aboutUpdater
+            if name == "about" { #expect(updater === original) }
+            else { #expect(updater?.automaticallyChecks == true) }
+            switch name {
+            case "about-downloading": #expect(updater?.state == .downloading("1.2", 0.45))
+            case "about-downloading-unknown": #expect(updater?.state == .downloading("1.2", nil))
+            case "about-ready": #expect(updater?.canCheck == false)
+            case "about-failed": #expect(updater?.canCheck == true)
+            default: break
+            }
+            return name != failure
+        }
+    }
+    let expected = ["about", "about-notChecked", "about-checking", "about-upToDate", "about-available",
+                    "about-downloading", "about-downloading-unknown", "about-ready", "about-failed", "about-noCompatibleUpdate"]
+    if let failure {
+        let last = try #require(expected.firstIndex(of: failure))
+        #expect(names == Array(expected[...last]))
+    } else {
+        #expect(names == expected)
+    }
+    #expect(result == (failure == nil))
+    #expect(model.aboutUpdater === original)
+}
