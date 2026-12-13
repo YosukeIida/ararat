@@ -391,6 +391,48 @@ never advanced and the audible PiP and media card checks timed out. With
 `null-output` the longest `RecreateStream_Open` was 74 ms (2026-12-11).
 Do not install BlackHole or change the guest's default output.
 
+## Private window startup
+
+Run `--ararat-check=private-window` and `--ararat-screen=private-window` separately
+in the guest console. Use `--use-mock-keychain` and fresh temporary paths for
+`--user-data-dir` and `--ararat-db` on each run. Check that `ok` is true and
+`failed_conditions` is empty.
+
+The second private window submits `about:blank?private-sibling` through the
+command bar when it becomes key, without waiting for the initial tab.
+Check `private_command_on_key`, `private_command_today_once`, and
+`private_command_page_selected`. Today must contain the URL exactly once.
+The sidebar selection and the visible page must match that row.
+If the check stalls, compare `matches=` in the last `second private command page`
+trace with `details.command_today_matches`. A value above one means duplicate rows.
+
+Repeat both modes to check the timing. In `details`, compare
+`initial_tab_at_submission` just after Return with `initial_tab_at_dispatch`
+just after the command bar calls its commit handler. If
+`store_ready_at_submission` is false, the command bar can defer dispatch.
+An absent dispatch field means the handler has not run.
+
+- `no_tab` means the host exposed no tab. `unassigned` means its only tab
+  still lacked an item ID. Both precede adoption in this scenario.
+- `adopted` means the tab already had an item ID. `unknown` means the host
+  was unavailable or the tab count was ambiguous.
+- `second_key_fallback` records whether the check requested key status itself.
+
+A passing check alone does not establish that dispatch preceded adoption.
+If the key notification times out, inspect `observer=` and `second_key=` in
+the trace. A missing command bar sets `details.submission_error`.
+
+In both modes, check `details.first_key_before_selection=true` and
+`details.second_key_before_selection=false` before window 1 selects the sibling row.
+If phase 4 times out at `window 1 key`, these fields hold the last observation.
+`unknown` means the host was unavailable.
+If phase 5 stalls, compare those values with `first_key` and `second_key`
+on the `private-window sibling=` trace lines.
+
+After Clear closes the last private window, Chromium opens a link in a new private window.
+`private_link_target` checks that the only tab retains the original URL and
+the title `ararat-otr-navigation`, and that its Today row is selected.
+
 ## Link Peek
 
 Run `--ararat-screen=peek` from the guest console with a fresh scratch

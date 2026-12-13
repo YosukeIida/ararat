@@ -3,6 +3,34 @@ import Testing
 @testable import Ararat
 
 @Test @MainActor
+func privateSiblingSelectionRequiresOnlyTheFirstWindowToBeKey() {
+    let check = PrivateWindowCheckState()
+    #expect(!check.readyForSiblingSelection(firstKey: false, secondKey: true))
+    #expect(check.details["first_key_before_selection"] as? Bool == false)
+    #expect(check.details["second_key_before_selection"] as? Bool == true)
+    #expect(!check.readyForSiblingSelection(firstKey: false, secondKey: false))
+    #expect(!check.readyForSiblingSelection(firstKey: true, secondKey: true))
+    #expect(!check.readyForSiblingSelection(firstKey: true, secondKey: nil))
+    #expect(check.details["first_key_before_selection"] as? Bool == true)
+    #expect(check.details["second_key_before_selection"] as? String == "unknown")
+    #expect(!check.readyForSiblingSelection(firstKey: nil, secondKey: false))
+    #expect(check.details["first_key_before_selection"] as? String == "unknown")
+    #expect(check.details["second_key_before_selection"] as? Bool == false)
+    #expect(check.readyForSiblingSelection(firstKey: true, secondKey: false))
+    #expect(check.details["first_key_before_selection"] as? Bool == true)
+    #expect(check.details["second_key_before_selection"] as? Bool == false)
+}
+
+@Test @MainActor
+func privateCommandTimingDistinguishesInitialTabAdoption() {
+    #expect(PrivateWindowCheckState.initialTabState([]) == "no_tab")
+    #expect(PrivateWindowCheckState.initialTabState([nil]) == "unassigned")
+    #expect(PrivateWindowCheckState.initialTabState(["initial"]) == "adopted")
+    #expect(PrivateWindowCheckState.initialTabState(nil) == "unknown")
+    #expect(PrivateWindowCheckState.initialTabState(["initial", nil]) == "unknown")
+}
+
+@Test @MainActor
 func commandBarActivationUsesAnExternalAppWithAnOnscreenNormalWindow() {
     let windows: [[String: Any]] = [
         [kCGWindowOwnerPID as String: 1 as pid_t, kCGWindowLayer as String: 0],
