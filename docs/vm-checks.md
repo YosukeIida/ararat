@@ -776,11 +776,21 @@ early T needs an F here. A nested broadcast during the prompt supersedes it.
 The broadcast carries no request ID, so a concurrent individual close during
 a real quit still rolls back on quit cancellation.
 
-1. Run `quit-cancel`, `quit-multiple`, `close-multiple`, `quit-split`,
-   `screen-quit` and `screen-quit-confirm`. Check `closing_after_offset`
+1. Run each case separately with the flags in the second column.
+   Check `closing_after_offset`
    equals `[true, true, false, true, true]` for Stay then retry in the screen
    checks. Each rejected confirmation must leave the offset unchanged.
    Additional browsers may independently broadcast F during unload reset.
+
+   | Case | Check flags |
+   | --- | --- |
+   | `quit-cancel` | `--ararat-check=quit-cancel` |
+   | `quit-multiple` | `--ararat-check=quit-cancel --ararat-multiple-quit-check` |
+   | `close-multiple` | `--ararat-check=profiles --ararat-multiple-close-check` |
+   | `quit-split` | `--ararat-check=quit-cancel --ararat-split-close-check` |
+   | `screen-quit` | `--ararat-screen=quit` |
+   | `screen-quit-confirm` | `--ararat-screen=quit --ararat-quit-confirm-check` |
+
 2. Start a blocking download. Open `chrome://quit` as a new tab from the
    command bar. Confirm the engine logged `origin=engineAttemptExit` before
    treating this as an AttemptExit test. Also probe a Chromium IDC_EXIT

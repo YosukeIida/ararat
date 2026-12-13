@@ -444,9 +444,19 @@ Mac 側は先行通知の有無をコントローラに伝え，コントロー�
 ここで F を補うのは，先行した T が有効な場合だけである．確認中に別の通知が入ればそちらを優先する．
 通知には要求 ID がないため，実際の終了と個別の閉鎖が重なると，終了の取り消しで個別の閉鎖も取り消される．
 
-1. `quit-cancel`，`quit-multiple`，`close-multiple`，`quit-split`，`screen-quit`，`screen-quit-confirm` を実行する．
+1. 表の右列の引数で各検査を個別に実行する．
    画面検査で「留まる」を選んで再試行したときの `closing_after_offset` は `[true, true, false, true, true]` になる．
    終了確認を取り消しただけでは通知は増えない．ページを閉じる処理を戻すときは，別のブラウザからも F が届く場合がある．
+
+   | 検査名 | 検査用の引数 |
+   | --- | --- |
+   | `quit-cancel` | `--ararat-check=quit-cancel` |
+   | `quit-multiple` | `--ararat-check=quit-cancel --ararat-multiple-quit-check` |
+   | `close-multiple` | `--ararat-check=profiles --ararat-multiple-close-check` |
+   | `quit-split` | `--ararat-check=quit-cancel --ararat-split-close-check` |
+   | `screen-quit` | `--ararat-screen=quit` |
+   | `screen-quit-confirm` | `--ararat-screen=quit --ararat-quit-confirm-check` |
+
 2. 終了を妨げるダウンロードを開始する．コマンドバーから新しいタブで `chrome://quit` を開く．
    エンジンのログに `origin=engineAttemptExit` があることを確認してから，AttemptExit の検査として扱う．
    Chromium の IDC_EXIT も試し，確認ログで実際の入口を特定する．URL またはコマンドを使えない場合は記録し，VM の検査用コードでエンジンの AraratQuit から AttemptExit を呼ぶ．
