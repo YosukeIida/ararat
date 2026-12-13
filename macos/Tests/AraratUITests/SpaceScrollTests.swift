@@ -3,6 +3,34 @@ import AraratKit
 import Testing
 @testable import AraratUI
 
+@Test @MainActor
+func wheelWorkRequiresExplicitScrollTracing() throws {
+    let before = CACurrentMediaTime()
+    let work = SpaceWheelWork()
+    if CommandLine.arguments.contains("--ararat-trace-space-scroll") {
+        let interval = try #require(work)
+        #expect((before...CACurrentMediaTime()).contains(interval.start))
+        interval.end("test")
+    } else {
+        #expect(work == nil)
+    }
+}
+
+@Test @MainActor
+func timerObserverMarksRequireScrollTracingAndMotionSampling() {
+    let trace = SpaceWheelMotionTrace()
+    trace.begin("observer-test")
+    defer { trace.finish("check-complete") }
+    CFRunLoopRunInMode(.defaultMode, 0.001, false)
+    let points = ["before-timers", "before-timers-end", "before-sources"]
+    let names = trace.marks.compactMap { $0["name"] as? String }.filter(points.contains)
+    if SpaceScrollTrace.enabled && SpaceWheelMotionTrace.diagnosesLayers {
+        #expect(Array(names.prefix(3)) == points)
+    } else {
+        #expect(names.isEmpty)
+    }
+}
+
 @Test
 func scrollClassificationUsesEitherPhase() {
     #expect(SpaceScrollEvent(dx: 1, time: 0).kind == .wheel)

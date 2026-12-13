@@ -310,6 +310,30 @@ A change in `transaction_open` from true to false bounds transaction closure.
 The order can vary by OS. Missing marks, unknown state or an open transaction
 leave submission timing unresolved. These observations never affect the gate.
 
+With `--ararat-trace-space-scroll`, each `SpaceWheelWork` signpost reports one
+completed main-thread call as `operation start=… end=…` in host seconds.
+Match the process and intersect these intervals with `start + marks[].t` from
+`before-timers` to `before-sources` and from `space-reply-end` to the next
+`exit-1999999`. Include calls that began before the switch. Count nested
+time once. Subtract the union of contained intervals from each parent, even
+when names repeat. Leave uncovered time unattributed. Elapsed time includes waits.
+
+Split the first gap at `before-timers-end`. The two `beforeTimers` observers
+use orders `Int.min` and `Int.max`. Compare the time between them with the
+time from the second to `before-sources`. These marks establish neither the
+order among observers with equal order nor which timer or framework ran.
+Check for nested loops and missing marks before assigning time.
+
+Compare `replay`, `check-tick`, `check-timer` and `display-link` with
+`prepare`, `prebuild`, `attach` and `preview-layout`. Follow `show-space` through
+`show`, `sidebar-update` and `snapshot-update`. `snapshot-deferred` measures
+enqueueing and `snapshot-drain` measures applying queued updates. Check
+`sidebar-rows`, `sidebar-render`, `sidebar-layout`, `container-layout` and
+`refresh-look` separately. `settings-model` covers synchronous SwiftUI model
+updates only. Keep `drawn_report_only` independent of the presentation verdict.
+Compare `check-timer` and `display-link` event counts with `samples[].source`
+per switch. Resolve discrepancies before relying on the breakdown.
+
 On both paths, if the spring curve predicts at most half a pixel of motion
 at read time, the check needs the next consecutive slot to decide onset.
 Only measured positions count.

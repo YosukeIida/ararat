@@ -203,6 +203,22 @@ final class WheelOnsetProbe: NSObject, Sendable {
 }
 
 @MainActor
+package struct SpaceWheelWork {
+    let start: CFTimeInterval
+
+    package init?() {
+        guard SpaceScrollTrace.enabled else { return nil }
+        start = CACurrentMediaTime()
+    }
+
+    package func end(_ operation: String) {
+        let end = CACurrentMediaTime()
+        os_signpost(.event, log: SpaceWheelMotionTrace.log, name: "SpaceWheelWork",
+                    "%{public}@ start=%{public}.9f end=%{public}.9f", operation, start, end)
+    }
+}
+
+@MainActor
 final class SpaceWheelMotionTrace {
     static let enabled = CommandLine.arguments.contains("--ararat-trace-space-scroll")
         || CommandLine.arguments.contains("--ararat-screen=space-wheel-motion")
@@ -228,7 +244,7 @@ final class SpaceWheelMotionTrace {
     private var firstRefreshPage: String?
     var submitOutermost: Bool?
     private var observers: [CFRunLoopObserver] = []
-    private static let log = OSLog(subsystem: "Ararat", category: .pointsOfInterest)
+    fileprivate static let log = OSLog(subsystem: "Ararat", category: .pointsOfInterest)
 
     nonisolated static func isOutermostAfterCommit() -> Bool? {
         let selector = NSSelectorFromString("currentState")
@@ -280,6 +296,7 @@ final class SpaceWheelMotionTrace {
     private func observeRunLoop() {
         let points: [(CFRunLoopActivity, Int, String)] = [
             (.beforeTimers, Int.min, "before-timers"),
+            (.beforeTimers, Int.max, "before-timers-end"),
             (.beforeSources, Int.min, "before-sources"),
             (.beforeWaiting, Int.min, "before-waiting-start"),
             (.beforeWaiting, 1_999_999, "before-waiting-1999999"),

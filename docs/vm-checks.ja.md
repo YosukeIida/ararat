@@ -138,6 +138,20 @@ wheel-motion の標本採取が有効な場合だけ，`before-waiting` と `exi
 実行順序は OS によって変わり得る．`transaction_open` が true から false に変われば，その間にトランザクションが閉じたと分かる．
 記録の欠落，状態不明，開いたままの場合は送信時刻を確定できない．これらの記録は合否に使わない．
 
+`--ararat-trace-space-scroll` を付けると，メインスレッドの各処理が戻るときに，`SpaceWheelWork` が `処理名 start=… end=…` の形式でホスト時計の秒数を記録する．
+同じプロセスの `start + marks[].t` を使い，`before-timers` から `before-sources` までと，`space-reply-end` から次の `exit-1999999` までの各区間に重なる時間を求める．
+切替前に始まった処理も含める．処理名が同じ場合も，親の区間から子の区間の和集合を引き，重複を除く．記録のない時間は未確定とする．経過時間には待ち時間も含まれる．
+
+最初の区間を `before-timers-end` で分ける．`beforeTimers` の観測点は順に `Int.min` と `Int.max` である．
+両者の間と，後者から `before-sources` までの時間を比較する．同じ order の観測点の順序や，どのタイマーやフレームワークが動いたかは確定できない．
+時間を処理ごとに集計する前に，run loop の入れ子や記録の欠落を確認する．
+
+検査の `replay`，`check-tick`，`check-timer`，`display-link` と，プレビューの `prepare`，`prebuild`，`attach`，`preview-layout` を比較する．
+`show-space` から `show`，`sidebar-update`，`snapshot-update` を追う．`snapshot-deferred` は更新をキューに追加する時間，`snapshot-drain` は保留した更新を適用する時間である．
+`sidebar-rows`，`sidebar-render`，`sidebar-layout`，`container-layout`，`refresh-look` は個別に確認する．
+`settings-model` は SwiftUI のモデルを同期的に更新する時間だけを含む．`drawn_report_only` は presentation の判定と独立に扱う．
+切替ごとに `check-timer` と `display-link` の件数を `samples[].source` と照合する．件数がずれた場合は，内訳を使う前に原因を確認する．
+
 どちらの経路でも，読み取り時点でスプリング曲線から求めた変位が半画素以内なら，初動の判定には直後の枠の観測を要する．位置は実測値だけを使う．
 ジャンプの上限は，採取したフレームの間隔に対するスプリングの予測変位から求める．各フレームの時刻には，1リフレッシュ周期分の誤差を許容する．
 開始直後のリフレッシュ枠の位置が，スプリングのトランザクションを送る前に採取した位置と完全に一致し，スプリングの開始位置から0.5画素を超えて離れている場合，その枠は開始前として扱う．
