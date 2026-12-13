@@ -33,4 +33,4 @@
 
 ## Notes
 
-Story 1 tests FR-001–003 and SC-001. Story 2 tests FR-004–005 and SC-002. Story 3 tests FR-006–008 and SC-003. These checks cover the description of current behavior. Resolve the screen questions before planning.
+Story 1 tests FR-001–003 and SC-001. Story 2 tests FR-004–005 and SC-002. Story 3 tests FR-006–008 and SC-003. Design settled SQ-10 on 2026-12-13. The owner approved the other ten decisions on 2026-12-14. The checklist covers the specification. VoiceOver playback remains unverified.

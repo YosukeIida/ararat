@@ -38,7 +38,7 @@
 
 **単独での確認**　2つのスペース，2つのプロファイル，通常窓，プライベート窓を使う．発表用ページ，履歴の削除失敗，更新の準備ができた状態を用意する．
 
-1. Little Windowの各メニューと編集を取り消す．プロファイルを変え，スペースを絞ってページを移す．移動を拒否した場合は元の窓を確認する．親を閉じてから発表用の窓をもう1つ開く．私用のポップアップでも親を閉じて比べる．
+1. 通常窓とLittle Windowでリンクをコピーし，アイコン，高さ，読み上げを比べる．Little Windowの各メニューと編集を取り消す．プロファイルを変え，スペースを絞ってページを移す．移動を拒否した場合は元の窓を確認する．親を閉じてから発表用の窓をもう1つ開く．私用のポップアップでも親を閉じて比べる．
 
 2. プライベートタブ3件が未選択の窓と新規の窓を比べる．私用窓で検索する．最後のタブを閉じ，Clearでも試す．開き直して通常の履歴とアーカイブを確認する．
 
@@ -99,24 +99,30 @@
 | D-Toasts | 3 | 再試行の失敗 | [mock](mock/index.html#FailedAgain) |
 | D-Toasts | 3 | 再起動して更新 | [mock](mock/index.html#Ready) |
 
-## SQ-10 の決定（FR-005，FR-008）
+## 画面の決定
 
-私用タブのクラッシュ画面では，アーカイブせずに閉じるため，ボタン名を **Close Tab** とする．一括操作の通知は表示した文に「Undo available.」を続けて読み上げる．Clear では「Tabs cleared. Undo available.」，Archive Tabs Below では「Tabs archived. Undo available.」とする．
+### 2026-12-14のオーナーの決定（designの推奨）
 
-## Screen questions（画面の質問）
+| ID | 画面 | 決定 | 要件 |
+|---|---|---|---|
+| SQ-1 | [Open a page › Only the typed row](mock/index.html#Miss)<br>[Open a page › Cleared address](mock/index.html#ClearedEdit)<br>[Open a page › Waiting for index](mock/index.html#Preparing)<br>[Open a page › Return queued](mock/index.html#Queued) | 該当なしではSearchだけを残す．Edit URLを消した後は最近のタブを出し，Returnで先頭へ移る．準備中は線を出さず入力を保留する． | FR-001 |
+| SQ-2 | [Open a page › Search only](mock/index.html#SearchOnly)<br>[Open a page › Search engine unavailable](mock/index.html#Unavailable)<br>[Run a command › Save password](mock/index.html#Offer)<br>[Run a command › Translate page](mock/index.html#Translate)<br>[Open a page › Provider suggestions](mock/index.html#Suggested) | Search…と検索失敗時の「Search engine unavailable.」を残す．先頭行があればパスワードや翻訳の操作を2行目に置く．§7の上限5件はローカルの候補に適用し，検索サービスの候補を最大3件追加する． | FR-002 |
+| SQ-3 | [Browse privately › Private results](mock/index.html#PrivateQuery) | アイコンを付けず「Nothing is added to history in a private window.」だけを表示する． | FR-007 |
+| SQ-4 | [Undo a batch › Link copied](mock/index.html#Copied)<br>[Open in a space › Link copied](mock/index.html#LittleCopy) | Little Windowでも通常窓と同じ高さ40ptの通知に14ptのリンクアイコンとLink copiedを表示し，VoiceOverに読み上げを要求する．実装済みで，実際の音声は未確認である． | FR-008 |
+| SQ-5 | [Browse privately › Three unselected tabs](mock/index.html#NoSelection)<br>[Browse privately › A private page](mock/index.html#Private) | 未選択時はPrivate Browsingと，履歴と作業領域にページが残らないことを説明する1文を表示する．Libraryと＋を残す．複数の窓がTodayの行を共有するため削除注記を置かない． | FR-007 |
+| SQ-6 | [Recover a page › Offline](mock/index.html#Offline)<br>[Recover a page › Name not resolved](mock/index.html#DNS)<br>[Recover a page › Connection refused](mock/index.html#Refused) | 専用画面はオフラインと2種類の名前解決エラーに限る．接続拒否，時間切れ，リセットは現在Chromiumの画面を使う．専用画面の対象だけを広げると，DNSエラーと誤表示する． | FR-005 |
+| SQ-7 | [Update › Restart to Update](mock/index.html#Ready) | AboutのRestart to Updateと更新ダイアログを使い，U20の常設の再起動通知は出さない． | FR-008 |
+| SQ-8 | [Open a page › Pointer over Reef](mock/index.html#Hover)<br>[Open a page › Search and tabs](mock/index.html#Query) | Returnの対象に強調色，ホバーに8%の塗りを使う．枠線はU20の1ptに対し現行の2ptとした． | FR-002 |
+| SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | ページ内検索は8ptの余白を空けずページの右上の角にそろえる． | FR-004 |
+| SQ-11 | [Run a command › Space and folder rows](mock/index.html#Travel)<br>[Run a command › Reopen closed tab](mock/index.html#Restore) | Reopen Closed Tabで直近の項目を戻し，Switch to，Go to，Move Tab toを行名に残す．個別の復元はライブラリで扱う． | FR-002 |
 
-| ID | 画面 | 質問 | 描いた推測 | 要件 |
-|---|---|---|---|---|
-| SQ-1 | [Open a page › Only the typed row](mock/index.html#Miss)<br>[Open a page › Cleared address](mock/index.html#ClearedEdit)<br>[Open a page › Waiting for index](mock/index.html#Preparing)<br>[Open a page › Return queued](mock/index.html#Queued) | U20の該当なしの説明と進捗線を加え，Edit URLを消したら一覧を空にするか． | 該当なしではSearchだけを残す．消した後は最近のタブを出し，Returnで先頭へ移る．準備中は線を出さず入力を保留する． | FR-001 |
-| SQ-2 | [Open a page › Search only](mock/index.html#SearchOnly)<br>[Open a page › Search engine unavailable](mock/index.html#Unavailable)<br>[Run a command › Save password](mock/index.html#Offer)<br>[Run a command › Translate page](mock/index.html#Translate)<br>[Open a page › Provider suggestions](mock/index.html#Suggested) | U20にない欄や操作をどこまで含めるか．§7の5件に検索サービスの候補を含めるか． | Search…，欄内のエラー，2行目の提案を残す．5件はローカルだけに適用する． | FR-002 |
-| SQ-3 | [Browse privately › Private results](mock/index.html#PrivateQuery) | U20のように履歴の候補が出ないことも説明し，アイコンを付けるか． | 現行の1文だけを表示する． | FR-007 |
-| SQ-4 | [Undo a batch › Link copied](mock/index.html#Copied)<br>[Open in a space › Link copied](mock/index.html#LittleCopy) | Little Windowのコピー通知も通常窓と同じ記号，高さ，読み上げにするか． | 通常窓は40ptで記号と読み上げを付ける．Little Windowは36ptで文字だけとする． | FR-008 |
-| SQ-5 | [Browse privately › Three unselected tabs](mock/index.html#NoSelection)<br>[Browse privately › A private page](mock/index.html#Private) | 未選択時にダウンロードが残ることやサイトとネットワークから見えることを説明するか．U20のように削除注記を置き，Libraryと＋を隠すか． | Private Browsingと現行の1文を使う．両ボタンを残す．複数の窓がTodayの行を共有するため削除注記を置かない． | FR-007 |
-| SQ-6 | [Recover a page › Offline](mock/index.html#Offline)<br>[Recover a page › Name not resolved](mock/index.html#DNS)<br>[Recover a page › Connection refused](mock/index.html#Refused) | §7の接続失敗には拒否，時間切れ，リセットも含めるか． | 専用画面はオフラインと2種類の名前解決エラーに限る．接続拒否，時間切れ，リセットは現在Chromiumの画面を使う．専用画面の対象だけを広げると，DNSエラーと誤表示する． | FR-005 |
-| SQ-7 | [Update › Restart to Update](mock/index.html#Ready) | Aboutと更新ダイアログに加えてU20のUpdate readyとRestartを常時表示するか． | AboutのRestart to Updateを描く．現行に常設の通知はない． | FR-008 |
-| SQ-8 | [Open a page › Pointer over Reef](mock/index.html#Hover)<br>[Open a page › Search and tabs](mock/index.html#Query) | ホバーにU20の強調色を使うか，キー選択を残すか．枠線の太さはどうするか． | Returnの対象に強調色，ホバーに8%の塗りを使う．枠線はU20の1ptに対し現行の2ptとした． | FR-002 |
-| SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | U20の注記どおりページの内側に8pt空けるか． | 現行どおり右上の角にそろえる． | FR-004 |
-| SQ-11 | [Run a command › Space and folder rows](mock/index.html#Travel)<br>[Run a command › Reopen closed tab](mock/index.html#Restore) | U20のようにアーカイブの各項目を候補に加え，移動先の行名を短くするか． | Reopen Closed Tabで直近の項目を戻し，Switch to，Go to，Move Tab toを行名に残す．個別の復元はライブラリで扱う． | FR-002 |
+### 2026-12-13のdesignの決定
+
+| ID | 画面 | 決定 | 要件 |
+|---|---|---|---|
+| SQ-10 | [Browse privately › Private crash · previous label](mock/index.html#CurrentCrash)<br>[Browse privately › Private crash · approved label](mock/index.html#PrivateCrash)<br>[Undo a batch › Tabs archived · previous announcement](mock/index.html#Batch)<br>[Undo a batch › Tabs archived · approved announcement](mock/index.html#BatchProposal) | 私用タブのクラッシュ画面では，アーカイブせずに閉じるため，ボタン名を **Close Tab** とする．一括操作の通知は表示した文に「Undo available.」を続けて読み上げる．Clear では「Tabs cleared. Undo available.」，Archive Tabs Below では「Tabs archived. Undo available.」とする． | FR-005 / FR-008 |
+
+「previous」の2画面は修正前との比較用である．私用タブのボタン名と読み上げ要求は単体テストで確認した．実際の私用窓でのクラッシュ表示と音声は未確認である．
 
 ## 要件
 
@@ -136,7 +142,7 @@
 
 - **FR-007** ページが開くポップアップはプロファイルと親との通信を保ち，ドラッグできる48ptのバーの下に指定寸法のページを置く．プロファイルを変えると通信は切れる．私用のポップアップには読み取り専用のアドレスとマスクを出す．いずれも位置や寸法を保存せず，アーカイブしない．同じ私用プロファイルの窓ではTodayの行を共有する．暗いToday一覧を使い，通常の履歴，検索サービスの候補，保存済みアイコンの検索を除く．最後のタブで窓を閉じる．Clearは取り消せない．最後の窓が閉じたら作業領域を解放する．
 
-- **FR-008** 次の通知で同じ窓の通知を置き換える．コピーは2秒間表示する．ClearとArchive Tabs Belowは直近の一括操作を5秒以内に1回だけ取り消せる．通知の置換後もEditから取り消せる．⌘Zはページで使う．変更のない行を未読み込みで元の順に戻し，分割のメンバーと選択を復元する．読み上げを表示に合わせる．履歴の削除失敗は該当プロファイルの各窓のドック上に解決か非表示まで出す．再起動はAboutか更新ダイアログで提示する．
+- **FR-008** 次の通知で同じ窓の通知を置き換える．通常窓とLittle Windowでは高さ40ptの通知に14ptのリンクアイコンとLink copiedを2秒間表示し，VoiceOverにLink copiedの読み上げを要求する．ClearとArchive Tabs Belowは直近の一括操作を5秒以内に1回だけ取り消せる．通知の置換後もEditから取り消せる．⌘Zはページで使う．変更のない行を未読み込みで元の順に戻し，分割のメンバーと選択を復元する．読み上げを表示に合わせる．履歴の削除失敗は該当プロファイルの各窓のドック上に解決か非表示まで出す．再起動はAboutか更新ダイアログで提示する．
 
 ### 主な対象
 
@@ -154,4 +160,4 @@
 
 ## 前提
 
-私用窓の例はNew Tabが1件ある状態から始める．Edit URLは欄を消した時点から描き，そこで初めてアドレスを入力する．閉じると元の通常窓が残る．Focus Searchはどちらの確定キーも初回に失敗し，再試行で成功する例とした．候補が届く前から入力できる．検索候補が有効ならローカルの結果の下に検索サービスの候補が加わる場合がある．Little Windowの例は入力したアドレスだけを使う．4368f242の[§7](../../docs/architecture.md#7-macos-ui)と[比較表](../../docs/mock-parity.md#L110-L124)を参照した．読み上げはアプリが指定する文言であり，実際の音声は未検証である．私用の3行は未選択の例であり，最後のタブを閉じた結果ではない．比較表どおり私用窓ではスペース切替を隠し，Libraryと＋を残す．Libraryでは今回のダウンロードを表示できる．Aで決めた幅240ptで4枠，塗り8%を保つ．ライブラリはBで扱う．設定とブラウザのダイアログは該当箇所だけを示す．Playでは欄を押して例を入力し，ヒントでキー操作を試す．ページを押して時間を進める．実際の通信やシステム操作は行わない．
+私用窓の例はNew Tabが1件ある状態から始める．Edit URLは欄を消した時点から描き，そこで初めてアドレスを入力する．閉じると元の通常窓が残る．Focus Searchはどちらの確定キーも初回に失敗し，再試行で成功する例とした．候補が届く前から入力できる．検索候補が有効ならローカルの結果の下に検索サービスの候補が加わる場合がある．Little Windowの例は入力したアドレスだけを使う．[§7](../../docs/architecture.ja.md#7-macos-の-ui)と[比較表](../../docs/mock-parity.ja.md#ページ別の照合結果)を参照する．§7の行数の上限とエラー画面の対象はSQ-2とSQ-6に従う．読み上げはアプリが指定する文言であり，実際の音声は未検証である．私用の3行は未選択の例であり，最後のタブを閉じた結果ではない．比較表どおり私用窓ではスペース切替を隠し，Libraryと＋を残す．Libraryでは今回のダウンロードを表示できる．Aで決めた幅240ptで4枠，塗り8%を保つ．ライブラリはBで扱う．設定とブラウザのダイアログは該当箇所だけを示す．Playでは欄を押して例を入力し，ヒントでキー操作を試す．ページを押して時間を進める．実際の通信やシステム操作は行わない．

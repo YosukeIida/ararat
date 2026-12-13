@@ -680,14 +680,14 @@ def toast():
         return ""
     archived=s in batch
     label=("Tabs archived" if archived else "Tabs cleared") if undo else "Link copied"
-    if s=="LittleCopy":
-        return box(label,center+"position:absolute;bottom:16px;left:50%;transform:translateX(-50%);height:36px;background:#2b2b30;color:white;padding:0 12px;border-radius:11px;font-size:13px")
     if undo:
         style={"UndoHover":"background:#fff2","UndoPress":"background:#fff4","UndoFocus":"outline:3px solid #6cb3ff"}.get(s,"")
         target="Returned" if archived else "UndoPress" if s=="UndoHover" else "Undone"
         label+=control("Undo",target,"Undo",center+"margin-left:auto;height:28px;width:52px;border-radius:6px;font-weight:600;"+style)
     else:
-        label=icon("Copy Link",14)+label
+        label=f'<span role="status" aria-label="{label}" style="display:flex;align-items:center;gap:8px">{icon("Copy Link",14)}{label}</span>'
+        if s=="LittleCopy":
+            return box(label,center+"position:absolute;bottom:16px;left:50%;transform:translateX(-50%);height:40px;background:#2b2b30;color:white;padding:0 12px;border-radius:11px;font-size:13px;font-weight:500")
     spoken="Tabs cleared" if s=="Batch" else "Tabs archived" if s=="BatchProposal" else "Tabs cleared" if undo else ""
     if spoken:
         label=f'<span role="status" aria-label="{spoken}. Undo available." style="display:flex;align-items:center;flex:1">{label}</span>'
@@ -874,9 +874,9 @@ documents=[]
 for filename in ("spec.md","spec.ja.md"):
     content=(Path(__file__).resolve().parents[1]/filename).read_text()
     starts=re.findall(r"\[mock\]\(mock/index.html#(\w+)\)",content)
-    questions=re.findall(r"\[([^\]]+)\]\(mock/index.html#(\w+)\)",content.split("## Screen questions")[1])
-    assert all(captions[key]==label for label,key in questions)
-    documents.append((starts,questions))
+    decisions=re.findall(r"\[([^\]]+)\]\(mock/index.html#(\w+)\)",content.split("## Screen decisions" if filename=="spec.md" else "## 画面の決定")[1])
+    assert decisions and all(captions[key]==label for label,key in decisions)
+    documents.append((starts,decisions))
 assert documents[0]==documents[1]
 seen=set(starts)
 for _ in m.screens:

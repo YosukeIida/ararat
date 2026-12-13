@@ -38,7 +38,7 @@ I want to move a live page, keep private work separate, and undo a batch in the 
 
 **Independent test** Use two spaces, two profiles, a regular window, and a private window. Prepare a presenter page, a deletion failure, and an update ready to install.
 
-1. Cancel each Little Window menu and editor. Switch profiles, filter spaces, and move the page. Refuse a move and check the original. Close the opener before opening a nested presenter. Compare a private popup after its opener closes.
+1. Copy a link in both windows. Compare the icon, height and announcement. Cancel each Little Window menu and editor. Switch profiles, filter spaces, and move the page. Refuse a move and check the original. Close the opener before opening a nested presenter. Compare a private popup after its opener closes.
 
 2. Compare three unselected private tabs with a fresh window. Search privately. Close the last tab, then repeat with Clear. Check regular history and Archive after reopening.
 
@@ -99,24 +99,30 @@ If the active tab cannot be identified, Return in Focus Search leaves it alone. 
 | D-Toasts | 3 | Retry failed | [mock](mock/index.html#FailedAgain) |
 | D-Toasts | 3 | Restart to Update | [mock](mock/index.html#Ready) |
 
-## Decision on SQ-10 (FR-005, FR-008)
+## Screen decisions
 
-A crashed private tab closes without entering Archive, so its button reads **Close Tab**. For a batch with Undo, announce the visible message followed by “Undo available.” Clear announces “Tabs cleared. Undo available.” Archive Tabs Below announces “Tabs archived. Undo available.”
+### Owner decisions on 2026-12-14 (design recommendations)
 
-## Screen questions
+| ID | Screen | Decision | Requirement |
+|---|---|---|---|
+| SQ-1 | [Open a page › Only the typed row](mock/index.html#Miss)<br>[Open a page › Cleared address](mock/index.html#ClearedEdit)<br>[Open a page › Waiting for index](mock/index.html#Preparing)<br>[Open a page › Return queued](mock/index.html#Queued) | Keep only Search on a miss. Show recent tabs after clearing Edit URL and open the first on Return. Queue input without a progress line. | FR-001 |
+| SQ-2 | [Open a page › Search only](mock/index.html#SearchOnly)<br>[Open a page › Search engine unavailable](mock/index.html#Unavailable)<br>[Run a command › Save password](mock/index.html#Offer)<br>[Run a command › Translate page](mock/index.html#Translate)<br>[Open a page › Provider suggestions](mock/index.html#Suggested) | Keep Search…, Search engine unavailable., and eligible password and translation actions in the second row when a first row exists. §7’s limit covers five local rows. Up to three provider suggestions can follow. | FR-002 |
+| SQ-3 | [Browse privately › Private results](mock/index.html#PrivateQuery) | Show “Nothing is added to history in a private window.” without an icon. | FR-007 |
+| SQ-4 | [Undo a batch › Link copied](mock/index.html#Copied)<br>[Open in a space › Link copied](mock/index.html#LittleCopy) | Little Window now uses the same 40 pt Link copied toast, 14 pt link icon and VoiceOver announcement request as the regular window. Playback remains unverified. | FR-008 |
+| SQ-5 | [Browse privately › Three unselected tabs](mock/index.html#NoSelection)<br>[Browse privately › A private page](mock/index.html#Private) | With no selection, show Private Browsing and one sentence about history and the workspace. Keep Library and +. Omit the deletion footnote because windows can share Today rows. | FR-007 |
+| SQ-6 | [Recover a page › Offline](mock/index.html#Offline)<br>[Recover a page › Name not resolved](mock/index.html#DNS)<br>[Recover a page › Connection refused](mock/index.html#Refused) | Use Ararat only for offline and the two name errors. Chromium currently handles refusals, timeouts, and resets. Extending the Ararat page to those failures without changing its error labels would misidentify them as DNS errors. | FR-005 |
+| SQ-7 | [Update › Restart to Update](mock/index.html#Ready) | Offer Restart to Update in About and keep the updater dialog. Omit U20’s persistent Restart toast. | FR-008 |
+| SQ-8 | [Open a page › Pointer over Reef](mock/index.html#Hover)<br>[Open a page › Search and tabs](mock/index.html#Query) | Keep the accent on the Return target, 8% tint on hover, and the current 2 pt stroke instead of U20’s 1 pt. | FR-002 |
+| SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | Align Find with the page’s upper right corner with no 8 pt inset. | FR-004 |
+| SQ-11 | [Run a command › Space and folder rows](mock/index.html#Travel)<br>[Run a command › Reopen closed tab](mock/index.html#Restore) | Use Reopen Closed Tab for the latest entry and keep Switch to, Go to, and Move Tab to in row titles. Individual restore belongs to Library. | FR-002 |
 
-| ID | Screen | Question | Drawn guess | FR / user story |
-|---|---|---|---|---|
-| SQ-1 | [Open a page › Only the typed row](mock/index.html#Miss)<br>[Open a page › Cleared address](mock/index.html#ClearedEdit)<br>[Open a page › Waiting for index](mock/index.html#Preparing)<br>[Open a page › Return queued](mock/index.html#Queued) | Should we add U20’s no-match line and progress line, and empty the list when Edit URL is cleared? | Keep only Search on a miss. Show recent tabs on clearing and open the first on Return. Queue input without a progress line. | FR-001 |
-| SQ-2 | [Open a page › Search only](mock/index.html#SearchOnly)<br>[Open a page › Search engine unavailable](mock/index.html#Unavailable)<br>[Run a command › Save password](mock/index.html#Offer)<br>[Run a command › Translate page](mock/index.html#Translate)<br>[Open a page › Provider suggestions](mock/index.html#Suggested) | Which fields and actions missing from U20 should D include? Does §7’s five-row limit include provider results? | Keep Search…, the inline error, and eligible offers in second place. Apply five to local rows only. | FR-002 |
-| SQ-3 | [Browse privately › Private results](mock/index.html#PrivateQuery) | Should the note also explain the absence of history suggestions and show an icon as in U20? | Keep the current single sentence without an icon. | FR-007 |
-| SQ-4 | [Undo a batch › Link copied](mock/index.html#Copied)<br>[Open in a space › Link copied](mock/index.html#LittleCopy) | Should Little Window use the main window’s copy icon, height, and announcement? | Show 40 pt with an icon and announcement in the main window and 36 pt with text alone in Little Window. | FR-008 |
-| SQ-5 | [Browse privately › Three unselected tabs](mock/index.html#NoSelection)<br>[Browse privately › A private page](mock/index.html#Private) | When nothing is selected, should we explain retained downloads and network visibility? Should the sidebar include U20’s deletion note and omit Library and +? | Use Private Browsing and the current sentence. Keep both controls. Omit the footnote because windows can share Today rows. | FR-007 |
-| SQ-6 | [Recover a page › Offline](mock/index.html#Offline)<br>[Recover a page › Name not resolved](mock/index.html#DNS)<br>[Recover a page › Connection refused](mock/index.html#Refused) | Does §7’s connection failure include refusals, timeouts, and resets? | Use Ararat only for offline and the two name errors. Chromium currently handles refusals, timeouts, and resets. Extending the Ararat page to those failures without changing its error labels would misidentify them as DNS errors. | FR-005 |
-| SQ-7 | [Update › Restart to Update](mock/index.html#Ready) | Should U20’s persistent Update ready and Restart notice join About and the updater dialog? | Show Restart to Update in About. There is no persistent notice today. | FR-008 |
-| SQ-8 | [Open a page › Pointer over Reef](mock/index.html#Hover)<br>[Open a page › Search and tabs](mock/index.html#Query) | Should hover take the accent as in U20, or leave the keyboard choice visible? Which panel stroke should be used? | Keep the accent on the Return target, 8% tint on hover, and the current 2 pt stroke instead of U20’s 1 pt. | FR-002 |
-| SQ-9 | [Find on a page › Empty field](mock/index.html#Find)<br>[Find on a page › First match](mock/index.html#Count) | Should Find sit 8 pt inside the page as labelled in U20? | Align the bar to the page corner as in the current window. | FR-004 |
-| SQ-11 | [Run a command › Space and folder rows](mock/index.html#Travel)<br>[Run a command › Reopen closed tab](mock/index.html#Restore) | Should D also offer U20’s individual archive results and abbreviated travel titles? | Use Reopen Closed Tab for the latest entry and keep Switch to, Go to, and Move Tab to in row titles. Individual restore belongs to Library. | FR-002 |
+### Design decision on 2026-12-13
+
+| ID | Screen | Decision | Requirement |
+|---|---|---|---|
+| SQ-10 | [Browse privately › Private crash · previous label](mock/index.html#CurrentCrash)<br>[Browse privately › Private crash · approved label](mock/index.html#PrivateCrash)<br>[Undo a batch › Tabs archived · previous announcement](mock/index.html#Batch)<br>[Undo a batch › Tabs archived · approved announcement](mock/index.html#BatchProposal) | A crashed private tab closes without entering Archive, so its button reads **Close Tab**. For a batch with Undo, announce the visible message followed by “Undo available.” Clear announces “Tabs cleared. Undo available.” Archive Tabs Below announces “Tabs archived. Undo available.” | FR-005 / FR-008 |
+
+The two screens marked “previous” preserve the comparison before the fix. Unit tests cover the private label and announcement requests. The live private crash window and actual speech remain unverified.
 
 ## Requirements *(mandatory)*
 
@@ -136,7 +142,7 @@ A crashed private tab closes without entering Archive, so its button reads **Clo
 
 - **FR-007** Keep a page popup’s profile, connection to its opener, and requested viewport below a draggable 48 pt bar. Changing profile breaks that connection. Private popups have a read-only address and mask. Neither kind saves geometry or enters Archive. Windows of the same private profile share Today rows. Show a dark Today list without regular history, provider suggestions, or saved icon lookups. Closing the last tab closes the window. Clear offers no Undo. Release the workspace after its last window closes.
 
-- **FR-008** Replace the window’s toast on the next action. Copy lasts two seconds. Clear and Archive Tabs Below allow one Undo of the latest batch within five seconds, including from Edit after replacement. Leave ⌘Z to the page. Restore unchanged rows unloaded in order, with split members and prior selection. Match announcements to visible messages. Show failed history deletion above the dock across the affected profile until dismissed or resolved. Offer restart in About or the updater dialog.
+- **FR-008** Replace the window’s toast on the next action. In regular and Little Windows, show Link copied with a 14 pt link icon in a 40 pt toast for two seconds. Request a VoiceOver announcement of Link copied. Clear and Archive Tabs Below allow one Undo of the latest batch within five seconds, including from Edit after replacement. Leave ⌘Z to the page. Restore unchanged rows unloaded in order, with split members and prior selection. Match announcements to visible messages. Show failed history deletion above the dock across the affected profile until dismissed or resolved. Offer restart in About or the updater dialog.
 
 ### Key Entities
 
@@ -154,4 +160,4 @@ A result identifies a destination or action. A window owns the current selection
 
 ## Assumptions
 
-The private example begins with one New Tab. Edit URL shows the field after clearing it. Type the first address there. On exit the regular window remains. The two Focus Search submissions both fail on the first attempt and succeed on retry. The field accepts input before suggestions arrive. With suggestions enabled, provider responses can appear below local results. The Little Window example uses only the typed address. Use [§7](../../docs/architecture.md#7-macos-ui) and the [comparison](../../docs/mock-parity.md#L110-L124) at 4368f242. The speech examples describe the requested announcements. Audio was not tested. The three unselected private rows illustrate a state, not the result of closing the last tab. Private windows hide the space switcher and retain Library and + as shown in the comparison. Library can show session downloads there. Keep A’s four slots at 240 pt and 8% fill. Library belongs to B. Settings and browser dialogs show only the relevant step. In Play, tap fields for sample text and hints for keys. Tap the page to advance time. No network requests or real system actions occur.
+The private example begins with one New Tab. Edit URL shows the field after clearing it. Type the first address there. On exit the regular window remains. The two Focus Search submissions both fail on the first attempt and succeed on retry. The field accepts input before suggestions arrive. With suggestions enabled, provider responses can appear below local results. The Little Window example uses only the typed address. See [§7](../../docs/architecture.md#7-macos-ui) and the [comparison](../../docs/mock-parity.md#review-ledger). SQ-2 and SQ-6 clarify the row limit and error pages in §7. The speech examples describe the requested announcements. Audio was not tested. The three unselected private rows illustrate a state, not the result of closing the last tab. Private windows hide the space switcher and retain Library and + as shown in the comparison. Library can show session downloads there. Keep A’s four slots at 240 pt and 8% fill. Library belongs to B. Settings and browser dialogs show only the relevant step. In Play, tap fields for sample text and hints for keys. Tap the page to advance time. No network requests or real system actions occur.
