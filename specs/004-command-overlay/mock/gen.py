@@ -9,17 +9,18 @@ from html import escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from mock_components import (
-    toast as render_toast,
+    ABOUT_VERSION, SETTINGS_CSS, UPDATE_READY, settings_about, settings_action, settings_card,
+    settings_header, settings_rail, settings_row, settings_window, toast as render_toast,
     CSS, appearance, badge, bottom_dock, box, center, column, header_button, icon,
     navigation_fields, page_button, paths, row, row_close, split_row, text, tile, window_lights,
 )
 from mock_tokens import (
-    DARK, FONT, GAP, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, RING, TEAL, TOAST_TOKENS,
+    DARK, FONT, GAP, MENU_INSET, MENU_RADIUS, OPTION_RADIUS, RING, SETTINGS_PANES, SETTINGS_TOKENS, TEAL, TOAST_TOKENS,
     UI, color, dimension, favorite_columns, values,
 )
 
 m = Mock("command-overlay", "Ararat command bar", dict(canvas="#f1f3f3", fg="#182a2e", muted="#495d61",
-         accent=TEAL, border="#c4cecf"), FONT, CSS, "2026-12-13T14:08:00Z", size=(1040, 700))
+         accent=TEAL, border="#c4cecf"), FONT, CSS + SETTINGS_CSS, "2026-12-13T14:08:00Z", size=(1040, 700))
 
 def at(x,y,w,h):
     return f"position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px;"
@@ -718,20 +719,30 @@ def switcher():
                  ("Release ⌃ Switch",["SwitchedTab","BlankTab","SwitchPin"][choice]),("Esc Cancel","Cancelled")])
     return box(body,column+"align-items:center",name="Tab switcher")
 
-def settings():
-    ready=state=="Ready"
-    options=["General","Profiles","Spaces","Little Window","Shortcuts","Websites","Privacy","About"]
-    nav=lights(None if ready else "Home")
-    for option in options:
-        active=option==("About" if ready else "Spaces")
-        nav+=control(option,None,option,mid+"padding:0 12px;height:34px;border-radius:8px;"+("background:#0001;font-weight:600" if active else ""),reason="Settings in E")
-    heading="About" if ready else "Spaces"
-    info=box("Ararat 1.4 is ready" if ready else "Coast","font-weight:600")+box("Restarting brings your windows back" if ready else "Default","font-size:12px;color:var(--quiet)")
-    action=button("Restart to Update",None,True,reason="Updater restart outside the mock") if ready else ""
-    row=box(box(info,column+"gap:4px;flex:1")+action,mid+"padding:16px;background:white;border:1px solid #0001;border-radius:10px")
-    inner=box(heading,"font-size:16px;font-weight:600")+box("Ararat" if ready else "Spaces","font-size:27px;font-weight:600;margin:42px 0 14px")+row
-    return box(box(nav,column+"padding:0 10px;width:180px;background:#e6e7ea")+box(inner,column+"padding:18px 28px;flex:1"),
-        shadow+at(140,80,760,540)+"background:#f6f6f7;border-radius:12px;overflow:hidden;z-index:7")
+def settings_overlay():
+    ready = state == "Ready"
+    pane = "About" if ready else "Spaces"
+    outside = "!Settings in E"
+    search = settings_action("⌕　Search", outside, "find", "Search settings")
+    rail = settings_rail(pane, search, lights=lights(None if ready else "Home"), interactive=False)
+    links.extend((name, None, "Settings in E") for name, _ in SETTINGS_PANES)
+    links.append(("Search settings", None, "Settings in E"))
+    if ready:
+        title, detail, restart = UPDATE_READY
+        links.append((restart, None, "Updater restart outside the mock"))
+        links.extend((name, None, "Settings in E") for name in (
+            "Check for updates automatically", "Licence", "Source code", "Acknowledgements",
+        ))
+        header = settings_header(pane, sub=ABOUT_VERSION)
+        cards = settings_about(title, settings_action(restart, "!Updater restart outside the mock"), detail, outside, outside, system=outside)
+        body = f'<div class="compact">{cards}</div>'
+    else:
+        links.append(("Coast", None, "Settings in E"))
+        header = settings_header(pane, hero="Coast", sub="Default")
+        body = settings_card(settings_row("Name", settings_action("Coast", outside, "field"), "This space"))
+        body += settings_card(settings_row("Profile", "Default", "Read-only · This space"))
+    return box(settings_window(rail, header, body),
+               shadow + at(140,80,760,540) + "border-radius:12px;overflow:hidden;z-index:7")
 
 def overlay():
     if state in panels:
@@ -747,7 +758,7 @@ def overlay():
         return box(control(name,"Returned" if arch else "Undone",name,mid+"padding:0 12px;height:26px;border-radius:5px",cls="option"),
                    floating+"top:42px;left:253px;width:220px;padding:5px")
     if state=="Settings":
-        return settings()
+        return settings_overlay()
     if state=="Password":
         return box(box("Save password?","font-weight:600")+box("coast.test　 ·　 maren")+box("••••••••")+
             box(button("Cancel","Home",back=True)+button("Save",None,True,reason="Password flow in C"),"gap:12px"),column+floating+"top:88px;left:12px;width:285px;padding:18px;gap:16px")
@@ -817,7 +828,7 @@ def render():
     elif s in ("Gone","PopupClosed"):
         body=""
     elif s=="Ready":
-        body=settings()
+        body=settings_overlay()
     else:
         body=regular()
     if state in openers:
@@ -864,7 +875,7 @@ for key,normal,forced in [("Terms","Unavailable","Unavailable"),("Unavailable","
 assert url not in m.screens["PrivateEdit"][1] and url in m.screens["PrivateTyped"][1]
 assert all(m.screens[key][1]==m.screens["Home"][1] for key in ("Closed","ClearedPrivate"))
 
-tokens={key:list(items) for key,items in TOAST_TOKENS.items()}
+tokens={key:items + SETTINGS_TOKENS[key] for key,items in TOAST_TOKENS.items()}
 tokens["color"] += [
     ("Private accent",graphite,"SpaceAccent.privateColor"),("Focus ring",RING,"Keyboard focus"),
     ("Coast","#c0d9d7","Sample Look"),("Find miss","#c6242a","Red sample"),
