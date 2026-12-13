@@ -34,6 +34,9 @@
 1. 消去を取り消した後，直近1時間の履歴だけを消す．他の項目，別のプロファイル，タブ，アーカイブは残る．カメラをリセットすると既定値に戻る．
 2. 拡張機能の対象を切り替えて追加候補を調べる．新しい権限を断ると確認待ちのままになる．
 3. 認証失敗後に再試行する．ログイン情報を追加し，両欄を編集してHideでパスワードだけを破棄する．削除を取り消すと名前の編集が残る．ページ上ではNot Nowで更新を見送る．
+4. サイトのClear…で取り消すとログイン状態が続く．確定するとそのサイトからサインアウトし，別のドメインのデータは残る．
+5. Installを押し，処理中はボタンが無効になることを確かめる．失敗したら再試行する．
+6. Passwordsの一覧に共通の鍵アイコンがあり，スクロールすると見出しが薄くなることを確かめる．絞り込み後の詳細や空の一覧から開いた追加画面で，内容を変えずにBackを1回押すと元の一覧に戻り，もう1回押すとPasswordsを離れる．ログイン情報を編集するか新規入力してからBackを押す．Keep Editingで入力は残り，Discardで元の一覧に戻る．保存後は設定の履歴から編集画面を開けないことを確かめる．
 
 ### 利用場面3　Macを接続し，更新を確認する（優先度P3）
 
@@ -111,21 +114,20 @@
 | 検索エンジンなし | 1 | 選択不可 | [mock](mock/index.html#NoEngine) |
 | 入力時の認証設定 | 2 | 認証失敗時は変更前の値を維持 | [mock](mock/index.html#FillDenied) |
 
-## SQ-2 の決定
+## 画面の決定
 
-他のアプリから受け取ったリンクはすでに振り分けているため，[Air Traffic Control](mock/index.html#Air) の副題には「Links other apps hand to Ararat follow these routes.」と表示する．
+2026-12-14にownerがdesignの推奨を承認した．SQ-2は先に決定済みである．Stage 1には承認後の動作を描いた．SQ-3，SQ-5，SQ-7，SQ-8は製品への実装と検証を待つ．
 
-## Screen questions（画面の質問）
-
-| ID | 画面 | 質問 | モックの仮定 | 利用場面 |
-|---|---|---|---|---|
-| SQ-1 | [Find a setting › General](mock/index.html#General) · [Find a setting › Already default](mock/index.html#Default) | 既定でない場合，U20のようにその旨を明記するか． | 現行のArarat opens links from other appsとMake Defaultを示し，承認後は副題で状態を伝える． | 1 |
-| SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) | すぐにサインアウトすることが伝わるようにClear…の末尾の記号を外すか． | 現行の表記を残し，確認なしで消去する． | 2 |
-| SQ-4 | [Manage spaces › Harbor](mock/index.html#Space) · [Manage spaces › Confirm deletion](mock/index.html#DeleteSpace) | 削除行の副題にもお気に入りを明記するか． | 確認画面だけに明記した．3種類ともアーカイブに移る． | 1 |
-| SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | U20の詳細画面のように，詳細や追加も履歴に含めるか． | 一覧にはSaved passwordsかCancelで戻る．ツールバーで戻ると画面を離れ，未保存の編集は消える． | 2 |
-| SQ-6 | [Set up sync › Set up sync](mock/index.html#Sync) · [Set up sync › Deployment details](mock/index.html#Create) · [Manage synced Macs › Devices](mock/index.html#Devices) | 同期項目の選択，サーバー変更，同期停止のうち何を設けるか．接続情報を利用者に見せるか． | 未実装の3つを省き，中継先，世代，運用者の公開鍵を示した． | 3 |
-| SQ-7 | [Manage extensions › No extensions](mock/index.html#EmptyExtensions) · [Manage extensions › Installing](mock/index.html#Installing) | 一度だけ行う追加操作をボタンにするか． | 追加が終わるまで現行のスイッチを示した． | 2 |
-| SQ-8 | [Unlock saved sign-ins › Locked passwords](mock/index.html#Passwords) | PasswordsもU20の共通アイコンとスクロール時のタイトルを使うか． | 専用の見出しと副題を使い，共通アイコンを省いた． | 2 |
+| ID | 画面 | 決定 | 利用場面 |
+|---|---|---|---|
+| SQ-1 | [Find a setting › General](mock/index.html#General) · [Find a setting › Already default](mock/index.html#Default) | 既定になる前は「Ararat opens links from other apps」とMake Defaultを表示する．既定になると副題で状態を示し，ボタンを隠す． | 1 |
+| SQ-2 | [Route external links › Air Traffic Control](mock/index.html#Air) | 他のアプリから受け取ったリンクはすでに振り分けているため，`574c2726`の副題「Links other apps hand to Ararat follow these routes.」を使う． | 1 |
+| SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) · [Manage site permissions › Confirm site data removal](mock/index.html#ConfirmSite) | Clear…の表記を残し，サイトデータを消去する前に確認する．サインアウトを取り消せないためである．現行版は押すとすぐに消去する． | 2 |
+| SQ-4 | [Manage spaces › Harbor](mock/index.html#Space) · [Manage spaces › Confirm deletion](mock/index.html#DeleteSpace) | お気に入りは確認画面だけに明記する．削除するとお気に入り，固定タブ，Todayのタブがアーカイブに移る． | 1 |
+| SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Discard unsaved sign-in changes › Discard changes from Both fields edited](mock/index.html#DiscardEdited) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | 詳細と追加を設定の履歴に含める．変更がなければツールバーのBackでそのまま一覧に戻る．未保存の編集や新規入力があればDiscard changes?を表示する．追加画面で入力後にCancelを押したときも同じ確認を出す．Discardで一覧に戻り，Keep Editingで入力を保つ．保存後は編集画面を設定の履歴から外す．現行版ではBackでPasswordsを離れて再施錠する． | 2 |
+| SQ-6 | [Set up sync › Set up sync](mock/index.html#Sync) · [Set up sync › Deployment details](mock/index.html#Create) · [Manage synced Macs › Devices](mock/index.html#Devices) | 中継先，世代，運用者の公開鍵を表示する．未実装の同期項目の選択，サーバー変更，同期停止は設けない． | 3 |
+| SQ-7 | [Manage extensions › No extensions](mock/index.html#EmptyExtensions) · [Manage extensions › Installing](mock/index.html#Installing) | Installed in Other ProfilesのInstallはボタンにする．現行のスイッチでは，一度だけ行うインストールをオフにできるように見える． | 2 |
+| SQ-8 | [Unlock saved sign-ins › Locked passwords](mock/index.html#Passwords) · [Unlock saved sign-ins › Scrolled passwords](mock/index.html#SavedScrolled) | 共通の56 ptの`key`アイコンを使い，スクロールすると見出しを薄くする．現行のPasswordsは`key.fill`付きの専用見出しを使う．スクロールするとツールバーに題が現れ，ページ内の見出しの不透明度は変わらない． | 2 |
 
 ## 要件
 
@@ -137,9 +139,9 @@
 
 - **FR-003** 検索エンジンはプロファイルごとに選ぶ．削除前に確認し，実行できない理由を示す．スペースの所属は読み取り専用とする．順序と方向，リンクのテスト，小窓の動作，キーの再割り当てと拒否理由を示す．
 
-- **FR-004** 全体のプライバシー設定とプロファイル別の消去を分ける．未選択ならClearを無効にする．サイトの例外，翻訳の除外，サイトデータ消去，権限リセットを区別する．
+- **FR-004** 全体のプライバシー設定とプロファイル別の消去を分ける．未選択ならClearを無効にする．サイトの例外，翻訳の除外，サイトデータ消去，権限リセットを区別する．Clear…で対象サイトとサインアウトの警告を示す．取り消すとデータは残り，確定したときだけ消去する．
 
-- **FR-005** 拡張機能の追加と権限確認は選択したプロファイルに限る．認証するまで保存済みの一覧を隠す．入力時の認証設定を変える際は再認証する．ページ上では伏せ字で確認し，一覧では検索，表示，編集，削除の確認ができる．
+- **FR-005** 拡張機能の追加と権限確認は選択したプロファイルに限る．認証するまで保存済みの一覧を隠す．入力時の認証設定を変える際は再認証する．ページ上では伏せ字で確認し，一覧では検索，表示，編集，削除の確認ができる．追加はInstallボタンで行い，処理中は無効にする．Passwordsでは共通の鍵アイコンを使い，スクロールすると見出しを薄くする．詳細と追加で変更がなければ，ツールバーのBackで絞り込みを保ったまま解錠済みの一覧に戻る．未保存の編集や新規入力があればDiscard changes?を表示する．追加画面で入力後にCancelを押したときも同じ確認を出す．Discardで一覧に戻り，Keep Editingで入力を保つ．保存に成功したら一覧に戻り，編集画面を設定の履歴から外す．
 
 - **FR-006** 接続情報と初回統合の承認を求める．グループ作成，ペアリング，フレーズによる復旧の過程で競合と対応付けを確認できる．
 
@@ -169,7 +171,7 @@ All Site SettingsではWebsitesの上にサイト詳細を開く．ブラウザ�
 
 Arcの取り込みはGeneralとコマンドバーから始め，取り込み画面でPasswordsを選ぶ．設定の検索結果をクリックすると取り込みの行を強調し，Returnなら取り込みも始める．
 
-[決定](../../docs/architecture.md#7-macos-ui)と[比較表](../../docs/mock-parity.md#L126-L151)に差があれば4368f242の動作に従う．第8段階の予定と記載された同期はすでに利用できる．コンテンツの遮断は拡張機能に任せる．編集後にSave Changesが現れる．
+上の決定を`4368f242`の動作，[§7](../../docs/architecture.md#7-macos-ui)，[比較表](../../docs/mock-parity.ja.md)より優先する．第8段階の予定と記載された同期はすでに利用できる．コンテンツの遮断は拡張機能に任せる．編集後にSave Changesが現れる．
 
 Playは架空のデータを使う．入力欄で例文を入れ，スクロール位置を押して表示範囲を変え，処理中の画面，待機メッセージ，更新の見出しを押して先へ進む．外部ダイアログでの選択結果は例示する．左の一覧では独立した例を開く．OSのダイアログ，取り込みとLookの編集，通信，再起動は対象外とする．
 
@@ -180,7 +182,7 @@ Tabsで幅を戻すと173 ptになる．240 ptは比較用の幅である．Aの
 
 GeneralのMake Defaultは既定でないときだけ表示する．保存先はフォルダ名で示す．検索エンジンはProfilesで選ぶ．スペルチェックとページズーム，PrivacyのProtection，ExtensionsのAdd from ArcとFind moreは現行画面にない．
 
-履歴の消去は期間を5種類から選ぶ．対象は表示中のプロファイルの履歴，Cookieとサイトデータ，キャッシュである．拡張機能とプロファイルの削除，閲覧データの消去では確認を重ねず，ReturnとEscで取り消す．サイトの権限をリセットすると詳細に翻訳，Reset，Clear…が残る．HTTPSの例外があるサイトでは自動ピクチャインピクチャにも個別の設定があり，Use defaultを選べる．
+履歴の消去は期間を5種類から選ぶ．対象は表示中のプロファイルの履歴，Cookieとサイトデータ，キャッシュである．拡張機能とプロファイルの削除，閲覧データとサイトデータの消去では確認を重ねず，ReturnとEscで取り消す．サイトの権限をリセットすると詳細に翻訳，Reset，Clear…が残る．HTTPSの例外があるサイトでは自動ピクチャインピクチャにも個別の設定があり，Use defaultを選べる．
 
 スペースを削除すると，お気に入り，固定タブ，Todayのタブがアーカイブに移る．削除したスペースに履歴から戻ると一覧を表示する．プロファイルの削除に必要なスペースは削除できない．
 

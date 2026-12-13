@@ -241,9 +241,9 @@ def screen(
         "›", forward, "" if forward else "disabled", "Forward"
     )
     header = (
-        f'<div class="bar"><div class="pager">{nav}</div>{name if hero == "" and pane != "Passwords" else ""}</div>'
+        f'<div class="bar"><div class="pager">{nav}</div>{name if hero == "" else ""}</div>'
     )
-    if hero != "":
+    if hero is not False and hero != "":
         picture = icon(pane) if hero is None else f'<div class="letter">{hero[0].upper()}</div>' if hero else ""
         header += f'<div class="hero">{picture}<div class="title">{"Ararat" if pane == "About" else hero or name}</div><div class="sub">{subtitle.strip(chr(34)) if sub is None else sub}</div></div>'
     edge = action("<i></i>", scroll, "edge", "Scroll") if scroll else ""
@@ -1042,7 +1042,7 @@ flow(
     "Camera CameraBlocked SiteMenu",
     "- - PipMenu",
     "Defaults TranslationOnly TranslateOff SiteWithRule",
-    "EmptySites SiteCleared",
+    "EmptySites ConfirmSite SiteCleared",
 )
 for k, t in [
     ("Websites", "Default permissions"),
@@ -1127,7 +1127,7 @@ for k, t in [
         + card(
             row(
                 "Clear cookies and site data",
-                action("Clear…", "SiteCleared" if k == "Site" else "!Immediately signs out this site", "btn danger"),
+                action("Clear…", "ConfirmSite" if k == "Site" else "!Confirm before signing out of bay.test", "btn danger"),
                 "Signs you out of bay.test",
             )
         )
@@ -1141,6 +1141,15 @@ for k, t in [
         sub="Site settings · Studio",
         back="EmptySites" if k == "SiteReset" else "Defaults" if k == "SiteWithRule" else "Sites",
     )
+confirm(
+    "ConfirmSite",
+    "Confirm site data removal",
+    "Site",
+    "Clear cookies and site data for bay.test?",
+    "This signs you out of bay.test and cannot be undone.",
+    "Clear",
+    "SiteCleared",
+)
 menu(
     "PipMenu",
     "Automatic picture-in-picture",
@@ -1281,18 +1290,10 @@ for k, t in [
             card(row("No extensions in this profile yet."))
             + heading("Installed in Other Profiles")
             + card(
-                toggle(
+                row(
                     '<span class="tile">L</span>　Leaf notes',
-                    k == "Installing",
-                    "Installing" if k != "Installing" else "",
-                    "Studio"
-                    + (
-                        "<br>Installing…"
-                        if k == "Installing"
-                        else error("Web Store installation is unavailable.")
-                        if k == "InstallFailed"
-                        else ""
-                    ),
+                    action("Installing…", "", "btn disabled") if k == "Installing" else action("Install", "Installing"),
+                    "Studio" + (error("Web Store installation is unavailable.") if k == "InstallFailed" else ""),
                 )
             )
         )
@@ -1363,6 +1364,7 @@ overlay(
 flow(
     "Unlock saved sign-ins",
     "Passwords Loading Saved Filtered NoMatches",
+    "- - SavedScrolled",
     "Denied LoadFailed Empty",
     "NoBio FillAuth FillChanged ManagerOff OfferOff",
     "- FillDenied",
@@ -1440,7 +1442,9 @@ for k, t in [
     if k == "FillDenied":
         body += error("Could not change authentication before filling.")
 
-    screen(k, t, "Passwords", body, hero=False, back="PasswordBack", compact=True)
+    screen(k, t, "Passwords", body, back="PasswordBack", compact=True, scroll="SavedScrolled" if k == "Saved" else "")
+    if k == "Saved":
+        screen("SavedScrolled", "Scrolled passwords", "Passwords", body, hero="", back="PasswordBack", compact=True, scroll="~Saved")
 advance("Loading", "Saved")
 advance("FillAuth", "FillChanged")
 screen("PasswordBack", "Left passwords and locked", "General", general("PasswordBack"), forward="Passwords")
@@ -1453,6 +1457,7 @@ flow(
     "AddEmpty EmptyFilled",
     "AddError",
 )
+discard_returns = {}
 for k, t in [
     ("Detail", "Masked sign-in"),
     ("FilteredDetail", "Filtered sign-in"),
@@ -1466,8 +1471,7 @@ for k, t in [
     dirty = k in ("UserDraft", "Edited", "NameOnly")
     name = "robin" if dirty or k == "Updated" else "lark"
     fieldValue = ("sample-edit" if k == "Edited" else "sample-only") if shown else "••••••••"
-    body = action("‹ Saved passwords", "~Filtered" if k == "FilteredDetail" else "~Saved", "")
-    body += '<div class="hero"><div class="tile">B</div><div class="title">bay.test</div><div class="sub">Saved password</div></div>'
+    body = '<div class="hero"><div class="tile">B</div><div class="title">bay.test</div><div class="sub">Saved password</div></div>'
     body += card(
         row(
             "User name",
@@ -1497,7 +1501,11 @@ for k, t in [
             + buttons(field("Search passwords", other), action("Add…", other))
             + card(row("bay.test", "••••••••", "robin"))
         )
-    screen(k, t, "Passwords", body, hero="", back="PasswordBack")
+    back = "PasswordBack" if k == "Updated" else "Filtered" if k == "FilteredDetail" else "Saved"
+    if dirty:
+        discard_returns[k] = back
+        back = "Discard" + k
+    screen(k, t, "Passwords", body, hero=None if k == "Updated" else False, back=back, compact=k == "Updated")
 deletions = ["Detail", "FilteredDetail", "Shown", "UserDraft", "Edited"]
 for owner in deletions:
     confirm("Delete" + owner, "Delete from " + m.screens[owner][0], owner, "Delete password?", "", "Delete", "Empty")
@@ -1544,15 +1552,19 @@ for k, t in [
         body = body.replace("••••••••", "Password") + error(
             "Could not add this password. Check the website and password, or look for an existing sign-in."
         )
+    back = "Empty" if first else "Saved"
+    if filled:
+        discard_returns[k] = back
+        back = "Discard" + k
     body += buttons(
-        action("Cancel", "~Empty" if first else "~Saved"),
+        action("Cancel", "~" + back),
         action(
             "Save",
             ("Saved" if first else "Added") if filled and k != "AddError" else "AddError" if k == "Add" else other,
             "btn primary",
         ),
     )
-    screen(k, t, "Passwords", body, hero="", back="PasswordBack")
+    screen(k, t, "Passwords", body, hero=False, back=back)
 screen(
     "Added",
     "Two saved passwords",
@@ -1560,9 +1572,19 @@ screen(
     heading("Saved passwords")
     + buttons(field("Search passwords", other), action("Add…", other))
     + card(row("bay.test", "••••••••", "lark"), row("elm.test", "••••••••", "lark")),
-    hero="",
     back="PasswordBack",
+    compact=True,
 )
+
+flow("Discard unsaved sign-in changes", "DiscardUserDraft DiscardEdited DiscardNameOnly", "DiscardAddFilled DiscardEmptyFilled DiscardAddError")
+for owner, target in discard_returns.items():
+    overlay(
+        "Discard" + owner,
+        "Discard changes from " + m.screens[owner][0],
+        owner,
+        "<strong>Discard changes?</strong>"
+        + buttons(action("Keep Editing", "~" + owner, "btn primary"), action("Discard", "~" + target, "btn danger")),
+    )
 
 flow("Respond on a page", "SavePrompt PromptShown Page", "UpdatePrompt UpdatedPage", "AutoSaved", "AutoUpdated")
 for k, t in [("Page", "Return to page"), ("UpdatedPage", "Return to Little Window")]:
@@ -1937,14 +1959,33 @@ for key, destination in {
     "Look": "Appearance",
     "Work": "Space",
     "SiteReset": "EmptySites",
-    "Detail": "PasswordBack",
+    "Detail": "Saved",
+    "FilteredDetail": "Filtered",
+    "Add": "Saved",
+    "AddEmpty": "Empty",
+    "Filtered": "PasswordBack",
+    "Empty": "PasswordBack",
+    "Saved": "PasswordBack",
+    "Updated": "PasswordBack",
+    "Added": "PasswordBack",
     "Space": "FirstSpaces",
 }.items():
     assert ("Back", "#" + destination, "back") in m.screens[key][2]
+for owner, target in discard_returns.items():
+    dialog = "Discard" + owner
+    assert ("Back", "#" + dialog, "back") in m.screens[owner][2]
+    assert ("Keep Editing", "#" + owner, "back") in m.screens[dialog][2]
+    assert ("Discard", "#" + target, "back") in m.screens[dialog][2]
+for key in ("Saved", "Updated", "Added"):
+    assert not any(label == "Forward" and target for label, target, *_ in m.screens[key][2])
 for name in ("Harbor", "Grove"):
     assert (name, "#Managed" + name) in m.screens["Managed"][2]
 for key, direction in [("Space", "Previous"), ("Work", "Next"), ("Last", "Previous"), ("Last", "Next")]:
     assert not any(label == direction + " space" and target for label, target, *_ in m.screens[key][2])
+assert ("Clear…", "#ConfirmSite") in m.screens["Site"][2]
+assert ("Cancel", "#Site", "back") in m.screens["ConfirmSite"][2]
+assert ("Clear", "#SiteCleared") in m.screens["ConfirmSite"][2]
+assert ("Install", "#Installing") in m.screens["EmptyExtensions"][2]
 assert "Devices" in drawings["Invite"] and "Devices" in drawings["Approval"]
 assert "••••••" not in drawings["PairCancelled"]
 assert ("(by itself)", "#FillChanged") in m.screens["FillAuth"][2]

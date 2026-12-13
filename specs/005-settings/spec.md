@@ -34,6 +34,9 @@
 1. Cancel a clear, then clear only history for the last hour. Keep other categories, the second profile, tabs and Archive. Reset Camera to inherit its default.
 2. Switch extension profiles and inspect an install. Decline extra permissions and leave the extension awaiting review.
 3. Fail authentication and retry. Add a sign-in, edit both fields and discard just the password on Hide. Cancel Delete and check the name draft. Decline a page update with Not Now.
+4. Cancel Clear… on one site and stay signed in. Confirm it and check that the site signs out while data for another domain remains.
+5. Start an install once, then retry after failure. Check that the button is disabled during installation.
+6. Check that the Passwords list uses the shared key icon and that its heading fades on scroll. From an unchanged filtered detail or an Add page opened from the empty list, press Back once to restore the original list and again to leave Passwords. Edit a sign-in or enter a new one, then press Back. Keep Editing retains the input. Discard returns to the original list. After saving, check that Settings history cannot reopen the editor.
 
 ### User Story 3 - Connect Macs and check for updates (Priority: P3)
 
@@ -111,21 +114,20 @@ An unavailable engine, a last profile, a refused shortcut and a build without up
 | Unavailable search engines | 1 | Picker unavailable | [mock](mock/index.html#NoEngine) |
 | Fill authentication failure | 2 | Previous value retained | [mock](mock/index.html#FillDenied) |
 
-## Decision on SQ-2
+## Screen decisions
 
-Ararat already routes links from other apps. The subtitle in [Air Traffic Control](mock/index.html#Air) reads “Links other apps hand to Ararat follow these routes.”
+On 2026-12-14 the owner accepted the design recommendations. SQ-2 was already settled. Stage 1 shows the approved behavior. SQ-3, SQ-5, SQ-7 and SQ-8 await product implementation and verification.
 
-## Screen questions
-
-| ID | Screen | Question | Drawn guess | FR / user story |
-|---|---|---|---|---|
-| SQ-1 | [Find a setting › General](mock/index.html#General) · [Find a setting › Already default](mock/index.html#Default) | Should the non-default subtitle explicitly say Ararat is not the default, as on U20? | Keep the current “Ararat opens links from other apps” and Make Default. Only the subtitle changes to a status after acceptance. | 1 |
-| SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) | Should Clear… lose its ellipsis to signal immediate sign-out? | Keep the current label and immediate action without confirmation. | 2 |
-| SQ-4 | [Manage spaces › Harbor](mock/index.html#Space) · [Manage spaces › Confirm deletion](mock/index.html#DeleteSpace) | Should the row mention favorites as the alert does? | Keep favorites in the alert only. All three kinds move to Archive. | 1 |
-| SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | Should Back also traverse password detail and Add, as the pushed board suggests? | Saved passwords and Cancel return within the pane. Toolbar Back leaves it and discards unsaved edits. | 2 |
-| SQ-6 | [Set up sync › Set up sync](mock/index.html#Sync) · [Set up sync › Deployment details](mock/index.html#Create) · [Manage synced Macs › Devices](mock/index.html#Devices) | Which of What syncs, server changes and Turn Off belong in the product? Should deployment fields remain visible? | Omit all three unbuilt controls. Show relay, generation and operator key. | 3 |
-| SQ-7 | [Manage extensions › No extensions](mock/index.html#EmptyExtensions) · [Manage extensions › Installing](mock/index.html#Installing) | Should a one-time installation use a button instead of a switch? | Keep the switch until installation completes. | 2 |
-| SQ-8 | [Unlock saved sign-ins › Locked passwords](mock/index.html#Passwords) | Should Passwords use the shared icon and scrolling toolbar title from U20? | Keep its own title and subtitle without the common icon. | 2 |
+| ID | Screen | Decision | Story |
+|---|---|---|---|
+| SQ-1 | [Find a setting › General](mock/index.html#General) · [Find a setting › Already default](mock/index.html#Default) | Keep “Ararat opens links from other apps” and Make Default. Once Ararat is the default, the subtitle shows that status and the button disappears. | 1 |
+| SQ-2 | [Route external links › Air Traffic Control](mock/index.html#Air) | Keep the present tense in `574c2726`. Ararat already routes links from other apps. The subtitle reads “Links other apps hand to Ararat follow these routes.” | 1 |
+| SQ-3 | [Manage site permissions › Site exceptions](mock/index.html#Site) · [Manage site permissions › Confirm site data removal](mock/index.html#ConfirmSite) | Keep Clear… and ask before clearing site data. Signing out cannot be undone. The app currently clears immediately. | 2 |
+| SQ-4 | [Manage spaces › Harbor](mock/index.html#Space) · [Manage spaces › Confirm deletion](mock/index.html#DeleteSpace) | Keep favorites in the confirmation only. Deletion archives favorites, pinned tabs and Today tabs. | 1 |
+| SQ-5 | [Edit a sign-in › Masked sign-in](mock/index.html#Detail) · [Edit a sign-in › Add password](mock/index.html#Add) · [Discard unsaved sign-in changes › Discard changes from Both fields edited](mock/index.html#DiscardEdited) · [Unlock saved sign-ins › Left passwords and locked](mock/index.html#PasswordBack) | Include details and Add in Settings history. Toolbar Back restores the list directly if the editor is unchanged. If it has unsaved edits or input, show Discard changes? Show the same prompt when the user cancels Add after entering text. Discard restores the list. Keep Editing preserves the input. Saving removes the editor from Settings history. Currently, Back leaves Passwords and locks the list. | 2 |
+| SQ-6 | [Set up sync › Set up sync](mock/index.html#Sync) · [Set up sync › Deployment details](mock/index.html#Create) · [Manage synced Macs › Devices](mock/index.html#Devices) | Keep relay origin, deployment generation and operator public key visible. Omit the three unbuilt controls for choosing what syncs, changing server and turning sync off. | 3 |
+| SQ-7 | [Manage extensions › No extensions](mock/index.html#EmptyExtensions) · [Manage extensions › Installing](mock/index.html#Installing) | Use an Install button under Installed in Other Profiles. The current switch suggests that a one-time installation can be toggled off. | 2 |
+| SQ-8 | [Unlock saved sign-ins › Locked passwords](mock/index.html#Passwords) · [Unlock saved sign-ins › Scrolled passwords](mock/index.html#SavedScrolled) | Use the shared 56 pt `key` icon and fade the page heading on scroll. Passwords currently uses a dedicated heading with `key.fill`. The heading stays opaque as the toolbar title appears on scroll. | 2 |
 
 ## Requirements *(mandatory)*
 
@@ -137,9 +139,9 @@ Ararat already routes links from other apps. The subtitle in [Air Traffic Contro
 
 - **FR-003** Keep engines per profile. Confirm deletion and report blocked operations. Show the space’s read-only profile. Support order, direction, link tests, Little Window behavior and shortcut reassignment with refusal feedback.
 
-- **FR-004** Separate privacy defaults from profile clearing. Disable Clear for an empty selection. Distinguish site overrides, translation exclusions, site data and permission reset.
+- **FR-004** Separate privacy defaults from profile clearing. Disable Clear for an empty selection. Distinguish site overrides, translation exclusions, site data and permission reset. Clear… must name the site and warn about sign-out. Cancel preserves its data. Only confirmation clears it.
 
-- **FR-005** Scope extension installation and permission review to the chosen profile. Lock saved sign-ins until authentication succeeds. Require fresh authentication to change verification before filling. Support masked page prompts, filtering, reveal, editing and confirmed deletion.
+- **FR-005** Scope extension installation and permission review to the chosen profile. Lock saved sign-ins until authentication succeeds. Require fresh authentication to change verification before filling. Support masked page prompts, filtering, reveal, editing and confirmed deletion. Use a button for installation and disable it while installing. Use the shared key icon and fade the Passwords heading on scroll. From detail or Add, toolbar Back restores the unlocked list and its filter when the editor is unchanged. With unsaved edits or new input, show Discard changes? Show the same prompt when the user cancels Add after entering text. Discard restores the list. Keep Editing preserves the input. After a successful save, return to the list and remove the editor from Settings history.
 
 - **FR-006** Require deployment details and first merge approval. Offer group creation, pairing and phrase recovery with review of conflicts and mappings.
 
@@ -169,7 +171,7 @@ All Site Settings stacks the site over Websites. The browser password entry open
 
 General and the command bar lead to Arc import. The Passwords checkbox belongs to import. Selecting the import search result highlights it. Return also starts import.
 
-Use current behavior at 4368f242 where the [decisions](../../docs/architecture.md#7-macos-ui) and [comparison](../../docs/mock-parity.md#L126-L151) differ. Sync exists despite the phase 8 note. Blocking belongs to extensions. Save Changes appears after editing.
+The screen decisions above take precedence over the baseline at `4368f242`, [§7](../../docs/architecture.md#7-macos-ui) and the [comparison](../../docs/mock-parity.md). Sync exists despite the phase 8 note. Blocking belongs to extensions. Save Changes appears after editing.
 
 Play uses fictional records and fixed examples. Tap fields to enter sample text and the scroll edge to change the visible section. Tap a busy screen, waiting message or update title to advance. Changes in external dialogs are simulated. Rail jumps start independent examples. System dialogs, import, Look editing, network and restarts are outside this drawing.
 
@@ -180,7 +182,7 @@ Reset restores 173 pt. The 240 pt example is for comparison. Keep A’s two colu
 
 Show Make Default only before acceptance and show the download folder by name. Select engines in Profiles. Omit deferred spelling, page zoom, Protection, Add from Arc and Find more in Extensions.
 
-Choose one of five ranges and any of three types for the named profile. Clear history, cookies and other site data, or cache. Present one confirmation at a time for extension removal, profile deletion and browsing data. Return and Escape cancel. Resetting site permissions leaves translation, Reset and Clear… on the detail page. HTTPS sites with exceptions also show automatic picture-in-picture with Use default.
+Choose one of five ranges and any of three types for the named profile. Clear history, cookies and other site data, or cache. Present one confirmation at a time for extension removal, profile deletion, browsing data removal and site data removal. Return and Escape cancel. Resetting site permissions leaves translation, Reset and Clear… on the detail page. HTTPS sites with exceptions also show automatic picture-in-picture with Use default.
 
 Deleting a space archives favorites, pinned tabs and Today tabs. Back to a deleted space opens Spaces. A space needed to finish profile deletion cannot be deleted.
 
