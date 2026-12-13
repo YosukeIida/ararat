@@ -20,6 +20,8 @@ done <<<"$patches"
 msg "all $(printf '%s\n' "$patches" | wc -l | tr -d ' ') patches match apply's series"
 
 (cd -- "$scratch" && shasum -a 256 -c "Ararat source.tar.xz.sha256")
+tar -tvf "$out.tar.xz" > "$scratch/entries"
+awk '$3 != "0" || $4 != "0" { exit 1 }' "$scratch/entries" || die "source archive retained local ownership"
 mkdir -- "$scratch/unpacked"
 tar -xf "$out.tar.xz" -C "$scratch/unpacked"
 diff -r -- "$out" "$scratch/unpacked/Ararat source"
