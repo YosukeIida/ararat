@@ -609,6 +609,24 @@ copy leaves it visible and whether it looks dimmer. The window capture
 omits the cursor. The sample cannot establish the badge's appearance,
 and `drop_duration` checks the configured duration only.
 
+## Two extension actions below the URL field
+
+Run `screen-ext-actions+png@windows,urlfield-one,urlfield-two` in the VM exit
+suite. The guest uses `--ararat-screen=ext-actions` and
+`--load-extension=$X/windows,$X/urlfield-one,$X/urlfield-two` with
+`X=$HOME/fixtures/test_extensions` and a fresh profile.
+
+In `screen-ext-actions+png.out`, verify that `conditions.capture_two_overflow`
+and `details.two-overflow.visible` are true. Match the UUID in
+`images.two-overflow` to the collected `ext-actions-two-overflow` PNG and
+JSON. At a sidebar width of 199 pt, check that both buttons appear below
+the URL field. Compare the view tree with `details.two-overflow`. The
+`row_pt` and each tile's `frame_pt` use sidebar coordinates in points.
+Each entry in `tiles` pairs the extension ID with its frame. Both tiles
+should be 32 pt high, match `expected_tile_width_pt`, and sit 8 pt apart
+(1 pt tolerance for width and gap). Check `images.three-actions` separately
+for three buttons inside the field at 240 pt.
+
 ## Downloads row spacing and status in the Library
 
 Run `screen-downloads+png` in the VM exit suite. The guest runs

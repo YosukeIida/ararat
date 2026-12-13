@@ -327,6 +327,22 @@ macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
 複製に隠れず見えるか，薄く見えるかを記録する．窓の撮影にはカーソルが写らず，
 記録した値から禁止バッジの外観は判断できない．`drop_duration`で確認できるのは設定時間だけである．
 
+## URL 欄の下に並ぶ拡張機能のボタン2件
+
+VM の exit 検査で `screen-ext-actions+png@windows,urlfield-one,urlfield-two` を実行する．
+ゲストは新規プロファイルを使い，`X=$HOME/fixtures/test_extensions` として
+`--ararat-screen=ext-actions` と `--load-extension=$X/windows,$X/urlfield-one,$X/urlfield-two` を渡す．
+
+`screen-ext-actions+png.out` で `conditions.capture_two_overflow` と
+`details.two-overflow.visible` がともに true であることを確認する．
+`images.two-overflow` と同じ UUID の `ext-actions-two-overflow` の PNG と JSON を開く．
+サイドバー幅が199 pt のとき，URL 欄の下にボタンが2件並ぶことを画像で確認する．
+JSON のビュー階層と `details.two-overflow` を照合する．
+`row_pt` と各タイルの `frame_pt` はサイドバー内の座標を pt で示す．
+`tiles` の各要素には拡張機能の ID とそのタイルの座標が入る．
+両タイルの高さは32 pt，幅は `expected_tile_width_pt`，間隔は8 pt で，幅と間隔の許容差は1 pt である．
+幅240 pt で URL 欄内に3件並ぶ状態は `images.three-actions` で別に確認する．
+
 ## Library の Downloads の行間隔とステータス
 
 VM の exit スイートで `screen-downloads+png` を実行する．ゲストでの引数は
