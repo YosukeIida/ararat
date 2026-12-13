@@ -248,6 +248,34 @@ C1の `inactive_pinned_split_click` には，ピン留めした分割の非ア�
 別サイトへのリンクを最初にクリックしたとき，Peekが開くかペイン内で遷移するかを記録する．
 この結果はチェックの合否に含めない．
 
+## ダウンロードしたファイルの隔離属性
+
+ゲストのコンソールで，検査用アプリの実行ファイルのパスを `app` に設定する．
+実行のたびに新しいディレクトリを使う．
+
+```sh
+run=$(mktemp -d "$TMPDIR/ararat-downloads.XXXXXX") || exit 1
+"$app" --ararat-check=private-downloads --use-mock-keychain \
+  --user-data-dir="$run/profile" --ararat-db="$run/workspace.sqlite"
+```
+
+通常ウィンドウとプライベートウィンドウで，ループバック上のサーバからテキストファイルと
+`readme.txt` だけを含むZIPを保存する．検査ではZIPを開かず，保存したファイルの属性を読む．
+`ok` が `true` で，`failed_conditions` が空であることを確認する．
+`conditions` の末尾が `_quarantine` の4項目は，それぞれのファイルに
+空でない `com.apple.quarantine` が付いていれば `true` になる．
+属性を取得できなかった場合は `quarantine_errno` にエラー番号が入る．
+ZIPの保存名は通常時が `regular-check.zip`，プライベート時が `private-check.zip` である．
+ディスクイメージと実行ファイルは対象に含めない．
+
+取得元は `where_froms` の `regular_txt`，`regular_zip`，`private_txt`，`private_zip` で確認する．
+`status` は `com.apple.metadata:kMDItemWhereFroms` の有無を `present`，`absent` で示す．
+読み取りに失敗すると `read_error`，解析に失敗すると `invalid_plist` になる．
+`present` のとき，`urls` の先頭が取得元，2件目が参照元（ある場合）である．
+`source_matches` は先頭のURLが検査で指定したURLと一致するかを示す．
+通常時は一致し，プライベート時は `absent` になると見込んでいる．
+異なる結果が出た場合は合否と分けて記録する．
+
 ## プロファイル削除
 
 設計側のスクリプトにプロファイル削除用のランナーパッチを適用する．

@@ -2,6 +2,7 @@ import Foundation
 import Network
 
 final class PromptFixtureServer {
+  static let readmeZip = Data(base64Encoded: "UEsDBAoAAAAAAM5GjV1c4htOFgAAABYAAAAKAAAAcmVhZG1lLnR4dEFyYXJhdCBkb3dubG9hZCBjaGVjawpQSwECHgMKAAAAAADORo1dXOIbThYAAAAWAAAACgAAAAAAAAAAAAAApIEAAAAAcmVhZG1lLnR4dFBLBQYAAAAAAQABADgAAAA+AAAAAAA=")!
   private let listener: NWListener
   private let tracePasswordPrompt: Bool
   private let queue = DispatchQueue(label: "ararat.prompt-fixture")
@@ -401,6 +402,12 @@ final class PromptFixtureServer {
           connection.send(content: Data(header.utf8), completion: .contentProcessed { error in
             if error == nil { Self.sendDownloadChunk(connection, remaining: total) } else { connection.cancel() }
           })
+          return
+        }
+        if path == "/zip-download" || path == "/private-zip-download" {
+          let name = path == "/zip-download" ? "regular-check.zip" : "private-check.zip"
+          let header = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\(name)\r\nContent-Length: \(Self.readmeZip.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+          connection.send(content: Data(header.utf8) + Self.readmeZip, completion: .contentProcessed { _ in connection.cancel() })
           return
         }
         if path == "/complete-download" || path == "/private-download" || path == "/resume-download" {
