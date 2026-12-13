@@ -457,7 +457,7 @@ private final class SwitcherTextField: NSTextView {
     override func keyDown(with event: NSEvent) { receivedKeys.append(event) }
 }
 
-@Test(arguments: RecentTabInput.allCases) @MainActor
+@Test(.serialized, arguments: RecentTabInput.allCases) @MainActor
 func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
     _ = NSApplication.shared
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
