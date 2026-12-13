@@ -23,6 +23,36 @@ private func laidOutSidebar(_ snapshot: WorkspaceSnapshot, width: CGFloat = 240)
 }
 
 @Test @MainActor
+func favoriteKeepsFocusWhenChangingRowsDuringResize() throws {
+    _ = NSApplication.shared
+    let favorites = ["a", "b", "c", "d"].map { id in
+        Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: id, title: id, url: nil, depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
+    }
+    let sidebar = laidOutSidebar(reuseSnapshot(pinned: [], favorites: favorites), width: 200)
+    let window = NSWindow(contentRect: sidebar.bounds, styleMask: [], backing: .buffered, defer: false)
+    window.contentView = sidebar
+    defer { window.contentView = nil }
+
+    func tile(_ id: String) throws -> FavoriteTile {
+        try #require(reuseDescendants(sidebar).compactMap { $0 as? FavoriteTile }.first { $0.row.id == id })
+    }
+
+    let fourth = try tile("d")
+    try #require(window.makeFirstResponder(fourth))
+    for (width, columns) in [(200, 3), (300, 4), (200, 3)] {
+        sidebar.frame.size.width = CGFloat(width)
+        sidebar.layoutSubtreeIfNeeded()
+        let first = try tile("a")
+        let firstRow = try #require(first.superview as? NSStackView)
+        let current = try tile("d")
+        #expect(firstRow.arrangedSubviews.count == columns)
+        #expect((current.superview === firstRow) == (columns == 4))
+        #expect(current === fourth)
+        #expect(window.firstResponder === fourth)
+    }
+}
+
+@Test @MainActor
 func survivingRowsAndFavoritesKeepTheirInstancesAndRowFocus() throws {
     _ = NSApplication.shared
     let a = Row(folderHasTabs: false, parentId: "", siblingIndex: 0, collapsed: false, id: "a", title: "Alpha", url: "https://a.example", depth: 0, kind: .tab, unloaded: false, lastSelectedAt: nil)
