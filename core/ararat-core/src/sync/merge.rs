@@ -1,0 +1,700 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::model::{Op, Workspace};
+
+use super::{
+    Result,
+    crypto::{Epoch, Opened},
+    invalid,
+    records::{self, Body, ItemBodyKind, ItemState, Target},
+    wire::{self, Clock, Coordinate, Device, Digest, Dot, Head, Key, Log, Operation, Value, Verb},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    pub head: Head,
+    pub log: Log,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub dot: Dot,
+    pub clock: Clock,
+    pub operation: Operation,
+    pub dependencies: Vec<Head>,
+}
+
+impl Entry {
+    fn observed_by(&self, other: &Self) -> bool {
+        self.dot.epoch < other.dot.epoch
+            || self.dot.epoch == other.dot.epoch
+                && other
+                    .dependencies
+                    .iter()
+                    .any(|head| head.dot.device == self.dot.device && head.dot.seq >= self.dot.seq)
+    }
+
+    fn rank(&self) -> (u64, u32, Device, u64) {
+        (
+            self.clock.millis,
+            self.clock.counter,
+            self.dot.device,
+            self.dot.seq,
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct State {
+    pub(super) batches: BTreeMap<Dot, Batch>,
+    heads: BTreeMap<Device, Head>,
+    pub(super) epoch: u64,
+    pub(super) checkpoint: Option<Digest>,
+    pub(super) checkpoint_clock: Clock,
+    pub(super) checkpoint_heads: Vec<Head>,
+}
+
+pub(super) struct SnapshotCut<'a> {
+    pub base: Option<Digest>,
+    pub heads: &'a [Head],
+    pub epoch: &'a Epoch,
+    pub rotation: bool,
+    pub hash: Digest,
+    pub relay_millis: u64,
+}
+
+impl State {
+    pub fn head(&self, device: &Device) -> Option<Head> {
+        self.heads.get(device).copied()
+    }
+    pub fn heads(&self) -> Vec<Head> {
+        self.heads.values().copied().collect()
+    }
+    pub fn high_water(&self) -> Clock {
+        self.batches
+            .values()
+            .filter(|batch| batch.head.dot.epoch == self.epoch)
+            .map(|batch| batch.log.clock)
+            .max()
+            .unwrap_or_default()
+            .max(self.checkpoint_clock)
+    }
+
+    pub(super) fn load_batch(&mut self, batch: Batch) {
+        let head = batch.head;
+        self.epoch = self.epoch.max(head.dot.epoch);
+        if head.dot.epoch == self.epoch
+            && self
+                .head(&head.dot.device)
+                .is_none_or(|prior| head.dot.seq > prior.dot.seq)
+        {
+            self.heads.insert(head.dot.device, head);
+        }
+        self.batches.insert(head.dot, batch);
+    }
+
+    pub(super) fn basis(&self, scope: &Epoch) -> Digest {
+        self.checkpoint.unwrap_or_else(|| scope.base())
+    }
+
+    pub(super) fn set_checkpoint(
+        &mut self,
+        epoch: u64,
+        hash: Digest,
+        clock: Clock,
+        heads: Vec<Head>,
+    ) {
+        self.epoch = epoch;
+        self.checkpoint = Some(hash);
+        self.checkpoint_clock = clock;
+        self.heads = heads.iter().map(|head| (head.dot.device, *head)).collect();
+        self.checkpoint_heads = heads;
+    }
+
+    fn at(&self, heads: &[Head]) -> BTreeMap<Key, Vec<Entry>> {
+        let mut entries: BTreeMap<_, Vec<Entry>> = BTreeMap::new();
+        let limits: BTreeMap<_, _> = heads
+            .iter()
+            .map(|head| ((head.dot.epoch, head.dot.device), head.dot.seq))
+            .collect();
+        for (dot, batch) in &self.batches {
+            if dot.epoch >= self.epoch
+                && limits
+                    .get(&(dot.epoch, dot.device))
+                    .is_none_or(|seq| dot.seq > *seq)
+            {
+                continue;
+            }
+            for op in &batch.log.operations {
+                entries.entry(op.key.clone()).or_default().push(Entry {
+                    dot: *dot,
+                    clock: batch.log.clock,
+                    operation: op.clone(),
+                    dependencies: batch.log.dependencies.clone(),
+                });
+            }
+        }
+        entries
+    }
+
+    pub fn frontiers(&self) -> BTreeMap<Key, Vec<Entry>> {
+        self.at(&self.heads())
+            .into_iter()
+            .map(|(key, entries)| {
+                let max_activity = (key.schema == 1 && key.kind == "last_selected")
+                    .then(|| max_activity(&entries))
+                    .flatten()
+                    .map(|e| e.dot);
+                let frontier = entries
+                    .iter()
+                    .filter(|entry| {
+                        Some(entry.dot) == max_activity
+                            || !entries.iter().any(|other| entry.observed_by(other))
+                    })
+                    .cloned()
+                    .collect();
+                (key, frontier)
+            })
+            .collect()
+    }
+
+    pub(super) fn opaque_key(&self, key: &Key) -> bool {
+        self.batches
+            .values()
+            .flat_map(|batch| &batch.log.operations)
+            .any(|op| op.key.schema != 1 && op.key.kind == key.kind && op.key.id == key.id)
+    }
+
+    pub fn winners(&self) -> BTreeMap<Key, Entry> {
+        self.frontiers()
+            .into_iter()
+            .filter_map(|(key, entries)| winner(&key, &entries).cloned().map(|entry| (key, entry)))
+            .collect()
+    }
+
+    pub fn admit(
+        &mut self,
+        scope: &Epoch,
+        opened: Opened,
+        relay_millis: u64,
+    ) -> Result<Option<Batch>> {
+        self.admit_with_bound(scope, opened, Some(relay_millis))
+    }
+
+    pub(super) fn admit_with_bound(
+        &mut self,
+        scope: &Epoch,
+        opened: Opened,
+        relay_millis: Option<u64>,
+    ) -> Result<Option<Batch>> {
+        let header = &opened.header;
+        if header.group != scope.group() || header.epoch != scope.epoch() {
+            return Err(invalid("Verified blob belongs to another sync scope"));
+        }
+        let Coordinate::Log(seq) = header.coordinate else {
+            return Err(invalid("Expected log blob"));
+        };
+        let dot = Dot {
+            epoch: header.epoch,
+            device: header.device,
+            seq,
+        };
+        if let Some(accepted) = self.batches.get(&dot) {
+            if accepted.head.digest == opened.chain {
+                return Ok(None);
+            }
+            return Err(invalid("Conflicting bytes for an admitted dot"));
+        }
+        let previous = self.head(&header.device);
+        if previous.map_or(Some(1), |head| head.dot.seq.checked_add(1)) != Some(seq)
+            || previous.map(|head| head.digest) != header.previous
+        {
+            return Err(invalid("Log predecessor or sequence mismatch"));
+        }
+        if header.checkpoint != Some(self.basis(scope)) {
+            return Err(invalid("Log checkpoint scope mismatch"));
+        }
+        let log = Log::parse(&wire::decode(&opened.payload, wire::LOG_LIMIT - 4)?)?;
+        if log.base != self.basis(scope)
+            || log.clock.device != header.device
+            || relay_millis.is_some_and(|now| log.clock.millis > now.saturating_add(5 * 60_000))
+            || log
+                .dependencies
+                .iter()
+                .find(|head| head.dot.device == header.device)
+                .copied()
+                != previous
+        {
+            return Err(invalid("Invalid log base, clock or author dependency"));
+        }
+        if header.guard.is_some() && log.operations.iter().any(|op| op.verb == Verb::Delete) {
+            return Err(invalid("Guarded initial log contains a delete"));
+        }
+        let batch = Batch {
+            head: Head {
+                dot,
+                digest: opened.chain,
+            },
+            log,
+        };
+        self.validate(scope, &batch)?;
+        self.load_batch(batch.clone());
+        Ok(Some(batch))
+    }
+
+    pub(super) fn validate(&self, scope: &Epoch, batch: &Batch) -> Result<()> {
+        let log = &batch.log;
+        if log.clock <= self.checkpoint_clock {
+            return Err(invalid("Log clock precedes its epoch base"));
+        }
+        if self.checkpoint_heads.iter().any(|floor| {
+            !log.dependencies.iter().any(|head| {
+                head.dot.device == floor.dot.device
+                    && (head.dot.seq > floor.dot.seq || head == floor)
+            })
+        }) {
+            return Err(invalid("Log dependencies precede the installed checkpoint"));
+        }
+        for head in &log.dependencies {
+            if head.dot.epoch != batch.head.dot.epoch {
+                return Err(invalid("Dependency outside log epoch"));
+            }
+            if self.checkpoint_heads.contains(head) {
+                continue;
+            }
+            let dependency = self
+                .batches
+                .get(&head.dot)
+                .filter(|known| known.head == *head)
+                .ok_or_else(|| invalid("Missing or contradictory dependency"))?;
+            if (dependency.log.clock.millis, dependency.log.clock.counter)
+                >= (log.clock.millis, log.clock.counter)
+                || dependency.log.dependencies.iter().any(|prior| {
+                    !log.dependencies.iter().any(|carried| {
+                        carried.dot.device == prior.dot.device && carried.dot.seq >= prior.dot.seq
+                    })
+                })
+            {
+                return Err(invalid(
+                    "Log clock or causal cut does not include its dependencies",
+                ));
+            }
+        }
+        let history = self.at(&log.dependencies);
+        let old: BTreeMap<_, _> = history
+            .iter()
+            .filter_map(|(key, entries)| {
+                winner(key, entries)
+                    .and_then(|entry| entry.operation.body.as_deref())
+                    .map(|body| (key, body))
+            })
+            .collect();
+        let mut resulting = old.clone();
+        for op in &log.operations {
+            records::validate_key(&op.key)?;
+            let before = old.contains_key(&op.key);
+            let seen = history.contains_key(&op.key);
+            if op.key.schema == 1 && records::entity(&op.key.kind) {
+                match op.verb {
+                    Verb::Create if !seen => {}
+                    Verb::Put | Verb::Delete if before => {}
+                    Verb::Restore if seen && !before => {}
+                    _ => return Err(invalid("Invalid entity verb at the author's causal cut")),
+                }
+            }
+            if op.key.schema == 1
+                && matches!(op.key.kind.as_str(), "profile_deletion" | "initial_ready")
+                && (op.verb != Verb::Create || seen)
+            {
+                return Err(invalid("Permanent marker may only be created once"));
+            }
+            if op.key.schema == 1
+                && op.key.kind == "device_label"
+                && wire::unhex::<32>(&op.key.id)? != batch.head.dot.device
+            {
+                return Err(invalid("Device labels must be written by their device"));
+            }
+            if op.key.schema == 1
+                && op.key.kind == "initial_ready"
+                && !scope.can_mark_initial_ready(batch.head.dot.device)
+            {
+                return Err(invalid("Initial-ready requires the genesis author or its confirmed recovery replacement"));
+            }
+            match &op.body {
+                Some(body) => {
+                    records::parse(&op.key, body)?;
+                    resulting.insert(&op.key, body);
+                }
+                None => {
+                    resulting.remove(&op.key);
+                }
+            }
+        }
+        References::new(&resulting)?.validate(&log.operations, &old, log.clock)
+    }
+
+    pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
+        let mut projected = bindings_and_local_state.clone();
+        let ops = self.materialization(&projected, &BTreeSet::new())?;
+        for op in &ops {
+            projected.apply(op);
+        }
+        projected.repair_tree();
+        projected.collapse_splits();
+        Ok(projected)
+    }
+
+    pub(super) fn materialization(
+        &self,
+        local: &Workspace,
+        pending: &BTreeSet<Key>,
+    ) -> Result<Vec<Op>> {
+        let winning = self.winners();
+        let retired: BTreeSet<_> = winning
+            .keys()
+            .filter(|key| key.schema == 1 && key.kind == "profile_deletion")
+            .map(|key| key.id.as_str())
+            .collect();
+        let mut ops = Vec::new();
+        for (key, entry) in &winning {
+            if pending.contains(key) || key.schema != 1 {
+                continue;
+            }
+            match &entry.operation.body {
+                Some(body) => {
+                    if let Some(record) = records::parse(key, body)? {
+                        let deleted_profile = match &record {
+                            Body::Space(space) => retired.contains(space.profile.as_str()),
+                            Body::ProfileName(_) => retired.contains(key.id.as_str()),
+                            _ => false,
+                        };
+                        if deleted_profile {
+                            ops.extend(records::deletion(local, key));
+                        } else {
+                            ops.extend(records::materialize(
+                                local,
+                                key,
+                                record,
+                                entry.clock.millis,
+                            )?);
+                        }
+                    }
+                }
+                None => ops.extend(records::deletion(local, key)),
+            }
+        }
+        Ok(ops)
+    }
+
+    pub fn snapshot_value(&self, base: Option<Digest>) -> Value {
+        self.snapshot_value_at(base, self.high_water())
+    }
+
+    pub(super) fn frontier_digest(&self) -> Digest {
+        let value = self.snapshot_value(None);
+        super::crypto::digest(&wire::encode(&value.as_array().expect("snapshot tuple")[3]))
+    }
+
+    pub(super) fn snapshot_value_at(&self, base: Option<Digest>, floor: Clock) -> Value {
+        let mut retained = BTreeMap::<Dot, BTreeSet<Key>>::new();
+        for (key, entries) in self.frontiers() {
+            for entry in entries {
+                retained.entry(entry.dot).or_default().insert(key.clone());
+            }
+        }
+        wire::array([
+            wire::optional(base),
+            wire::array(self.heads.values().map(Head::value)),
+            floor.value(),
+            wire::array(retained.into_iter().map(|(dot, keys)| {
+                let mut log = self.batches[&dot].log.clone();
+                log.operations.retain(|op| keys.contains(&op.key));
+                wire::array([
+                    wire::uint(dot.epoch),
+                    wire::bytes(dot.device),
+                    wire::uint(dot.seq),
+                    wire::bytes(wire::encode(&log.value())),
+                ])
+            })),
+        ])
+    }
+
+    pub(super) fn from_snapshot(value: &Value, scope: SnapshotCut<'_>) -> Result<Self> {
+        let [base, heads, high_water, groups] = wire::tuple(value)?;
+        if wire::maybe_fixed(base)? != scope.base || wire::heads(heads)? != scope.heads {
+            return Err(invalid("Snapshot cutoff or source base mismatch"));
+        }
+        let high_water = Clock::parse(high_water)?;
+        let limit = scope.relay_millis.saturating_add(5 * 60_000);
+        if high_water.millis > limit {
+            return Err(invalid("Snapshot clock is ahead of relay time"));
+        }
+        let cut_epoch = scope.epoch.epoch() - u64::from(scope.rotation);
+        if scope.heads.iter().any(|head| head.dot.epoch != cut_epoch) {
+            return Err(invalid("Snapshot heads belong to another epoch"));
+        }
+        for head in scope.heads {
+            scope.epoch.roster().verify_replacement_head(*head)?;
+        }
+        let mut state = Self::default();
+        state.set_checkpoint(cut_epoch, scope.hash, high_water, scope.heads.to_vec());
+        let bound = |dot: Dot| {
+            let heads = if dot.epoch == cut_epoch {
+                scope.heads
+            } else {
+                scope.epoch.roster().epoch_cutoff(dot.epoch)
+            };
+            heads
+                .iter()
+                .find(|head| head.dot.device == dot.device && head.dot.epoch == dot.epoch)
+                .filter(|head| dot.seq <= head.dot.seq)
+        };
+        for group in wire::list(groups)? {
+            let [group_epoch, author, seq, raw] = wire::tuple(group)?;
+            let dot = Dot {
+                epoch: wire::natural(group_epoch)?,
+                device: wire::fixed(author)?,
+                seq: wire::natural(seq)?,
+            };
+            let head = bound(dot).ok_or_else(|| invalid("Retained dot outside snapshot cutoff"))?;
+            if dot.epoch > cut_epoch
+                || state
+                    .batches
+                    .last_key_value()
+                    .is_some_and(|(prior, _)| prior >= &dot)
+                || !scope.epoch.roster().author_in_epoch(dot.epoch, &dot.device)
+            {
+                return Err(invalid("Unordered or unauthorized retained dot"));
+            }
+            let log = Log::parse(&wire::decode(wire::binary(raw)?, wire::LOG_LIMIT - 4)?)?;
+            let lifted = scope
+                .epoch
+                .roster()
+                .historical_clock_allowed(dot.epoch, scope.epoch.epoch());
+            if log.clock.device != dot.device
+                || (!lifted && (log.clock > high_water || log.clock.millis > limit))
+                || log.operations.is_empty()
+                || log.dependencies.iter().any(|dep| {
+                    dep.dot.epoch != dot.epoch
+                        || bound(dep.dot).is_none_or(|head| dep.dot == head.dot && dep != head)
+                        || (dep.dot.device == dot.device && dep.dot.seq >= dot.seq)
+                })
+            {
+                return Err(invalid("Retained batch is outside the attested causal cut"));
+            }
+            for op in &log.operations {
+                records::validate_key(&op.key)?;
+                if let Some(body) = &op.body {
+                    records::parse(&op.key, body)?;
+                }
+            }
+            state.batches.insert(
+                dot,
+                Batch {
+                    head: Head {
+                        dot,
+                        digest: if head.dot == dot {
+                            head.digest
+                        } else {
+                            [0; 32]
+                        },
+                    },
+                    log,
+                },
+            );
+        }
+        if wire::encode(&state.snapshot_value_at(scope.base, high_water)) != wire::encode(value) {
+            return Err(invalid("Snapshot contains non-frontier operations"));
+        }
+        if scope.rotation {
+            state.set_checkpoint(scope.epoch.epoch(), scope.hash, high_water, Vec::new());
+        }
+        Ok(state)
+    }
+}
+
+fn max_activity(entries: &[Entry]) -> Option<&Entry> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                serde_json::from_slice::<u64>(entry.operation.body.as_deref()?).ok()?,
+                entry,
+            ))
+        })
+        .max_by_key(|(at, entry)| (*at, entry.rank()))
+        .map(|(_, entry)| entry)
+}
+
+fn winner<'a>(key: &Key, entries: &'a [Entry]) -> Option<&'a Entry> {
+    if key.kind == "last_selected"
+        && key.schema == 1
+        && let Some(entry) = max_activity(entries)
+    {
+        return Some(entry);
+    }
+    entries
+        .iter()
+        .filter(|entry| !entries.iter().any(|other| entry.observed_by(other)))
+        .max_by_key(|entry| {
+            (
+                records::entity(&key.kind) && entry.operation.verb == Verb::Delete,
+                entry.rank(),
+            )
+        })
+}
+
+struct References {
+    spaces: BTreeMap<String, records::SpaceBody>,
+    items: BTreeMap<String, records::ItemBody>,
+    roots: BTreeMap<String, String>,
+    profiles: BTreeSet<String>,
+    retired: BTreeSet<String>,
+}
+
+impl References {
+    fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
+        let mut refs = Self {
+            spaces: BTreeMap::new(),
+            items: BTreeMap::new(),
+            roots: BTreeMap::new(),
+            profiles: BTreeSet::new(),
+            retired: BTreeSet::new(),
+        };
+        for (key, raw) in resulting {
+            match records::parse(key, raw)? {
+                Some(Body::Space(space)) => {
+                    for root in [&space.pinned, &space.today, &space.favorites] {
+                        if refs.roots.insert(root.clone(), key.id.clone()).is_some() {
+                            return Err(invalid("Two spaces claim the same root"));
+                        }
+                    }
+                    refs.spaces.insert(key.id.clone(), space);
+                }
+                Some(Body::Item(item)) => {
+                    refs.items.insert(key.id.clone(), item);
+                }
+                Some(Body::ProfileName(_)) => {
+                    refs.profiles.insert(key.id.clone());
+                }
+                Some(Body::ProfileDeletion(_)) => {
+                    refs.retired.insert(key.id.clone());
+                }
+                _ => {}
+            }
+        }
+        if refs.roots.keys().any(|root| refs.items.contains_key(root)) {
+            return Err(invalid("Item ID collides with a space root"));
+        }
+        Ok(refs)
+    }
+
+    fn target(&self, target: &Target, profile: Option<&str>) -> bool {
+        match target {
+            Target::MostRecent => true,
+            Target::Space { id } => self
+                .spaces
+                .get(id)
+                .is_some_and(|space| profile.is_none_or(|p| p == space.profile)),
+            Target::LittleWindow { profile } => {
+                self.profiles.contains(profile) && !self.retired.contains(profile)
+            }
+        }
+    }
+
+    fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
+        let mut child = &item.kind;
+        let mut visited = BTreeSet::from([id]);
+        let mut parent = item.membership.parent.as_deref();
+        while let Some(id) = parent {
+            if !visited.insert(id) {
+                return false;
+            }
+            if let Some(space) = self.roots.get(id).and_then(|root| self.spaces.get(root)) {
+                return space.profile == item.profile
+                    && (space.favorites != id || matches!(child, ItemBodyKind::Tab { .. }));
+            }
+            let Some(ancestor) = self
+                .items
+                .get(id)
+                .filter(|ancestor| ancestor.profile == item.profile)
+            else {
+                return false;
+            };
+            if !matches!(
+                (&ancestor.kind, child),
+                (ItemBodyKind::Folder, _)
+                    | (
+                        ItemBodyKind::Split { .. },
+                        ItemBodyKind::Split { .. } | ItemBodyKind::Tab { .. }
+                    )
+            ) {
+                return false;
+            }
+            child = &ancestor.kind;
+            parent = ancestor.membership.parent.as_deref();
+        }
+        child == &item.kind && item.state == ItemState::Archived
+    }
+
+    fn validate(
+        &self,
+        edits: &[Operation],
+        old: &BTreeMap<&Key, &[u8]>,
+        clock: Clock,
+    ) -> Result<()> {
+        for op in edits {
+            let Some(raw) = &op.body else { continue };
+            let prior = old
+                .get(&op.key)
+                .map(|body| records::parse(&op.key, body))
+                .transpose()?
+                .flatten();
+            let ok = match records::parse(&op.key, raw)? {
+                Some(Body::Space(space)) => {
+                    self.profiles.contains(&space.profile) && !self.retired.contains(&space.profile)
+                }
+                Some(Body::Item(item)) => {
+                    let former = match prior {
+                        Some(Body::Item(former)) => Some(former),
+                        _ => None,
+                    };
+                    let moved = former
+                        .as_ref()
+                        .is_none_or(|before| !item.same_placement(before));
+                    let ownership_changed = former
+                        .as_ref()
+                        .is_none_or(|before| before.profile != item.profile);
+                    let placement_changed = moved || ownership_changed;
+                    let clock_ok = if moved {
+                        item.membership.hlc.millis == clock.millis
+                            && item.membership.hlc.counter == clock.counter
+                            && item.membership.hlc.node == wire::hex(&clock.device)
+                    } else {
+                        former
+                            .as_ref()
+                            .is_some_and(|before| before.membership.hlc == item.membership.hlc)
+                    };
+                    clock_ok
+                        && (!ownership_changed
+                            || self.profiles.contains(&item.profile)
+                                && !self.retired.contains(&item.profile))
+                        && (!placement_changed || self.placement(&op.key.id, &item))
+                }
+                Some(Body::RoutingRule(rule)) => {
+                    self.profiles.contains(&rule.profile)
+                        && self.target(&rule.destination, Some(&rule.profile))
+                }
+                Some(Body::RoutingDefault(target)) => self.target(&target, None),
+                Some(Body::LastSelected(_)) => self.items.contains_key(&op.key.id),
+                _ => true,
+            };
+            if !ok {
+                return Err(invalid(
+                    "Invalid record reference or membership clock at author's cut",
+                ));
+            }
+        }
+        Ok(())
+    }
+}

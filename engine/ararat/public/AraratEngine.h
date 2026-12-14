@@ -17,15 +17,20 @@ typedef void (^AraratContinueQuit)(void);
 typedef void* AraratContinueQuit;
 #endif
 
+typedef enum AraratHostKind {
+  AraratHostNormal,
+  AraratHostPopup,
+  AraratHostExtensionPopup,
+  AraratHostDevTools,
+} AraratHostKind;
+
 // The callbacks the engine calls on its own stages; any function may be null.
 typedef struct AraratCallbacks {
+  void (*prepare_profiles)(void* ctx, void* engine, const char* user_data);
   void (*started)(void* ctx);
   void (*will_shut_down)(void* ctx);
   bool (*reopen)(void* ctx, bool has_visible_windows);
-  // `popup` is a real popup, app popup or devtools host; an off-the-record normal Browser is
-  // a full window, so `off_the_record` and the Profile* travel beside the name (the name of an
-  // OTR profile is its parent's, which cannot tell two OTR profiles apart).
-  void* (*create_host)(void* ctx, bool popup, bool off_the_record, void* profile, const char* profile_name, int x, int y, int width, int height);
+  void* (*create_host)(void* ctx, AraratHostKind kind, bool off_the_record, void* profile, const char* profile_name, int x, int y, int width, int height);
   void (*open_urls)(void* ctx, void* urls);
   void (*open_passwords)(void* ctx, void* window, const char* profile);
   bool (*confirm_quit)(void* ctx, bool powering_off, bool shortcut,

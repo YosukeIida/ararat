@@ -162,7 +162,7 @@ fn an_unknown_theme_is_refused() {
     assert!(matches!(parsed, Ok(Record::Settings(Settings { theme: Theme::Dark, .. }))));
 }
 
-// U27w W1: the Websites pane's seven defaults are one synced record; Ask is the built-in value
+// U27w W1: the Websites pane's eight defaults are one synced record; Ask is the built-in value
 // except for pop-ups (Block) and sound (Allow), a change writes that record, and a reset is a
 // tombstone. The core record is what the app pushes into Chromium, so the values round-trip.
 #[test]
@@ -174,6 +174,7 @@ fn the_site_defaults_start_at_the_boards_values_and_write_one_synced_record() {
     assert_eq!(defaults.notifications, SitePermissionValue::Ask);
     assert_eq!(defaults.popups, SitePermissionValue::Block);
     assert_eq!(defaults.automatic_downloads, SitePermissionValue::Ask);
+    assert_eq!(defaults.auto_picture_in_picture, SitePermissionValue::Ask);
     assert_eq!(defaults.sound, SitePermissionValue::Allow);
     assert!(!Workspace::default().to_ops().iter().any(|op| matches!(op, Op::Put(Record::Settings(_)))));
 
@@ -183,7 +184,7 @@ fn the_site_defaults_start_at_the_boards_values_and_write_one_synced_record() {
     let ops = ws.set_site_defaults(changed.clone());
     assert!(matches!(&ops[..], [Op::Put(Record::Settings(settings))]
         if settings.site_defaults.notifications == SitePermissionValue::Block));
-    // The other six keep the built-in values, and the record reads back on a peer.
+    // The other kinds keep the built-in values, and the record reads back on a peer.
     assert_eq!(ws.settings.site_defaults, changed);
     let mut peer = Workspace::default();
     for op in &ops { peer.apply(op); }

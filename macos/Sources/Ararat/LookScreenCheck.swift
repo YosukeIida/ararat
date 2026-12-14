@@ -11,6 +11,7 @@ final class LookScreenCheck {
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
     var menuItems: [String]?
+    var menuSelection: [String: Any] = [:]
     var menuObserver: NSObjectProtocol?
     var menuSending = false
     var menuSkipLogged = false
@@ -26,6 +27,9 @@ final class LookScreenCheck {
     var grainExpected: [String: Double] = [:]
     var grainTries = 0
     var pickerWritten = false
+    var looksBeforeApply: [String: Look?] = [:]
+    var observationDeadline: TimeInterval = 0
+    var axSnapshots: [String: Any] = [:]
 
     /// U24b: the grain's drawing rule, measured on the real sidebar. `L′` comes from each run's own
     /// grain-0 capture, so the tolerances need no colour constant; the numbers below are the mock's.
@@ -53,8 +57,10 @@ final class LookScreenCheck {
     /// U24 part 2 pass B: the polar picker's drag and its single write. The names run in both the
     /// hidden and the screen check, because the picker needs no capture.
     static let pickerConditionNames = ["picker_write", "picker_input", "picker_preview", "picker_one_write"]
+    static let overwriteConditionNames = ["apply_confirmation_open", "apply_confirmation_focus", "apply_cancel_no_write",
+        "apply_escape_input", "apply_escape_no_write", "apply_confirmation_retry", "apply_confirm_all_spaces", "apply_editor_restored"]
     static func conditionNames(screen: Bool) -> [String] {
-        ["open", "initial_preview_input", "menu_open", "menu", "drag_detent_input", "detent", "drag_glass_input", "glass", "stored_glass", "thirty_input", "socket_input", "keyboard_focus", "keyboard_up_input", "keyboard_glass", "keyboard_down_input", "keyboard_down", "grain_focus", "grain_up_input", "keyboard_grain", "transparency_focus_return", "transparency_up_input", "reduced_transparency"] + pickerConditionNames + (screen ? ["capture_55", "capture_detent", "capture_glass"] + grainConditionNames : [])
+        ["open", "initial_preview_input", "menu_open", "menu", "drag_detent_input", "detent", "drag_glass_input", "glass", "stored_glass", "thirty_input", "socket_input", "keyboard_focus", "keyboard_up_input", "keyboard_glass", "keyboard_down_input", "keyboard_down", "grain_focus", "grain_up_input", "keyboard_grain", "transparency_focus_return", "transparency_up_input", "reduced_transparency"] + pickerConditionNames + (screen ? ["capture_55", "capture_detent", "capture_glass"] + grainConditionNames + overwriteConditionNames : [])
     }
     static func conditionResults(_ conditions: [String: Bool], screen: Bool) -> (values: [String: Bool], failed: [String]) {
         let names = conditionNames(screen: screen)
@@ -96,6 +102,45 @@ final class LookScreenCheck {
         guard let window = probe?.window else { return nil }
         return elements(window).first { $0.accessibilityLabel() == label }
     }
+    static func axChildren(_ root: NSAccessibilityProtocol) -> [String: Any] {
+        func describe(_ values: [Any]) -> [[String: Any]] {
+            values.map { value in
+                let element = value as? NSAccessibilityProtocol
+                return ["type": String(describing: type(of: value)), "protocol": element != nil,
+                        "role": element?.accessibilityRole()?.rawValue as Any? ?? NSNull(),
+                        "label": element?.accessibilityLabel() as Any? ?? NSNull()]
+            }
+        }
+        let raw = root.accessibilityChildren() ?? []
+        let unignored = NSAccessibility.unignoredChildren(from: raw)
+        return ["type": String(describing: type(of: root)), "role": root.accessibilityRole()?.rawValue as Any? ?? NSNull(),
+                "raw_count": raw.count, "raw": describe(raw), "unignored_count": unignored.count,
+                "unignored": describe(unignored), "protocol_count": unignored.compactMap { $0 as? NSAccessibilityProtocol }.count]
+    }
+    func snapshotAX(_ name: String) {
+        if let window = probe?.window, let host = probe?.hostingView {
+            axSnapshots[name] = ["window": Self.axChildren(window), "host": Self.axChildren(host)]
+        }
+    }
+    func observationComplete(_ name: String, window: NSWindow, seconds: TimeInterval) -> Bool {
+        if conditions[name] != nil { return ProcessInfo.processInfo.systemUptime >= observationDeadline }
+        snapshotAX(name)
+        let line = #"{"look_ax_window":\#(window.windowNumber),"look_ax_pid":\#(ProcessInfo.processInfo.processIdentifier)}"#
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+        report(name, true)
+        observationDeadline = ProcessInfo.processInfo.systemUptime + seconds
+        return false
+    }
+    static func clickPoint(_ frame: NSRect, window: NSRect, screenTop: CGFloat) -> CGPoint? {
+        guard !frame.isEmpty, window.contains(frame) else { return nil }
+        return CGPoint(x: frame.midX, y: screenTop - frame.midY)
+    }
+    func click(_ frame: NSRect) -> Bool {
+        guard let window = probe?.window, window.isVisible, window.isKeyWindow, let top = NSScreen.screens.first?.frame.maxY,
+              let point = Self.clickPoint(frame, window: window.frame, screenTop: top) else { return false }
+        FileHandle.standardError.write(Data("ararat-trace: look phase=\(phase) frame=\(frame) click=\(point)\n".utf8))
+        return SettingsCheckProbe.postMouseClick(at: point, eventNumber: nil)
+    }
     func event(_ type: NSEvent.EventType, screen: NSPoint, window: NSWindow) -> Bool {
         guard let event = NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) else { return false }
         window.sendEvent(event)
@@ -116,9 +161,10 @@ final class LookScreenCheck {
     }
     func key(_ code: UInt16) -> Bool {
         guard let window = probe?.window else { return false }
-        let character = String(UnicodeScalar(code == 126 ? NSUpArrowFunctionKey : NSDownArrowFunctionKey)!)
+        let character = code == 53 ? "\u{1b}" : String(UnicodeScalar(code == 126 ? NSUpArrowFunctionKey : NSDownArrowFunctionKey)!)
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code) else { return false }
-        window.sendEvent(event)
+        if code == 53 { NSApp.postEvent(event, atStart: false) }
+        else { window.sendEvent(event) }
         return true
     }
     func focus(_ label: String) -> Bool { probe?.focus(label) == true }
@@ -139,7 +185,20 @@ final class LookScreenCheck {
             FileHandle.standardOutput.write(data); FileHandle.standardOutput.write(Data([10]))
         }
     }
-    func watchMenu() {
+    func openOptions(choose title: String? = nil) -> Bool {
+        guard let window = probe?.window, let frame = probe?.menuFrame else { return false }
+        watchMenu(choose: title)
+        menuSending = true
+        defer { menuSending = false }
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        let down = event(.leftMouseDown, screen: point, window: window)
+        let up = down && event(.leftMouseUp, screen: point, window: window)
+        FileHandle.standardError.write(Data("ararat-trace: look-menu click returned down=\(down) up=\(up)\n".utf8))
+        if !up { stopWatchingMenu() }
+        return up
+    }
+    func watchMenu(choose title: String? = nil) {
+        menuSelection = title.map { ["requested": $0, "performed": false] } ?? [:]
         menuObserver = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] note in
             guard let menu = note.object as? NSMenu else { return }
             MainActor.assumeIsolated {
@@ -150,6 +209,19 @@ final class LookScreenCheck {
                 RunLoop.main.perform(inModes: [.eventTracking]) { [weak self, weak menu] in
                     MainActor.assumeIsolated {
                         if let self, let menu {
+                            if let title {
+                                self.menuSelection["matched"] = menu.items.contains { $0.title == title }
+                                if let index = menu.items.firstIndex(where: { $0.title == title && $0.isEnabled }) {
+                                    let item = menu.items[index]
+                                    self.menuSelection["index"] = index
+                                    self.menuSelection["action"] = item.action.map(NSStringFromSelector) as Any? ?? NSNull()
+                                    self.menuSelection["confirming_before"] = self.probe?.confirmingUseForAll as Any? ?? NSNull()
+                                    menu.performActionForItem(at: index)
+                                    self.menuSelection["performed"] = true
+                                    self.menuSelection["confirming_after"] = self.probe?.confirmingUseForAll as Any? ?? NSNull()
+                                }
+                                FileHandle.standardError.write(Data("ararat-trace: look-menu selection=\(self.menuSelection)\n".utf8))
+                            }
                             self.cancelMenu(menu)
                             FileHandle.standardError.write(Data("ararat-trace: look-menu cancel ran\n".utf8))
                         }
@@ -265,6 +337,30 @@ extension LookScreenCheck {
 }
 
 extension Runtime {
+    func lookTimeoutWindows() -> [String: Any] {
+        guard let check = lookCheck else { return [:] }
+        check.capturing = true
+        defer { check.capturing = false }
+        var windows: [String: Any] = [:]
+        func record(_ window: NSWindow?, _ name: String) {
+            guard let window else { return }
+            let buttons = check.elements(window).filter { $0.accessibilityRole() == .button }.map { button -> [String: Any] in
+                ["label": button.accessibilityLabel() as Any? ?? NSNull(),
+                 "title": button.accessibilityTitle() as Any? ?? NSNull(),
+                 "enabled": button.isAccessibilityEnabled(),
+                 "frame": rectFields(button.accessibilityFrame())]
+            }
+            let image = promptScreenScreenshot(window, name: "look-timeout-\(name)", withoutShadow: true)
+            check.images["timeout_\(name)"] = image
+            windows[name] = ["number": window.windowNumber, "visible": window.isVisible,
+                             "ax_buttons": buttons, "captured": image != nil] as [String: Any]
+            if let sheet = window.attachedSheet { record(sheet, "\(name)-sheet") }
+        }
+        record(host?.window(), "window")
+        record(check.probe?.window, "popover")
+        return windows
+    }
+
     func lookCheckDiagnostics(screen: Bool) -> [String: Any] {
         let check = lookCheck
         let result = LookScreenCheck.conditionResults(check?.conditions ?? [:], screen: screen)
@@ -283,12 +379,20 @@ extension Runtime {
         let point = check?.trackPoint(1)
         let probe: [String: Any] = ["look": LookScreenCheck.lookFields(check?.probe?.look),
             "editing": check?.probe?.editing as Any? ?? NSNull(),
+            "confirming_use_for_all": check?.probe?.confirmingUseForAll as Any? ?? NSNull(),
+            "cancel_has_focus": check?.probe?.cancelHasFocus as Any? ?? NSNull(),
+            "cancel_has_accessibility_focus": check?.probe?.cancelHasAccessibilityFocus as Any? ?? NSNull(),
+            "cancel_frame": check?.probe?.cancelFrame.map { rectFields($0) } as Any? ?? NSNull(),
+            "apply_frame": check?.probe?.applyFrame.map { rectFields($0) } as Any? ?? NSNull(),
+            "editor_restored": check?.probe?.editorRestored as Any? ?? NSNull(),
+            "voiceover_enabled": NSWorkspace.shared.isVoiceOverEnabled,
             "transparency_tag": check?.probe?.transparencyTag as Any? ?? NSNull(),
             "haptics": check?.probe?.haptics as Any? ?? NSNull(),
             "transparency_has_focus": check?.probe?.hasFocus("Transparency") as Any? ?? NSNull(),
             "grain_has_focus": check?.probe?.hasFocus("Grain") as Any? ?? NSNull()]
         return ["conditions": result.values, "failed_conditions": result.failed,
             "phase": check?.phase ?? browserCheckPhase, "menu_items": check?.menuItems as Any? ?? NSNull(),
+            "menu_selection": check?.menuSelection ?? [:],
             "probe": probe, "stored_look": LookScreenCheck.lookFields(stored ?? nil),
             "journal_count": check?.journalCount(quitPath) as Any? ?? NSNull(),
             "journal_baseline": check?.count as Any? ?? NSNull(), "database_path": quitPath as Any? ?? NSNull(),
@@ -301,6 +405,7 @@ extension Runtime {
             "app_active": NSApp.isActive,
             "first_responder": window?.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
             "ax_elements": ax,
+            "ax_snapshots": check?.axSnapshots ?? [:],
             "transparency_frame": check?.element("Transparency").map { rectFields($0.accessibilityFrame()) } as Any? ?? NSNull(),
             "track_frame": check?.probe?.trackFrame.map { rectFields($0) } as Any? ?? NSNull(),
             "track_point_100": point.map { ["x": $0.x, "y": $0.y] } as Any? ?? NSNull(),
@@ -328,8 +433,20 @@ extension Runtime {
         func stored() -> Look? {
             session.queue.sync { session.store?.snapshot(windowId: windowID).spaces.first { $0.id == snapshot.shownSpaceId }?.look }
         }
+        func storedLooks() -> [String: Look?]? {
+            session.queue.sync {
+                session.store.map { store in
+                    Dictionary(uniqueKeysWithValues: store.snapshot(windowId: windowID).spaces.map { ($0.id, $0.look) })
+                }
+            }
+        }
+        func looksUnchanged() -> Bool {
+            storedLooks() == check.looksBeforeApply && check.journalCount(quitPath) == check.count
+        }
         func capture(_ name: String) -> Bool {
             guard screen else { return true }
+            check.capturing = true
+            defer { check.capturing = false }
             guard let popup = check.probe?.window,
                   let p = promptScreenScreenshot(popup, name: "look-\(name)-popover", withoutShadow: true),
                   let s = promptScreenScreenshot(host.window(), name: "look-\(name)-sidebar", withoutShadow: true) else { return false }
@@ -371,7 +488,7 @@ extension Runtime {
             check.probe = probe
             end(true, "open")
         case 2:
-            guard let popup = check.probe?.window, let menuFrame = check.probe?.menuFrame, check.probe?.trackFrame != nil else { return }
+            guard check.probe?.window != nil, check.probe?.menuFrame != nil, check.probe?.trackFrame != nil else { return }
             if !check.initialPrepared {
                 guard check.mouse(.leftMouseDown, position: 0.54), check.mouse(.leftMouseUp, position: 0.54),
                       check.mouse(.leftMouseDown, position: 0.55), check.mouse(.leftMouseUp, position: 0.55) else { end(false, "initial_preview_input"); return }
@@ -384,15 +501,7 @@ extension Runtime {
             guard abs(drawing.alpha - 0.45) < 0.01 && abs(drawing.grain - 0.05) < 0.001 else { return }
             guard capture("55") else { end(false, "capture_55"); return }
             if screen { check.report("capture_55", true) }
-            check.watchMenu()
-            check.menuSending = true
-            defer { check.menuSending = false }
-            let point = NSPoint(x: menuFrame.midX, y: menuFrame.midY)
-            let down = check.event(.leftMouseDown, screen: point, window: popup)
-            let up = down && check.event(.leftMouseUp, screen: point, window: popup)
-            FileHandle.standardError.write(Data("ararat-trace: look-menu click returned down=\(down) up=\(up)\n".utf8))
-            guard down && up else { check.stopWatchingMenu(); end(false, "menu_open"); return }
-            end(true, "menu_open")
+            end(check.openOptions(), "menu_open")
         case 3:
             guard let items = check.menuItems else { return }
             end(items == ["Use for All Spaces", "Reset Look"], "menu")
@@ -636,9 +745,49 @@ extension Runtime {
             }
             end(count == check.count + 1, "picker_one_write")
         case 27:
-            // A passing run carries the measured numbers too (pass A's review S1): the VM reads
-            // grain_stats, grain_expected, grain_band and wait back from the diagnostics.
-            finishBrowserCheck(ok: true, values: lookCheckDiagnostics(screen: screen))
+            guard screen else { finishBrowserCheck(ok: true, values: lookCheckDiagnostics(screen: screen)); return }
+            guard let looks = storedLooks(), let source = check.probe?.look, let count = check.journalCount(quitPath) else { return }
+            check.looksBeforeApply = looks
+            check.count = count
+            check.snapshotAX("before_confirmation")
+            guard looks.count > 1, looks.values.contains(where: { $0 != source }),
+                  check.openOptions(choose: "Use for All Spaces") else { end(false, "apply_confirmation_open"); return }
+            check.phase = 28; browserCheckPhase = 28
+        case 28, 30, 32:
+            guard let probe = check.probe, probe.confirmingUseForAll == true, let window = probe.window, window.isVisible,
+                  window.isKeyWindow, let cancel = probe.cancelFrame, let apply = probe.applyFrame, !cancel.intersects(apply) else {
+                check.wait("apply_confirmation_open", "waiting for both enabled confirmation buttons"); return
+            }
+            guard probe.cancelHasFocus else {
+                check.wait("apply_confirmation_focus", "waiting for Cancel focus"); return
+            }
+            if check.phase == 28 {
+                guard check.observationComplete("apply_confirmation_focus", window: window, seconds: 5) else { return }
+                end(looksUnchanged() && capture("apply-confirmation") && check.click(cancel), "apply_confirmation_open")
+            } else if check.phase == 30 {
+                end(looksUnchanged() && check.key(53), "apply_escape_input")
+            } else {
+                end(looksUnchanged() && check.click(apply), "apply_confirmation_retry")
+            }
+        case 29, 31:
+            let name = check.phase == 29 ? "apply_cancel_no_write" : "apply_escape_no_write"
+            guard let window = check.probe?.window, window.isVisible, check.probe?.editorRestored == true else {
+                check.wait(name, "waiting for the Look editor"); return
+            }
+            if check.phase == 29 && !check.observationComplete("apply_editor_restored", window: window, seconds: 3) { return }
+            end(looksUnchanged() && check.openOptions(choose: "Use for All Spaces"), name)
+        case 33:
+            guard check.probe?.window?.isVisible == true, check.probe?.editorRestored == true else {
+                check.wait("apply_editor_restored", "waiting for the Look editor after applying"); return
+            }
+            guard let source = check.probe?.look, let looks = storedLooks(),
+                  looks.values.allSatisfy({ $0 == source }) else {
+                check.wait("apply_confirm_all_spaces", "waiting for the editor and all saved Looks"); return
+            }
+            let ok = Set(looks.keys) == Set(check.looksBeforeApply.keys)
+                && check.journalCount(quitPath) == check.count + looks.count
+            check.report("apply_confirm_all_spaces", ok)
+            finishBrowserCheck(ok: ok, values: lookCheckDiagnostics(screen: screen))
         default: break
         }
     }

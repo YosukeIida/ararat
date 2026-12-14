@@ -57,17 +57,27 @@ private func reddestPixel(in window: NSWindow, rect: NSRect) throws -> CGFloat {
         .max() ?? 0
 }
 
-/// The space page with `spaces` on it, its Delete Space marker measured, and the window it was
-/// read from (the caller clears the content view).
 @MainActor
-private func mockFixDeleteButton(spaces: [SpaceSnapshot]) async throws -> (window: NSWindow, button: NSRect) {
-    let model = mockFixModel(spaces: spaces)
-    model.navigate(.space("a"))
+private func mockFixButton(_ marker: String, model: SettingsModel, keyAppearance: NSAppearance.Name?) async throws -> (NSWindow, NSRect) {
     let controller = SettingsWindowController(model: model)
     let window = try #require(controller.window)
+    if let keyAppearance {
+        let frame = window.frame
+        window.appearance = NSAppearance(named: keyAppearance)
+        window.contentViewController = NSHostingController(rootView: SettingsDetail(model: model)
+            .environment(\.controlActiveState, .key))
+        window.setFrame(frame, display: false)
+    }
     let probe = try #require(controller.checkProbe())
-    try await waitUntil { probe.layout(); return probe.marker(SettingsModel.spaceDeleteButtonMarker) != nil }
-    return (window, try #require(probe.marker(SettingsModel.spaceDeleteButtonMarker)))
+    try await waitUntil { probe.layout(); return probe.marker(marker) != nil }
+    return (window, try #require(probe.marker(marker)))
+}
+
+@MainActor
+private func mockFixDeleteButton(spaces: [SpaceSnapshot], keyAppearance: NSAppearance.Name? = nil) async throws -> (NSWindow, NSRect) {
+    let model = mockFixModel(spaces: spaces)
+    model.navigate(.space("a"))
+    return try await mockFixButton(SettingsModel.spaceDeleteButtonMarker, model: model, keyAppearance: keyAppearance)
 }
 
 @Test @MainActor
@@ -104,17 +114,14 @@ func theSpacePageDeleteSpaceIsDrawnInTheBoardsRed() async throws {
     #expect(reddest > 0.25, "the label reaches the board's red: \(reddest)")
 }
 
-@Test @MainActor
-func theDisabledDeleteSpaceFadesLikeTheBoardsDisabledState() async throws {
+@Test(arguments: [nil, NSAppearance.Name.aqua, .darkAqua]) @MainActor
+func theDisabledDeleteSpaceFadesLikeTheBoardsDisabledState(keyAppearance: NSAppearance.Name?) async throws {
     _ = NSApplication.shared
-    // Two spaces: the button is enabled. One space: it is disabled and the board draws `.dis`,
-    // 40 % opacity. An explicit label colour could keep it at full strength, so the rendered
-    // pixels are the test: SwiftUI's own disabled dimming takes the label to about 0.37 of the
-    // enabled one here, so no extra opacity is applied (a second 0.4 would double-dim it).
-    let (enabledWindow, enabled) = try await mockFixDeleteButton(spaces: [mockFixSpace("a", title: "Alpha"),
-                                                                       mockFixSpace("b", title: "Beta")])
+    let alpha = mockFixSpace("a", title: "Alpha")
+    let (enabledWindow, enabled) = try await mockFixDeleteButton(
+        spaces: [alpha, mockFixSpace("b", title: "Beta")], keyAppearance: keyAppearance)
     defer { enabledWindow.contentViewController = nil }
-    let (disabledWindow, disabled) = try await mockFixDeleteButton(spaces: [mockFixSpace("a", title: "Alpha")])
+    let (disabledWindow, disabled) = try await mockFixDeleteButton(spaces: [alpha], keyAppearance: keyAppearance)
     defer { disabledWindow.contentViewController = nil }
     let lit = try reddestPixel(in: enabledWindow, rect: enabled)
     let faded = try reddestPixel(in: disabledWindow, rect: disabled)
@@ -123,8 +130,8 @@ func theDisabledDeleteSpaceFadesLikeTheBoardsDisabledState() async throws {
     #expect(faded > lit * 0.2, "the disabled label is not dimmed twice: \(faded) vs \(lit)")
 }
 
-@Test @MainActor
-func theSitePagesClearIsDrawnInTheBoardsRed() async throws {
+@Test(arguments: [nil, NSAppearance.Name.aqua, .darkAqua]) @MainActor
+func theSitePagesClearIsDrawnInTheBoardsRed(keyAppearance: NSAppearance.Name?) async throws {
     _ = NSApplication.shared
     let meet = "https://meet.example.com"
     let model = mockFixModel(spaces: [mockFixSpace("default", title: "Work")])
@@ -133,12 +140,8 @@ func theSitePagesClearIsDrawnInTheBoardsRed() async throws {
     ])
     model.refreshSiteExceptions()
     model.openSite(origin: meet, profile: "Default")
-    let controller = SettingsWindowController(model: model)
-    let window = try #require(controller.window)
+    let (window, button) = try await mockFixButton(SettingsModel.siteClearButtonMarker, model: model, keyAppearance: keyAppearance)
     defer { window.contentViewController = nil }
-    let probe = try #require(controller.checkProbe())
-    try await waitUntil { probe.layout(); return probe.marker(SettingsModel.siteClearButtonMarker) != nil }
-    let button = try #require(probe.marker(SettingsModel.siteClearButtonMarker))
     let pixels = try mockFixPixels(in: window, rect: button)
     #expect(pixels.contains(where: isRed), "Clear…'s label is red, not the label colour")
 }
@@ -221,6 +224,8 @@ func theSpacesRowsPutCountsAndKeycapsInTrailingColumnsOnATile() async throws {
 private final class MockFixSiteHost: SiteSettingsHost {
     var exceptions: [SiteException]
     init(exceptions: [SiteException]) { self.exceptions = exceptions }
+    var translationRules: [TranslationSiteRule] = []
+    func translationSiteRules() -> [TranslationSiteRule] { translationRules }
     func siteExceptions() -> [SiteException] { exceptions }
     func setSiteException(profile: String, origin: String, kind: String,
                           setting: SiteState.PermissionSetting?) -> Bool { true }

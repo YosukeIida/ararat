@@ -17,6 +17,13 @@ fn local_state_names_profiles_without_changing_space_ownership() {
     assert_eq!(workspace.profile_display_name("Profile 3"), "Profile 3");
     assert_eq!(workspace.profile_display_name("Profile 4"), "Profile 4");
     assert_eq!(workspace.spaces[1].profile, Profile::Named("Profile 1".into()));
+    let mut registered = workspace.clone();
+    registered.register_profile_bindings(workspace.profile_names.keys().cloned().collect(), false).unwrap();
+    let mut incoming = workspace.clone();
+    ararat_core::import::bind_imported_items(&registered, &mut incoming);
+    assert_eq!(incoming.items["tab-spec"].profile_id, registered.logical_profile_id("Default"));
+    assert_eq!(incoming.items["pin-home"].profile_id, registered.logical_profile_id("Profile 1"));
+    assert!(incoming.unresolved_profile_items().is_empty());
 
     for local_state in [None, Some("invalid"), Some(r#"{"profile":[]} "#)] {
         let (workspace, _) = arc_sidebar(FIXTURE, None, None, None, None, local_state).unwrap();

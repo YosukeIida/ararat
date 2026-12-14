@@ -15,7 +15,10 @@ files = [
 tracked = set(files)
 errors = []
 
-UNTRANSLATED = re.compile(r"docs/HANDOVER\.md|docs/reviews/.*-codex\.md")
+UNTRANSLATED = re.compile(
+    r"docs/HANDOVER\.md|docs/reviews/.*-codex\.md"
+    r"|\.specify/.*|\.(agents|claude)/skills/speckit-[^/]+/.*|backlog/.*"
+)
 for name in files:
     if name.endswith(".md") and not name.endswith(".ja.md") and not UNTRANSLATED.fullmatch(name):
         if name[:-3] + ".ja.md" not in tracked:
@@ -47,6 +50,7 @@ for name in files:
 LAYER_INCLUDE = re.compile(r'^\+\s*#\s*(?:include|import)\s+"(ararat/[^"]+)"')
 PUBLIC_HEADERS = {
     "ararat/core/ararat_hooks.h",
+    "ararat/core/ararat_profile_access.h",
     "ararat/core/ararat_update_hooks.h",
     "ararat/core/public/AraratEngine.h",
 }
@@ -60,10 +64,15 @@ for name in files:
         if header and header.group(1) not in PUBLIC_HEADERS:
             errors.append(f"{name}:{number}: {header.group(1)} is not a public Ararat hook or API header")
 
+DEV_TOOL_LICENSES = {
+    f"third_party/{project}/{file}"
+    for project in ("spec-kit", "spec-kit-preset-design-diagrams", "spec-kit-screen-flow")
+    for file in ("LICENSE", "NOTICE")
+}
 bundler = root / "macos/scripts/bundle-app.sh"
 bundled = bundler.read_text(encoding="utf-8") if bundler.is_file() else ""
 for name in files:
-    if name.startswith("third_party/") and f"/../{name}" not in bundled:
+    if name.startswith("third_party/") and name not in DEV_TOOL_LICENSES and f"/../{name}" not in bundled:
         errors.append(f"{name}: macos/scripts/bundle-app.sh does not copy it into the app")
 
 if errors:

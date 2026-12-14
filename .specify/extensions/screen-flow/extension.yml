@@ -1,0 +1,35 @@
+schema_version: "1.0"
+
+extension:
+  id: screen-flow
+  name: "Screen Flow Mock"
+  version: "0.4.0"
+  description: "Draws every screen state of a feature in the app's look as a tap-through mock with a flow map, in one HTML file; on request adds part sheets, a Figma-like layer inspector and tokens"
+  author: YosukeIida
+  repository: https://github.com/YosukeIida/spec-kit-screen-flow
+  license: MIT
+
+requires:
+  speckit_version: ">=1.4.0"
+
+provides:
+  commands:
+    - name: speckit.screen-flow.mock
+      file: commands/speckit.screen-flow.mock.md
+      description: "Draw the feature's screens and how they connect as mock/index.html; on request add parts, layers and tokens"
+
+hooks:
+  before_plan:
+    command: speckit.screen-flow.mock
+    optional: true
+    description: "Draw stage 1 from spec.md and list the screen questions the spec leaves open"
+  after_plan:
+    command: speckit.screen-flow.mock
+    optional: true
+    description: "Update the mock to the plan's decisions and states"
+
+tags:
+  - "ui"
+  - "mock"
+  - "prototype"
+  - "screens"

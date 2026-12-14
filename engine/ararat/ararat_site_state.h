@@ -5,6 +5,8 @@
 
 namespace content { class WebContents; }
 
+bool AraratTranslationSuppressed(content::WebContents* contents);
+
 @interface ARSiteState : NSObject
 - (instancetype)initWithChanged:(void (^)(void))changed;
 - (void)setContents:(content::WebContents*)contents;

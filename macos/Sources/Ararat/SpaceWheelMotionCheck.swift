@@ -4,7 +4,8 @@ import AraratKit
 
 @MainActor
 final class SpaceWheelMotionCheck {
-    static let enabled = CommandLine.arguments.contains("--ararat-trace-space-scroll")
+    static let tracesScroll = CommandLine.arguments.contains("--ararat-trace-space-scroll")
+    static let enabled = tracesScroll
         || CommandLine.arguments.contains("--ararat-screen=space-wheel-motion")
 
     struct Failure: Error, CustomStringConvertible {
@@ -198,6 +199,8 @@ extension Runtime {
     }
 
     func spaceWheelMotionTick() {
+        let work = SpaceWheelWork()
+        defer { work?.end("check-tick") }
         guard let sidebar else { return }
         if let check = spaceWheelMotionCheck {
             guard check.done, !check.finishing else { return }
@@ -221,6 +224,17 @@ extension Runtime {
                 })
                 var values = result.values
                 values["samples"] = counts
+                if let window = host?.window(), window.windowNumber > 0 {
+                    let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(window.windowNumber)) as? [[String: Any]]
+                    values["window_title"] = [
+                        "number": window.windowNumber,
+                        "native": window.title,
+                        "server": info?.first?[kCGWindowName as String] ?? NSNull(),
+                        "menu": NSApp.windowsMenu?.items.filter { $0.target === window }.map(\.title) as Any? ?? NSNull(),
+                        "space": snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.title as Any? ?? NSNull(),
+                        "empty": snapshot.selectedId == nil
+                    ] as [String: Any]
+                }
                 finishBrowserCheck(ok: result.ok, values: values)
             }
             return
@@ -274,6 +288,8 @@ extension Runtime {
                 let start = ProcessInfo.processInfo.systemUptime + 0.2
                 for input in inputs {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2 + input.time - first.time) { [weak sidebar, weak check] in
+                        let work = SpaceWheelWork()
+                        defer { work?.end("replay") }
                         guard let sidebar, let check else { return }
                         let now = ProcessInfo.processInfo.systemUptime
                         guard let event = input.event(at: start + input.time - first.time) else { check.failed = true; return }
@@ -285,6 +301,7 @@ extension Runtime {
                             check.switches.append(.init(time: received, source: source, target: sidebar.spaceShown, pitch: Int(sidebar.bounds.width)))
                         }
                         check.sent += 1
+                        if SpaceWheelMotionCheck.tracesScroll { sidebar.traceSpaceWheelMotion("replay-end") }
                     }
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2 + last.time - first.time) { [weak check] in check?.done = true }

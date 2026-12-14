@@ -10,15 +10,45 @@ private final class ToastView: NSView {
 }
 
 @MainActor
+public enum ToastPresentation {
+    public static let linkCopied = "Link copied"
+    public static let height: CGFloat = 40
+    private static let linkIconSize: CGFloat = 14
+    private static let linkIconGap: CGFloat = 8
+    public static let linkIconSpace = linkIconSize + linkIconGap
+
+    public static func addLinkIcon(to toast: NSView, beside label: NSTextField) -> NSImageView {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: linkIconSize, weight: .regular))
+        icon.contentTintColor = .white
+        icon.setAccessibilityHidden(true)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        toast.addSubview(icon)
+        NSLayoutConstraint.activate([
+            icon.trailingAnchor.constraint(equalTo: label.leadingAnchor, constant: -linkIconGap),
+            icon.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: linkIconSize),
+            icon.heightAnchor.constraint(equalToConstant: linkIconSize),
+        ])
+        return icon
+    }
+
+    public static func announce(_ message: String, from toast: NSView, checking: ((String) -> Void)?) {
+        checking?(message)
+        NSAccessibility.post(element: toast, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
+}
+
+@MainActor
 public final class SidebarContainerView: NSView {
     private let sidebar: SidebarView
     private let page: NSView
     private let emptyPageHints = EmptyPageHints()
     private let toast = ToastView()
-    private let toastLabel = NSTextField(labelWithString: "Link copied")
-    let toastIcon = NSImageView()
-    private static let toastIconSize: CGFloat = 14
-    private static let toastIconGap: CGFloat = 8
+    private let toastLabel = NSTextField(labelWithString: ToastPresentation.linkCopied)
+    private(set) lazy var toastIcon = ToastPresentation.addLinkIcon(to: toast, beside: toastLabel)
     private let toastUndo = NSButton(title: "Undo", target: nil, action: nil)
     private var toastAction: (() -> Void)?
     private var toastLabelLeading: NSLayoutConstraint!
@@ -156,15 +186,15 @@ public final class SidebarContainerView: NSView {
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var applicationActive: () -> Bool = { NSApp.isActive }
     var windowKey: (() -> Bool)?
-    var windowMain: (() -> Bool)?
     var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
 
-    public func lookCheckRendering(reduced: Bool) -> (vibrancy: Bool, glass: Bool, grain: Float, alpha: CGFloat, color: NSColor?) {
-        panel.setCheckReduceTransparency(reduced)
+    public func lookCheckRendering(reduced: Bool? = nil) -> (vibrancy: Bool, glass: Bool, grain: Float, alpha: CGFloat, color: NSColor?) {
+        if let reduced { panel.setCheckReduceTransparency(reduced) }
         let glass: Bool
         if #available(macOS 26, *) { glass = panel.subviews.contains { $0 is NSGlassEffectView && !$0.isHidden } }
         else { glass = false }
-        return (!panel.vibrancy.isHidden, glass, panel.grain.opacity, panel.gradient.backgroundColor?.alpha ?? -1, panel.checkDrawnColor)
+        return (!panel.vibrancy.isHidden && panel.vibrancy.state == .active, glass, panel.grain.opacity,
+                panel.gradient.backgroundColor?.alpha ?? -1, panel.checkDrawnColor)
     }
 
     // U25d: the half of the page a dragged row is over, in this view's coordinates. Only the
@@ -207,9 +237,6 @@ public final class SidebarContainerView: NSView {
         return page.convert(page.bounds, to: nil)
     }
     public var spaceTintVisible: Bool { !panel.coating.isHidden }
-    public var inactiveSidebarFlatForCheck: Bool {
-        panel.vibrancy.isHidden && panel.gradient.colors == nil && panel.gradient.backgroundColor?.alpha == 1 && panel.grain.opacity == 0
-    }
     /// The look the sidebar is previewing while an editor drags, for the look check.
     public var lookPreviewForCheck: Look? { sidebar.lookPreviewForCheck }
     /// The sidebar panel's rect in screen coordinates, for the grain check's capture band.
@@ -295,22 +322,12 @@ public final class SidebarContainerView: NSView {
         toastLabel.textColor = .white
         toastLabel.translatesAutoresizingMaskIntoConstraints = false
         toast.addSubview(toastLabel)
-        toastIcon.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: Self.toastIconSize, weight: .regular))
-        toastIcon.contentTintColor = .white
-        toastIcon.setAccessibilityHidden(true)
         toastIcon.isHidden = true
-        toastIcon.translatesAutoresizingMaskIntoConstraints = false
-        toast.addSubview(toastIcon)
         toastLabelLeading = toastLabel.leadingAnchor.constraint(equalTo: toast.leadingAnchor, constant: 16)
         toastLabelCenter = toastLabel.centerXAnchor.constraint(equalTo: toast.centerXAnchor)
         NSLayoutConstraint.activate([
             toastLabelCenter,
             toastLabel.centerYAnchor.constraint(equalTo: toast.centerYAnchor),
-            toastIcon.trailingAnchor.constraint(equalTo: toastLabel.leadingAnchor, constant: -Self.toastIconGap),
-            toastIcon.centerYAnchor.constraint(equalTo: toastLabel.centerYAnchor),
-            toastIcon.widthAnchor.constraint(equalToConstant: Self.toastIconSize),
-            toastIcon.heightAnchor.constraint(equalToConstant: Self.toastIconSize),
         ])
         toastUndo.translatesAutoresizingMaskIntoConstraints = false
         toastUndo.bezelStyle = .inline
@@ -416,14 +433,7 @@ public final class SidebarContainerView: NSView {
     }
 
     override public func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        if !isHiddenOrHasHiddenAncestor, bounds.contains(local), let window {
-            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                guard let button = window.standardWindowButton(type), button.window === window,
-                      !button.isHiddenOrHasHiddenAncestor else { continue }
-                if convert(button.bounds, from: button).contains(local) { return button }
-            }
-        }
+        if let button = WindowChrome.button(at: point, in: self) { return button }
         guard let hit = super.hitTest(point) else { return nil }
         // P4: the traffic lights' own row, the frame around the page card and a private
         // window's black backdrop behind the card are the window's title bar, so a press in
@@ -483,6 +493,8 @@ public final class SidebarContainerView: NSView {
     }
 
     public func selectionChanged() {
+        let work = SpaceWheelWork()
+        defer { work?.end("selection") }
         state.hasSelection = sidebar.selectedRowID != nil && !sidebar.createSpaceOpen
         updateEmptyPage()
         processPointer()
@@ -506,7 +518,7 @@ public final class SidebarContainerView: NSView {
     }
 
     public func showLinkCopied() {
-        showToast("Link copied", seconds: 2, action: nil, showsLinkIcon: true)
+        showToast(ToastPresentation.linkCopied, seconds: 2, action: nil, showsLinkIcon: true)
     }
 
     /// U26e pass 4: the same host for one more message ("Screenshot copied"), without Undo.
@@ -548,7 +560,7 @@ public final class SidebarContainerView: NSView {
         toastAction = action
         toastLabel.stringValue = message
         toastIcon.isHidden = !showsLinkIcon
-        toastLabelCenter.constant = showsLinkIcon ? (Self.toastIconSize + Self.toastIconGap) / 2 : 0
+        toastLabelCenter.constant = showsLinkIcon ? ToastPresentation.linkIconSpace / 2 : 0
         toastUndo.isHidden = action == nil
         NSLayoutConstraint.deactivate(toastUndoConstraints)
         toastLabelCenter.isActive = action == nil
@@ -568,9 +580,8 @@ public final class SidebarContainerView: NSView {
                 toast.animator().alphaValue = 1
             }
         }
-        let announcement = action == nil ? message : "Tabs cleared. Undo available."
-        checkToastAnnouncement?(announcement)
-        NSAccessibility.post(element: toast, notification: .announcementRequested, userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        let announcement = action == nil ? message : "\(message). Undo available."
+        ToastPresentation.announce(announcement, from: toast, checking: checkToastAnnouncement)
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, self.toastGeneration == generation else { return }
             self.toastAction = nil
@@ -592,12 +603,15 @@ public final class SidebarContainerView: NSView {
         // on the 8 pt grid, with the Undo button's extra room when it is shown.
         let text = toastLabel.fittingSize.width
         let minimum: CGFloat = toastUndo.isHidden ? 144 : 200
-        let extra: CGFloat = toastUndo.isHidden ? 32 + (toastIcon.isHidden ? 0 : Self.toastIconSize + Self.toastIconGap) : 88
+        let extra: CGFloat = toastUndo.isHidden ? 32 + (toastIcon.isHidden ? 0 : ToastPresentation.linkIconSpace) : 88
         let width = max(minimum, ceil((text + extra) / 8) * 8)
-        toast.frame = NSRect(x: page.frame.midX - width / 2, y: page.frame.maxY - 56, width: width, height: 40)
+        toast.frame = NSRect(x: page.frame.midX - width / 2, y: page.frame.maxY - ToastPresentation.height - 16,
+                            width: width, height: ToastPresentation.height)
     }
 
     override public func layout() {
+        let work = SpaceWheelWork()
+        defer { work?.end("container-layout") }
         super.layout()
         privateBackdrop.frame = bounds
         if pageFullscreen {
@@ -619,7 +633,7 @@ public final class SidebarContainerView: NSView {
         let inset: CGFloat = docked ? 0 : SidebarMetrics.floatingInset
         let panelFrame = NSRect(x: x, y: inset, width: width, height: max(0, bounds.height - inset * 2))
         panel.frame = panel.superview?.convert(panelFrame, from: self) ?? panelFrame
-        windowButtons?.frame.origin = NSPoint(x: 12.5, y: panel.bounds.height - 30.5)
+        windowButtons?.frame.origin = NSPoint(x: WindowChrome.leading, y: panel.bounds.height - 30.5)
         header.frame = NSRect(x: 0, y: panel.bounds.height - 36, width: width, height: 24)
         let pageX: CGFloat = docked ? width : SidebarMetrics.cardInset
         page.frame = NSRect(x: pageX, y: SidebarMetrics.cardInset,
@@ -830,8 +844,7 @@ public final class SidebarContainerView: NSView {
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: nil)
         }
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification,
-                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didMoveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(contextChanged), name: name, object: window)
         }
         for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
@@ -869,7 +882,6 @@ public final class SidebarContainerView: NSView {
 
     @objc private func contextChanged() {
         let active = applicationActive()
-        panel.inactive = !(windowMain?() ?? (window?.isMainWindow == true)) || !active
         if !(windowKey?() ?? (window?.isKeyWindow == true)) || !active {
             shortcutKeys.removeAll()
             shortcutFlags = []

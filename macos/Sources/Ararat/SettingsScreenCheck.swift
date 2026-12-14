@@ -3,6 +3,22 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+@MainActor
+final class AboutCheckUpdater: SettingsUpdater {
+    let state: SettingsUpdateState
+    var automaticallyChecks: Bool? = true
+    var canCheck: Bool {
+        switch state {
+        case .notChecked, .upToDate, .available, .failed, .noCompatibleUpdate: true
+        case .unavailable, .checking, .downloading, .ready: false
+        }
+    }
+
+    init(_ state: SettingsUpdateState) { self.state = state }
+    func checkNow() {}
+    func restartToUpdate() {}
+}
+
 // U27a's settings screen checks: `--ararat-screen=settings-<pane>` opens the settings window on
 // that pane and reads it through marker views and the model (the VM's accessibility tree is empty
 // in process, as `SidebarChecks.swift` and `SiteControlsCheck.swift` say). One launch per pane
@@ -61,7 +77,7 @@ final class SettingsScreenCheck {
             case .frame: ["cards", "header_fade", "search_replaces_rail", "grouping", "no_results"]
             case .search: ["first_selected", "arrow_moves", "return_opens", "hit_look", "hit_scrolled", "highlight_stays"]
             case .tabs, .about: ["rows"]
-            case .passwords: ["fake_auth", "fixtures", "locked", "search", "detail", "discard_password_edit"]
+            case .passwords: ["fake_auth", "fixtures", "locked", "search", "detail", "discard_password_edit", "header_fade", "discard_prompt", "keep_editing", "filtered_back"]
             case .passwordsRealAuth:
                 ["fake_auth_off", "touch_id_hook_off", "fixtures", "fill_switch_hidden", "system_prompt_shown",
                  "cancel_keeps_locked", "password_unlocks"]
@@ -80,7 +96,8 @@ final class SettingsScreenCheck {
                                  "open_in_write_reopen", "open_in_bar", "close_after_keeps", "remember_off_frame"]
             case .websites: ["rows", "defaults_write", "defaults_reopen", "notification_denied", "camera_prompt",
                              "popover_exception", "pane_site_row", "all_site_settings", "site_page_rows",
-                             "clear_site_data", "other_origin_kept", "reset_removes"]
+                             "clear_cancel_default", "clear_cancel_keeps_data", "clear_site_data",
+                             "other_origin_kept", "reset_removes"]
             case .general: ["rows", "make_default_called", "startup_write", "startup_reopen",
                             "folder_choose_writes_pref", "ask_where_writes_pref",
                             "folder_clear_restores_default"]
@@ -111,6 +128,34 @@ final class SettingsScreenCheck {
 
     var mode: Mode = .frame
     var phase = 0
+
+    private static let aboutStates: [(name: String, state: SettingsUpdateState)] = [
+        ("notChecked", .notChecked),
+        ("checking", .checking),
+        ("upToDate", .upToDate(.now)),
+        ("available", .available("1.2")),
+        ("downloading", .downloading("1.2", 0.45)),
+        ("downloading-unknown", .downloading("1.2", nil)),
+        ("ready", .ready("1.2")),
+        ("failed", .failed("The Internet connection appears to be offline.")),
+        ("noCompatibleUpdate", .noCompatibleUpdate("Requires a newer version of macOS.")),
+    ]
+    private var aboutIndex = 0
+    private var originalUpdater: (any SettingsUpdater)?
+
+    func captureAbout(_ probe: SettingsCheckProbe, capture: (String) -> Bool) -> Bool? {
+        if aboutIndex == 0 { originalUpdater = probe.aboutUpdater }
+        let name = aboutIndex == 0 ? "about" : "about-" + Self.aboutStates[aboutIndex - 1].name
+        let captured = capture(name)
+        guard captured, aboutIndex < Self.aboutStates.count else {
+            probe.aboutUpdater = originalUpdater
+            return captured
+        }
+        probe.aboutUpdater = AboutCheckUpdater(Self.aboutStates[aboutIndex].state)
+        aboutIndex += 1
+        return nil
+    }
+
     var adjacentSpaceKeyIndex = 0
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -120,13 +165,14 @@ final class SettingsScreenCheck {
     var passwordsAuthPrompt: PasswordsAuthPrompt.Result?
     var airTrafficMenuObserver: NSObjectProtocol?
     var airTrafficMenuTraceObserver: NSObjectProtocol?
-    var airTrafficRowMenuEndObserver: NSObjectProtocol?
+    var airTrafficMenuEndObserver: NSObjectProtocol?
+    weak var airTrafficTrackedMenu: NSMenu?
     var airTrafficRowMenuTracking: Bool?
 
     deinit {
         if let airTrafficMenuObserver { NotificationCenter.default.removeObserver(airTrafficMenuObserver) }
         if let airTrafficMenuTraceObserver { NotificationCenter.default.removeObserver(airTrafficMenuTraceObserver) }
-        if let airTrafficRowMenuEndObserver { NotificationCenter.default.removeObserver(airTrafficRowMenuEndObserver) }
+        if let airTrafficMenuEndObserver { NotificationCenter.default.removeObserver(airTrafficMenuEndObserver) }
     }
     // A screenshot spins the run loop, so a tick that re-enters while one is in flight would
     // read a half-updated phase.
@@ -379,11 +425,13 @@ extension Runtime {
                 FileHandle.standardError.write(Data("ararat-trace: \(mode.rawValue) wait phase \(check.phase): \(text)\n".utf8))
             }
         }
-        func capture(_ name: String) -> Bool {
+        func capture(_ name: String) -> Bool { captureImage(name, false) }
+        func captureImage(_ name: String, _ includeOverlays: Bool, overlay: NSWindow? = nil) -> Bool {
             trace("capture \(name)")
             check.capturing = true
             let path = (root ?? self).settings?.window.flatMap { window in
-                promptScreenScreenshot(window, name: "\(mode.rawValue)-\(name)", withoutShadow: true)
+                promptScreenScreenshot(window, name: "\(mode.rawValue)-\(name)", withoutShadow: true,
+                                       includeOverlays: includeOverlays, overlay: overlay)
             }
             check.capturing = false
             if let path { check.images[name] = path }
@@ -512,13 +560,15 @@ extension Runtime {
 
         switch mode {
         case .airTraffic:
-            settingsAirTrafficTick(probe, check: check, note: note, step: step, end: end, finish: finish, capture: capture)
+            settingsAirTrafficTick(probe, check: check, note: note, step: step, end: end, finish: finish,
+                                   capture: { captureImage($0, $1) })
         case .frame:
             settingsFrameTick(probe, check: check, note: note, trace: trace, step: step, end: end, finish: finish, capture: capture, near: near)
         case .search:
             settingsSearchTick(probe, check: check, note: note, trace: trace, step: step, end: end, finish: finish, capture: capture, near: near)
         case .passwords:
-            settingsPasswordsTick(probe, check: check, note: note, step: step, end: end, finish: finish, capture: capture)
+            settingsPasswordsTick(probe, check: check, note: note, step: step, end: end, finish: finish,
+                                  capture: { captureImage($0, $0 == "discard", overlay: owner.settings?.window?.attachedSheet) })
         case .passwordsTouchID:
             passwordsTouchID.tick(self, probe: probe, check: check, note: note, step: step,
                                   end: end, finish: finish, capture: capture)
@@ -547,7 +597,9 @@ extension Runtime {
             }
             if mode == .websites {
                 settingsWebsitesTick(probe, check: check, note: note, trace: trace, step: step,
-                                     end: end, finish: finish, capture: capture)
+                                     end: end, finish: finish,
+                                     capture: capture,
+                                     captureConfirmation: { captureImage("site-clear-confirmation", true, overlay: $0) })
                 return
             }
             if mode == .privacy {
@@ -781,9 +833,6 @@ extension Runtime {
                 if check.conditions["rows"] != true {
                     check.report("rows", rows.allSatisfy { $0.frame.height >= 54 })
                 }
-                // p4checks: record a key in Settings, then press it in the browser window. The
-                // record button is pressed through the UI: the window's AX tree first, else a
-                // real click on the row's record face; the direct model call is the last resort.
                 check.shortcutKeyBefore = probe.shortcutKey("toggle_sidebar")
                 check.shortcutSidebarBefore = (root ?? self).container?.sidebarState ?? ""
                 check.panePhaseStart = browserCheckAttempts
@@ -791,15 +840,12 @@ extension Runtime {
                 check.details["shortcut_press"] = ["pressed": press.pressed, "way": press.way]
                 if !press.tree.isEmpty { check.details["shortcut_ax_tree"] = press.tree }
                 if let click = press.tree.last, click.hasPrefix("click ") { trace(click) }
-                if press.pressed {
-                    trace("record button UI attempt through \(press.way) for toggle_sidebar (before \(check.shortcutKeyBefore.map { "\($0.key)" } ?? "nil"))")
-                } else {
-                    check.report("record_button_pressed", false)
-                    check.details["shortcut_press_fallback"] = true
-                    check.details["shortcut_press_fallback_reason"] = "no_ui_path"
-                    trace("neither the AX tree nor a click reached the record button; calling the model")
-                    probe.beginShortcutRecording("toggle_sidebar")
+                guard press.pressed else {
+                    trace("neither the AX tree nor a click reached the record button")
+                    end("record_button_pressed", false)
+                    return
                 }
+                trace("record button UI attempt through \(press.way) for toggle_sidebar (before \(check.shortcutKeyBefore.map { "\($0.key)" } ?? "nil"))")
                 step(20)
                 return
             case .spaces:
@@ -838,7 +884,12 @@ extension Runtime {
                 guard markers.allSatisfy({ probe.marker($0) != nil }) else {
                     note("rows missing: \(markers.filter { probe.marker($0) == nil })"); return
                 }
-                check.report("rows", true)
+                if mode != .about || check.conditions["rows"] == nil { check.report("rows", true) }
+                if mode == .about {
+                    guard let ok = check.captureAbout(probe, capture: capture) else { return }
+                    if ok { finish() } else { end("capture", false) }
+                    return
+                }
             case .toolbar:
                 // p4checks: the pair's own 76 × 36 and the title in its own item; exactly one
                 // capsule is drawn (the system's glass on macOS 26, ours before it). The images
@@ -864,7 +915,7 @@ extension Runtime {
             case .frame, .search, .appearance, .littleWindow, .websites, .passwords, .passwordsRealAuth, .passwordsTouchID, .general, .privacy, .extensions:
                 return
             }
-            guard capture(mode == .about ? "about" : mode.rawValue) else { end("capture", false); return }
+            guard capture(mode.rawValue) else { end("capture", false); return }
             finish()
         case 3:
             guard let id = probe.spaceIDs.first, probe.pageID == "space-\(id)" else {
@@ -898,29 +949,24 @@ extension Runtime {
                 return
             }
             guard mode == .shortcuts else { finish(); return }
-            if check.details["shortcut_press_fallback"] == nil,
-               check.conditions["record_button_pressed"] == nil,
-               probe.shortcutRecordingCommand == "toggle_sidebar" {
-                check.report("record_button_pressed", true)
+            let recording = probe.shortcutRecordingCommand
+            if check.conditions["record_button_pressed"] == nil {
+                if recording == "toggle_sidebar" {
+                    check.report("record_button_pressed", true)
+                } else if browserCheckAttempts - check.panePhaseStart > 20 {
+                    trace("record button did not start toggle_sidebar recording: recording=\(recording ?? "nil")")
+                    end("record_button_pressed", false)
+                    return
+                }
             }
-            let ready = probe.shortcutRecordingCommand == "toggle_sidebar"
+            let ready = recording == "toggle_sidebar"
                 && probe.shortcutRecorderPresent && probe.shortcutRecorderIsFirstResponder
             guard ready else {
-                // shortcut: the UI press may start no recording; keep downstream checks running until the VM press path is fixed.
-                if probe.shortcutRecordingCommand == nil,
-                   browserCheckAttempts - check.panePhaseStart > 20,
-                   check.details["shortcut_press_fallback"] == nil {
-                    check.details["shortcut_press_fallback"] = true
-                    check.details["shortcut_press_fallback_reason"] = "no_recording_after_press"
-                    check.report("record_button_pressed", false)
-                    FileHandle.standardError.write(Data("ararat-trace: shortcuts the UI press did not start the recording; calling the model\n".utf8))
-                    probe.beginShortcutRecording("toggle_sidebar")
-                }
                 if browserCheckAttempts - check.panePhaseStart > 120 {
                     check.report("recorder_opened", false); finish()
                     return
                 }
-                note("the recorder is not ready: recording=\(probe.shortcutRecordingCommand ?? "nil") present=\(probe.shortcutRecorderPresent) first=\(probe.shortcutRecorderIsFirstResponder)")
+                note("the recorder is not ready: recording=\(recording ?? "nil") present=\(probe.shortcutRecorderPresent) first=\(probe.shortcutRecorderIsFirstResponder)")
                 return
             }
             check.report("recorder_opened", true)
@@ -1288,15 +1334,11 @@ extension Runtime {
         (host.tabs() as? [any ARTabAPI])?.last { $0.url.hasPrefix(prefix) }
     }
 
-    /// Phases 2 to 23 of `settings-websites`. The pane's rows and the core's record; the engine's
-    /// application of the record (a fixture page's `Notification.requestPermission()` resolves
-    /// denied); Camera back to Ask and the prompt sheet; a site exception through the popover; the
-    /// pane's row and summary; All Site Settings…; a site page's Reset; and Clear cookies and site
-    /// data proved with a cookie and a localStorage value on two origins (W1–W4).
     private func settingsWebsitesTick(_ probe: SettingsCheckProbe, check: SettingsScreenCheck,
                                       note: (String) -> Void, trace: (String) -> Void,
                                       step: (Int) -> Void, end: (String, Bool) -> Void,
-                                      finish: () -> Void, capture: (String) -> Bool) {
+                                      finish: () -> Void, capture: (String) -> Bool,
+                                      captureConfirmation: (NSWindow) -> Bool) {
         let owner = root ?? self
         if let ports = siteFixturePorts, check.websiteSecureBase.isEmpty {
             check.websiteSecureBase = "https://127.0.0.1:\(ports.secure)"
@@ -1333,7 +1375,7 @@ extension Runtime {
                 note("websites rows \(found.map { $0 != nil }) menus \(foundMenus.map { $0 != nil }) cards \(defaults != nil)/\(sites != nil) fixture \(siteFixturePorts != nil)")
                 return
             }
-            // The board's order, and the built-in values: Ask for five, Block for pop-ups, Allow
+            // The board's order, and the built-in values: Ask for six, Block for pop-ups, Allow
             // for sound. The empty card says no site has its own settings yet.
             let ordered = zip(found, found.dropFirst()).allSatisfy { first, second in
                 guard let first, let second else { return false }
@@ -1341,7 +1383,7 @@ extension Runtime {
             }
             let stored = probe.siteDefaults
             let values = SitePermissionKind.allCases.map { stored.value(for: $0) }
-            let expected: [SitePermissionValue] = [.ask, .ask, .ask, .ask, .block, .ask, .allow]
+            let expected: [SitePermissionValue] = [.ask, .ask, .ask, .ask, .block, .ask, .allow, .ask]
             let menusSized = foundMenus.allSatisfy { menu in
                 guard let menu else { return false }
                 return menu.width >= 64 && menu.height >= 16
@@ -1494,24 +1536,50 @@ extension Runtime {
                   secure.title == "storage:written", plain.title == "storage:written" else {
                 note("storage fixtures: records not written yet"); return
             }
-            trace("clearing cookies and site data")
+            trace("requesting confirmation to clear cookies and site data")
+            owner.settings?.window?.makeKeyAndOrderFront(nil)
             probe.clearSiteData(origin: check.websiteSecureOrigin, profile: check.websiteProfile) {
                 check.websiteClearFinished = true
             }
             step(17)
         case 17:
+            guard let window = owner.settings?.window, let sheet = window.attachedSheet, sheet.isVisible else {
+                note("waiting for the site data confirmation"); return
+            }
+            check.report("clear_cancel_default", sheet.defaultButtonCell?.title == "Cancel")
+            guard captureConfirmation(sheet) else { end("capture", false); return }
+            window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+            openTab("/websites?do=read&after=cancel")
+            step(18)
+        case 18:
+            guard let host, let tab = websiteTab(host, prefix: check.websiteSecureBase + "/websites?do=read&after=cancel"),
+                  !tab.isLoading, tab.title.hasPrefix("storage:"),
+                  owner.settings?.window?.attachedSheet == nil else { note("secure read-back after Cancel"); return }
+            check.report("clear_cancel_keeps_data", !check.websiteClearFinished && tab.title == "storage:value:cookie")
+            owner.settings?.window?.makeKeyAndOrderFront(nil)
+            probe.clearSiteData(origin: check.websiteSecureOrigin, profile: check.websiteProfile) {
+                check.websiteClearFinished = true
+            }
+            step(19)
+        case 19:
+            guard let window = owner.settings?.window, let sheet = window.attachedSheet, sheet.isVisible else {
+                note("waiting for the site data confirmation again"); return
+            }
+            window.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+            step(20)
+        case 20:
             guard check.websiteClearFinished else { note("clear still running"); return }
             check.websiteClearFinished = false
             trace("reading both origins back")
-            openTab("/websites?do=read")
-            step(18)
-        case 18:
-            guard let host, let tab = websiteTab(host, prefix: check.websiteSecureBase + "/websites?do=read"),
+            openTab("/websites?do=read&after=clear")
+            step(21)
+        case 21:
+            guard let host, let tab = websiteTab(host, prefix: check.websiteSecureBase + "/websites?do=read&after=clear"),
                   !tab.isLoading, tab.title.hasPrefix("storage:") else { note("secure read-back"); return }
             check.websiteReadSecure = tab.title
             openPlainTab("/websites?do=read")
-            step(19)
-        case 19:
+            step(22)
+        case 22:
             guard let host, let tab = websiteTab(host, prefix: check.websitePlainBase + "/websites?do=read"),
                   !tab.isLoading, tab.title.hasPrefix("storage:") else { note("plain read-back"); return }
             check.websiteReadPlain = tab.title
@@ -1521,12 +1589,12 @@ extension Runtime {
             check.report("other_origin_kept", tab.title == "storage:value:cookie")
             trace("resetting the site's permissions")
             probe.openWebsitesPane()
-            step(20)
-        case 20:
+            step(23)
+        case 23:
             guard probe.pageID == "websites" else { note("pane after the site page: \(probe.pageID)"); return }
             probe.resetSitePermissions(origin: check.websiteSecureOrigin, profile: check.websiteProfile)
-            step(21)
-        case 21:
+            step(24)
+        case 24:
             guard probe.siteRows.first(where: {
                 $0.origin == check.websiteSecureOrigin && $0.profile == check.websiteProfile
             }) == nil else {
@@ -1575,9 +1643,6 @@ extension SettingsScreenCheck {
 }
 
 extension Runtime {
-    /// Phases 4 to 11 of `settings-spaces` (U27c): with Natural the sidebar's wheel pages to
-    /// the next space; the pane then writes Reversed, the window closes and reopens on the card
-    /// with Reversed still chosen, and the same wheel pages the other way.
     private func settingsSpacesScrollTick(_ probe: SettingsCheckProbe, check: SettingsScreenCheck,
                                           note: (String) -> Void, trace: (String) -> Void,
                                           step: (Int) -> Void, end: (String, Bool) -> Void,
@@ -1665,6 +1730,16 @@ extension Runtime {
             let delta = shown - start
             trace("reversed wheel landed on \(shown) from \(start)")
             check.report("scroll_wheel_reversed", delta == -1 && check.naturalDelta == 1)
+            guard let window = owner.settings?.window, window.isVisible else { end("capture", false); return }
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+            trace("flushed settings drawing")
+            step(12)
+        case 12:
+            guard probe.isVisible, probe.pageID == "spaces", probe.spaceScrollDirection == .reversed else {
+                end("capture", false); return
+            }
             guard capture("spaces") else { end("capture", false); return }
             finish()
         default: break

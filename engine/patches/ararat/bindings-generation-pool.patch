@@ -1,0 +1,26 @@
+diff --git a/third_party/blink/renderer/bindings/BUILD.gn b/third_party/blink/renderer/bindings/BUILD.gn
+index 91b34f0..2e53ea1 100644
+--- a/third_party/blink/renderer/bindings/BUILD.gn
++++ b/third_party/blink/renderer/bindings/BUILD.gn
+@@ -133,6 +133,12 @@ action_with_pydeps("web_idl_database") {
+          ] + rebase_path(input_data_files, root_build_dir)
+ }
+ 
++if (current_toolchain == default_toolchain) {
++  pool("generate_bindings_pool") {
++    depth = 2
++  }
++}
++
+ template("generate_bindings") {
+   action_with_pydeps(target_name) {
+     script = "scripts/generate_bindings.py"
+@@ -143,6 +149,8 @@ template("generate_bindings") {
+ 
+     if (defined(invoker.pool)) {
+       pool = invoker.pool
++    } else {
++      pool = ":generate_bindings_pool($default_toolchain)"
+     }
+ 
+     web_idl_database_outputs = get_target_outputs(":web_idl_database")

@@ -1,0 +1,84 @@
+import { pathToFileURL } from "node:url";
+
+const script = "ararat-sync-staging";
+const eventLimit = 1000;
+
+export function summarize(events) {
+  const workerCpu = [];
+  const durableObjectCpu = [];
+  const sql = [];
+  for (const event of events) {
+    const runtime = event.$workers;
+    if (runtime?.scriptName !== script) continue;
+    if (runtime.eventType === "fetch" && Number.isFinite(runtime.cpuTimeMs)) {
+      const collection = runtime.executionModel === "durableObject" || runtime.durableObjectId
+        ? durableObjectCpu : workerCpu;
+      collection.push({ ms: runtime.cpuTimeMs, outcome: runtime.outcome });
+    }
+    const source = event.source;
+    const entry = source?.syncRelay ? source : source?.message;
+    if (entry?.syncRelay) {
+      const { syncRelay: operation, status, rowsRead, rowsWritten, sqliteBytes } = entry;
+      if (![status, rowsRead, rowsWritten, sqliteBytes].every(Number.isSafeInteger)) {
+        throw new Error("The relay emitted invalid SQL metrics");
+      }
+      sql.push({ operation, status, rowsRead, rowsWritten, sqliteBytes });
+    }
+  }
+  if (!workerCpu.length || !durableObjectCpu.length || !sql.length) {
+    throw new Error("Missing Worker CPU, DO CPU, or SQL samples. Check the staging window and log ingestion.");
+  }
+  return {
+    workerCpu,
+    durableObjectCpu,
+    sql,
+    maxWorkerCpuMs: Math.max(...workerCpu.map(sample => sample.ms)),
+    maxDurableObjectCpuMs: Math.max(...durableObjectCpu.map(sample => sample.ms)),
+    sqlitePeakBytes: Math.max(...sql.map(sample => sample.sqliteBytes)),
+    totalRowsRead: sql.reduce((sum, sample) => sum + sample.rowsRead, 0),
+    totalRowsWritten: sql.reduce((sum, sample) => sum + sample.rowsWritten, 0),
+  };
+}
+
+async function measure() {
+  const from = Number(process.argv[2]);
+  const to = Number(process.argv[3]);
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from <= 0 || to <= from) {
+    throw new Error("Usage: node scripts/measure.mjs <start-unix-ms> <end-unix-ms>");
+  }
+  const account = process.env.CLOUDFLARE_ACCOUNT_ID ?? "";
+  const token = process.env.CLOUDFLARE_API_TOKEN;
+  if (!/^[a-f0-9]{32}$/.test(account) || !token) {
+    throw new Error("Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in the shell");
+  }
+  const url = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/observability/telemetry/query`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      queryId: "ararat-sync-3a-measurement",
+      timeframe: { from, to },
+      view: "events",
+      limit: eventLimit,
+      parameters: {
+        filters: [{ key: "$workers.scriptName", operation: "eq", type: "string", value: script }],
+      },
+    }),
+  });
+  if (!response.ok) throw new Error(`Workers Observability returned HTTP ${response.status}`);
+  const payload = await response.json();
+  const page = payload.result?.events;
+  if (!payload.success || !Array.isArray(page?.events)) throw new Error("Workers Observability returned no events");
+  if (page.events.length >= eventLimit || page.count > page.events.length) {
+    throw new Error("Staging sample was truncated. Query a shorter interval.");
+  }
+  const data = summarize(page.events);
+  console.log(JSON.stringify({ from, to, ...data }, null, 2));
+  if (data.maxWorkerCpuMs >= 10 || data.workerCpu.some(sample => sample.outcome !== "ok")) {
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await measure();
+}

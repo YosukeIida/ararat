@@ -31,11 +31,11 @@ func defaultDestinationPressWaitsForTheRowMenusEndNotification() throws {
             step: { _ in Issue.record("advanced before a stored route") },
             end: { _, _ in Issue.record("ended before a stored route") },
             finish: { Issue.record("finished before a stored route") },
-            capture: { _ in Issue.record("captured before a stored route"); return false })
+            capture: { _, _ in Issue.record("captured before a stored route"); return false })
     }
     tick()
     let menu = NSMenu()
-    check.watchAirTrafficRowMenuEnd(menu)
+    check.watchAirTrafficMenuEnd(menu, row: true)
     tick()
     NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: NSMenu())
     tick()
@@ -46,8 +46,8 @@ func defaultDestinationPressWaitsForTheRowMenusEndNotification() throws {
     #expect(check.phase == 8 && check.airTrafficMenuObserver == nil)
 }
 
-@Test @MainActor
-func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover() throws {
+@Test(arguments: [false, true]) @MainActor
+func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover(screen: Bool) throws {
     _ = NSApplication.shared
     let runtime = Runtime(windowID: "space-name-check")
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -68,10 +68,21 @@ func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover() throws {
     let check = SidebarCheck()
     check.phase = 61
     var steps: [Int] = []
+    var now = 10.0
+    var images: [String] = []
     func tick() {
-        runtime.spaceNameTickPhase(screen: false, check: check, note: { _ in }, trace: { _ in },
+        runtime.spaceNameTickPhase(screen: screen, check: check, now: { now }, note: { _ in }, trace: { _ in },
             step: { check.phase = $0; steps.append($0) }, finish: { Issue.record("finished before create") },
-            capture: { _ in true }, click: { _, _ in false },
+            capture: { name in
+                #expect(sidebar.createSpaceOpen && sidebar.checkCreateSpace.name.isEmpty)
+                images.append(name)
+                if name == "create-page-100ms" {
+                    check.reentrantTicks += 2
+                    now += 0.125
+                    return false
+                }
+                return true
+            }, click: { _, _ in false },
             row: { runtime.sidebarCheckRow(snapshot.spaces.first, $0) })
     }
     tick()
@@ -80,13 +91,38 @@ func spaceNameCheckCanWaitForSelectionAfterClosingTheLookPopover() throws {
     container.selectionChanged()
     tick()
     #expect(steps == [7] && sidebar.createSpaceOpen)
+    #expect(images == (screen ? ["create-page"] : []))
     #expect(check.selectionReady && runtime.sharedLookProbe == nil)
     tick()
     #expect(check.conditions["create_page_selection"] == true)
+    if screen {
+        now = 10.09
+        tick()
+        #expect(images == ["create-page"])
+        now = 10.125
+        tick()
+        now = 10.5
+        tick()
+        now = 11.99
+        tick()
+        #expect(images == ["create-page", "create-page-100ms", "create-page-500ms"])
+        #expect(sidebar.checkCreateSpace.name.isEmpty)
+        now = 12
+        tick()
+        #expect(images.last == "create-page-2000ms" && images.count == 4)
+        let samples = try #require(check.details["create_page_samples"] as? [[String: Any]])
+        #expect(samples.compactMap { $0["start_s"] as? Double } == [0, 0.125, 0.5, 2])
+        #expect(samples.compactMap { $0["end_s"] as? Double } == [0, 0.25, 0.5, 2])
+        #expect(samples.compactMap { $0["reentrant_ticks"] as? Int } == [0, 2, 0, 0])
+        #expect(samples.compactMap { $0["ok"] as? Bool } == [true, false, true, true])
+    } else {
+        #expect(images.isEmpty)
+    }
+    #expect(sidebar.checkCreateSpace.name == "Research")
 }
 
 @Test @MainActor
-func shortcutFallbackCannotPassWithOnlyDownstreamConditions() {
+func shortcutCheckRequiresRecordButtonPress() {
     var conditions = Dictionary(uniqueKeysWithValues: SettingsScreenCheck.conditionNames(.shortcuts).map { ($0, true) })
     for pressed in [nil, false, true] as [Bool?] {
         conditions["record_button_pressed"] = pressed
@@ -137,8 +173,8 @@ func aSettingsScreenArgumentReachesItsModeAndBackThroughTheCheckMode() {
         "unresolved_keeps_locked", "cancel_keeps_locked", "success_unlocks", "fill_fixture",
         "fill_refusal", "fill_success", "capture",
     ])
-    #expect(SettingsScreenCheck.conditionNames(.passwords).suffix(7) == [
-        "fake_auth", "fixtures", "locked", "search", "detail", "discard_password_edit", "capture",
+    #expect(SettingsScreenCheck.conditionNames(.passwords).suffix(11) == [
+        "fake_auth", "fixtures", "locked", "search", "detail", "discard_password_edit", "header_fade", "discard_prompt", "keep_editing", "filtered_back", "capture",
     ])
     #expect(SettingsScreenCheck.Mode.about.paneID == "about")
     #expect(SettingsScreenCheck.conditionNames(.about).suffix(2) == ["rows", "capture"])
@@ -174,10 +210,14 @@ func systemPasswordSubmissionMapsToFailedOrUnverified() {
     let required = SettingsScreenCheck.conditionNames(mode).filter { $0 != "password_unlocks" }
     let passed = Dictionary(uniqueKeysWithValues: required.map { ($0, true) })
 
+    var accepted = PasswordsAuthPrompt.Result()
+    let closed = accepted.recordSubmission(.submitted, waitForClose: { true })
+    #expect(closed && accepted.actionError == nil && accepted.inputRefusal == nil)
+
     var rejected = PasswordsAuthPrompt.Result()
     let closedAfterSubmission = rejected.recordSubmission(.submitted, waitForClose: { false })
     #expect(!closedAfterSubmission)
-    #expect(rejected.actionError?.contains("stayed open after AXPress") == true)
+    #expect(rejected.actionError?.contains("stayed open after submission") == true)
     #expect(rejected.inputRefusal == nil)
     var conditions = passed
     conditions["password_unlocks"] = false
@@ -247,4 +287,48 @@ func searchSuggestionsSettingsReadAndWriteWithoutABrowserWindowHost() throws {
 
     runtime.openSettings(searchSuggestions: engine)
     #expect(!probe.searchSuggestionsEnabled)
+}
+
+@Test(arguments: [nil, "about", "about-downloading"] as [String?])
+@MainActor
+func aboutCapturesRestoreTheUpdater(failure: String?) throws {
+    _ = NSApplication.shared
+    let adapter = WorkspaceAdapter(windowID: "about")
+    let model = SettingsModel(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: []),
+                              adapter: adapter, publish: { _ in }, resetWidth: {},
+                              keyBindings: KeyBindingsModel(adapter: adapter), airTraffic: AirTrafficModel(adapter: adapter))
+    let settings = SettingsWindowController(model: model, orderWindowFront: { _ in })
+    defer { settings.window?.contentViewController = nil }
+    let probe = try #require(settings.checkProbe())
+    let original = failure == nil ? nil : AboutCheckUpdater(.unavailable)
+    model.aboutUpdater = original
+    let check = SettingsScreenCheck()
+    var names: [String] = []
+    var result: Bool?
+    for _ in 0..<10 where result == nil {
+        result = check.captureAbout(probe) { name in
+            names.append(name)
+            let updater = model.aboutUpdater
+            if name == "about" { #expect(updater === original) }
+            else { #expect(updater?.automaticallyChecks == true) }
+            switch name {
+            case "about-downloading": #expect(updater?.state == .downloading("1.2", 0.45))
+            case "about-downloading-unknown": #expect(updater?.state == .downloading("1.2", nil))
+            case "about-ready": #expect(updater?.canCheck == false)
+            case "about-failed": #expect(updater?.canCheck == true)
+            default: break
+            }
+            return name != failure
+        }
+    }
+    let expected = ["about", "about-notChecked", "about-checking", "about-upToDate", "about-available",
+                    "about-downloading", "about-downloading-unknown", "about-ready", "about-failed", "about-noCompatibleUpdate"]
+    if let failure {
+        let last = try #require(expected.firstIndex(of: failure))
+        #expect(names == Array(expected[...last]))
+    } else {
+        #expect(names == expected)
+    }
+    #expect(result == (failure == nil))
+    #expect(model.aboutUpdater === original)
 }

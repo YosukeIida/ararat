@@ -81,6 +81,104 @@ private func faviconRow(_ id: String = "item", _ url: String = "https://example.
 
 @Suite @MainActor
 struct SidebarFaviconCacheTests {
+    @Test func todayMenuIncludesTheLastActionAndChecksItsAvailability() {
+        let items = ["Copy Link", "Share", "Rename…", "Duplicate", "Add Split View", "Move to",
+                     "Archive Tab", "Archive Tabs Below"]
+        #expect(SidebarCheck.todayMenu(items, belowEnabled: true, hasRowsBelow: true))
+        #expect(SidebarCheck.todayMenu(items, belowEnabled: false, hasRowsBelow: false))
+        #expect(!SidebarCheck.todayMenu(items, belowEnabled: false, hasRowsBelow: true))
+        #expect(!SidebarCheck.todayMenu(Array(items.dropLast()), belowEnabled: false, hasRowsBelow: false))
+    }
+
+    @Test func favoriteKeepsItsSavedIdentityAcrossLoading() {
+        let favorite = SidebarCheck.Favorite(id: "copy", parent: "favorites", url: "http://localhost/switcher/red?favicon")
+        var row = faviconRow(favorite.id, favorite.url, parent: favorite.parent)
+        func saved() -> Bool {
+            favorite.matches(row, loaded: false, selected: false, native: false, owned: false)
+        }
+        #expect(saved())
+        #expect(!favorite.matches(row, loaded: false, selected: true, native: false, owned: false))
+        #expect(!favorite.matches(row, loaded: false, selected: false, native: true, owned: false))
+        #expect(!favorite.matches(row, loaded: false, selected: false, native: false, owned: true))
+        row.id = "source"
+        #expect(!saved())
+        row.id = favorite.id
+        row.parentId = "today"
+        #expect(!saved())
+        row.parentId = favorite.parent
+        row.url = "http://127.0.0.1/switcher/red?favicon"
+        #expect(!saved())
+        row.url = favorite.url
+        row.unloaded = false
+        #expect(!saved())
+        #expect(favorite.matches(row, loaded: true, selected: true, native: true, owned: true))
+        #expect(favorite.matches(row, loaded: true, selected: false, native: true, owned: true))
+        #expect(!favorite.matches(row, loaded: true, selected: true, native: false, owned: true))
+    }
+
+    @Test func favoriteDropsItsIconAndClearsTheUnreadDotOnReselection() {
+        typealias Stage = SidebarCheck.FavoriteStage
+        #expect(Stage.saved.matches(favicon: true, unread: false))
+        #expect(!Stage.saved.matches(favicon: false, unread: false))
+        #expect(Stage.live.matches(favicon: true, unread: false))
+        #expect(Stage.unread.matches(favicon: false, unread: true))
+        #expect(!Stage.unread.matches(favicon: true, unread: true))
+        #expect(!Stage.unread.matches(favicon: false, unread: false))
+        #expect(Stage.read.matches(favicon: false, unread: false))
+        #expect(!Stage.read.matches(favicon: false, unread: true))
+    }
+
+    @Test func onlySidebarScreenRequiresMenuAndFavoriteEvidence() {
+        let base = SidebarCheck.conditionNames(mode: .rows, screen: false)
+        let extra = ["today_menu", "favorite_saved", "favorite_live", "favorite_unread", "favorite_read", "capture"]
+        #expect(Set(base).isDisjoint(with: extra))
+        let previous = Dictionary(uniqueKeysWithValues: base.map { ($0, true) })
+        #expect(SidebarCheck.conditionResults(previous, mode: .rows, screen: true).failed == extra)
+    }
+
+    @Test func unloadedSplitRequiresItsOwnTwoPanesInOrderWithoutLiveTabs() {
+        var split = faviconRow("copy")
+        split.kind = .split
+        split.url = nil
+        var red = faviconRow("left", "http://127.0.0.1/switcher/red?favicon", parent: split.id)
+        let search = faviconRow("right", "http://localhost/search", parent: split.id)
+        let ids = [split.id, red.id, search.id]
+        let urls = [red, search].compactMap(\.url)
+        func matches(live: Set<String> = []) -> Bool {
+            SplitCommandsCheck.unloaded([split, red, search], ids: ids, urls: urls, live: live)
+        }
+        #expect(matches())
+        #expect(!matches(live: [search.id]))
+        split.unloaded = false
+        #expect(!matches())
+        split.unloaded = true
+        red.unloaded = false
+        #expect(!matches())
+        red.unloaded = true
+        red.parentId = "original"
+        #expect(!matches())
+        red.parentId = split.id
+        red.url = search.url
+        #expect(!matches())
+    }
+
+    @Test func splitFaviconRequiresYellowFixturePixels() {
+        func icon(_ color: NSColor) -> NSImage {
+            NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+                color.setFill()
+                rect.fill()
+                return true
+            }
+        }
+        #expect(SplitCommandsCheck.yellow(icon(.yellow)))
+        #expect(!SplitCommandsCheck.yellow(icon(.red)))
+        #expect(!SplitCommandsCheck.yellow(nil))
+        let check = SplitCommandsCheck()
+        let capture = "capture_unloaded-favicon"
+        #expect((check.diagnostics(screen: true)["failed_conditions"] as? [String])?.contains(capture) == true)
+        #expect((check.diagnostics(screen: false)["failed_conditions"] as? [String])?.contains(capture) == false)
+    }
+
     @Test(arguments: [false, true])
     func commandBarLooksUpSiteRowsInTheirOwnProfiles(privateWindow: Bool) async throws {
         _ = NSApplication.shared

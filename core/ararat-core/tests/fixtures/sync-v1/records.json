@@ -1,0 +1,77 @@
+[
+  {
+    "kind": "profile_name",
+    "id": "04040404040404040404040404040404",
+    "json": "{\"name\":\"Personal\",\"user_renamed\":false}"
+  },
+  {
+    "kind": "profile_deletion",
+    "id": "04040404040404040404040404040404",
+    "json": "true"
+  },
+  {
+    "kind": "space",
+    "id": "space",
+    "json": "{\"order\":\"V\",\"title\":\"Personal\",\"profile\":\"04040404040404040404040404040404\",\"icon\":null,\"look\":null,\"pinned\":\"space:pinned\",\"today\":\"space:today\",\"favorites\":\"space:favorites\"}"
+  },
+  {
+    "kind": "item",
+    "id": "page",
+    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"tab\",\"url\":\"https://example.test/\",\"saved_title\":null},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"live\",\"source_today\":null}"
+  },
+  {
+    "kind": "item",
+    "id": "split",
+    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"split\",\"orientation\":\"Horizontal\",\"width_factors\":[[\"page\",1.0]]},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"archived\",\"source_today\":\"space:today\"}"
+  },
+  {
+    "kind": "item",
+    "id": "folder",
+    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"folder\"},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"live\",\"source_today\":null}"
+  },
+  {
+    "kind": "last_selected",
+    "id": "page",
+    "json": "30000000"
+  },
+  {
+    "kind": "routing_rule",
+    "id": "route",
+    "json": "{\"profile\":\"04040404040404040404040404040404\",\"order\":\"V\",\"conditions\":[{\"style\":\"Contains\",\"text\":\"example.test\"}],\"destination\":{\"type\":\"space\",\"id\":\"space\"}}"
+  },
+  {
+    "kind": "routing_default",
+    "id": "workspace",
+    "json": "{\"type\":\"little_window\",\"profile\":\"04040404040404040404040404040404\"}"
+  },
+  {
+    "kind": "key_binding",
+    "id": "new_tab",
+    "json": "null"
+  },
+  {
+    "kind": "key_binding",
+    "id": "new_tab",
+    "json": "{\"key\":\"t\",\"command\":true,\"control\":false,\"option\":false,\"shift\":false}"
+  },
+  {
+    "kind": "settings",
+    "id": "workspace",
+    "json": "{\"new_tab_row_shown\":true,\"space_scroll_direction\":\"Natural\",\"tooltips_shown\":true,\"little_window_open_in\":\"MostRecent\",\"little_window_close_after\":true,\"theme\":\"System\",\"site_defaults\":{\"camera\":\"Ask\",\"microphone\":\"Ask\",\"location\":\"Ask\",\"notifications\":\"Ask\",\"popups\":\"Block\",\"automatic_downloads\":\"Ask\",\"sound\":\"Allow\",\"auto_picture_in_picture\":\"Ask\"},\"privacy\":{\"third_party_cookies\":\"Block\",\"global_privacy_control\":true,\"history_retention\":\"Year\"},\"startup\":\"RestoreWindows\",\"warn_before_quitting\":true}"
+  },
+  {
+    "kind": "archive_after",
+    "id": "04040404040404040404040404040404",
+    "json": "\"Hours12\""
+  },
+  {
+    "kind": "device_label",
+    "id": "2222222222222222222222222222222222222222222222222222222222222222",
+    "json": "\"Home Mac\""
+  },
+  {
+    "kind": "initial_ready",
+    "id": "workspace",
+    "json": "true"
+  }
+]

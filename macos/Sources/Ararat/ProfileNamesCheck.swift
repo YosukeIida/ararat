@@ -65,8 +65,6 @@ final class ProfileNamesCheck {
             let controller = OnboardingWindowController(model: model)
             onboarding = controller
             controller.open()
-            controller.checkClick("onboarding-next")
-            controller.checkClick("onboarding-next")
             runtime.browserCheckPhase = 1
         case 1:
             guard let probe = onboarding?.checkProbe(), probe.spaceRows.count == names.count else { return }

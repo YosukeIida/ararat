@@ -20,7 +20,7 @@ public struct SettingsSiteRow: Identifiable, Equatable {
     }
 }
 
-/// The Websites pane (U27w, the E-Websites board): the seven per-permission defaults in one
+/// The Websites pane (U27w, the E-Websites board): the eight per-permission defaults in one
 /// grouped card, then the sites Chromium says have their own settings. Values are read from the
 /// core and the engine on every open; every control writes through the model.
 struct SettingsWebsitesSection: View {
@@ -43,9 +43,25 @@ struct SettingsWebsitesSection: View {
                     }.id(SettingsModel.websiteRowID(kind))
                 }
             }
+            if !model.translationRules.isEmpty {
+                SettingsGroupCard(heading: "Never offer translation") {
+                    ForEach(Array(model.translationRules.enumerated()), id: \.element) { index, rule in
+                        SettingsCardRow(first: index == 0) {
+                            VStack(alignment: .leading) {
+                                Text(rule.host)
+                                Text(model.profileDisplayName(rule.profile)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Offer again") {
+                                model.setTranslationSuppressed(false, origin: "https://" + rule.host, profile: rule.profile)
+                            }.accessibilityLabel("Offer translation again for " + rule.host)
+                        }
+                    }
+                }
+            }
             SettingsGroupCard(heading: "Sites with their own settings", marker: SettingsModel.rowMarker(SettingsModel.websitesSitesCardID)) {
                 if model.siteRows.isEmpty {
-                    Text("No site has its own settings yet.")
+                    Text(model.translationRules.isEmpty ? "No site has its own settings yet." : "No site has custom permissions.")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 22)
@@ -90,6 +106,9 @@ struct SitePermissionMenu: View {
 
     var body: some View {
         Menu {
+            if kind == .autoPictureInPicture, let origin, let profile {
+                Button("Use default") { model.setSitePermission(origin: origin, profile: profile, kind: kind, setting: nil) }
+            }
             ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
                 Button(choice.title) {
                     if let origin, let profile {
@@ -100,13 +119,13 @@ struct SitePermissionMenu: View {
                 }
             }
         } label: {
-            Text(current?.title ?? "Unsupported").frame(width: 64, alignment: .center)
+            Text(current?.title ?? (kind == .autoPictureInPicture ? "Use default" : "Unsupported")).frame(width: 64, alignment: .center)
         }
         .menuIndicator(.visible)
         .fixedSize()
         .frame(width: 88)
         .accessibilityLabel(kind.title + " permission")
-        .accessibilityValue(current?.title ?? "Unsupported")
+        .accessibilityValue(current?.title ?? (kind == .autoPictureInPicture ? "Use default" : "Unsupported"))
         .background(SettingsMarker(id: origin == nil
             ? SettingsModel.websiteMenuMarker(kind)
             : SettingsModel.sitePermissionMenuMarker(kind)))
@@ -137,7 +156,7 @@ struct SettingsSitePage: View {
         VStack(spacing: SettingsMetrics.cardGap) {
             if let row = model.siteRow(origin: origin, profile: profile) {
                 SettingsGroupCard {
-                    let kinds = SitePermissionKind.allCases.filter { row.settings[$0] != nil }
+                    let kinds = SitePermissionKind.allCases.filter { row.settings[$0] != nil || ($0 == .autoPictureInPicture && origin.hasPrefix("https://")) }
                     ForEach(Array(kinds.enumerated()), id: \.offset) { index, kind in
                         SettingsCardRow(height: 60, first: index == 0, marker: SettingsModel.rowMarker(SettingsModel.sitePermissionRowID(kind))) {
                             Image(systemName: kind.iconName).foregroundStyle(.secondary).frame(width: 20)
@@ -147,6 +166,13 @@ struct SettingsSitePage: View {
                                                current: row.settings[kind])
                         }.id(SettingsModel.sitePermissionRowID(kind))
                     }
+                }
+            }
+            SettingsGroupCard {
+                SettingsCardRow(first: true) {
+                    Toggle("Never offer translation for this site", isOn: Binding(
+                        get: { model.translationRules.contains(TranslationSiteRule(profile: profile, host: SiteOrigin.display(origin).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")))) },
+                        set: { model.setTranslationSuppressed($0, origin: origin, profile: profile) }))
                 }
             }
             SettingsGroupCard {
@@ -165,9 +191,10 @@ struct SettingsSitePage: View {
                         Text("Clear cookies and site data")
                         Text("Signs you out of \(SiteOrigin.display(origin))").font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Clear…", role: .destructive) { model.clearSiteData(origin: origin, profile: profile) }
-                        .foregroundStyle(SettingsColor.destructive)
-                        .background(SettingsMarker(id: SettingsModel.siteClearButtonMarker))
+                    Button(role: .destructive) { model.clearSiteData(origin: origin, profile: profile) } label: {
+                        Text("Clear…").foregroundStyle(SettingsColor.destructive)
+                    }
+                    .background(SettingsMarker(id: SettingsModel.siteClearButtonMarker))
                 }.id(SettingsModel.siteClearRowID)
             }
         }

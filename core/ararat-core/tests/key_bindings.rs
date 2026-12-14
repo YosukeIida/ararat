@@ -169,6 +169,7 @@ fn conflict_clears_previous_owner_and_reset_takes_back_the_default() {
 fn overrides_clear_and_reset_round_trip_through_store_and_journal() {
     let path = std::env::temp_dir().join(format!("ararat-key-bindings-{}.sqlite", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     let (store, mut ws) = Store::open(&path).unwrap();
+    let initial = ws.clone();
     store.write(ws.set_key_binding("close_tab", Some(command("s"))).unwrap());
     store.flush().unwrap();
     let (_, loaded) = Store::open(&path).unwrap();
@@ -179,12 +180,12 @@ fn overrides_clear_and_reset_round_trip_through_store_and_journal() {
     store.write(ws.reset_all_key_bindings());
     store.flush().unwrap();
     let (_, loaded) = Store::open(&path).unwrap();
-    assert_eq!(loaded, Workspace::default());
+    assert_eq!(loaded, initial);
     let conn = Connection::open(&path).unwrap();
-    let mut replayed = Workspace::default();
+    let mut replayed = initial;
     let mut saw_clear = false;
     let mut saw_reset = false;
-    let mut stmt = conn.prepare("SELECT kind, id, body FROM journal ORDER BY seq").unwrap();
+    let mut stmt = conn.prepare("SELECT kind, id, body FROM journal WHERE kind = 'key_binding' ORDER BY seq").unwrap();
     for (index, row) in stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))).unwrap().enumerate() {
         let (kind, id, body) = row.unwrap();
         assert_eq!(Kind::parse(&kind), Some(Kind::KeyBinding));

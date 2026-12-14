@@ -1,0 +1,146 @@
+import CryptoKit
+import Darwin
+import Foundation
+import Security
+
+final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
+    private let account: String
+    private let lock = NSLock()
+    private let boot: String?
+
+    init(path: String) {
+        let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        var length = 128
+        var buffer = [UInt8](repeating: 0, count: length)
+        boot = sysctlbyname("kern.bootsessionuuid", &buffer, &length, nil, 0) == 0
+            ? String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
+            : nil
+    }
+
+    private var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "net.iodine2.ararat.sync-pins",
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: false,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+    }
+
+    private func readSlot() throws -> Data? {
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let value = result as? Data else {
+            throw CoreError.Store(message: "Could not read independent sync pins (\(status)).")
+        }
+        return value
+    }
+
+    func pinRead() throws -> Data? {
+        try lock.withLock { try readSlot() }
+    }
+
+    func pinAdvance(expected: Data?, next: Data) throws {
+        try lock.withLock {
+            guard try readSlot() == expected else {
+                throw CoreError.Store(message: "Independent sync pins changed.")
+            }
+            let status: OSStatus
+            if expected == nil {
+                var entry = query
+                entry[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                entry[kSecValueData as String] = next
+                status = SecItemAdd(entry as CFDictionary, nil)
+            } else {
+                status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: next] as CFDictionary)
+            }
+            guard status == errSecSuccess else {
+                throw CoreError.Store(message: "Could not update independent sync pins (\(status)).")
+            }
+        }
+    }
+
+    func removePins() throws {
+        try lock.withLock {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw CoreError.Store(message: "Could not remove independent sync pins (\(status)).")
+            }
+        }
+    }
+
+    func clock() -> SyncClockReading? {
+        guard let boot, !boot.isEmpty else { return nil }
+        var info = mach_timebase_info_data_t()
+        guard mach_timebase_info(&info) == KERN_SUCCESS, info.denom != 0 else { return nil }
+        let millis = Double(mach_continuous_time()) * Double(info.numer) / Double(info.denom) / 1_000_000
+        return SyncClockReading(boot: boot, monotonicMillis: UInt64(millis))
+    }
+
+    func request(request: SyncHttpRequest) throws -> SyncHttpResponse {
+        guard let url = URL(string: request.url),
+              url.scheme == "https" || (url.scheme == "http" && url.host == "127.0.0.1"),
+              let limit = Int(exactly: request.responseLimit) else {
+            throw CoreError.Store(message: "Invalid relay request.")
+        }
+        var outbound = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        outbound.httpMethod = request.method
+        outbound.allHTTPHeaderFields = request.headers
+        outbound.httpBody = request.body.isEmpty ? nil : request.body
+        let transfer = Transfer(limit: limit)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        let session = URLSession(configuration: config, delegate: transfer, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        session.dataTask(with: outbound).resume()
+        return try transfer.finish()
+    }
+
+    private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let limit: Int
+        private let done = DispatchSemaphore(value: 0)
+        private var status: UInt16?
+        private var body = Data()
+        private var failure: Error?
+
+        init(limit: Int) { self.limit = limit }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            status = (response as? HTTPURLResponse).flatMap { UInt16(exactly: $0.statusCode) }
+            completionHandler(status != nil && response.expectedContentLength <= Int64(limit) ? .allow : .cancel)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard data.count <= limit - body.count else { dataTask.cancel(); return }
+            body.append(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            failure = error
+            done.signal()
+        }
+
+        func finish() throws -> SyncHttpResponse {
+            guard done.wait(timeout: .now() + 20) == .success,
+                  failure == nil, let status else {
+                throw CoreError.Store(message: "Could not read a bounded relay response.")
+            }
+            return SyncHttpResponse(status: status, body: body)
+        }
+    }
+}

@@ -39,6 +39,14 @@ final class EngineSiteSettingsHost: SiteSettingsHost {
         applyDefaults(Unmanaged.passUnretained(request).toOpaque())
     }
 
+    func translationSiteRules() -> [TranslationSiteRule] {
+        (listExceptions?() as? [[String: Any]] ?? []).compactMap { row in
+            guard row["kind"] as? String == "translation", let host = row["host"] as? String,
+                  let profile = row["profile"] as? String else { return nil }
+            return TranslationSiteRule(profile: profile, host: host)
+        }
+    }
+
     func siteExceptions() -> [SiteException] {
         guard let list = listExceptions?() as? [[String: Any]] else { return [] }
         return list.compactMap { entry in
@@ -58,10 +66,14 @@ final class EngineSiteSettingsHost: SiteSettingsHost {
         let originObject = origin as NSString
         let kindObject = kind as NSString
         let request = setting.map { $0.request as NSDictionary }
-        return setException(Unmanaged.passUnretained(profileObject).toOpaque(),
+        let written = setException(Unmanaged.passUnretained(profileObject).toOpaque(),
                             Unmanaged.passUnretained(originObject).toOpaque(),
                             Unmanaged.passUnretained(kindObject).toOpaque(),
                             request.map { Unmanaged.passUnretained($0).toOpaque() } ?? nil)
+        if written && kind == "translation" {
+            NotificationCenter.default.post(name: .translationSiteRuleChanged, object: nil)
+        }
+        return written
     }
 
     func clearSiteData(profile: String, origin: String, completion: @escaping (UInt64) -> Void) {

@@ -1,5 +1,8 @@
 
 #include "ararat/core/ararat_window_host.h"
+#include "ararat/core/ararat_video_overlay_window.h"
+#include "ararat/core/ararat_profile_access.h"
+#include "ararat/core/ararat_profile_deletion.h"
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -65,6 +68,8 @@
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
+#include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "components/history/core/browser/history_service.h"
@@ -79,6 +84,7 @@
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+#include "chrome/browser/search/search.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
@@ -123,12 +129,15 @@
 #include "chrome/browser/ui/browser_active_state_manager/browser_active_state_manager.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params_utils.h"
+#include "chrome/browser/ui/singleton_tabs.h"
 #include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
-#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
@@ -202,6 +211,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/chrome_constants.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/image/image.h"
@@ -211,12 +221,16 @@
 #import "ui/base/cocoa/command_dispatcher.h"
 #import "ui/base/cocoa/nsmenu_additions.h"
 #import "ui/base/cocoa/user_interface_item_command_handler.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/controls/button/button.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/layout/fill_layout.h"
 #include "ui/views/view.h"
 #import "ui/base/cocoa/find_pasteboard.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/window/frame_view.h"
+#include "ui/views/window/non_client_view.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/window/dialog_delegate.h"
 #include "ui/views/widget/native_widget_mac.h"
@@ -491,7 +505,7 @@ void SaveArcFavicons(const base::FilePath& marker,
                      void (^completion)(BOOL),
                      favicon_base::FaviconUsageDataList icons,
                      Profile* profile) {
-  auto* service = profile && profile->IsRegularProfile()
+  auto* service = profile && profile->IsRegularProfile() && !AraratProfileBlocked(profile->GetPath())
                       ? HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::IMPLICIT_ACCESS)
                       : nullptr;
   if (!service) {
@@ -505,6 +519,7 @@ void SaveArcFavicons(const base::FilePath& marker,
       workspace_urls.insert(std::move(url));
     }
   }
+  const auto path = profile->GetPath();
   service->ScheduleDBTaskForUI(base::BindOnce(
       [](const base::FilePath& marker, const std::set<GURL>& workspace_urls,
          const favicon_base::FaviconUsageDataList& icons,
@@ -515,7 +530,9 @@ void SaveArcFavicons(const base::FilePath& marker,
         std::move(done).Run(saved && (marker.empty() || base::WriteFile(marker, "")));
       },
       marker, std::move(workspace_urls), std::move(icons),
-      base::BindPostTaskToCurrentDefault(base::BindOnce(completion))));
+      base::BindPostTaskToCurrentDefault(base::BindOnce(^(BOOL saved) {
+        completion(saved && !AraratProfileBlocked(path));
+      }))));
 }
 
 struct ArcHistoryFiles {
@@ -526,15 +543,19 @@ struct ArcHistoryFiles {
 void SaveArcHistory(ArcHistoryFiles files,
                     void (^completion)(ARArcHistoryImportStatus, ARArcHistoryImportCounts),
                     Profile* profile) {
-  auto* service = profile && profile->IsRegularProfile() && !profile->IsOffTheRecord()
+  auto* service = profile && profile->IsRegularProfile() && !AraratProfileBlocked(profile->GetPath())
                       ? HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS)
                       : nullptr;
   if (!service) {
     completion(ARArcHistoryImportStatusStoreUnavailable, {});
     return;
   }
-  auto [done, dropped] = base::SplitOnceCallback(
-      base::BindPostTaskToCurrentDefault(base::BindOnce(completion)));
+  const auto path = profile->GetPath();
+  auto [done, dropped] = base::SplitOnceCallback(base::BindPostTaskToCurrentDefault(
+      base::BindOnce(^(ARArcHistoryImportStatus status, ARArcHistoryImportCounts counts) {
+        if (AraratProfileBlocked(path)) completion(ARArcHistoryImportStatusStoreUnavailable, {});
+        else completion(status, counts);
+      })));
   base::ScopedClosureRunner on_drop(base::BindOnce(
       std::move(dropped), ARArcHistoryImportStatusStoreUnavailable,
       ARArcHistoryImportCounts{}));
@@ -849,8 +870,14 @@ BrowserWindow* AraratCreateBrowserWindowForPendingHost(
                                 if (host->closed() || host->closing()) return false;
                                 if (!host->popup()) return host->HasProfile(name);
                                 auto* window = host->windowForProfile(name);
-                                return type == BrowserWindowInterface::TYPE_DEVTOOLS && !host->devtools() &&
-                                       window && window->browser()->GetProfile() == profile;
+                                if (!window || host->devtools() || window->browser()->GetProfile() != profile)
+                                  return false;
+                                if (type == BrowserWindowInterface::TYPE_DEVTOOLS) return true;
+                                ARWindowHost* owner = (__bridge ARWindowHost*)host->owner();
+                                id<ARWindowHostDelegate> delegate = owner.delegate;
+                                return type == BrowserWindowInterface::TYPE_POPUP &&
+                                       [delegate respondsToSelector:@selector(isLittleWindowForWindowHost:)] &&
+                                       [delegate isLittleWindowForWindowHost:owner];
                               });
     if (type != BrowserWindowInterface::TYPE_NORMAL &&
         type != BrowserWindowInterface::TYPE_POPUP &&
@@ -879,10 +906,11 @@ BrowserWindow* AraratCreateBrowserWindowForPendingHost(
         bounds = gfx::Rect(left, top, std::max(0, right - left), std::max(0, bottom - top));
       }
     }
-    void* owner = AraratRequestHost(
-        type == BrowserWindowInterface::TYPE_POPUP || type == BrowserWindowInterface::TYPE_DEVTOOLS ||
-            extension_popup,
-        otr, profile, name, bounds);
+    AraratHostKind kind = AraratHostNormal;
+    if (type == BrowserWindowInterface::TYPE_POPUP) kind = AraratHostPopup;
+    if (type == BrowserWindowInterface::TYPE_DEVTOOLS) kind = AraratHostDevTools;
+    if (extension_popup) kind = AraratHostExtensionPopup;
+    void* owner = AraratRequestHost(kind, otr, profile, name, bounds);
     if (!owner) {
       if (checking) std::fprintf(stderr, "ararat-trace: browser-factory fallback=host-unavailable\n");
       return nullptr;
@@ -935,6 +963,8 @@ bool AraratCheckRejectJavaScriptDialog() {
 
 bool AraratCheckRegisterBeforeUnload(const std::string& live, content::WebContents* contents) {
   auto* args = base::CommandLine::ForCurrentProcess();
+  if (args->GetSwitchValueASCII("ararat-check") == "profiledelete")
+    return contents && contents->GetPrimaryMainFrame();
   if (!args->HasSwitch("ararat-screen") && args->HasSwitch("ararat-check")) {
     for (auto it = g_check_beforeunload_lives.begin(); it != g_check_beforeunload_lives.end();) {
       auto* current = it->second.contents.get();
@@ -1015,10 +1045,31 @@ static void AraratInstallAppFocusNotifications() {
   });
 }
 
+static ARWindowHost* AraratActiveHostFor(content::WebContents* source);
 static void AraratInstallPeekRouting();
+static void AraratWaitForDownloads(std::vector<base::WeakPtr<Profile>> profiles);
+static NSString* g_opening_quit_command;
+static NSString* g_attempted_quit_command;
 
 void AraratInstallWindowFactory() {
   AraratInstallPeekRouting();
+  g_ararat_wait_for_downloads = &AraratWaitForDownloads;
+  g_ararat_quit_url = [](base::OnceClosure quit) {
+    if (!g_opening_quit_command) return quit;
+    return base::BindOnce([](NSString* command, base::OnceClosure attempt) {
+      base::AutoReset<NSString*> scope(&g_attempted_quit_command, command);
+      std::move(attempt).Run();
+    }, g_opening_quit_command, std::move(quit));
+  };
+  g_ararat_page_translation = [](content::WebContents* source, std::u16string& title) -> base::OnceClosure {
+    ARWindowHost* host = AraratActiveHostFor(source);
+    id<ARWindowHostDelegate> delegate = host.delegate;
+    if (![delegate respondsToSelector:@selector(pageTranslationItemForWindowHost:)]) return {};
+    NSMenuItem* item = [delegate pageTranslationItemForWindowHost:host];
+    if (!item) return {};
+    title = base::SysNSStringToUTF16(item.title);
+    return base::BindOnce(^{ [NSApp sendAction:item.action to:item.target from:item]; });
+  };
   g_ararat_create_browser_window = &AraratCreateBrowserWindowForPendingHost;
   g_ararat_devtools_changed = [](content::WebContents* inspected, content::WebContents*) {
     for (auto* host : AraratHosts()) {
@@ -1042,7 +1093,8 @@ void AraratInstallWindowFactory() {
 }
 
 void AraratOpenOffTheRecordURLs(Profile* profile, NSArray* urls) {
-  if (!profile || !profile->IsOffTheRecord()) return;
+  if (!profile || !profile->IsOffTheRecord() ||
+      GetBrowserWindowCreationStatusForProfile(*profile) != BrowserWindowInterface::CreationStatus::kOk) return;
   auto* browser = CreateBrowserWindow(BrowserWindowCreateParams(profile, true));
   if (!browser) return;
   for (NSDictionary* entry in urls) {
@@ -1498,7 +1550,7 @@ void AraratWindowHostCore::OnWindowDestroyed(BrowserWindowInterface* browser) {
   const auto name = browser->GetProfile()->GetPath().BaseName().value();
   windows_.erase(name);
   [(__bridge ARWindowHost*)owner_ browserDestroyed:browser];
-  if ((closing_ || popup_) && windows_.empty() && !(closing_ && close_handoff_pending_)) {
+  if ((closing_ || popup_ || (private_ && AraratProfileBlocked(browser->GetProfile()->GetPath()))) && windows_.empty() && !(closing_ && close_handoff_pending_)) {
     if (IsCloseCheck()) std::fprintf(stderr, "ararat-trace: widget-close\n");
     closed_ = true;
     widget_->Close();
@@ -1943,6 +1995,7 @@ class PeekObserver : public content::WebContentsObserver {
 - (BOOL)canGoBack { return self.contents && self.contents->GetController().CanGoBack(); }
 - (BOOL)canGoForward { return self.contents && self.contents->GetController().CanGoForward(); }
 - (BOOL)failed { return self.contents && self.contents->IsCrashed(); }
+- (NSDictionary*)checkMouseInputRouter { return AraratCheckMouseInputRouter(self.contents); }
 - (BOOL)readyForFocus { return self.contents && self.contents->CompletedFirstVisuallyNonEmptyPaint(); }
 - (BOOL)hasModalDialog {
   auto* contents = self.contents;
@@ -2289,6 +2342,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   ARSiteState* site_state_;
   BOOL password_offer_update_queued_;
   ARCapture* capture_;
+  BOOL media_update_queued_;
   BOOL extension_update_queued_;
   std::map<BrowserWindowInterface*, std::unique_ptr<StripObserver>> strip_observers_;
   std::map<std::string, std::unique_ptr<HostedProfile>> profile_keep_alives_;
@@ -2304,6 +2358,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL workspace_page_hidden_;
   BOOL workspace_remote_;
   base::WeakPtr<content::WebContents> focus_contents_;
+  base::WeakPtr<content::WebContents> pip_selected_;
   BOOL restore_tab_focus_;
   NSMutableDictionary<NSValue*, ARTab*>* tabs_;
   NSHashTable<ARPeek*>* peeks_;
@@ -2330,7 +2385,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL empty_reported_;
   // U26f: this private host has sent its store a rev 0 snapshot (M2/M3).
   BOOL private_epoch_sent_;
+  NSString* profile_before_unload_;
+  NSDictionary<NSString*, NSValue*>* split_before_unload_;
+  BOOL frozen_before_unload_;
+  BOOL remote_before_unload_;
+  BOOL hidden_before_unload_;
   BOOL closing_all_;
+  BOOL browsers_only_confirmed_;
   BOOL closing_window_;
   BOOL handoff_ready_;
   BOOL switching_for_close_;
@@ -2341,6 +2402,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   BOOL cookie_isolated_;
   NSMutableArray<NSNumber*>* check_closing_events_;
   base::CallbackListSubscription closing_all_subscription_;
+  base::CallbackListSubscription browsers_only_subscription_;
   ARPagePositionView* page_position_view_;
   NSView* devtools_view_;
   ARDevToolsClipView* devtools_clip_;
@@ -2733,14 +2795,22 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
             if (strong_host.delegate)
               [strong_host.delegate windowHostWillBeginClosing:strong_host];
           }
-          if (!closing) {
+          if (!closing && was_closing) {
+            strong_host->browsers_only_confirmed_ = NO;
             if (strong_host->closing_window_)
               strong_host->core_->OnCloseCancelled();
-            else if (was_closing) {
+            else {
               if (strong_host.delegate) [strong_host.delegate windowHostClosingAllCancelled:strong_host];
               [strong_host emitCause:@"Engine"];
             }
           }
+        }));
+    browsers_only_subscription_ = chrome::AddAraratBrowsersOnlyConfirmedCallback(
+        base::BindRepeating(^{
+          ARWindowHost* strong_host = host;
+          if (!strong_host || !strong_host->closing_all_) return;
+          strong_host->browsers_only_confirmed_ = YES;
+          [strong_host finishBrowsersOnlyCloseIfEmpty];
         }));
   }
   return self;
@@ -2944,6 +3014,42 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (NSArray<NSNumber*>*)checkClosingEvents { return [check_closing_events_ copy] ?: @[]; }
 - (BOOL)checkTryingToQuit { return browser_shutdown::IsTryingToQuit(); }
 - (NSUInteger)checkStockBrowsers { return AraratStockBrowserCount(); }
+
+- (NSDictionary<NSString*, id>*)checkPictureInPictureWindow {
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  auto* opener = manager->GetWebContents();
+  if (!opener) return @{};
+  ARTab* tab = tabs_[[NSValue valueWithPointer:opener]];
+  if (!tab) return @{};
+  auto* child = manager->GetChildWebContents();
+  NSWindow* childWindow = child ? child->GetNativeView().GetNativeNSView().window : nil;
+  for (NSWindow* window in NSApp.windows) {
+    auto* widget = views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(window));
+    if (!widget || widget->IsClosed() || !window.isVisible) continue;
+    if (child ? window != childWindow : widget->GetName() != "AraratVideoOverlayWindow") continue;
+    auto* nonClient = widget->non_client_view();
+    auto* frame = nonClient ? nonClient->frame_view() : nullptr;
+    NSMutableArray* controls = [NSMutableArray array];
+    std::vector<views::View*> pending = {widget->GetRootView()};
+    while (!pending.empty()) {
+      views::View* view = pending.back();
+      pending.pop_back();
+      if (!view->GetVisible()) continue;
+      for (views::View* subview : view->children()) pending.push_back(subview);
+      auto* button = views::Button::AsButton(view);
+      if (!button || !button->IsDrawn() || button->size().IsEmpty()) continue;
+      const gfx::Rect r = button->GetBoundsInScreen();
+      [controls addObject:@{ @"name": base::SysUTF16ToNSString(button->GetViewAccessibility().GetCachedName()),
+                             @"enabled": @(button->GetEnabled()),
+                             @"x": @(r.x()), @"y": @(r.y()), @"width": @(r.width()), @"height": @(r.height()) }];
+    }
+    return @{ @"opener": tab.liveId, @"document": @(child != nullptr),
+              @"window_number": @(window.windowNumber), @"widget": base::SysUTF8ToNSString(widget->GetName()),
+              @"frame": frame ? base::SysUTF8ToNSString(std::string(frame->GetClassName())) : @"",
+              @"controls": controls };
+  }
+  return @{};
+}
 - (NSUInteger)checkBrowserViews {
   NSUInteger count = 0;
   for (const auto& [name, window] : core_->windows()) {
@@ -3190,7 +3296,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       [screen isEqualToString:@"site-controls"] || [screen isEqualToString:@"ext-actions"] ||
       [screen isEqualToString:@"errorpages"] || [screen isEqualToString:@"dialogs"] ||
       [screen isEqualToString:@"little-window"] || [screen isEqualToString:@"folder-upload"] ||
-      [screen isEqualToString:@"password-prompt"] ||
+      [screen isEqualToString:@"password-prompt"] || [screen isEqualToString:@"translation"] ||
+      [screen isEqualToString:@"pip"] ||
       (([screen isEqualToString:@"profiles"] || [screen isEqualToString:@"links"] || [screen isEqualToString:@"extensions"]) &&
        command->HasSwitch("ararat-page-only-menu-check"));
   // A check that navigates after its last native tab closed has no browser to receive the
@@ -3405,7 +3512,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   auto* args = base::CommandLine::ForCurrentProcess();
   const auto check = args->GetSwitchValueASCII("ararat-check");
   const auto screen = args->GetSwitchValueASCII("ararat-screen");
-  if ((check != "search-suggestions" && check != "commandbar" && check != "keyboard" &&
+  if ((check != "search-suggestions" && check != "commandbar" && check != "keyboard" && check != "profiledelete" &&
        screen != "commandbar" && screen != "keyboard") ||
       !port || !browser_ || [self isPrivateWindow]) {
     return NO;
@@ -3430,7 +3537,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 
 - (Profile*)profileForSearch {
-  if (core_->closing() || core_->closed() || closing_all_ || closing_window_) {
+  if (core_->closing() || core_->closed() || closing_all_ || closing_window_ ||
+      AraratProfileBlocked(base::FilePath(core_->profile_name()))) {
     return nullptr;
   }
   if (browser_ && !browser_->IsDeleteScheduled()) return browser_->GetProfile();
@@ -3614,7 +3722,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
 - (void)queryHistory:(NSString*)text completion:(void (^)(NSArray<NSDictionary<NSString*, id>*>*))completion {
   history_queries_.TryCancelAll();
-  if (!browser_ || browser_->IsDeleteScheduled() || [self isPrivateWindow] || !text.length) {
+  if (!browser_ || browser_->IsDeleteScheduled() || [self isPrivateWindow] || !text.length ||
+      AraratProfileBlocked(browser_->GetProfile()->GetPath())) {
     auto* args = base::CommandLine::ForCurrentProcess();
     if (!browser_ && (args->GetSwitchValueASCII("ararat-check") == "commandbar" || args->GetSwitchValueASCII("ararat-screen") == "commandbar"))
       std::fprintf(stderr, "ararat-trace: history query skipped, no browser\n");
@@ -3624,8 +3733,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (!service) { completion(@[]); return; }
   history::QueryOptions options;
   options.max_count = 50;
+  const auto path = browser_->GetProfile()->GetPath();
   service->QueryHistory(base::SysNSStringToUTF16(text), options,
     base::BindOnce(^(history::QueryResults results) {
+      if (AraratProfileBlocked(path)) { completion(@[]); return; }
       NSMutableArray* rows = [NSMutableArray array];
       for (const auto& row : results) {
         [rows addObject:@{ @"title": base::SysUTF16ToNSString(row.title()) ?: @"",
@@ -3909,7 +4020,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 - (NSDictionary<NSString*, id>*)checkProfileState {
   const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
-  if (!IsProfileCheck() && check != "popup" && check != "ext-windows-popup") return @{};
+  if (!IsProfileCheck() && check != "popup" && check != "ext-windows-popup" && check != "profiledelete") return @{};
   NSMutableArray* browsers = [NSMutableArray array];
   for (const auto& [name, window] : core_->windows()) {
     NSMutableArray* tabs = [NSMutableArray array];
@@ -4002,10 +4113,10 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 - (void)checkCreateIncognito {
   const auto screen = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen");
   const auto check = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-check");
-  if ((IsProfileCheck() || check == "search-suggestions" ||
+  if ((IsProfileCheck() || check == "search-suggestions" || check == "profiledelete" ||
        (check == "webstore-fixture" &&
         base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-webstore-case") == "private") ||
-       screen == "tab-switcher") && browser_)
+       screen == "tab-switcher" || screen == "translation" || screen == "pip") && browser_)
     chrome::NewIncognitoWindow(browser_->GetProfile());
 }
 
@@ -4104,6 +4215,13 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }
 }
 
+- (void)finishBrowsersOnlyCloseIfEmpty {
+  if (!browsers_only_confirmed_ || !core_->windows().empty() || core_->popup() ||
+      core_->private_window() || core_->devtools() || self.isClosing) return;
+  browsers_only_confirmed_ = NO;
+  [self.delegate windowHostBrowsersOnlyClosed:self];
+}
+
 - (void)browserDestroyed:(BrowserWindowInterface*)browser {
   if (strip_observers_.erase(browser)) {
     if (browser_ == browser) { browser_ = nullptr; [self updateDownloads]; }
@@ -4125,6 +4243,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     }
     empty_reported_ = NO;
   }
+  [self finishBrowsersOnlyCloseIfEmpty];
   if (pending_opens_.count) {
     __weak ARWindowHost* host = self;
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -4276,7 +4395,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 // U27h: the Little Window is a popup Browser in the shown profile, so it takes Chrome's
 // page-only window path (no toolbar, no sidebar) and our create_host callback supplies its bar.
 - (BOOL)openLittleWindow:(NSString*)url profile:(NSString*)profile frame:(NSRect)frame external:(BOOL)external untrusted:(BOOL)untrusted {
-  if (!g_epoch || !url.length || !profile.length || core_->popup() || core_->closing() ||
+  if (!g_epoch || !url.length || !profile.length || AraratProfileBlocked(base::FilePath(base::SysNSStringToUTF8(profile))) ||
+      core_->popup() || core_->closing() ||
       core_->closed() || closing_all_ || closing_window_) return NO;
   auto* window = core_->windowForProfile(profile.UTF8String);
   auto* browser = window ? window->browser() : nullptr;
@@ -4587,7 +4707,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if ([self privateOpenRefusedWithClose:YES]) return NO;
   GURL parsed_url(url.UTF8String);
   if (!parsed_url.is_valid()) return NO;
-  const std::string profile_name_value(profileDirectory.UTF8String);
+  const std::string profile_name_value(base::SysNSStringToUTF8(profileDirectory));
+  if (AraratProfileBlocked(base::FilePath(profile_name_value))) return NO;
   auto* existing_window = core_->windowForProfile(profile_name_value);
   BrowserWindowInterface* closing_browser = existing_window ? existing_window->browser() : nullptr;
   if ((!draining_opens_ && (pending_opens_.count || loading_history_)) ||
@@ -4669,6 +4790,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     return YES;
   }
   content::WebContents* contents = nullptr;
+  base::AutoReset<NSString*> quit_command(&g_opening_quit_command,
+      parsed_url == GURL(chrome::kChromeUIQuitURL) ? commandId : nil);
   if (external) {
     NavigateParams params(target, parsed_url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
     params.disposition = WindowOpenDisposition::kNewForegroundTab;
@@ -4714,7 +4837,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     if (loading_profile_ || loading_history_ || (pending_window && pending_window->browser()->IsDeleteScheduled())) break;
     [pending_opens_ removeObjectAtIndex:0];
     id<ARWindowHostDelegate> delegate = self.delegate;
-    if (!delegate || ([delegate respondsToSelector:@selector(windowHost:shouldOpenCommand:itemId:)] &&
+    if (!delegate || AraratProfileBlocked(base::FilePath(base::SysNSStringToUTF8(open[@"profile"]))) ||
+        ([delegate respondsToSelector:@selector(windowHost:shouldOpenCommand:itemId:)] &&
         ![delegate windowHost:self shouldOpenCommand:open[@"command"] itemId:open[@"item"]])) {
       history_results_.erase(base::SysNSStringToUTF8(open[@"command"]));
       history_epochs_.erase(base::SysNSStringToUTF8(open[@"command"]));
@@ -4980,6 +5104,19 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   __weak ARWindowHost* host = self;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(^{ [host emitCause:@"Engine"]; }));
+}
+
+- (void)queueMediaSessionsChanged {
+  if (media_update_queued_) return;
+  media_update_queued_ = YES;
+  __weak ARWindowHost* host = self;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+    ARWindowHost* strong = host;
+    if (!strong) return;
+    strong->media_update_queued_ = NO;
+    if ([strong.delegate respondsToSelector:@selector(mediaSessionsChangedForWindowHost:)])
+      [strong.delegate mediaSessionsChangedForWindowHost:strong];
+  }));
 }
 
 - (void)queueExtensionActionsChanged {
@@ -5256,6 +5393,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     // follow the focused tab, not the contents the window was built with.
     extension_container->SetWebContents(active);
   }
+  [self queueMediaSessionsChanged];
   [self queueExtensionActionsChanged];
   NSView* card = [self.delegate pageCardForWindowHost:self];
   const bool shared = AraratUsesSharedCompositor() && !core_->devtools();
@@ -5313,6 +5451,15 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   } else if (devtools_view_ && devtools_view_.superview != card) {
     [card addSubview:devtools_view_ positioned:NSWindowBelow relativeTo:nil];
   }
+  const bool sync_pip = card && !split_frozen_ &&
+      (active || workspace_page_hidden_ || workspace_remote_);
+  const bool allow_pip_departure = ![self isClosing] && !closing_window_ && !closing_all_ &&
+      !switching_for_close_ && !profile_before_unload_;
+  base::WeakPtr<content::WebContents> pip_departure;
+  const bool pip_trace = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("ararat-screen") == "pip";
+  if (pip_trace && !sync_pip && pip_selected_)
+    std::fprintf(stderr, "ararat-trace: pip-sync skipped card=%d split_frozen=%d active=%d hidden=%d remote=%d\n",
+                 card != nil, split_frozen_, active != nullptr, workspace_page_hidden_, workspace_remote_);
   NSMutableSet<NSValue*>* present = [NSMutableSet set];
   for (const auto& [name, window] : core_->windows()) {
    TabStripModel* strip = window->browser()->GetTabStripModel();
@@ -5333,6 +5480,16 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     const bool new_tab = !tabs_[key];
     if (new_tab) tabs_[key] = [[ARTab alloc] initWithContents:contents liveId:identity->live_id host:self];
     const bool presenting = will_present(contents, identity->item_id);
+    if (sync_pip) {
+      auto* helper = AutoPictureInPictureTabHelper::FromWebContents(contents);
+      const bool departing = allow_pip_departure && !new_tab && contents == pip_selected_.get();
+      const bool departed = helper && helper->SetAraratPaneVisibility(presenting, departing);
+      if (departed) pip_departure = contents->GetWeakPtr();
+      if (pip_trace && contents == pip_selected_.get())
+        std::fprintf(stderr, "ararat-trace: pip-sync live=%s helper=%d presenting=%d departing=%d departed=%d audible=%d\n",
+                     identity->live_id.UTF8String ?: "-", helper != nullptr, presenting, departing, departed,
+                     contents->IsCurrentlyAudible());
+    }
     const bool newly_presented = new_tab || contents->GetVisibility() == content::Visibility::HIDDEN;
     NSView* view = contents->GetNativeView().GetNativeNSView();
     content::WebContents* devtools = DevToolsWindow::GetInTabWebContents(contents, nullptr);
@@ -5370,6 +5527,12 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
       }
     }
    }
+  }
+  if (sync_pip)
+    pip_selected_ = active ? active->GetWeakPtr() : base::WeakPtr<content::WebContents>();
+  if (pip_departure) {
+    if (pip_trace) std::fprintf(stderr, "ararat-trace: pip-departure signaled\n");
+    AutoPictureInPictureTabHelper::FromWebContents(pip_departure.get())->OnAraratPaneDeparture();
   }
   for (NSValue* key in [tabs_.allKeys copy]) {
     if (![present containsObject:key]) {
@@ -5478,9 +5641,35 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   return NSMakeRect(rect.x(), rect.y(), rect.width(), rect.height());
 }
 
+- (BOOL)ownsMediaTab:(ARTab*)tab {
+  return browser_ && !core_->closing() && !core_->closed() && !closing_window_ && !closing_all_ &&
+      tab.contents && tab.contents->GetBrowserContext() == browser_->GetProfile();
+}
+
+- (NSArray<NSDictionary<NSString*, id>*>*)mediaSessions {
+  NSMutableArray* result = [NSMutableArray array];
+  for (ARTab* tab in [self tabs]) {
+    if (![self ownsMediaTab:tab]) continue;
+    NSMutableDictionary* session = [[tab mediaSessionSnapshot] mutableCopy];
+    if (!session) continue;
+    session[@"live"] = tab.liveId;
+    session[@"item"] = tab.itemId;
+    session[@"visible"] = @(tab.contents == [self presentedActiveContents] || [self isVisibleSplitTab:tab]);
+    [result addObject:session];
+  }
+  return result;
+}
+
+- (BOOL)performMediaAction:(ARTabMediaAction)action liveId:(NSString*)liveId generation:(uint64_t)generation {
+  for (ARTab* tab in [self tabs])
+    if ([tab.liveId isEqualToString:liveId] && [self ownsMediaTab:tab])
+      return [tab performMediaAction:action generation:generation];
+  return NO;
+}
+
 - (void)setTabMuted:(BOOL)muted itemId:(NSString*)itemId {
   for (ARTab* tab in [self tabs]) {
-    if ([tab.itemId isEqualToString:itemId]) { SetTabAudioMuted(tab.contents, muted, TabMutedReason::kAudioIndicator, std::string()); return; }
+    if ([tab.itemId isEqualToString:itemId]) { [tab setMuted:muted]; return; }
   }
 }
 
@@ -5714,6 +5903,8 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   if (!window || window->browser()->IsDeleteScheduled()) return NO;
   Profile* profile = window->browser()->GetProfile();
   if (!profile || profile->IsOffTheRecord()) return NO;
+  const auto path = profile->GetPath();
+  if (AraratProfileBlocked(path)) return NO;
   auto* service = FaviconServiceFactory::GetForProfile(profile, ServiceAccessType::IMPLICIT_ACCESS);
   if (!service) return NO;
   const GURL page_url(base::SysNSStringToUTF8(url));
@@ -5728,7 +5919,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
         const std::set<GURL>& page_urls, const GURL&) {
       ARWindowHost* host = weak_host;
       id<ARWindowHostDelegate> delegate = host.delegate;
-      if (page_urls.empty() ||
+      if (page_urls.empty() || AraratProfileBlocked(path) ||
           ![delegate respondsToSelector:@selector(windowHost:savedFaviconsChangedForProfile:changedHosts:)]) {
         return;
       }
@@ -5747,7 +5938,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
              page_url, {favicon_base::IconType::kFavicon},
              /*desired_size_in_pixel=*/0, /*fallback_to_host=*/true,
              base::BindOnce(^(const favicon_base::FaviconRawBitmapResult& result) {
-               if (!result.is_valid()) {
+               if (!result.is_valid() || AraratProfileBlocked(path)) {
                  completion(nil);
                  return;
                }
@@ -5767,7 +5958,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   const base::FilePath name(base::SysNSStringToUTF8(directory));
   const base::FilePath arc(base::SysNSStringToUTF8(arcDirectory));
   if (!manager || [self isPrivateWindow] || [self isClosing] || closing_all_ ||
-      name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
+      AraratProfileBlocked(name) || name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
       name.BaseName() != name || name.value() == "." || !arc.IsAbsolute() ||
       arc.ReferencesParent()) {
     completion(ARArcHistoryImportStatusStoreUnavailable, {});
@@ -5790,7 +5981,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
               completion(ARArcHistoryImportStatusUnreadable, {});
               return;
             }
-            if (!profiles || browser_shutdown::IsTryingToQuit()) {
+            if (!profiles || AraratProfileBlocked(target) || browser_shutdown::IsTryingToQuit()) {
               completion(ARArcHistoryImportStatusStoreUnavailable, {});
               return;
             }
@@ -5817,7 +6008,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   base::FilePath name(base::SysNSStringToUTF8(directory));
   base::FilePath arc(base::SysNSStringToUTF8(arcDirectory));
   if (!manager || [self isPrivateWindow] || [self isClosing] || closing_all_ ||
-      name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
+      AraratProfileBlocked(name) || name.empty() || name.IsAbsolute() || name.ReferencesParent() ||
       name.BaseName() != name || name.value() == "." || !arc.IsAbsolute() ||
       arc.ReferencesParent()) {
     completion(NO);
@@ -5839,7 +6030,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
               source, marker, backfill),
           base::BindOnce(^(std::optional<favicon_base::FaviconUsageDataList> icons) {
             auto* profiles = g_browser_process ? g_browser_process->profile_manager() : nullptr;
-            if (!icons || !profiles || browser_shutdown::IsTryingToQuit()) {
+            if (!icons || !profiles || AraratProfileBlocked(target) || browser_shutdown::IsTryingToQuit()) {
               completion(NO);
               return;
             }
@@ -5950,7 +6141,7 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 }
 
 - (BOOL)setProfileDirectory:(NSString*)directory {
-  if (!directory || (core_->closing() && !switching_for_close_) || core_->closed()) return NO;
+  if (!directory || (!switching_for_close_ && AraratProfileBlocked(base::FilePath(base::SysNSStringToUTF8(directory)))) || (core_->closing() && !switching_for_close_) || core_->closed()) return NO;
   base::FilePath name(directory.UTF8String);
   if (name.empty() || name.IsAbsolute() || name.ReferencesParent() || name.BaseName() != name || name.value() == ".") return NO;
   if (core_->private_window()) {
@@ -6013,19 +6204,19 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
     std::fprintf(stderr, "ararat: private host refused to load a profile Browser\n");
     return;
   }
-  if (!self.delegate || core_->closing() || core_->closed() || core_->windowForProfile(directory.UTF8String)) return;
+  if (!self.delegate || core_->closing() || core_->closed() || core_->windowForProfile(directory.UTF8String) || AraratProfileBlocked(base::FilePath(base::SysNSStringToUTF8(directory)))) return;
   NSString* requested = [directory copy];
   __weak ARWindowHost* host = self;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
     ARWindowHost* strong = host;
-    if (!strong || strong->core_->closed() || strong->core_->closing() || strong->core_->windowForProfile(requested.UTF8String)) return;
+    if (!strong || strong->core_->closed() || strong->core_->closing() || strong->core_->windowForProfile(requested.UTF8String) || AraratProfileBlocked(base::FilePath(base::SysNSStringToUTF8(requested)))) return;
     ProfileManager* manager = g_browser_process->profile_manager();
     base::FilePath path = manager->user_data_dir().Append(base::FilePath(requested.UTF8String));
     if (IsProfileCheck()) std::fprintf(stderr, "ararat-trace: ensure-profile name=%s\n", requested.UTF8String);
     manager->CreateProfileAsync(path, base::BindOnce(^(Profile* profile) {
       ARWindowHost* current = host;
       if (IsProfileCheck()) std::fprintf(stderr, "ararat-trace: ensure-profile-loaded success=%d host=%d\n", profile != nullptr, current != nil);
-      if (!current || !profile || current->core_->closed() || current->core_->closing()) return;
+      if (!current || !profile || AraratProfileBlocked(profile->GetPath()) || current->core_->closed() || current->core_->closing()) return;
       [current pinProfile:profile];
       const auto name = profile->GetPath().BaseName().value();
       if (current->core_->windowForProfile(name) ||
@@ -6042,6 +6233,43 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
   }));
 }
 
+- (void)showForDeletionCheck:(NSString*)directory {
+  if (core_->popup()) return;
+  if (!profile_before_unload_) {
+    profile_before_unload_ = [self profileDirectory];
+    split_before_unload_ = split_frames_;
+    frozen_before_unload_ = split_frozen_;
+    remote_before_unload_ = workspace_remote_;
+    hidden_before_unload_ = workspace_page_hidden_;
+  }
+  switching_for_close_ = YES;
+  [self setSplitFrames:@{} frozen:NO];
+  [self setWorkspaceRemote:NO];
+  [self setWorkspacePageHidden:NO];
+  [self setProfileDirectory:directory];
+  switching_for_close_ = NO;
+}
+
+- (void)restoreAfterDeletionCheck {
+  if (!profile_before_unload_) return;
+  if ([self setProfileDirectory:profile_before_unload_]) {
+    [self setSplitFrames:split_before_unload_ ?: @{} frozen:frozen_before_unload_];
+    [self setWorkspaceRemote:remote_before_unload_];
+    [self setWorkspacePageHidden:hidden_before_unload_];
+  }
+  profile_before_unload_ = nil;
+  split_before_unload_ = nil;
+}
+
+- (void)releaseDirectory:(NSString*)directory fallback:(NSString*)fallback {
+  [self restoreAfterDeletionCheck];
+  if (!core_->popup() && !core_->private_window() && [[self profileDirectory] isEqual:directory])
+    [self setProfileDirectory:fallback];
+  profile_keep_alives_.erase(base::SysNSStringToUTF8(directory));
+  if (core_->private_window() && !core_->closed() && !core_->closing() &&
+      core_->private_directory() == directory.UTF8String && !core_->window()) core_->Close();
+}
+
 - (NSString*)profileDirectory { return [NSString stringWithUTF8String:core_->profile_name().c_str()]; }
 - (BOOL)hasProfileDirectory:(NSString*)directory {
   const std::string name(directory.UTF8String);
@@ -6054,7 +6282,113 @@ void AraratSetSearchSuggestionsEnabled(BOOL enabled) {
 
 @end
 
-static ARWindowHost* AraratPeekHostFor(content::WebContents* source) {
+static ARTab* QuitCommandTab(NSString* command) {
+  if (!command) return nil;
+  for (ARWindowHost* host in ReportingHosts().allObjects) {
+    if (![host canReportWorkspace]) continue;
+    for (ARTab* tab in host.tabs) {
+      if (![tab.liveId isEqualToString:command]) continue;
+      auto* contents = tab.contents;
+      const GURL& url = contents->GetVisibleURL();
+      if ((url.is_empty() && contents->GetController().IsInitialNavigation()) ||
+          url == url::kAboutBlankURL || url == chrome::ChromeUINewTabURLAsGURL() ||
+          search::IsInstantNTP(contents)) return tab;
+      if (contents->GetLastCommittedURL().is_valid()) {
+        [host noteNavigationForTab:tab];
+        [host emitCause:@"Engine"];
+      }
+      return nil;
+    }
+  }
+  return nil;
+}
+
+static void DiscardQuitTab(ARTab* tab) {
+  ARWindowHost* host = tab.ownerHost;
+  if ([host canReportWorkspace] && [host.delegate respondsToSelector:@selector(windowHost:discardQuitTab:)])
+    [host.delegate windowHost:host discardQuitTab:tab];
+}
+
+static ARWindowHost* WaitHost(BrowserWindowInterface* browser) {
+  if (!browser || browser->IsDeleteScheduled()) return nil;
+  auto name = browser->GetProfile()->GetPath().BaseName().value();
+  for (ARWindowHost* host in ReportingHosts().allObjects) {
+    auto* window = host.hostCore->windowForProfile(name);
+    if (window && window->browser() == browser && [host canReportWorkspace]) return host;
+  }
+  return nil;
+}
+
+static void ShowWaitDownloads(Profile* profile, ARTab* quit, bool retry) {
+  auto* browsers = ProfileBrowserCollection::GetForProfile(profile);
+  auto* last = browsers->GetLastActiveBrowser();
+  auto* first = quit ? browsers->FindBrowserWithTab(quit.contents) : last;
+  bool found = false;
+  ARWindowHost* target = nil;
+  auto visit = [&](BrowserWindowInterface* browser) {
+    if (browser->GetProfile() != profile || browser->IsDeleteScheduled()) return true;
+    auto params = GetSingletonTabNavigateParams(browser, GURL(chrome::kChromeUIDownloadsURL));
+    int index = GetIndexOfExistingTabMatchingURL(browser, params);
+    if (index < 0) return true;
+    ARWindowHost* host = WaitHost(browser);
+    if (!host) return true;
+    found = true;
+    auto* contents = browser->GetTabStripModel()->GetWebContentsAt(index);
+    for (ARTab* tab in host.tabs) {
+      if (tab.contents != contents || ![host.delegate respondsToSelector:@selector(windowHost:revealTab:)] ||
+          ![host.delegate windowHost:host revealTab:tab]) continue;
+      chrome::ShowDownloads(browser);
+      target = host;
+      return false;
+    }
+    return true;
+  };
+  if (!first || visit(first)) {
+    browsers->ForEach([&](BrowserWindowInterface* browser) {
+      return browser == first || visit(browser);
+    }, BrowserCollection::Order::kActivation);
+  }
+  if (target) {
+    DiscardQuitTab(quit);
+    if ([target canReportWorkspace]) {
+      if (target.window.miniaturized) [target.window deminiaturize:nil];
+      [target.window makeKeyAndOrderFront:nil];
+    }
+  } else if (found && !retry) {
+    auto weak = profile->GetWeakPtr();
+    NSString* command = quit.liveId;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+      if (!weak || browser_shutdown::IsTryingToQuit()) return;
+      ShowWaitDownloads(weak.get(), QuitCommandTab(command), true);
+    }));
+  } else if (found) {
+    NSLog(@"ararat: could not select the existing Downloads tab after quit cancellation");
+    DiscardQuitTab(quit);
+  } else if (quit.contents && [quit.ownerHost canReportWorkspace]) {
+    content::NavigationController::LoadURLParams params{GURL(chrome::kChromeUIDownloadsURL)};
+    params.transition_type = ui::PAGE_TRANSITION_AUTO_BOOKMARK;
+    quit.contents->GetController().LoadURLWithParams(params);
+  } else if (WaitHost(last)) {
+    chrome::ShowDownloads(last);
+  }
+}
+
+static void AraratWaitForDownloads(std::vector<base::WeakPtr<Profile>> profiles) {
+  NSString* command = g_attempted_quit_command;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(^{
+    if (browser_shutdown::IsTryingToQuit()) return;
+    ARTab* quit = QuitCommandTab(command);
+    for (const auto& profile : profiles) {
+      if (!profile) continue;
+      bool source = quit.contents && quit.contents->GetBrowserContext() == profile.get();
+      ShowWaitDownloads(profile.get(), source ? quit : nil, false);
+      if (source) quit = nil;
+    }
+    DiscardQuitTab(quit);
+  }));
+}
+
+static ARWindowHost* AraratActiveHostFor(content::WebContents* source) {
   if (!source) return nil;
   for (auto* core : AraratHosts()) {
     auto* window = core->window();
@@ -6070,17 +6404,54 @@ static void AraratInstallPeekRouting() {
     const auto activation = params.disposition == WindowOpenDisposition::kNewWindow
         ? ARPeekActivationShiftClick
         : params.started_from_context_menu ? ARPeekActivationContextMenu : ARPeekActivationPrimaryClick;
-    return [AraratPeekHostFor(source) openPeekFrom:source params:params
+    return [AraratActiveHostFor(source) openPeekFrom:source params:params
                                         activation:activation created:nullptr];
   };
   g_ararat_adopt_link_peek = [](content::WebContents* source, const GURL& url,
                                 std::unique_ptr<content::WebContents>& created) -> bool {
     auto params = content::OpenURLParams::CreateBrowserInitiated(
         url, WindowOpenDisposition::kNewForegroundTab, ui::PAGE_TRANSITION_LINK);
-    return [AraratPeekHostFor(source) openPeekFrom:source params:params
+    return [AraratActiveHostFor(source) openPeekFrom:source params:params
                                         activation:ARPeekActivationPrimaryClick created:&created];
   };
   g_ararat_can_open_link_peek = [](content::WebContents* source, const GURL& url) -> bool {
-    return [AraratPeekHostFor(source) canOpenContextPeekFrom:source url:url];
+    return [AraratActiveHostFor(source) canOpenContextPeekFrom:source url:url];
   };
+}
+
+void AraratShowProfileForUnload(BrowserWindowInterface* browser) {
+  const auto name = browser->GetProfile()->GetPath().BaseName().value();
+  for (auto* core : AraratHosts()) {
+    auto* window = core->windowForProfile(name);
+    if (window && window->browser() == browser) {
+      ARWindowHost* host = (__bridge ARWindowHost*)core->owner();
+      [host showForDeletionCheck:base::SysUTF8ToNSString(name)];
+      [host.window makeKeyAndOrderFront:nil];
+      break;
+    }
+  }
+}
+
+void AraratRestoreProfilePresentation() {
+  for (ARWindowHost* host in ReportingHosts().allObjects) [host restoreAfterDeletionCheck];
+}
+
+void AraratReleaseProfileHosts(NSString* directory, NSString* fallback) {
+  for (ARWindowHost* host in ReportingHosts().allObjects) [host releaseDirectory:directory fallback:fallback];
+}
+
+void AraratRefreshMediaSessions() {
+  for (ARWindowHost* host in ReportingHosts().allObjects) [host queueMediaSessionsChanged];
+}
+
+void AraratRevealPictureInPictureTab(content::WebContents* opener) {
+  for (ARWindowHost* host in ReportingHosts().allObjects) {
+    for (ARTab* tab in host.tabs) {
+      if (tab.contents != opener) continue;
+      if ([host.delegate respondsToSelector:@selector(windowHost:revealTab:)] &&
+          [host.delegate windowHost:host revealTab:tab])
+        [tab focus];
+      return;
+    }
+  }
 }

@@ -5,8 +5,10 @@
 
 class GURL;
 class Profile;
+namespace base { class FilePath; }
 
 bool AraratIsPasswordsURL(const GURL& url);
 id<ARPasswordsAPI> AraratPasswordsForProfile(Profile* profile);
+void AraratInvalidateProfilePasswords(const base::FilePath& path);
 
 #endif  // ARARAT_CORE_ARARAT_PASSWORDS_H_

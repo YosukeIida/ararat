@@ -1,0 +1,46 @@
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -159,6 +159,7 @@
+ 
+ bool (*g_ararat_quit_confirmation)(bool, bool, bool, void (^)(void)) = nullptr;
+ bool (*g_ararat_reopen)(bool) = nullptr;
++void (*g_ararat_wait_for_downloads)(std::vector<base::WeakPtr<Profile>>) = nullptr;
+ NSMenu* (*g_ararat_dock_menu)() = nullptr;
+ void (*g_ararat_open_urls)(NSArray*, Profile*) = nullptr;
+ BrowserWindowInterface* (*g_ararat_shown_browser)(NSWindow*, bool*) = nullptr;
+@@ -1557,6 +1558,12 @@
+     return YES;
+   }
+ 
++  if (g_ararat_wait_for_downloads) {
++    g_ararat_wait_for_downloads(std::move(weakProfiles));
++    [self cancelConfirmQuitPanel];
++    return NO;
++  }
++
+   // Display the active downloads, creating new browser windows if necessary.
+   for (auto& profile : weakProfiles) {
+     if (!profile.get()) {
+--- a/chrome/browser/browser_about_handler.cc
++++ b/chrome/browser/browser_about_handler.cc
+@@ -23,6 +23,8 @@
+ #include "content/public/common/content_features.h"
+ #include "extensions/buildflags/buildflags.h"
+ 
++base::OnceClosure (*g_ararat_quit_url)(base::OnceClosure) = nullptr;
++
+ namespace {
+ 
+ bool IsNonNavigationAboutUrl(const GURL& url) {
+@@ -98,8 +100,10 @@
+     return true;
+   }
+   if (base::EqualsCaseInsensitiveASCII(spec, chrome::kChromeUIQuitURL)) {
++    auto quit = base::BindOnce(&chrome::AttemptExit);
++    if (g_ararat_quit_url) quit = g_ararat_quit_url(std::move(quit));
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+-        FROM_HERE, base::BindOnce(&chrome::AttemptExit));
++        FROM_HERE, std::move(quit));
+     return true;
+   }
+   NOTREACHED();

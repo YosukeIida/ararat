@@ -47,6 +47,7 @@ void ScheduleTick() {
 
 @implementation ARTabsCheck
 - (void)windowHostClosingAllCancelled:(id<ARWindowHostAPI>)host {}
+- (void)windowHostBrowsersOnlyClosed:(id<ARWindowHostAPI>)host {}
 - (void)windowHostWillBeginClosing:(id<ARWindowHostAPI>)host {}
 - (void)windowHost:(id<ARWindowHostAPI>)host pageFullscreenChanged:(BOOL)fullscreen {}
 - (void)windowHost:(id<ARWindowHostAPI>)host windowFullscreenChanged:(BOOL)fullscreen {}

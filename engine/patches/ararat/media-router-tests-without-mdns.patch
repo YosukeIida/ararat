@@ -1,0 +1,39 @@
+# fix-building-without-mdns-and-service-discovery drops DnsSdRegistry's
+# ServiceDiscoverySharedClient constructor and the client parameter of
+# CreateDnsSdDeviceLister. Its test registry and mock still use both, so
+# unit_tests does not compile; follow the new signatures.
+diff --git a/chrome/browser/media/router/discovery/mdns/dns_sd_registry_unittest.cc b/chrome/browser/media/router/discovery/mdns/dns_sd_registry_unittest.cc
+--- a/chrome/browser/media/router/discovery/mdns/dns_sd_registry_unittest.cc
++++ b/chrome/browser/media/router/discovery/mdns/dns_sd_registry_unittest.cc
+@@ -27,7 +27,7 @@ class MockDnsSdDeviceLister : public DnsSdDeviceLister {
+ 
+ class TestDnsSdRegistry : public DnsSdRegistry {
+  public:
+-  TestDnsSdRegistry() : DnsSdRegistry(nullptr), delegate_(nullptr) {}
++  TestDnsSdRegistry() : delegate_(nullptr) {}
+   ~TestDnsSdRegistry() override = default;
+ 
+   MockDnsSdDeviceLister* GetListerForService(const std::string& service_type) {
+@@ -53,9 +53,7 @@ class TestDnsSdRegistry : public DnsSdRegistry {
+  protected:
+   DnsSdDeviceLister* CreateDnsSdDeviceLister(
+       DnsSdDelegate* delegate,
+-      const std::string& service_type,
+-      local_discovery::ServiceDiscoverySharedClient* discovery_client)
+-      override {
++      const std::string& service_type) override {
+     delegate_ = delegate;
+     MockDnsSdDeviceLister* lister = new NiceMock<MockDnsSdDeviceLister>();
+     listers_[service_type] = lister;
+diff --git a/chrome/browser/media/router/test/mock_dns_sd_registry.cc b/chrome/browser/media/router/test/mock_dns_sd_registry.cc
+--- a/chrome/browser/media/router/test/mock_dns_sd_registry.cc
++++ b/chrome/browser/media/router/test/mock_dns_sd_registry.cc
+@@ -7,7 +7,7 @@
+ namespace media_router {
+ 
+ MockDnsSdRegistry::MockDnsSdRegistry(DnsSdRegistry::DnsSdObserver* observer)
+-    : DnsSdRegistry(nullptr), observer_(observer) {}
++    : observer_(observer) {}
+ 
+ MockDnsSdRegistry::~MockDnsSdRegistry() = default;
+ 

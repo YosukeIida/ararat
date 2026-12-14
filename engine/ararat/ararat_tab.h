@@ -9,6 +9,7 @@ class WebContents;
 }
 @class ARWindowHost;
 
+NSDictionary* AraratCheckMouseInputRouter(content::WebContents* contents);
 bool AraratCountsTabSyncForCheck();
 
 @interface ARTab ()
@@ -17,6 +18,9 @@ bool AraratCountsTabSyncForCheck();
                             host:(ARWindowHost*)host;
 - (content::WebContents*)contents;
 - (ARWindowHost*)ownerHost;
+- (NSDictionary*)mediaSessionSnapshot;
+- (BOOL)performMediaAction:(ARTabMediaAction)action generation:(uint64_t)generation;
+- (void)setMuted:(BOOL)muted;
 - (void)refresh;
 - (void)audioStateChanged:(NSString*)field;
 - (void)navigationFinished;
@@ -43,6 +47,7 @@ bool AraratCountsTabSyncForCheck();
 - (void)recordVisibilityTransitionForCheck;
 - (BOOL)takePendingNavigationForTab:(ARTab*)tab;
 - (void)tabMetadataChanged:(NSString*)field tab:(ARTab*)tab;
+- (void)queueMediaSessionsChanged;
 - (void)queuePasswordOfferChanged;
 - (void)traceTabEvent:(NSString*)field tab:(ARTab*)tab;
 - (BOOL)checkDialogHostForContents:(content::WebContents*)contents;

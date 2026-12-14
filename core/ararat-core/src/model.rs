@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,9 @@ thread_local! {
 
 pub type Id = String;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ProfileId(pub [u8; 16]);
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Profile {
     #[default]
@@ -19,6 +22,16 @@ pub enum Profile {
 }
 
 impl Profile {
+    pub fn from_directory(directory: &str) -> Self {
+        if directory == "Default" { Self::Default } else { Self::Named(directory.into()) }
+    }
+
+    pub fn regular_directory(directory: &str) -> bool {
+        !matches!(directory, "" | "." | "..")
+            && !directory.eq_ignore_ascii_case("Guest Profile") && !directory.eq_ignore_ascii_case("System Profile")
+            && !directory.contains(['/', '\\', '\0'])
+    }
+
     pub fn directory(&self) -> &str {
         match self { Self::Default => "Default", Self::Named(directory) => directory }
     }
@@ -29,6 +42,22 @@ pub struct ProfileName {
     pub name: String,
     #[serde(default)]
     pub user_renamed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileDeletionState {
+    Pending(Id),
+    Blocked,
+    Confirmed,
+}
+
+impl ProfileDeletionState {
+    pub fn fallback(&self) -> Option<&Id> {
+        match self {
+            Self::Pending(fallback) => Some(fallback),
+            Self::Blocked | Self::Confirmed => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,8 +154,8 @@ pub struct Membership {
     pub previous_parent: Option<Id>,
 }
 
-// shortcut: `node` is a free string and nothing advances the clock yet; phase 8 gives each
-// device an id and ticks the clock on every local write.
+// shortcut: local `node` accepts any string, use a device ID type when local edits
+// start writing device IDs outside sync.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Hlc {
     pub millis: u64,
@@ -147,11 +176,15 @@ pub struct ArchiveInfo {
     pub profile: Profile,
     pub source: String,
     pub group: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_today: Option<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
     pub membership: Membership,
     pub title: Option<String>,
     pub kind: ItemKind,
@@ -282,7 +315,10 @@ pub struct Workspace {
     pub history_profiles: HashMap<Id, Profile>,
     pub spaces: Vec<Space>,
     pub profile_names: HashMap<Id, ProfileName>,
+    pub profile_bindings: HashMap<Id, ProfileId>,
+    pub retired_profiles: HashSet<ProfileId>,
     pub web_store_extensions: HashMap<Id, Arc<[WebStoreExtension]>>,
+    pub profile_deletions: HashMap<Id, ProfileDeletionState>,
     pub items: HashMap<Id, Item>,
     // Where links from other apps go, synced with the workspace (architecture 8.4): one record
     // per rule (topic.8.3 merges per record), and the default destination when it differs from
@@ -293,6 +329,9 @@ pub struct Workspace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    ProfileDeletion,
+    ProfileBinding,
+    RetiredProfile,
     KeyBinding,
     Space,
     Item,
@@ -317,6 +356,9 @@ pub enum Kind {
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Kind::ProfileDeletion => "profile_deletion",
+            Kind::ProfileBinding => "profile_binding",
+            Kind::RetiredProfile => "retired_profile",
             Kind::KeyBinding => "key_binding",
             Kind::Space => "space",
             Kind::Item => "item",
@@ -340,12 +382,15 @@ impl Kind {
     }
 
     pub fn parse(s: &str) -> Option<Kind> {
-        [Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
+        [Kind::ProfileDeletion, Kind::ProfileBinding, Kind::RetiredProfile, Kind::KeyBinding, Kind::Space, Kind::Item, Kind::Window, Kind::LastClosedWindow, Kind::LittleWindow, Kind::LittleWindowDevice, Kind::DownloadDevice, Kind::ArchiveAfter, Kind::LastSelected, Kind::FolderState, Kind::SectionState, Kind::Settings, Kind::RoutingRule, Kind::RoutingDefault, Kind::HistoryPurge, Kind::HistoryProfile, Kind::ProfileName, Kind::WebStoreExtensions].into_iter().find(|k| k.as_str() == s)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
+    ProfileDeletion { directory: Id, state: ProfileDeletionState },
+    ProfileBinding { directory: Id, profile_id: ProfileId },
+    RetiredProfile(ProfileId),
     KeyBinding { command: String, key: Option<crate::key_bindings::KeyCombination> },
     FolderState { item: Id, collapsed: bool },
     SectionState { space: Id, collapsed: bool },
@@ -370,6 +415,9 @@ pub enum Record {
 impl Record {
     pub fn kind(&self) -> Kind {
         match self {
+            Record::ProfileDeletion { .. } => Kind::ProfileDeletion,
+            Record::ProfileBinding { .. } => Kind::ProfileBinding,
+            Record::RetiredProfile(_) => Kind::RetiredProfile,
             Record::KeyBinding { .. } => Kind::KeyBinding,
             Record::ArchiveAfter { .. } => Kind::ArchiveAfter,
             Record::LastSelected { .. } => Kind::LastSelected,
@@ -394,6 +442,9 @@ impl Record {
 
     pub fn id(&self) -> Id {
         match self {
+            Record::ProfileDeletion { directory, .. } => directory.clone(),
+            Record::ProfileBinding { directory, .. } => directory.clone(),
+            Record::RetiredProfile(profile_id) => serde_json::to_string(profile_id).expect("profile IDs serialise"),
             Record::KeyBinding { command, .. } => command.clone(),
             Record::ArchiveAfter { profile, .. } => profile_id(profile),
             Record::LastSelected { item, .. } => item.clone(),
@@ -418,6 +469,10 @@ impl Record {
 
     pub fn body(&self) -> String {
         match self {
+            Record::ProfileDeletion { state: ProfileDeletionState::Confirmed, .. } => Ok("true".into()),
+            Record::ProfileDeletion { state, .. } => serde_json::to_string(&state.fallback()),
+            Record::ProfileBinding { profile_id, .. } => serde_json::to_string(profile_id),
+            Record::RetiredProfile(_) => Ok("true".into()),
             Record::KeyBinding { key, .. } => serde_json::to_string(key),
             Record::ArchiveAfter { value, .. } => serde_json::to_string(value),
             Record::LastSelected { at, .. } => serde_json::to_string(at),
@@ -445,6 +500,13 @@ impl Record {
 
     pub fn parse(kind: Kind, id: &str, body: &str) -> serde_json::Result<Record> {
         Ok(match kind {
+            Kind::ProfileDeletion => Record::ProfileDeletion { directory: id.into(), state: if body == "true" {
+                ProfileDeletionState::Confirmed
+            } else {
+                serde_json::from_str::<Option<Id>>(body)?.map_or(ProfileDeletionState::Blocked, ProfileDeletionState::Pending)
+            } },
+            Kind::ProfileBinding => Record::ProfileBinding { directory: id.into(), profile_id: serde_json::from_str(body)? },
+            Kind::RetiredProfile => Record::RetiredProfile(serde_json::from_str(id)?),
             Kind::KeyBinding => Record::KeyBinding { command: id.into(), key: serde_json::from_str(body)? },
             Kind::FolderState => Record::FolderState { item: id.into(), collapsed: serde_json::from_str(body)? },
             Kind::SectionState => Record::SectionState { space: id.into(), collapsed: serde_json::from_str(body)? },
@@ -519,10 +581,10 @@ impl<'a> SidebarTree<'a> {
         let mut members = Vec::new();
         let mut stack: Vec<_> = self.children(root).iter().rev().copied().collect();
         while let Some(item) = stack.pop() {
-            if item.archive.as_ref().is_some_and(|info| info.group.as_deref() == Some(root)) {
+            if item.profile_id == self.workspace.items[root].profile_id {
                 members.push(item);
+                stack.extend(self.children(&item.id).iter().rev().copied());
             }
-            stack.extend(self.children(&item.id).iter().rev().copied());
         }
         members
     }
@@ -556,15 +618,16 @@ fn has_open_tab<'a, C: IntoIterator<Item = &'a Item>>(parent: &str, children: im
 }
 
 impl Workspace {
+    pub fn is_regular_profile(&self, directory: &str) -> bool {
+        Profile::regular_directory(directory) && self.profile_names.contains_key(directory)
+            && !self.profile_deletions.contains_key(directory)
+            && self.logical_profile_id(directory).is_none_or(|id| !self.retired_profiles.contains(&id))
+    }
+
     pub fn profile_directories(&self) -> Vec<&str> {
-        let mut directories = vec!["Default"];
-        for directory in self.spaces.iter().map(|space| space.profile.directory()) {
-            if !directories.contains(&directory) { directories.push(directory); }
-        }
-        let mut without_spaces: Vec<_> = self.profile_names.keys().map(String::as_str)
-            .filter(|directory| !directories.contains(directory)).collect();
-        without_spaces.sort_unstable();
-        directories.extend(without_spaces);
+        let mut directories: Vec<_> = self.profile_names.keys().map(String::as_str)
+            .filter(|directory| self.is_regular_profile(directory)).collect();
+        directories.sort_by_key(|&id| (id != "Default", self.spaces.iter().position(|s| s.profile.directory() == id).unwrap_or(usize::MAX), id));
         directories
     }
 
@@ -574,7 +637,7 @@ impl Workspace {
 
     pub fn rename_profile(&mut self, directory: Id, name: &str) -> Result<Op, crate::edit::EditError> {
         let name = name.trim();
-        if name.is_empty() || !self.profile_directories().contains(&directory.as_str()) {
+        if name.is_empty() || !self.is_regular_profile(&directory) {
             return Err(crate::edit::EditError("a known profile and a non-empty name are required".into()));
         }
         let op = Op::Put(Record::ProfileName {
@@ -591,6 +654,7 @@ impl Workspace {
         workspace.create_space("", "Private", "private").expect("private space");
         workspace.windows.clear();
         workspace.spaces[0].profile = profile;
+        for op in workspace.register_profiles([workspace.spaces[0].profile.directory().into()]) { workspace.apply(&op); }
         workspace
     }
 
@@ -725,6 +789,12 @@ impl Workspace {
             Op::Put(Record::HistoryProfile { item, profile }) => { self.history_profiles.insert(item.clone(), profile.clone()); },
             Op::Delete(Kind::HistoryProfile, id) => { self.history_profiles.remove(id); },
             Op::Put(Record::ProfileName { directory, value }) => { self.profile_names.insert(directory.clone(), value.clone()); },
+            Op::Put(Record::ProfileDeletion { directory, state }) => { self.profile_deletions.insert(directory.clone(), state.clone()); },
+            Op::Delete(Kind::ProfileDeletion, id) => { self.profile_deletions.remove(id); },
+            Op::Put(Record::ProfileBinding { directory, profile_id }) => { self.profile_bindings.insert(directory.clone(), *profile_id); },
+            Op::Delete(Kind::ProfileBinding, directory) => { self.profile_bindings.remove(directory); },
+            Op::Put(Record::RetiredProfile(profile_id)) => { self.retired_profiles.insert(*profile_id); },
+            Op::Delete(Kind::RetiredProfile, _) => {},
             Op::Delete(Kind::ProfileName, id) => { self.profile_names.remove(id); },
             Op::Put(Record::WebStoreExtensions { directory, extensions }) => {
                 self.web_store_extensions.insert(directory.clone(), extensions.clone());
@@ -750,17 +820,31 @@ impl Workspace {
             .chain(self.web_store_extensions.iter().map(|(directory, extensions)| Record::WebStoreExtensions {
                 directory: directory.clone(), extensions: extensions.clone(),
             }))
+            .chain(self.profile_deletions.iter().map(|(directory, state)| Record::ProfileDeletion {
+                directory: directory.clone(), state: state.clone(),
+            }))
+            .chain(self.profile_bindings.iter().map(|(directory, profile_id)| Record::ProfileBinding {
+                directory: directory.clone(), profile_id: *profile_id,
+            }))
+            .chain(self.retired_profiles.iter().copied().map(Record::RetiredProfile))
             .map(Op::Put).collect()
     }
 
     // Rules in the order matching reads them: by order key, ties by id, the same derived order
     // children() gives items, so the same records give every device the same rule order.
     pub fn routing(&self) -> crate::routing::Routing {
-        let mut rules: Vec<&crate::routing::StoredRule> = self.routing_rules.values().collect();
+        use crate::routing::Destination;
+        let blocked = |d: &Destination| matches!(d, Destination::LittleWindow(p) if self.profile_deletions.contains_key(p.directory()));
+        let mut rules: Vec<_> = self.routing_rules.values().filter(|s|
+            !self.profile_deletions.contains_key(s.rule.profile.directory()) && !blocked(&s.rule.destination)).collect();
         rules.sort_by(|a, b| (&a.order, &a.rule.id).cmp(&(&b.order, &b.rule.id)));
+        let default = if blocked(&self.routing_default) {
+            self.profile_deletions.values().find_map(ProfileDeletionState::fallback).map(|id| Destination::LittleWindow(Profile::from_directory(id)))
+                .unwrap_or(Destination::Space(crate::routing::SpaceTarget::MostRecent))
+        } else { self.routing_default.clone() };
         crate::routing::Routing {
             rules: rules.into_iter().map(|s| s.rule.clone()).collect(),
-            default: self.routing_default.clone(),
+            default,
         }
     }
 
@@ -783,7 +867,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn space_of(&self, id: &str) -> Option<&Space> {
+    pub fn space_of(&self, id: &str) -> Option<&Space> {
         let (root, _) = self.list_for(id)?;
         self.spaces.iter().find(|space| space.owns_root(root))
     }
@@ -810,7 +894,7 @@ impl Workspace {
 impl Item {
     pub(crate) fn container(id: Id, changed_at: u64) -> Self {
         Self {
-            id, membership: Membership { parent: None, order: crate::order::key_between(None, None), hlc: Hlc::default(), previous_parent: None },
+            id, profile_id: None, membership: Membership { parent: None, order: crate::order::key_between(None, None), hlc: Hlc::default(), previous_parent: None },
             title: None, kind: ItemKind::Container, lifecycle: Lifecycle::Open, lifecycle_changed_at: changed_at, archive: None,
         }
     }
@@ -848,7 +932,7 @@ pub enum SpaceScrollDirection { #[default] Natural, Reversed }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Theme { #[default] System, Light, Dark }
 
-// U27w W1: the seven per-permission defaults, one value each. Ask, Allow and Block are
+// U27w W1: the eight per-permission defaults, one value each. Ask, Allow and Block are
 // Chromium's three uniform values. Which of them a kind takes as a *default* differs, so
 // `SiteDefaults::invalid` enforces the per-kind set at parse and at the FFI write: pop-ups and
 // sound take no Ask (`content_settings_registry.cc:138,265` in Chromium 157) and the camera and
@@ -877,16 +961,17 @@ pub struct SiteDefaults {
     pub popups: SitePermissionValue,
     pub automatic_downloads: SitePermissionValue,
     pub sound: SitePermissionValue,
+    pub auto_picture_in_picture: SitePermissionValue,
 }
 
 impl SiteDefaults {
-    /// The seven kinds with the values Chromium accepts as a *default* for each: Camera and
+    /// The eight kinds with the values Chromium accepts as a *default* for each: Camera and
     /// Microphone Ask/Block (Allow is refused for a media default), Pop-up windows and Sound
-    /// Allow/Block (no Ask), and the other three all three.
-    pub fn entries(&self) -> [(&'static str, SitePermissionValue); 7] {
+    /// Allow/Block (no Ask), and the rest all three.
+    pub fn entries(&self) -> [(&'static str, SitePermissionValue); 8] {
         [("camera", self.camera), ("microphone", self.microphone), ("location", self.location),
             ("notifications", self.notifications), ("popups", self.popups),
-            ("automatic_downloads", self.automatic_downloads), ("sound", self.sound)]
+            ("automatic_downloads", self.automatic_downloads), ("sound", self.sound), ("auto_picture_in_picture", self.auto_picture_in_picture)]
     }
 
     /// The first kind whose stored value Chromium would refuse as a default, with the value.
@@ -908,7 +993,7 @@ impl Default for SiteDefaults {
         Self { camera: SitePermissionValue::Ask, microphone: SitePermissionValue::Ask,
             location: SitePermissionValue::Ask, notifications: SitePermissionValue::Ask,
             popups: SitePermissionValue::Block, automatic_downloads: SitePermissionValue::Ask,
-            sound: SitePermissionValue::Allow }
+            sound: SitePermissionValue::Allow, auto_picture_in_picture: SitePermissionValue::Ask }
     }
 }
 
@@ -925,19 +1010,20 @@ impl<'de> Deserialize<'de> for SiteDefaults {
             popups: SitePermissionValue,
             automatic_downloads: SitePermissionValue,
             sound: SitePermissionValue,
+            auto_picture_in_picture: SitePermissionValue,
         }
         impl Default for Fields {
             fn default() -> Self {
                 let value = SiteDefaults::default();
                 Self { camera: value.camera, microphone: value.microphone, location: value.location,
                     notifications: value.notifications, popups: value.popups,
-                    automatic_downloads: value.automatic_downloads, sound: value.sound }
+                    automatic_downloads: value.automatic_downloads, sound: value.sound, auto_picture_in_picture: value.auto_picture_in_picture }
             }
         }
         let fields = Fields::deserialize(deserializer)?;
         let settings = SiteDefaults { camera: fields.camera, microphone: fields.microphone,
             location: fields.location, notifications: fields.notifications, popups: fields.popups,
-            automatic_downloads: fields.automatic_downloads, sound: fields.sound };
+            automatic_downloads: fields.automatic_downloads, sound: fields.sound, auto_picture_in_picture: fields.auto_picture_in_picture };
         if let Some((kind, value)) = settings.invalid() {
             return Err(serde::de::Error::custom(format!("{kind} cannot take {value} as a default")));
         }
@@ -1013,8 +1099,8 @@ impl DownloadDevice {
 // the way the New Tab row does. U27i's Little Window pair (D8) rides here as well: the Open-in
 // destination and close-after are workspace preferences, while the frame and the global
 // shortcut stay on the device (LittleWindowDevice). U27k's Theme is synced on purpose, so a
-// second Mac shows the same theme. U27w's seven site defaults (W1) ride here too: one record,
-// so a second Mac asks, allows and blocks the same seven kinds. U27p's privacy record (P2, P3)
+// second Mac shows the same theme. U27w's eight site defaults (W1) ride here too: one record,
+// so a second Mac asks, allows and blocks the same eight kinds. U27p's privacy record (P2, P3)
 // rides here as well: the cookie choice, the GPC signal and the history retention travel with
 // the workspace. P5b's When Ararat opens rides here too: the choice is a preference of the
 // person, not of the Mac the windows were kept on. P5b's downloads pair does not: it is a device

@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "ararat/core/public/AraratEngine.h"
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -156,9 +157,10 @@ bool AraratIsKeyboardShortcut(const input::NativeWebKeyboardEvent& event);
 bool AraratRedispatchKeyboardEvent(AraratWindowHostCore* host, const input::NativeWebKeyboardEvent& event);
 unsigned long AraratStockBrowserCount();
 bool AraratCheckDevToolsDestroyed();
+void AraratRefreshMediaSessions();
 void AraratInstallWindowFactory();
 bool AraratHasHostCallback();
-void* AraratRequestHost(bool popup, bool off_the_record, void* profile,
+void* AraratRequestHost(AraratHostKind kind, bool off_the_record, void* profile,
                         const std::string& profile_name, const gfx::Rect& bounds);
 
 #ifdef __OBJC__

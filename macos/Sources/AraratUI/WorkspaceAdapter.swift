@@ -232,6 +232,12 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ try self.opened().createSpace(windowId: self.windowID, name: name, spaceId: UUID().uuidString) }, completion: completion)
     }
 
+    func createSpace(name: String, inProfile directory: String, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({
+            try self.opened().createSpaceInProfile(windowId: self.windowID, name: name, spaceId: UUID().uuidString, directory: directory)
+        }, completion: completion)
+    }
+
     public func deleteArchive(id: String, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({ try self.opened().deleteArchiveItem(windowId: self.windowID, id: id) }, completion: completion)
     }
@@ -240,12 +246,20 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ try self.opened().clearArchive(windowId: self.windowID) }, completion: completion)
     }
 
+    public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]?>) {
+        enqueue({ try self.opened().syncClearArchivePreview(windowId: self.windowID) }, completion: completion)
+    }
+
+    public func clearArchive(items: [ClearArchiveItem], completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.opened().confirmSyncClearArchive(windowId: self.windowID, items: items) }, completion: completion)
+    }
+
     public func archiveLittleWindow(profile: String, url: String, title: String, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({ try self.opened().archiveLittleWindow(windowId: self.windowID, profile: profile, url: url, title: title) }, completion: completion)
     }
 
-    public func restore(id: String, completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().restoreItem(windowId: self.windowID, id: id) }, completion: completion)
+    public func restore(id: String, profile: String? = nil, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({ try self.opened().restoreItem(windowId: self.windowID, id: id, profile: profile) }, completion: completion)
     }
 
     public func showSpace(id: String, completion: @escaping Completion<Void>) {
@@ -519,7 +533,7 @@ extension WorkspaceAdapter {
         enqueue({ try self.opened().setTheme(windowId: self.windowID, theme: value) }, completion: completion)
     }
 
-    // U27w W1: the Websites pane's seven defaults, the same synced settings record, read on
+    // U27w W1: the Websites pane's eight defaults, the same synced settings record, read on
     // every open so a reopened settings window shows the stored values.
     public func siteDefaults(completion: @escaping Completion<SiteDefaults>) {
         enqueue({ try self.opened().settings().siteDefaults }, completion: completion)

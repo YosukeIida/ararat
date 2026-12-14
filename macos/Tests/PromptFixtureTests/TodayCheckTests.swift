@@ -28,8 +28,9 @@ func todayCheckWaitsForTheRestoredSidebarBeforePressingClearAgain(inSplit: Bool)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let session = WorkspaceSession()
-    let adapter = try EngineAdapter(path: directory.appendingPathComponent("today.sqlite").path,
-                                    windowID: runtime.windowID, card: NSView(), session: session)
+    let path = directory.appendingPathComponent("today.sqlite").path
+    runtime.quitPath = path
+    let adapter = try EngineAdapter(path: path, windowID: runtime.windowID, card: NSView(), session: session)
     runtime.adapter = adapter
     let store = try #require(session.store)
     _ = try store.createSpace(windowId: runtime.windowID, name: "Work", spaceId: "work")
@@ -81,8 +82,8 @@ func todayCheckWaitsForTheRestoredSidebarBeforePressingClearAgain(inSplit: Bool)
     runtime.snapshot = restored
     sidebar.update(snapshot: restored)
     if let splitId {
-        #expect(sidebar.rowCheckInfo(id: kept) == nil)
-        #expect(sidebar.rowCheckInfo(id: splitId) != nil)
+        #expect(sidebar.rowCheckInfo(id: kept)?.kind == .tab)
+        #expect(sidebar.rowCheckInfo(id: splitId) == nil)
     }
     tick()
     #expect(presses == 1)

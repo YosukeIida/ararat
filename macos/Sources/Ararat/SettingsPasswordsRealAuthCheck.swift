@@ -139,7 +139,7 @@ enum PasswordsAuthPrompt {
             switch submission {
             case .submitted:
                 if waitForClose() { return true }
-                actionError = "Password submission was refused: the authorization window stayed open after AXPress"
+                actionError = "The authorization window stayed open after submission"
             case .writeRefused(let error):
                 inputRefusal = "AXValue write to AXSecureTextField returned AXError \(error.rawValue)"
             case .failed(let error):
@@ -196,7 +196,7 @@ enum PasswordsAuthPrompt {
             let dialog = (axWindows as? [AXUIElement])?
                 .first(where: { matchesFrame($0, frame) })
             if let password {
-                let submission = dialog.map { submit(password, in: $0) }
+                let submission = dialog.map { submit(password, in: $0, pid: pid) }
                     ?? .failed("AXWindows did not expose the authorization window (AXError \(status.rawValue))")
                 if result.recordSubmission(submission, waitForClose: { waitForWindowToClose(id) }) { return result }
             } else {
@@ -246,7 +246,7 @@ enum PasswordsAuthPrompt {
         return [element] + children.flatMap { elements($0, depth: depth + 1) }
     }
 
-    private static func submit(_ password: String, in dialog: AXUIElement) -> Submission {
+    private static func submit(_ password: String, in dialog: AXUIElement, pid: pid_t) -> Submission {
         let controls = elements(dialog)
         let isUnlockPrompt = controls.contains { control in
             guard attribute(control, kAXRoleAttribute).0 as? String == kAXStaticTextRole else { return false }
@@ -260,9 +260,12 @@ enum PasswordsAuthPrompt {
             return .failed("AXChildren exposed \(fields.count) secure text fields")
         }
         let (submit, status) = button(dialog, kAXDefaultButtonAttribute)
-        guard let submit else { return .failed("AXDefaultButton unavailable (AXError \(status.rawValue))") }
+        guard submit != nil || status == .noValue else { return .failed("AXDefaultButton unavailable (AXError \(status.rawValue))") }
         let set = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, password as CFString)
         guard set == .success else { return .writeRefused(set) }
+        guard let submit else {
+            return postKey(36, to: pid) ? .submitted : .failed("Process-directed Return unavailable")
+        }
         let press = AXUIElementPerformAction(submit, kAXPressAction as CFString)
         return press == .success ? .submitted : .failed("AXPress on AXDefaultButton returned AXError \(press.rawValue)")
     }
@@ -292,24 +295,33 @@ enum PasswordsAuthPrompt {
                 refusal = "AXPress on AXCancelButton returned AXError \(press.rawValue)"
             }
         }
-        guard CGPreflightPostEventAccess(),
-              let down = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false) else {
-            return refusal + "; process-directed Escape unavailable"
-        }
-        down.postToPid(pid)
-        up.postToPid(pid)
+        guard postKey(53, to: pid) else { return refusal + "; process-directed Escape unavailable" }
         return escapeCancellationError(after: refusal, windowClosed: waitForWindowToClose(windowID))
     }
 
+    private static func postKey(_ key: CGKeyCode, to pid: pid_t) -> Bool {
+        guard CGPreflightPostEventAccess(),
+              let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return false }
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
+    }
+
     private static func capture(_ id: CGWindowID) -> String? {
-        guard let temporary = ProcessInfo.processInfo.environment["TMPDIR"] else { return nil }
-        let path = (temporary as NSString).appendingPathComponent("ararat-passwords-real-auth-system-prompt-\(UUID().uuidString).png")
+        let name = "passwords-real-auth-system-prompt"
+        func failed(_ failure: ScreenCaptureFailure) -> String? {
+            failure.trace(name: name)
+            return nil
+        }
+        guard let temporary = ProcessInfo.processInfo.environment["TMPDIR"] else { return failed(.setup) }
+        let path = (temporary as NSString).appendingPathComponent("ararat-\(name)-\(UUID().uuidString).png")
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         task.arguments = ["-x", "-o", "-l\(id)", path]
-        do { try task.run(); task.waitUntilExit() } catch { return nil }
-        guard task.terminationStatus == 0, FileManager.default.fileExists(atPath: path) else { return nil }
+        do { try task.run(); task.waitUntilExit() } catch { return failed(.launch) }
+        guard task.terminationStatus == 0 else { return failed(.exit(task.terminationStatus)) }
+        guard FileManager.default.fileExists(atPath: path) else { return failed(.invalidPNG) }
         return path
     }
 }

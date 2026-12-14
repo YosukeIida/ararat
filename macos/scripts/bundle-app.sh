@@ -5,25 +5,36 @@ usage() {
   cat <<'USAGE'
 usage: bundle-app.sh [--release] <engine-app> <out-dir>
 
-Builds an ad-hoc signed Ararat.app or Ararat Preview.app using the matching
-SwiftPM executable and Sparkle framework. ARARAT_FEED_URL (Stable) or
-ARARAT_PREVIEW_FEED_URL (Preview) and ARARAT_ED_PUBLIC_KEY enable updating.
+Builds Ararat.app or Ararat Preview.app using the matching SwiftPM executable
+and Sparkle framework. ARARAT_FEED_URL (Stable) or ARARAT_PREVIEW_FEED_URL
+(Preview) and ARARAT_ED_PUBLIC_KEY enable updating.
 ARARAT_VERSION sets the version and channel (X.Y.Z for stable,
 X.Y.Z-preview.N for preview). Unversioned builds use 0.0.0-dev.
 ARARAT_BUILD_VERSION overrides CFBundleVersion and is required for updates.
 ARARAT_CORRESPONDING_SOURCE_URL is the HTTPS address of the release source archive.
 
-With --release, set both version variables and use a clean checkout. The
-script verifies the engine tree and emits Corresponding Source before bundling.
+Without ARARAT_SIGNING_IDENTITY the bundle is ad-hoc signed. Set it to a
+"Developer ID Application: Name (TEAMID)" identity or its SHA-1 to sign with
+hardened runtime and the Developer ID provisioning profile
+$ARARAT_PROFILE_DIR/<bundle ID>.provisionprofile (default directory:
+~/.config/ararat/signing).
+
+With --release, set both version variables and ARARAT_SIGNING_IDENTITY, and use
+a clean checkout. The script verifies the engine tree and emits Corresponding
+Source before bundling.
 USAGE
 }
 
 die() { printf 'bundle-app: %s\n' "$*" >&2; exit 1; }
 
 [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { usage; exit 0; }
+vm_build=
 release=0
 if [[ "${1:-}" == --release ]]; then
   release=1
+  shift
+elif [[ "${1:-}" == --vm-update ]]; then
+  vm_build=1
   shift
 fi
 [[ $# == 2 ]] || { usage >&2; exit 2; }
@@ -43,6 +54,28 @@ if [[ "$release" == 1 ]]; then
   [[ -n "${ARARAT_VERSION:-}" && -n "$build_version" ]] ||
     die "--release requires ARARAT_VERSION and ARARAT_BUILD_VERSION"
   [[ "$build_version" =~ ^[0-9]+$ ]] || die "--release requires an integer ARARAT_BUILD_VERSION"
+  [[ -n "${ARARAT_SIGNING_IDENTITY:-}" ]] || die "--release requires ARARAT_SIGNING_IDENTITY"
+fi
+identity_hash=-
+team=
+if [[ -n "${ARARAT_SIGNING_IDENTITY:-}" ]]; then
+  identity="$(security find-identity -v -p codesigning | awk '
+    length($2) == 40 && $2 ~ /^[[:xdigit:]]+$/ {
+      name = substr($0, index($0, "\"") + 1)
+      sub(/"[^"]*$/, "", name)
+      if ((name == ENVIRON["ARARAT_SIGNING_IDENTITY"] || $2 == toupper(ENVIRON["ARARAT_SIGNING_IDENTITY"])) && !seen[$2]++)
+        print $2 "\t" name
+    }
+  ')" || die "could not look up the signing identity"
+  [[ -n "$identity" ]] || die "no valid signing identity: $ARARAT_SIGNING_IDENTITY"
+  [[ "$identity" != *$'\n'* ]] || die "ambiguous signing identity: $ARARAT_SIGNING_IDENTITY"
+  identity_hash="${identity%%$'\t'*}"
+  identity_name="${identity#*$'\t'}"
+  developer_id='^Developer ID Application: .+ \(([A-Z0-9]{10})\)$'
+  [[ "$identity_name" =~ $developer_id ]] || die "not a Developer ID Application identity: $identity_name"
+  team="${BASH_REMATCH[1]}"
+  profile="${ARARAT_PROFILE_DIR:-$HOME/.config/ararat/signing}/$bundle_id.provisionprofile"
+  [[ -f "$profile" && -r "$profile" ]] || die "missing provisioning profile: $profile"
 fi
 if [[ -n "$build_version" && ! "$build_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
   die "expected a numeric ARARAT_BUILD_VERSION"
@@ -82,7 +115,15 @@ prepare_output_dir() (
 out_dir="$(prepare_output_dir "$2")"
 destination="$out_dir/$app_name.app"
 case "$engine_app/" in "$destination/"*) die "output bundle contains the engine: $destination" ;; esac
-products_dir="$(swift build -c release --show-bin-path --package-path "$package_dir")"
+artifacts="$package_dir/.build"
+if [[ -n "$vm_build" ]]; then
+  [[ "$release_channel" == preview && "$feed_url" == http://localhost:8765/appcast.xml && -z "$team" ]] ||
+    die "expected ad-hoc localhost Preview for VM update"
+  artifacts="${package_dir%/*}/.scratch/sparkle-build"
+  products_dir="$(swift build --scratch-path "$artifacts" --show-bin-path --package-path "$package_dir")"
+else
+  products_dir="$(swift build -c release --show-bin-path --package-path "$package_dir")"
+fi
 exe="$products_dir/Ararat"
 
 # The engine's entitlements live in its source tree (the ad-hoc engine build
@@ -97,7 +138,7 @@ if [[ "$release" == 1 ]]; then
   env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$scratch_root" ARARAT_SRC_DIR="$engine_src" \
     ARARAT_BUILD_ROOT="$(dirname -- "$engine_src")" \
     /bin/bash "$package_dir/../engine/scripts/series-check" --release
-elif [[ ! -x "$exe" ]]; then
+elif [[ -z "$vm_build" && ! -x "$exe" ]]; then
   products_dir="$(swift build -c debug --show-bin-path --package-path "$package_dir")"
   exe="$products_dir/Ararat"
 fi
@@ -112,12 +153,32 @@ products_dir="$(cd -- "$(dirname -- "$exe")" && pwd -P)"
 sparkle="$products_dir/Sparkle.framework"
 [[ -d "$sparkle" ]] || die "missing Sparkle.framework in $products_dir"
 
+scratch="$(mktemp -d "$out_dir/.bundle-app.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+
+if [[ -n "$team" ]]; then
+  profile_plist="$scratch/profile.plist"
+  security cms -D -i "$profile" > "$profile_plist" || die "cannot decode provisioning profile: $profile"
+  profile_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$profile_plist" 2>/dev/null; }
+  [[ "$(profile_value ProvisionsAllDevices)" == true ]] || die "not a Developer ID provisioning profile: $profile"
+  [[ "$(profile_value TeamIdentifier:0)" == "$team" ]] || die "provisioning profile is not for team $team: $profile"
+  [[ "$(profile_value Entitlements:com.apple.application-identifier)" == "$team.$bundle_id" ]] ||
+    die "provisioning profile is not for $team.$bundle_id: $profile"
+  keychain_group="$team.$bundle_id.sync"
+  allowed=0
+  while IFS= read -r pattern; do
+    pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+    case "$pattern" in
+      "$keychain_group") allowed=1 ;;
+      *\*) [[ "$keychain_group" != "${pattern%\*}"* ]] || allowed=1 ;;
+    esac
+  done < <(profile_value Entitlements:keychain-access-groups | sed '1d;$d')
+  [[ "$allowed" == 1 ]] || die "provisioning profile does not allow keychain group $keychain_group: $profile"
+fi
+
 if [[ "$release" == 1 ]]; then
   /bin/bash "$package_dir/../engine/scripts/corresponding-source" "$out_dir/Ararat-source"
 fi
-
-scratch="$(mktemp -d "$out_dir/.bundle-app.XXXXXX")"
-trap 'rm -rf -- "$scratch"' EXIT
 app="$scratch/$app_name.app"
 cp -R -- "$engine_app" "$app"
 
@@ -136,6 +197,11 @@ check_bundle_links "$app"
 
 rm -f -- "$app/Contents/MacOS/Chromium"
 cp -- "$exe" "$app/Contents/MacOS/Ararat"
+if LC_ALL=C grep -aqF ARARAT_SPARKLE_VM_ONLY "$app/Contents/MacOS/Ararat"; then
+  [[ -n "$vm_build" ]] || die "refusing VM update executable"
+else
+  [[ $? == 1 && -z "$vm_build" ]] || die "cannot verify executable for bundle"
+fi
 ditto "$sparkle" "$app/Contents/Frameworks/Sparkle.framework"
 check_bundle_links "$app"
 cp -- "$package_dir/../LICENSE" "$app/Contents/Resources/Ararat-LICENSE.txt"
@@ -145,7 +211,8 @@ cp -- "$package_dir/../third_party/ardia/NOTICE" "$app/Contents/Resources/Ardia-
 cp -- "$package_dir/../third_party/cra/LICENSE" "$app/Contents/Resources/Cra-LICENSE.txt"
 cp -- "$package_dir/../third_party/yab/LICENSE" "$app/Contents/Resources/Yab-LICENSE.txt"
 cp -- "$package_dir/../third_party/yab/NOTICE" "$app/Contents/Resources/Yab-NOTICE.txt"
-cp -- "$package_dir/.build/artifacts/sparkle/Sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+cp -- "$package_dir/../third_party/rust-sync/NOTICE" "$app/Contents/Resources/Rust-Sync-NOTICE.txt"
+cp -- "$artifacts/artifacts/sparkle/Sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 for language in en ja; do
   resources="$app/Contents/Resources/$language.lproj"
   mkdir -p -- "$resources"
@@ -153,6 +220,8 @@ for language in en ja; do
 done
 
 plist="$app/Contents/Info.plist"
+minimum_macos="$("$script_dir/minimum-macos.sh")"
+plutil -replace LSMinimumSystemVersion -string "$minimum_macos" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable Ararat" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $app_name" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $app_name" "$plist"
@@ -227,6 +296,12 @@ if [[ -n "$feed_url" ]]; then
   configure_updates "$plist" "$feed_url"
 fi
 
+declared="$(plutil -extract LSMinimumSystemVersion raw -expect string -o - "$plist")"
+minos="$(vtool -show-build "$app/Contents/MacOS/Ararat" |
+  awk '$1 == "cmd" { build = $2 == "LC_BUILD_VERSION" } build && $1 == "minos" { print $2 }' | sort -u)"
+[[ "$declared" == "$minimum_macos" && "$declared" == "$minos" ]] ||
+  die "LSMinimumSystemVersion $declared, Ararat LC_BUILD_VERSION minos '$minos', Package.swift $minimum_macos must match"
+
 entitlements() {
   local name="$1"
   local dst="$scratch/$name.plist" keys key value drop
@@ -253,21 +328,64 @@ com.apple.developer.associated-domains*)
       printf 'bundle-app: dropped %s from %s\n' "$key" "$name" >&2
     fi
   done <<< "$keys"
+  if [[ -n "$team" && "$name" == app-entitlements ]]; then
+    /usr/libexec/PlistBuddy \
+      -c "Add :com.apple.application-identifier string $team.$bundle_id" \
+      -c "Add :com.apple.developer.team-identifier string $team" \
+      -c "Add :keychain-access-groups array" \
+      -c "Add :keychain-access-groups:0 string $keychain_group" "$dst" >&2 || return 1
+  fi
   printf '%s\n' "$dst"
 }
 
 sign() {
   local path="$1" name="${2:-}" ent_file
+  local args=(--force --sign "$identity_hash")
+  if [[ -n "$team" ]]; then
+    args+=(--options runtime)
+    if [[ "$release" == 1 ]]; then args+=(--timestamp); else args+=(--timestamp=none); fi
+  fi
   if [[ -n "$name" ]]; then
-    ent_file="$(entitlements "$name")"
-    codesign --force --sign - --entitlements "$ent_file" "$path"
-  else
-    codesign --force --sign - "$path"
+    ent_file="$(entitlements "$name")" || die "could not prepare $name"
+    args+=(--entitlements "$ent_file")
+  fi
+  codesign "${args[@]}" "$path" || die "could not sign $path"
+  if [[ -n "$team" ]]; then
+    codesign -v -R "=certificate leaf = H\"$identity_hash\"" "$path" ||
+      die "signature does not match $identity_name: $path"
   fi
 }
 
+check_team_signatures() {
+  local app="$1" file info bundle entitlements key
+  while IFS= read -r file; do
+    info="$(codesign -dv --verbose=4 "$file" 2>&1)" || die "unsigned Mach-O: $file"
+    grep -qx "TeamIdentifier=$team" <<< "$info" || die "Mach-O not signed by team $team: $file"
+    grep -Eq '^CodeDirectory .* flags=0x[[:xdigit:]]+\([^)]*runtime' <<< "$info" ||
+      die "Mach-O lacks hardened runtime: $file"
+  done < <(find "$app" -type f -exec file -F $'\t' --mime-type {} + |
+    awk -F '\t' '$2 ~ /application\/x-mach-binary/ { print $1 }')
+  entitlements="$scratch/signed-entitlements.plist"
+  for bundle in "$app" "$app/Contents/Frameworks/Chromium Framework.framework/Versions/Current/Helpers"/*.app; do
+    codesign -d --entitlements - --xml "$bundle" > "$entitlements" 2>/dev/null || die "cannot read entitlements: $bundle"
+    for key in com.apple.application-identifier com.apple.developer.team-identifier keychain-access-groups; do
+      if [[ "$bundle" == "$app" ]]; then
+        /usr/libexec/PlistBuddy -c "Print :$key" "$entitlements" > /dev/null 2>&1 || die "app lacks $key"
+      elif [[ -s "$entitlements" ]] && /usr/libexec/PlistBuddy -c "Print :$key" "$entitlements" > /dev/null 2>&1; then
+        die "helper carries $key: $bundle"
+      fi
+    done
+  done
+}
+
 . "$script_dir/sign-bundle.sh"
+if [[ -n "$team" ]]; then
+  cp -- "$profile" "$app/Contents/embedded.provisionprofile"
+fi
 sign_bundle "$app"
+if [[ -n "$team" ]]; then
+  check_team_signatures "$app"
+fi
 rm -rf -- "$destination"
 /bin/mv -h -- "$app" "$destination"
 printf 'bundle-app: %s ready\n' "$destination"

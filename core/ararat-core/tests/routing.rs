@@ -117,6 +117,34 @@ fn assert_journal_record_agree(path: &PathBuf) {
 use rusqlite::OptionalExtension;
 
 #[test]
+fn a_new_store_routes_google_meet_to_the_most_recent_space_once() {
+    let path = fresh_db("routing-new-store");
+    let (store, mut workspace) = Store::open_browser(&path, true).unwrap();
+    let routing = workspace.routing();
+    let id = routing.rules[0].id.clone();
+    assert_eq!(routing.rules, [rule(&id, vec![contains("meet.google.com")], most_recent())]);
+    let mut spaces = Spaces {
+        entries: vec![("home".into(), Profile::Default), ("work".into(), Profile::Default)],
+        recency: vec!["work".into(), "home".into()],
+    };
+    let meet = "https://meet.google.com/abc-defg-hij";
+    assert_eq!(routing.route(meet, &spaces), space("work"));
+    spaces.recency.swap(0, 1);
+    assert_eq!(routing.route(meet, &spaces), space("home"));
+    assert_eq!(routing.route("https://example.org", &spaces), little_window());
+    drop(store);
+
+    let (store, reopened) = Store::open_browser(&path, true).unwrap();
+    assert_eq!(reopened.routing(), routing);
+    store.write_confirmed(workspace.delete_rule(&id).unwrap()).unwrap();
+    drop(store);
+
+    let (_, reopened) = Store::open_browser(&path, true).unwrap();
+    assert!(reopened.routing().rules.is_empty());
+    assert_eq!(reopened.routing().route(meet, &spaces), little_window());
+}
+
+#[test]
 fn add_edit_delete_reorder_and_default_apply_in_order() {
     let mut workspace = Workspace::default();
     with_spaces(&mut workspace, &["space-work", "space-home"]);
@@ -787,6 +815,7 @@ fn put_profiled_spaces(workspace: &mut Workspace) {
         })));
         for root in [format!("pin-{id}"), format!("today-{id}"), format!("{id}:favorites")] {
             workspace.apply(&Op::Put(Record::Item(Item {
+                profile_id: None,
                 id: root, membership: Membership { parent: None, order: "a".into(), hlc: Default::default(), previous_parent: None },
                 title: None, kind: ItemKind::Container, lifecycle: Lifecycle::Open, lifecycle_changed_at: 0, archive: None,
             })));
@@ -794,6 +823,7 @@ fn put_profiled_spaces(workspace: &mut Workspace) {
     }
     for (id, parent) in [("tab-p1a", "today-space-p1a"), ("tab-p1b", "today-space-p1b"), ("tab-d", "today-space-d")] {
         workspace.apply(&Op::Put(Record::Item(Item {
+            profile_id: None,
             id: id.into(), membership: Membership { parent: Some(parent.into()), order: "a".into(), hlc: Default::default(), previous_parent: None },
             title: None, kind: ItemKind::Tab { url: format!("https://{id}.example"), saved_title: None },
             lifecycle: Lifecycle::Open, lifecycle_changed_at: 0, archive: None,
@@ -811,6 +841,8 @@ fn put_profiled_spaces(workspace: &mut Workspace) {
 #[test]
 fn a_cross_profile_destination_is_refused_on_edit_and_matches_are_kept() {
     let (mut workspace, _) = arc_sidebar(SIDEBAR, None, None, None, None, None).unwrap();
+    workspace.register_profile_bindings(vec!["Default".into(), "Profile 1".into()], false).unwrap();
+    assert_ne!(workspace.logical_profile_id("Default"), workspace.logical_profile_id("Profile 1"));
     // space-work rides in the default profile, space-home in the named "Profile 1".
     let named_rule = Rule { id: "named-by-home".into(), conditions: vec![contains("home.example")],
         destination: space("space-home"), profile: Profile::Named("Profile 1".into()) };

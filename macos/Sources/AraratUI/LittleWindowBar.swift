@@ -3,7 +3,7 @@ import AraratKit
 
 /// U27h: the Little Window's bar and its two menus. Values from the D-LittleWindow board
 /// (colours, radii, the 28 pt buttons, the 8 pt dot) with the design's structural step rule:
-/// the bar is 48 pt tall (the board's 46 is not an Arc measurement) and the ⌘L command bar is
+/// the bar is 48 pt tall and the ⌘L command bar is
 /// 504 pt wide (the board's 500).
 @MainActor
 public enum LittleWindowMetrics {
@@ -323,31 +323,11 @@ final class LittleWindowBarButton: NSButton {
     }
 }
 
-/// The bar itself: the profile chip and its menu, the address, Copy Link, Extensions, and the
-/// Open-in pair. It draws nothing outside its own 48 pt band.
 @MainActor
-public final class LittleWindowBarView: NSView {
-    public var onProfile: (() -> Void)?
-    public var onCopy: (() -> Void)?
-    public var onPasswordOffer: (() -> Void)?
-    public var onExtensions: (() -> Void)?
-    public var onOpen: (() -> Void)?
-    public var onChooseSpace: (() -> Void)?
-
-    public var model = LittleWindowBarModel() {
-        didSet { if model != oldValue { apply() } }
-    }
-
-    private let profileButton = LittleWindowProfileChip()
-    private let glyph = NSImageView()
-    private let address = NSTextField(labelWithString: "")
-    private let copyButton = LittleWindowBarButton(style: .icon, symbol: "link", title: "Copy Link")
-    private let passwordOfferButton = URLFieldButton(role: .passwordOffer)
-    private var passwordOfferWidth: NSLayoutConstraint!
-    private var passwordOfferSpacing: NSLayoutConstraint!
-    private let extensionsButton = LittleWindowBarButton(style: .icon, symbol: "square.grid.2x2", title: "Extensions")
-    private let openButton = LittleWindowBarButton(style: .text, symbol: nil, title: "Open in", caps: "⌘O")
-    private let chevronButton = LittleWindowBarButton(style: .chevron, symbol: "chevron.down", title: "Choose a space")
+public class PopupBarView: NSView {
+    public var checkAddressText: String { address.stringValue }
+    fileprivate let glyph = NSImageView()
+    fileprivate let address = NSTextField(labelWithString: "")
     private var windowDrag: WindowDrag.Held?
 
     public override init(frame: NSRect) {
@@ -362,12 +342,6 @@ public final class LittleWindowBarView: NSView {
         hairline.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hairline)
 
-        // The profile chip: the board's 8 pt dot, the profile's name and a chevron.
-        profileButton.target = self
-        profileButton.action = #selector(profileClicked(_:))
-        profileButton.setAccessibilityLabel("Profile")
-        addSubview(profileButton)
-
         address.font = .systemFont(ofSize: 13)
         address.textColor = LittleWindowMetrics.barText
         address.alignment = .left
@@ -378,6 +352,134 @@ public final class LittleWindowBarView: NSView {
         glyph.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glyph)
         addSubview(address)
+
+        NSLayoutConstraint.activate([
+            hairline.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
+            hairline.heightAnchor.constraint(equalToConstant: 1),
+        ])
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didUpdateNotification, NSWindow.didResizeNotification,
+                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification,
+                     NSWindow.didExitFullScreenNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(layoutWindowButtons), name: name, object: window)
+            }
+        }
+        layoutWindowButtons()
+    }
+
+    @objc private func layoutWindowButtons() {
+        guard let window, !window.styleMask.contains(.fullScreen) else { return }
+        WindowChrome.layout(window: window, lights: nil, centerFromTop: LittleWindowMetrics.barHeight / 2)
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        if let button = WindowChrome.button(at: point, in: self) { return button }
+        let target = super.hitTest(point)
+        return target === address || target === glyph ? self : target
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        windowDrag = WindowDrag.Held(in: self, with: event)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        windowDrag?.dragged(to: WindowDrag.screenPoint(of: event, in: self))
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        windowDrag?.released(at: WindowDrag.screenPoint(of: event, in: self))
+        windowDrag = nil
+    }
+
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // AppKit's title-strip drag must not run beside WindowDrag's stored-press drag.
+    public override var mouseDownCanMoveWindow: Bool { false }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+@MainActor
+public final class PrivatePopupBarView: PopupBarView {
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+        glyph.image = PrivateMaskGlyph.image(size: 16)
+        glyph.setAccessibilityElement(false)
+        address.setAccessibilityLabel("Private Browsing, Address")
+        let center = address.centerXAnchor.constraint(equalTo: centerXAnchor, constant: 12)
+        center.priority = .init(rawValue: 249)
+        NSLayoutConstraint.activate([
+            glyph.widthAnchor.constraint(equalToConstant: 16),
+            glyph.heightAnchor.constraint(equalToConstant: 16),
+            glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
+            glyph.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: LittleWindowMetrics.profileInset),
+            address.leadingAnchor.constraint(equalTo: glyph.trailingAnchor, constant: 8),
+            address.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            address.centerYAnchor.constraint(equalTo: centerYAnchor),
+            center,
+        ])
+    }
+
+    public func update(url: String?) {
+        let content = URLFieldContent(url: url, hasTab: url != nil)
+        address.stringValue = content.text
+        address.lineBreakMode = content.isHost ? .byTruncatingHead : .byTruncatingTail
+    }
+
+    public var checkMaskVisible: Bool {
+        glyph.image != nil && !glyph.isHidden && glyph.frame.maxX < address.frame.minX && bounds.contains(glyph.frame)
+    }
+}
+
+/// The bar itself: the profile chip and its menu, the address, Copy Link, Extensions, and the
+/// Open-in pair. It draws nothing outside its own 48 pt band.
+@MainActor
+public final class LittleWindowBarView: PopupBarView {
+    public var onProfile: (() -> Void)?
+    public var onCopy: (() -> Void)?
+    public var onPasswordOffer: (() -> Void)?
+    public var onExtensions: (() -> Void)?
+    public var onOpen: (() -> Void)?
+    public var onChooseSpace: (() -> Void)?
+
+    public var model = LittleWindowBarModel() {
+        didSet { if model != oldValue { apply() } }
+    }
+
+    private let profileButton = LittleWindowProfileChip()
+    public var profileEnabled: Bool {
+        get { profileButton.isEnabled }
+        set {
+            profileButton.isEnabled = newValue
+            profileButton.alphaValue = newValue ? 1 : 0.5
+        }
+    }
+    private let copyButton = LittleWindowBarButton(style: .icon, symbol: "link", title: "Copy Link")
+    private let passwordOfferButton = URLFieldButton(role: .passwordOffer)
+    private var passwordOfferWidth: NSLayoutConstraint!
+    private var passwordOfferSpacing: NSLayoutConstraint!
+    private let extensionsButton = LittleWindowBarButton(style: .icon, symbol: "square.grid.2x2", title: "Extensions")
+    private let openButton = LittleWindowBarButton(style: .text, symbol: nil, title: "Open in", caps: "⌘O")
+    private let chevronButton = LittleWindowBarButton(style: .chevron, symbol: "chevron.down", title: "Choose a space")
+
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+        // The profile chip: the board's 8 pt dot, the profile's name and a chevron.
+        profileButton.target = self
+        profileButton.action = #selector(profileClicked(_:))
+        profileButton.setAccessibilityLabel("Profile")
+        addSubview(profileButton)
+
 
         copyButton.target = self
         copyButton.action = #selector(copyClicked(_:))
@@ -415,10 +517,6 @@ public final class LittleWindowBarView: NSView {
         centreAddress.priority = .init(rawValue: NSLayoutConstraint.Priority.defaultLow.rawValue - 1)
 
         NSLayoutConstraint.activate([
-            hairline.leadingAnchor.constraint(equalTo: leadingAnchor),
-            hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
-            hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
-            hairline.heightAnchor.constraint(equalToConstant: 1),
 
             profileButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: LittleWindowMetrics.profileInset),
             profileButton.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -461,32 +559,8 @@ public final class LittleWindowBarView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    public override func hitTest(_ point: NSPoint) -> NSView? {
-        let target = super.hitTest(point)
-        return target === address || target === glyph ? self : target
-    }
-
-    public override func mouseDown(with event: NSEvent) {
-        windowDrag = WindowDrag.Held(in: self, with: event)
-    }
-
-    public override func mouseDragged(with event: NSEvent) {
-        windowDrag?.dragged(to: WindowDrag.screenPoint(of: event, in: self))
-    }
-
-    public override func mouseUp(with event: NSEvent) {
-        windowDrag?.released(at: WindowDrag.screenPoint(of: event, in: self))
-        windowDrag = nil
-    }
-
-    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    // AppKit's title-strip drag must not run beside WindowDrag's stored-press drag.
-    public override var mouseDownCanMoveWindow: Bool { false }
-
     public var checkBarFrame: NSRect { frame }
     public var checkProfileTitle: String { model.profileName }
-    public var checkAddressText: String { address.stringValue }
     public var checkAddressPlaceholder: Bool { model.address.showsPlaceholder }
     public var checkOpenTitle: String { model.openInTitle }
     public var checkOpenEnabled: Bool { openButton.isEnabled }

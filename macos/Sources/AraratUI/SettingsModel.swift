@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import AraratKit
 import SwiftUI
 
@@ -6,7 +7,7 @@ import SwiftUI
 public final class SettingsModel: ObservableObject {
     enum Page: Hashable {
         case general, appearance, websites, tabs, shortcuts, airTraffic, spaces, littleWindow
-        case passwords, privacy, extensions, profiles, about
+        case passwords, privacy, extensions, profiles, sync, about
         case space(String), site(String, String)
     }
     struct Row: Identifiable, Equatable {
@@ -20,6 +21,7 @@ public final class SettingsModel: ObservableObject {
         var conflicting = false
     }
     @Published var snapshot: WorkspaceSnapshot
+    @Published var workspaceSync: WorkspaceSync?
     @Published var page: Page = .spaces
     @Published var query = "" { didSet { if query != oldValue { searchIndex = 0 } } }
     /// The result the search's arrows move and Return opens: the first one until an arrow moves
@@ -73,20 +75,24 @@ public final class SettingsModel: ObservableObject {
     @Published var hotKeyMessage: String?
     var hotKeyCenter: LittleWindowHotKeyCenter?
     let passwords = SettingsPasswordsModel()
+    private var passwordNavigation: AnyCancellable?
+    var editingPassword: Bool { page == .passwords && passwords.page != .list }
 
     /// Hands the written values to the Little Windows already open, so a change applies there
     /// too (the bar's label, the next Open in and the frame the close writes).
     var littleWindowSettings: (LittleWindowOpenIn, Bool, Bool) -> Void = { _, _, _ in }
-    /// U27w W1/W2: the Websites pane. The seven defaults are the synced core record; the engine
+    /// U27w W1/W2: the Websites pane. The eight defaults are the synced core record; the engine
     /// is the source of the per-site exceptions, read on every open. The host is the app's
     /// engine bridge (a fake in the model tests), and a written default goes to Chromium's
     /// profiles through the app's handler.
     @Published var siteDefaults: SiteDefaults = .board
+    @Published private(set) var translationRules: [TranslationSiteRule] = []
     @Published private(set) var siteExceptions: [SiteException] = []
     /// The regular profiles the workspace names, in the order the snapshot lists them: a site
     /// row names its profile only when there is more than one (W2).
     @Published private(set) var siteProfiles: [String] = []
     var siteHost: SiteSettingsHost?
+    var confirmSiteDataRemoval: ((String, @escaping () -> Void) -> Void)?
     var siteDefaultsApplied: (SiteDefaults) -> Void = { _ in }
     /// P5b: the General pane. The default-browser status is read through LaunchServices and
     /// refreshed when the app becomes active (the user may change it in System Settings), Make
@@ -105,6 +111,10 @@ public final class SettingsModel: ObservableObject {
     @Published private(set) var generalLoaded = false
     @Published var importFromArc: (() -> Void)?
     @Published var profileSearchEngines: [String: [SettingsSearchEngine]] = [:]
+    @Published var profileDeletionState: SettingsProfileDeletionState = .idle
+    var requestProfileDeletion: ((WorkspaceProfile) -> Void)?
+    var cancelProfileDeletion: (() -> Void)?
+    var retryProfileDeletion: ((String) -> Void)?
     var profileSearchRequests: [String: UUID] = [:]
     var profileSearchWrites: Set<String> = []
     var searchEnginesHost: (any SearchEngineSettingsHost)?
@@ -167,9 +177,18 @@ public final class SettingsModel: ObservableObject {
         self.preview = preview
         self.publish = publish
         self.resetWidth = resetWidth
+        passwordNavigation = passwords.$page.removeDuplicates().dropFirst().sink { [weak self] destination in
+            guard let self, self.page == .passwords else { return }
+            self.headerProgress = 0
+            if destination != .list {
+                self.history.removeSubrange((self.historyIndex + 1)...)
+            }
+        }
     }
 
     public func update(snapshot: WorkspaceSnapshot) {
+        let work = SpaceWheelWork()
+        defer { work?.end("settings-model") }
         let spaceIds = self.snapshot.spaces.map(\.id)
         self.snapshot = snapshot
         if case .space(let id) = page, !snapshot.spaces.contains(where: { $0.id == id }) { navigate(.spaces) }
@@ -223,6 +242,10 @@ public final class SettingsModel: ObservableObject {
     }
 
     func go(_ delta: Int) {
+        if editingPassword {
+            if delta == -1 { passwords.backToList() }
+            return
+        }
         let index = historyIndex + delta
         guard history.indices.contains(index) else { return }
         error = nil
@@ -294,8 +317,7 @@ public final class SettingsModel: ObservableObject {
         }
         return SettingsRegistry.pane(page: page).subtitle
     }
-    /// The pane says in plain words that the routing arrives with the engine.
-    static let airTrafficSubtitle = "Links other apps hand to Ararat follow these routes once the browser engine arrives."
+    static let airTrafficSubtitle = "Links other apps hand to Ararat follow these routes."
     /// The id the search result for the Air Traffic Control pane carries, and the id the pane's
     /// default destination card carries: a result scrolls to and fills the same row (§7).
     public static let airTrafficCardId = "air-traffic"
@@ -322,7 +344,7 @@ public final class SettingsModel: ObservableObject {
     public static let littleWindowOpenInMenuMarker = "little-window-open-in-menu"
     public static let littleWindowCloseAfterSwitchMarker = "little-window-close-after-switch"
     public static let littleWindowRememberSwitchMarker = "little-window-remember-switch"
-    /// U27w's Websites pane: the two grouped cards, the seven defaults rows and their menus, the
+    /// U27w's Websites pane: the two grouped cards, the eight defaults rows and their menus, the
     /// site rows and the empty state, then the site page's permission rows and its two buttons.
     /// A search result and its row share the row id, as the other panes' do.
     public static let websitesDefaultsCardID = "website-defaults"
@@ -428,6 +450,7 @@ public final class SettingsModel: ObservableObject {
     /// The identifiers the rail, the detail and the screen check share. The check finds views
     /// by these in the window's view tree; nothing here is drawn.
     static func railMarker(_ pane: SettingsPaneID) -> String { railMarker(id: pane.rawValue) }
+    public static func railTitleMarker(_ id: String) -> String { "pane-title-\(id)" }
     public static func railMarker(id: String) -> String { "rail-\(id)" }
     static func groupMarker(_ pane: SettingsPaneID) -> String { groupMarker(id: pane.rawValue) }
     public static func groupMarker(id: String) -> String { "group-\(id)" }
@@ -820,7 +843,7 @@ public final class SettingsModel: ObservableObject {
         return names
     }
 
-    /// Reads the seven defaults from the core and the per-site exceptions from the engine. The
+    /// Reads the eight defaults from the core and the per-site exceptions from the engine. The
     /// window calls this on every open, so the pane never shows another session's values.
     func readWebsites() {
         let generation = contextGeneration
@@ -834,6 +857,7 @@ public final class SettingsModel: ObservableObject {
     /// The engine is the source of the rows: the list is read again after every write and after a
     /// popover change, so a row never restates a value Chromium no longer holds.
     func refreshSiteExceptions() {
+        translationRules = (siteHost?.translationSiteRules() ?? []).sorted { ($0.host, $0.profile) < ($1.host, $1.profile) }
         siteExceptions = siteHost?.siteExceptions() ?? []
         siteProfiles = Self.profileOrder(snapshot, exceptions: siteExceptions)
     }
@@ -854,6 +878,13 @@ public final class SettingsModel: ObservableObject {
             .sorted { ($0.origin, $0.profile) < ($1.origin, $1.profile) }
     }
 
+    func setTranslationSuppressed(_ suppressed: Bool, origin: String, profile: String) {
+        if siteHost?.setSiteException(profile: profile, origin: origin, kind: "translation",
+                                      setting: suppressed ? .content("block") : nil) == true {
+            refreshSiteExceptions()
+        }
+    }
+
     func siteRow(origin: String, profile: String) -> SettingsSiteRow? {
         siteRows.first { $0.origin == origin && $0.profile == profile }
     }
@@ -869,7 +900,7 @@ public final class SettingsModel: ObservableObject {
         return text
     }
 
-    /// Writes one of the seven defaults as the whole synced record and hands it to Chromium. The
+    /// Writes one of the eight defaults as the whole synced record and hands it to Chromium. The
     /// value must be one Chromium accepts as a default for that kind (the core refuses the rest
     /// too); a refused write leaves the menu where it was and shows the reason.
     func setSiteDefault(_ kind: SitePermissionKind, _ value: SitePermissionValue) {
@@ -899,7 +930,7 @@ public final class SettingsModel: ObservableObject {
         return true
     }
 
-    /// W3's Reset permissions: every exception the site holds of the seven kinds, removed.
+    /// W3's Reset permissions: every exception the site holds of the eight kinds, removed.
     func resetSitePermissions(origin: String, profile: String) {
         guard let row = siteRow(origin: origin, profile: profile) else { return }
         for kind in SitePermissionKind.allCases where row.settings[kind] != nil {
@@ -912,10 +943,12 @@ public final class SettingsModel: ObservableObject {
     /// cookies, storage and cache in one removal, so a subdomain's data goes too and another
     /// domain's stays.
     func clearSiteData(origin: String, profile: String, completion: (() -> Void)? = nil) {
-        guard let host = siteHost else { completion?(); return }
-        host.clearSiteData(profile: profile, origin: origin) { [weak self] _ in
-            self?.refreshSiteExceptions()
-            completion?()
+        guard let host = siteHost else { return }
+        confirmSiteDataRemoval?(origin) { [weak self] in
+            host.clearSiteData(profile: profile, origin: origin) { _ in
+                self?.refreshSiteExceptions()
+                completion?()
+            }
         }
     }
 
@@ -934,12 +967,7 @@ public final class SettingsModel: ObservableObject {
     /// The regular profiles the chooser offers, in the snapshot's order (X1). A private profile
     /// is never among them: the settings window acts on the regular workspace only.
     static func extensionProfileOrder(_ snapshot: WorkspaceSnapshot) -> [String] {
-        var names: [String] = []
-        for name in snapshot.spaces.map(\.profileName) + snapshot.profiles.map(\.directory)
-            where !names.contains(name) {
-            names.append(name)
-        }
-        return names
+        snapshot.profiles.map(\.directory)
     }
 
     /// Reads the pane on every open: the chooser's list, the chosen profile (the one the window

@@ -26,7 +26,24 @@ private let settingsPaneIDs = [
     "general", "appearance", "websites", "tabs", "shortcuts", "air-traffic", "spaces", "profiles",
     "little-window", "passwords", "privacy", "extensions", "sync", "about",
 ]
-private let builtSettingsPaneIDs = settingsPaneIDs.filter { $0 != "sync" }
+private let builtSettingsPaneIDs = settingsPaneIDs
+
+@Test @MainActor
+func airTrafficHeaderDescribesCurrentLinkRouting() async throws {
+    _ = NSApplication.shared
+    let model = settingsTestModel()
+    model.navigate(.airTraffic)
+    let controller = SettingsWindowController(model: model)
+    let window = try #require(controller.window)
+    defer { window.contentViewController = nil }
+    let probe = try #require(controller.checkProbe())
+    try await waitUntil { probe.layout(); return probe.marker(SettingsModel.headerSubtitleMarker) != nil }
+
+    let content = try #require(window.contentView)
+    let subtitle = try #require(probe.marker(SettingsModel.headerSubtitleMarker))
+    #expect(!subtitle.isEmpty && content.bounds.contains(subtitle))
+    #expect(model.subtitle == "Links other apps hand to Ararat follow these routes.")
+}
 
 @Test @MainActor
 func theProbeSeesTheFrameTheRailAndTheHitTheScreenCheckReads() async throws {
@@ -61,6 +78,15 @@ func theProbeSeesTheFrameTheRailAndTheHitTheScreenCheckReads() async throws {
     #expect(probe.railRows.map(\.id) == builtSettingsPaneIDs.map { "rail-\($0)" })
     #expect(abs((probe.railWidth ?? 0) - 180) <= 1)
     #expect(probe.railRows.allSatisfy { abs($0.frame.height - 26) <= 2 })
+    for pane in ["profiles", "extensions"] {
+        let row = try #require(probe.marker(SettingsModel.railMarker(id: pane)))
+        let id = SettingsModel.railTitleMarker(pane)
+        let title = try #require(probe.marker(id))
+        let document = try #require(probe.railDocumentView(for: id))
+        let clip = try #require(document.enclosingScrollView?.contentView)
+        #expect(clip.documentView === document && !clip.isDescendant(of: document))
+        #expect(!title.isEmpty && row.contains(title) && title.width < row.width)
+    }
     let pitches = zip(probe.railRows, probe.railRows.dropFirst()).map { $1.frame.minY - $0.frame.minY }
     #expect(zip(pitches, probe.railRows.dropFirst()).allSatisfy { pitch, row in
         let startsGroup = ["rail-tabs", "rail-passwords", "rail-about"].contains(row.id)
@@ -367,4 +393,63 @@ func theSpacesPaneWritesTheScrollDirectionAndReadsItBack() async throws {
     #expect(probe.spaceScrollDirection == .reversed)
     _ = try await settingsValue { adapter.shutdown(completion: $0) }
     try FileManager.default.removeItem(at: directory)
+}
+
+@Test @MainActor
+func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
+    _ = NSApplication.shared
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = WorkspaceSession()
+    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path,
+                                             enableInitialShortcut: false)
+    let model = settingsTestModel()
+    let controller = SettingsWindowController(model: model)
+    controller.setWorkspaceSync(try #require(session.workspaceSync))
+    let window = try #require(controller.window)
+    defer { window.contentViewController = nil }
+    let probe = try #require(controller.checkProbe())
+    model.query = "Join a sync group"
+    #expect(model.handleSearchKey(.return))
+    #expect(model.page == .sync)
+    try await waitUntil {
+        probe.layout()
+        return probe.marker("sync-settings") != nil
+    }
+    #expect(!store.syncActive())
+}
+
+@Test @MainActor
+func syncConflictChoicesEncodeOnlyTheOwnersCurrentResolution() throws {
+    let key = SyncRecordKey(kind: "item", schema: 1, id: "tab")
+    var choices = SyncSettingsChoices()
+    choices.resolve(key: key, field: "url", choice: "Local")
+    choices.resolve(key: key, field: "url", choice: "KeepBoth")
+    choices.profiles["local"] = "shared"
+    let decoded = try JSONDecoder().decode(SyncSettingsChoices.self, from: Data(choices.json().utf8))
+    #expect(decoded.values.count == 1)
+    #expect(decoded.values.first?.choice == "KeepBoth")
+    #expect(decoded.profiles == ["local": "shared"])
+}
+
+@Test
+func syncDeploymentUsesCanonicalUnpaddedBase64url() {
+    let generation = "RnDk0yCloqEok7QnDsFYqg"
+    let key = "Ivwpd5Lwtv_Av8_bftsMCqFOAlo2XsDjQuhuOCnLdLY"
+    #expect(WorkspaceSync.decodeBase64url(generation, count: 16) ==
+        Data([70, 112, 228, 211, 32, 165, 162, 161, 40, 147, 180, 39, 14, 193, 88, 170]))
+    #expect(WorkspaceSync.decodeBase64url(key, count: 32) == Data(base64Encoded: "Ivwpd5Lwtv/Av8/bftsMCqFOAlo2XsDjQuhuOCnLdLY="))
+    for count in [16, 32] {
+        let bytes = Data(repeating: 251, count: count)
+        let text = WorkspaceSync.base64url(bytes)
+        #expect(text.contains("-") && text.contains("_") && !text.contains("="))
+        #expect(WorkspaceSync.decodeBase64url(text, count: count) == bytes)
+    }
+    for bad in [generation + "==", String(generation.dropLast()) + "h", key, String(repeating: "ab", count: 16)] {
+        #expect(WorkspaceSync.decodeBase64url(bad, count: 16) == nil)
+    }
+    for bad in [key + "=", key.replacingOccurrences(of: "_", with: "/"), generation, String(repeating: "ab", count: 32)] {
+        #expect(WorkspaceSync.decodeBase64url(bad, count: 32) == nil)
+    }
 }

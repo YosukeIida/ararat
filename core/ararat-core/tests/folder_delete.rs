@@ -28,11 +28,12 @@ fn deleting_nested_tabs_and_splits_archives_active_items_and_preserves_inactive_
     for op in &ops { replay.apply(op); } assert_eq!(replay, ws);
     for id in ["outer", "folder-docs"] { assert!(!ws.items.contains_key(id)); assert!(!ws.folder_collapsed.contains_key(id)); }
     let time = ws.items["tab-spec"].lifecycle_changed_at; assert!(time > 19);
-    for id in ["tab-spec", "split-1", "tab-a", "tab-b"] { assert_eq!(ws.items[id].lifecycle, Lifecycle::Archived); assert_eq!(ws.items[id].lifecycle_changed_at, time); }
+    for id in ["tab-spec", "split-1", "tab-a", "tab-b"] { assert!(ws.is_archived(id)); }
+    assert_eq!(ws.items["split-1"].lifecycle_changed_at, time);
     for (id, lifecycle, time) in [("already-archived", Lifecycle::Archived, 17), ("already-closed", Lifecycle::Closed, 19)] { assert_eq!(ws.items[id].lifecycle, lifecycle); assert_eq!(ws.items[id].lifecycle_changed_at, time); }
     assert_eq!(ws.archive().iter().filter(|i| archive_before.contains(&i.id)).map(|i| i.id.clone()).collect::<Vec<_>>(), archive_before);
     for id in ["tab-spec", "split-1", "already-archived", "already-closed"] {
-        assert_eq!(ws.items[id].membership.parent.as_deref(), Some("pin-work"));
+        assert_eq!(ws.items[id].membership.parent, None);
         assert_eq!(ws.items[id].membership.previous_parent.as_deref(), Some("folder-docs"));
     }
     for id in ["tab-a", "tab-b"] { assert_eq!(ws.items[id].membership.parent.as_deref(), Some("split-1")); }
@@ -77,6 +78,6 @@ fn inactive_only_folders_are_removed_without_rearchiving_their_tabs() {
     let ops = ws.delete_folder("folder-docs").unwrap();
     assert!(!ws.items.contains_key("folder-docs")); assert!(!ws.folder_collapsed.contains_key("folder-docs"));
     assert_eq!(ws.items["tab-spec"].lifecycle, tab.lifecycle); assert_eq!(ws.items["tab-spec"].lifecycle_changed_at, tab.lifecycle_changed_at);
-    assert_eq!(ws.items["tab-spec"].membership.parent.as_deref(), Some("pin-work"));
+    assert_eq!(ws.items["tab-spec"].membership.parent, None);
     assert!(!ops.iter().any(|op| matches!(op, Op::Put(Record::Window(_) | Record::LastSelected { .. })))); ws.check_tree().unwrap();
 }

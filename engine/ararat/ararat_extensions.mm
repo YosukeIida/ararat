@@ -10,6 +10,7 @@
 // because the pane acts on a profile, not on one window's Browser (X1, X2, X5).
 
 #import <AppKit/AppKit.h>
+#include "ararat/core/ararat_profile_access.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -141,7 +142,7 @@ void ObserveWebStoreUpdatePost(const network::ResourceRequest& request,
 }
 
 bool IsRegularProfile(Profile* profile) {
-  return profile && profile->IsRegularProfile();
+  return profile && profile->IsRegularProfile() && !AraratProfileBlocked(profile->GetPath());
 }
 
 std::vector<Profile*> RegularProfiles() {
@@ -160,7 +161,8 @@ base::FilePath PathForDirectory(NSString* directory, ProfileManager* manager) {
   if (!manager || ![directory isKindOfClass:NSString.class] || directory.length == 0)
     return base::FilePath();
   base::FilePath name(base::SysNSStringToUTF8(directory));
-  if (name.empty() || name.IsAbsolute() || name.ReferencesParent() || name.BaseName() != name)
+  if (name.empty() || name.IsAbsolute() || name.ReferencesParent() || name.BaseName() != name ||
+      AraratProfileBlocked(name))
     return base::FilePath();
   return manager->user_data_dir().Append(name);
 }
@@ -232,6 +234,7 @@ void WithLoadedSearchService(Profile* profile,
   auto cancel = base::ScopedClosureRunner(base::BindPostTaskToCurrentDefault(
       base::BindOnce(^{ completion(nullptr); })));
   auto weak_service = service->AsWeakPtr();
+  const auto path = profile->GetPath();
   *subscription = service->RegisterOnLoadedCallback(base::BindOnce(
       [](std::shared_ptr<base::CallbackListSubscription>, base::ScopedClosureRunner cancel,
          base::OnceClosure reply) {
@@ -239,7 +242,7 @@ void WithLoadedSearchService(Profile* profile,
         std::move(reply).Run();
       },
       subscription, std::move(cancel), base::BindPostTaskToCurrentDefault(base::BindOnce(^{
-        completion(static_cast<TemplateURLService*>(weak_service.get()));
+        completion(AraratProfileBlocked(path) ? nullptr : static_cast<TemplateURLService*>(weak_service.get()));
       }))));
   service->Load();
 }
@@ -534,7 +537,7 @@ Profile* ListProfileForDirectory(NSString* directory, bool* loading) {
   pending.insert(key);
   manager->LoadProfileByPath(path, /*incognito=*/false, base::BindOnce(^(Profile* loaded) {
     LoadingProfiles().erase(key);
-    if (loaded) ExtensionWatcher::Get().NotifyChanged();
+    if (IsRegularProfile(loaded)) ExtensionWatcher::Get().NotifyChanged();
   }));
   if (loading) *loading = true;
   return nullptr;
@@ -640,23 +643,24 @@ class ReviewRequest {
  private:
   ReviewRequest(Profile* profile, const extensions::Extension* extension,
                 void (^completion)(BOOL))
-      : profile_(profile), extension_(extension), completion_([completion copy]) {}
+      : profile_(profile->GetWeakPtr()), extension_(extension), completion_([completion copy]) {}
 
   void Finish(bool accepted) {
+    accepted = accepted && IsRegularProfile(profile_.get());
     if (accepted && extension_) {
-      if (auto* registrar = extensions::ExtensionRegistrar::Get(profile_))
+      if (auto* registrar = extensions::ExtensionRegistrar::Get(profile_.get()))
         registrar->GrantPermissionsAndEnableExtension(*extension_);
     }
     void (^completion)(BOOL) = completion_;
     // The prompt only lives through its callback; delete the request after the stack unwinds.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(^{
-          if (completion) completion(accepted);
+          if (completion) completion(accepted && IsRegularProfile(profile_.get()));
           delete this;
         }));
   }
 
-  raw_ptr<Profile> profile_;
+  base::WeakPtr<Profile> profile_;
   scoped_refptr<const extensions::Extension> extension_;
   void (^completion_)(BOOL);
   std::unique_ptr<ExtensionInstallPrompt> prompt_;
@@ -664,6 +668,8 @@ class ReviewRequest {
 
 // Check-only: installs a fixture directory into one loaded profile.
 void InstallUnpacked(Profile* profile, const base::FilePath& directory, void (^report)(NSString*)) {
+  if (!IsRegularProfile(profile)) { if (report) report(@"unknown"); return; }
+  auto weak_profile = profile->GetWeakPtr();
   // Chrome disables an unpacked extension when the profile's developer mode is off
   // (ExtensionManagement::IsAllowedByUnpackedDeveloperModePolicy, extension_management.cc:455-473,
   // reached through StandardManagementPolicyProvider::MustRemainDisabled,
@@ -677,6 +683,7 @@ void InstallUnpacked(Profile* profile, const base::FilePath& directory, void (^r
       base::BindOnce(^(const extensions::Extension* extension, const base::FilePath& path,
                        const std::u16string& error) {
         if (!report) return;
+        if (!IsRegularProfile(weak_profile.get())) { report(@"unknown"); return; }
         if (extension && IsCheckRun()) {
           // The install's context, what was loaded and whether the action manager knows its action
           // right away; the per-row trace reports the same lookups on every later list.
@@ -1046,6 +1053,7 @@ void AraratCheckLoadUnpackedExtension(NSString* profile, NSString* path,
   // when that is the case, so it is the one place that creates and installs.
   manager->LoadProfileByPath(
       profile_path, /*incognito=*/false, base::BindOnce(^(Profile* profile_loaded) {
+        if (AraratProfileBlocked(profile_path)) { if (report) report(@"unknown"); return; }
         if (profile_loaded) {
           InstallUnpacked(profile_loaded, directory, report);
           return;
@@ -1211,6 +1219,7 @@ void AraratCheckForExtensionUpdates(NSString* profile, void (^completion)(NSInte
              std::map<extensions::ExtensionId, base::Version> versions,
              scoped_refptr<base::RefCountedData<std::set<std::string>>> checked,
              void (^completion)(NSInteger)) {
+            if (!IsRegularProfile(profile)) { completion(-1); return; }
             auto* registry = extensions::ExtensionRegistry::Get(profile);
             NSInteger updated = 0;
             for (const auto& [id, previous] : versions) {

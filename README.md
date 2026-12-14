@@ -6,7 +6,7 @@ Licensed under GPL-3.0 (`LICENSE`).
 
 ## Installing Ararat
 
-Install either or both Homebrew casks.
+Stable and Preview require macOS 15 or later. Install either or both Homebrew casks.
 
 ```sh
 brew install --cask yosukeiida/casks-personal/ararat
@@ -20,9 +20,10 @@ Preview, import it from Preview's Settings.
 Download the Stable build marked **Latest**, or choose a **Pre-release** to try
 the Preview channel ahead of Stable. [GitHub Releases](https://github.com/YosukeIida/ararat/releases)
 
-Unzip the download and move the app to `/Applications`. Gatekeeper blocks
-the ad-hoc build because Apple has not notarized it. Remove its quarantine
-attribute in Terminal.
+Unzip the download and move the app to `/Applications`. Releases are signed
+with Developer ID and notarized by Apple, so they open without extra steps.
+Gatekeeper blocks older releases that are ad-hoc signed. For those, remove the
+quarantine attribute in Terminal.
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Ararat.app           # Stable
@@ -44,6 +45,8 @@ mkdir -p .scratch
 printf 'space 1\nselect tab-a\nstate\n' | (cd macos && xc swift run AraratHarness)   # drive the harness without the pointer
 xc node ~/workspace/github.com/morluto/rea/scripts/rea.mjs doctor   # REA with the devshell's Ghidra
 ```
+
+After `macos/scripts/build-core.sh`, run `xc /usr/bin/ruby macos/scripts/test-swift.rb .scratch/swift.log` from the repository root to run all Swift tests serially. The script overwrites the log with the output and exit status. It checks Swift Testing and XCTest separately against `swift test list` from the same build. Swift Testing counts explicit skips in its total. Missing tests or summaries fail the check even if Swift exits with status 0. Run `/usr/bin/ruby macos/scripts/test-swift.rb --self-test` to check the log parser alone.
 
 The harness reads `space <index>`, `select <row id>`, `state`, `width`, `reset-width`, `sidebar`, `toggle-sidebar`, `close <row id>`, `create-space <name>`, `archive-search <text>`, `archive-delete <id>`, `library [close]`, `restore <id>` and `quit` on stdin and answers each on stdout; a rejected `select` or `close` answers with an error line. End of input does not quit. `--headless` runs the stdin protocol with no window, menu or activation (used by the tests). ⌘W closes the selected Today tab or split; with `--db` the close is saved. Without `--db` the harness uses a database in `TMPDIR` and deletes it on quit, SIGINT or SIGTERM. `width` reports the current sidebar width in points as `ok <width>`; `reset-width` restores 173 pt and replies `ok 173`. Drag the sidebar's right edge to resize it between 164 and 500 pt, or use View → Reset Sidebar Width to restore 173 pt. Dragging the pointer left of 81 pt hides the sidebar and leaves its width at 164 pt. Width is kept per window in memory only. `sidebar` reports `ok docked`, `ok hidden` or `ok floating`; `toggle-sidebar` switches between docked and hidden and reports the resulting state. View → Toggle Sidebar (⌘S) does the same. While hidden, dwelling at the window's left edge reveals a floating sidebar. Before any row is selected, the floating sidebar stays shown; selecting a row enables the pointer and deactivation hiding rules. Sidebar state is not persisted. Main-thread stalls over 100 ms are written to stderr as `hitch <ms> ms`.
 

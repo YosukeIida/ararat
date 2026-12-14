@@ -73,11 +73,27 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         return (try #require(response as? HTTPURLResponse), String(decoding: data, as: UTF8.self))
     }
 
+    for (path, name) in [("/zip-download", "regular-check.zip"), ("/private-zip-download", "private-check.zip")] {
+        let url = try #require(URL(string: "http://127.0.0.1:\(port)\(path)"))
+        let (data, reply) = try await session.data(from: url)
+        #expect(reply.suggestedFilename == name)
+        #expect(reply.mimeType == "application/zip")
+        #expect(data == PromptFixtureServer.readmeZip)
+    }
+
     for (path, marker) in [
         ("/permissions", "requestNotifications"),
         ("/dialogs", "runAlert"),
         ("/protocol", "Protocol fixture"),
+        ("/profiledelete-target", "<title>Target ready</title>"),
+        ("/profiledelete-little", "href=\"/profiledelete-download\" download"),
+        ("/profiledelete-cookie-read?external", "Profile deletion cookie missing"),
         ("/keyboard", "registerFixtureProtocol"),
+        ("/slides", "window.open('/presenter', '_blank', 'popup,width=640,height=360"),
+        ("/slides", "['popup=1', 'toolbar=no', 'plain']"),
+        ("/slides", "window.open('/popup-probe?plain', '_blank')"),
+        ("/popup-probe?toolbar=no", "document.title = location.search.slice(1)"),
+        ("/presenter", "window.opener.postMessage"),
         ("/search?q=example.com", "Search fixture"),
         ("/autofill", "address-submit"),
         ("/webauthn", "runCreate"),
@@ -116,6 +132,7 @@ func promptFixtureServesOnlyLoopbackPages() async throws {
         #expect(http.statusCode == 200)
         #expect(body.contains(marker))
     }
+    #expect(server.profileDeleteRequests() == ["/profiledelete-target", "/profiledelete-little", "/profiledelete-cookie-read?external"])
 
     for (path, handler) in [
         ("/peek/route?case=popup", "trigger.onclick = event => openPopup(event, otherSite + 'popup')"),
@@ -259,6 +276,36 @@ func downloadsFixtureCompletesAndSupportsRangeResume() async throws {
     #expect(tail.count == 262144 - 32768)
 }
 
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func profileDeleteDownloadStreamsBeforeRelease() async throws {
+    let server = try PromptFixtureServer()
+    defer { server.stop() }
+    let port: UInt16 = try await withCheckedThrowingContinuation { continuation in server.start { continuation.resume(with: $0) } }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.timeoutIntervalForRequest = 5
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let url = try #require(URL(string: "http://127.0.0.1:\(port)/profiledelete-download"))
+    let (bytes, response) = try await session.bytes(from: url)
+    #expect(response.expectedContentLength == 8192)
+    var body = Data()
+    var release: Task<Void, Error>?
+    defer { release?.cancel() }
+    for try await byte in bytes {
+        body.append(byte)
+        if body.count == 4096 {
+            release = Task {
+                try await Task.sleep(for: .milliseconds(200))
+                #expect(body.count == 4096)
+                server.finishProfileDeleteDownload()
+            }
+        }
+    }
+    try await release?.value
+    #expect(body == Data(repeating: 65, count: 8192))
+}
+
 @Test(.timeLimit(.minutes(1)))
 func peekDownloadFixtureHoldsAttachmentUntilReleased() async throws {
     let server = try PromptFixtureServer()
@@ -287,6 +334,21 @@ func peekDownloadFixtureHoldsAttachmentUntilReleased() async throws {
     #expect(http.statusCode == 200)
     #expect(http.value(forHTTPHeaderField: "Content-Disposition") == "attachment; filename=complete-check.txt")
     #expect(data == Data(repeating: 65, count: 8192))
+}
+
+@MainActor
+@Test func peekPrintEscapeDistinguishesRendererFocusFromAnotherViewOfTheSameClass() {
+    let renderer = NSView()
+    let child = NSView()
+    renderer.addSubview(child)
+    #expect(PeekCheck.printResponder(renderer, renderer: renderer, prefix: "target") ==
+            "target_first_responder=NSView target_in_print_renderer=true")
+    #expect(PeekCheck.printResponder(child, renderer: renderer, prefix: "key") ==
+            "key_first_responder=NSView key_in_print_renderer=true")
+    #expect(PeekCheck.printResponder(NSView(), renderer: renderer, prefix: "key") ==
+            "key_first_responder=NSView key_in_print_renderer=false")
+    #expect(PeekCheck.printResponder(nil, renderer: nil, prefix: "key") ==
+            "key_first_responder=none key_in_print_renderer=false")
 }
 
 @MainActor

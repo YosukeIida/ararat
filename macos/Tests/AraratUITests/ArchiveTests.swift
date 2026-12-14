@@ -421,3 +421,18 @@ func archiveKeyViewQueriesDoNotScrollButFocusDoes() throws {
     #expect(window.firstResponder === focusedArchiveRow(window)?.focusTarget(2))
     #expect(!window.isVisible)
 }
+
+@Test @MainActor
+func archiveRowAnnouncesProfileSelectionAndDispatchesTheSameRestoreID() throws {
+    _ = NSApplication.shared
+    let library = LibraryView(frame: NSRect(x: 0, y: 0, width: 417, height: 720))
+    var entry = archiveEntry("a", "Quarterly Report", "https://docs.example.com/notes", "2026-11-02T00:01:00+09:00")
+    entry.restoreProfiles = [WorkspaceProfile(directory: "Profile 1", name: "Work")]
+    var restored: String?
+    library.onRestore = { restored = $0 }
+    library.update(archive: [entry])
+    let row = try #require(archiveCells(library).first)
+    #expect(row.focusTarget(2).accessibilityLabel() == "Choose a profile to restore Quarterly Report")
+    #expect(row.accessibilityPerformPress())
+    #expect(restored == entry.id)
+}

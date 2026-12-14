@@ -15,8 +15,8 @@ enum SidebarDragMetrics {
     static let autoscrollEdge: CGFloat = 24
     static let autoscrollSpeed: CGFloat = 240
 
-    static func favoriteColumns(width: CGFloat, slots: Int) -> Int {
-        min(max(1, Int((width + 8) / 55)), min(4, max(1, slots)))
+    static func favoriteColumns(sidebarWidth: CGFloat) -> Int {
+        sidebarWidth >= 228 ? 4 : 2
     }
 }
 
@@ -172,7 +172,7 @@ func resolveSidebarDrop(position: CGPoint, geometry g: SidebarDragGeometry, drag
     if g.favorites.contains(position) {
         guard dragged.kind == .tab, let container = g.space.favoritesId else { return .refused }
         let count = g.space.favorites.filter { $0.id != dragged.id }.count
-        let columns = SidebarDragMetrics.favoriteColumns(width: g.favorites.width, slots: count + 1)
+        let columns = SidebarDragMetrics.favoriteColumns(sidebarWidth: g.bounds.width)
         let pitch = (g.favorites.width + 8) / CGFloat(columns)
         let column = min(columns - 1, max(0, Int((position.x - g.favorites.minX) / pitch)))
         let line = max(0, Int((position.y - g.favorites.minY) / 55))

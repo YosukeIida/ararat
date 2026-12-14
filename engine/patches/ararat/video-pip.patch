@@ -1,0 +1,247 @@
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
+@@ -65,6 +65,9 @@
+   using GetOverlayViewCb =
+       base::RepeatingCallback<std::unique_ptr<AutoPipSettingOverlayView>()>;
+ 
++  static std::unique_ptr<VideoOverlayWindowViews> (*ararat_create)(
++      content::VideoPictureInPictureWindowController*);
++
+   static std::unique_ptr<VideoOverlayWindowViews> Create(
+       content::VideoPictureInPictureWindowController* controller);
+ 
+@@ -146,7 +149,7 @@
+   // AutoPipSettingOverlayView::Delegate:
+   void OnAutoPipSettingOverlayViewHidden() override;
+ 
+-  bool ControlsHitTestContainsPoint(const gfx::Point& point);
++  virtual bool ControlsHitTestContainsPoint(const gfx::Point& point);
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Gets the proper hit test component when the hit point is on the resize
+   // handle in order to force a drag-to-resize.
+@@ -160,7 +163,7 @@
+ #endif
+ 
+   // Called when the bounds of the controls should be updated.
+-  void OnUpdateControlsBounds();
++  virtual void OnUpdateControlsBounds();
+ 
+   content::PictureInPictureWindowController* GetController() const;
+   views::View* GetWindowBackgroundView() const;
+@@ -282,6 +285,7 @@
+       content::VideoPictureInPictureWindowController* controller);
+ 
+  private:
++  friend class AraratVideoOverlayWindow;
+   friend class VideoPictureInPictureWindowControllerBrowserTest;
+ 
+   // Return the work area for the nearest display the widget is on.
+@@ -293,7 +297,7 @@
+   gfx::Rect CalculateAndUpdateWindowBounds();
+ 
+   // Set up the views::Views that will be shown on the window.
+-  void SetUpViews();
++  virtual void SetUpViews();
+ 
+   // Finish initialization by performing the steps that require the root View.
+   void OnRootViewReady();
+@@ -313,9 +317,9 @@
+   // state.
+   void TogglePlayPause();
+ 
+-  void Replay10Seconds();
++  virtual void Replay10Seconds();
+ 
+-  void Forward10Seconds();
++  virtual void Forward10Seconds();
+ 
+   // Closes this window and also pauses the underlying video if pausing is
+   // available.
+@@ -427,6 +431,7 @@
+   // size of the primary display work area when Picture-in-Picture is initiated.
+   // TODO(apacible): Update these bounds when the display the window is on
+   // changes. http://crbug.com/40566075
++  gfx::Size ararat_initial_size_;
+   gfx::Size min_size_;
+   gfx::Size max_size_;
+ 
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -318,14 +318,19 @@
+   }
+ };
+ 
++std::unique_ptr<VideoOverlayWindowViews> (*VideoOverlayWindowViews::ararat_create)(
++    content::VideoPictureInPictureWindowController*) = nullptr;
++
+ // static
+ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+     content::VideoPictureInPictureWindowController* controller) {
+   // Can't use make_unique(), which doesn't have access to the private
+   // constructor. It's important that the constructor be private, because it
+   // doesn't initialize the object fully.
+-  auto overlay_window =
+-      base::WrapUnique(new VideoOverlayWindowViews(controller));
++  auto overlay_window = ararat_create ? ararat_create(controller) : nullptr;
++  const bool ararat_window = !!overlay_window;
++  if (!overlay_window)
++    overlay_window = base::WrapUnique(new VideoOverlayWindowViews(controller));
+ 
+   overlay_window->SetColorModeOverride(ui::ColorProviderKey::ColorMode::kDark);
+ 
+@@ -341,7 +346,7 @@
+   params.z_order = ui::ZOrderLevel::kFloatingWindow;
+   params.visible_on_all_workspaces = true;
+   params.remove_standard_frame = true;
+-  params.name = "PictureInPictureWindow";
++  params.name = ararat_window ? "AraratVideoOverlayWindow" : "PictureInPictureWindow";
+   params.layer_type = ui::LAYER_NOT_DRAWN;
+   params.delegate = new OverlayWindowWidgetDelegate();
+ 
+@@ -469,7 +474,9 @@
+ 
+   gfx::Size window_size = bounds.size();
+   if (!has_been_shown_) {
+-    window_size = gfx::Size(work_area.width() / 5, work_area.height() / 5);
++    window_size = ararat_initial_size_.IsEmpty()
++                      ? gfx::Size(work_area.width() / 5, work_area.height() / 5)
++                      : ararat_initial_size_;
+   }
+ 
+   // Even though we define the minimum and maximum sizes for our views::Widget,
+@@ -801,7 +808,9 @@
+ 
+   // If the overlay view is shown, then the other controls are always hidden.
+   const bool wanted_visibility =
+-      !IsOverlayViewShown() && force_controls_visible_.value_or(is_visible);
++      !IsOverlayViewShown() && force_controls_visible_.value_or(
++          is_visible || (!ararat_initial_size_.IsEmpty() && GetFocusManager() &&
++                         GetFocusManager()->GetFocusedView()));
+ 
+   // The title and scrim can be hidden if the overlay window is trusted or meets
+   // the user interaction criteria.
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h
+@@ -176,6 +176,10 @@
+   // Notification that our tab became active.  This is our signal to close up
+   // any auto-pip window we have open, though there might also not be one.
+   void OnTabBecameActive();
++  bool SetAraratPaneVisibility(bool visible, bool selected);
++  void OnAraratPaneDeparture();
++  bool ShouldRejectAraratAutoEntry();
++  void DidGetUserInteraction(const blink::WebInputEvent& event) override;
+ 
+   void set_clock_for_testing(const base::TickClock* testing_clock) {
+     clock_ = testing_clock;
+@@ -227,6 +231,8 @@
+   }
+ 
+  private:
++  std::optional<bool> ararat_pane_visible_;
++  bool ararat_departed_ = false;
+   FRIEND_TEST_ALL_PREFIXES(AutoPictureInPictureTabHelperBrowserTest,
+                            CannotAutopipViaHttp);
+   FRIEND_TEST_ALL_PREFIXES(AutoPictureInPictureTabHelperBrowserTest,
+--- a/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
++++ b/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc
+@@ -166,6 +166,9 @@
+ }
+ 
+ void AutoPictureInPictureTabHelper::PrimaryPageChanged(content::Page& page) {
++  ararat_departed_ = false;
++  if (ararat_pane_visible_.has_value())
++    auto_picture_in_picture_activation_time_ = base::TimeTicks();
+   has_ever_registered_for_auto_picture_in_picture_ = false;
+   // On navigation, forget any 'allow once' state.
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -457,8 +460,41 @@
+       media_session_observer_receiver_.BindNewPipeAndPassRemote());
+ }
+ 
++bool AutoPictureInPictureTabHelper::SetAraratPaneVisibility(bool visible, bool selected) {
++  if (ararat_pane_visible_ == visible)
++    return false;
++  const bool departed = selected && ararat_pane_visible_ == true && !visible;
++  ararat_pane_visible_ = visible;
++  if (visible) {
++    ararat_departed_ = false;
++    OnTabBecameActive();
++  }
++  return departed;
++}
++
++bool AutoPictureInPictureTabHelper::ShouldRejectAraratAutoEntry() {
++  return ararat_pane_visible_.has_value() &&
++         AreAutoPictureInPicturePreconditionsMet() &&
++         (!ararat_departed_ || !IsEligibleForAutoPictureInPicture(false));
++}
++
++void AutoPictureInPictureTabHelper::DidGetUserInteraction(const blink::WebInputEvent&) {
++  if (ararat_pane_visible_ == true)
++    auto_picture_in_picture_activation_time_ = base::TimeTicks();
++}
++
++void AutoPictureInPictureTabHelper::OnAraratPaneDeparture() {
++  if (ararat_pane_visible_ != false || ararat_departed_ ||
++      !is_enter_auto_picture_in_picture_available_)
++    return;
++  ararat_departed_ = true;
++  MaybeEnterAutoPictureInPicture();
++  MaybeScheduleAsyncTasks();
++}
++
+ void AutoPictureInPictureTabHelper::OnTabActivatedChanged(
+     bool is_tab_activated) {
++  if (ararat_pane_visible_.has_value()) return;
+   // Don't enter or exit autopip if we're somehow still occluded. Note that this
+   // is an unlikely case since tab switching generally occurs on the
+   // active/topmost window but could happen if e.g. a script has closed the
+@@ -492,6 +528,7 @@
+ 
+ void AutoPictureInPictureTabHelper::OnOcclusionStateChanged(
+     OcclusionState occlusion_state) {
++  if (ararat_pane_visible_.has_value()) return;
+   // If the tab is not the active tab in its window, then the window becoming
+   // occluded or unoccluded shouldn't trigger anything.
+   if (!tab_observer_helper_->IsTabActivated()) {
+@@ -620,6 +657,7 @@
+ }
+ 
+ void AutoPictureInPictureTabHelper::MaybeEnterAutoPictureInPicture() {
++  if (ararat_pane_visible_.has_value() && !ararat_departed_) return;
+   if (!IsEligibleForAutoPictureInPicture(
+           /*should_record_blocking_metrics=*/true)) {
+     if (!IsUsingCameraOrMicrophone() && !has_safe_url_) {
+@@ -702,6 +740,7 @@
+ }
+ 
+ bool AutoPictureInPictureTabHelper::IsTabActiveAndVisible() const {
++  if (ararat_pane_visible_.has_value()) return *ararat_pane_visible_;
+   return tab_observer_helper_->IsTabActivated() &&
+          (!window_occlusion_helper_ ||
+           window_occlusion_helper_->GetOcclusionState() ==
+@@ -785,8 +824,9 @@
+     }
+     return false;
+   } else if (setting == CONTENT_SETTING_ASK &&
+-             Profile::FromBrowserContext(web_contents()->GetBrowserContext())
+-                 ->IsPrimaryOTRProfileWithRegularParent()) {
++             (Profile::FromBrowserContext(web_contents()->GetBrowserContext())
++                  ->IsPrimaryOTRProfileWithRegularParent() ||
++              (ararat_pane_visible_.has_value() && web_contents()->GetBrowserContext()->IsOffTheRecord()))) {
+     blocked_due_to_content_setting_ = true;
+ 
+     if (should_record_blocking_metrics) {
+--- a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
++++ b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
+@@ -193,6 +193,10 @@
+ content::PictureInPictureResult
+ PictureInPictureWindowManager::EnterVideoPictureInPicture(
+     content::WebContents* web_contents) {
++  if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(web_contents);
++      helper && helper->ShouldRejectAraratAutoEntry())
++    return content::PictureInPictureResult::kNotSupported;
++
+   // A Document Picture-in-Picture child WebContents cannot enter video
+   // Picture-in-Picture. Reject the request before closing the existing
+   // window, which would close `web_contents` itself.

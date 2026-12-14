@@ -107,6 +107,9 @@ public final class CommandBarController {
     public private(set) var searchUnavailable = false
     private var searchPending = false
     public var onClose: () -> Void = {}
+    public var translationCommand: (id: String, title: String)? {
+        didSet { if isOpen { relist() } }
+    }
     public static let passwordOfferCommand = "reopen_password_offer"
     public var passwordOfferTitle: String? {
         didSet {
@@ -243,6 +246,11 @@ public final class CommandBarController {
             let row = Suggestion(title: title, subtitle: "Command", url: nil, key: nil,
                                  target: .command(id: Self.passwordOfferCommand), score: 0)
             result.rows.insert(row, at: min(1, result.rows.count))
+        }
+        if mode != .search, let command = translationCommand, !query.isEmpty,
+           command.title.localizedStandardContains(query) {
+            result.rows.insert(Suggestion(title: command.title, subtitle: "Command", url: nil, key: nil,
+                                          target: .command(id: command.id), score: 0), at: min(1, result.rows.count))
         }
         result.rows = Array(result.rows.prefix(CommandBarMetrics.maxRows))
         localRowCount = result.rows.count

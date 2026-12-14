@@ -14,8 +14,10 @@ private final class MatrixFakeTab: NSObject {
     @objc dynamic var isLoading = false
     @objc dynamic var crashed = false
     @objc dynamic var networkError = 0
+    @objc let view = NSView()
     @objc dynamic var url = "about:blank"
     @objc dynamic var title = ""
+    @objc var translationDocument: String? { nil }
     @objc var favicon: NSImage? { nil }
     @objc dynamic var navigationCount: UInt = 0
     @objc var passwordOffer: ARPasswordOfferState { ARPasswordOfferState() }
@@ -79,10 +81,12 @@ private final class MatrixFakeHost: NSObject {
     var profileReady = true
     var preparedProfiles: [String] = []
     var deferOpen = false
+    var refuseOpen = false
     var pendingOpens: [String: String] = [:]
     var presentationOverride: [String: Any]?
     @objc func isClosing() -> Bool { closing }
     @objc func isClosingAll() -> Bool { closingAll }
+    @objc func hasBrowser() -> Bool { !entries.isEmpty }
     @objc func window() -> NSWindow { fakeWindow }
     @objc func profileDirectory() -> String { shownProfile }
     @objc(setProfileDirectory:) func setProfile(_ name: String) -> Bool {
@@ -110,6 +114,7 @@ private final class MatrixFakeHost: NSObject {
     }
     @objc(openURL:commandId:itemId:profile:external:untrusted:historyStamp:)
     func open(_ url: String, command: String, item: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
+        if refuseOpen { return false }
         if deferOpen {
             pendingOpens[command] = item
             opened.append(command)
@@ -454,7 +459,7 @@ private final class SwitcherTextField: NSTextView {
     override func keyDown(with event: NSEvent) { receivedKeys.append(event) }
 }
 
-@Test(arguments: RecentTabInput.allCases) @MainActor
+@Test(.serialized, arguments: RecentTabInput.allCases) @MainActor
 func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
     _ = NSApplication.shared
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -611,15 +616,124 @@ func recentTabShortcutUsesTheKeyEvent(input: RecentTabInput) async throws {
 }
 
 @MainActor
-private func matrixTransaction(_ fake: MatrixFakeHost, window: String, epoch: UInt64, rev: UInt64, command: String?, crashedItem: String? = nil) -> [String: Any] {
+private func matrixTransaction(_ fake: MatrixFakeHost, window: String, epoch: UInt64, rev: UInt64, command: String?, crashedItem: String? = nil, offTheRecord: Bool = false) -> [String: Any] {
     let tabs: [[String: Any]] = fake.entries.map { tab in
-        ["off_the_record": false, "profile": tab.profile, "live_id": tab.liveId, "item": tab.itemId as Any? ?? NSNull(),
+        ["off_the_record": offTheRecord, "profile": tab.profile, "live_id": tab.liveId, "item": tab.itemId as Any? ?? NSNull(),
          "opener": NSNull(), "url": NSNull(), "title": NSNull(), "navigated": false, "crashed": tab.itemId != nil && tab.itemId == crashedItem]
     }
-    return ["off_the_record": false, "epoch": NSNumber(value: epoch), "rev": NSNumber(value: rev),
+    return ["off_the_record": offTheRecord, "epoch": NSNumber(value: epoch), "rev": NSNumber(value: rev),
             "cause": command.map { ["Command": $0] } as Any? ?? "Engine",
             "strips": [["window": window, "tabs": tabs,
                          "active": fake.entries.first(where: { $0.itemId == fake.active })?.liveId as Any? ?? NSNull()]]]
+}
+
+@Test(arguments: [false, true], [false, true]) @MainActor
+func privateTabRequestedBeforeInitialStripSurvivesAdoption(commandBar: Bool, initialActive: Bool) async throws {
+    let session = WorkspaceSession()
+    let store = WorkspaceStore.openPrivate(profile: .default)
+    session.queue.sync { session.store = store }
+    let window = "private"
+    let engine = try EngineAdapter(path: ":memory:", windowID: window, card: NSView(), private: true, session: session)
+    let (fake, host) = matrixFake()
+    fake.deferOpen = true
+    engine.attach(host)
+    defer { engine.shutdown() }
+    let url = "https://private.example/first"
+    if commandBar {
+        let space = session.queue.sync { store.snapshot(windowId: window).shownSpaceId }
+        engine.openCommandURL(url, expectedSpace: space, profile: "Default")
+    } else {
+        let created = try session.queue.sync { try store.createTab(windowId: window, url: url) }
+        engine.select(id: try #require(created.selectedId), url: url)
+    }
+    engine.windowHost(host, didReceiveTransaction: ["off_the_record": true, "epoch": 1, "rev": 0, "cause": "Engine", "strips": []])
+    let initial = MatrixFakeTab(item: "", live: "initial", profile: "Default", owner: fake)
+    initial.itemId = nil
+    fake.entries = [initial]
+    var transaction = matrixTransaction(fake, window: window, epoch: 1, rev: 1, command: nil, offTheRecord: true)
+    var strip = try #require((transaction["strips"] as? [[String: Any]])?.first)
+    strip["active"] = initialActive ? initial.liveId as Any : NSNull()
+    transaction["strips"] = [strip]
+    transaction["cause"] = "Chrome"
+    engine.windowHost(host, didReceiveTransaction: transaction)
+    try await matrixWait { initial.itemId != nil && !fake.opened.isEmpty }
+    let command = try #require(fake.opened.first)
+    let item = try #require(fake.pendingOpens[command])
+    try #require(engine.windowHost(host, shouldOpenCommand: command, itemId: item))
+    fake.entries.append(MatrixFakeTab(item: item, live: command, profile: "Default", owner: fake))
+    fake.active = item
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: window, epoch: 1, rev: 2, command: command, offTheRecord: true))
+    let snapshot = session.queue.sync { store.snapshot(windowId: window) }
+    #expect(snapshot.selectedId == item)
+    #expect(snapshot.spaces.flatMap(\.today).filter { $0.url == url }.map(\.id) == [item])
+    #expect(fake.opened == [command])
+}
+
+enum PrivateTabHold: CaseIterable {
+    case otherWindow, emptyStrip, staleSelection, shutdown
+}
+
+@Test(arguments: PrivateTabHold.allCases) @MainActor
+func privateTabRequestsWaitForOwnInitialTabs(_ scenario: PrivateTabHold) async throws {
+    let session = WorkspaceSession()
+    let store = WorkspaceStore.openPrivate(profile: .default)
+    session.queue.sync { session.store = store }
+    let window = "private"
+    let engine = try EngineAdapter(path: ":memory:", windowID: window, card: NSView(), private: true, session: session)
+    let (fake, host) = matrixFake()
+    engine.attach(host)
+    defer { engine.shutdown() }
+    var staleItem: String?
+    var applied: UInt64?
+    engine.onTransaction = { transaction, accepted in
+        if let staleItem {
+            #expect(session.queue.sync { store.liveTab(item: staleItem) } == nil)
+        }
+        if accepted { applied = transaction.rev }
+    }
+    engine.windowHost(host, didReceiveTransaction: ["off_the_record": true, "epoch": 1, "rev": 0, "cause": "Engine", "strips": []])
+    try await matrixWait { applied == 0 }
+    let url = "https://private.example/request"
+    let space = session.queue.sync { store.snapshot(windowId: window).shownSpaceId }
+    if scenario == .staleSelection {
+        let staleURL = "https://private.example/stale"
+        let stale = try session.queue.sync { try store.createTab(windowId: window, url: staleURL) }
+        staleItem = stale.selectedId
+        engine.select(id: try #require(staleItem), url: staleURL)
+        engine.invalidateSelection()
+    }
+    engine.openCommandURL(url, expectedSpace: space, profile: "Default")
+    if scenario == .otherWindow || scenario == .emptyStrip {
+        if scenario == .otherWindow {
+            let other = MatrixFakeTab(item: "", live: "other", profile: "Default", owner: fake)
+            other.itemId = nil
+            fake.entries = [other]
+        }
+        engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: scenario == .otherWindow ? "other" : window,
+            epoch: 1, rev: 1, command: nil, offTheRecord: true))
+        try await matrixWait { applied == 1 }
+        let before = session.queue.sync { store.snapshot(windowId: window) }
+        #expect(!before.spaces.flatMap(\.today).contains { $0.url == url })
+    } else if scenario == .shutdown {
+        engine.shutdown()
+        engine.attach(host)
+    }
+    let initial = MatrixFakeTab(item: "", live: "initial", profile: "Default", owner: fake)
+    initial.itemId = nil
+    fake.entries = [initial]
+    engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: window, epoch: 1, rev: 2, command: nil, offTheRecord: true))
+    try await matrixWait { applied == 2 }
+    let after = session.queue.sync { store.snapshot(windowId: window) }
+    let requested = after.spaces.flatMap(\.today).filter { $0.url == url }
+    if scenario == .shutdown {
+        #expect(requested.isEmpty)
+        #expect(fake.opened.isEmpty)
+    } else {
+        try await matrixWait { !fake.opened.isEmpty }
+        #expect(requested.count == 1)
+        #expect(fake.opened.count == 1)
+        #expect(fake.active == requested.first?.id)
+    }
 }
 
 enum InitialTabStrip: CaseIterable {
@@ -912,6 +1026,66 @@ func closeFromAnotherWindowReachesTheOwningHost() async throws {
     #expect(target.closed.isEmpty)
     owner.shutdown()
     requester.shutdown()
+}
+
+@Test @MainActor
+func newWindowLoadsTheRowOfAWindowClosedByBrowsersOnlyQuit() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let path = dir.appendingPathComponent("db").path
+    let owner = try EngineAdapter(path: path, windowID: "A", card: NSView(), seedCheck: true, session: session)
+    let (source, sourceHost) = matrixFake()
+    owner.attach(sourceHost)
+    let store = try #require(session.store)
+    let space = try #require(EmptyHostCheck.shownSpace(store.snapshot(windowId: "A")))
+    let row = try #require(space.today.first)
+    let other = try #require(space.today.last)
+    try store.showSpace(windowId: "B", spaceId: space.id)
+    let strips = [("A", row.id), ("B", other.id)].map { window, item in
+        LiveStrip(window: window, tabs: [LiveTab(offTheRecord: false, profile: .default, liveId: window,
+            item: item, opener: nil, navigated: false, url: nil, title: nil)], active: window)
+    }
+    let result = try store.liveApply(transaction: LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine, strips: strips))
+    try #require(result.applied && store.liveWindow(item: row.id) == "A")
+    source.closingAll = true
+    owner.windowHostWillBeginClosing(sourceHost)
+    #expect(store.liveWindow(item: row.id) == "A")
+    owner.windowHostBrowsersOnlyClosed(sourceHost)
+    source.closingAll = false
+    await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    #expect(store.liveWindow(item: row.id) == "A" && source.closeRequests == 0)
+    source.closingAll = true
+    source.entries = [MatrixFakeTab(item: row.id, live: "A", profile: "Default", owner: source)]
+    owner.windowHostBrowsersOnlyClosed(sourceHost)
+    await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    #expect(store.liveWindow(item: row.id) == "A" && source.closeRequests == 0)
+    source.entries.removeAll()
+    owner.windowHostBrowsersOnlyClosed(sourceHost)
+    try await matrixWait { source.closeRequests == 1 }
+    owner.closeWindow(sourceHost)
+    owner.shutdown()
+    #expect(Set(store.keptWindows().map(\.id)) == ["A", "B"])
+    #expect(store.liveTab(item: other.id) == "B" && store.liveWindow(item: other.id) == "B")
+    #expect(store.liveTab(item: row.id) == nil && store.liveWindow(item: row.id) == nil)
+    let destination = try EngineAdapter(path: path, windowID: "C", card: NSView(), session: session)
+    let (target, targetHost) = matrixFake()
+    try store.showSpace(windowId: "C", spaceId: space.id)
+    destination.attach(targetHost)
+    defer { destination.shutdown() }
+    destination.select(id: row.id, url: try #require(row.url), wholeSplit: false)
+    #expect(destination.hasPendingSelectionForCheck)
+    try await matrixWait { target.opened.count == 1 }
+    #expect(destination.hasPendingSelectionForCheck)
+    var applied = false
+    destination.onTransaction = { _, accepted in applied = accepted }
+    destination.windowHost(targetHost, didReceiveTransaction: matrixTransaction(target, window: "C", epoch: 1, rev: 1, command: target.opened[0]))
+    try await matrixWait { applied }
+    #expect(!destination.hasPendingSelectionForCheck)
+    #expect(target.active == row.id && store.snapshot(windowId: "C").selectedId == row.id)
+    #expect(store.liveWindow(item: row.id) == "C" && store.liveTab(item: row.id) == target.opened[0])
+    #expect(store.liveWindow(item: other.id) == "B")
 }
 
 @Test @MainActor
@@ -1474,7 +1648,7 @@ func addSplitUsesTheCurrentWindowSelectionBeforeTheSidebarRefreshes() async thro
 
 private enum SelectionOwnershipChange: CaseIterable {
     case key, nonKey, unrelated
-    case arrivingSibling, pendingSelection, singleTab
+    case arrivingSibling, pendingSelection, failedClick, refusedOpen, failedReclaim, singleTab
 }
 
 @Test(arguments: SelectionOwnershipChange.allCases) @MainActor
@@ -1505,7 +1679,7 @@ private func ownershipApplyReclaimsTheCurrentKeySelection(change: SelectionOwner
     defer { first.shutdown(); second.shutdown() }
     let arriving = change == .arrivingSibling
     let selected = change == .singleTab ? other : left
-    for item in [left, right, other] {
+    for item in [left, right, other] where change != .refusedOpen || item != other {
         let owner = arriving && item != left ? b : a
         owner.entries.append(MatrixFakeTab(item: item, live: "live-\(item)", profile: "Profile 1", owner: owner))
     }
@@ -1520,7 +1694,18 @@ private func ownershipApplyReclaimsTheCurrentKeySelection(change: SelectionOwner
         var applied: Bool?
         adapter.onTransaction = { _, accepted in applied = accepted }
         defer { adapter.onTransaction = nil }
-        adapter.windowHost(host, didReceiveTransaction: transaction)
+        defer { first.checkSelectionCommand = nil }
+        if change == .refusedOpen && rev == 1 {
+            a.refuseOpen = true
+            first.checkSelectionCommand = { item, _, opening in
+                guard item == other else { return }
+                #expect(opening)
+                adapter.windowHost(host, didReceiveTransaction: transaction)
+            }
+            first.select(id: other, url: "about:blank?other")
+        } else {
+            adapter.windowHost(host, didReceiveTransaction: transaction)
+        }
         try await matrixWait { applied != nil }
         try #require(applied == true)
     }
@@ -1540,21 +1725,47 @@ private func ownershipApplyReclaimsTheCurrentKeySelection(change: SelectionOwner
         #expect(first.checkSelectionState()["generation"] as? Int == beforeKey)
     }
     if change == .nonKey { a.fakeWindow.keyForTest = false }
-    if change == .pendingSelection {
-        var registered = false
-        first.checkSelectionDispatch = { stage, _, _ in if stage == "registered" { registered = true } }
+    if change == .failedReclaim { a.shownProfile = "wrong" }
+    var activate: (() -> Void)?
+    if change == .pendingSelection || change == .failedClick {
+        first.checkSelectionDispatch = { stage, _, action in
+            if stage == "resolved" { activate = action } else { action() }
+        }
         first.select(id: other, url: "about:blank?other")
-        try await matrixWait { registered }
+        try await matrixWait { activate != nil }
         try #require(first.checkInFlightSelection(item: other) != nil)
     }
     let generation = try #require(first.checkSelectionState()["generation"] as? Int)
 
     try await apply(1, adapter: arriving ? first : second, host: arriving ? aHost : bHost)
     #expect(first.checkLiveWindow(movedItem) == (arriving ? "first" : "second"))
-    if change == .key || change == .singleTab {
-        try #require(first.checkSelectionState()["generation"] as? Int == generation + 1)
+    if change == .failedClick {
+        try #require(first.checkInFlightSelection(item: other) != nil)
+        first.checkSelectionDispatch = nil
+        a.shownProfile = "wrong"
+        activate?()
+        a.shownProfile = "Profile 1"
+    }
+    let failed = change == .failedClick || change == .refusedOpen
+    if failed {
+        try await matrixWait { first.checkInFlightSelection(item: other) == nil }
+        #expect(session.queue.sync { session.store?.selectedItem(windowId: "first") } == left)
+    }
+    if change == .failedReclaim {
+        try await matrixWait { first.checkInFlightSelection(item: left) == nil }
+        #expect(first.checkSelectionState()["generation"] as? Int == generation + 1)
+        #expect(a.activated.isEmpty)
+    } else if change == .key || change == .singleTab || failed {
+        let expected = generation + (change == .refusedOpen ? 2 : 1)
+        try #require(first.checkSelectionState()["generation"] as? Int == expected)
         try await matrixWait { a.activated.count == 1 }
         #expect(a.active == selected)
+        if failed {
+            first.windowHost(aHost, didReceiveTransaction: matrixTransaction(a, window: "first", epoch: 1, rev: 2, command: a.activated[0]))
+            try await matrixWait { tab.owner === a }
+            #expect(a.active == left)
+            #expect(a.handoffAttempts == 1)
+        }
     } else {
         #expect(first.checkSelectionState()["generation"] as? Int == generation)
         #expect(a.activated.isEmpty)
@@ -1858,6 +2069,54 @@ func crashedStripKeepsTheLiveRowAndClearsAfterRecovery() async throws {
     #expect(session.queue.sync { session.store?.liveTab(item: row.0) } == fake.opened[0])
     engine.windowHost(host, didReceiveTransaction: matrixTransaction(fake, window: "crash", epoch: 1, rev: 2, command: nil))
     try await matrixWait { engine.crashedItems.isEmpty }
+}
+
+enum CrashTabLocation: CaseIterable {
+    case privateToday, regularToday, pin
+}
+
+@Test(arguments: CrashTabLocation.allCases) @MainActor
+func crashedTabShowsTheSecondaryActionForItsLocation(_ location: CrashTabLocation) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let isPrivate = location == .privateToday
+    if isPrivate { session.queue.sync { session.store = WorkspaceStore.openPrivate(profile: .default) } }
+    let window = "crashed-tab"
+    let live = "crashed-live"
+    let card = NSView(frame: NSRect(x: 0, y: 0, width: 680, height: 380))
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: window,
+                                   card: card, seedSingleCheck: !isPrivate, private: isPrivate, session: session)
+    defer { engine.shutdown() }
+    let item = try session.queue.sync {
+        let store = try #require(session.store)
+        let tab = LiveTab(offTheRecord: isPrivate, profile: .default, liveId: live, item: nil, opener: nil,
+                          navigated: true, url: "https://crashed.example/", title: "Crashed")
+        let change = try store.liveApply(transaction: LiveTransaction(offTheRecord: isPrivate, epoch: 1, rev: 0,
+            cause: .chrome, strips: [LiveStrip(window: window, tabs: [tab], active: live)]))
+        let item = try #require(change.adopted.first?.item)
+        if location == .pin {
+            let pinContainer = try #require(store.snapshot(windowId: window).spaces.first?.pinnedId)
+            _ = try store.moveItem(windowId: window, id: item, container: pinContainer, index: 0, openFolder: false)
+        }
+        let snapshot = store.snapshot(windowId: window)
+        try #require(snapshot.selectedId == item)
+        let rows = snapshot.spaces.flatMap { location == .pin ? $0.pinned : $0.today }
+        try #require(rows.contains { $0.id == item })
+        return item
+    }
+    let (fake, host) = matrixFake()
+    let tab = MatrixFakeTab(item: item, live: live, profile: "Default", owner: fake)
+    tab.crashed = true
+    fake.entries = [tab]
+    fake.active = item
+    engine.attach(host)
+    engine.refresh()
+    try await matrixWait { !engine.checkFailureState(item: item).isEmpty }
+    let state = engine.checkFailureState(item: item)
+    #expect(state["heading"] as? String == "This page crashed")
+    #expect(state["secondary"] as? String == (location == .regularToday ? "Archive Tab" : "Close Tab"))
 }
 
 @Test @MainActor
@@ -2728,4 +2987,100 @@ func keySpaceSwitchCountsWorkspaceReadsThroughActivationReply() async throws {
     #expect(layouts == 3)
     let work = try #require(sidebar.workCountsForCheck)
     #expect(work.reloads <= 1 && work.rowOrderChanges <= 1 && work.statusSweeps == 0)
+}
+
+@Test @MainActor
+func quitCancellationAllowsCommandsAndIndividualWindowRemoval() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "quit", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (fake, host) = matrixFake()
+    let runtime = Runtime(windowID: "quit")
+    runtime.host = host
+    var attempts = 0
+    func windowKept() -> Bool {
+        session.queue.sync { session.store?.keptWindows().contains { $0.id == "quit" } == true }
+    }
+    #expect(windowKept())
+    fake.closingAll = true
+    runtime.performWorkspaceCommand("quit", quitOrigin: .commandBar) { attempts += 1 }
+    #expect(attempts == 0)
+    engine.closeWindow(host)
+    #expect(windowKept())
+
+    fake.closingAll = false
+    runtime.performWorkspaceCommand("quit", quitOrigin: .commandBar) { attempts += 1 }
+    #expect(attempts == 1)
+    fake.closing = true
+    runtime.performWorkspaceCommand("quit", quitOrigin: .commandBar) { attempts += 1 }
+    #expect(attempts == 1)
+    engine.closeWindow(host)
+    #expect(!windowKept())
+}
+
+@Test
+func selectionReopensOnlyAfterBothCloseFlagsClear() {
+    #expect(WindowCloseState(closing: false, closingAll: true) == .quitting)
+    #expect(WindowCloseState(closing: true, closingAll: true) == .quitting)
+    #expect(WindowCloseState(closing: true, closingAll: false) == .closingWindow)
+    #expect(WindowCloseState(closing: false, closingAll: false) == .open)
+}
+
+@Test(arguments: [false, true]) @MainActor
+func waitForDownloadsKeepsTheLiveOwnerAndRevealsItsSpace(otherWindow: Bool) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let path = dir.appendingPathComponent("db").path
+    let first = try EngineAdapter(path: path, windowID: "A", card: NSView(), session: session)
+    let second = try EngineAdapter(path: path, windowID: "B", card: NSView(), session: session)
+    let (a, aHost) = matrixFake()
+    let (b, bHost) = matrixFake()
+    first.attach(aHost)
+    second.attach(bHost)
+    defer { first.shutdown(); second.shutdown() }
+    let owner = otherWindow ? second : first
+    let host = otherWindow ? bHost : aHost
+    let fake = otherWindow ? b : a
+    let window = owner.windowID
+    let (downloads, quit) = try session.queue.sync {
+        let store = try #require(session.store)
+        _ = try store.createSpace(windowId: "A", name: "Home", spaceId: "default")
+        try store.showSpace(windowId: "A", spaceId: "default")
+        _ = try store.createSpace(windowId: window, name: "Downloads", spaceId: "downloads")
+        try store.showSpace(windowId: window, spaceId: "downloads")
+        let downloads = try #require(store.createTab(windowId: window, url: "chrome://downloads/").selectedId)
+        try store.showSpace(windowId: window, spaceId: "default")
+        let quit = try #require(store.createTab(windowId: "A", url: "chrome://quit").selectedId)
+        return (downloads, quit)
+    }
+    let page = MatrixFakeTab(item: downloads, live: "existing", profile: "Default", owner: fake)
+    page.url = "chrome://downloads/"
+    fake.entries.append(page)
+    let empty = MatrixFakeTab(item: quit, live: "empty", profile: "Default", owner: a)
+    empty.url = ""
+    a.entries.append(empty)
+    a.active = quit
+    first.windowHost(aHost, didReceiveTransaction: matrixTransaction(a, window: "A", epoch: 1, rev: 0, command: nil))
+    second.windowHost(bHost, didReceiveTransaction: matrixTransaction(b, window: "B", epoch: 1, rev: 1, command: nil))
+    try await matrixWait { session.queue.sync { session.store?.liveWindow(item: downloads) == window } }
+    owner.windowHostWillBeginClosing(host)
+    #expect(!owner.windowHost(host, revealTab: page as! any ARTabAPI))
+    owner.windowHostClosingAllCancelled(host)
+    #expect(owner.windowHost(host, revealTab: page as! any ARTabAPI))
+    first.windowHost(aHost, discardQuitTab: empty as! any ARTabAPI)
+    try await matrixWait { a.closed.count == 1 }
+    let snapshot = session.queue.sync { session.store!.snapshot(windowId: window) }
+    #expect(snapshot.shownSpaceId == "downloads")
+    #expect(snapshot.selectedId == downloads)
+    #expect(session.queue.sync { session.store?.liveTab(item: downloads) == "existing" })
+    #expect(session.queue.sync { session.store?.liveWindow(item: downloads) == window })
+    #expect(session.queue.sync { session.store?.liveTab(item: quit) == nil })
+    let records = try #require(checkRecords(path))
+    #expect(!records.contains { $0[0] == "item" && $0[1] == quit })
+    #expect(a.transferAttempts == 0 && b.transferAttempts == 0)
 }

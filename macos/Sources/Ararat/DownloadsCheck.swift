@@ -6,6 +6,37 @@ import AraratUI
 final class DownloadsCheck {
   var conditions: [String: Bool] = [:]
   var images: [String: String] = [:]
+  private var pageRowOrigins: [CGFloat] = []
+  private var pageRowDeltas: [CGFloat] = []
+  private var syntheticStatus: [String: Any] = ["phase": "not_attempted"]
+  func captureSyntheticStatus(_ field: NSTextField?, capture: () -> Bool) {
+    syntheticStatus = ["phase": "unverified_field"]
+    guard let field, let font = field.font, field.bounds.width > 0 else { return }
+    let width = field.bounds.width
+    let text = "1,023.9/1,024 MB, 23 hours left"
+    let natural = (text as NSString).size(withAttributes: [.font: font]).width
+    syntheticStatus = ["phase": "unverified_fits", "text": text, "text_width_pt": natural,
+                       "field_width_pt": width, "overflows": natural > width]
+    guard natural > width else { return }
+    let original = field.stringValue
+    defer {
+      if field.stringValue == text { field.stringValue = original }
+    }
+    field.stringValue = text
+    field.window?.displayIfNeeded()
+    CATransaction.flush()
+    syntheticStatus["phase"] = "unverified_changed"
+    guard field.stringValue == text, field.bounds.width == width else { return }
+    let captured = capture()
+    guard field.stringValue == text, field.bounds.width == width else { return }
+    syntheticStatus["phase"] = captured ? "awaiting_visual_check" : "unverified_capture"
+  }
+  func pageRowsSettled(_ origins: [CGFloat]) -> Bool {
+    defer { pageRowOrigins = origins }
+    guard origins.count >= 2, origins == pageRowOrigins else { return false }
+    pageRowDeltas = zip(origins.dropFirst(), origins).map { $0 - $1 }
+    return true
+  }
   var capturing = false
   var waitCount = 0
   var waitName = ""
@@ -24,16 +55,21 @@ final class DownloadsCheck {
     guard !settings.isEmpty else { return nil }
     return settings["directory"] as? String == directory && settings["prompt"] as? Bool == false
   }
-  static let common = ["pause", "paused_bytes_stopped", "paused_ring", "paused_resume", "paused_completion", "search_name", "search_url", "search_empty", "clear_shown_scope", "clear_shown_keeps_hidden", "clear_keeps_running", "clear_files_intact", "private_clear_isolated", "drag_popover", "drag_page", "seed", "empty_click_archive", "started", "ring_running", "running_actions_safe", "click_list", "popover_first", "popover_row_stable", "hover_list", "library_downloads_page", "popover_cancel_button", "library_back_arrow", "popover_remove_button", "cancel", "remove_done", "completion", "completion_ring_cleared", "resume_available", "resume", "profile_isolation", "profile_return", "private_standard", "private_custom", "private_list_live", "private_close_regular_intact"]
-  static let screenNames = ["capture_ring", "capture_popover", "capture_complete", "capture_library", "capture_flight", "popover_inside_above", "popover_readable", "popover_content", "popover_rows_layout", "page_actions_fit", "page_rows_layout"]
+  static let common = ["pause", "paused_bytes_stopped", "paused_ring", "paused_resume", "paused_completion", "search_name", "search_url", "search_empty", "clear_shown_scope", "clear_shown_keeps_hidden", "clear_keeps_running", "clear_files_intact", "private_clear_isolated", "drag_popover", "drag_page", "seed", "empty_click_archive", "started", "ring_running", "running_actions_safe", "click_list", "popover_first", "popover_row_stable", "hover_list", "library_downloads_page", "popover_cancel_button", "library_back_arrow", "popover_remove_button", "cancel", "remove_done", "completion", "completion_mark", "failure_mark", "completion_ring_cleared", "resume_available", "resume", "profile_isolation", "profile_return", "private_standard", "private_custom", "private_list_live", "private_close_regular_intact"]
+  static let screenNames = ["capture_completion_mark", "capture_failure_mark", "capture_ring", "capture_popover", "capture_complete", "capture_library", "capture_library_multirow", "capture_flight", "popover_inside_above", "popover_readable", "popover_content", "popover_rows_layout", "page_actions_fit", "page_rows_layout"]
   func names(screen: Bool) -> [String] { Self.common + (screen ? Self.screenNames : []) }
   func diagnostics(screen: Bool) -> [String: Any] {
     let names = names(screen: screen)
-    return ["conditions": Dictionary(uniqueKeysWithValues: names.map { ($0, conditions[$0] == true) }),
+    var result: [String: Any] = ["conditions": Dictionary(uniqueKeysWithValues: names.map { ($0, conditions[$0] == true) }),
             "failed_conditions": names.filter { conditions[$0] != true }, "wait": waitName,
             "images": images, "directory": directory, "slow_id": slowID, "complete_id": completeID,
             "resume_id": resumeID, "private_pass": privatePass, "condition_notes": ["hover_list": "0.2 second hover timer driven through the test seam; no physical cursor"],
             "unverified": ["dangerous and scanning verdicts: no deterministic fixture", "history restoration across relaunch: list rule is covered by Swift unit tests", "private manager observer destruction is not directly instrumented"]]
+    if screen {
+      result["page_row_deltas_pt"] = pageRowDeltas
+      result["synthetic_status"] = syntheticStatus
+    }
+    return result
   }
   func mark(_ name: String, _ value: Bool = true) {
     conditions[name] = value
@@ -213,6 +249,8 @@ extension Runtime {
       check.completeID = itemID(item)
       check.completedDirectory = check.directory
       check.mark("completion")
+      check.mark("completion_mark", state["result_dot"] as? Bool == true && state["ring_visible"] as? Bool == true)
+      if screen { check.mark("capture_completion_mark", capture("completion-mark", window: window)) }
       sidebar.downloadsCheckHover()
       browserCheckPhase = 101
     case 101:
@@ -233,7 +271,7 @@ extension Runtime {
       check.mark("search_empty", (sidebar.downloadsCheckState()["page_ids"] as? [String])?.isEmpty == true)
       sidebar.downloadsCheckSearch("")
       sidebar.setLibraryOpen(false)
-      check.mark("completion_ring_cleared", state["progress"] as? String == "none" && state["ring_visible"] as? Bool == false)
+      check.mark("completion_ring_cleared", state["progress"] as? String == "none" && state["ring_visible"] as? Bool == false && state["result_dot"] as? Bool == false)
       start("resume-download")
       browserCheckPhase = 11
     case 11:
@@ -241,6 +279,8 @@ extension Runtime {
       guard number(item, "state") == 3, actions(item).contains("resume") else { wait("resumable interrupted download"); return }
       check.resumeID = itemID(item)
       check.mark("resume_available")
+      check.mark("failure_mark", state["result_dot"] as? Bool == true && state["ring_visible"] as? Bool == false)
+      if screen { check.mark("capture_failure_mark", capture("failure-mark", window: window)) }
       guard let fixture = promptFixture else { fail("fixture disappeared"); return }
       browserCheckPhase = 111
       fixture.allowDownloadResume { [weak self, weak host] in
@@ -260,17 +300,47 @@ extension Runtime {
       wait("fixture enabling manual resume")
     case 13:
       guard snapshot.shownSpaceId == "named", host.profileDirectory() == "Profile 1", host.hasBrowser() else { wait("named profile"); return }
-      check.mark("profile_isolation", items.isEmpty)
+      check.mark("profile_isolation", items.isEmpty && state["result_dot"] as? Bool == false)
       switchWorkspaceSpace("default")
       browserCheckPhase = 14
-    case 14:
+    case 14, 142:
       guard snapshot.shownSpaceId == "default", host.profileDirectory() == "Default",
-            items.contains(where: { itemID($0) == check.completeID }), items.contains(where: { itemID($0) == check.resumeID }) else { wait("return to original profile"); return }
-      check.mark("profile_return")
+            let complete = items.first(where: { itemID($0) == check.completeID }),
+            let resumed = items.first(where: { itemID($0) == check.resumeID }) else { wait("return to original profile"); return }
+      if browserCheckPhase == 14 {
+        guard !screen || (number(complete, "state") == 1 && number(resumed, "state") == 1) else { wait("two completed downloads"); return }
+        check.mark("profile_return", state["result_dot"] as? Bool == true && state["ring_visible"] as? Bool == true)
+        if screen {
+          browserCheckPhase = 141
+          sidebar.setLibraryOpen(true)
+          sidebar.downloadsCheckShowPage()
+          return
+        }
+      } else if state["library_open"] as? Bool != false { wait("Library close before private window"); return }
       check.privatePass = 0
       check.privateBefore = Set(items.map(itemID))
       host.checkCreateIncognito()
       browserCheckPhase = 15
+    case 141:
+      guard state["library_open"] as? Bool == true, state["library_page"] as? String == "Downloads",
+            let ids = state["page_ids"] as? [String], ids.contains(check.completeID), ids.contains(check.resumeID),
+            let table = sidebarCheckDescendants(sidebar).compactMap({ $0 as? NSTableView }).first(where: {
+              !$0.isHiddenOrHasHiddenAncestor && $0.tableColumns.first?.identifier.rawValue == "downloads"
+            }), table.numberOfRows == ids.count else { wait("unfiltered Downloads table"); return }
+      let rows = table.rows(in: table.visibleRect)
+      var origins: [CGFloat] = []
+      for index in rows.location..<NSMaxRange(rows) {
+        guard let row = table.view(atColumn: 0, row: index, makeIfNecessary: false),
+              !row.isHiddenOrHasHiddenAncestor, !row.visibleRect.isEmpty else { origins = []; break }
+        origins.append(table.convert(row.bounds, from: row).minY)
+      }
+      guard check.pageRowsSettled(origins) else { wait("stable visible Downloads rows"); return }
+      check.mark("capture_library_multirow", capture("library-multirow", window: window))
+      check.captureSyntheticStatus(sidebar.downloadsCheckPageStatus(id: check.resumeID)) {
+        capture("library-status-synthetic", window: window)
+      }
+      browserCheckPhase = 142
+      sidebar.setLibraryOpen(false)
     case 15:
       guard let privateChild = children.first(where: { $0.isPrivateWindow && $0.host != nil }), let popup = privateChild.host, popup.isPrivateWindow(), popup.hasBrowser() else { wait("private window"); return }
       let settings = popup.downloadsCheckSettings()

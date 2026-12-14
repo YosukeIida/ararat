@@ -10,7 +10,7 @@ import AraratUI
 @MainActor
 final class SiteControlsCheck {
     static let common = ["fixture", "seed", "secure_page", "secure_security", "chain",
-                         "actions", "action_row", "popover_geometry", "footer_pill",
+                         "actions", "action_row", "popover_geometry", "initial_permission_rows", "footer_pill",
                          "insecure_pill", "internal_footer", "permission_prompt", "permission_row",
                          "blocked_dot", "dot_same_origin", "dot_cleared_on_navigation", "dot_restored", "tab_switch_dot",
                          "permission_change", "permission_reset", "menu_items",
@@ -36,6 +36,16 @@ final class SiteControlsCheck {
     var allowIndex = 0
     var secondTab = ""
     var cleanTab = ""
+
+    private var popoverClosing = false
+
+    func openPopover(isShown: Bool, click: () -> SiteControlsPopover?) -> Bool {
+        guard !popoverClosing else { return false }
+        if isShown { return true }
+        guard let controls = click() else { return false }
+        controls.checkClosingChanged = { [weak self] in self?.popoverClosing = $0 }
+        return controls.isShown
+    }
 
     func mark(_ name: String, _ value: Bool = true) {
         conditions[name] = value
@@ -92,10 +102,12 @@ extension Runtime {
             check.images[name] = path
             return true
         }
-        func openPopover() {
-            // The button toggles; do not close a fresh popover by clicking twice in one tick.
-            guard siteControls?.isShown != true else { return }
-            sidebar.checkClickSiteControls()
+        func openPopover() -> SiteControlsPopover? {
+            let ready = check.openPopover(isShown: siteControls?.isShown == true) {
+                sidebar.checkClickSiteControls()
+                return siteControls
+            }
+            return ready ? siteControls : nil
         }
         func fixturePorts() -> SiteFixtureServer.Ports? { siteFixturePorts }
         // A startup failure of the loopback fixture becomes this check's named `fixture`
@@ -189,20 +201,22 @@ extension Runtime {
             check.mark("secure_page")
             check.mark("secure_security", state.security == "secure")
             check.mark("chain", state.certificateChain.count >= 1)
-            openPopover()
-            guard let controls = siteControls, controls.isShown else { wait("site controls popover"); return }
+            guard let controls = openPopover() else { wait("site controls popover"); return }
             check.mark("actions", controls.checkActionTitles == ["Screenshot a region", "Capture the full page"])
             // P4: one row of icon tiles, their names in the tooltips, 48 pt on the grid.
+            let size = controls.checkContentSize
             let row = controls.checkActionRow
             check.mark("action_row", row.sameRow && row.height == 48 && isGrid(row.height)
                        && row.equalWidth && row.iconOnly && row.tooltipsMatch)
-            let size = controls.checkContentSize
             let frames = controls.checkActionFrames
-            let rows = controls.checkPermissionRows
-            let padded = frames.first.map { $0.minX == controls.checkPadding } == true
-                && frames.last.map { abs($0.maxX - (262 - controls.checkPadding)) < 0.5 } == true
-            check.mark("popover_geometry", size.width == 262 && isGrid(size.height) && padded
-                       && controls.checkPadding == 16 && controls.checkGap == 16 && rows.isEmpty)
+            let sections = controls.checkSectionFrames
+            let types = controls.checkPermissionRows.map(\.type)
+            FileHandle.standardError.write(Data("ararat-trace: site-controls size=\(size) actions=\(frames) permissions=\(types) sections=\(sections)\n".utf8))
+            check.mark("popover_geometry", size.width == 262 && isGrid(size.height)
+                       && frames.count == 2 && frames[0].minX == 16 && frames[0].minY == 16
+                       && frames[1].maxX == size.width - 16 && frames[1].minX - frames[0].maxX == 8
+                       && sections.count == (extensionItems.isEmpty ? 2 : 3) && sections[1].minY - sections[0].maxY == 16)
+            check.mark("initial_permission_rows", types == [SitePermissionKind.autoPictureInPicture.rawValue])
             // P4: the footer is the security pill and the All Site Settings… link.
             check.mark("footer_pill", controls.checkFooterTitle == "Secure" && controls.checkFooterEnabled
                        && controls.checkFooterFrame.height == 24 && controls.checkPillStyle == .secure
@@ -273,14 +287,13 @@ extension Runtime {
                   sidebar.checkSiteControlsDot else { wait("blocked tab again"); return }
             refreshSiteState()
             guard findRow() != nil else { wait("permission row"); return }
-            openPopover()
+            guard openPopover() != nil else { wait("site controls popover"); return }
             browserCheckPhase = 10
         case 10:
             refreshSiteState()
             guard let state = siteState, state.blocked, let row = state.permissions.first(where: { $0.type == "geolocation" }) else { wait("blocked permission snapshot"); return }
             check.mark("permission_row", row.setting?.isBlock == true && row.mutable)
-            openPopover()
-            guard let controls = siteControls, controls.isShown else { wait("popover after block"); return }
+            guard let controls = openPopover() else { wait("popover after block"); return }
             let rows = controls.checkPermissionRows
             guard let index = rows.firstIndex(where: { $0.type == "geolocation" }) else { wait("popover permission row"); return }
             check.permissionRow = index
@@ -320,8 +333,7 @@ extension Runtime {
             guard !controls.isShown else { wait("popover dismissed"); return }
             check.mark("popover_dismiss")
             check.startPasteboard = NSPasteboard.general.data(forType: .png)
-            openPopover()
-            guard let fresh = siteControls, fresh.isShown, fresh.checkClickAction("Screenshot a region") else { wait("region action"); return }
+            guard let fresh = openPopover(), fresh.checkClickAction("Screenshot a region") else { wait("region action"); return }
             browserCheckPhase = 15
         case 15:
             guard let overlay = siteOverlay, overlay.superview === container, overlay.window === window else { wait("region overlay"); return }
@@ -357,8 +369,7 @@ extension Runtime {
                   tab.url.hasPrefix("https://127.0.0.1:\(ports.secure)/capture"), !tab.isLoading,
                   tab.navigationCount > 0 else { wait("capture page"); return }
             check.startPasteboard = NSPasteboard.general.data(forType: .png)
-            openPopover()
-            guard let controls = siteControls, controls.isShown,
+            guard let controls = openPopover(),
                   controls.checkClickAction("Capture the full page") else { wait("full page action"); return }
             browserCheckPhase = 19
         case 19:
@@ -385,7 +396,7 @@ extension Runtime {
             guard let state = siteState, state.origin.hasPrefix("http://ararat.test:\(ports.plain)") else { wait("insecure snapshot"); return }
             check.mark("insecure_security", state.security == "not_secure")
             // M5: the capture row closed the popover; open it before reading the footer.
-            openPopover()
+            guard openPopover() != nil else { wait("site controls popover"); return }
             browserCheckPhase = 22
         case 22:
             guard let state = siteState, state.certificateChain.isEmpty else { wait("insecure chain"); return }
@@ -402,7 +413,7 @@ extension Runtime {
             guard let state = siteState else { wait("internal snapshot"); return }
             check.mark("internal_page", state.isInternal && state.permissions.isEmpty && state.security == "none")
             check.startPasteboard = NSPasteboard.general.data(forType: .png)
-            openPopover()
+            guard openPopover() != nil else { wait("site controls popover"); return }
             browserCheckPhase = 24
         case 24:
             guard let controls = siteControls, controls.isShown else { wait("internal popover"); return }
@@ -411,7 +422,9 @@ extension Runtime {
             // draws no such state, so this is ours (listed as a board difference).
             check.mark("internal_footer", controls.checkFooterTitle == "No connection information"
                        && controls.checkPillStyle == .neutral && !controls.checkFooterEnabled
-                       && !controls.checkAllSiteSettingsTitle.isEmpty)
+                       && controls.checkAllSiteSettingsTitle == "All Site Settings…"
+                       && controls.checkFooterFrame.width > 0
+                       && controls.checkAllSiteSettingsFrame.minX - controls.checkFooterFrame.maxX >= 8)
             controls.close()
             guard let ports = fixturePorts() else { wait("region cancel fixture"); return }
             host.checkNavigate("https://127.0.0.1:\(ports.secure)/site", disposition: "current")
@@ -419,8 +432,7 @@ extension Runtime {
         case 25:
             guard let ports = fixturePorts(), let tab = activeTab(),
                   tab.url.hasPrefix("https://127.0.0.1:\(ports.secure)/site"), !tab.isLoading else { wait("cancel fixture"); return }
-            openPopover()
-            guard let controls = siteControls, controls.isShown,
+            guard let controls = openPopover(),
                   controls.checkClickAction("Screenshot a region") else { wait("cancel overlay"); return }
             browserCheckPhase = 26
         case 26:

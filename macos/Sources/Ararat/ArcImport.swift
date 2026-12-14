@@ -22,32 +22,44 @@ extension Runtime {
     }
 
     func openOnboarding() {
+        guard hasUsableHost, !isPrivateWindow else { return }
+        let owner = root ?? self
+        if let existing = owner.onboardingWindow {
+            existing.open()
+            return
+        }
         if Runtime.onboardingCheckMode {
             openOnboardingCheck()
             return
         }
-        guard Runtime.onboardingEntryVisible, hasUsableHost, !isPrivateWindow else { return }
-        let owner = root ?? self
-        if let existing = owner.onboardingWindow, existing.window?.isVisible == true || existing.model.stage == .progress {
-            existing.open()
-            return
-        }
         guard let model = arcImportModel(directory: Self.arcDirectory) else { return }
+        owner.presentOnboarding(model)
+    }
+
+    func presentOnboarding(_ model: OnboardingModel) {
         let controller = OnboardingWindowController(model: model)
-        owner.onboardingWindow = controller
+        controller.onDismiss = { [weak self] in self?.onboardingWindow = nil }
+        onboardingWindow = controller
         controller.open()
+    }
+
+    private var arcImportWindow: Runtime? {
+        windowTree.first { !$0.isPrivateWindow && $0.hasUsableHost }
     }
 
     func arcImportModel(directory: URL, detector: OnboardingSourceDetector = LaunchServicesSourceDetector()) -> OnboardingModel? {
         guard let workspace, let path = (root ?? self).quitPath, !isPrivateWindow else { return nil }
         return OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory, detector: detector) {
-            [weak self] choices, profiles, snapshot in
-            let missing = OnboardingReportLine(id: "arc-profiles", text: "No Arc profiles were available to import.")
-            guard let self, let host = self.host, !self.isPrivateWindow, !profiles.isEmpty else { return [missing] }
+            [weak owner = root ?? self] choices, profiles, snapshot in
             var lines: [OnboardingReportLine] = []
             var keychainDenied = false
             for profile in profiles {
                 let name = snapshot.profileDisplayName(profile.directory)
+                guard let self = owner?.arcImportWindow, let host = self.host,
+                      self.isRegisteredProfile(profile.directory) else {
+                    lines.append(.init(id: "profile-skipped-" + profile.directory, text: "\(name): the destination profile is unavailable."))
+                    continue
+                }
                 if choices.contains(.history) {
                     lines.append(await self.importArcHistory(directory: directory, profile: profile.directory,
                                                              name: name, host: host))
@@ -64,10 +76,10 @@ extension Runtime {
                 }
             }
             return lines
-        } workspaceChanged: { [weak self, weak owner = root ?? self] imported in
+        } workspaceChanged: { [weak owner = root ?? self] imported in
             guard let owner else { return }
             if let imported {
-                self?.importArcFavicons(directory: directory, profiles: imported.faviconProfiles, backfill: false)
+                owner.arcImportWindow?.importArcFavicons(directory: directory, profiles: imported.faviconProfiles, backfill: false)
             }
             for window in [owner] + owner.children where !window.isPrivateWindow {
                 window.adapter?.refresh()

@@ -16,6 +16,7 @@ final class DockScreenCheck {
     // can run inside the capture before the image path exists.
     var capturing = false
     var otherWindow: NSWindow?
+    var initialTint: NSColor?
     var folderCount = 0
     var selectedSpace = ""
     // p4checks: the space the dock menu deletes, its neighbour (the space the sidebar and the
@@ -33,6 +34,16 @@ final class DockScreenCheck {
     var floatTicks = 0
     var floatBase: TimeInterval = 0
     var details: [String: Any] = [:]
+
+    func recordRefusal(target: String, point: CGPoint, frame: CGRect, state: String, refused: Bool, alpha: CGFloat, notAllowed: Bool) -> Bool {
+        let inside = frame.contains(point)
+        details["refused"] = [
+            "target": target, "point": ["x": point.x, "y": point.y],
+            "frame": ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height],
+            "inside": inside, "state": state, "refused": refused, "alpha": alpha, "not_allowed": notAllowed
+        ] as [String: Any]
+        return inside && refused && abs(alpha - 0.35) < 0.001 && notAllowed
+    }
 
     static func conditionNames(screen: Bool) -> [String] {
         ["seed", "cells", "wheel_input", "wheel_start", "wheel_settled", "favorites_before", "favorites_mid", "favorites_after", "library_open", "library_closed", "menu", "new_folder", "refused", "escape", "drop_refused", "drop_duration", "tint_initial", "minimum_docked", "minimum_hidden", "delete_space_sheet", "delete_space_count", "delete_space_shown", "delete_space_profile", "space_settings_page", "library_own_width", "library_user_width_kept", "library_closed_width", "library_floating_width"] + (screen ? ["tint_inactive", "tint_active", "wheel_mid", "capture_cells", "capture_mid", "capture_refused", "capture_delete_space", "capture_space_settings", "capture_library_docked", "capture_library_closed", "capture_library_floating"] : ["follow_mid"])
@@ -121,6 +132,10 @@ extension Runtime {
         let current = session.queue.sync { session.store?.snapshot(windowId: windowID) }
         guard let current else { return }
         let window = host.window()
+        func tintMatchesInitial() -> Bool {
+            let rendering = container.lookCheckRendering()
+            return check.initialTint != nil && rendering.color == check.initialTint && rendering.alpha == 0.5 && rendering.vibrancy
+        }
         func end(_ name: String, _ ok: Bool) {
             check.report(name, ok)
             if !ok { check.stop(); finishBrowserCheck(ok: false, values: dockCheckDiagnostics(screen: screen)) }
@@ -293,10 +308,14 @@ extension Runtime {
             sidebar.dockCheckEnableDragAnimation()
             window.makeFirstResponder(sidebar)
             FileHandle.standardError.write(Data("ararat-trace: dock begin refused drag\n".utf8))
-            guard sidebar.organizeCheckBegin(id: row.id, destination: "dock:named") else { end("refused", false); return }
-            let index = current.spaces.firstIndex { $0.id == "named" }!
-            FileHandle.standardError.write(Data("ararat-trace: dock inspect refused cursor=\(String(describing: NSCursor.current)) not_allowed=\(NSCursor.current == NSCursor.operationNotAllowed) alpha=\(dock.subviews[index].alphaValue)\n".utf8))
-            let refused = dock.cellStates[index].refused && abs(dock.subviews[index].alphaValue - 0.35) < 0.001 && NSCursor.current == NSCursor.operationNotAllowed
+            let target = "named"
+            guard sidebar.organizeCheckBegin(id: row.id, destination: "dock:\(target)", exposeDockDot: screen),
+                  let sample = sidebar.dockCheckDrag(over: target) else { end("refused", false); return }
+            let cursor = NSCursor.current
+            let notAllowed = cursor == NSCursor.operationNotAllowed
+            let refused = check.recordRefusal(target: target, point: sample.point, frame: sample.frame,
+                state: String(describing: sample.state), refused: sample.refused, alpha: sample.alpha, notAllowed: notAllowed)
+            FileHandle.standardError.write(Data("ararat-trace: dock inspect refused cursor=\(String(describing: cursor)) not_allowed=\(notAllowed) alpha=\(sample.alpha)\n".utf8))
             if screen { check.report("capture_refused", capture("refused")) }
             end("refused", refused)
         case 5:
@@ -319,23 +338,25 @@ extension Runtime {
             check.report("minimum_docked", abs(window.contentMinSize.width - (sidebar.bounds.width + 250)) < 0.01)
             browserCheckPhase = 12
         case 12:
-            guard container.spaceTintVisible, !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { return }
-            check.report("tint_initial", true)
-            guard screen else { browserCheckPhase = 8; return }
+            guard container.spaceTintVisible else { return }
+            guard screen else { check.report("tint_initial", true); browserCheckPhase = 8; return }
+            guard CheckWindowWait.keyWindowReady(window.isKeyWindow), window.isMainWindow else { return }
+            check.initialTint = container.lookCheckRendering().color
+            check.report("tint_initial", tintMatchesInitial())
             FileHandle.standardError.write(Data("ararat-trace: dock switch window inactive\n".utf8))
             let other = NSWindow(contentRect: NSRect(x: 50, y: 50, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
             check.otherWindow = other
             other.makeKeyAndOrderFront(nil)
             browserCheckPhase = 7
         case 7:
-            guard !window.isMainWindow else { return }
-            check.report("tint_inactive", container.inactiveSidebarFlatForCheck)
+            guard !window.isMainWindow, check.otherWindow?.isKeyWindow == true else { return }
+            check.report("tint_inactive", tintMatchesInitial())
             FileHandle.standardError.write(Data("ararat-trace: dock switch window active\n".utf8))
             window.makeKeyAndOrderFront(nil)
             browserCheckPhase += 1
         case 8:
-            guard !screen || CheckWindowWait.keyWindowReady(window.isKeyWindow) else { return }
-            if screen { check.report("tint_active", container.spaceTintVisible) }
+            guard !screen || (CheckWindowWait.keyWindowReady(window.isKeyWindow) && window.isMainWindow) else { return }
+            if screen { check.report("tint_active", tintMatchesInitial()) }
             FileHandle.standardError.write(Data("ararat-trace: dock toggle sidebar\n".utf8))
             container.toggleSidebar()
             container.layoutSubtreeIfNeeded()

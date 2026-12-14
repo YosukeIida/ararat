@@ -1,3 +1,4 @@
+import AppKit
 import AraratEngineAPI
 import AraratUI
 
@@ -8,7 +9,7 @@ extension Runtime {
         let fixtures = [
             (website: "https://calendar.example/", username: "calendar-user", password: "Fixture-calendar-123"),
             (website: "https://news.example/", username: "news-user", password: "Fixture-news-456"),
-        ]
+        ] + (1...10).map { (website: "https://sample\($0).example/", username: "sample", password: "Fixture-\($0)") }
         let target = fixtures[0]
         func hasMarker(_ id: String) -> Bool { probe.marker(id)?.isEmpty == false }
 
@@ -61,8 +62,18 @@ extension Runtime {
             step(4)
         case 4:
             guard probe.passwordWebsites?.sorted() == fixtures.map(\.website).sorted() else {
-                note("waiting for both fixture sign-ins in the unlocked list"); return
+                note("waiting for all fixture sign-ins in the unlocked list"); return
             }
+            probe.scrollDetail(to: 50)
+            step(40)
+        case 40:
+            guard abs(probe.headerProgress - 0.5) < 0.05 else { return }
+            guard capture("scrolled") else { end("capture", false); return }
+            probe.scrollDetail(to: 0)
+            step(41)
+        case 41:
+            guard probe.headerProgress < 0.05 else { return }
+            check.report("header_fade", true)
             probe.searchPasswords("calendar")
             step(5)
         case 5:
@@ -103,6 +114,31 @@ extension Runtime {
                   !hasMarker("passwords-revealed") else { return }
             check.report("discard_password_edit", true)
             guard capture("detail") else { end("capture", false); return }
+            probe.passwordDraftUsername = "fixture-draft"
+            guard probe.pressSettingsBack() else { end("discard_prompt", false); return }
+            step(9)
+        case 9:
+            guard let buttons = probe.passwordDiscardButtons() else { return }
+            check.report("discard_prompt", true)
+            guard capture("discard") else { end("capture", false); return }
+            buttons.keep.performClick(nil)
+            step(10)
+        case 10:
+            guard (root ?? self).settings?.window?.attachedSheet == nil else { return }
+            guard hasMarker("passwords-hidden"), probe.passwordDraftUsername == "fixture-draft" else {
+                end("keep_editing", false); return
+            }
+            check.report("keep_editing", true)
+            guard probe.pressSettingsBack() else { end("filtered_back", false); return }
+            step(11)
+        case 11:
+            guard let buttons = probe.passwordDiscardButtons() else { return }
+            buttons.discard.performClick(nil)
+            step(12)
+        case 12:
+            guard probe.passwordWebsites == [target.website], hasMarker("passwords-search"),
+                  hasMarker("header-icon"), !hasMarker("passwords-hidden") else { return }
+            check.report("filtered_back", probe.passwordDraftUsername.isEmpty)
             finish()
         default:
             break

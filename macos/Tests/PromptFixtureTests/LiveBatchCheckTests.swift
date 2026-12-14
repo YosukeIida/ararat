@@ -54,6 +54,11 @@ func deletedSpaceCheckReadsTheArchivedRowOutsideTheNeighboursProfile() throws {
     #expect(deleted.snapshot.archive.isEmpty)
     #expect(LiveBatchCheck.deletedRowIsArchived(checkRecords(path)))
     #expect(!LiveBatchCheck.deletedRowIsArchived(nil))
-    _ = try store.restoreItem(windowId: "one", id: "selected")
+    #expect(throws: CoreError.self) { try store.restoreItem(windowId: "one", id: "selected") }
+    #expect(LiveBatchCheck.deletedRowIsArchived(checkRecords(path)))
+    _ = try store.createSpaceInProfile(windowId: "one", name: "Restored Work", spaceId: "same-profile", directory: "Default")
+    let restored = try store.restoreItem(windowId: "one", id: "selected")
+    #expect(restored.shownSpaceId == "same-profile")
+    #expect(restored.spaces.first { $0.id == "same-profile" }?.today.contains { $0.id == "selected" } == true)
     #expect(!LiveBatchCheck.deletedRowIsArchived(checkRecords(path)))
 }

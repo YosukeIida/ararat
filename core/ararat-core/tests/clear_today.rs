@@ -5,6 +5,7 @@ use ararat_core::model::{Item, ItemKind, Lifecycle, Membership, Op, Record, Wind
 
 fn add(ws: &mut Workspace, id: &str, parent: &str, order: &str, kind: ItemKind) {
     ws.items.insert(id.into(), Item {
+        profile_id: None,
         id: id.into(), membership: Membership { parent: Some(parent.into()), order: order.into(), hlc: Default::default(), previous_parent: None },
         title: None, kind, lifecycle: Lifecycle::Open, lifecycle_changed_at: 0, archive: None,
     });
@@ -37,7 +38,7 @@ fn clearing_today_archives_every_row_in_one_batch_and_keeps_the_other_lists() {
     let favourite = ws.items["tab-mail"].clone();
     let (ops, _) = ws.clear_today("space-work").unwrap();
     for id in ["a", "b"] {
-        assert_eq!(ws.items[id].lifecycle, Lifecycle::Archived, "{id}");
+        assert!(ws.is_archived(id), "{id}");
     }
     // One action: every archived row carries the same instant and all of them ride the one
     // batch the caller writes as a single transaction (the undo unit).
@@ -72,16 +73,16 @@ fn clearing_today_replays_on_a_peer_and_a_second_clear_writes_nothing() {
 }
 
 #[test]
-fn clearing_today_archives_a_splits_members_once() {
+fn clearing_today_archives_a_split_at_its_root() {
     let mut ws = workspace();
     ws.move_item("split-1", "today-work", 0, false).unwrap();
     let (ops, _) = ws.clear_today("space-work").unwrap();
     for id in ["split-1", "tab-a", "tab-b"] {
-        assert_eq!(ws.items[id].lifecycle, Lifecycle::Archived, "{id}");
+        assert!(ws.is_archived(id), "{id}");
     }
     let mut batch = archived(&ops);
     batch.sort();
-    assert_eq!(batch, ["a", "b", "split-1", "tab-a", "tab-b"]);
+    assert_eq!(batch, ["a", "b", "split-1"]);
 }
 
 #[test]
@@ -101,7 +102,7 @@ fn archive_tabs_below_undo_restores_the_batch_in_place() {
     let (ops, batch) = ws.archive_today("space-work", Some("a")).unwrap();
     let mut ids = archived(&ops);
     ids.sort();
-    assert_eq!(ids, ["b", "split-1", "tab-a", "tab-b"]);
+    assert_eq!(ids, ["b", "split-1"]);
     for id in &ids {
         assert_eq!(ws.items[*id].lifecycle_changed_at, batch.changed_at);
     }
@@ -173,6 +174,17 @@ fn undo_skips_split_members_when_the_split_changed() {
     let (_, batch) = ws.clear_today("space-work").unwrap();
     ws.items.get_mut("split-1").unwrap().title = Some("changed".into());
     ws.undo_clear_today("one", &batch, Some("tab-b")).unwrap();
-    for id in ["split-1", "tab-a", "tab-b"] { assert_eq!(ws.items[id].lifecycle, Lifecycle::Archived); }
+    for id in ["split-1", "tab-a", "tab-b"] { assert!(ws.is_archived(id)); }
     assert_ne!(ws.selected("one"), Some("tab-b"));
+}
+
+#[test]
+fn archive_below_accepts_the_pane_shown_in_place_of_its_split() {
+    let mut ws = workspace();
+    ws.move_item("split-1", "today-work", 0, false).unwrap();
+    ws.archive_item("tab-a").unwrap();
+    let (_, batch) = ws.archive_today("space-work", Some("tab-b")).unwrap();
+    assert_eq!(batch.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+    assert!(!ws.is_archived("tab-b"));
+    assert!(ws.is_archived("tab-a"));
 }

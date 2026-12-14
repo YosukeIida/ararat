@@ -4,6 +4,7 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 core="$here/../core"
 cd "$core"
+export CARGO_TARGET_DIR="$PWD/target"
 cargo build --release -p ararat-ffi
 scratch_root="${here%/*}/.scratch"
 mkdir -p -- "$scratch_root"

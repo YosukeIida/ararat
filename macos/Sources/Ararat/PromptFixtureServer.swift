@@ -2,6 +2,7 @@ import Foundation
 import Network
 
 final class PromptFixtureServer {
+  static let readmeZip = Data(base64Encoded: "UEsDBAoAAAAAAM5GjV1c4htOFgAAABYAAAAKAAAAcmVhZG1lLnR4dEFyYXJhdCBkb3dubG9hZCBjaGVjawpQSwECHgMKAAAAAADORo1dXOIbThYAAAAWAAAACgAAAAAAAAAAAAAApIEAAAAAcmVhZG1lLnR4dFBLBQYAAAAAAQABADgAAAA+AAAAAAA=")!
   private let listener: NWListener
   private let tracePasswordPrompt: Bool
   private let queue = DispatchQueue(label: "ararat.prompt-fixture")
@@ -11,6 +12,8 @@ final class PromptFixtureServer {
   private var pendingConnections: [NWConnection] = []
   private var pendingPeekDownload: (() -> Void)?
   private var peekRouteTraffic: [String] = []
+  private var profileDeleteDownloads: [NWConnection] = []
+  private var profileDeletePaths: [String] = []
 
   init(tracePasswordPrompt: Bool = false) throws {
     self.tracePasswordPrompt = tracePasswordPrompt
@@ -328,6 +331,18 @@ final class PromptFixtureServer {
     }
   }
 
+  func finishProfileDeleteDownload() {
+    queue.async {
+      for connection in self.profileDeleteDownloads {
+        connection.send(content: Data(repeating: 65, count: 4096),
+                        completion: .contentProcessed { _ in connection.cancel() })
+      }
+      self.profileDeleteDownloads.removeAll()
+    }
+  }
+
+  func profileDeleteRequests() -> [String] { queue.sync { profileDeletePaths } }
+
   private func receive(_ connection: NWConnection, data: Data) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { chunk, _, complete, error in
       var request = data
@@ -338,6 +353,7 @@ final class PromptFixtureServer {
         let line = headerLines.first ?? ""
         let target = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let path = String(target.split(separator: "?", maxSplits: 1).first ?? "")
+        if line.hasPrefix("GET "), path.hasPrefix("/profiledelete-") { self.profileDeletePaths.append(target) }
         let peekAttachment = line.hasPrefix("GET ") && target == "/complete-download?peek=1"
         if path.hasPrefix("/peek/") || target.hasPrefix("/complete-download?peek=") || target.hasPrefix("/switcher/slow?peek=") {
           let host = headerLines.first { $0.lowercased().hasPrefix("host:") } ?? ""
@@ -373,6 +389,12 @@ final class PromptFixtureServer {
           connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in })
           return
         }
+        if path == "/profiledelete-download" {
+          self.profileDeleteDownloads.append(connection)
+          let response = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=profiledelete.bin\r\nContent-Length: 8192\r\nCache-Control: no-store\r\n\r\n"
+          connection.send(content: Data(response.utf8) + Data(repeating: 65, count: 4096), completion: .contentProcessed { _ in })
+          return
+        }
         if path == "/slow-download" || path == "/pausable-download" {
           let total = path == "/pausable-download" ? 32768 : 1048576
           let name = path == "/pausable-download" ? "pausable-check.bin" : "fixture.bin"
@@ -380,6 +402,12 @@ final class PromptFixtureServer {
           connection.send(content: Data(header.utf8), completion: .contentProcessed { error in
             if error == nil { Self.sendDownloadChunk(connection, remaining: total) } else { connection.cancel() }
           })
+          return
+        }
+        if path == "/zip-download" || path == "/private-zip-download" {
+          let name = path == "/zip-download" ? "regular-check.zip" : "private-check.zip"
+          let header = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\(name)\r\nContent-Length: \(Self.readmeZip.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+          connection.send(content: Data(header.utf8) + Self.readmeZip, completion: .contentProcessed { _ in connection.cancel() })
           return
         }
         if path == "/complete-download" || path == "/private-download" || path == "/resume-download" {
@@ -487,6 +515,25 @@ final class PromptFixtureServer {
               afterRender(() => { document.title = 'peek-close:ready' })
             </script>
             """
+        case "/profiledelete-target":
+          status = "200 OK"; headers = "Cache-Control: no-store\r\n"
+          body = "<title>Target ready</title>"
+        case "/profiledelete-little":
+          status = "200 OK"; headers = "Cache-Control: no-store\r\n"
+          body = """
+            <!doctype html><a id="download" href="/profiledelete-download" download style="position:fixed;inset:0">Download fixture</a>
+            <script>
+              \(Self.peekInputProbe)
+              afterRender(() => { document.title = 'Target Little ready' })
+            </script>
+            """
+        case "/profiledelete-cookie-set":
+          status = "200 OK"; headers = "Set-Cookie: profiledelete=survivor; Max-Age=86400; Path=/\r\n"
+          body = "<title>Profile deletion cookie set</title>"
+        case "/profiledelete-cookie-read":
+          status = "200 OK"; headers = "Cache-Control: no-store\r\n"
+          let found = headerLines.contains { $0.lowercased().hasPrefix("cookie:") && $0.contains("profiledelete=survivor") }
+          body = found ? "<title>Profile deletion cookie present</title>" : "<title>Profile deletion cookie missing</title>"
         case "/password-login":
           status = "200 OK"; headers = ""; body = Self.passwordLoginPage
         case "/password-complete",
@@ -498,6 +545,51 @@ final class PromptFixtureServer {
           status = "200 OK"; headers = ""; body = Self.dialogsPage
         case "/protocol":
           status = "200 OK"; headers = ""; body = "<!doctype html><title>Protocol fixture</title>"
+        case "/translation":
+          status = "200 OK"; headers = "Cache-Control: no-store\r\n"
+          let lang = URLComponents(string: target)?.queryItems?.first(where: { $0.name == "lang" })?.value ?? "fr"
+          body = Self.translationFixture(language: lang)
+        case "/find-large":
+          status = "200 OK"; headers = ""
+          let row = String(repeating: FindPendingCheck.query + " ", count: 50)
+          body = "<!doctype html><title>Find</title>" + String(repeating: "<p>\(row)</p>", count: 4000)
+        case "/popup-probe":
+          status = "200 OK"; headers = ""
+          body = "<!doctype html><script>document.title = location.search.slice(1)</script>"
+        case "/slides", "/private-slides", "/presenter":
+          status = "200 OK"; headers = ""
+          body = """
+            <!doctype html><meta charset="utf-8">
+            <style>button {position:fixed; inset:0; background:#193649; color:white;
+              border:6px solid #70ccc0; font:24px system-ui}</style>
+            <button>Open presenter view</button>
+            <script>
+            const button = document.querySelector('button')
+            const probes = location.pathname === '/slides' ? ['popup=1', 'toolbar=no', 'plain'] : []
+            let presenter
+            button.onclick = () => {
+              const feature = probes.shift()
+              if (feature === 'plain') return window.open('/popup-probe?plain', '_blank')
+              if (feature) return window.open('/popup-probe?' + feature, '_blank', feature)
+              presenter = window.open('/presenter', '_blank', 'popup,width=640,height=360,left=180,top=120')
+            }
+            onmessage = event => {
+              if (event.origin !== location.origin) return
+              if (event.source === presenter && event.data === 'ready') {
+                presenter.postMessage('slide 7', location.origin)
+              } else if (event.source === window.opener && event.data === 'slide 7') {
+                button.textContent = 'Presenter view · Slide 7'
+                onresize = () => document.title = 'Slide 7 ' + innerWidth + 'x' + innerHeight
+                onresize()
+                window.opener.postMessage('shown', location.origin)
+              } else if (event.source === presenter && event.data === 'shown') {
+                document.title = 'Presenter acknowledged'
+              }
+            }
+            if (location.pathname === '/presenter') window.opener.postMessage('ready', location.origin)
+            else document.title = 'Slides ready'
+            </script>
+            """
         case "/keyboard":
           status = "200 OK"; headers = ""; body = Self.keyboardPage
         case "/split-keyboard":
@@ -612,6 +704,48 @@ final class PromptFixtureServer {
     window.runPrompt = key => { const value = prompt('Prompt'); result[key] = value === null ? 'null' : value; };
     </script>
     """
+
+  static func translationFixture(language: String) -> String {
+    let lang = language.utf8.count <= 64 && language.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } ? language : "fr"
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: lang)
+    let months = formatter.monthSymbols.joined(separator: ", ")
+    return """
+    <!doctype html><html lang="\(lang)"><meta charset="utf-8"><title>translation-ready</title>
+    <style>
+    body{font:24px system-ui;margin-left:48px}
+    input{position:fixed;right:8px;top:8px}
+    #page-menu-target{position:fixed;top:0;left:0;width:48px;height:48px;-webkit-user-select:none}
+    </style>
+    <div id="page-menu-target"></div>
+    <article><p id="topText">\(months)</p><a href="#below">\(months)</a>
+    <input value="fixture input" autofocus><div style="height:200vh"></div><p id="below">\(months)</p></article>
+    <script>
+    const article = document.querySelector('article'), input = document.querySelector('input');
+    const topText = document.querySelector('#topText'), below = document.querySelector('#below');
+    const marker = new URL(location.href).searchParams.get('private');
+    if (marker) { topText.append(' ' + marker); below.append(' ' + marker); }
+    const link = document.querySelector('a'), original = article.innerHTML, text = below.textContent;
+    let y, clicked = false;
+    addEventListener('mousedown', event => { if (event.button === 2) event.preventDefault(); });
+    link.addEventListener('click', () => { clicked = true; });
+    addEventListener('hashchange', () => { if (location.hash === '#follow') link.click(); });
+    function frame() {
+      if (document.title === 'translation-ready' && topText.textContent !== text && below.textContent === text &&
+          topText.getBoundingClientRect().bottom > 0) document.title = 'translation-drawn';
+      if (document.title === 'translation-drawn' && clicked && location.hash === '#below' &&
+          below.textContent !== text && below.getBoundingClientRect().top < innerHeight) {
+        input.focus({preventScroll:true}); y = scrollY; document.title = 'translation-below';
+      }
+      if (document.title === 'translation-below' && article.innerHTML === original && document.activeElement === input &&
+          scrollY === y && y > 0 && input.value === 'fixture input' && link === document.querySelector('a'))
+        document.title = 'translation-restored';
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+    </script>
+    """
+  }
 
   private static let keyboardPage = """
     <!doctype html><title>Keyboard fixture</title>

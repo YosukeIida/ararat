@@ -45,6 +45,20 @@ final class WebStoreCheck {
         deadline = Date().addingTimeInterval(mode == Self.live ? 240 : 40)
     }
 
+    static func hasPostInstallText(in window: NSWindow) -> Bool {
+        guard let content = window.contentView else { return false }
+        var elements: [Any] = [content]
+        while let next = elements.popLast() {
+            guard let element = next as? NSAccessibilityProtocol else { continue }
+            let role = element.accessibilityRole()
+            if role == .staticText, element.accessibilityValue() as? String == "Find it in Site controls." {
+                return true
+            }
+            elements.append(contentsOf: element.accessibilityChildren() ?? [])
+        }
+        return false
+    }
+
     func tick(_ runtime: Runtime) {
         if phase != lastReportedPhase {
             lastReportedPhase = phase
@@ -242,9 +256,18 @@ final class WebStoreCheck {
             conditions["no_stock_browser"] = true
             if scenario != "reopen", postInstallDialog.isEmpty {
                 let now = ProcessInfo.processInfo.systemUptime
-                if mode == Self.live, settleUntil == 0 { settleUntil = now + 1 }
+                if settleUntil == 0 { settleUntil = now + 1 }
+                let parent = host.window()
+                if mode == Self.fixture {
+                    let matches = NSApp.windows.contains { window in
+                        window.isVisible && (window.sheetParent === parent || window.parent === parent)
+                            && Self.hasPostInstallText(in: window)
+                    }
+                    conditions["post_install_text"] = matches
+                    if !matches && now < settleUntil { return }
+                }
                 postInstallDialog = EngineExtensionSettingsHost.shared.checkExtensionDialog(
-                    parent: host.window(), action: "post-install")
+                    parent: parent, action: "post-install")
                 if postInstallDialog.isEmpty {
                     guard mode == Self.live, now >= settleUntil else { return }
                 } else {
@@ -253,6 +276,10 @@ final class WebStoreCheck {
                         return
                     }
                     conditions["post_install_on_source_window"] = true
+                    if mode == Self.fixture, conditions["post_install_text"] != true {
+                        finish(runtime, error: "post-install dialog missing Site controls guidance in AXStaticText")
+                        return
+                    }
                     trace("close post-install dialog", ["dialog": postInstallDialog])
                 }
             }
@@ -310,7 +337,7 @@ final class WebStoreCheck {
             if scenario == "install" {
                 guard probe.otherProfilesWithExtension(Self.id) == [host.profileDirectory()],
                       probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
-                trace("press target install switch", ["profile": probe.extensionProfile])
+                trace("press target Install button", ["profile": probe.extensionProfile])
                 phase = conditions["settings_close_cancelled"] == true ? .otherProfileCancelPrompt : .otherProfileClosePrompt
                 return
             }
@@ -365,7 +392,7 @@ final class WebStoreCheck {
                 return
             }
             guard probe.pressInstallExtensionFromOtherProfile(Self.id) else { return }
-            trace("retry target install switch", ["profile": probe.extensionProfile])
+            trace("retry target Install button", ["profile": probe.extensionProfile])
             conditions["other_profile_cancelled"] = true
             phase = .otherProfileInstallPrompt
         case .otherProfileInstalled:

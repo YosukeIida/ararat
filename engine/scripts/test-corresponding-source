@@ -20,10 +20,20 @@ done <<<"$patches"
 msg "all $(printf '%s\n' "$patches" | wc -l | tr -d ' ') patches match apply's series"
 
 (cd -- "$scratch" && shasum -a 256 -c "Ararat source.tar.xz.sha256")
+again="$scratch/again/Ararat source"
+sleep 1
+(umask 077; /bin/bash "$repo/engine/scripts/corresponding-source" "$again")
+cmp "$out.tar.xz" "$again.tar.xz"
+msg "repeated source archives match"
+tar -tvf "$out.tar.xz" > "$scratch/entries"
+awk '$3 != "0" || $4 != "0" { exit 1 }' "$scratch/entries" || die "source archive retained local ownership"
 mkdir -- "$scratch/unpacked"
 tar -xf "$out.tar.xz" -C "$scratch/unpacked"
 diff -r -- "$out" "$scratch/unpacked/Ararat source"
 unpacked="$scratch/unpacked/Ararat source"
+mtime="$(git -C "$repo" show -s --format=%ct HEAD)"
+find "$unpacked" -exec stat -f %m {} + >"$scratch/mtimes"
+[[ "$(sort -u "$scratch/mtimes")" == "$mtime" ]] || die "source archive timestamps differ from commit time"
 (cd / && /bin/bash "$unpacked/reproduce.sh" --check-only)
 
 last_patch="$(printf '%s\n' "$patches" | tail -n 1)"
@@ -33,4 +43,22 @@ if /bin/bash "$unpacked/reproduce.sh" --check-only >"$scratch/tamper.log" 2>&1; 
 fi
 grep -q 'series SHA-256 mismatch' "$scratch/tamper.log"
 msg "check-only rejected a modified patch"
+
+git clone -q --bare --shared "$repo" "$scratch/mismatch.git"
+(
+  export GIT_DIR="$scratch/mismatch.git"
+  original="$(git rev-parse HEAD:macos/Package.resolved)"
+  changed="$(git cat-file blob "$original" | /usr/bin/perl -MJSON::PP -0777 -ne '
+    my $lock = decode_json($_);
+    my ($pin) = grep { $_->{identity} eq "sparkle" } @{$lock->{pins}};
+    $pin->{state}{revision} = "0" x 40;
+    print encode_json($lock);
+  ' | git hash-object -w --stdin)"
+  git replace "$original" "$changed"
+  if /bin/bash "$repo/engine/scripts/corresponding-source" "$scratch/mismatch" >"$scratch/mismatch.log" 2>&1; then
+    die "accepted a mismatched Sparkle pin"
+  fi
+  grep -Eq 'update the Sparkle source checksum and pin for .* 0{40}$' "$scratch/mismatch.log"
+)
+msg "rejected a mismatched Sparkle pin"
 wc -c "$out.tar.xz" "$out.tar.xz.sha256"

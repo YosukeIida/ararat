@@ -1,6 +1,18 @@
 import AppKit
 import AraratEngineAPI
 
+package enum WindowCloseState {
+    case open, closingWindow, quitting
+
+    init(closing: Bool, closingAll: Bool) {
+        self = closingAll ? .quitting : (closing ? .closingWindow : .open)
+    }
+
+    package init(_ host: (any ARWindowHostAPI)?) {
+        self.init(closing: host?.isClosing() == true, closingAll: host?.isClosingAll() == true)
+    }
+}
+
 public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private struct SelectionContext {
         let generation: Int
@@ -12,7 +24,12 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         guard CommandLine.arguments.contains(where: { $0.hasPrefix("--ararat-cross-window-reverse-check=") || $0.hasPrefix("--ararat-cross-window-selection-check") || $0 == "--ararat-space-matrix-check" }) else { return }
         FileHandle.standardError.write(Data("ararat-trace: matrix window=\(windowID) \(message())\n".utf8))
     }
+    private let tracingEmptyHost = CommandLine.arguments.contains("--ararat-empty-host-check")
     private func tracePrivate(_ message: @autoclosure () -> String) {
+        if tracingEmptyHost {
+            FileHandle.standardError.write(Data("ararat-trace: empty-host epoch=\(Date().timeIntervalSince1970) window=\(windowID) \(message())\n".utf8))
+            return
+        }
         guard CommandLine.arguments.contains(where: { ["--ararat-check=private-window", "--ararat-screen=private-window", "--ararat-check=split-commands", "--ararat-screen=split-commands", "--ararat-check=organize", "--ararat-screen=organize"].contains($0) }) else { return }
         FileHandle.standardError.write(Data("ararat-trace: private-selection window=\(windowID) \(message())\n".utf8))
     }
@@ -42,7 +59,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private var selectionClosed: Bool { closeStateLock.withLock { closeStarted } }
     private func setSelectionClosed(_ closed: Bool) { closeStateLock.withLock { closeStarted = closed } }
     private var selectionGeneration = 0
-    private var selectionRequest: (item: String, space: String?, url: String, wholeSplit: Bool, restoring: Bool, generation: Int, command: String?, resolved: Bool, activated: Bool)?
+    private var initialPrivateRequests: [(generation: Int?, work: DispatchWorkItem)]?
+    private var selectionRequest: (item: String, space: String?, url: String, wholeSplit: Bool, restoring: Bool, generation: Int, command: String?, resolved: Bool, activated: Bool, previous: String?, lone: String?)?
     private var deferredSelection: (() -> Void)?
     private var restoringSelection = false
     private var recoveryDispatched = false
@@ -95,6 +113,22 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
     public private(set) var rowStates: [String: RowState] = [:]
+    @MainActor public var mediaSessions: [TabMediaSession] {
+        guard !selectionClosed, let host else { return [] }
+        return host.mediaSessions().compactMap(TabMediaSession.init)
+    }
+    public var onMediaSessionsChanged: (@MainActor () -> Void)?
+
+    public func mediaSessionsChanged(forWindowHost source: any ARWindowHostAPI) {
+        guard source === host else { return }
+        MainActor.assumeIsolated { onMediaSessionsChanged?() }
+    }
+
+    @MainActor public func performMediaAction(_ action: ARTabMediaAction, session: TabMediaSession) -> Bool {
+        guard !selectionClosed else { return false }
+        return host?.perform(action, liveId: session.live, generation: session.generation) ?? false
+    }
+
     public func setMuted(_ muted: Bool, item: String) { host?.setTabMuted(muted, itemId: item) }
     public var canFocusPane: Bool {
         guard let split = displayedSplit, let active = host?.activeItemId() else { return false }
@@ -143,6 +177,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
     public private(set) var crashedItems: Set<String> = []
     public var onSnapshot: (@MainActor (WorkspaceSnapshot) -> Void)?
+    public var onPageTranslationItem: (() -> NSMenuItem?)?
     public var onWindowTitle: ((String?) -> String?)?
     public var onTransaction: (@MainActor (LiveTransaction, Bool) -> Void)?
     public var canPublishSnapshot: (@MainActor () -> Bool)?
@@ -161,6 +196,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public var onPeekStateChanged: (@MainActor () -> Void)?
     public var onQuitProfileSwitch: (@MainActor () -> Void)?
     public var onCloseStarted: (@MainActor () -> Void)?
+    package private(set) var closedWithBrowsers = false
     public var onRowClose: (@MainActor (String) -> Void)?
     private var closingRows: Set<String> = []
     private var closeSuccessors: [String: String] = [:]
@@ -273,6 +309,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     public init(path: String, windowID: String, card: NSView, seedCheck: Bool = false, seedSingleCheck: Bool = false, seedLinkCheck: Bool = false, seedProfiles: Bool = false, seedSplitCheck: Bool = false, seedSplitCommands: Bool = false, seedToastSplit: Bool = false, seedOrganize: Bool = false, seedDock: Bool = false, seedSidebar: Bool = false, seedLittleWindow: Bool = false, seedSettings: Bool = false, seedWebsites: Bool = false, profileCheckURL: String = "about:blank", singleCheckURL: String? = nil, requireExisting: Bool = false, private isPrivate: Bool = false, session: WorkspaceSession = WorkspaceSession()) throws {
         self.session = session
         self.isPrivate = isPrivate
+        initialPrivateRequests = isPrivate ? [] : nil
         self.windowID = windowID
         self.card = card
         super.init()
@@ -655,14 +692,36 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         session.finishedRestoring(window: windowID)
     }
 
-    public func select(id: String, url: String, restoring: RestorationCandidate? = nil, wholeSplit: Bool = true, source: String = #fileID, line: UInt = #line) {
+    private func enqueueTabRequest(generation: Int? = nil, _ work: @escaping () -> Void) {
         precondition(Thread.isMainThread)
+        let request = DispatchWorkItem(block: work)
+        if initialPrivateRequests != nil {
+            initialPrivateRequests?.append((generation, request))
+        } else {
+            queue.async(execute: request)
+        }
+    }
+
+    private func releasePrivateRequests() {
+        guard let requests = initialPrivateRequests else { return }
+        initialPrivateRequests = nil
+        guard !selectionClosed else { return }
+        for request in requests where request.generation == nil || request.generation == selectionGeneration {
+            queue.async(execute: request.work)
+        }
+    }
+
+    public func select(id: String, url: String, restoring: RestorationCandidate? = nil, wholeSplit: Bool = true, reclaiming: Bool = false, source: String = #fileID, line: UInt = #line) {
+        precondition(Thread.isMainThread)
+        if tracingEmptyHost { tracePrivate("select-origin item=\(id) source=\(source):\(line)") }
         tracePrivate("select item=\(id) whole=\(wholeSplit) generation=\(selectionGeneration) displayed=\(displayedSelection ?? "nil") active=\(host?.activeItemId() ?? "nil") lone=\(loneSplitPane ?? "nil")")
-        guard !selectionClosed, let host, !host.isClosing(), !host.isClosingAll() else { tracePrivate("select refused item=\(id) closed or missing host"); return }
+        guard !selectionClosed, let host, WindowCloseState(host) == .open else { tracePrivate("select refused item=\(id) closed or missing host"); return }
         // U25d S4/SF1: the split this window is drawing right now, read before anything clears it.
         // A member of *that* split is never taken alone here: the window already lays the split out.
         let drawing = displayedSplit?.id
-        let space = queue.sync { store?.shownSpace(windowId: windowID) }
+        let (space, previous) = queue.sync {
+            (store?.shownSpace(windowId: windowID), restoring == nil && !reclaiming ? store?.selectedItem(windowId: windowID) : nil)
+        }
         if restoring == nil, let request = selectionRequest, request.item == id, request.space == space, request.url == url, !request.restoring {
             if CommandLine.arguments.contains(where: { $0 == "--ararat-check=split-commands" || $0 == "--ararat-screen=split-commands" }) {
                 FileHandle.standardError.write(Data("ararat-trace: selection-request item=\(id) pending_whole_split=\(request.wholeSplit) whole_split=\(wholeSplit) action=\(request.wholeSplit == wholeSplit ? "coalesced" : "deferred")\n".utf8))
@@ -673,19 +732,21 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             } else {
                 deferredSelection = { [weak self] in
                     guard let self, self.queue.sync(execute: { self.store?.shownSpace(windowId: self.windowID) == space }) else { return }
-                    self.select(id: id, url: url, wholeSplit: wholeSplit, source: source, line: line)
+                    self.select(id: id, url: url, wholeSplit: wholeSplit, reclaiming: reclaiming, source: source, line: line)
                 }
             }
             return
         }
+        let previousLone = loneSplitPane
         invalidateSelection()
         let generation = selectionGeneration
-        selectionRequest = (id, space, url, wholeSplit, restoring != nil, generation, nil, false, false)
-        queue.async {
+        selectionRequest = (id, space, url, wholeSplit, restoring != nil, generation, nil, false, false, previous, previousLone)
+        enqueueTabRequest(generation: generation) { [weak self] in
+            guard let self else { return }
             func abandon() {
                 self.tracePrivate("select abandoned item=\(id) generation=\(generation)")
                 DispatchQueue.main.async {
-                    if self.selectionRequest?.generation == generation { self.finishSelectionRequest() }
+                    if self.selectionRequest?.generation == generation { self.finishSelectionRequest(failed: true) }
                 }
             }
             do {
@@ -778,11 +839,31 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
 
-    private func finishSelectionRequest() {
+    static func reclaimAfterFailure(failed: Bool, previous: String?, selected: String?, generation: Int,
+                                    current: Int, deferred: Bool, key: Bool, handoffs: Int) -> Bool {
+        failed && previous != nil && previous == selected && generation == current && !deferred && key && handoffs == 0
+    }
+
+    private var isKeyWindow: Bool {
+        guard let host, (host as AnyObject).responds(to: #selector(ARWindowHostAPI.window)) else { return false }
+        return host.window().isKeyWindow
+    }
+
+    private func finishSelectionRequest(failed: Bool = false) {
+        let request = selectionRequest
         let next = deferredSelection
         selectionRequest = nil
         deferredSelection = nil
-        next?()
+        defer { next?() }
+        guard failed, let request, let previous = request.previous else { return }
+        let (selected, split) = queue.sync {
+            (store?.selectedItem(windowId: windowID), store?.splitLayout(itemId: previous)?.id)
+        }
+        if previous == selected && request.generation == selectionGeneration { loneSplitPane = request.lone }
+        guard Self.reclaimAfterFailure(failed: !request.activated, previous: previous, selected: selected,
+                                       generation: request.generation, current: selectionGeneration,
+                                       deferred: next != nil, key: isKeyWindow, handoffs: tabHandoffs) else { return }
+        takeRemoteSelection(matching: split ?? previous)
     }
 
     public func invalidateSelection() {
@@ -994,7 +1075,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
 
     public func openCommandURL(_ url: String, expectedSpace: String?, profile: String) {
-        queue.async {
+        enqueueTabRequest { [weak self] in
+            guard let self else { return }
             do {
                 guard let store = self.store else { return }
                 let current = store.snapshot(windowId: self.windowID)
@@ -1178,6 +1260,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         select(id: id, url: url)
     }
 
+    public func pageTranslationItem(forWindowHost host: any ARWindowHostAPI) -> NSMenuItem? {
+        onPageTranslationItem?()
+    }
+
     public func pageCard(forWindowHost host: any ARWindowHostAPI) -> NSView { card }
     public func windowHost(_ host: any ARWindowHostAPI, windowTitleForPresentedPage pageTitle: String?) -> String? {
         onWindowTitle?(pageTitle)
@@ -1196,6 +1282,43 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     public func windowHost(_ host: any ARWindowHostAPI, windowFullscreenChanged fullscreen: Bool) {
         MainActor.assumeIsolated { onWindowFullscreenChanged?(fullscreen) }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, discardQuitTab tab: any ARTabAPI) {
+        guard !selectionClosed, !host.isClosing(), !host.isClosingAll(), let item = tab.itemId else { return }
+        let live = tab.liveId
+        do {
+            let command: LiveCommand? = try queue.sync {
+                guard let store, store.liveTab(item: item) == live else { return nil }
+                let command = try store.liveClose(item: item)
+                if !isPrivate {
+                    do { _ = try store.deleteArchiveItem(windowId: windowID, id: item) }
+                    catch { report(error) }
+                    session.drainHistoryPurges()
+                }
+                return command
+            }
+            guard let command else { return }
+            if tracingEmptyHost { tracePrivate("discard live=\(live) item=\(item) command=\(command.id)") }
+            tab.close(withCommandId: command.id)
+        } catch { report(error) }
+    }
+
+    public func windowHost(_ host: any ARWindowHostAPI, revealTab tab: any ARTabAPI) -> Bool {
+        guard !selectionClosed, !host.isClosing(), !host.isClosingAll(), let item = tab.itemId else { return false }
+        let live = tab.liveId
+        do {
+            let snapshot: WorkspaceSnapshot? = try queue.sync {
+                guard let store, store.liveTab(item: item) == live, store.liveWindow(item: item) == windowID,
+                      let space = store.itemSpace(itemId: item) else { return nil }
+                return try store.showSpaceSelectingTab(windowId: windowID, spaceId: space, itemId: item)
+            }
+            guard let snapshot, let space = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId }),
+                  host.setProfileDirectory(space.profileName) else { return false }
+            invalidateSelection()
+            MainActor.assumeIsolated { deliverIfCurrent(snapshot) }
+            return true
+        } catch { report(error); return false }
     }
 
     public func windowHost(_ host: any ARWindowHostAPI, showProfile profile: String) {
@@ -1248,6 +1371,18 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     self.onWorkspaceChange?()
                 }
             } catch { self.report(error) }
+        }
+    }
+
+    public func windowHostBrowsersOnlyClosed(_ host: any ARWindowHostAPI) {
+        precondition(Thread.isMainThread)
+        let generation = handoffGeneration
+        DispatchQueue.main.async { [weak self, weak host] in
+            guard let self, let host, self.host === host, self.handoffGeneration == generation,
+                  host.isClosingAll(), !host.isClosing(), !host.hasBrowser() else { return }
+            self.closedWithBrowsers = true
+            self.queue.sync { self.store?.liveReleaseWindow(windowId: self.windowID) }
+            host.close()
         }
     }
 
@@ -1397,7 +1532,11 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                 } else {
                     chromeSuccessor = nil
                 }
-                self.traceLittleWindow("transaction-selection rev=\(rev) before=\(before.selectedId ?? "nil") selected=\(snapshot.selectedId ?? "nil") commands=\(outcome.commands.map { "\($0.kind):\($0.id):\($0.item):\($0.targetWindow ?? "nil")" })")
+                func transactionSelection() -> String {
+                    "transaction-selection rev=\(rev) before=\(before.selectedId ?? "nil") selected=\(snapshot.selectedId ?? "nil") commands=\(outcome.commands.map { "\($0.kind):\($0.id):\($0.item):\($0.targetWindow ?? "nil")" })"
+                }
+                if self.tracingEmptyHost { self.tracePrivate(transactionSelection()) }
+                else { self.traceLittleWindow(transactionSelection()) }
                 self.tracePrivate("transaction applied epoch=\(epoch) rev=\(rev) cause=\(cause) applied=\(outcome.applied) strips=\(transaction.strips.map { "\($0.window):active=\($0.active ?? "nil")" }) adopted=\(outcome.adopted.map { "\($0.liveId):\($0.item)" }) beforeSelected=\(before.selectedId ?? "nil") beforeSpace=\(before.shownSpaceId ?? "nil") selected=\(snapshot.selectedId ?? "nil") storedSelected=\(store.selectedItem(windowId: self.windowID) ?? "nil") shownSpace=\(snapshot.shownSpaceId ?? "nil")")
                 let movedLives = transaction.strips.flatMap { strip in strip.tabs.compactMap { tab -> (String, String)? in
                     guard let item = tab.item, let before = previousOwners[tab.liveId],
@@ -1432,6 +1571,13 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     for adopted in outcome.adopted {
                         self.tab(adopted.liveId)?.itemId = adopted.item
                     }
+                    if outcome.applied && transaction.offTheRecord {
+                        for (adapter, _) in selections where adapter.initialPrivateRequests != nil {
+                            if transaction.strips.contains(where: { $0.window == adapter.windowID && !$0.tabs.isEmpty }) {
+                                adapter.releasePrivateRequests()
+                            }
+                        }
+                    }
                     for command in outcome.commands where command.kind == .close { self.execute(command) }
                     if case .command(let id) = transaction.cause {
                         self.restoringSplitCommands.remove(id)
@@ -1463,9 +1609,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     if case .command(let id) = transaction.cause { self.traceMatrix("selection transaction command=\(id) rev=\(transaction.rev) applied=\(outcome.applied)") }
                     for (adapter, generation, selectionID, _) in affectedSelections {
                         guard adapter.selectionGeneration == generation, adapter.deferredSelection == nil,
-                              adapter.tabHandoffs == 0,
-                              let host = adapter.host, (host as AnyObject).responds(to: #selector(ARWindowHostAPI.window)),
-                              host.window().isKeyWindow else { continue }
+                              adapter.tabHandoffs == 0, adapter.isKeyWindow else { continue }
                         adapter.takeRemoteSelection(matching: selectionID)
                     }
                     if case .command(let id) = transaction.cause, self.selectionRequest?.command == id { self.finishSelectionRequest() }
@@ -1478,6 +1622,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
 
     public func shutdown() {
         precondition(Thread.isMainThread)
+        initialPrivateRequests = nil
         closeSuccessors.removeAll()
         setSelectionClosed(true)
         for view in failureViews.values { view.uncover(restoreFocus: false); view.removeFromSuperview() }
@@ -1498,7 +1643,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         }
     }
 
-    public func closeWindow(quitting: Bool) {
+    public func closeWindow(_ host: any ARWindowHostAPI) {
+        let quitting = WindowCloseState(host) == .quitting
         queue.async {
             do { try self.store?.closeWindow(windowId: self.windowID, quitting: quitting) }
             catch { self.report(error) }
@@ -1628,7 +1774,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             guard let id = tab.itemId, let frame = frames[id] else { continue }
             let view = failureViews[id] ?? PageFailureView(frame: frame)
             view.accent = accent
-            let archive = snapshot.spaces.flatMap(\.today).contains { $0.id == id }
+            let archive = !isPrivate && snapshot.spaces.flatMap(\.today).contains { $0.id == id }
             view.frame = frame
             view.update(crashed: tab.crashed, error: Int(tab.networkError), host: URL(string: tab.url)?.host ?? tab.url, archive: archive)
             view.onReload = { [weak tab] in tab?.reload() }
@@ -1821,6 +1967,10 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         return (request.command, request.resolved, request.activated)
     }
 
+    @MainActor package var hasPendingSelectionForCheck: Bool {
+        selectionRequest != nil || !openingSelections.isEmpty || queue.sync { !pendingSelectionCommands.isEmpty }
+    }
+
     public func checkSelectionState() -> [String: Any] {
         precondition(Thread.isMainThread)
         let generation = selectionGeneration
@@ -1845,16 +1995,6 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         tracePrivate("cancel command=\(command.id) item=\(command.item)")
         guard command.kind == .open || command.kind == .activate else { return }
         let displayedItem = host?.activeItemId()
-        DispatchQueue.main.async {
-            if self.selectionRequest?.command == command.id { self.finishSelectionRequest() }
-            self.pendingSplitOpens.removeValue(forKey: command.id)
-            if let live = self.queue.sync(execute: { self.store?.liveTab(item: command.item) }) {
-                self.session.cancelTransfer(live, destination: self.windowID)
-            }
-            self.restoringSplitCommands.remove(command.id)
-            if self.restoringTargetCommand == command.id { self.restoringTargetCommand = nil }
-            self.maybeFinishCrashRecovery()
-        }
         queue.async {
             self.pendingSelectionCommands.remove(command.id)
             if withdrawing {
@@ -1862,6 +2002,16 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             } else {
                 _ = self.store?.liveCancel(commandId: command.id, displayedItem: displayedItem)
                 self.publish()
+            }
+            DispatchQueue.main.async {
+                self.pendingSplitOpens.removeValue(forKey: command.id)
+                if let live = self.queue.sync(execute: { self.store?.liveTab(item: command.item) }) {
+                    self.session.cancelTransfer(live, destination: self.windowID)
+                }
+                self.restoringSplitCommands.remove(command.id)
+                if self.restoringTargetCommand == command.id { self.restoringTargetCommand = nil }
+                if self.selectionRequest?.command == command.id { self.finishSelectionRequest(failed: !withdrawing) }
+                self.maybeFinishCrashRecovery()
             }
         }
     }
@@ -1990,7 +2140,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             tracePrivate("key decision item=\(id) owner=\(owner ?? "nil") remoteSibling=\(remoteSplit) lone=\(loneHere ?? "nil") take=\(take.take) whole=\(take.wholeSplit)")
             return take.take ? (id, url, take.wholeSplit) : nil
         }
-        if let (id, url, wholeSplit) = candidate { select(id: id, url: url, wholeSplit: wholeSplit, source: "key") }
+        if let (id, url, wholeSplit) = candidate { select(id: id, url: url, wholeSplit: wholeSplit, reclaiming: true, source: "key") }
         else { tracePrivate("key no candidate") }
     }
 
@@ -2038,6 +2188,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                     accepted = host.openURL(url, commandId: command.id, itemId: command.item, profile: profile,
                                             external: external != nil, untrusted: external ?? false, historyStamp: admission.stamp)
                 }
+                if tracingEmptyHost { tracePrivate("open-result command=\(command.id) accepted=\(accepted)") }
                 if accepted { return }
                 openingSelections.removeValue(forKey: command.id)
             }

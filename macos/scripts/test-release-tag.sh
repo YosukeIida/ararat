@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-. "$(dirname -- "${BASH_SOURCE[0]}")/release-version.sh"
+scripts="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+. "$scripts/release-version.sh"
 
 parse_release_tag v0.0.1
 set_release_identity
@@ -15,4 +16,21 @@ for tag in v1.2 v1.2.3-preview.0 v1.2.3-preview.01 v1.2.3-beta.1 1.2.3; do
     printf 'Expected to reject %s\n' "$tag" >&2
     exit 1
   fi
+done
+
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/test-release-tag.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+for tag in v0.0.1 v0.0.2-preview.12; do
+  if env -u ARARAT_SIGNING_IDENTITY /bin/bash "$scripts/release.sh" "$tag" --dry-run --engine "$scratch/missing.app" > "$scratch/log" 2>&1; then
+    echo 'Expected release.sh to require a signing identity' >&2
+    exit 1
+  fi
+  grep -Fq 'This build is signed with Developer ID and notarized by Apple.' "$scratch/log"
+  if grep -Fq xattr "$scratch/log"; then echo "Release notes still describe ad-hoc installation" >&2; exit 1; fi
+  grep -Fq 'set ARARAT_SIGNING_IDENTITY' "$scratch/log"
+  if ARARAT_SIGNING_IDENTITY=fixture /bin/bash "$scripts/release.sh" "$tag" --dry-run --engine "$scratch/missing.app" > "$scratch/log" 2>&1; then
+    echo 'Expected the fixture to stop before building' >&2
+    exit 1
+  fi
+  grep -Fq 'engine app directory does not exist' "$scratch/log"
 done

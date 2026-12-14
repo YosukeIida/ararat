@@ -609,6 +609,7 @@ mod tests {
         for i in 0..tab_count {
             let id = format!("tab-{i:05}");
             ws.items.insert(id.clone(), Item {
+                profile_id: None,
                 id,
                 membership: crate::model::Membership {
                     parent: Some(parent.clone()),

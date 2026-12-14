@@ -10,6 +10,7 @@ import AraratUI
 @MainActor
 final class LittleWindowCheckState {
     static let names = ["seed", "window_created", "bar_geometry", "dark_bar", "profile_chip",
+                        "lights_centered", "lights_after_resize", "lights_after_title",
                         "open_disabled", "profile_menu", "space_menu", "space_search",
                         "default_destination", "command_bar_key", "command_bar_width",
                         "command_bar_navigates", "origin_unchanged", "open_enabled", "copy_link", "extensions_button",
@@ -17,8 +18,13 @@ final class LittleWindowCheckState {
                         "handoff_no_reload", "window_closed", "menu_destination", "menu_handoff",
                         "profile_switch", "extension_fixture", "extension_row", "open_button",
                         "drag_post_permission", "drag_regions", "drag_points_inside_screen",
-                        "bar_gap_drag", "bar_address_drag", "copy_drag_keeps_frame"]
-    static let screens = ["capture_bar", "capture_profile_menu", "capture_space_menu", "capture_command_bar"]
+                        "bar_gap_drag", "bar_address_drag", "copy_drag_keeps_frame",
+                        "copy_toast_geometry", "copy_toast_announcement"]
+    static let screens = ["capture_bar", "capture_profile_menu", "capture_space_menu", "capture_command_bar",
+                          "manage_extension_profile", "external_window_order", "external_window_key",
+                          "click_cancelled_restore", "key_cancelled_restore",
+                          "external_after_click", "external_after_key", "click_activation", "in_app_window_order",
+                          "capture_copy_toast"]
 
     var conditions: [String: Bool] = [:]
     var images: [String: String] = [:]
@@ -31,6 +37,126 @@ final class LittleWindowCheckState {
     var originURL = ""
     var originNavigation: UInt = 0
     var pageURL = ""
+    var manageURL = ""
+    var textEditPID: pid_t?
+    var priorEditors: [pid_t]?
+    var editors: [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit")
+    }
+    var externalCount = 0
+    weak var inputWindow: NSWindow?
+    var pendingCandidate: LittleWindowFront.Candidate?
+    var inputMonitor: Any?
+    var receivedInput = false
+    var readOrderAfter: TimeInterval = 0
+    let document = FileManager.default.temporaryDirectory.appendingPathComponent("little-window-\(UUID()).txt")
+
+    func cleanup() -> Bool {
+        stopMonitoring()
+        var terminated = true
+        if let priorEditors, let app = editors.first(where: { editor in
+            let pid = editor.processIdentifier
+            return !priorEditors.contains(pid) && (textEditPID == nil || textEditPID == pid)
+        }) {
+            terminated = app.terminate()
+            if !terminated { details["cleanup_error"] = "TextEdit rejected termination" }
+        }
+        guard FileManager.default.fileExists(atPath: document.path) else { return terminated }
+        do {
+            try FileManager.default.removeItem(at: document)
+            return terminated
+        } catch {
+            details["cleanup_error"] = error.localizedDescription
+            return false
+        }
+    }
+
+    func stopMonitoring() {
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        inputMonitor = nil
+    }
+
+    func clickPage(_ window: NSWindow) -> Bool {
+        guard let height = NSScreen.screens.first?.frame.maxY else { return false }
+        let frame = window.frame.insetBy(dx: 32, dy: 80)
+        for x in [frame.midX, frame.minX, frame.maxX] {
+            for y in [frame.midY, frame.minY, frame.maxY] {
+                let point = NSPoint(x: x, y: y)
+                guard window.screen?.visibleFrame.contains(point) == true,
+                      NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == window.windowNumber else { continue }
+                return SettingsCheckProbe.postMouseClick(at: CGPoint(x: x, y: height - y), eventNumber: nil)
+            }
+        }
+        return false
+    }
+
+    struct StackSample {
+        let numbers: [Int]
+        let editor: Int?
+        let existing: Int
+        let new: Int?
+        let active: Bool
+        let key: Bool
+        let uptime: TimeInterval
+
+        var matches: Bool {
+            guard active, key, let editor, let old = numbers.firstIndex(of: existing),
+                  old < editor else { return false }
+            guard let new else { return true }
+            guard let index = numbers.firstIndex(of: new) else { return false }
+            return index < old
+        }
+
+        var details: [String: Any] {
+            ["front_to_back": numbers, "existing": existing, "new": new ?? -1,
+             "text_edit_index": editor ?? -1, "active": active, "key": key, "uptime": uptime]
+        }
+    }
+
+    private var firstStack: StackSample?
+
+    func stackSample(_ window: NSWindow, new: NSWindow?) -> StackSample {
+        let stack = LittleWindowFront.stack()
+        return StackSample(numbers: stack.map(\.number), editor: stack.firstIndex { $0.pid == textEditPID },
+                           existing: window.windowNumber, new: new?.windowNumber, active: NSApp.isActive,
+                           key: (new ?? window).isKeyWindow, uptime: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func inFrontOfEditor(_ window: NSWindow, new: NSWindow? = nil, stage: String) -> Bool {
+        let sample = stackSample(window, new: new)
+        details[stage] = sample.details
+        return sample.matches
+    }
+
+    func observeStack(_ sample: StackSample, stage: String,
+                      timeoutContext: () -> [String: Any] = { CheckWindowWait.timeoutContext() }) -> Bool? {
+        guard firstStack != nil || sample.key else { return nil }
+        let first = firstStack ?? sample
+        let elapsed = sample.uptime - first.uptime
+        let matched = elapsed <= 2 && sample.matches
+        let timedOut = !matched && elapsed >= 2
+        var result = sample.details
+        result["first"] = first.details
+        result["elapsed"] = elapsed
+        result["timed_out"] = timedOut
+        if timedOut { result.merge(timeoutContext()) { earlier, _ in earlier } }
+        if matched { result["matched_uptime"] = sample.uptime }
+        details[stage] = result
+        if matched || timedOut {
+            firstStack = nil
+            return matched
+        }
+        firstStack = first
+        return nil
+    }
+
+    func open(_ app: String, _ item: String) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-a", app, item]
+        try process.run()
+    }
+
     var archiveCountBeforePlaceholder = 0
     static func fixtureURL(port: UInt16) -> String { "http://127.0.0.1:\(port)/search?little-window" }
     var handoffLive = ""
@@ -56,6 +182,21 @@ final class LittleWindowCheckState {
         FileHandle.standardError.write(Data("ararat-trace: little-window \(name)=\(value)\n".utf8))
     }
 
+    func checkLights(_ name: String, in window: NSWindow, bar: LittleWindowBarView) {
+        window.layoutIfNeeded()
+        window.update()
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        let frames = types.compactMap { type -> NSRect? in
+            guard let button = window.standardWindowButton(type), button.window === window,
+                  !button.isHiddenOrHasHiddenAncestor else { return nil }
+            return bar.convert(button.bounds, from: button)
+        }
+        details[name] = frames.map { ["x": $0.midX, "y": $0.midY] }
+        mark(name, frames.count == 3 && zip(frames, [CGFloat(19.5), 42.5, 65.5]).allSatisfy { frame, x in
+            abs(frame.midX - x) <= 0.5 && abs(frame.midY - bar.bounds.midY) <= 0.5
+        })
+    }
+
     func wait(_ name: String, _ value: @autoclosure () -> String) {
         if waitName != name || waitCount % 20 == 0 {
             FileHandle.standardError.write(Data("ararat-trace: little-window wait=\(name) \(value())\n".utf8))
@@ -74,7 +215,6 @@ final class LittleWindowCheckState {
                                      "failed_conditions": names.filter { conditions[$0] != true },
                                      "wait": waitName, "images": images, "details": details]
         if screen { result["unverified"] = [
-            "The profile switch reopens the page in the chosen profile (the check lists the menu only)",
             "A Little Window with no extensions: the Extensions popover opens empty",
             "The hover and pressed fills (no cursor in the VM)",
         ] }
@@ -117,8 +257,13 @@ extension Runtime {
         func row(_ id: String) -> Row? {
             snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.first { $0.id == id }
         }
+        func failTimedOutStep(_ name: String) {
+            check.details["\(name)_timeout"] = CheckWindowWait.timeoutContext()
+            check.mark(name, false)
+        }
         func finish(timedOut: Bool = false) {
-            let result = check.diagnostics(screen: screen)
+            var result = check.diagnostics(screen: screen)
+            if timedOut { result["timeout"] = true }
             finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty,
                                values: result, keyWindowTimedOut: timedOut && CheckWindowWait.isWaitingForKeyWindow)
         }
@@ -138,7 +283,7 @@ extension Runtime {
             check.pageURL = LittleWindowCheckState.fixtureURL(port: port)
             guard let row = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId })?.today.first,
                   let url = row.url, url.hasPrefix("data:") else {
-                if phaseTicks() > 200 { check.mark("seed", false); finish(); return }
+                if phaseTicks() > 200 { check.mark("seed", false); finish(timedOut: true); return }
                 wait("seed row"); return
             }
             if host.activeItemId() != row.id || snapshot.selectedId != row.id {
@@ -184,6 +329,7 @@ extension Runtime {
             check.details["bar"] = ["height": barFrame.height, "width": barFrame.width, "content": content.width]
             check.details["card"] = ["minY": cardFrame.minY, "maxY": cardFrame.maxY, "barMinY": barFrame.minY]
             check.mark("window_created")
+            check.checkLights("lights_centered", in: popup, bar: bar)
             check.mark("bar_geometry", abs(barFrame.height - LittleWindowMetrics.barHeight) <= 0.5
                        && abs(barFrame.width - content.width) <= 1
                        && abs(barFrame.maxY - content.maxY) <= 1
@@ -202,7 +348,7 @@ extension Runtime {
             browserCheckPhase = 2
         case 2:
             guard let controller = controller(), let panel = controller.checkProfilePanel else {
-                if phaseTicks() > 60 { check.mark("profile_menu", false); browserCheckPhase = 3; return }
+                if phaseTicks() > 60 { failTimedOutStep("profile_menu"); browserCheckPhase = 3; return }
                 wait("profile menu"); return
             }
             let titles = panel.checkRowTitles.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "✓ ")) }
@@ -219,7 +365,7 @@ extension Runtime {
             browserCheckPhase = 4
         case 4:
             guard let controller = controller(), let panel = controller.checkSpacePanel else {
-                if phaseTicks() > 60 { check.mark("space_menu", false); browserCheckPhase = 5; return }
+                if phaseTicks() > 60 { failTimedOutStep("space_menu"); browserCheckPhase = 5; return }
                 wait("space menu"); return
             }
             let titles = panel.checkRowTitles.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "✓ ")) }
@@ -231,7 +377,7 @@ extension Runtime {
             browserCheckPhase = 5
         case 5:
             guard let controller = controller(), let panel = controller.checkSpacePanel else {
-                if phaseTicks() > 60 { check.mark("space_search", false); browserCheckPhase = 6; return }
+                if phaseTicks() > 60 { failTimedOutStep("space_search"); browserCheckPhase = 6; return }
                 wait("space search"); return
             }
             let titles = panel.checkRowTitles.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "✓ ")) }
@@ -268,7 +414,7 @@ extension Runtime {
             wait("command bar")
         case 8:
             guard let tab = popupTab(), !tab.isLoading, tab.url == check.pageURL, tab.navigationCount > 0 else {
-                if phaseTicks() > 200 { check.mark("command_bar_navigates", false); finish(); return }
+                if phaseTicks() > 200 { check.mark("command_bar_navigates", false); finish(timedOut: true); return }
                 wait("command bar navigation"); return
             }
             check.mark("command_bar_navigates")
@@ -349,14 +495,31 @@ extension Runtime {
             browserCheckPhase = check.dragIndex < LittleWindowCheckState.dragNames.count ? 28 : 30
         case 30:
             guard let controller = controller() else { wait("little window"); return }
+            var announcements: [String] = []
+            controller.checkToastAnnouncement = { announcements.append($0) }
             controller.bar.checkClickCopy()
+            controller.checkToastAnnouncement = nil
+            controller.popup.rootView.layoutSubtreeIfNeeded()
             check.mark("copy_link", NSPasteboard.general.string(forType: .string) == check.pageURL
                        && controller.checkToastVisible && controller.checkToastMessage == "Link copied")
+            let frame = controller.checkToastFrame
+            let card = controller.popup.card.frame
+            let icon = controller.checkToastIcon
+            let iconSize = icon.map { $0.alignmentRect(forFrame: $0.frame).size }
+            check.mark("copy_toast_geometry", frame.height == 40 && iconSize == NSSize(width: 14, height: 14)
+                       && card.contains(frame) && abs(card.midX - frame.midX) < 1 && abs(frame.minY - card.minY - 16) < 1)
+            check.mark("copy_toast_announcement", announcements == ["Link copied"] && icon?.isAccessibilityHidden() == true)
+            if screen {
+                let popup = controller.window
+                popup?.displayIfNeeded()
+                CATransaction.flush()
+                check.mark("capture_copy_toast", capture(popup, "copy-toast"))
+            }
             controller.bar.checkClickExtensions()
             browserCheckPhase = 9
         case 9:
             guard let controller = controller(), let panel = controller.checkExtensionPanel else {
-                if phaseTicks() > 60 { check.mark("extensions_button", false); browserCheckPhase = 10; return }
+                if phaseTicks() > 60 { failTimedOutStep("extensions_button"); browserCheckPhase = 10; return }
                 wait("extensions popover"); return
             }
             check.mark("extensions_button")
@@ -377,6 +540,11 @@ extension Runtime {
             // The frame survives a reopen: set one, close, reopen from the menu command.
             if let window = popupWindow() {
                 window.setFrame(check.targetFrame, display: true)
+                check.checkLights("lights_after_resize", in: window, bar: controller.bar)
+                let title = window.title
+                window.title = title + " (check)"
+                check.checkLights("lights_after_title", in: window, bar: controller.bar)
+                window.title = title
                 let frame = window.frame
                 check.details["set_frame"] = ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height]
                 controller.saveFrame()
@@ -404,7 +572,7 @@ extension Runtime {
             }
         case 11:
             guard let controller = controller(), let window = popupWindow(), controller.popup.host?.hasBrowser() == true else {
-                if phaseTicks() > 300 { check.mark("frame_remembered", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("frame_remembered", false); finish(timedOut: true); return }
                 wait("reopened little window"); return
             }
             let saved = check.savedFrame
@@ -423,7 +591,7 @@ extension Runtime {
             browserCheckPhase = 13
         case 13:
             guard let tab = popupTab(), !tab.isLoading, tab.url == check.pageURL else {
-                if phaseTicks() > 200 { check.mark("open_in", false); finish(); return }
+                if phaseTicks() > 200 { check.mark("open_in", false); finish(timedOut: true); return }
                 wait("reopened page"); return
             }
             check.handoffLive = tab.liveId
@@ -441,7 +609,7 @@ extension Runtime {
             }
             guard littleWindows.isEmpty, let openedIn = littleWindowCheckController?.checkOpenedIn,
                   let todayRow = row(openedIn.item) else {
-                if phaseTicks() > 300 { check.mark("open_in", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("open_in", false); finish(timedOut: true); return }
                 wait("open in destination row"); return
             }
             check.mark("open_key", check.openViaKey)
@@ -482,7 +650,7 @@ extension Runtime {
             browserCheckPhase = 16
         case 16:
             guard let controller = controller(), let tab = popupTab(), !tab.isLoading, tab.url == check.pageURL else {
-                if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(timedOut: true); return }
                 wait("third little window"); return
             }
             if !screen, let popup = controller.window, !popup.isVisible {
@@ -492,7 +660,7 @@ extension Runtime {
             browserCheckPhase = 17
         case 17:
             guard let controller = controller(), let panel = controller.checkSpacePanel else {
-                if phaseTicks() > 60 { check.mark("menu_destination", false); finish(); return }
+                if phaseTicks() > 60 { check.mark("menu_destination", false); finish(timedOut: true); return }
                 wait("space menu"); return
             }
             panel.checkTypeSearch("read")
@@ -508,7 +676,7 @@ extension Runtime {
         case 19:
             guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn,
                   let todayRow = row(opened.item) else {
-                if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(timedOut: true); return }
                 wait("menu handoff destination row"); return
             }
             let reading = snapshot.spaces.first { $0.title == "Reading" }
@@ -538,7 +706,7 @@ extension Runtime {
         case 20:
             guard let controller = controller(), let tab = popupTab(), !tab.isLoading,
                   tab.url == check.pageURL else {
-                if phaseTicks() > 300 { check.mark("profile_switch", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("profile_switch", false); finish(timedOut: true); return }
                 wait("fourth little window"); return
             }
             if !screen, let popup = controller.window, !popup.isVisible {
@@ -548,7 +716,7 @@ extension Runtime {
             browserCheckPhase = 21
         case 21:
             guard let controller = controller(), let panel = controller.checkProfilePanel else {
-                if phaseTicks() > 60 { check.mark("profile_switch", false); finish(); return }
+                if phaseTicks() > 60 { check.mark("profile_switch", false); finish(timedOut: true); return }
                 wait("profile menu"); return
             }
             let originProfile = host.profileDirectory()
@@ -566,7 +734,7 @@ extension Runtime {
                     let names = littleWindows.map(\.profileName)
                     check.details["profile_switch_after"] = ["windows": names, "origin": host.profileDirectory()]
                     check.mark("profile_switch", false)
-                    finish()
+                    finish(timedOut: true)
                     return
                 }
                 wait("profile switch"); return
@@ -579,6 +747,38 @@ extension Runtime {
             check.details["profile_switch"] = details
             check.mark("profile_switch", host.profileDirectory() == "Default"
                        && controller.profileName == "Profile 1" && tab.url == check.pageURL)
+            if screen {
+                controller.bar.checkClickExtensions()
+                browserCheckPhase = 34
+            } else {
+                browserCheckPhase = 36
+            }
+        case 34:
+            guard let controller = controller(), let panel = controller.checkExtensionPanel,
+                  let id = panel.checkItems.first else {
+                if phaseTicks() > 60 { finish(timedOut: true); return }
+                wait("Profile 1 extension"); return
+            }
+            check.manageURL = "chrome://extensions/?id=" + id
+            guard panel.checkManage(id) else { finish(); return }
+            controller.closeMenus()
+            browserCheckPhase = 35
+        case 35:
+            guard let page = (host.tabs() as? [any ARTabAPI])?.first(where: { $0.url == check.manageURL }),
+                  let item = page.itemId, let space = snapshot.spaces.first(where: { space in
+                      space.today.contains { $0.id == item }
+                  }) else {
+                if phaseTicks() > 120 { finish(timedOut: true); return }
+                wait("extension management tab"); return
+            }
+            check.details["manage_extension_profile"] = ["url": page.url, "space": space.id,
+                                                        "profile": space.profileName, "host": host.profileDirectory()]
+            check.mark("manage_extension_profile", space.profileName == "Profile 1"
+                       && host.profileDirectory() == "Profile 1" && snapshot.shownSpaceId == space.id
+                       && popupTab()?.url == check.pageURL)
+            browserCheckPhase = 36
+        case 36:
+            guard let controller = controller(), let tab = popupTab() else { finish(); return }
             // p4checks: the bar's own Open button (onOpen → performOpenIn), not ⌘O's monitor.
             check.openButtonLive = tab.liveId
             FileHandle.standardError.write(Data("ararat-trace: little-window press the Open button \(controller.bar.checkOpenTitle)\n".utf8))
@@ -590,7 +790,7 @@ extension Runtime {
         case 23:
             guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn,
                   let todayRow = row(opened.item) else {
-                if phaseTicks() > 300 { check.mark("open_button", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("open_button", false); finish(timedOut: true); return }
                 wait("open button destination row"); return
             }
             let tab = (host.tabs() as? [any ARTabAPI])?.first { $0.liveId == check.openButtonLive }
@@ -617,6 +817,132 @@ extension Runtime {
                 self.browserCheckPhase = 27
             }
         case 27:
+            guard screen else { finish(); return }
+            do {
+                if littleWindows.isEmpty {
+                    try "Little Window".write(to: check.document, atomically: true, encoding: .utf8)
+                    check.priorEditors = check.editors.map(\.processIdentifier)
+                }
+                try check.open("TextEdit", check.document.path)
+                browserCheckPhase = 31
+            } catch {
+                check.details["open_error"] = error.localizedDescription
+                finish()
+            }
+        case 31:
+            guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == "com.apple.TextEdit",
+                  LittleWindowFront.stack().first?.pid == app.processIdentifier else { wait("TextEdit in front"); return }
+            check.textEditPID = app.processIdentifier
+            if check.externalCount == 4 {
+                guard let existing = littleWindows.last?.window, !NSApp.isActive,
+                      check.clickPage(existing) else { wait("exposed inactive Little Window"); return }
+                browserCheckPhase = 39
+                return
+            }
+            guard !openingExternalURL, externalURLs.isEmpty else { wait("idle external URL queue"); return }
+            do {
+                check.externalCount += 1
+                openingExternalURL = check.externalCount > 2
+                try check.open(Bundle.main.bundlePath, check.pageURL + "&front=\(check.externalCount)")
+                browserCheckPhase = openingExternalURL ? 37 : 32
+            } catch {
+                check.details["open_error"] = error.localizedDescription
+                finish()
+            }
+        case 32:
+            guard littleWindows.count == check.externalCount, let latest = littleWindows.last,
+                  latest.initialURL == check.pageURL + "&front=\(littleWindows.count)",
+                  let new = latest.window else { wait("external Little Window"); return }
+            if check.externalCount > 2 {
+                guard !openingExternalURL, externalURLs.isEmpty else { wait("external URL completion"); return }
+                let name = check.externalCount == 3 ? "external_after_click" : "external_after_key"
+                guard let existing = check.inputWindow else {
+                    check.details["\(name)_error"] = "missing input window"
+                    finish()
+                    return
+                }
+                let sample = check.stackSample(existing, new: new)
+                guard let matched = check.observeStack(sample, stage: name) else { wait(name); return }
+                check.mark(name, matched)
+                if check.externalCount == 4, let visible = new.screen?.visibleFrame {
+                    new.setFrameOrigin(visible.origin)
+                }
+                browserCheckPhase = 27
+                return
+            }
+            guard new.isKeyWindow else { wait("external Little Window"); return }
+            check.readOrderAfter = ProcessInfo.processInfo.systemUptime + 3
+            browserCheckPhase = 33
+        case 33:
+            guard ProcessInfo.processInfo.systemUptime >= check.readOrderAfter else { return }
+            if littleWindows.count == 1 { browserCheckPhase = 27; return }
+            guard littleWindows.count == 2, let first = littleWindows.first?.window,
+                  let second = littleWindows.last?.window else { finish(); return }
+            let stack = LittleWindowFront.stack()
+            let numbers = stack.map(\.number)
+            let editor = stack.firstIndex { $0.pid == check.textEditPID }
+            check.details["external_stack"] = ["front_to_back": numbers, "first": first.windowNumber,
+                                               "second": second.windowNumber, "text_edit_index": editor ?? -1] as [String: Any]
+            if let editor, let old = numbers.firstIndex(of: first.windowNumber),
+               let new = numbers.firstIndex(of: second.windowNumber) {
+                check.mark("external_window_order", new < editor && editor < old)
+            }
+            check.mark("external_window_key", NSApp.isActive && second.isKeyWindow)
+            browserCheckPhase = 27
+        case 37:
+            guard let entry = externalURLs.first, let existing = littleWindows.last?.window,
+                  NSApp.isActive else { wait("queued external URL"); return }
+            let click = check.externalCount == 3
+            let stage = click ? "before_click" : "before_key"
+            check.details["\(stage)_candidate"] = entry.candidate?.pid ?? -1
+            guard entry.url == check.pageURL + "&front=\(check.externalCount)",
+                  let candidate = entry.candidate, candidate.pid == check.textEditPID,
+                  Launcher.littleWindowFront.canRestore(candidate, active: NSApp.isActive) else { finish(); return }
+            guard check.inFrontOfEditor(existing, stage: stage) else {
+                check.details["\(stage)_forced"] = true
+                existing.makeKeyAndOrderFront(nil)
+                wait(stage)
+                return
+            }
+            check.inputWindow = existing
+            check.pendingCandidate = candidate
+            check.receivedInput = false
+            check.inputMonitor = NSEvent.addLocalMonitorForEvents(matching: click ? .leftMouseDown : .keyDown) { event in
+                if event.window === existing && (click || event.keyCode == 124) { check.receivedInput = true }
+                return event
+            }
+            if click {
+                guard check.clickPage(existing) else { finish(); return }
+            } else {
+                for down in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 124, keyDown: down) else { finish(); return }
+                    CheckWindowWait.postHID(event)
+                }
+            }
+            browserCheckPhase = 38
+        case 38:
+            guard check.receivedInput else { wait("input in existing Little Window"); return }
+            check.stopMonitoring()
+            guard let candidate = check.pendingCandidate, NSApp.isActive else { finish(); return }
+            check.mark(check.externalCount == 3 ? "click_cancelled_restore" : "key_cancelled_restore",
+                       !Launcher.littleWindowFront.canRestore(candidate, active: true))
+            guard let existing = check.inputWindow,
+                  check.inFrontOfEditor(existing, stage: "before_route_\(check.externalCount)") else { finish(); return }
+            openingExternalURL = false
+            browserCheckPhase = 32
+            openNextExternalURL()
+        case 39:
+            guard let existing = littleWindows.last?.window,
+                  check.inFrontOfEditor(existing, stage: "click_activation") else { wait("click activation"); return }
+            check.mark("click_activation")
+            check.inputWindow = existing
+            browserCheckPhase = 40
+            newLittleWindow(nil)
+        case 40:
+            guard littleWindows.count == check.externalCount + 1,
+                  let existing = check.inputWindow,
+                  let new = littleWindows.last?.window, new.isKeyWindow else { wait("in-app Little Window"); return }
+            check.mark("in_app_window_order", check.inFrontOfEditor(existing, new: new, stage: "in_app_window_order"))
             finish()
         default:
             break

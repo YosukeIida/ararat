@@ -1,5 +1,29 @@
+import Foundation
 import Testing
 @testable import Ararat
+
+@Test @MainActor
+func dockRefusalRequiresTheRecordedHitAndAllRefusalSignals() throws {
+    let check = DockScreenCheck()
+    func record(y: CGFloat = 563, refused: Bool = true, alpha: CGFloat = 0.3505, notAllowed: Bool = true) -> Bool {
+        check.recordRefusal(target: "named", point: CGPoint(x: 127.25, y: y),
+            frame: CGRect(x: 124.5, y: 560, width: 5.5, height: 32), state: "dot",
+            refused: refused, alpha: alpha, notAllowed: notAllowed)
+    }
+    #expect(record())
+    let sample = try #require(check.details["refused"] as? [String: Any])
+    #expect(JSONSerialization.isValidJSONObject(sample))
+    #expect(sample["target"] as? String == "named")
+    #expect(sample["point"] as? [String: CGFloat] == ["x": 127.25, "y": 563])
+    #expect(sample["frame"] as? [String: CGFloat] == ["x": 124.5, "y": 560, "width": 5.5, "height": 32])
+    #expect(sample["state"] as? String == "dot")
+    #expect(sample["alpha"] as? CGFloat == 0.3505)
+    #expect(["inside", "refused", "not_allowed"].allSatisfy { sample[$0] as? Bool == true })
+    #expect(!record(y: 559))
+    #expect(!record(refused: false))
+    #expect(!record(alpha: 1))
+    #expect(!record(notAllowed: false))
+}
 
 @Test @MainActor
 func dockCheckDiagnosticsReportMissingAndFailedConditions() {

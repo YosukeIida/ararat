@@ -87,8 +87,6 @@ enum SidebarPerformanceCheck {
                 conditions["fixture"] = false
                 return
             }
-            model.advance()
-            model.advance()
             try await wait("Arc import choices") { model.canImport }
             model.setImportChoice(.history, enabled: false)
             model.setImportChoice(.passwords, enabled: false)

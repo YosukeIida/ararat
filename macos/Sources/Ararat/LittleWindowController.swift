@@ -3,12 +3,49 @@ import AraratEngineAPI
 import AraratKit
 import AraratUI
 
+extension PopupHost {
+    func installBar(_ bar: PopupBarView, in window: NSWindow, title: String, frame: NSRect, source: LittleWindowController.Source) {
+        rootView.addSubview(bar)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            bar.topAnchor.constraint(equalTo: rootView.topAnchor),
+            bar.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight),
+            card.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            card.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
+            card.topAnchor.constraint(equalTo: bar.bottomAnchor),
+        ])
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = title
+        rootView.wantsLayer = true
+        rootView.layer?.cornerRadius = LittleWindowMetrics.contentRadius
+        rootView.layer?.masksToBounds = true
+        let target = frame.isEmpty ? LittleWindowController.defaultFrame() : frame
+        window.minSize = source.minimumSize(for: target)
+        window.setFrame(LittleWindowController.clampedFrame(target, source: source), display: false)
+    }
+}
+
 /// U27h: one Little Window: a page-only popup host with our bar above the page, the profile
 /// menu, the address, Copy Link, Extensions, and Open in <space> ⌘O. The page is not a
 /// workspace row; Open in moves it into a space as a Today tab with its contents (the §4.6
 /// handoff) and closes this window.
 @MainActor
 final class LittleWindowController: NSObject, NSPopoverDelegate {
+    enum Source {
+        case user, page
+
+        @MainActor func minimumSize(for frame: NSRect) -> NSSize {
+            let size = LittleWindowMetrics.minimumSize
+            guard self == .page else { return size }
+            return NSSize(width: min(size.width, frame.width), height: min(size.height, frame.height))
+        }
+    }
+
+    let source: Source
     let popup: PopupHost
     weak var origin: Runtime?
     let profileName: String
@@ -28,6 +65,14 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     private(set) var closeAfter = true
     private(set) var rememberFrame = true
     private var profilePopover: NSPopover?
+    private enum ProfileSwitch { case idle, pending, closed }
+    private var profileSwitch = ProfileSwitch.idle {
+        didSet { bar.profileEnabled = profileSwitch == .idle }
+    }
+    var canReplace: Bool {
+        guard profileSwitch == .pending, let host = popup.host else { return false }
+        return !host.isClosing() && !host.isClosingAll()
+    }
     private var spacePopover: NSPopover?
     private var profilePanel: LittleWindowMenuPanel?
     private var spacePanel: LittleWindowMenuPanel?
@@ -47,7 +92,9 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     private(set) var checkHandoffLive: String?
     private(set) var checkHandoffNavigationCount: UInt = 0
 
-    init(popup: PopupHost, origin: Runtime, profile: String, frame: NSRect, url: String?, commandBarVisible: Bool = true) {
+    init(popup: PopupHost, origin: Runtime, profile: String, frame: NSRect, url: String?,
+         source: Source = .user, commandBarVisible: Bool = true) {
+        self.source = source
         self.popup = popup
         self.origin = origin
         self.profileName = profile
@@ -72,19 +119,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
 
     private func installBar(frame: NSRect) {
         guard let host = popup.host else { return }
-        let window = host.window()
-        popup.rootView.addSubview(bar)
-        popup.card.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: popup.rootView.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: popup.rootView.trailingAnchor),
-            bar.topAnchor.constraint(equalTo: popup.rootView.topAnchor),
-            bar.heightAnchor.constraint(equalToConstant: LittleWindowMetrics.barHeight),
-            popup.card.leadingAnchor.constraint(equalTo: popup.rootView.leadingAnchor),
-            popup.card.trailingAnchor.constraint(equalTo: popup.rootView.trailingAnchor),
-            popup.card.bottomAnchor.constraint(equalTo: popup.rootView.bottomAnchor),
-            popup.card.topAnchor.constraint(equalTo: bar.bottomAnchor),
-        ])
+        popup.installBar(bar, in: host.window(), title: "Little Window", frame: frame, source: source)
         popup.rootView.addSubview(toast)
         NSLayoutConstraint.activate([
             toast.centerXAnchor.constraint(equalTo: popup.card.centerXAnchor),
@@ -92,16 +127,6 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             toast.widthAnchor.constraint(lessThanOrEqualTo: popup.card.widthAnchor, constant: -32),
         ])
         toast.isHidden = true
-
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.title = "Little Window"
-        window.minSize = LittleWindowMetrics.minimumSize
-        popup.rootView.wantsLayer = true
-        popup.rootView.layer?.cornerRadius = LittleWindowMetrics.contentRadius
-        popup.rootView.layer?.masksToBounds = true
-        let target = Self.clampedFrame(frame.size.width > 0 && frame.size.height > 0 ? frame : Self.defaultFrame())
-        window.setFrame(target, display: false)
 
         bar.onProfile = { [weak self] in self?.showProfileMenu() }
         bar.onCopy = { [weak self] in self?.copyLink() }
@@ -118,12 +143,18 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
                       width: size.width, height: size.height)
     }
 
-    static func clampedFrame(_ frame: NSRect) -> NSRect {
+    static func popupFrame(client: NSRect) -> NSRect {
+        NSRect(x: client.minX, y: client.minY - LittleWindowMetrics.barHeight,
+               width: client.width, height: client.height + LittleWindowMetrics.barHeight)
+    }
+
+    static func clampedFrame(_ frame: NSRect, source: Source) -> NSRect {
+        let minimum = source.minimumSize(for: frame)
         let screens = NSScreen.screens
         let screen = screens.first(where: { $0.visibleFrame.intersects(frame) })?.visibleFrame
             ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width = min(max(frame.width, LittleWindowMetrics.minimumSize.width), screen.width)
-        let height = min(max(frame.height, LittleWindowMetrics.minimumSize.height), screen.height)
+        let width = min(max(frame.width, minimum.width), screen.width)
+        let height = min(max(frame.height, minimum.height), screen.height)
         let x = min(max(frame.minX, screen.minX), screen.maxX - width)
         let y = min(max(frame.minY, screen.minY), screen.maxY - height)
         return NSRect(x: x, y: y, width: width, height: height)
@@ -133,9 +164,14 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
 
     /// Rebuilds the bar's model from the origin window's snapshot and the page's live tab.
     func refreshModel() {
-        guard let origin, origin.hasUsableHost, popup.host != nil else { return }
+        guard popup.host != nil else { return }
         lastPageURL = pageTab?.url ?? lastPageURL
         lastPageTitle = pageTab?.title ?? lastPageTitle
+        guard let origin else {
+            model.pageURL = pageTab?.url
+            bar.model = model
+            return
+        }
         let snapshot = origin.snapshot
         var profiles: [String] = []
         for space in snapshot.spaces where !profiles.contains(space.profileName) { profiles.append(space.profileName) }
@@ -236,13 +272,18 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url, forType: .string)
         checkActions["copy", default: 0] += 1
-        showToast("Link copied")
+        showLinkCopied()
     }
 
-    func showToast(_ message: String) {
+    func showLinkCopied() {
+        showToast(ToastPresentation.linkCopied, showsLinkIcon: true)
+        ToastPresentation.announce(ToastPresentation.linkCopied, from: toast, checking: checkToastAnnouncement)
+    }
+
+    private func showToast(_ message: String, showsLinkIcon: Bool = false) {
         toastGeneration += 1
         let generation = toastGeneration
-        toast.show(message)
+        toast.show(message, showsLinkIcon: showsLinkIcon)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.toastGeneration == generation else { return }
             self.toast.hide()
@@ -251,11 +292,14 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
 
     var checkToastVisible: Bool { !toast.isHidden }
     var checkToastMessage: String { toast.message }
+    var checkToastAnnouncement: ((String) -> Void)?
+    var checkToastFrame: NSRect { toast.frame }
+    var checkToastIcon: NSImageView? { toast.icon.isHidden || toast.icon.image == nil ? nil : toast.icon }
 
     /// The profile menu: every profile of the workspace, the current one checked. Choosing
     /// another profile reopens the page in it, because a popup hosts one profile's Browser.
     func showProfileMenu() {
-        guard let origin, origin.hasUsableHost else { return }
+        guard profileSwitch == .idle, let origin, origin.hasUsableHost else { return }
         profilePopover?.performClose(nil)
         let panel = LittleWindowMenuPanel(width: LittleWindowMetrics.profileMenuWidth,
                                           rows: model.profiles.map {
@@ -265,8 +309,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         panel.onSelect = { [weak self] name in
             self?.profilePopover?.performClose(nil)
             self?.checkActions["profile_select", default: 0] += 1
-            guard let self, name != self.profileName else { return }
-            self.reopenInProfile(name)
+            self?.reopenInProfile(name)
         }
         let popover = NSPopover()
         popover.behavior = .transient
@@ -390,8 +433,8 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     }
 
     @objc private func menuManageExtension(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        origin?.manageExtension(id)
+        guard let id = sender.representedObject as? String, let host = popup.host else { return }
+        origin?.manageExtension(id, from: host)
     }
 
     @objc private func menuRemoveExtension(_ sender: NSMenuItem) {
@@ -496,8 +539,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
             // start (M3: the page moved, so nothing is requested twice).
             let closeAfter = self.closeAfter
             let frame = window?.frame
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+            DispatchQueue.main.async { [self] in
                 if closeAfter { self.close() }
                 else { self.reopenAfterOpenIn(frame: frame) }
             }
@@ -614,10 +656,12 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.profileSwitch = .closed
                 self.archivePageOnClose()
                 self.saveFrame()
                 self.removeKeyMonitor()
                 self.origin?.littleWindows.removeAll { $0 === self }
+                self.popup.littleWindow = nil
             }
         }
         for name in [NSWindow.didEndLiveResizeNotification, NSWindow.didMoveNotification] {
@@ -631,7 +675,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         // D8: with remembering off this device keeps no frame, so nothing is written (the pane
         // also forgets the stored one when the switch goes off). Main's last-valid-frame guard
         // keeps a closing window whose frame reads invalid from overwriting a good record.
-        guard rememberFrame, let window, let adapter = origin?.workspace else { return }
+        guard source == .user, rememberFrame, let window, let adapter = origin?.workspace else { return }
         let current = window.frame
         if current.origin.x.isFinite, current.origin.y.isFinite,
            current.width.isFinite, current.height.isFinite, current.width > 0, current.height > 0 {
@@ -663,7 +707,7 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     // MARK: - Closing
 
     private func archivePageOnClose() {
-        guard !archivedOnClose, !pageTransferred, let origin, !origin.isPrivateWindow else { return }
+        guard source == .user, !archivedOnClose, !pageTransferred, let origin, !origin.isPrivateWindow else { return }
         let url = pageTab?.url ?? lastPageURL ?? initialURL ?? ""
         guard !url.isEmpty, url != "about:blank" else { return }
         archivedOnClose = true
@@ -672,7 +716,13 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
         }
     }
 
+    func profileWillBeDeleted() {
+        pageTransferred = true
+        if popup.host?.hasBrowser(forProfile: profileName) == false { close(archive: false) }
+    }
+
     func close(archive: Bool = true) {
+        profileSwitch = .closed
         if !archive { pageTransferred = true }
         lastPageURL = pageTab?.url ?? lastPageURL
         lastPageTitle = pageTab?.title ?? lastPageTitle
@@ -694,12 +744,22 @@ final class LittleWindowController: NSObject, NSPopoverDelegate {
     /// the chosen profile at the same frame and URL. The old window stays until the new one
     /// exists (M1): `openLittleWindow` hands this controller to the create_host callback as the
     /// one to close, so a refused open loses nothing.
-    private func reopenInProfile(_ name: String) {
-        guard let origin, origin.hasUsableHost, let window else { return }
+    func reopenInProfile(_ name: String) {
+        guard profileSwitch == .idle, name != profileName, let window else { return }
+        profileSwitch = .pending
+        guard let origin else { switchFailed(); return }
         let frame = window.frame
         let url = pageTab?.url ?? initialURL
         saveFrame()
-        origin.openLittleWindow(url: url, profile: name, frame: frame, replacing: self)
+        origin.openLittleWindow(url: url, profile: name, frame: frame, replacing: self) { [weak self] new in
+            if new == nil { self?.switchFailed() }
+        }
+    }
+
+    private func switchFailed() {
+        guard canReplace else { return }
+        profileSwitch = .idle
+        showToast(String(localized: "Couldn’t switch profiles", table: "SidebarAccessibility"))
     }
 }
 
@@ -720,10 +780,12 @@ final class LittleWindowCommandStore: CommandBarStore {
     func searchTerms(_ text: String) -> String { session.searchTerms(text: text) }
 }
 
-/// The Link copied toast: the board's 36 pt dark bar at the bottom centre of the page.
 @MainActor
-final class LittleWindowToastView: NSView {
+private final class LittleWindowToastView: NSView {
     private let label = NSTextField(labelWithString: "")
+    private lazy var toastHeight = heightAnchor.constraint(equalToConstant: LittleWindowMetrics.toastHeight)
+    private lazy var labelLeading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12)
+    private(set) lazy var icon = ToastPresentation.addLinkIcon(to: self, beside: label)
     private(set) var message = ""
 
     init() {
@@ -732,13 +794,13 @@ final class LittleWindowToastView: NSView {
         layer?.backgroundColor = LittleWindowMetrics.toastBackground.cgColor
         layer?.cornerRadius = LittleWindowMetrics.toastRadius
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: LittleWindowMetrics.toastHeight).isActive = true
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .white
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            toastHeight,
+            labelLeading,
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -748,9 +810,12 @@ final class LittleWindowToastView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func show(_ text: String) {
+    func show(_ text: String, showsLinkIcon: Bool) {
         message = text
         label.stringValue = text
+        icon.isHidden = !showsLinkIcon
+        labelLeading.constant = 12 + (showsLinkIcon ? ToastPresentation.linkIconSpace : 0)
+        toastHeight.constant = showsLinkIcon ? ToastPresentation.height : LittleWindowMetrics.toastHeight
         setAccessibilityValue(text)
         isHidden = false
         alphaValue = 1
@@ -793,6 +858,12 @@ final class LittleWindowExtensionsPanel: NSView {
     var checkWidth: CGFloat { 152 }
     var checkHeight: CGFloat { 44 }
     var checkItems: [String] { row.items.map(\.id) }
+    func checkManage(_ id: String) -> Bool {
+        guard let button = row.checkButton(id), let menu = button.menuProvider?(button.item, button),
+              let item = menu.item(withTitle: "Manage Extension"), item.isEnabled,
+              let action = item.action else { return false }
+        return NSApp.sendAction(action, to: item.target, from: item)
+    }
     func checkClick(_ id: String) {
         guard let button = row.checkButton(id), let item = row.items.first(where: { $0.id == id }) else { return }
         onOpen?(item, button)

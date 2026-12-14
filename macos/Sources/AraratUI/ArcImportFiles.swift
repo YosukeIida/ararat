@@ -7,7 +7,7 @@ struct ArcImportFiles: Sendable {
     let keyBindings: String?
     let routing: String?
     let localState: String?
-    let warning: String?
+    let warnings: [String]
 
     init(data: OnboardingData) {
         sidebar = data.sidebar
@@ -15,11 +15,11 @@ struct ArcImportFiles: Sendable {
         keyBindings = data.keyBindings
         routing = data.routing
         localState = data.localState
-        warning = nil
+        warnings = []
     }
 
     init(directory: URL) throws {
-        var warning: String?
+        var warnings: [String] = []
         func read(_ name: String) throws -> String {
             let bytes = try Data(contentsOf: directory.appendingPathComponent(name))
             guard let json = String(data: bytes, encoding: .utf8) else {
@@ -31,8 +31,8 @@ struct ArcImportFiles: Sendable {
             do {
                 return try read(name)
             } catch {
-                if !Self.isMissing(error), warning == nil {
-                    warning = "\(name): \(error.localizedDescription)"
+                if !Self.isMissing(error) {
+                    warnings.append("\(name): \(error.localizedDescription)")
                 }
                 return nil
             }
@@ -41,14 +41,14 @@ struct ArcImportFiles: Sendable {
         do {
             sidebar = try read(name)
         } catch {
-            let message = Self.isMissing(error) ? "\(name) was not found." : "\(name): \(error.localizedDescription)"
+            let message = Self.isMissing(error) ? "\(name) was not found. Open Arc once, then try importing again." : "\(name): \(error.localizedDescription)"
             throw ReadError(message: message)
         }
         windows = optional("StorableWindows.json")
         keyBindings = optional("StorableKeyBindings.json")
         routing = optional("StorableLinkRouting.json")
         localState = optional("User Data/Local State")
-        self.warning = warning
+        self.warnings = warnings
     }
 
     private static func isMissing(_ error: Error) -> Bool {

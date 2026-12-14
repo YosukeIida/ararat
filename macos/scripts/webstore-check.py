@@ -39,7 +39,7 @@ FIXTURE_CONDITIONS = {
     "interrupted": {"permission_prompt_on_source_window", "download_failed"},
     "invalid": {"permission_prompt_on_source_window", "download_failed"},
     "install": INSTALL_CONDITIONS | {"production_publisher_proof", "duplicate_and_retry_refused",
-                                     "post_install_on_source_window", "settings_close_cancelled", "other_profile_cancelled",
+                                     "post_install_on_source_window", "post_install_text", "settings_close_cancelled", "other_profile_cancelled",
                                      "other_profile_installed_once"},
     "reopen": {"store_registry", "settings_row", "extensions_menu", "relaunch_kept_pin",
                "observed_idle", "update_check_finished"},

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "ararat/core/ararat_hooks.h"
+#include "ararat/core/ararat_video_overlay_window.h"
 #include "ararat/core/ararat_update_hooks.h"
 #include "ararat/core/ararat_password_prompt.h"
 #include "ararat/core/ararat_passwords.h"
@@ -40,6 +41,8 @@
 #include "chrome/browser/global_keyboard_shortcuts_mac.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
+#include "ararat/core/ararat_profile_deletion.h"
+#include "ararat/core/ararat_profile_access.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/startup/startup_tab_provider.h"
@@ -93,7 +96,8 @@ class PasswordsNavigationThrottle final : public content::NavigationThrottle {
           contents->GetTopLevelNativeWindow().GetNativeNSWindow();
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(^{
-            if (g_ararat_callbacks.open_passwords)
+            if (g_ararat_callbacks.open_passwords &&
+                !AraratProfileBlocked(base::FilePath(directory)))
               g_ararat_callbacks.open_passwords(
                   g_ararat_callbacks.ctx, (__bridge void*)window,
                   directory.c_str());
@@ -139,7 +143,7 @@ void TraceAttemptExit() {
 
 void DispatchCommandLineURLs(const base::CommandLine& command_line,
                              const base::FilePath& directory, Profile* profile) {
-  if (!profile || !g_ararat_open_urls) return;
+  if (!profile || !g_ararat_open_urls || AraratProfileBlocked(profile->GetOriginalProfile()->GetPath())) return;
   StartupTabProviderImpl provider;
   auto tabs = provider.GetCommandLineTabs(command_line, directory, profile);
   NSMutableArray* urls = [NSMutableArray array];
@@ -168,7 +172,17 @@ class StockBrowserObserver : public BrowserCollectionObserver {
 // engine's own stages, and the check run prints its one JSON line and quits.
 class AraratBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
  public:
+  void PreProfileInit() override {
+    ChromeBrowserMainExtraParts::PreProfileInit();
+    if (g_ararat_callbacks.prepare_profiles) {
+      base::FilePath path;
+      CHECK(base::PathService::Get(chrome::DIR_USER_DATA, &path));
+      g_ararat_callbacks.prepare_profiles(g_ararat_callbacks.ctx,
+          (__bridge void*)AraratProfileDeletionEngine(), path.value().c_str());
+    }
+  }
   void PreBrowserStart() override {
+
     ChromeBrowserMainExtraParts::PreBrowserStart();
     observation_.Observe(GlobalBrowserCollection::GetInstance());
   }
@@ -424,8 +438,8 @@ void CheckGuards(int argc, const char** argv) {
       screen_downloads = std::string_view(arg + 16) == "downloads";
       screen_toasts = std::string_view(arg + 16) == "toasts";
       screen_private = std::string_view(arg + 16) == "private-window";
-      valid_screen = std::string_view(arg + 16) == "quit" || std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space";
-      if (std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space") g_check_slice = true;
+      valid_screen = std::string_view(arg + 16) == "quit" || std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "translation" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space" || std::string_view(arg + 16) == "mediaplayer" || std::string_view(arg + 16) == "pip";
+      if (std::string_view(arg + 16) == "links" || std::string_view(arg + 16) == "profiles" || std::string_view(arg + 16) == "prompts" || std::string_view(arg + 16) == "devtools" || std::string_view(arg + 16) == "extensions" || std::string_view(arg + 16) == "fullscreen" || std::string_view(arg + 16) == "keyboard" || std::string_view(arg + 16) == "organize" || std::string_view(arg + 16) == "look" || std::string_view(arg + 16) == "dock" || std::string_view(arg + 16) == "commandbar" || std::string_view(arg + 16) == "sidebar-rows" || std::string_view(arg + 16) == "folder-empty" || std::string_view(arg + 16) == "today" || std::string_view(arg + 16) == "space-name" || std::string_view(arg + 16) == "translation" || std::string_view(arg + 16) == "site-controls" || std::string_view(arg + 16) == "ext-actions" || std::string_view(arg + 16) == "private-window" || std::string_view(arg + 16) == "little-window" || std::string_view(arg + 16) == "peek" || std::string_view(arg + 16) == "window-drag" || std::string_view(arg + 16) == "create-space" || std::string_view(arg + 16) == "mediaplayer" || std::string_view(arg + 16) == "pip") g_check_slice = true;
       if (std::string_view(arg + 16) == "errorpages") { valid_screen = true; g_check_slice = true; }
       if (std::string_view(arg + 16) == "dialogs") { valid_screen = true; g_check_slice = true; }
       if (std::string_view(arg + 16) == "password-prompt") { valid_screen = true; g_check_slice = true; }
@@ -507,6 +521,7 @@ void CheckGuards(int argc, const char** argv) {
       browser_check = browser_check || name == "safe-storage-seed" ||
                       name == "safe-storage-denied" || name == "safe-storage-verify";
       browser_check = browser_check || name == "webstore-fixture" || name == "webstore-live";
+      browser_check = browser_check || name == "profiledelete";
       g_check_tabs = name == "tabs";
       g_check_split = name == "split";
       g_check_transfer = name == "transfer" || name == "transfer-ext";
@@ -624,16 +639,17 @@ bool AraratUsesSharedCompositor() { return g_shared_compositor; }
 unsigned long AraratStockBrowserCount() { return g_stock_browsers; }
 bool AraratCheckDevToolsDestroyed() { return g_check_devtools_destroyed; }
 bool AraratHasHostCallback() { return g_ararat_callbacks.create_host != nullptr; }
-void* AraratRequestHost(bool popup, bool off_the_record, void* profile,
+void* AraratRequestHost(AraratHostKind kind, bool off_the_record, void* profile,
                         const std::string& profile_name, const gfx::Rect& bounds) {
   return g_ararat_callbacks.create_host
-      ? g_ararat_callbacks.create_host(g_ararat_callbacks.ctx, popup, off_the_record, profile,
+      ? g_ararat_callbacks.create_host(g_ararat_callbacks.ctx, kind, off_the_record, profile,
                                        profile_name.c_str(), bounds.x(), bounds.y(),
                                        bounds.width(), bounds.height())
       : nullptr;
 }
 
 __attribute__((visibility("default"))) int AraratMain(int argc, const char** argv, const AraratCallbacks* callbacks) {
+  AraratInstallVideoOverlayWindow();
   g_ararat_callbacks = callbacks ? *callbacks : AraratCallbacks{};
   CheckGuards(argc, argv);
   g_ararat_safe_storage_startup = [] {
@@ -682,6 +698,7 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   };
   g_ararat_dock_menu = []() -> NSMenu* { return nil; };
   g_ararat_open_urls = [](NSArray* urls, Profile* profile) {
+    if (!profile || AraratProfileBlocked(profile->GetOriginalProfile()->GetPath())) return;
     if (base::CommandLine::ForCurrentProcess()->HasSwitch("ararat-check"))
       std::fprintf(stderr, "ararat-trace: engine-external-open count=%lu otr=%d\n",
                    static_cast<unsigned long>(urls.count), profile && profile->IsOffTheRecord());
@@ -734,10 +751,12 @@ __attribute__((visibility("default"))) int AraratMain(int argc, const char** arg
   // Sec-GPC header and navigator.globalPrivacyControl behind these three existing features and
   // one existing profile pref (universal_optout.enabled); no Chromium code is patched for it.
   // Enabling them here, before ChromeMain reads the feature list, is the whole switch: the pref
-  // the pane writes decides the signal on every page. Inserted before any `--` terminator, which
-  // would otherwise make Chrome read the switch as a positional argument.
+  // the pane writes decides the signal on every page.
+  //
+  // Document PiP uses Chromium's standalone widget so opening it does not create a stock Browser.
+  // The feature list is inserted before any `--` terminator so Chrome reads it as a switch.
   browser_args.insert(browser_args.begin() + 1,
-                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi");
+                      "--enable-features=UniversalOptOut,UniversalOptOutSettings,GlobalPrivacyControlApi,DocumentPipStandaloneWindow,BrowserInitiatedAutomaticPictureInPicture");
   bool has_no_startup_window = false;
   for (const char* arg : browser_args) {
     if (arg && strcmp(arg, "--") == 0) break;

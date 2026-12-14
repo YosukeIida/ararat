@@ -5,6 +5,16 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef NS_ENUM(NSInteger, ARTabMediaAction) {
+  ARTabMediaActionPlay,
+  ARTabMediaActionPause,
+  ARTabMediaActionPrevious,
+  ARTabMediaActionNext,
+  ARTabMediaActionMute,
+  ARTabMediaActionUnmute,
+  ARTabMediaActionEnterPiP,
+};
+
 typedef NS_ENUM(NSInteger, ARPasswordsState) {
   ARPasswordsStateLoading,
   ARPasswordsStateReady,
@@ -107,7 +117,22 @@ typedef struct {
   BOOL isUpdate;
 } ARPasswordOfferState;
 
-@protocol ARTabAPI <NSObject>
+@protocol ARCheckPageAPI <NSObject>
+@property(nonatomic, readonly, nullable) NSView* view;
+- (NSDictionary<NSString*, id>*)checkMouseInputRouter;
+@end
+
+@protocol ARTabAPI <ARCheckPageAPI>
+@property(nonatomic, readonly) BOOL translationSuppressed;
+@property(nonatomic, readonly, nullable) NSString* translationDocument;
+@property(nonatomic, readonly, nullable) NSString* translationSourceLanguage;
+- (void)beginTranslation:(NSString*)generation document:(NSString*)document source:(NSString*)source
+              completion:(void (^)(BOOL started))completion NS_SWIFT_NAME(beginTranslation(_:document:source:completion:));
+- (void)takeTranslationBatch:(NSString*)generation completion:(void (^)(NSString* _Nullable json))completion
+    NS_SWIFT_NAME(takeTranslationBatch(_:completion:));
+- (void)applyTranslation:(NSString*)generation request:(NSString*)request text:(NSString*)text
+              completion:(void (^)(BOOL applied))completion NS_SWIFT_NAME(applyTranslation(_:request:text:completion:));
+- (void)restoreTranslation:(NSString*)generation;
 @property(nonatomic, readonly, copy) NSString* liveId;
 @property(nonatomic, copy, nullable) NSString* itemId;
 @property(nonatomic, readonly, copy) NSString* title;
@@ -128,7 +153,6 @@ typedef struct {
                                     retry:(BOOL)retry
                                completion:(BOOL (^)(NSImage* _Nullable image, NSNumber* _Nullable retryDelay))completion;
 - (void)checkStopSwitcherNavigation;
-@property(nonatomic, readonly, nullable) NSView* view;
 - (void)activateWithCommandId:(NSString*)commandId;
 - (void)closeWithCommandId:(NSString*)commandId;
 - (BOOL)sendCheckMouseMoved:(NSEvent*)event;
@@ -185,6 +209,8 @@ typedef struct {
 - (BOOL)checkHasPasswordPrompt;
 - (void)checkFullscreenRequest:(BOOL)enter;
 - (void)checkFullscreenElement:(void (^)(BOOL))completion;
+- (BOOL)checkPipAudible;
+- (void)checkPipPlayback:(void (^)(NSString*))completion;
 - (void)checkKeyboardScript:(NSInteger)script completion:(void (^)(NSString*))completion;
 - (BOOL)checkKeyboardIME;
 - (NSArray<NSDictionary<NSString*, id>*>*)checkKeyboardIMEState;
@@ -214,11 +240,10 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
   ARPeekRoutingForegroundTab,
 };
 
-@protocol ARPeekAPI <NSObject>
+@protocol ARPeekAPI <ARCheckPageAPI>
 @property(nonatomic, readonly, copy) NSString* liveId;
 @property(nonatomic, readonly, copy) NSString* title;
 @property(nonatomic, readonly, copy) NSString* url;
-@property(nonatomic, readonly, nullable) NSView* view;
 @property(nonatomic, readonly) BOOL sourceValid;
 @property(nonatomic, readonly) BOOL canGoBack;
 @property(nonatomic, readonly) BOOL canGoForward;
@@ -236,13 +261,45 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (BOOL)promoteToItem:(NSString*)itemId NS_SWIFT_NAME(promote(toItem:));
 @end
 
+typedef NS_ENUM(NSInteger, ARProfileDeletionPhase) {
+  ARProfileDeletionPhasePreparing,
+  ARProfileDeletionPhaseDownloads,
+  ARProfileDeletionPhaseBeforeUnload,
+  ARProfileDeletionPhaseDeleting,
+};
+
+typedef NS_ENUM(NSInteger, ARProfileDeletionResult) {
+  ARProfileDeletionResultCompleted,
+  ARProfileDeletionResultCancelled,
+  ARProfileDeletionResultFailed,
+  ARProfileDeletionResultBlocked,
+};
+
+@protocol ARProfileDeletionAPI <NSObject>
+- (void)configureBlocked:(NSArray<NSString*>*)directories pending:(nullable NSString*)pending fallback:(nullable NSString*)fallback
+  crashAfterDrainForCheck:(BOOL)crashAfterDrainForCheck;
+- (void)cancelBlockedDirectory:(NSString*)directory
+                     keepState:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(BOOL registered))keepState
+                    completion:(void (NS_SWIFT_MAIN_ACTOR ^)(NSString* _Nullable error))completion;
+- (NSArray<NSString*>*)regularDirectories;
+- (void)reconcileReusedDirectories:(NSArray<NSString*>*)confirmed
+                             commit:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(NSArray<NSString*>*))commit;
+- (void)deleteDirectory:(NSString*)directory fallback:(NSString*)fallback
+                 resume:(BOOL)resume begin:(BOOL (NS_SWIFT_MAIN_ACTOR ^)(void))begin
+               progress:(void (NS_SWIFT_MAIN_ACTOR ^)(ARProfileDeletionPhase))progress
+             completion:(void (NS_SWIFT_MAIN_ACTOR ^)(ARProfileDeletionResult result, NSString* _Nullable error))completion;
+- (void)cancel;
+@end
+
 @protocol ARWindowHostAPI;
+
 @protocol ARWindowHostDelegate <NSObject>
 - (NSView*)pageCardForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host
     didReceiveTransaction:(NSDictionary<NSString*, id>*)transaction;
 - (void)windowHost:(id<ARWindowHostAPI>)host showProfile:(NSString*)profile;
 - (void)windowHostClosingAllCancelled:(id<ARWindowHostAPI>)host;
+- (void)windowHostBrowsersOnlyClosed:(id<ARWindowHostAPI>)host;
 - (void)windowHostWillBeginClosing:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host pageFullscreenChanged:(BOOL)fullscreen;
 - (void)windowHost:(id<ARWindowHostAPI>)host windowFullscreenChanged:(BOOL)fullscreen;
@@ -251,6 +308,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (BOOL)findBarHasFocusForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host findPageRectChanged:(NSRect)rect;
 @optional
+- (nullable NSMenuItem*)pageTranslationItemForWindowHost:(id<ARWindowHostAPI>)host;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host performTabSwitcherKeyEquivalent:(NSEvent*)event;
 - (void)windowHost:(id<ARWindowHostAPI>)host
     savedFaviconsChangedForProfile:(NSString*)directory
@@ -267,8 +325,11 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (ARPeekRouting)windowHost:(id<ARWindowHostAPI>)host routePeekFromTab:(id<ARTabAPI>)tab
                 activation:(ARPeekActivation)activation crossSite:(BOOL)crossSite destination:(NSString*)destination;
 - (BOOL)windowHost:(id<ARWindowHostAPI>)host retainPeek:(id<ARPeekAPI>)peek source:(id<ARTabAPI>)source;
+- (BOOL)windowHost:(id<ARWindowHostAPI>)host revealTab:(id<ARTabAPI>)tab;
+- (void)windowHost:(id<ARWindowHostAPI>)host discardQuitTab:(id<ARTabAPI>)tab;
 - (void)peekStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)siteStateChangedForWindowHost:(id<ARWindowHostAPI>)host;
+- (void)mediaSessionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)extensionActionsChangedForWindowHost:(id<ARWindowHostAPI>)host;
 - (void)windowHost:(id<ARWindowHostAPI>)host downloadsChanged:(NSArray<NSDictionary<NSString*, id>*>*)items newDownload:(nullable NSString*)identifier flight:(BOOL)flight;
 - (void)windowHost:(id<ARWindowHostAPI>)host pageDialogDim:(NSString*)identifier
@@ -338,6 +399,8 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (BOOL)openBackgroundURL:(NSString*)url commandId:(NSString*)commandId itemId:(NSString*)itemId profile:(NSString*)profile historyStamp:(uint64_t)stamp;
 - (BOOL)cancelPendingOpen:(NSString*)commandId;
 - (NSArray*)tabs;
+- (NSArray<NSDictionary<NSString*, id>*>*)mediaSessions;
+- (BOOL)performMediaAction:(ARTabMediaAction)action liveId:(NSString*)liveId generation:(uint64_t)generation;
 - (void)setTabMuted:(BOOL)muted itemId:(NSString*)itemId;
 - (BOOL)hasActiveTab;
 - (void)setWorkspacePageHidden:(BOOL)hidden;
@@ -393,6 +456,7 @@ typedef NS_ENUM(NSInteger, ARPeekRouting) {
 - (NSArray<NSNumber*>*)checkClosingEvents;
 - (BOOL)checkTryingToQuit;
 - (NSUInteger)checkStockBrowsers;
+- (NSDictionary<NSString*, id>*)checkPictureInPictureWindow;
 - (NSUInteger)checkBrowserViews;
 - (void)checkNavigate:(NSString*)url disposition:(NSString*)disposition;
 - (NSDictionary<NSString*, NSNumber*>*)checkWebStoreRegistry:(NSString*)identifier;
@@ -482,7 +546,7 @@ NSDictionary* AraratCheckCrashState(NSString* profile);
 // Allow; pop-ups and sound take no Ask), so this call receives only accepted defaults.
 __attribute__((visibility("default")))
 void AraratApplySiteDefaults(NSDictionary<NSString*, NSString*>* defaults);
-// One entry per stored user exception of the seven kinds: profile directory, origin, kind and
+// One entry per stored user exception of the eight kinds: profile directory, origin, kind and
 // the permission-setting dictionary the site snapshot uses. Policy, extension, one-time and
 // default (wildcard) entries are not listed.
 __attribute__((visibility("default")))

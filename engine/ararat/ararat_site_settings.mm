@@ -1,5 +1,5 @@
 // U27w: Settings › Websites' engine side. The app's core settings record is the source of the
-// seven permission defaults; this file pushes them into every regular profile's
+// eight permission defaults; this file pushes them into every regular profile's
 // HostContentSettingsMap, lists the user-set per-site exceptions the pane shows, writes and
 // resets one origin's exception, and clears one site's cookies and storage.
 //
@@ -17,6 +17,12 @@
 
 #include "ararat/core/public/AraratHostAPI.h"
 
+#include "ararat/core/ararat_site_state.h"
+#include "chrome/browser/translate/chrome_translate_client.h"
+#include "components/translate/core/browser/translate_prefs.h"
+#include "components/translate/core/browser/translate_pref_names.h"
+#include "components/prefs/pref_service.h"
+#include "content/public/browser/web_contents.h"
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
@@ -40,12 +46,18 @@
 
 namespace {
 
-// The seven kinds, in the pane's board order. The names are Chromium's website-settings names
+// The eight kinds, in the pane's board order. The names are Chromium's website-settings names
 // (the same words SiteState uses), which is what the app sends.
 constexpr const char* kKinds[] = {
     "media-stream-camera", "media-stream-mic", "geolocation", "notifications",
-    "popups", "automatic-downloads", "sound",
+    "popups", "automatic-downloads", "sound", "auto-picture-in-picture",
 };
+
+std::string TranslationHost(const GURL& url) {
+  std::string host(url.host());
+  while (!host.empty() && host.back() == '.') host.pop_back();
+  return host;
+}
 
 NSString* Option(PermissionOption value) {
   switch (value) {
@@ -201,6 +213,14 @@ class SiteDataClearObserver : public content::BrowsingDataRemover::Observer {
 
 }  // namespace
 
+bool AraratTranslationSuppressed(content::WebContents* contents) {
+  if (!contents) return false;
+  auto* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  return profile && profile->IsRegularProfile() &&
+      profile->GetPrefs()->GetDict(translate::prefs::kPrefNeverPromptSitesWithTime)
+          .contains(TranslationHost(contents->GetLastCommittedURL()));
+}
+
 void AraratApplySiteDefaults(NSDictionary<NSString*, NSString*>* defaults) {
   if (![defaults isKindOfClass:NSDictionary.class]) return;
   std::map<std::string, std::string> values;
@@ -222,6 +242,9 @@ NSArray<NSDictionary<NSString*, id>*>* AraratSiteExceptions(void) {
     auto* map = HostContentSettingsMapFactory::GetForProfile(profile);
     if (!map) continue;
     NSString* directory = DirectoryForProfile(profile);
+    for (const auto [host, time] : profile->GetPrefs()->GetDict(translate::prefs::kPrefNeverPromptSitesWithTime)) {
+      [result addObject:@{@"profile": directory, @"host": base::SysUTF8ToNSString(host), @"kind": @"translation"}];
+    }
     for (const char* name : kKinds) {
       const ContentSettingsType type = TypeForKind(name);
       if (type == ContentSettingsType::DEFAULT) continue;
@@ -257,6 +280,15 @@ BOOL AraratSetSiteException(NSString* profile, NSString* origin, NSString* kind,
   const GURL url(base::SysNSStringToUTF8(origin));
   const auto parsed = url::Origin::Create(url);
   if (!url.SchemeIsHTTPOrHTTPS() || parsed.opaque()) return NO;
+  if ([kind isEqual:@"translation"]) {
+    const auto host = TranslationHost(url);
+    if (host.empty()) return NO;
+    auto prefs = ChromeTranslateClient::CreateTranslatePrefs(target->GetPrefs());
+    if (setting == nil) prefs->RemoveSiteFromNeverPromptList(host);
+    else if ([setting[@"value"] isEqual:@"block"]) prefs->AddSiteToNeverPromptList(host);
+    else return NO;
+    return YES;
+  }
   const ContentSettingsType type = TypeForKind(base::SysNSStringToUTF8(kind));
   if (type == ContentSettingsType::DEFAULT) return NO;
   const auto* info =

@@ -17,14 +17,9 @@ private func onboardingTestModel(_ data: OnboardingData = OnboardingFixtures.sho
     return (model, directory)
 }
 
-/// Walks screens 1–4 through the model's own steps, then lets the run loop turn so the import the
-/// progress screen scheduled runs; the caller never calls the import.
 @MainActor
 private func runImport(_ model: OnboardingModel) {
-    model.advance()   // welcome → source
-    model.advance()   // source → what to import
     model.advance()   // what to import → default browser
-    if case .reviewPartialImport = model.stage { model.advance() }
     model.notNow()    // default browser → progress; the import is scheduled
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
 }
@@ -39,9 +34,6 @@ func onboardingRendersFixturePasswordProfilesAndReports() throws {
     let (model, directory) = try onboardingTestModel(OnboardingFixtures.showcaseWithPasswords)
     defer { try? FileManager.default.removeItem(at: directory) }
     let controller = OnboardingWindowController(model: model)
-    controller.checkRender()
-    model.advance()
-    model.advance()
     controller.checkRender()
     let probe = try #require(controller.checkProbe())
     probe.layout()
@@ -135,7 +127,7 @@ func theProgressImportWaitsForTheScheduler() throws {
                                 data: OnboardingFixtures.showcase,
                                 detector: OnboardingFixtures.FixtureSourceDetector(),
                                 defaultBrowser: FakeSetter(), schedule: { held = $0 })
-    model.advance(); model.advance(); model.advance()
+    model.advance()
     model.notNow()
     #expect(model.stage == .progress)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -165,7 +157,7 @@ func progressShowsTheWorkInItsActualOrder() throws {
         if let step = model.currentImportStep { steps.append(step) }
     }
     defer { model.onChange = nil }
-    model.advance(); model.advance(); model.advance()
+    model.advance()
     model.notNow()
     probe.layout()
     #expect(steps == ["Checking Arc files", "Importing workspace"])
@@ -234,7 +226,7 @@ func aReportRowAtTheCellsWrapPointTakesTheTwoLineHeight() throws {
     var wrapped = 0
     for extra in stride(from: CGFloat(0), through: 4, by: 0.5) {
         let fieldWidth = stringWidth + extra
-        let row = OnboardingRowView(id: "band", title: text, subtitle: "", dimmed: false, wraps: true)
+        let row = OnboardingRowView(id: "band", title: text, subtitle: "", wraps: true)
         let rowWidth = fieldWidth + 32
         row.frame = NSRect(x: 0, y: 0, width: rowWidth, height: row.height(forWidth: rowWidth))
         row.layoutSubtreeIfNeeded()
@@ -305,8 +297,7 @@ func theImportScreenListsTheFixturesSpacesAndWhatTheImporterCarries() throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     #expect(model.spaceRows.map { "\($0.title) · \($0.profileName) · \($0.pinnedCount)" }
             == ["Work · University · 6", "Personal · Default · 4", "Reading · Default · 11"])
-    model.advance()
-    model.advance()
+    #expect(model.stage == .whatToImport)
     #expect(model.importChoices == Set(OnboardingImportChoice.allCases))
     for choice in OnboardingImportChoice.allCases {
         model.setImportChoice(choice, enabled: false)
@@ -317,10 +308,6 @@ func theImportScreenListsTheFixturesSpacesAndWhatTheImporterCarries() throws {
     model.setImportChoice(.history, enabled: true)
     model.advance()
     #expect(model.stage == .defaultBrowser)
-    // The fixture says Arc is installed; the source screen counts its spaces.
-    #expect(model.arcInstalled)
-    #expect(model.arcSpaceCount == 3)
-    #expect(model.laterBrowsers == ["Dia", "Chrome", "Safari", "Firefox"])
 }
 
 @Test @MainActor
@@ -328,7 +315,7 @@ func aMalformedSidebarStopsBeforeTheDefaultBrowserStep() throws {
     let setter = FakeSetter()
     let (model, directory) = try onboardingTestModel(OnboardingFixtures.malformedSidebar, setter: setter)
     defer { try? FileManager.default.removeItem(at: directory) }
-    model.advance(); model.advance(); model.advance()
+    model.advance()
     let failed = OnboardingModel.Stage.importUnavailable("StorableSidebar.json: sidebar.containers has no container with spaces")
     #expect(model.stage == failed)
     #expect(model.dotIndex == 2)
@@ -350,33 +337,37 @@ func aMissingSidebarDirectoryStopsBeforeTheDefaultBrowserStep() throws {
                                 workspace: WorkspaceAdapter(windowID: "onboarding"), arcDirectory: directory,
                                 detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: setter,
                                 importBrowserData: { _, _, _ in [] }, workspaceChanged: { _ in })
-    model.advance(); model.advance()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     #expect(model.canImport)
     model.advance()
     #expect(model.stage == .checkingImport)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-    #expect(model.stage == .importUnavailable("StorableSidebar.json was not found."))
+    #expect(model.stage == .importUnavailable("StorableSidebar.json was not found. Open Arc once, then try importing again."))
     #expect(setter.calls == 0)
 }
 
 @Test @MainActor
 func arcNotInstalledIsReportedOnTheImportStep() throws {
     final class MissingArc: OnboardingSourceDetector {
-        func isArcInstalled() -> Bool { false }
+        var installed = false
+        func isArcInstalled() -> Bool { installed }
     }
+    let detector = MissingArc()
     let model = OnboardingModel(storePath: "", data: OnboardingFixtures.showcase,
-                                detector: MissingArc(), defaultBrowser: FakeSetter())
+                                detector: detector, defaultBrowser: FakeSetter())
     let controller = OnboardingWindowController(model: model)
     let probe = try #require(controller.checkProbe())
-    model.advance(); model.advance(); model.advance()
     #expect(probe.title == "Arc was not found on this Mac")
     #expect(model.dotIndex == 2)
     #expect(probe.buttonTitle("onboarding-start-fresh") == "Start Without Import")
+    detector.installed = true
+    #expect(probe.click("onboarding-next"))
+    #expect(model.stage == .whatToImport)
+    #expect(probe.buttonTitle("onboarding-back") == nil)
 }
 
 @Test @MainActor
-func goingBackChecksTheArcFilesAgainAndIgnoresAbandonedChecks() async throws {
+func restartingChecksTheArcFilesAgainAndIgnoresAbandonedChecks() async throws {
     let directory = try testTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let sidebar = directory.appendingPathComponent("StorableSidebar.json")
@@ -394,33 +385,31 @@ func goingBackChecksTheArcFilesAgainAndIgnoresAbandonedChecks() async throws {
         }
     }
 
-    model.advance(); model.advance()
+    #expect(!model.canImport)
     await drainChecks()
     model.advance()
     await drainChecks()
     try #require(model.stage == .defaultBrowser)
-    model.goBack()
+    model.restart()
+    await drainChecks()
     #expect(model.stage == .whatToImport)
     try FileManager.default.removeItem(at: sidebar)
     model.advance()
     #expect(model.stage == .checkingImport)
     await drainChecks()
-    #expect(model.stage == .importUnavailable("StorableSidebar.json was not found."))
+    #expect(model.stage == .importUnavailable("StorableSidebar.json was not found. Open Arc once, then try importing again."))
 
     model.advance()
-    model.goBack()
-    #expect(model.stage == .source)
+    model.restart()
     await drainChecks()
-    #expect(model.stage == .source)
-
-    model.advance(); model.advance()
-    model.goBack()
+    #expect(model.stage == .whatToImport)
+    model.restart()
     workspace.enqueue({
         try OnboardingFixtures.showcaseSidebar.write(to: sidebar, atomically: true, encoding: .utf8)
     }) { result in
         #expect((try? result.get()) != nil)
     }
-    model.advance(); model.advance()
+    model.restart()
     await drainChecks()
     model.advance()
     await drainChecks()
@@ -443,8 +432,6 @@ func earlierArcSpacesDefaultToImportingHistoryAndPasswords() async throws {
     let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
                                 detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
                                 importBrowserData: { _, _, _ in [] }, workspaceChanged: { _ in })
-    model.advance()
-    model.advance()
     await withCheckedContinuation { completion in
         workspace.enqueue({}) { _ in completion.resume() }
     }
@@ -479,8 +466,6 @@ func dataOnlyImportSkipsArcProfilesAbsentFromTheWorkspace() async throws {
             workspace.enqueue({}) { _ in completion.resume() }
         }
     }
-    model.advance()
-    model.advance()
     await drainChecks()
     try #require(model.canImport)
     model.setImportChoice(.workspace, enabled: false)
@@ -499,33 +484,25 @@ func dataOnlyImportSkipsArcProfilesAbsentFromTheWorkspace() async throws {
                                   text: "Profile 1: import the workspace first to bring this profile’s history and passwords.")])
 }
 
-/// Screen 8: the sidebar imports and the sibling file's error is a report field; the screen names
-/// the field, and Continue reaches the done screen with the counts.
 @Test @MainActor
-func aSiblingFileErrorLandsOnTheWarningScreen() throws {
+func anOptionalFileErrorAppearsOnlyInTheFinalReport() throws {
     let setter = FakeSetter()
     let (model, directory) = try onboardingTestModel(OnboardingFixtures.badKeyBindings, setter: setter)
     defer { try? FileManager.default.removeItem(at: directory) }
-    model.advance(); model.advance(); model.advance()
-    #expect(model.stage == .reviewPartialImport("StorableKeyBindings.json: unsupported key bindings version"))
     model.advance()
+    #expect(model.lines.isEmpty)
     #expect(model.stage == .defaultBrowser)
     model.setAsDefault()
     #expect(model.stage == .progress && setter.calls == 0)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-    guard case .siblingFile(let message) = model.stage else {
-        Issue.record("expected the sibling-file stage, got \(model.stage)")
-        return
-    }
-    #expect(message == "StorableKeyBindings.json: unsupported key bindings version")
+    #expect(model.stage == .done)
     #expect(model.summary?.spaces == 3)
     #expect(setter.calls == 1 && model.defaultBrowserCalls == 1)
     let controller = OnboardingWindowController(model: model)
     let probe = try #require(controller.checkProbe())
-    #expect(probe.buttonTitle("onboarding-continue") == "Keep What Came In")
+    #expect(probe.reportLines.first == "StorableKeyBindings.json: unsupported key bindings version")
+    #expect(probe.buttonTitle("onboarding-continue") == "Continue")
     #expect(probe.buttonTitle("onboarding-start-fresh") == nil)
-    model.continueAfterSiblingWarning()
-    #expect(model.stage == .done && setter.calls == 1)
 }
 
 @Test @MainActor
@@ -533,14 +510,14 @@ func theDefaultBrowserButtonActsOnceAfterTheImportSucceeds() throws {
     let setter = FakeSetter()
     let (model, directory) = try onboardingTestModel(setter: setter)
     defer { try? FileManager.default.removeItem(at: directory) }
-    model.advance(); model.advance(); model.advance()
+    model.advance()
     #expect(model.stage == .defaultBrowser)
     model.notNow()
     #expect(setter.calls == 0 && model.stage == .progress)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     #expect(setter.calls == 0 && model.stage == .done)
     model.restart()
-    model.advance(); model.advance(); model.advance()
+    model.advance()
     model.setAsDefault()
     #expect(setter.calls == 0 && model.stage == .progress)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -554,7 +531,7 @@ func aWorkspaceFailureDoesNotRequestTheDefaultBrowserChange() throws {
     let setter = FakeSetter()
     let model = OnboardingModel(storePath: directory.path, data: OnboardingFixtures.showcase,
                                 detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: setter)
-    model.advance(); model.advance(); model.advance()
+    model.advance()
     #expect(model.stage == .defaultBrowser)
     model.setAsDefault()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -565,18 +542,12 @@ func aWorkspaceFailureDoesNotRequestTheDefaultBrowserChange() throws {
     #expect(setter.calls == 0)
 }
 
-/// Screens 1–5 walk in the board's order, back works, and screen 5 runs the import itself on
-/// the next run-loop turn — no caller reaches into the model.
 @Test @MainActor
 func theFlowWalksTheBoardsScreensAndTheProgressScreenRunsTheImport() throws {
     let (model, directory) = try onboardingTestModel()
     defer { try? FileManager.default.removeItem(at: directory) }
-    #expect(model.stage == .welcome)
-    model.advance(); #expect(model.stage == .source)
-    model.advance(); #expect(model.stage == .whatToImport)
-    model.goBack(); #expect(model.stage == .source)
-    model.goBack(); #expect(model.stage == .welcome)
-    model.advance(); model.advance(); model.advance()
+    #expect(model.stage == .whatToImport)
+    model.advance()
     #expect(model.stage == .defaultBrowser)
     model.advance()
     #expect(model.stage == .progress)
@@ -619,4 +590,29 @@ private final class StubStore: CommandBarStore {
         CommandBarResult(rows: [], privateWindow: false)
     }
     func searchTerms(_ text: String) -> String { text }
+}
+
+@Test @MainActor
+func closingDuringImportKeepsTheReportUntilDismissal() throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var pending: (@MainActor () -> Void)?
+    let setter = FakeSetter()
+    let model = OnboardingModel(storePath: directory.appendingPathComponent("import.sqlite").path,
+                                data: OnboardingFixtures.showcase, detector: OnboardingFixtures.FixtureSourceDetector(),
+                                defaultBrowser: setter, schedule: { pending = $0 })
+    let controller = OnboardingWindowController(model: model)
+    let probe = try #require(controller.checkProbe())
+    var dismissed = false
+    controller.onDismiss = { dismissed = true }
+    #expect(probe.click("onboarding-next"))
+    #expect(probe.click("onboarding-set-default"))
+    let window = try #require(controller.window)
+    window.performClose(nil)
+    #expect(!dismissed && model.stage == .progress && controller.window === window)
+    let finish = try #require(pending)
+    finish()
+    #expect(probe.stage == .done && setter.calls == 1 && !dismissed)
+    window.performClose(nil)
+    #expect(dismissed && setter.calls == 1)
 }

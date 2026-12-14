@@ -1,0 +1,50 @@
+--- a/chrome/browser/profiles/profile_manager.h
++++ b/chrome/browser/profiles/profile_manager.h
+@@ -264,6 +264,7 @@
+   // If a profile with the given path is currently managed by this object and
+   // fully initialized, return a pointer to the corresponding Profile object;
+   // otherwise return null.
+   Profile* GetProfileByPath(const base::FilePath& path) const;
++  bool IsProfileTransitioning(const base::FilePath& path) const;
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+--- a/chrome/browser/profiles/profile_manager.cc
++++ b/chrome/browser/profiles/profile_manager.cc
+@@ -989,7 +989,16 @@
+   return path.DirName() == user_data_dir();
+ }
+ 
++bool (*g_ararat_forbid_profile_creation)(const base::FilePath&) = nullptr;
++
++bool ProfileManager::IsProfileTransitioning(const base::FilePath& path) const {
++  auto* info = GetProfileInfoByPath(path);
++  return profiles_pending_destruction_.contains(path) || (info && !info->GetCreatedProfile());
++}
++
+ bool ProfileManager::CanCreateProfileAtPath(const base::FilePath& path) const {
++  if (g_ararat_forbid_profile_creation && g_ararat_forbid_profile_creation(path))
++    return false;
+   if (!IsAllowedProfilePath(path)) {
+     LOG(ERROR) << "Cannot create profile at path " << path.AsUTF8Unsafe();
+     return false;
+--- a/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
++++ b/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
+@@ -169,13 +169,17 @@
+       FROM_HERE, base::BindOnce(std::move(callback), browser_window));
+ }
+ 
++bool (*g_ararat_forbid_profile_window)(const base::FilePath&) = nullptr;
++
+ BrowserWindowInterface::CreationStatus GetBrowserWindowCreationStatusForProfile(
+     Profile& profile) {
+   if (!g_browser_process || g_browser_process->IsShuttingDown()) {
+     return BrowserWindowInterface::CreationStatus::kErrorShuttingDown;
+   }
+ 
+-  if (!IncognitoModePrefs::CanOpenBrowser(&profile) ||
++  if ((g_ararat_forbid_profile_window &&
++       g_ararat_forbid_profile_window(profile.GetOriginalProfile()->GetPath())) ||
++      !IncognitoModePrefs::CanOpenBrowser(&profile) ||
+       !profile.AllowsBrowserWindows() ||
+       IsProfileDirectoryMarkedForDeletion(profile.GetPath())) {
+     return BrowserWindowInterface::CreationStatus::kErrorProfileUnsuitable;

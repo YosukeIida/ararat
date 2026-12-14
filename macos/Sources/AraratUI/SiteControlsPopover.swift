@@ -41,6 +41,12 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     /// U27w W4: the popover's last row opens Settings › Websites on this site's page.
     public var onAllSiteSettings: ((SiteState) -> Void)?
     public var onClose: (() -> Void)?
+    public var checkClosingChanged: ((Bool) -> Void)?
+    public var checkTrace: ((String) -> Void)?
+    public var onExtensionOpen: ((ExtensionActionItem) -> Void)?
+    public var onExtensionMenu: ((ExtensionActionItem) -> NSMenu?)?
+    private var pendingAction: ExtensionActionItem?
+    public var checkExtensionGrid: ExtensionActionsRow? { content?.extensionGrid }
 
     /// The window the certificate sheet attaches to (the host window, not the popover).
     public var hostWindow: (() -> NSWindow?)?
@@ -59,11 +65,20 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     }
 
     public var isShown: Bool { popover.isShown }
-    public var checkContentSize: NSSize { popover.contentSize }
+    public var checkContentSize: NSSize {
+        content?.layoutSubtreeIfNeeded()
+        return content?.bounds.size ?? .zero
+    }
 
-    public func present(relativeTo rect: NSRect, of view: NSView, model: SiteState) {
+    public func present(relativeTo rect: NSRect, of view: NSView, model: SiteState, extensions: [ExtensionActionItem]) {
         self.model = model
         let content = SiteControlsContent(model: model, includesFullPage: Self.includesFullPageCapture)
+        content.extensionGrid.onOpen = { [weak self] item, _ in
+            self?.pendingAction = item
+            self?.close()
+        }
+        content.extensionGrid.onMenu = { [weak self] item, _ in self?.onExtensionMenu?(item) }
+        content.updateExtensions(extensions)
         content.onCaptureRegion = { [weak self] in
             guard let self, let model = self.model else { return }
             self.close()
@@ -90,6 +105,7 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
         popover.contentViewController = controller
         popover.contentSize = content.preferredSize
         popover.show(relativeTo: rect, of: view, preferredEdge: .minY)
+        trace("show")
     }
 
     /// Keeps an open popover in step with a changed snapshot (a permission decision, a
@@ -101,14 +117,54 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
         popover.contentSize = content.preferredSize
     }
 
+    public func updateExtensions(_ items: [ExtensionActionItem]) {
+        guard popover.isShown, let content else { return }
+        content.updateExtensions(items)
+        popover.contentSize = content.preferredSize
+    }
+
     public func close() {
         guard popover.isShown else { return }
+        trace("performClose")
         popover.performClose(nil)
     }
 
+    static func eventTrace(_ event: NSEvent?) -> String {
+        guard let event else { return "event=nil" }
+        return "event=\(event.type.rawValue) eventWindow=\(event.windowNumber) eventTime=\(event.timestamp)"
+    }
+
+    private func trace(_ action: String, reason: String? = nil) {
+        guard let checkTrace else { return }
+        let time = ProcessInfo.processInfo.systemUptime
+        let last = Self.eventTrace(NSApp.currentEvent)
+        let key = NSApp.keyWindow.map { String($0.windowNumber) } ?? "nil"
+        let host = hostWindow?().map { String($0.windowNumber) } ?? "nil"
+        let panel = content?.window.map { String($0.windowNumber) } ?? "nil"
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+        checkTrace("popover=\(action) t=\(time) shown=\(isShown) reason=\(reason ?? "nil") "
+                   + "keyWindow=\(key) hostWindow=\(host) popoverWindow=\(panel) front=\(front) \(last)")
+    }
+
+    public func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        trace("popoverShouldClose")
+        return true
+    }
+
+    public func popoverWillClose(_ notification: Notification) {
+        checkClosingChanged?(true)
+        trace("popoverWillClose", reason: notification.userInfo?[NSPopover.closeReasonUserInfoKey] as? String)
+    }
+
     public func popoverDidClose(_ notification: Notification) {
+        trace("popoverDidClose", reason: notification.userInfo?[NSPopover.closeReasonUserInfoKey] as? String)
+        checkClosingChanged?(false)
         content = nil
         onClose?()
+        if let item = pendingAction {
+            pendingAction = nil
+            onExtensionOpen?(item)
+        }
     }
 
     // MARK: Certificate panel
@@ -170,11 +226,13 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     public var checkFooterEnabled: Bool { content?.footerEnabled ?? false }
     public var checkFooterFrame: NSRect { content?.footerFrame ?? .zero }
     public var checkActionFrames: [NSRect] { content?.actionFrames ?? [] }
-    public var checkPadding: CGFloat { SiteControlsContent.padding }
-    public var checkGap: CGFloat { SiteControlsContent.gap }
+    public var checkSectionFrames: [NSRect] { content?.sectionFrames ?? [] }
 
     public func checkChoosePermission(row: Int, item: Int) -> Bool {
-        content?.checkChoosePermission(row: row, item: item) ?? false
+        trace("chooseBegin item=\(item)")
+        let accepted = content?.checkChoosePermission(row: row, item: item) ?? false
+        trace("chooseEnd item=\(item) accepted=\(accepted)")
+        return accepted
     }
 
     public func checkClickFooter() -> Bool {
@@ -219,6 +277,9 @@ final class SiteControlsContent: NSView {
     var onCertificate: (() -> Void)?
 
     private let stack = NSStackView()
+    let extensionGrid = ExtensionActionsRow()
+    private let extensionScroll = NSScrollView()
+    private lazy var extensionHeight = extensionScroll.heightAnchor.constraint(equalToConstant: 0)
     private let includesFullPage: Bool
     private var model: SiteState
     private var actions: [SiteControlActionButton] = []
@@ -230,6 +291,7 @@ final class SiteControlsContent: NSView {
     private var permissionPopups: [NSPopUpButton] = []
 
     var actionTitles: [String] { actions.compactMap { $0.accessibilityLabel() } }
+    var sectionFrames: [NSRect] { stack.arrangedSubviews.map { convert($0.bounds, from: $0) } }
     var actionFrames: [NSRect] { actions.map { convert($0.bounds, from: $0) }.sorted { $0.minX < $1.minX } }
     var actionTooltips: [String?] { actions.map(\.toolTip) }
     var footerTitle: String { pill.title }
@@ -269,6 +331,14 @@ final class SiteControlsContent: NSView {
         wantsLayer = true
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
+        extensionGrid.siteGrid = true
+        extensionScroll.drawsBackground = false
+        extensionScroll.hasVerticalScroller = true
+        extensionScroll.scrollerStyle = .overlay
+        extensionScroll.autohidesScrollers = true
+        extensionScroll.documentView = extensionGrid
+        extensionScroll.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
+        extensionHeight.isActive = true
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = Self.gap
@@ -282,10 +352,13 @@ final class SiteControlsContent: NSView {
         pill.target = self
         pill.action = #selector(openCertificate)
         pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pill.cell?.lineBreakMode = .byTruncatingTail
         footer.addSubview(pill)
         allSiteSettings.target = self
         allSiteSettings.action = #selector(openAllSiteSettings)
         allSiteSettings.translatesAutoresizingMaskIntoConstraints = false
+        allSiteSettings.setContentCompressionResistancePriority(.required, for: .horizontal)
         footer.addSubview(allSiteSettings)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.padding),
@@ -306,7 +379,8 @@ final class SiteControlsContent: NSView {
             allSiteSettings.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -Self.padding),
             allSiteSettings.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             allSiteSettings.heightAnchor.constraint(equalToConstant: Self.linkHeight),
-            allSiteSettings.leadingAnchor.constraint(greaterThanOrEqualTo: pill.trailingAnchor, constant: 8),
+            allSiteSettings.leadingAnchor.constraint(greaterThanOrEqualTo: pill.trailingAnchor,
+                constant: 8 + pill.alignmentRectInsets.right + allSiteSettings.alignmentRectInsets.left),
         ])
         build()
         updateColors()
@@ -336,6 +410,29 @@ final class SiteControlsContent: NSView {
         permissionPopups.removeAll()
     }
 
+    func updateExtensions(_ items: [ExtensionActionItem]) {
+        let wasEmpty = extensionGrid.items.isEmpty
+        extensionGrid.update(items: items)
+        let height = extensionGrid.requiredHeight
+        extensionGrid.setFrameSize(NSSize(width: Self.width - Self.padding * 2, height: height))
+        extensionHeight.constant = min(height, 4 * 40 + 3 * 8)
+        if wasEmpty != items.isEmpty && !model.isInternal { build() }
+    }
+
+    private func section(_ title: String) -> NSStackView {
+        let section = NSStackView()
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = 8
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 11, weight: .medium)
+        heading.textColor = .secondaryLabelColor
+        section.addArrangedSubview(heading)
+        section.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
+        stack.addArrangedSubview(section)
+        return section
+    }
+
     private func build() {
         clearStack()
         // P4: the action row is one row of icon buttons; the names live in their tooltips and
@@ -352,19 +449,19 @@ final class SiteControlsContent: NSView {
         stack.addArrangedSubview(actionsRow)
 
         if !model.permissions.isEmpty {
-            let permissionStack = NSStackView()
-            permissionStack.orientation = .vertical
-            permissionStack.alignment = .leading
-            permissionStack.spacing = 8
-            let heading = NSTextField(labelWithString: "Permissions for \(shortOrigin)")
-            heading.font = .systemFont(ofSize: 11, weight: .medium)
-            heading.textColor = .secondaryLabelColor
-            permissionStack.addArrangedSubview(heading)
+            let permissionStack = section("Permissions for \(shortOrigin)")
             for (index, row) in model.permissions.enumerated() {
                 permissionStack.addArrangedSubview(permissionRow(row, index: index))
             }
-            permissionStack.widthAnchor.constraint(equalToConstant: Self.width - Self.padding * 2).isActive = true
-            stack.addArrangedSubview(permissionStack)
+        }
+
+        if model.isInternal {
+            let label = NSTextField(wrappingLabelWithString: "Extensions cannot run on Ararat pages.")
+            label.font = .systemFont(ofSize: 12)
+            label.preferredMaxLayoutWidth = Self.width - Self.padding * 2
+            section("Extensions").addArrangedSubview(label)
+        } else if !extensionGrid.items.isEmpty {
+            section("Extensions").addArrangedSubview(extensionScroll)
         }
 
         // The footer's pill is the page's own verdict; the button opens the certificate panel
@@ -674,8 +771,10 @@ final class SiteControlPillButton: NSButton {
         case .bad: .systemRed
         }
         contentTintColor = tint
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: tint,
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: tint, .paragraphStyle: paragraph,
         ])
         updateFill()
         toolTip = model.canShowCertificate ? "Show certificate" : "No certificate for this page"

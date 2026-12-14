@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use ararat_core::import::arc_sidebar;
-use ararat_core::model::{Kind, LittleWindowFrame, LittleWindowHotKey, Op, Record, Workspace};
+use ararat_core::model::{Kind, LittleWindowFrame, LittleWindowHotKey, Op, Profile, ProfileId, Record, Workspace};
 use ararat_core::storage::Store;
 use rusqlite::Connection;
 
@@ -25,20 +25,20 @@ fn initial_global_shortcut_is_independent_and_preview_can_opt_in() {
     let stable = fresh_db("stable-shortcut");
     let preview = fresh_db("preview-shortcut");
     let shortcut = Some(LittleWindowHotKey::default_shortcut());
-    let (_, stable_workspace) = Store::open(&stable).unwrap();
+    let (_, stable_workspace) = Store::open_browser(&stable, true).unwrap();
     assert_eq!(stable_workspace.little_window_device.hot_key, shortcut);
 
-    let (store, workspace) = Store::open_with_global_shortcut(&preview, false).unwrap();
+    let (store, workspace) = Store::open_browser(&preview, false).unwrap();
     assert!(workspace.little_window_device.hot_key.is_none());
     drop(store);
 
-    let (store, mut workspace) = Store::open_with_global_shortcut(&preview, false).unwrap();
+    let (store, mut workspace) = Store::open_browser(&preview, false).unwrap();
     assert!(workspace.little_window_device.hot_key.is_none());
     store.write(workspace.set_little_window_hot_key(shortcut.clone()));
     store.flush().unwrap();
     drop(store);
 
-    let (_, workspace) = Store::open_with_global_shortcut(&preview, false).unwrap();
+    let (_, workspace) = Store::open_browser(&preview, false).unwrap();
     assert_eq!(workspace.little_window_device.hot_key, shortcut);
 }
 
@@ -46,9 +46,9 @@ fn imported() -> Workspace {
     arc_sidebar(FIXTURE, None, None, None, None, None).unwrap().0
 }
 
-fn count(path: &PathBuf) -> i64 {
+fn item_count(path: &PathBuf) -> i64 {
     let conn = Connection::open(path).unwrap();
-    conn.query_row("SELECT count(*) FROM records", [], |r| r.get(0)).unwrap()
+    conn.query_row("SELECT count(*) FROM records WHERE kind = 'item'", [], |r| r.get(0)).unwrap()
 }
 
 fn wait_until(message: &str, mut condition: impl FnMut() -> bool) {
@@ -87,7 +87,8 @@ fn reopening_restores_the_imported_workspace() {
     let ws = imported();
     {
         let (store, empty) = Store::open(&path).unwrap();
-        assert_eq!(empty, Workspace::default());
+        assert_eq!(empty.profile_directories(), ["Default"]);
+        assert!(empty.spaces.is_empty() && empty.items.is_empty());
         store.write(ws.to_ops());
         store.flush().unwrap();
     }
@@ -124,8 +125,8 @@ fn writes_commit_in_the_background_without_a_flush() {
     let path = fresh_db("window");
     let (store, _) = Store::open(&path).unwrap();
     store.write(imported().to_ops());
-    assert_eq!(count(&path), 0);
-    wait_until("background commit did not write any records", || count(&path) > 0);
+    assert_eq!(item_count(&path), 0);
+    wait_until("background commit did not write any items", || item_count(&path) > 0);
 }
 
 #[test]
@@ -135,7 +136,7 @@ fn steady_writes_do_not_postpone_the_commit_forever() {
     let ops = imported().to_ops();
     wait_until("background commit did not write any records during steady writes", || {
         store.write(ops.clone());
-        count(&path) > 0
+        item_count(&path) > 0
     });
 }
 
@@ -147,11 +148,11 @@ fn a_failed_commit_is_retried_without_a_flush() {
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     store.write(imported().to_ops());
     wait_until("blocked background commit did not report an error", || store.last_error().is_some());
-    assert_eq!(count(&path), 0);
+    assert_eq!(item_count(&path), 0);
 
     blocker.execute_batch("ROLLBACK").unwrap();
     wait_until("background retry did not write records and clear the error", || {
-        count(&path) > 0 && store.last_error().is_none()
+        item_count(&path) > 0 && store.last_error().is_none()
     });
 }
 
@@ -182,7 +183,8 @@ fn rows_of_unknown_kinds_survive() {
         .execute("INSERT INTO records (kind, id, body) VALUES ('from-the-future', 'x', '{}')", [])
         .unwrap();
     let (store, ws) = Store::open(&path).unwrap();
-    assert_eq!(ws, Workspace::default());
+    assert_eq!(ws.profile_directories(), ["Default"]);
+    assert_eq!(ws.to_ops().len(), 1);
     store.write(imported().to_ops());
     store.flush().unwrap();
     let conn = Connection::open(&path).unwrap();
@@ -190,6 +192,77 @@ fn rows_of_unknown_kinds_survive() {
         .query_row("SELECT count(*) FROM records WHERE kind = 'from-the-future'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(kept, 1);
+}
+
+#[test]
+fn version_two_registers_existing_profiles_once_and_preserves_display_names() {
+    let path = fresh_db("profile-registry-upgrade");
+    let (db, _) = Store::open(&path).unwrap();
+    let mut ws = imported();
+    ws.rename_profile("Profile 1".into(), "Work").unwrap();
+    db.write_confirmed(ws.to_ops()).unwrap();
+    drop(db);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("DELETE FROM records WHERE kind='profile_name' AND id='Default';
+        INSERT INTO records VALUES('archive_after','{\"Named\":\"Space-free\"}','\"Days7\"');
+        PRAGMA user_version = 2").unwrap();
+    let (db, ws) = Store::open(&path).unwrap();
+    assert_eq!(ws.profile_directories(), ["Default", "Profile 1", "Space-free"]);
+    assert_eq!(ws.profile_display_name("Profile 1"), "Work");
+    drop(db);
+    let before: i64 = conn.query_row("SELECT count(*) FROM journal", [], |r| r.get(0)).unwrap();
+    let (_, reopened) = Store::open(&path).unwrap();
+    assert_eq!(ws, reopened);
+    assert_eq!(conn.query_row("SELECT count(*) FROM journal", [], |r| r.get::<_, i64>(0)).unwrap(), before);
+}
+
+#[test]
+fn version_three_assigns_known_owners_and_lists_ambiguous_archives_for_preview() {
+    let path = fresh_db("logical-profile-upgrade");
+    let (store, _) = Store::open(&path).unwrap();
+    let mut workspace = imported();
+    store.write_confirmed(workspace.to_ops()).unwrap();
+    let mut reassigned = workspace.spaces.iter().find(|space| space.id == "space-work").unwrap().clone();
+    reassigned.profile = Profile::Named("Profile 1".into());
+    store.write_confirmed(vec![Op::Put(Record::Space(reassigned))]).unwrap();
+    workspace.delete_space("space-work").unwrap();
+    let mut unknown = workspace.items["tab-spec"].clone();
+    unknown.id = "ambiguous".into();
+    unknown.archive = None;
+    unknown.membership.parent = Some("pin-work".into());
+    workspace.items.insert(unknown.id.clone(), unknown);
+    store.write_confirmed(workspace.to_ops()).unwrap();
+    store.write_confirmed(vec![Op::Delete(Kind::Space, "space-work".into())]).unwrap();
+    drop(store);
+
+    let conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", 3).unwrap();
+    let (_, upgraded) = Store::open(&path).unwrap();
+    let owner = upgraded.logical_profile_id("Default").unwrap();
+    let survivor = upgraded.logical_profile_id("Profile 1").unwrap();
+    assert_ne!(owner, survivor);
+    assert_eq!(upgraded.items["tab-spec"].profile_id, Some(owner));
+    assert_eq!(upgraded.items["pin-home"].profile_id, Some(survivor));
+    assert_eq!(upgraded.items["ambiguous"].profile_id, None);
+    assert_eq!(upgraded.unresolved_profile_items(), ["ambiguous"]);
+    assert!(upgraded.archive_visible_in("ambiguous", Some(&Profile::Named("Profile 1".into()))));
+    assert_eq!(Store::open(&path).unwrap().1, upgraded);
+}
+
+#[test]
+fn a_logical_profile_binding_is_unique_in_both_directions_even_with_two_writers() {
+    let path = fresh_db("profile-binding-uniqueness");
+    let (first, workspace) = Store::open(&path).unwrap();
+    let (second, _) = Store::open(&path).unwrap();
+    let id = ProfileId([1; 16]);
+    first.write_confirmed(vec![workspace.bind_profile("Default", id).unwrap()]).unwrap();
+    let bind = |directory: &str, profile_id| Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id });
+    assert!(second.write_confirmed(vec![bind("Default", ProfileId([2; 16]))]).is_err());
+    assert!(second.write_confirmed(vec![bind("Other", id)]).is_err());
+    let (_, reopened) = Store::open(&path).unwrap();
+    assert_eq!(reopened.logical_profile_id("Default"), Some(id));
+    assert_eq!(reopened.bound_directory(id), Some("Default"));
+    assert_eq!(reopened.logical_profile_id("Other"), None);
 }
 
 const CRASH_DB: &str = "ARARAT_CRASH_DB";
@@ -255,7 +328,7 @@ fn kills_during_a_stream_of_commits_leave_journal_and_records_agreeing() {
         child.kill().unwrap();
         child.wait().unwrap();
         Store::open(&path).unwrap();
-        assert!(count(&path) > 0);
+        assert!(item_count(&path) > 0);
         assert_journal_matches_records(&path);
     }
 }
