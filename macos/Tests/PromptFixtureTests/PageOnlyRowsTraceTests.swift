@@ -65,10 +65,38 @@ func extensionPopupWaitsForStoredMetadataBeforeNavigating() throws {
     #expect(runtime.navigateExtensionPopup(target, rows: rows))
     #expect(runtime.quitBefore == rows)
     #expect(popup.navigations == ["current"])
-    let changed = try stored(tab.title.replacingOccurrences(of: "[1]", with: "[1,2]"))
-    #expect(!pageOnlyRowsUnchanged(runtime.quitBefore, changed))
+    tab.title = tab.title.replacingOccurrences(of: "[1]", with: "[1,2]")
+    let changed = try stored(tab.title)
+    #expect(extensionPopupRowsMatchBeforeSave(runtime.quitBefore, rows, probe: tab.itemId))
+    #expect(!runtime.setPageOnlyBaseline(rows))
+    #expect(runtime.quitBefore == rows)
+    #expect(extensionPopupRowsMatchBeforeSave(runtime.quitBefore, changed, probe: tab.itemId))
+    #expect(runtime.setPageOnlyBaseline(changed))
+    #expect(pageOnlyRowsUnchanged(runtime.quitBefore, changed))
+    #expect(!pageOnlyRowsUnchanged(runtime.quitBefore, rows))
     #expect(!pageOnlyRowsUnchanged(runtime.quitBefore, nil))
     #expect(pageOnlyTraceDiff(rows, nil).first?["kind"] as? String == "missing")
+}
+
+@Test func extensionPopupAllowsOnlyTheProbeTitleToChangeBeforeSave() {
+    let old = #"{"kind":{"Tab":{"saved_title":"Old","url":"a","pinned":true},"extra":1}}"#
+    let new = old.replacingOccurrences(of: "Old", with: "New")
+    let before = [["item", "probe", old], ["item", "other", old]]
+    let after = [["item", "probe", new], before[1]]
+    #expect(extensionPopupRowsMatchBeforeSave(before, after, probe: "probe"))
+    #expect(!extensionPopupRowsMatchBeforeSave(before, after, probe: "other"))
+    #expect(!extensionPopupRowsMatchBeforeSave(before, [after[0], ["item", "other", new]], probe: "probe"))
+    #expect(!extensionPopupRowsMatchBeforeSave(before, [after[0]], probe: "probe"))
+    for body in [
+        new.replacingOccurrences(of: "true", with: "false"),
+        new.replacingOccurrences(of: "extra", with: "another"),
+        new.replacingOccurrences(of: "\"a\"", with: "\"b\""),
+        new.replacingOccurrences(of: "saved_title", with: "title"),
+        "invalid"
+    ] {
+        #expect(!extensionPopupRowsMatchBeforeSave(before, [["item", "probe", body], before[1]], probe: "probe"))
+    }
+    #expect(!pageOnlyRowsUnchanged(after, before))
 }
 
 @Test @MainActor

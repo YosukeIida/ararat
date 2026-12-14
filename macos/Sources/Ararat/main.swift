@@ -365,6 +365,25 @@ func pageOnlyRowsUnchanged(_ before: [[String]]?, _ after: [[String]]?) -> Bool 
   return stable(before) == stable(after)
 }
 
+func extensionPopupRowsMatchBeforeSave(_ before: [[String]]?, _ after: [[String]], probe: String?) -> Bool {
+  guard let before, let probe, before.count == after.count else { return false }
+  func withoutTitle(_ body: String) -> Data? {
+    guard var record = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any],
+          var kind = record["kind"] as? [String: Any], var tab = kind["Tab"] as? [String: Any],
+          tab.removeValue(forKey: "saved_title") is String else { return nil }
+    kind["Tab"] = tab
+    record["kind"] = kind
+    return try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys)
+  }
+  return zip(before, after).allSatisfy { old, new in
+    guard old.count == 3, new.count == 3 else { return false }
+    if old == new { return true }
+    guard old[0] == "item", old[1] == probe, new[0] == "item", new[1] == probe,
+          let original = withoutTitle(old[2]) else { return false }
+    return original == withoutTitle(new[2])
+  }
+}
+
 func pageOnlyTraceRows(_ rows: [[String]]?) -> [[String: String]]? {
   rows?.filter { $0.count == 3 && $0[0] != "window" && $0[0] != "last_selected" }.map { row in
     var result = ["kind": row[0], "id": row[1]]
@@ -10049,10 +10068,17 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       browserCheckPhase = 62
     } else if browserCheckPhase == 62, let popup = popups.first?.host, CheckWindowWait.keyWindowReady(popup.window().isKeyWindow),
               let page = (popup.tabs() as? [any ARTabAPI])?.first, page.title == "Ararat save check", !page.isLoading {
-      traceExtensionPopup("before-save", rows: captureCheckRows())
       guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popup.window().windowNumber,
           context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1) else { return }
+      let rows = captureCheckRows()
+      guard let rows, extensionPopupRowsMatchBeforeSave(quitBefore, rows, probe: browserCheckSeedID) else {
+        traceExtensionPopup("before-save", rows: rows, failedPopup: popup)
+        finishBrowserCheck(ok: false, values: ["page_only_menu_rows": false])
+        return
+      }
+      traceExtensionPopup("before-save", rows: rows)
+      guard setPageOnlyBaseline(rows) else { return }
       NSApp.sendEvent(event)
       browserCheckPhase = 63
     } else if browserCheckPhase == 63, let popup = popups.first?.host, popup.checkPageOnlySaveCount() == 1,

@@ -724,17 +724,23 @@ Run `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '^page-only-extension-p
 Phase 61 waits for the regular probe tab's JSON title to report
 `hash="#popup"` and `popupResult.type="popup"` with no error.
 It records the baseline at `before` once every regular tab has navigated, finished loading and
-matches its stored URL and nonempty title. The check then navigates the popup
-and sends ⌘S. Verify `page_only_save`, `app_popup` and `rows_unchanged` are true
+matches its stored URL and nonempty title. The check then navigates the popup.
+
+In phase 62, the popup must be key and its page must finish loading.
+When focus moves, `probe.js` updates the regular probe tab's JSON title.
+Only that item's `kind.Tab.saved_title` may change between `before` and
+`before-save`. Any other change fails the check before ⌘S.
+Once every regular tab matches its stored metadata again, the check records
+a new baseline and sends ⌘S. Verify `page_only_save`, `app_popup` and `rows_unchanged` are true
 in `page-only-extension-popup.out`.
 
 In `page-only-extension-popup.err`, look for `ararat-trace: page-only-extension-popup`.
 At `wait-baseline`, check `report_ready` and the regular tabs' `stored_matches_live` flags.
-Focus changes can update the report again. A later change to `saved_title` still fails the comparison.
-Compare `before-save`, `after` and `after-cancel` against the same baseline.
-`read=false` means the snapshot was unavailable. For a successful read,
-`diff` lists changed fields, including changes to `window` and `last_selected`
-that the verdict ignores. A failed comparison also records `popup_key`,
+Each `before-save` trace shows the diff from `before`, including while the check
+waits for metadata. Phases 63 and 64 compare `after` and `after-cancel` with
+the last successful `before-save`. Both compare the full title and ignore
+only `window` and `last_selected` rows, which still appear in `diff`.
+`read=false` means the snapshot was unavailable. A failed comparison also records `popup_key`,
 `active` and `frontmost_bundle_id`.
 
 ## Two extension actions below the URL field
