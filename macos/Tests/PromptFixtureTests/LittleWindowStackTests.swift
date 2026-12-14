@@ -22,6 +22,7 @@ private func sample(_ time: TimeInterval, _ numbers: [Int] = [676, 674, 667],
     #expect(result?["front_to_back"] as? [Int] == [676, 674, 667])
     #expect(result?["matched_uptime"] as? Double == 12)
     #expect(result?["elapsed"] as? Double == 2)
+    #expect(result?["other_windows"] == nil)
     #expect(check.observeStack(sample(20), stage: "external_after_key") == true)
     #expect(JSONSerialization.isValidJSONObject(check.details))
 }
@@ -36,6 +37,9 @@ private func sample(_ time: TimeInterval, _ numbers: [Int] = [676, 674, 667],
         #expect(check.observeStack(last, stage: stage) == false)
         let result = check.details[stage] as? [String: Any]
         #expect(result?["timed_out"] as? Bool == true)
+        #expect(result?["frontmost_bundle_id"] != nil)
+        #expect(result?["other_windows"] != nil)
+        #expect(JSONSerialization.isValidJSONObject(check.details))
         #expect(result?["matched_uptime"] == nil)
         #expect(result?["key"] as? Bool == last.key)
     }

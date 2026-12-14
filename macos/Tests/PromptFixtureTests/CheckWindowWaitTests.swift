@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Ararat
 
@@ -63,4 +64,29 @@ import Testing
     #expect(!noWindow.isOnScreen)
     #expect(noWindow.owner == "Editor")
     #expect(noWindow.title == nil)
+}
+
+@Test func timeoutReportsOnlyOtherOwnersAndLayersInScreenOrder() throws {
+    let context = CheckWindowWait.timeoutContext(bundleID: "example.editor", windows: [
+        ["kCGWindowOwnerPID": NSNumber(value: 8), "kCGWindowOwnerName": "Editor",
+         "kCGWindowLayer": 3, "kCGWindowName": "Private", "kCGWindowNumber": 12],
+        ["kCGWindowOwnerPID": Int32(7), "kCGWindowOwnerName": "Ararat"],
+        ["kCGWindowOwnerName": "Unknown"],
+        ["kCGWindowOwnerPID": Int32(8), "kCGWindowLayer": 0],
+        ["kCGWindowOwnerPID": Int32(9), "kCGWindowOwnerName": "Other"]
+    ], ownPID: 7)
+    let data = try JSONSerialization.data(withJSONObject: context)
+    let json = try JSONSerialization.jsonObject(with: data) as? NSDictionary
+    let expected: [String: Any] = ["frontmost_bundle_id": "example.editor", "other_windows": [
+        ["owner": "Editor", "layer": 3], ["owner": NSNull(), "layer": 0], ["owner": "Other", "layer": NSNull()]
+    ] as [[String: Any]]]
+    #expect(json == expected as NSDictionary)
+}
+
+@Test func unavailableWindowListDiffersFromEmptyList() {
+    let missing = CheckWindowWait.timeoutContext(bundleID: nil, windows: nil, ownPID: 7)
+    #expect(missing["frontmost_bundle_id"] is NSNull)
+    #expect(missing["other_windows"] is NSNull)
+    let empty = CheckWindowWait.timeoutContext(bundleID: nil, windows: [], ownPID: 7)
+    #expect((empty["other_windows"] as? NSArray)?.count == 0)
 }
