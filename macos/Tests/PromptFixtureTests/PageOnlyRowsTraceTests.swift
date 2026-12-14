@@ -23,7 +23,7 @@ import Testing
 }
 
 @Test @MainActor
-func extensionPopupWaitsForStoredMetadataBeforeNavigating() {
+func extensionPopupWaitsForStoredMetadataBeforeNavigating() throws {
     class_addProtocol(PageOnlyBaselineHost.self, objc_getProtocol("ARWindowHostAPI")!)
     class_addProtocol(PageOnlyBaselineTab.self, objc_getProtocol("ARTabAPI")!)
     let runtime = Runtime(), host = PageOnlyBaselineHost(), popup = PageOnlyBaselineHost()
@@ -32,8 +32,29 @@ func extensionPopupWaitsForStoredMetadataBeforeNavigating() {
     host.entries = [tab]
     runtime.host = (host as! any ARWindowHostAPI)
     let target = popup as! any ARWindowHostAPI
-    let stale = [["item", "t", #"{"kind":{"Tab":{"url":"https://example.test/new","saved_title":"Old"}}}"#]]
-    let rows = [["item", "t", #"{"kind":{"Tab":{"url":"https://example.test/new","saved_title":"New"}}}"#]]
+    runtime.browserCheckSeedID = tab.itemId
+    func stored(_ title: String) throws -> [[String]] {
+        let record = ["kind": ["Tab": ["url": tab.url, "saved_title": title]]]
+        let data = try JSONSerialization.data(withJSONObject: record, options: .sortedKeys)
+        return [["item", "t", String(decoding: data, as: UTF8.self)]]
+    }
+    let pending = ##"{"hash":"#popup","popupResult":null,"probeError":null}"##
+    for title in [
+        "Probe", ##"{"hash":"#popup"}"##, pending,
+        ##"{"hash":"","popupResult":{"type":"popup"}}"##,
+        ##"{"hash":"#popup","popupResult":{"type":"normal"}}"##,
+        ##"{"hash":"#popup","popupResult":{"type":"popup"},"probeError":"failed"}"##
+    ] {
+        tab.title = title
+        let matching = try stored(title)
+        #expect(!runtime.navigateExtensionPopup(target, rows: matching))
+    }
+    tab.title = ##"{"hash":"#popup","popupResult":{"type":"popup"},"probeError":null,"focusEvents":[1]}"##
+    let stale = try stored(pending)
+    let rows = try stored(tab.title)
+    runtime.browserCheckSeedID = "other"
+    #expect(!runtime.navigateExtensionPopup(target, rows: rows))
+    runtime.browserCheckSeedID = tab.itemId
     #expect(!runtime.navigateExtensionPopup(target, rows: nil))
     #expect(!runtime.navigateExtensionPopup(target, rows: stale))
     tab.navigationCount = 0
@@ -44,6 +65,8 @@ func extensionPopupWaitsForStoredMetadataBeforeNavigating() {
     #expect(runtime.navigateExtensionPopup(target, rows: rows))
     #expect(runtime.quitBefore == rows)
     #expect(popup.navigations == ["current"])
+    let changed = try stored(tab.title.replacingOccurrences(of: "[1]", with: "[1,2]"))
+    #expect(!pageOnlyRowsUnchanged(runtime.quitBefore, changed))
     #expect(!pageOnlyRowsUnchanged(runtime.quitBefore, nil))
     #expect(pageOnlyTraceDiff(rows, nil).first?["kind"] as? String == "missing")
 }

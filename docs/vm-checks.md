@@ -721,13 +721,16 @@ and `drop_duration` checks the configured duration only.
 ## Save Page in an extension popup
 
 Run `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '^page-only-extension-popup$' matrix`.
-Phase 61 waits until every regular tab has navigated, finished loading and
+Phase 61 waits for the regular probe tab's JSON title to report
+`hash="#popup"` and `popupResult.type="popup"` with no error.
+It records the baseline at `before` once every regular tab has navigated, finished loading and
 matches its stored URL and nonempty title. The check then navigates the popup
 and sends ⌘S. Verify `page_only_save`, `app_popup` and `rows_unchanged` are true
 in `page-only-extension-popup.out`.
 
 In `page-only-extension-popup.err`, look for `ararat-trace: page-only-extension-popup`.
-At `wait-baseline`, inspect the regular tabs' `stored_matches_live` flags.
+At `wait-baseline`, check `report_ready` and the regular tabs' `stored_matches_live` flags.
+Focus changes can update the report again. A later change to `saved_title` still fails the comparison.
 Compare `before-save`, `after` and `after-cancel` against the same baseline.
 `read=false` means the snapshot was unavailable. For a successful read,
 `diff` lists changed fields, including changes to `window` and `last_selected`

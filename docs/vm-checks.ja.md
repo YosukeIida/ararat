@@ -407,12 +407,14 @@ macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
 ## 拡張機能のポップアップでページを保存する
 
 `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '^page-only-extension-popup$' matrix` を実行する．
-フェーズ61では，すべての通常タブが遷移と読み込みを終え，URLと空でないタイトルが保存内容と一致するまで待つ．
+フェーズ61では，通常タブのタイトルにある JSON が `hash="#popup"` と `popupResult.type="popup"` を示し，エラーがないことを確認する．
+すべての通常タブが遷移と読み込みを終え，URLと空でないタイトルが保存内容と一致した時点で，比較の基準を記録する（`before`）．
 その後，ポップアップを保存用のページに遷移させ，⌘Sを送る．
 `page-only-extension-popup.out` で `page_only_save`，`app_popup`，`rows_unchanged` がすべて真であることを確認する．
 
 `page-only-extension-popup.err` で `ararat-trace: page-only-extension-popup` を探す．
-`wait-baseline` では通常タブの `stored_matches_live` を確認する．
+`wait-baseline` では，作成結果が届いたかを示す `report_ready` と通常タブの `stored_matches_live` を確認する．
+フォーカスの移動で報告が更新されることがある．基準を記録した後に `saved_title` が変わると比較に失敗する．
 `before-save`，`after`，`after-cancel` はいずれも遷移前の保存行と比較する．
 `read=false` は保存行の取得失敗を示す．取得に成功した場合，`diff` には判定から除く `window` と `last_selected` も含めて変更したフィールドが出る．
 比較に失敗すると，`popup_key`，`active`，`frontmost_bundle_id` も記録する．

@@ -9973,9 +9973,20 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     return defaults <= 2 && named <= 1 && multipleClosePagesValid(pages, defaultCount: defaults, namedCount: named)
   }
 
+  func extensionPopupReportReady() -> Bool {
+    guard let seed = browserCheckSeedID,
+          let probe = (host?.tabs() as? [any ARTabAPI])?.first(where: { $0.itemId == seed }),
+          let report = (try? JSONSerialization.jsonObject(with: Data(probe.title.utf8))) as? [String: Any],
+          report["hash"] as? String == "#popup",
+          report["probeError"] == nil || report["probeError"] is NSNull,
+          let result = report["popupResult"] as? [String: Any] else { return false }
+    return result["type"] as? String == "popup"
+  }
+
   func navigateExtensionPopup(_ popup: any ARWindowHostAPI, rows: [[String]]?) -> Bool {
-    guard let rows, setPageOnlyBaseline(rows) else {
-      traceExtensionPopup("wait-baseline", rows: rows)
+    let ready = extensionPopupReportReady()
+    guard ready, let rows, setPageOnlyBaseline(rows) else {
+      traceExtensionPopup("wait-baseline", rows: rows, reportReady: ready)
       return false
     }
     traceExtensionPopup("before", rows: rows)
@@ -9983,9 +9994,10 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     return true
   }
 
-  func traceExtensionPopup(_ capture: String, rows: [[String]]?, failedPopup: (any ARWindowHostAPI)? = nil) {
+  func traceExtensionPopup(_ capture: String, rows: [[String]]?, reportReady: Bool? = nil, failedPopup: (any ARWindowHostAPI)? = nil) {
     var trace: [String: Any] = ["tick": browserCheckAttempts, "capture": capture,
       "read": rows != nil, "tabs": pageOnlyTabTrace(rows)]
+    trace["report_ready"] = reportReady
     if let quitBefore { trace["diff"] = pageOnlyTraceDiff(quitBefore, rows) }
     if let failedPopup {
       trace["popup_key"] = failedPopup.window().isKeyWindow
