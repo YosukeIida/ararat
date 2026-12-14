@@ -332,8 +332,9 @@ For a separate diagnostic run, add `--ararat-wheel-scheduler` to both flags
 above and keep sampling enabled. The first `scheduler.samples` row is a
 main-thread baseline at spring start, before the reply. An independent task
 then reads the main thread's Mach `THREAD_BASIC_INFO` at 1 ms intervals for
-up to 70 ms, skipping missed ticks. It never suspends the main thread.
-The ordinary gate omits `scheduler`. Sampling itself can affect timing.
+up to 70 ms, skipping missed ticks. Only this opt-in diagnostic on arm64
+briefly suspends the app's own main thread to collect callers. The ordinary
+gate omits `scheduler`. Keep diagnostic runs separate from gate results.
 
 All `_s` fields use seconds. Align `start_s`, `end_s` and each read's
 `wall_s` with `marks[].t` on the same switch clock. Inspect `before-timers`
@@ -350,8 +351,31 @@ Repeated `TH_STATE_WAITING` (3) samples indicate waiting at those instants.
 progress across a sustained series of running samples suggests a runnable
 thread waiting for CPU. Two adjacent readings alone cannot establish this.
 Keep other states separate. Sparse samples, long reads and missing data
-leave transitions unresolved. These samples cannot identify the wait
-object or establish display timing. They never affect the gate.
+leave transitions unresolved. The state alone cannot identify the wait
+object or establish display timing.
+
+On a waiting sample, the sampler rechecks the state and skips a thread
+that is already suspended. It attempts at most six captures per switch,
+at least 4 ms after the previous attempt ends. A thread can wake between
+the check and suspension. If both the resume and its retry fail, the
+diagnostic process traps to avoid leaving the main thread suspended.
+
+Inspect `scheduler.samples[].wait_stack` on the triggering row. Its
+`wall_s` marks the attempt on the switch clock. `cost_s` covers the C call,
+including setup. `suspend_resume_s` covers the suspend call through resume
+and is zero if suspension did not succeed. Check `status` and `kern_return`.
+The walk checks a 250 µs budget before each frame read. A kernel call or
+scheduling delay can exceed that budget. Sampling can change the wait.
+
+`frames` starts with the PC and, when available, the link register.
+The sampler follows the arm64 frame pointer chain up to 24 entries in
+total. Frameless syscall stubs, omitted frame pointers, invalid reads
+and depth or time limits can skip or truncate callers. At trace finish,
+after resume, `dladdr` resolves image basenames and symbols. This extra
+work can delay the next switch if it interrupts the trace. Unknown names
+appear as `?`. A nearby exported symbol may stand in for a private one.
+Compare repeated image and caller pairs for graphics IPC, Core Animation
+fence waits or app locks. A trap alone cannot establish which one waited.
 
 With `--ararat-trace-space-scroll`, each `SpaceWheelWork` signpost reports one
 completed main-thread call as `operation start=… end=…` in host seconds.

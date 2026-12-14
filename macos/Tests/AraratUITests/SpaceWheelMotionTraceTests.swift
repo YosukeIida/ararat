@@ -1,6 +1,51 @@
 import Testing
 import AppKit
+import WheelWaitStack
 @testable import AraratUI
+
+#if arch(arm64)
+@Test @MainActor
+func wheelWaitStackRefusesTheCallingMainThread() {
+    wheel_register_main()
+    let stack = wheel_capture_wait()
+    #expect(String(cString: stack.status) == "target")
+    #expect(stack.count == 0)
+    #expect(stack.suspended_ns == 0)
+}
+
+@Test @MainActor
+func wheelWaitStackKeepsBoundedCallersOnWaitingSamplesOnly() throws {
+    let start = CACurrentMediaTime()
+    let probe = WheelSchedulerProbe(start: start)
+    Thread.sleep(forTimeInterval: 0.080)
+    let report = probe.finish(origin: start)
+    #expect(JSONSerialization.isValidJSONObject(report))
+    let rows = try #require(report["samples"] as? [[String: Any]])
+    var attempts = 0
+    var previous = -1.0
+    var captured = false
+    for row in rows {
+        guard let stack = row["wait_stack"] as? [String: Any] else { continue }
+        attempts += 1
+        #expect(row["run_state"] as? Int32 == TH_STATE_WAITING)
+        let time = try #require(stack["wall_s"] as? Double)
+        let cost = try #require(stack["cost_s"] as? Double)
+        #expect(time >= previous + 0.004)
+        #expect(time >= (try #require(row["wall_s"] as? Double)))
+        previous = time + cost
+        let frames = try #require(stack["frames"] as? [String])
+        #expect(frames.count <= 24)
+        #expect(frames.allSatisfy { !$0.contains("/") })
+        if frames.count > 1 {
+            #expect(stack["kern_return"] as? Int32 == KERN_SUCCESS)
+            #expect(try #require(stack["suspend_resume_s"] as? Double) > 0)
+            captured = frames.contains { $0.contains("libsystem_kernel") } || captured
+        }
+    }
+    #expect((1...6).contains(attempts))
+    #expect(captured)
+}
+#endif
 
 @Test @MainActor
 func wheelSchedulerRequiresBothMotionDiagnosticsAndExplicitOptIn() throws {

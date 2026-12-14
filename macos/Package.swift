@@ -31,9 +31,10 @@ let package = Package(
             dependencies: ["ararat_ffiFFI", "AraratEngineAPI"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
-        .target(name: "AraratUI", dependencies: ["AraratKit", "AraratEngineAPI"]),
+        .target(name: "WheelWaitStack"),
+        .target(name: "AraratUI", dependencies: ["AraratKit", "AraratEngineAPI", "WheelWaitStack"]),
         .target(name: "WindowGuard", path: "Tests/WindowGuard"),
-        .testTarget(name: "AraratUITests", dependencies: ["AraratUI", "AraratKit", "AraratEngineAPI", "AraratHarness", "WindowGuard"]),
+        .testTarget(name: "AraratUITests", dependencies: ["AraratUI", "AraratKit", "AraratEngineAPI", "AraratHarness", "WindowGuard", "WheelWaitStack"]),
         .testTarget(name: "PromptFixtureTests", dependencies: ["Ararat", "WindowGuard"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(
             name: "AraratHarness",
