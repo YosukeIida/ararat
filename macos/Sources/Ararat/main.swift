@@ -8305,20 +8305,26 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 
   func promptScreenScreenshotResult(_ window: NSWindow, name: String, withoutShadow: Bool, includeOverlays: Bool = false,
                                     overlay: NSWindow? = nil) -> Result<String, ScreenCaptureFailure> {
-    guard let temporary = ProcessInfo.processInfo.environment["TMPDIR"] else { return .failure(.setup) }
+    func setupFailure() -> Result<String, ScreenCaptureFailure> {
+      ScreenCaptureFailure.setup.trace(name: name)
+      return .failure(.setup)
+    }
+    guard let temporary = ProcessInfo.processInfo.environment["TMPDIR"] else { return setupFailure() }
     let path = (temporary as NSString).appendingPathComponent("ararat-prompts-\(name)-\(UUID().uuidString).png")
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     task.arguments = ["-x"] + (withoutShadow ? ["-o"] : []) + ["-l\(window.windowNumber)", path]
     if includeOverlays || overlay != nil {
-      guard let top = NSScreen.screens.first?.frame.maxY else { return .failure(.setup) }
+      guard let top = NSScreen.screens.first?.frame.maxY else { return setupFailure() }
       let frame = ScreenViewTree.captureFrame(window: window, overlay: overlay)
-      guard !frame.isEmpty else { return .failure(.setup) }
+      guard !frame.isEmpty else { return setupFailure() }
       task.arguments = ScreenViewTree.regionArguments(frame: frame, screenTop: top, path: path)
     }
-    return runScreenCapture(task, path: path) {
+    let result = runScreenCapture(task, path: path) {
       ScreenViewTree.write(nextTo: path, name: name, windows: [window] + (overlay.map { [$0] } ?? []))
     }
+    if case .failure(let failure) = result { failure.trace(name: name) }
+    return result
   }
 
   func promptScreenMenuScreenshot(_ menu: NSMenu, window: NSWindow, name: String, show: () -> Void) -> String? {
