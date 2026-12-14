@@ -41,6 +41,7 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     /// U27w W4: the popover's last row opens Settings › Websites on this site's page.
     public var onAllSiteSettings: ((SiteState) -> Void)?
     public var onClose: (() -> Void)?
+    public var checkClosingChanged: ((Bool) -> Void)?
     public var checkTrace: ((String) -> Void)?
     public var onExtensionOpen: ((ExtensionActionItem) -> Void)?
     public var onExtensionMenu: ((ExtensionActionItem) -> NSMenu?)?
@@ -151,11 +152,13 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     }
 
     public func popoverWillClose(_ notification: Notification) {
+        checkClosingChanged?(true)
         trace("popoverWillClose", reason: notification.userInfo?[NSPopover.closeReasonUserInfoKey] as? String)
     }
 
     public func popoverDidClose(_ notification: Notification) {
         trace("popoverDidClose", reason: notification.userInfo?[NSPopover.closeReasonUserInfoKey] as? String)
+        checkClosingChanged?(false)
         content = nil
         onClose?()
         if let item = pendingAction {
