@@ -30,10 +30,10 @@ final class RestoreBubbleCaptureTests: XCTestCase {
                 operations.append("window")
                 XCTAssertEqual(observed, frame, test.name)
                 return test.name == "window" ? nil : 42
-            }, capture: { window in
+            }, capture: { window, _ in
                 operations.append("screenshot")
                 XCTAssertEqual(window, 42, test.name)
-                return path
+                return path.map { .success($0) } ?? .failure(.exit(17))
             })
             let encoded = try JSONSerialization.data(withJSONObject: capture.diagnostics)
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
@@ -43,6 +43,8 @@ final class RestoreBubbleCaptureTests: XCTestCase {
             XCTAssertEqual(operations, test.operations, test.name)
             XCTAssertEqual(capture.screenshot, path, test.name)
             XCTAssertEqual(json["screenshot"] as? String, path, test.name)
+            XCTAssertEqual(json["screenshot_failure"] as? String, test.name == "screenshot" ? "exit" : nil)
+            XCTAssertEqual(json["screenshot_exit_status"] as? Int, test.name == "screenshot" ? 17 : nil)
             if path == nil {
                 XCTAssertTrue(json["screenshot"] is NSNull, test.name)
             }
@@ -60,6 +62,65 @@ final class RestoreBubbleCaptureTests: XCTestCase {
                     XCTAssertTrue(json[key] is NSNull, "\(test.name) \(key)")
                 }
             }
+        }
+    }
+}
+
+extension RestoreBubbleCaptureTests {
+    private func tick(_ wait: inout RestoreBubbleWait, at time: TimeInterval, alpha: CGFloat = 1,
+                      number: Int = 42, x: Int = 40, failure: ScreenCaptureFailure? = nil,
+                      file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let state: [String: Any] = ["visible": true, "frame": "{{\(x), 742}, {320, 308}}"]
+        let result = wait.tick(state: state, nearAnchor: { _ in true }, findWindow: { _ in (number, number, alpha) },
+                               now: { time }) { window in
+            XCTAssertEqual(window, 42, file: file, line: line)
+            return failure.map { .failure($0) } ?? .success("restore.png")
+        }
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(wait.diagnostics), file: file, line: line)
+        return result.waiting
+    }
+
+    func testCaptureWaitsForConsecutiveOpaqueStableFramesAndKeepsFirstFailure() {
+        var wait = RestoreBubbleWait(start: 0)
+        XCTAssertTrue(tick(&wait, at: 0))
+        XCTAssertTrue(tick(&wait, at: 0.1, alpha: 0.99))
+        XCTAssertTrue(tick(&wait, at: 0.2))
+        XCTAssertTrue(tick(&wait, at: 0.3, x: 41))
+        XCTAssertTrue(wait.diagnostics["screenshot_ok"] is NSNull)
+        XCTAssertTrue(tick(&wait, at: 0.5, x: 41, failure: .noOpaquePixel))
+        XCTAssertFalse(tick(&wait, at: 0.75, x: 41))
+        let attempts = wait.diagnostics["attempts"] as? [[String: Any]]
+        XCTAssertEqual(attempts?.compactMap { $0["stage"] as? String }, ["no_opaque_pixel", "success"])
+        XCTAssertEqual(attempts?.compactMap { $0["elapsed_ms"] as? Int }, [500, 750])
+        XCTAssertEqual(wait.diagnostics["screenshot"] as? String, "restore.png")
+    }
+
+    func testTimeoutAndWindowReplacementPreventCapture() {
+        for (time, number, stage) in [(2.0, 42, "timeout"), (0.1, 43, "window_changed")] {
+            var wait = RestoreBubbleWait(start: 0)
+            XCTAssertTrue(tick(&wait, at: 0))
+            XCTAssertFalse(tick(&wait, at: time, number: number))
+            XCTAssertEqual(wait.diagnostics["stage"] as? String, stage)
+            XCTAssertTrue(wait.diagnostics["screenshot_ok"] is NSNull)
+        }
+        var wait = RestoreBubbleWait(start: 0)
+        XCTAssertTrue(tick(&wait, at: 1.8))
+        XCTAssertTrue(tick(&wait, at: 1.9, failure: .noOpaquePixel))
+        XCTAssertFalse(tick(&wait, at: 2))
+        XCTAssertEqual(wait.diagnostics["stage"] as? String, "timeout")
+        XCTAssertEqual((wait.diagnostics["attempts"] as? [[String: Any]])?.count, 1)
+    }
+
+    func testOnlyTheFirstDecodedTransparentCaptureCanRetry() {
+        for failure in [ScreenCaptureFailure.setup, .launch, .exit(17), .invalidPNG, .jsonWrite, .noOpaquePixel] {
+            var wait = RestoreBubbleWait(start: 0)
+            XCTAssertTrue(tick(&wait, at: 0))
+            if case .noOpaquePixel = failure {
+                XCTAssertTrue(tick(&wait, at: 0.1, failure: failure))
+            }
+            XCTAssertFalse(tick(&wait, at: 0.2, failure: failure))
+            XCTAssertEqual(wait.diagnostics["screenshot_failure"] as? String, failure.stage)
+            XCTAssertEqual(wait.diagnostics["screenshot_ok"] as? Bool, false)
         }
     }
 }

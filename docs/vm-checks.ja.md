@@ -109,6 +109,18 @@ LANへのアクセスを許可する場合は，Araratのスイッチを入れ�
 ローカルネットワーク設定から該当するアプリの項目を削除する．
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
+ブラウザの検査が時間切れになったら，`.out` の `frontmost_bundle_id` で前面のアプリを確認する．
+Little Windowとプロファイル削除の検査も，独自の待ち時間を超えて終了するときにこの情報を記録する．
+プロファイル削除の検査では，スクリーンショットを撮る前に記録する．
+Little Windowが時間切れの後も検査を続けた場合は，`details` 内の該当する
+`<step>_timeout`，`external_after_click`，`external_after_key` のいずれかを確認する．
+`other_windows` には，他プロセスが画面に表示しているウィンドウの所有者（`owner`）とレイヤー（`layer`）だけを手前から順に記録する．
+デスクトップ要素とPIDが不明なウィンドウは除く．取得できなかった値は `null` になる．
+空の配列は，一覧を取得できたが該当するウィンドウがなかったことを示す．
+
+`c2-close-split` のフェーズ60で時間切れになったら，`shown_space_id` が `default` か，
+`selected_item`，`active_item_id`，`expected_default_item_id` が一致するかを確認する．
+
 検査がキーウィンドウ待ちのタイムアウトを報告したときは，macOSから取得できた別アプリのウィンドウ名と所有者を
 `window_focus_at_failure` に記録する．Araratが前面にいればキーウィンドウの有無を記録する．
 `post_event_access` は，macOSがHIDイベントの送信を許可しているかを示す．
@@ -656,9 +668,20 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 
 ## 権限復元バブルの撮影
 
-VMの追加検査に`screen-keyboard-mainscope`を指定して，フェーズ232を再現する．PNGとビュー階層もログと一緒に持ち出すには，`screen-keyboard-mainscope+png`を指定する．検査名に対応する`.out`で`restore_bubble_capture`を読む．
+`keyboard-screen-default`またはVMの追加検査`screen-keyboard-mainscope`でフェーズ232を再現する．PNGとビュー階層もログと一緒に持ち出すには，`screen-keyboard-mainscope+png`を指定する．検査名に対応する`.out`で`restore_bubble_capture`を読む．
 
 `state`には，観測したバブルのフレーム，ホストウインドウのフレーム，アンカー座標，レイアウト方向，表示状態が入る．`visible=true`を観測すると，バブルのフレームを読み取り，幅を`width`，高さを`height`に記録する．`width_ok`，`height_ok`，`anchor_ok`，`window_matched`，`screenshot_ok`の順に判定する．合格は`true`，失敗は`false`，手前の判定で止まったため未試行なら`null`になる．照合先は，表示中で観測したフレームと完全に一致するウインドウである．撮影は，不透明なピクセルを含む読み取り可能なPNGとビュー階層を保存できれば成功する．
+
+検査は最初に一致した`window_number`を追跡する．フレームが同じで`alpha=1`の状態を2回連続で観測すると撮影する．撮影を開始できるのはバブルを開いてから2秒以内である．初回が`no_opaque_pixel`の場合に限り，この期限内に次の観測以降で1回だけ再撮影する．バブルは開き直さない．
+
+最新の観測は`stage`と`elapsed_ms`で確認する．`attempts`には撮影ごとの結果とバブルを開いてからの経過時間が入る．空の配列は未撮影を示す．`screenshot_ok`が`null`なら，位置や寸法の判定に加え，`timeout`や`window_changed`も確認する．
+
+`screenshot_ok=false` のときは，`screenshot_failure` でその撮影が失敗した段階を確認する．
+`setup` は撮影の準備，`launch` は `screencapture` の起動に失敗したことを示す．
+`exit` の場合は `screenshot_exit_status` で終了ステータスを確認する．
+`invalid_png` はファイルの読み込み，PNGの検証，デコードのいずれかに失敗したことを示す．
+`no_opaque_pixel` はデコードに成功し，アルファ値が255の画素がなかった場合に記録する．
+`json_write` はビュー階層のJSONを保存できなかったことを示す．
 
 撮影に成功すると5つの判定がすべて`true`になり，`screenshot`は`restore_screenshot`と一致する．`error="restore bubble capture"`が出たら，判定順で最初に`false`になった項目を確認する．表示待ちで時間切れになった場合，最後の観測は`visible=false`となり，5つの判定はすべて`null`になる．`restore_bubble_capture`自体がなければ，`.err`で到達したフェーズを確認する．
 

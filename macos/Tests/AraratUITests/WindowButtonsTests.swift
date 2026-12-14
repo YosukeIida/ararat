@@ -401,3 +401,8 @@ func headerMenuKeepsFloatingSidebarOpenWhileTracking() throws {
     NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
     #expect(container.sidebarState == "hidden")
 }
+
+@Test @MainActor
+func browserWindowDisablesAppKitRestoration() {
+    #expect(!measuredButtonsWindow().isRestorable)
+}

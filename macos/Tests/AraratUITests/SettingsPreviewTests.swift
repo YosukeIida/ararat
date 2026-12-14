@@ -15,6 +15,7 @@ func captureSettingsWithoutOrderingWindow() async throws {
         model.page = .space("work")
         let controller = SettingsWindowController(model: model)
         let window = try #require(controller.window)
+        #expect(!window.isRestorable)
         window.appearance = NSAppearance(named: name == "light" ? .aqua : .darkAqua)
         let view = try #require(window.contentView)
         view.layoutSubtreeIfNeeded()

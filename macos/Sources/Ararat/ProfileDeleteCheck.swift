@@ -17,6 +17,7 @@ final class ProfileDeleteCheck {
     private var inputs: [[String: Any]] = []
     private var observations: [String: Any] = [:]
     private var onboarding: OnboardingWindowController?
+    private var timeoutContext: [String: Any] = [:]
     private var step = "setup"
     private let target = ProfileDeleteFixture.target
     private let survivor = ProfileDeleteFixture.survivor
@@ -104,6 +105,7 @@ final class ProfileDeleteCheck {
                                      "step": step, "conditions": conditions]
         if let resumedFrom { result["from"] = resumedFrom }
         if let error {
+            result.merge(timeoutContext) { earlier, _ in earlier }
             result["error"] = error
             result["snapshot"] = diagnosticSnapshot()
             let name = [fixture.scenario.rawValue, resumedFrom].compactMap { $0 }.joined(separator: "-")
@@ -964,7 +966,10 @@ final class ProfileDeleteCheck {
         while !(try await ready()) {
             if let serverError { throw ProfileDeleteFixture.Failure(serverError) }
             step = name
-            guard ContinuousClock.now < deadline else { throw ProfileDeleteFixture.Failure("timed out: \(name)") }
+            guard ContinuousClock.now < deadline else {
+                timeoutContext = CheckWindowWait.timeoutContext()
+                throw ProfileDeleteFixture.Failure("timed out: \(name)")
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
         step = name

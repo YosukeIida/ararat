@@ -174,7 +174,7 @@ final class TabSwitcherScreenCheck {
             let keyReady = keyWindowReady()
             if ready(), keyReady { return }
             guard ProcessInfo.processInfo.systemUptime < deadline else {
-                let context = observed().merging(CheckWindowWait.resultContext(keyWindowTimedOut: !keyReady)) { earlier, _ in earlier }
+                let context = observed().merging(CheckWindowWait.resultContext(timedOut: true, keyWindowTimedOut: !keyReady)) { earlier, _ in earlier }
                 throw CheckFailure(condition: "timed out waiting for \(name)", observed: context)
             }
             try await Task.sleep(for: .milliseconds(20))

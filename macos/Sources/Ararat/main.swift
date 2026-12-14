@@ -484,7 +484,9 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   private let pageDialogDim = PageDialogDim()
   let findBar = FindBarView()
   var findPageRect = NSRect.zero
-  var host: (any ARWindowHostAPI)?
+  var host: (any ARWindowHostAPI)? {
+    didSet { host?.window().isRestorable = false }
+  }
   /// U27h: set for a Little Window; nil for every other page-only popup.
   var littleWindow: LittleWindowController?
   private(set) var privateBar: PrivatePopupBarView?
@@ -493,7 +495,6 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     let bar = PrivatePopupBarView()
     privateBar = bar
     window.appearance = NSAppearance(named: .darkAqua)
-    window.isRestorable = false
     installBar(bar, in: window, title: "Private Browsing",
                frame: LittleWindowController.popupFrame(client: window.frame), source: .page)
     bar.update(url: nil)
@@ -1083,6 +1084,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   weak var settingsOwner: Runtime?
   var displacedMenuItems: [String: NSMenuItem] = [:]
   var keyboardResults: [String: Any] = [:]
+  var restoreBubbleWait = RestoreBubbleWait()
   var keyboardCapturing = false
   var findPendingCheck: FindPendingCheck?
   var keyboardSidebarBefore = ""
@@ -1766,7 +1768,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           let host = Unmanaged<AnyObject>.fromOpaque(pointer).takeUnretainedValue() as? any ARWindowHostAPI else {
       throw NSError(domain: "Ararat", code: 3)
     }
-    self.host = host
+    installWindowHost(host)
     if let frame = presentation?.frame {
       host.window().setFrame(WindowPlacement.clamped(NSRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height),
                                                     screens: NSScreen.screens.map(\.visibleFrame), main: NSScreen.main?.visibleFrame), display: false)
@@ -2263,6 +2265,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
       do { try session.store?.setWindowPresentation(windowId: id, presentation: presentation) }
       catch { DispatchQueue.main.async { [weak self] in self?.report(error) } }
     }
+  }
+
+  func installWindowHost(_ host: any ARWindowHostAPI) {
+    host.window().isRestorable = false
+    self.host = host
   }
 
   func observeClose(_ host: any ARWindowHostAPI) {
@@ -4928,6 +4935,11 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let limit = mode == "screen-pip" ? 1500 : ["screen-mediaplayer", "screen-translation", PeekCheck.mode, "screen-tab-switcher", "screen-little-window", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
+      if mode == "profiles", browserCheckPhase == 60, CommandLine.arguments.contains("--ararat-split-close-check") {
+        timeoutValues["shown_space_id"] = snapshot.shownSpaceId as Any? ?? NSNull()
+        timeoutValues["active_item_id"] = host?.activeItemId() as Any? ?? NSNull()
+        timeoutValues["expected_default_item_id"] = splitCloseExpected["Default"] as Any? ?? NSNull()
+      }
       if mode == "screen-translation", let check = translationScreen {
         timeoutValues["page_menu"] = linkMenuReadout
         timeoutValues.merge(check.waitEvidence) { _, new in new }
@@ -6882,14 +6894,17 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 231:
       guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       host.checkShowViewlessBubble(1)
+      restoreBubbleWait = RestoreBubbleWait()
       browserCheckPhase = 232
     case 232:
       let state = host.checkViewlessBubbleState()
-      let capture = RestoreBubbleCapture(state: state, nearAnchor: { bubbleNearAnchor(state, frame: $0) },
-        findWindow: { frame in NSApp.windows.first(where: { $0.isVisible && $0.frame == frame }) },
-        capture: { promptScreenScreenshot($0, name: "keyboard-restore", withoutShadow: true) })
-      keyboardResults["restore_bubble_capture"] = capture.diagnostics
-      guard capture.visible else { return }
+      let (capture, waiting) = restoreBubbleWait.tick(state: state, nearAnchor: { bubbleNearAnchor(state, frame: $0) },
+        findWindow: { frame in
+          NSApp.windows.first(where: { $0.isVisible && $0.frame == frame }).map { ($0, $0.windowNumber, $0.alphaValue) }
+        },
+        capture: { promptScreenScreenshotResult($0, name: "keyboard-restore", withoutShadow: true) })
+      keyboardResults["restore_bubble_capture"] = restoreBubbleWait.diagnostics
+      if waiting { return }
       guard let screenshot = capture.screenshot else { fail("restore bubble capture"); return }
       keyboardResults["restore_bubble"] = state
       keyboardResults["restore_screenshot"] = screenshot
@@ -8254,21 +8269,26 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
 
   func promptScreenScreenshot(_ window: NSWindow, name: String, withoutShadow: Bool = false, includeOverlays: Bool = false,
                               overlay: NSWindow? = nil) -> String? {
-    guard let temporary = ProcessInfo.processInfo.environment["TMPDIR"] else { return nil }
+    try? promptScreenScreenshotResult(window, name: name, withoutShadow: withoutShadow,
+                                      includeOverlays: includeOverlays, overlay: overlay).get()
+  }
+
+  func promptScreenScreenshotResult(_ window: NSWindow, name: String, withoutShadow: Bool, includeOverlays: Bool = false,
+                                    overlay: NSWindow? = nil) -> Result<String, ScreenCaptureFailure> {
+    guard let temporary = ProcessInfo.processInfo.environment["TMPDIR"] else { return .failure(.setup) }
     let path = (temporary as NSString).appendingPathComponent("ararat-prompts-\(name)-\(UUID().uuidString).png")
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     task.arguments = ["-x"] + (withoutShadow ? ["-o"] : []) + ["-l\(window.windowNumber)", path]
     if includeOverlays || overlay != nil {
-      guard let top = NSScreen.screens.first?.frame.maxY else { return nil }
+      guard let top = NSScreen.screens.first?.frame.maxY else { return .failure(.setup) }
       let frame = ScreenViewTree.captureFrame(window: window, overlay: overlay)
-      guard !frame.isEmpty else { return nil }
+      guard !frame.isEmpty else { return .failure(.setup) }
       task.arguments = ScreenViewTree.regionArguments(frame: frame, screenTop: top, path: path)
     }
-    do { try task.run(); task.waitUntilExit() } catch { return nil }
-    guard task.terminationStatus == 0, hasOpaquePixel(inPNG: URL(fileURLWithPath: path)),
-          ScreenViewTree.write(nextTo: path, name: name, windows: [window] + (overlay.map { [$0] } ?? [])) else { return nil }
-    return path
+    return runScreenCapture(task, path: path) {
+      ScreenViewTree.write(nextTo: path, name: name, windows: [window] + (overlay.map { [$0] } ?? []))
+    }
   }
 
   func promptScreenMenuScreenshot(_ menu: NSMenu, window: NSWindow, name: String, show: () -> Void) -> String? {
@@ -10692,6 +10712,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
   }
 
   func finishBrowserCheck(ok: Bool, values: [String: Any], keyWindowTimedOut: Bool = false) {
+    let focus = CheckWindowWait.resultContext(timedOut: keyWindowTimedOut || values["timeout"] as? Bool == true, keyWindowTimedOut: keyWindowTimedOut)
     if let pipMouseMonitor {
       NSEvent.removeMonitor(pipMouseMonitor)
       self.pipMouseMonitor = nil
@@ -10699,7 +10720,6 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let cleanupSucceeded = historyPurgeCheck?.cleanup() ?? true
     let littleWindowCleanupSucceeded = littleWindowCheck?.cleanup() ?? true
     let ok = ok && cleanupSucceeded && littleWindowCleanupSucceeded && (host?.checkDialogIntegrity() ?? true)
-    let focus = CheckWindowWait.resultContext(keyWindowTimedOut: keyWindowTimedOut)
 
     if promptScreenSeeded, let tab = (host?.tabs() as? [any ARTabAPI])?.first {
       _ = tab.checkScreenAddress(false)
@@ -11549,7 +11569,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       "stock_browsers": quitStock, "rows_before": quitBefore ?? [], "rows_after": after ?? [],
       "rows_unchanged": unchanged, "dialog_seen": dialogSeen, "exit": ok ? 0 : 1, "ok": ok,
       "timeout": quitTimedOut, "phase": quitPhase, "attempts": quitAttempts, "style_mask": quitStyleMask]
-    result.merge(CheckWindowWait.resultContext(keyWindowTimedOut: quitTimedOut && CheckWindowWait.isWaitingForKeyWindow)) { earlier, _ in earlier }
+    result.merge(CheckWindowWait.resultContext(timedOut: quitTimedOut, keyWindowTimedOut: quitTimedOut && CheckWindowWait.isWaitingForKeyWindow)) { earlier, _ in earlier }
     result["check_flags"] = coverageFlags()
     result["compositor"] = CommandLine.arguments.contains("--ararat-compositor=c2") ? "c2" : "c1"
     result["conditions"] = conditions

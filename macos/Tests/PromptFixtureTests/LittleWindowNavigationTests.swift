@@ -76,6 +76,7 @@ func littleWindowIgnoresAnEmptyFrameAfterClosing() throws {
     popup.rootView.addSubview(popup.card)
     popup.host = host as? any ARWindowHostAPI
     let controller = LittleWindowController(popup: popup, origin: origin, profile: "Default", frame: .zero, url: nil, commandBarVisible: false)
+    #expect(controller.window?.isRestorable == false)
     defer { controller.close(); popup.littleWindow = nil }
     host.value.reportedFrame = NSRect(x: 200, y: 150, width: 720, height: 480)
     controller.saveFrame(debounced: true)
@@ -493,4 +494,19 @@ func privatePagePopupLeavesTheRegularFrameArchiveAndRestorePlanUntouched() throw
     let plan = origin.windowPlan(startup: .restoreWindows, kept: reopened.keptWindows(), openIDs: [],
                                  reopening: false, newWindow: false)
     #expect(plan.restores.map(\.id) == ["origin"])
+}
+
+@Test @MainActor
+func engineWindowsDisableAppKitRestoration() throws {
+    _ = NSApplication.shared
+    class_addProtocol(LittleWindowNavigationHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let browser = Runtime()
+    let ordinary = LittleWindowNavigationHost()
+    browser.installWindowHost(try #require(ordinary as? any ARWindowHostAPI))
+    #expect(!ordinary.value.isRestorable)
+
+    let popup = PopupHost()
+    let page = LittleWindowNavigationHost()
+    popup.host = try #require(page as? any ARWindowHostAPI)
+    #expect(!page.value.isRestorable)
 }
