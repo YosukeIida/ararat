@@ -484,7 +484,9 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
   private let pageDialogDim = PageDialogDim()
   let findBar = FindBarView()
   var findPageRect = NSRect.zero
-  var host: (any ARWindowHostAPI)?
+  var host: (any ARWindowHostAPI)? {
+    didSet { host?.window().isRestorable = false }
+  }
   /// U27h: set for a Little Window; nil for every other page-only popup.
   var littleWindow: LittleWindowController?
   private(set) var privateBar: PrivatePopupBarView?
@@ -493,7 +495,6 @@ final class PopupHost: NSObject, @preconcurrency ARWindowHostDelegate {
     let bar = PrivatePopupBarView()
     privateBar = bar
     window.appearance = NSAppearance(named: .darkAqua)
-    window.isRestorable = false
     installBar(bar, in: window, title: "Private Browsing",
                frame: LittleWindowController.popupFrame(client: window.frame), source: .page)
     bar.update(url: nil)
@@ -1767,7 +1768,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
           let host = Unmanaged<AnyObject>.fromOpaque(pointer).takeUnretainedValue() as? any ARWindowHostAPI else {
       throw NSError(domain: "Ararat", code: 3)
     }
-    self.host = host
+    installWindowHost(host)
     if let frame = presentation?.frame {
       host.window().setFrame(WindowPlacement.clamped(NSRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height),
                                                     screens: NSScreen.screens.map(\.visibleFrame), main: NSScreen.main?.visibleFrame), display: false)
@@ -2264,6 +2265,11 @@ final class Runtime: NSObject, NSMenuItemValidation {
       do { try session.store?.setWindowPresentation(windowId: id, presentation: presentation) }
       catch { DispatchQueue.main.async { [weak self] in self?.report(error) } }
     }
+  }
+
+  func installWindowHost(_ host: any ARWindowHostAPI) {
+    host.window().isRestorable = false
+    self.host = host
   }
 
   func observeClose(_ host: any ARWindowHostAPI) {

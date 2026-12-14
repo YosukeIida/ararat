@@ -4,6 +4,12 @@ import AraratKit
 @MainActor
 public final class BrowserWindow: NSWindow {
     weak var sidebarLights: SidebarWindowButtons?
+
+    override public init(contentRect: NSRect, styleMask: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
+        super.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: flag)
+        isRestorable = false
+    }
+
     override public func performKeyEquivalent(with event: NSEvent) -> Bool {
         // A table command rebound without Command yields to one of our text fields: the key is
         // claimed here (AppKit's menu pass would sink or fire it) and typed into the field.
