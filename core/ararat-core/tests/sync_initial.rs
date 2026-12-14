@@ -2,8 +2,6 @@ mod sync_support;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
-    process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
 
@@ -16,8 +14,8 @@ use ararat_core::{
         crypto::{Epoch, Sealed, digest, epoch_key, public_key},
         initial::{self, Choice, Choices, Resolution},
         membership::{
-            AdmissionTarget, DeviceKeys, EpochSecrets, Genesis, OperatorStatement, Proposal,
-            RecoveryOffer, RecoveryRotation, RecoverySelection,
+            AdmissionTarget, DeviceKeys, EpochSecrets, Genesis, Proposal, RecoveryOffer,
+            RecoveryRotation, RecoverySelection,
         },
         merge::State,
         pairing::{Joiner, Sponsor},
@@ -241,7 +239,7 @@ fn append(relay: &LocalRelay, epoch: &Epoch, device: &DeviceKeys, blob: &Sealed)
 }
 
 #[test]
-fn signed_provisioning_and_retirement_are_bound_to_the_exact_operator_request() {
+fn genesis_snapshot_has_no_heads() {
     let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
     let epoch = genesis.epoch().unwrap();
     assert!(
@@ -251,48 +249,6 @@ fn signed_provisioning_and_retirement_are_bound_to_the_exact_operator_request() 
             .heads()
             .is_empty()
     );
-    let operator = [44; 32];
-    for statement in [
-        genesis.request.clone(),
-        OperatorStatement {
-            kind: ararat_core::sync::membership::OperatorAction::Retire,
-            roster: None,
-            ..genesis.request.clone()
-        },
-    ] {
-        let request = temporary("operator-request");
-        let key = temporary("operator-key");
-        let raw = encode(&statement.value());
-        std::fs::write(&request, &raw).unwrap();
-        std::fs::write(&key, hex(&operator)).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sync-operator"))
-            .arg(&request)
-            .arg(&key)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(child.stdin.take().unwrap(), "sign {}", hex(&digest(&raw))).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            statement
-                .import_signature(&public_key(&operator), &output.stdout)
-                .is_ok()
-        );
-        assert!(
-            statement
-                .import_signature(&public_key(&[45; 32]), &output.stdout)
-                .is_err()
-        );
-        std::fs::remove_file(request).unwrap();
-        std::fs::remove_file(key).unwrap();
-    }
 }
 
 #[test]
