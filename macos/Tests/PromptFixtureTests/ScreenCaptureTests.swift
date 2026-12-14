@@ -15,9 +15,6 @@ final class ScreenCaptureTests: XCTestCase {
     func testCaptureRequiresAnOpaquePixelInAReadablePNG() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
-        XCTAssertEqual(pngCaptureFailure(at: url)?.stage, "invalid_png")
-        try Data("broken".utf8).write(to: url)
-        XCTAssertEqual(pngCaptureFailure(at: url)?.stage, "invalid_png")
 
         func write(_ alpha: [UInt8]?, type: NSBitmapImageRep.FileType = .png) throws {
             let channels = alpha == nil ? 3 : 4
@@ -44,10 +41,14 @@ final class ScreenCaptureTests: XCTestCase {
         }
 
         XCTAssertEqual(attempt(url.path)["screenshot_failure"] as? String, "launch")
-        XCTAssertEqual(attempt("/usr/bin/true")["screenshot_failure"] as? String, "invalid_png")
+        XCTAssertEqual(attempt("/usr/bin/true")["screenshot_failure"] as? String, "missing_file")
+        XCTAssertEqual(pngCaptureFailure(at: url)?.traceLine(name: "appearance"),
+                       "ararat-trace: capture name=appearance failure=missingFile\n")
         let exited = attempt("/usr/bin/false")
         XCTAssertEqual(exited["screenshot_failure"] as? String, "exit")
         XCTAssertEqual(exited["screenshot_exit_status"] as? Int32, 1)
+        try Data("broken".utf8).write(to: url)
+        XCTAssertEqual(attempt("/usr/bin/true")["screenshot_failure"] as? String, "invalid_png")
         try write([0, 0])
         XCTAssertEqual(attempt("/usr/bin/true")["screenshot_failure"] as? String, "no_opaque_pixel")
         XCTAssertEqual(pngCaptureFailure(at: url)?.stage, "no_opaque_pixel")
