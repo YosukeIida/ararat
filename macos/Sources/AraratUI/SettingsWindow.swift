@@ -35,6 +35,7 @@ public final class SettingsWindowController: NSWindowController {
         split.addSplitViewItem(NSSplitViewItem(viewController: NSHostingController(rootView: SettingsDetail(model: model))))
         split.splitView.dividerStyle = .thin
         let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 540), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isRestorable = false
         window.contentViewController = split
         window.title = "Settings"
         window.toolbarStyle = .unified
