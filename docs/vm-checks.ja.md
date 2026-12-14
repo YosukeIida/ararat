@@ -404,6 +404,19 @@ macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
 複製に隠れず見えるか，薄く見えるかを記録する．窓の撮影にはカーソルが写らず，
 記録した値から禁止バッジの外観は判断できない．`drop_duration`で確認できるのは設定時間だけである．
 
+## 拡張機能のポップアップでページを保存する
+
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '^page-only-extension-popup$' matrix` を実行する．
+フェーズ61では，すべての通常タブが遷移と読み込みを終え，URLと空でないタイトルが保存内容と一致するまで待つ．
+その後，ポップアップを保存用のページに遷移させ，⌘Sを送る．
+`page-only-extension-popup.out` で `page_only_save`，`app_popup`，`rows_unchanged` がすべて真であることを確認する．
+
+`page-only-extension-popup.err` で `ararat-trace: page-only-extension-popup` を探す．
+`wait-baseline` では通常タブの `stored_matches_live` を確認する．
+`before-save`，`after`，`after-cancel` はいずれも遷移前の保存行と比較する．
+`read=false` は保存行の取得失敗を示す．取得に成功した場合，`diff` には判定から除く `window` と `last_selected` も含めて変更したフィールドが出る．
+比較に失敗すると，`popup_key`，`active`，`frontmost_bundle_id` も記録する．
+
 ## URL 欄の下に並ぶ拡張機能のボタン2件
 
 VM の exit 検査で `screen-ext-actions+png@windows,urlfield-one,urlfield-two` を実行する．

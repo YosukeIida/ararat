@@ -718,6 +718,22 @@ copy leaves it visible and whether it looks dimmer. The window capture
 omits the cursor. The sample cannot establish the badge's appearance,
 and `drop_duration` checks the configured duration only.
 
+## Save Page in an extension popup
+
+Run `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '^page-only-extension-popup$' matrix`.
+Phase 61 waits until every regular tab has navigated, finished loading and
+matches its stored URL and nonempty title. The check then navigates the popup
+and sends ⌘S. Verify `page_only_save`, `app_popup` and `rows_unchanged` are true
+in `page-only-extension-popup.out`.
+
+In `page-only-extension-popup.err`, look for `ararat-trace: page-only-extension-popup`.
+At `wait-baseline`, inspect the regular tabs' `stored_matches_live` flags.
+Compare `before-save`, `after` and `after-cancel` against the same baseline.
+`read=false` means the snapshot was unavailable. For a successful read,
+`diff` lists changed fields, including changes to `window` and `last_selected`
+that the verdict ignores. A failed comparison also records `popup_key`,
+`active` and `frontmost_bundle_id`.
+
 ## Two extension actions below the URL field
 
 Run `screen-ext-actions+png@windows,urlfield-one,urlfield-two` in the VM exit

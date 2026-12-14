@@ -6,6 +6,7 @@ import Testing
 
 @MainActor private final class PageOnlyBaselineTab: NSObject {
     @objc dynamic var itemId: String?
+    @objc dynamic var liveId = "live"
     @objc dynamic var url = "https://example.test/new"
     @objc dynamic var title = "New"
     @objc dynamic var isLoading = false
@@ -14,7 +15,37 @@ import Testing
 
 @MainActor private final class PageOnlyBaselineHost: NSObject {
     var entries: [PageOnlyBaselineTab] = []
+    var navigations: [String] = []
+    @objc(checkNavigate:disposition:) func navigate(_ url: String, disposition: String) {
+        navigations.append(disposition)
+    }
     @objc func tabs() -> [Any] { entries }
+}
+
+@Test @MainActor
+func extensionPopupWaitsForStoredMetadataBeforeNavigating() {
+    class_addProtocol(PageOnlyBaselineHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    class_addProtocol(PageOnlyBaselineTab.self, objc_getProtocol("ARTabAPI")!)
+    let runtime = Runtime(), host = PageOnlyBaselineHost(), popup = PageOnlyBaselineHost()
+    let tab = PageOnlyBaselineTab()
+    tab.itemId = "t"
+    host.entries = [tab]
+    runtime.host = (host as! any ARWindowHostAPI)
+    let target = popup as! any ARWindowHostAPI
+    let stale = [["item", "t", #"{"kind":{"Tab":{"url":"https://example.test/new","saved_title":"Old"}}}"#]]
+    let rows = [["item", "t", #"{"kind":{"Tab":{"url":"https://example.test/new","saved_title":"New"}}}"#]]
+    #expect(!runtime.navigateExtensionPopup(target, rows: nil))
+    #expect(!runtime.navigateExtensionPopup(target, rows: stale))
+    tab.navigationCount = 0
+    #expect(!runtime.navigateExtensionPopup(target, rows: rows))
+    #expect(runtime.quitBefore == nil)
+    #expect(popup.navigations.isEmpty)
+    tab.navigationCount = 1
+    #expect(runtime.navigateExtensionPopup(target, rows: rows))
+    #expect(runtime.quitBefore == rows)
+    #expect(popup.navigations == ["current"])
+    #expect(!pageOnlyRowsUnchanged(runtime.quitBefore, nil))
+    #expect(pageOnlyTraceDiff(rows, nil).first?["kind"] as? String == "missing")
 }
 
 @Test @MainActor
