@@ -122,6 +122,27 @@ struct ProfileDeleteFixtureTests {
         #expect(ProfileDeleteCheck.profileContains("Profile 1", live: "survivor", in: state))
     }
 
+    @Test(arguments: ProfileDeleteFixture.Scenario.allCases)
+    func requiresOneExactFeatureSwitch(_ scenario: ProfileDeleteFixture.Scenario) throws {
+        let args = [
+            "Ararat", "--ararat-check=profiledelete", "--ararat-profiledelete-case=\(scenario.rawValue)",
+            "--user-data-dir=/tmp/ararat-profiledelete.test/profile",
+            "--ararat-db=/tmp/ararat-profiledelete.test/db.sqlite", "--use-mock-keychain"
+        ]
+        let required = "--disable-features=SystemNotifications,AsyncDns"
+        for flags in [
+            [], ["--disable-features=SystemNotifications"], ["--disable-features=AsyncDns"],
+            ["--disable-features=SystemNotifications", "--disable-features=AsyncDns"],
+            [required, required], [required + ",Other"], ["--disable-features=AsyncDns,SystemNotifications"],
+            ["--enable-features=SystemNotifications,AsyncDns"], [required, "--enable-features=AsyncDns"]
+        ] {
+            #expect(throws: ProfileDeleteFixture.Failure.self) {
+                try ProfileDeleteFixture(arguments: args + flags)
+            }
+        }
+        #expect(try ProfileDeleteFixture(arguments: args + [required]).scenario == scenario)
+    }
+
     @Test func freshFixtureRejectsExistingDataAndForeignPaths() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("ararat-profiledelete.\(UUID())")
@@ -130,7 +151,7 @@ struct ProfileDeleteFixtureTests {
         let args = [
             "Ararat", "--ararat-check=profiledelete", "--ararat-profiledelete-case=drained",
             "--user-data-dir=\(root.path)/profile", "--ararat-db=\(root.path)/db.sqlite",
-            "--use-mock-keychain", "--disable-features=SystemNotifications"
+            "--use-mock-keychain", "--disable-features=SystemNotifications,AsyncDns"
         ]
         #expect(throws: ProfileDeleteFixture.Failure.self) {
             try ProfileDeleteFixture(arguments: args + ["--user-data-dir=/tmp/another-profile"])
@@ -162,7 +183,7 @@ struct ProfileDeleteFixtureTests {
         var args = [
             "Ararat", "--ararat-check=profiledelete", "--ararat-profiledelete-case=drained",
             "--user-data-dir=\(root.path)/profile", "--ararat-db=\(root.path)/db.sqlite",
-            "--use-mock-keychain", "--disable-features=SystemNotifications"
+            "--use-mock-keychain", "--disable-features=SystemNotifications,AsyncDns"
         ]
         let initial = try ProfileDeleteFixture(arguments: args)
         #expect(try initial.prepare() == .drained)
