@@ -148,8 +148,9 @@ extension Runtime {
         func capture(_ name: String, frame: NSRect, window target: NSWindow) -> Bool {
             guard screen else { return true }
             check.capturing = true; defer { check.capturing = false }
+            let captureName = "folder-upload-\(name)"
             guard let screenTop = NSScreen.screens.first?.frame.maxY, !frame.isEmpty else {
-                FileHandle.standardError.write(Data("ararat-trace: folder-upload capture way=region error=missing-screen-or-frame frame=\(frame)\n".utf8))
+                ScreenCaptureFailure.setup.trace(name: captureName, details: " way=region error=missing-screen-or-frame frame=\(frame)")
                 return false
             }
             let path = FileManager.default.temporaryDirectory.appendingPathComponent("ararat-folder-upload-\(name)-\(UUID().uuidString).png").path
@@ -160,16 +161,25 @@ extension Runtime {
             task.standardError = error
             check.details["capture"] = ["way": "region", "frame": NSStringFromRect(frame), "arguments": task.arguments ?? []]
             do { try task.run(); task.waitUntilExit() } catch {
-                FileHandle.standardError.write(Data("ararat-trace: folder-upload capture way=region error=\(error)\n".utf8))
+                ScreenCaptureFailure.launch.trace(name: captureName, details: " way=region error=\(error)")
                 return false
             }
             let message = String(decoding: error.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             let image = (try? Data(contentsOf: URL(fileURLWithPath: path))).flatMap { NSBitmapImageRep(data: $0) }
             let written = task.terminationStatus == 0 && image != nil
-            FileHandle.standardError.write(Data("ararat-trace: folder-upload capture way=region frame=\(frame) screen_top=\(screenTop) status=\(task.terminationStatus) written=\(written) error=\(message)\n".utf8))
+            let details = " way=region frame=\(frame) screen_top=\(screenTop) status=\(task.terminationStatus) written=\(written) error=\(message)"
             check.details["capture_status"] = task.terminationStatus
             check.details["capture_error"] = message
-            guard written, ScreenViewTree.write(nextTo: path, name: "folder-upload-\(name)", windows: [target]) else { return false }
+            guard written else {
+                let failure = task.terminationStatus == 0 ? ScreenCaptureFailure.invalidPNG : .exit(task.terminationStatus)
+                failure.trace(name: captureName, details: details)
+                return false
+            }
+            guard ScreenViewTree.write(nextTo: path, name: captureName, windows: [target]) else {
+                ScreenCaptureFailure.jsonWrite.trace(name: captureName, details: details)
+                return false
+            }
+            FileHandle.standardError.write(Data("ararat-trace: folder-upload capture\(details)\n".utf8))
             check.images[name] = path
             return true
         }

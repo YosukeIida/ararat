@@ -309,13 +309,19 @@ enum PasswordsAuthPrompt {
     }
 
     private static func capture(_ id: CGWindowID) -> String? {
-        guard let temporary = ProcessInfo.processInfo.environment["TMPDIR"] else { return nil }
-        let path = (temporary as NSString).appendingPathComponent("ararat-passwords-real-auth-system-prompt-\(UUID().uuidString).png")
+        let name = "passwords-real-auth-system-prompt"
+        func failed(_ failure: ScreenCaptureFailure) -> String? {
+            failure.trace(name: name)
+            return nil
+        }
+        guard let temporary = ProcessInfo.processInfo.environment["TMPDIR"] else { return failed(.setup) }
+        let path = (temporary as NSString).appendingPathComponent("ararat-\(name)-\(UUID().uuidString).png")
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         task.arguments = ["-x", "-o", "-l\(id)", path]
-        do { try task.run(); task.waitUntilExit() } catch { return nil }
-        guard task.terminationStatus == 0, FileManager.default.fileExists(atPath: path) else { return nil }
+        do { try task.run(); task.waitUntilExit() } catch { return failed(.launch) }
+        guard task.terminationStatus == 0 else { return failed(.exit(task.terminationStatus)) }
+        guard FileManager.default.fileExists(atPath: path) else { return failed(.invalidPNG) }
         return path
     }
 }

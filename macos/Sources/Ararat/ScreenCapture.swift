@@ -30,6 +30,15 @@ enum ScreenCaptureFailure: Error {
     case noOpaquePixel
     case jsonWrite
 
+    func traceLine(name: String, details: String = "") -> String {
+        let line = "ararat-trace: capture name=\(name) failure=\(self)\(details)"
+        return line.split(whereSeparator: \.isNewline).joined(separator: " ") + "\n"
+    }
+
+    func trace(name: String, details: String = "") {
+        FileHandle.standardError.write(Data(traceLine(name: name, details: details).utf8))
+    }
+
     var stage: String {
         switch self {
         case .permissionDenied: return "permission_denied"
@@ -51,11 +60,17 @@ final class TimeoutScreen: Sendable {
     ))
 
     var fields: [String: Any] {
+        fields(traceFailure: false)
+    }
+
+    private func fields(traceFailure: Bool) -> [String: Any] {
         let snapshot = state.withLock { $0 }
         guard snapshot.deadline != nil else { return [:] }
         switch snapshot.result ?? .failure(.timeout) {
         case .success(let path): return ["timeout_screen": path]
-        case .failure(let error): return ["timeout_screen": NSNull(), "timeout_screen_failure": error.stage]
+        case .failure(let error):
+            if traceFailure { error.trace(name: "timeout_screen") }
+            return ["timeout_screen": NSNull(), "timeout_screen_failure": error.stage]
         }
     }
 
@@ -91,7 +106,7 @@ final class TimeoutScreen: Sendable {
             }
         }
         _ = completed.wait(timeout: deadline)
-        return fields
+        return fields(traceFailure: start)
     }
 }
 

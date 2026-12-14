@@ -119,6 +119,9 @@ Little Windowが時間切れの後も検査を続けた場合は，`details` 内
 デスクトップ要素とPIDが不明なウィンドウは除く．取得できなかった値は `null` になる．
 空の配列は，一覧を取得できたが該当するウィンドウがなかったことを示す．
 
+撮影に失敗したら，検査の `.err` で `ararat-trace: capture` を検索する．失敗するたびに，撮影名と理由が1行に記録される．
+例えば，`ararat-trace: capture name=settings-appearance-appearance failure=exit(1)` は，`screencapture` が終了コード1で終了したことを示す．
+
 Araratは，`CheckWindowWait` が最初に時間切れを記録したときに，画面収録の許可を確認し，ゲストのメイン画面全体を撮影する．許可は要求しない．
 ゲストの再起動前に，最終JSONの直下にある `timeout_screen` のパスからPNGをコピーする．他のアプリも写るため，画像は機密情報として扱う．
 Little Windowの各手順を含め，同じ検査で再び時間切れになったときは最初の撮影結果を使う．従来の `screenshot` にはウィンドウの画像が残る．

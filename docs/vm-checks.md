@@ -276,6 +276,11 @@ excludes desktop elements and windows without a known PID. Unavailable values
 are `null`. An empty array means the query succeeded and no windows qualified.
 Only UserNotificationCenter entries include `title` (or `null` if unavailable).
 
+If a screenshot fails, search the check's `.err` for `ararat-trace: capture`.
+Each failed attempt logs its name and reason once. For example,
+`ararat-trace: capture name=settings-appearance-appearance failure=exit(1)`
+means that `screencapture` exited with status 1.
+
 On the first timeout reported through `CheckWindowWait`, Ararat checks Screen
 Recording access without requesting it and captures the guest's entire main
 display, including other apps. Copy the PNG from the top-level `timeout_screen`

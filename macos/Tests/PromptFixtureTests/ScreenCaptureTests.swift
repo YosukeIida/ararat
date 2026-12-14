@@ -3,6 +3,15 @@ import XCTest
 @testable import Ararat
 
 final class ScreenCaptureTests: XCTestCase {
+    func testCaptureTraceIncludesNameAndFailureValue() {
+        XCTAssertEqual(ScreenCaptureFailure.exit(7).traceLine(name: "appearance"),
+                       "ararat-trace: capture name=appearance failure=exit(7)\n")
+        XCTAssertEqual(ScreenCaptureFailure.noOpaquePixel.traceLine(name: "header-overflow-menu"),
+                       "ararat-trace: capture name=header-overflow-menu failure=noOpaquePixel\n")
+        XCTAssertEqual(ScreenCaptureFailure.launch.traceLine(name: "folder-upload-chooser", details: " error=a\nb"),
+                       "ararat-trace: capture name=folder-upload-chooser failure=launch error=a b\n")
+    }
+
     func testCaptureRequiresAnOpaquePixelInAReadablePNG() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
