@@ -1020,7 +1020,7 @@ Dismiss the panel and verify that subsequent typing reaches the selected page.
 
 ## Restore permission bubble capture
 
-Use the `screen-keyboard-mainscope` extra to reproduce the phase 232 check.
+Run `keyboard-screen-default` or the `screen-keyboard-mainscope` extra to reproduce phase 232.
 Use `screen-keyboard-mainscope+png` to export the PNG and view tree with the logs.
 Read `restore_bubble_capture` in the corresponding `.out` file.
 
@@ -1033,11 +1033,22 @@ or `null` if an earlier check prevented it from running. The window must be
 visible and have exactly the sampled frame. The capture must produce a readable
 PNG with an opaque pixel and save the view tree.
 
-When `screenshot_ok=false`, `screenshot_failure` identifies the first failed
-step. `setup` means the check could not prepare the capture. `launch` means
+The check tracks the first matching `window_number`. Two consecutive ticks
+must report the same frame and `alpha=1`. The check allows two seconds after
+opening the bubble to start a capture, including one retry on a later tick
+only for `no_opaque_pixel`. It never reopens the bubble.
+
+Read `stage` and `elapsed_ms` for the latest sample. Each entry in `attempts`
+records the capture result and elapsed time since opening. An empty array
+means no capture ran. If `screenshot_ok` is null, check for `timeout` or
+`window_changed` as well as failed geometry checks.
+
+When `screenshot_ok=false`, `screenshot_failure` identifies the failed
+step in that attempt. `setup` means the check could not prepare the capture. `launch` means
 `screencapture` could not start. For `exit`, read `screenshot_exit_status`.
-`no_opaque_pixel` means the PNG was missing, unreadable, incomplete, or had
-no fully opaque pixel. `json_write` means saving the view tree failed.
+`invalid_png` means the file could not be read, validated, or decoded.
+`no_opaque_pixel` means decoding succeeded but no pixel had alpha 255.
+`json_write` means saving the view tree failed.
 
 On capture success, all five fields are `true` and `screenshot` matches
 `restore_screenshot`. On `error="restore bubble capture"`, find the first

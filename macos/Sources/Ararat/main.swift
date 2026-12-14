@@ -1083,6 +1083,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   weak var settingsOwner: Runtime?
   var displacedMenuItems: [String: NSMenuItem] = [:]
   var keyboardResults: [String: Any] = [:]
+  var restoreBubbleWait = RestoreBubbleWait()
   var keyboardCapturing = false
   var findPendingCheck: FindPendingCheck?
   var keyboardSidebarBefore = ""
@@ -6887,14 +6888,17 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     case 231:
       guard CheckWindowWait.keyWindowReady(host.window().isKeyWindow) else { return }
       host.checkShowViewlessBubble(1)
+      restoreBubbleWait = RestoreBubbleWait()
       browserCheckPhase = 232
     case 232:
       let state = host.checkViewlessBubbleState()
-      let capture = RestoreBubbleCapture(state: state, nearAnchor: { bubbleNearAnchor(state, frame: $0) },
-        findWindow: { frame in NSApp.windows.first(where: { $0.isVisible && $0.frame == frame }) },
+      let (capture, waiting) = restoreBubbleWait.tick(state: state, nearAnchor: { bubbleNearAnchor(state, frame: $0) },
+        findWindow: { frame in
+          NSApp.windows.first(where: { $0.isVisible && $0.frame == frame }).map { ($0, $0.windowNumber, $0.alphaValue) }
+        },
         capture: { promptScreenScreenshotResult($0, name: "keyboard-restore", withoutShadow: true) })
-      keyboardResults["restore_bubble_capture"] = capture.diagnostics
-      guard capture.visible else { return }
+      keyboardResults["restore_bubble_capture"] = restoreBubbleWait.diagnostics
+      if waiting { return }
       guard let screenshot = capture.screenshot else { fail("restore bubble capture"); return }
       keyboardResults["restore_bubble"] = state
       keyboardResults["restore_screenshot"] = screenshot

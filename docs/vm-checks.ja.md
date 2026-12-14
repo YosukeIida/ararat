@@ -626,14 +626,19 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 
 ## 権限復元バブルの撮影
 
-VMの追加検査に`screen-keyboard-mainscope`を指定して，フェーズ232を再現する．PNGとビュー階層もログと一緒に持ち出すには，`screen-keyboard-mainscope+png`を指定する．検査名に対応する`.out`で`restore_bubble_capture`を読む．
+`keyboard-screen-default`またはVMの追加検査`screen-keyboard-mainscope`でフェーズ232を再現する．PNGとビュー階層もログと一緒に持ち出すには，`screen-keyboard-mainscope+png`を指定する．検査名に対応する`.out`で`restore_bubble_capture`を読む．
 
 `state`には，観測したバブルのフレーム，ホストウインドウのフレーム，アンカー座標，レイアウト方向，表示状態が入る．`visible=true`を観測すると，バブルのフレームを読み取り，幅を`width`，高さを`height`に記録する．`width_ok`，`height_ok`，`anchor_ok`，`window_matched`，`screenshot_ok`の順に判定する．合格は`true`，失敗は`false`，手前の判定で止まったため未試行なら`null`になる．照合先は，表示中で観測したフレームと完全に一致するウインドウである．撮影は，不透明なピクセルを含む読み取り可能なPNGとビュー階層を保存できれば成功する．
 
-`screenshot_ok=false` のときは，`screenshot_failure` で失敗した段階を確認する．
+検査は最初に一致した`window_number`を追跡する．フレームが同じで`alpha=1`の状態を2回連続で観測すると撮影する．撮影を開始できるのはバブルを開いてから2秒以内である．初回が`no_opaque_pixel`の場合に限り，この期限内に次の観測以降で1回だけ再撮影する．バブルは開き直さない．
+
+最新の観測は`stage`と`elapsed_ms`で確認する．`attempts`には撮影ごとの結果とバブルを開いてからの経過時間が入る．空の配列は未撮影を示す．`screenshot_ok`が`null`なら，位置や寸法の判定に加え，`timeout`や`window_changed`も確認する．
+
+`screenshot_ok=false` のときは，`screenshot_failure` でその撮影が失敗した段階を確認する．
 `setup` は撮影の準備，`launch` は `screencapture` の起動に失敗したことを示す．
 `exit` の場合は `screenshot_exit_status` で終了ステータスを確認する．
-`no_opaque_pixel` は，PNGがない，読み込めない，ファイルが不完全，または完全に不透明な画素がない場合に記録する．
+`invalid_png` はファイルの読み込み，PNGの検証，デコードのいずれかに失敗したことを示す．
+`no_opaque_pixel` はデコードに成功し，アルファ値が255の画素がなかった場合に記録する．
 `json_write` はビュー階層のJSONを保存できなかったことを示す．
 
 撮影に成功すると5つの判定がすべて`true`になり，`screenshot`は`restore_screenshot`と一致する．`error="restore bubble capture"`が出たら，判定順で最初に`false`になった項目を確認する．表示待ちで時間切れになった場合，最後の観測は`visible=false`となり，5つの判定はすべて`null`になる．`restore_bubble_capture`自体がなければ，`.err`で到達したフェーズを確認する．
