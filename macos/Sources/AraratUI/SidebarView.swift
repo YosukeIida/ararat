@@ -2758,6 +2758,7 @@ public final class SidebarView: NSView {
     }
 
     @objc private func sampleWheelMotionDisplay(_ link: CADisplayLink) {
+        wheelMotionTrace?.recordEntry("display-link")
         sampleWheelMotion(source: "display-link", displayLink: link)
     }
 
@@ -2796,8 +2797,13 @@ public final class SidebarView: NSView {
     // Why a timer sample as well: VM displays may never deliver display-link callbacks.
     public func checkSampleSpaceWheelMotion() {
         guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion") else { return }
+        wheelMotionTrace?.recordEntry("check-timer")
         startWheelMotionSampling()
         sampleWheelMotion(source: "check-timer")
+    }
+
+    package func recordWheelCheckEntry(_ name: String) {
+        wheelMotionTrace?.recordEntry(name)
     }
 
     public func checkFinishSpaceWheelMotion() {

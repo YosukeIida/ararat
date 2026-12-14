@@ -199,6 +199,7 @@ extension Runtime {
     }
 
     func spaceWheelMotionTick() {
+        sidebar?.recordWheelCheckEntry("check-tick")
         let work = SpaceWheelWork()
         defer { work?.end("check-tick") }
         guard let sidebar else { return }
@@ -277,6 +278,7 @@ extension Runtime {
                 let start = ProcessInfo.processInfo.systemUptime + 0.2
                 for input in inputs {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2 + input.time - first.time) { [weak sidebar, weak check] in
+                        sidebar?.recordWheelCheckEntry("replay")
                         let work = SpaceWheelWork()
                         defer { work?.end("replay") }
                         guard let sidebar, let check else { return }

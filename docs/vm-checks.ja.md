@@ -138,6 +138,17 @@ wheel-motion の標本採取が有効な場合だけ，`before-waiting` と `exi
 実行順序は OS によって変わり得る．`transaction_open` が true から false に変われば，その間にトランザクションが閉じたと分かる．
 記録の欠落，状態不明，開いたままの場合は送信時刻を確定できない．これらの記録は合否に使わない．
 
+`--ararat-screen=space-wheel-motion` と `--ararat-trace-space-scroll` を併用し，標本採取を有効にすると，切替ごとに標準エラーの JSON に `main_thread` が入る．
+`space-reply-end` を起点に，各コールバックと上記の run loop の各観測点で，応答後に最初に処理を始めた時刻を記録する．
+`display-link` と `check-timer` はレイヤーを読む前に計測する．`check-tick`，`replay`，`refreshLook` も記録する．
+`main-queue-after-submit` は応答より前に記録される場合がある．計測しなかった項目のキーはなく，CPU 時間やモードを取得できなければ値は `null` になる．
+
+各観測点の `wall_s` と `cpu_s` から，応答終了時の同じ値をそれぞれ引く．単位はともに秒である．
+`wall_s` は単調時計で測ったトレースの `start` からの経過時間，`cpu_s` はメインスレッドの累積 CPU 時間（`CLOCK_THREAD_CPUTIME_ID`）である．
+長い空白で CPU 時間がほとんど増えなければ，その間の大半はメインスレッドが CPU を使っていない．処理の完了待ちと実行待ちは区別できない．
+両端の `run_loop_mode` が同じでも，途中で run loop が入れ子になった可能性は残る．
+処理の開始時刻と presentation layer の標本からは，画面に反映された時刻を確定できない．これらの計測値は合否に使わない．
+
 `--ararat-trace-space-scroll` を付けると，メインスレッドの各処理が戻るときに，`SpaceWheelWork` が `処理名 start=… end=…` の形式でホスト時計の秒数を記録する．
 同じプロセスの `start + marks[].t` を使い，`before-timers` から `before-sources` までと，`space-reply-end` から次の `exit-1999999` までの各区間に重なる時間を求める．
 切替前に始まった処理も含める．処理名が同じ場合も，親の区間から子の区間の和集合を引き，重複を除く．記録のない時間は未確定とする．経過時間には待ち時間も含まれる．

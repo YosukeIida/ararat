@@ -230,6 +230,8 @@ final class SpaceWheelMotionTrace {
     var start: CFTimeInterval?
     var samples: [[String: Any]] = []
     var marks: [[String: Any]] = []
+    private let measuresMainThread: Bool
+    private(set) var mainThread: [String: [String: Any]] = [:]
     var switches = 0
     var sampleCounts: [String: Int] = [:]
     var displayLink: CADisplayLink?
@@ -245,6 +247,22 @@ final class SpaceWheelMotionTrace {
     var submitOutermost: Bool?
     private var observers: [CFRunLoopObserver] = []
     fileprivate static let log = OSLog(subsystem: "Ararat", category: .pointsOfInterest)
+
+    init(measuresMainThread: Bool = SpaceScrollTrace.enabled && SpaceWheelMotionTrace.diagnosesLayers) {
+        self.measuresMainThread = measuresMainThread
+    }
+
+    func recordEntry(_ name: String) {
+        guard measuresMainThread, let start, mainThread[name] == nil,
+              name == "space-reply-end" || name == "main-queue-after-submit" || mainThread["space-reply-end"] != nil
+        else { return }
+        let wall = CACurrentMediaTime() - start
+        var cpu = timespec()
+        let seconds = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu) == 0
+            ? Double(cpu.tv_sec) + Double(cpu.tv_nsec) / 1e9 : nil
+        mainThread[name] = ["wall_s": wall, "cpu_s": seconds as Any? ?? NSNull(),
+                            "run_loop_mode": RunLoop.main.currentMode?.rawValue as Any? ?? NSNull()]
+    }
 
     nonisolated static func isOutermostAfterCommit() -> Bool? {
         let selector = NSSelectorFromString("currentState")
@@ -282,6 +300,7 @@ final class SpaceWheelMotionTrace {
         start = CACurrentMediaTime()
         samples = []
         marks = []
+        mainThread.removeAll(keepingCapacity: true)
         animation = nil
         refreshes = []
         landing = nil
@@ -310,6 +329,7 @@ final class SpaceWheelMotionTrace {
             let observer = CFRunLoopObserverCreateWithHandler(nil, activity.rawValue, true, order) { [weak self] _, _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.recordEntry(name)
                     guard order == 1_999_999 || order == 2_000_001 else { self.mark(name); return }
                     let idle = Self.isOutermostAfterCommit()
                     self.mark(name, detail: "transaction_open=" + (idle.map { String(!$0) } ?? "unknown"))
@@ -324,6 +344,9 @@ final class SpaceWheelMotionTrace {
     func mark(_ name: String, detail: String = "") {
         guard let start else { return }
         let time = CACurrentMediaTime() - start
+        if name == "space-reply-end" || name == "main-queue-after-submit" || name == "refreshLook" {
+            recordEntry(name)
+        }
         if SpaceScrollTrace.enabled && (name == "space-reply-matched" || name == "main-queue-after-submit") {
             os_signpost(.event, log: Self.log, name: "SpaceWheel", "switch=%{public}d %{public}@ t=%{public}.6f",
                         switches, name, time)
@@ -465,6 +488,7 @@ final class SpaceWheelMotionTrace {
             inconclusive.formUnion(inconclusiveConditions)
         }
         let value: [String: Any] = ["trace": "space-wheel-motion", "switch": switches, "conditions": verdict,
+                                    "main_thread": mainThread,
                                     "start": start, "samples": samples, "marks": marks, "refresh_counts": refreshCounts,
                                     "submit_outermost": submitOutermost as Any? ?? NSNull(),
                                     "probe_missed_early_slot": probe?.missedEarlySlot as Any? ?? NSNull(),

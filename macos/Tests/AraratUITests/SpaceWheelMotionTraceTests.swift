@@ -3,6 +3,51 @@ import AppKit
 @testable import AraratUI
 
 @Test @MainActor
+func wheelMainThreadTracePairsFirstEntriesWithTheReplyPerSwitch() throws {
+    let trace = SpaceWheelMotionTrace(measuresMainThread: true)
+    trace.begin("first")
+    trace.recordEntry("display-link")
+    #expect(trace.mainThread.isEmpty)
+    trace.mark("main-queue-after-submit")
+    let before = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9
+    trace.mark("space-reply-end")
+    let reply = try #require(trace.mainThread["space-reply-end"])
+    let wall = try #require(reply["wall_s"] as? Double)
+    let cpu = try #require(reply["cpu_s"] as? Double)
+    #expect(cpu >= before)
+    #expect(cpu <= Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9)
+    #expect((reply["run_loop_mode"] as? String) == RunLoop.main.currentMode?.rawValue)
+    #expect(reply["run_loop_mode"] != nil)
+    #expect(try #require(trace.mainThread["main-queue-after-submit"]?["wall_s"] as? Double) <= wall)
+    for name in ["display-link", "check-timer", "before-sources"] {
+        trace.recordEntry(name)
+        let first = try #require(trace.mainThread[name]?["wall_s"] as? Double)
+        #expect(first >= wall)
+        #expect(try #require(trace.mainThread[name]?["cpu_s"] as? Double) >= cpu)
+        trace.recordEntry(name)
+        #expect(trace.mainThread[name]?["wall_s"] as? Double == first)
+    }
+    #expect(JSONSerialization.isValidJSONObject(trace.mainThread))
+    trace.finish("test")
+    trace.recordEntry("replay")
+    #expect(trace.mainThread["replay"] == nil)
+    trace.begin("next")
+    #expect(trace.mainThread.isEmpty)
+    trace.finish("test")
+}
+
+@Test @MainActor
+func wheelMainThreadTraceSkipsUninstrumentedSwitches() {
+    let trace = SpaceWheelMotionTrace()
+    trace.begin("switch")
+    trace.mark("space-reply-end")
+    trace.recordEntry("check-timer")
+    trace.mark("main-queue-after-submit")
+    #expect(trace.mainThread.isEmpty)
+    trace.finish("test")
+}
+
+@Test @MainActor
 func wheelMotionTraceKeepsSamplesAndMarksOnTheSameSwitchClock() throws {
     let trace = SpaceWheelMotionTrace()
     trace.begin("settle 4->3")

@@ -310,6 +310,24 @@ A change in `transaction_open` from true to false bounds transaction closure.
 The order can vary by OS. Missing marks, unknown state or an open transaction
 leave submission timing unresolved. These observations never affect the gate.
 
+With both `--ararat-screen=space-wheel-motion` and `--ararat-trace-space-scroll`
+and sampling enabled, each switch records `main_thread` in its stderr JSON.
+Use `space-reply-end` as the baseline. Each other key records the first entry
+after the reply for that callback or observer, including `display-link` and
+`check-timer` before layer reads, `check-tick`, `replay`, `refreshLook` and the
+run loop observers above. `main-queue-after-submit` can precede the reply.
+An absent key means no measurement. A missing CPU reading or run loop mode
+is `null`.
+
+Subtract the baseline's `wall_s` and `cpu_s` from the same fields at each
+later entry. Both use seconds. `wall_s` is monotonic time since trace
+`start`. `cpu_s` is cumulative main-thread CPU time (`CLOCK_THREAD_CPUTIME_ID`).
+If CPU time advances little during a long gap, the thread spent most of it
+off CPU. The readings cannot distinguish blocking from waiting to run.
+Compare `run_loop_mode` at both ends. Equal modes do not rule out a nested
+loop. Entry times and presentation samples cannot establish when pixels
+reached the display. These measurements do not affect the verdict.
+
 With `--ararat-trace-space-scroll`, each `SpaceWheelWork` signpost reports one
 completed main-thread call as `operation start=… end=…` in host seconds.
 Match the process and intersect these intervals with `start + marks[].t` from
