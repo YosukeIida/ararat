@@ -286,7 +286,7 @@ A new browser workspace starts with one Air Traffic Control route. Contains `mee
 
 ### 8.5 Server
 
-The owner chose Workers Free at `sync.iodine2.net` in the account that owns `iodine2.net` on 2026-12-06. A Worker fronts group-scoped blob put/get/list, device-key verification, rate limits and byte quotas. One SQLite-backed Durable Object per active deployment generation holds ciphertext and authorization state. It stores bounded staged snapshot chunks and commits their manifest pointer with the membership change and recovery credential rotation. The Worker carries the retirement and backup-restore fence outside the DO database. The [relay specification](sync-protocol.md#8-cloudflare-relay) covers deployment and Free-plan sizing. The owner performs the deployment.
+The owner chose Workers Free in the account that owns `iodine2.net` on 2026-12-06 and the hostname `ararat-sync.iodine2.net` on 2026-12-14. A Worker fronts group-scoped blob put/get/list, device-key verification, rate limits and byte quotas. One SQLite-backed Durable Object per active deployment generation holds ciphertext and authorization state. It stores bounded staged snapshot chunks and commits their manifest pointer with the membership change and recovery credential rotation. The Worker carries the retirement and backup-restore fence outside the DO database. The [relay specification](sync-protocol.md#8-cloudflare-relay) covers deployment and Free-plan sizing. The owner performs the deployment.
 
 ### 8.6 Rejected
 
@@ -366,7 +366,7 @@ See `AGENTS.md`.
 | Liquid Glass look | `NSGlassEffectView` as built / match the mock's approximation | Built with `NSGlassEffectView` on macOS 26; compare it with the mock on screen |
 | Live folders (GitHub PRs and similar work services) | Later, designed per service when built | Wanted later, not for sites like YouTube (2026-11-11) |
 | Safe Browsing | URL and download reputation source to decide | The owner chose to ship without an API key and stop V4 list refreshes on 2026-12-05 (§9). A reputation check is still required before daily use (§4.9). |
-| Sync v1 | Decided 2026-12-06 | Workers Free at `sync.iodine2.net`, in the account that owns `iodine2.net`. Sync covers the workspace including Today and Archive plus settings. First sync merges both Macs. Passwords and Web Store extensions are deferred (§§8.4–8.5). |
+| Sync v1 | Workers Free 2026-12-06, hostname 2026-12-14 | Workers Free at `ararat-sync.iodine2.net`, in the account that owns `iodine2.net`. Sync covers the workspace including Today and Archive plus settings. First sync merges both Macs. Passwords and Web Store extensions are deferred (§§8.4–8.5). |
 
 ## 15. Roadmap
 

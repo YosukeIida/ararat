@@ -432,3 +432,24 @@ func syncConflictChoicesEncodeOnlyTheOwnersCurrentResolution() throws {
     #expect(decoded.values.first?.choice == "KeepBoth")
     #expect(decoded.profiles == ["local": "shared"])
 }
+
+@Test
+func syncDeploymentUsesCanonicalUnpaddedBase64url() {
+    let generation = "RnDk0yCloqEok7QnDsFYqg"
+    let key = "Ivwpd5Lwtv_Av8_bftsMCqFOAlo2XsDjQuhuOCnLdLY"
+    #expect(WorkspaceSync.decodeBase64url(generation, count: 16) ==
+        Data([70, 112, 228, 211, 32, 165, 162, 161, 40, 147, 180, 39, 14, 193, 88, 170]))
+    #expect(WorkspaceSync.decodeBase64url(key, count: 32) == Data(base64Encoded: "Ivwpd5Lwtv/Av8/bftsMCqFOAlo2XsDjQuhuOCnLdLY="))
+    for count in [16, 32] {
+        let bytes = Data(repeating: 251, count: count)
+        let text = WorkspaceSync.base64url(bytes)
+        #expect(text.contains("-") && text.contains("_") && !text.contains("="))
+        #expect(WorkspaceSync.decodeBase64url(text, count: count) == bytes)
+    }
+    for bad in [generation + "==", String(generation.dropLast()) + "h", key, String(repeating: "ab", count: 16)] {
+        #expect(WorkspaceSync.decodeBase64url(bad, count: 16) == nil)
+    }
+    for bad in [key + "=", key.replacingOccurrences(of: "_", with: "/"), generation, String(repeating: "ab", count: 32)] {
+        #expect(WorkspaceSync.decodeBase64url(bad, count: 32) == nil)
+    }
+}

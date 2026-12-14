@@ -92,6 +92,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var progress = "Sync is off"
     public var lastVerified: Date?
     public var pending: SyncPending?
+    public var deployment: SyncDeployment?
     public var devices: [SyncDeviceStatus] = []
     public var firstVerified: [Data: Date] = [:]
     public var epoch: UInt64 = 1
@@ -372,6 +373,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             try slot.save(JSONEncoder().encode(saved))
         }
         group = updated
+        status.deployment = updated.deployment()
         status.devices = devices
         status.epoch = epoch
         status.membershipAvailable = try store.syncCanChangeMembership()
@@ -700,22 +702,29 @@ public final class WorkspaceSync: @unchecked Sendable {
         let invite = try group.createInvitation(platform: platform)
         pair = .sponsorWait(group, invite)
         pairDeadline = .now.advanced(by: .seconds(300))
-        return WorkspaceSyncInvite(link: "ararat-sync:" + Self.rendezvousText(invite.rendezvous),
+        return WorkspaceSyncInvite(link: "ararat-sync:" + Self.base64url(invite.rendezvous),
                                    code: invite.code, expires: Date(timeIntervalSince1970: Double(invite.expires)))
     }
 
-    public static func rendezvousText(_ data: Data) -> String {
+    package static func base64url(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    package static func decodeBase64url(_ text: String, count: Int) -> Data? {
+        let length = (count * 4 + 2) / 3
+        guard text.utf8.count == length else { return nil }
+        let padded = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            + String(repeating: "=", count: (4 - length % 4) % 4)
+        guard let data = Data(base64Encoded: padded), data.count == count, base64url(data) == text else { return nil }
+        return data
     }
 
     public func joinPair(deployment: SyncDeployment, link: String, code: String) throws {
         _ = try slot.read()
         guard !slot.activated && !slot.contains(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
         let id = link.hasPrefix("ararat-sync:") ? String(link.dropFirst("ararat-sync:".count)) : link
-        guard let rendezvous = Data(base64Encoded: id.replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/") + "=="), rendezvous.count == 16,
-              Self.rendezvousText(rendezvous) == id else { throw invalid("Enter a valid pairing link or rendezvous ID.") }
+        guard let rendezvous = Self.decodeBase64url(id, count: 16) else { throw invalid("Enter a valid pairing link or rendezvous ID.") }
         let path = try nextBackup()
         try store.initialSyncBackup(path: path)
         backup = path
@@ -860,8 +869,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     private func recordAdmissionDates(_ devices: [SyncDeviceStatus]) {
         let namespace = SHA256.hash(data: Data(path.utf8)).prefix(16)
         for device in devices {
-            let marker = "sync-admission-" + Self.rendezvousText(Data(namespace)) + "-"
-                + Self.rendezvousText(device.id) + "-" + String(device.revision)
+            let marker = "sync-admission-" + Self.base64url(Data(namespace)) + "-"
+                + Self.base64url(device.id) + "-" + String(device.revision)
             let defaults = UserDefaults.standard
             let known = defaults.object(forKey: marker) as? Date
             let date = known ?? Date()
