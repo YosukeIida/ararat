@@ -66,19 +66,24 @@ import Testing
     #expect(noWindow.title == nil)
 }
 
-@Test func timeoutReportsOnlyOtherOwnersAndLayersInScreenOrder() throws {
+@Test func timeoutReportsOnlyNotificationCenterTitlesInScreenOrder() throws {
     let context = CheckWindowWait.timeoutContext(bundleID: "example.editor", windows: [
         ["kCGWindowOwnerPID": NSNumber(value: 8), "kCGWindowOwnerName": "Editor",
          "kCGWindowLayer": 3, "kCGWindowName": "Private", "kCGWindowNumber": 12],
         ["kCGWindowOwnerPID": Int32(7), "kCGWindowOwnerName": "Ararat"],
         ["kCGWindowOwnerName": "Unknown"],
         ["kCGWindowOwnerPID": Int32(8), "kCGWindowLayer": 0],
-        ["kCGWindowOwnerPID": Int32(9), "kCGWindowOwnerName": "Other"]
+        ["kCGWindowOwnerPID": Int32(9), "kCGWindowOwnerName": "Other"],
+        ["kCGWindowOwnerPID": Int32(10), "kCGWindowOwnerName": "UserNotificationCenter",
+         "kCGWindowLayer": 8, "kCGWindowName": "Local Network"],
+        ["kCGWindowOwnerPID": Int32(10), "kCGWindowOwnerName": "UserNotificationCenter", "kCGWindowLayer": 8]
     ], ownPID: 7)
     let data = try JSONSerialization.data(withJSONObject: context)
     let json = try JSONSerialization.jsonObject(with: data) as? NSDictionary
     let expected: [String: Any] = ["frontmost_bundle_id": "example.editor", "other_windows": [
-        ["owner": "Editor", "layer": 3], ["owner": NSNull(), "layer": 0], ["owner": "Other", "layer": NSNull()]
+        ["owner": "Editor", "layer": 3], ["owner": NSNull(), "layer": 0], ["owner": "Other", "layer": NSNull()],
+        ["owner": "UserNotificationCenter", "layer": 8, "title": "Local Network"],
+        ["owner": "UserNotificationCenter", "layer": 8, "title": NSNull()]
     ] as [[String: Any]]]
     #expect(json == expected as NSDictionary)
 }
@@ -89,4 +94,46 @@ import Testing
     #expect(missing["other_windows"] is NSNull)
     let empty = CheckWindowWait.timeoutContext(bundleID: nil, windows: [], ownPID: 7)
     #expect((empty["other_windows"] as? NSArray)?.count == 0)
+}
+
+@Test func timeoutCapturesTheMainDisplayOnce() throws {
+    let screen = TimeoutScreen()
+    #expect(screen.fields.isEmpty)
+    let first = screen.capture(allowed: { true }) { task, path in
+        #expect(task.executableURL?.path == "/usr/sbin/screencapture")
+        #expect(task.arguments == ["-x", "-m", path])
+        return .success(path)
+    }
+    let path = try #require(first["timeout_screen"] as? String)
+    #expect(path.hasSuffix(".png"))
+    #expect(first["timeout_screen_failure"] == nil)
+    let next = screen.capture(allowed: { false }) { _, _ in .failure(.launch) }
+    #expect(next["timeout_screen"] as? String == path)
+    #expect(screen.fields["timeout_screen"] as? String == path)
+}
+
+@Test func timeoutReportsDeniedAccessWithoutStartingCapture() {
+    let denied = TimeoutScreen().capture(allowed: { false }) { _, _ in
+        Issue.record("Unexpected capture without permission")
+        return .failure(.launch)
+    }
+    #expect(denied["timeout_screen"] is NSNull)
+    #expect(denied["timeout_screen_failure"] as? String == "permission_denied")
+    let failed = TimeoutScreen().capture(allowed: { true }) { _, _ in .failure(.invalidPNG) }
+    #expect(failed["timeout_screen"] is NSNull)
+    #expect(failed["timeout_screen_failure"] as? String == "invalid_png")
+    #expect(JSONSerialization.isValidJSONObject(failed))
+}
+
+@Test func timeoutReturnsWhileScreenCaptureIsBlocked() {
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let start = ContinuousClock.now
+    let fields = TimeoutScreen().capture(allowed: { true }) { _, _ in
+        _ = release.wait(timeout: .now() + 5)
+        return .failure(.launch)
+    }
+    #expect(ContinuousClock.now - start < .seconds(5))
+    #expect(fields["timeout_screen"] is NSNull)
+    #expect(fields["timeout_screen_failure"] as? String == "timeout")
 }

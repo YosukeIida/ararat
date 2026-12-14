@@ -114,9 +114,15 @@ Little Windowとプロファイル削除の検査も，独自の待ち時間を�
 プロファイル削除の検査では，スクリーンショットを撮る前に記録する．
 Little Windowが時間切れの後も検査を続けた場合は，`details` 内の該当する
 `<step>_timeout`，`external_after_click`，`external_after_key` のいずれかを確認する．
-`other_windows` には，他プロセスが画面に表示しているウィンドウの所有者（`owner`）とレイヤー（`layer`）だけを手前から順に記録する．
+`other_windows` には，他プロセスが画面に表示しているウィンドウの所有者（`owner`）とレイヤー（`layer`）を手前から順に記録する．
+所有者がUserNotificationCenterの場合だけ，ウィンドウ名（`title`）も記録する．
 デスクトップ要素とPIDが不明なウィンドウは除く．取得できなかった値は `null` になる．
 空の配列は，一覧を取得できたが該当するウィンドウがなかったことを示す．
+
+Araratは，`CheckWindowWait` が最初に時間切れを記録したときに，画面収録の許可を確認し，ゲストのメイン画面全体を撮影する．許可は要求しない．
+ゲストの再起動前に，最終JSONの直下にある `timeout_screen` のパスからPNGをコピーする．他のアプリも写るため，画像は機密情報として扱う．
+Little Windowの各手順を含め，同じ検査で再び時間切れになったときは最初の撮影結果を使う．従来の `screenshot` にはウィンドウの画像が残る．
+撮影に失敗すると，`timeout_screen` は `null` になり，`timeout_screen_failure` に理由が入る．画面収録の許可がなければ `permission_denied`，撮影が2秒以内に終わらなければ `timeout` になる．
 
 `c2-close-split` のフェーズ60で時間切れになったら，`shown_space_id` が `default` か，
 `selected_item`，`active_item_id`，`expected_default_item_id` が一致するかを確認する．
