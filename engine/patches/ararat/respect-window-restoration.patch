@@ -1,0 +1,28 @@
+diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+@@ -985,4 +985,8 @@
+ 
+ - (void)saveRestorableState {
++  if (![self isRestorable]) {
++    _willUpdateRestorableState = NO;
++    return;
++  }
+   if (!_bridge || ![self _isConsideredOpenForPersistentState]) {
+     return;
+@@ -1026,4 +1030,7 @@
+ 
+   _willUpdateRestorableState = NO;
++  if (![self isRestorable]) {
++    return;
++  }
+ 
+   // Create restorable state archives with secure encoding. See the article at
+@@ -1054,4 +1061,7 @@
+ - (void)invalidateRestorableState {
+   [super invalidateRestorableState];
++  if (![self isRestorable]) {
++    return;
++  }
+   if ([self _isConsideredOpenForPersistentState]) {
+     if (_willUpdateRestorableState)
