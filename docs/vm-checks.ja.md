@@ -426,6 +426,27 @@ macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
 複製に隠れず見えるか，薄く見えるかを記録する．窓の撮影にはカーソルが写らず，
 記録した値から禁止バッジの外観は判断できない．`drop_duration`で確認できるのは設定時間だけである．
 
+## 拡張機能のポップアップでページを保存する
+
+`vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID '^page-only-extension-popup$' matrix` を実行する．
+フェーズ61では，通常タブのタイトルにある JSON が `hash="#popup"` と `popupResult.type="popup"` を示し，エラーがないことを確認する．
+すべての通常タブが遷移と読み込みを終え，URLと空でないタイトルが保存内容と一致した時点で，比較の基準を記録する（`before`）．
+その後，ポップアップを保存用のページに遷移させる．
+
+フェーズ62では，ポップアップがキーウィンドウになり，ページの読み込みが終わるまで待つ．
+フォーカスが移ると，`probe.js` が通常の probe タブのタイトルにある JSON を更新する．
+このため，`before` から `before-save` までは，このタブの `kind.Tab.saved_title` の変更だけを許す．ほかの差があれば⌘Sを送る前に検査を失敗とする．
+すべての通常タブのメタデータが再び保存内容と一致した時点で，比較の基準を更新し，⌘Sを送る．
+`page-only-extension-popup.out` で `page_only_save`，`app_popup`，`rows_unchanged` がすべて真であることを確認する．
+
+`page-only-extension-popup.err` で `ararat-trace: page-only-extension-popup` を探す．
+`wait-baseline` では，作成結果が届いたかを示す `report_ready` と通常タブの `stored_matches_live` を確認する．
+`before-save` は保存を待つ間も毎回，`before` との差を記録する．
+フェーズ63の `after` と64の `after-cancel` は，送信直前の `before-save` を基準にタイトル全文を比較する．
+この2回の判定では `window` と `last_selected` だけを除外し，`diff` には両方の差を残す．
+`read=false` は保存行の取得失敗を示す．
+比較に失敗すると，`popup_key`，`active`，`frontmost_bundle_id` も記録する．
+
 ## URL 欄の下に並ぶ拡張機能のボタン2件
 
 VM の exit 検査で `screen-ext-actions+png@windows,urlfield-one,urlfield-two` を実行する．
