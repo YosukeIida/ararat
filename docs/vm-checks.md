@@ -270,10 +270,20 @@ key window. Little Window and Profile Delete also record these fields on their
 own terminal timeouts. Profile Delete samples them before taking a screenshot.
 When Little Window continues after a timeout, look under `details` in the
 corresponding `<step>_timeout`, `external_after_click`, or `external_after_key` entry.
-Each entry in `other_windows` contains only the `owner` and `layer` of an
+Each entry in `other_windows` contains the `owner` and `layer` of an
 on-screen window from another process, in front-to-back order. The list
 excludes desktop elements and windows without a known PID. Unavailable values
 are `null`. An empty array means the query succeeded and no windows qualified.
+Only UserNotificationCenter entries include `title` (or `null` if unavailable).
+
+On the first timeout reported through `CheckWindowWait`, Ararat checks Screen
+Recording access without requesting it and captures the guest's entire main
+display, including other apps. Copy the PNG from the top-level `timeout_screen`
+path before rebooting the guest. Treat it as sensitive. The check reuses this
+result across later timeouts, including Little Window steps. The existing
+`screenshot` still shows the window. If capture fails, `timeout_screen` is
+`null` and `timeout_screen_failure` gives the reason, such as
+`permission_denied` or `timeout` (two seconds).
 
 For a `c2-close-split` timeout in phase 60, check whether `shown_space_id` is
 `default` and whether `selected_item`, `active_item_id`, and

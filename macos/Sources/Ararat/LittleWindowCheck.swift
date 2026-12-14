@@ -128,7 +128,8 @@ final class LittleWindowCheckState {
         return sample.matches
     }
 
-    func observeStack(_ sample: StackSample, stage: String) -> Bool? {
+    func observeStack(_ sample: StackSample, stage: String,
+                      timeoutContext: () -> [String: Any] = { CheckWindowWait.timeoutContext() }) -> Bool? {
         guard firstStack != nil || sample.key else { return nil }
         let first = firstStack ?? sample
         let elapsed = sample.uptime - first.uptime
@@ -138,7 +139,7 @@ final class LittleWindowCheckState {
         result["first"] = first.details
         result["elapsed"] = elapsed
         result["timed_out"] = timedOut
-        if timedOut { result.merge(CheckWindowWait.timeoutContext()) { earlier, _ in earlier } }
+        if timedOut { result.merge(timeoutContext()) { earlier, _ in earlier } }
         if matched { result["matched_uptime"] = sample.uptime }
         details[stage] = result
         if matched || timedOut {

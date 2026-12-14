@@ -1,5 +1,6 @@
 import ImageIO
 import UniformTypeIdentifiers
+import os
 
 func pngCaptureFailure(at url: URL) -> ScreenCaptureFailure? {
     let iend: [UInt8] = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]
@@ -20,6 +21,8 @@ func pngCaptureFailure(at url: URL) -> ScreenCaptureFailure? {
 }
 
 enum ScreenCaptureFailure: Error {
+    case permissionDenied
+    case timeout
     case setup
     case launch
     case exit(Int32)
@@ -29,6 +32,8 @@ enum ScreenCaptureFailure: Error {
 
     var stage: String {
         switch self {
+        case .permissionDenied: return "permission_denied"
+        case .timeout: return "timeout"
         case .setup: return "setup"
         case .launch: return "launch"
         case .exit: return "exit"
@@ -36,6 +41,57 @@ enum ScreenCaptureFailure: Error {
         case .noOpaquePixel: return "no_opaque_pixel"
         case .jsonWrite: return "json_write"
         }
+    }
+}
+
+final class TimeoutScreen: Sendable {
+    private let completed = DispatchGroup()
+    private let state = OSAllocatedUnfairLock(initialState: (
+        deadline: nil as DispatchTime?, result: nil as Result<String, ScreenCaptureFailure>?
+    ))
+
+    var fields: [String: Any] {
+        let snapshot = state.withLock { $0 }
+        guard snapshot.deadline != nil else { return [:] }
+        switch snapshot.result ?? .failure(.timeout) {
+        case .success(let path): return ["timeout_screen": path]
+        case .failure(let error): return ["timeout_screen": NSNull(), "timeout_screen_failure": error.stage]
+        }
+    }
+
+    func capture(allowed: @escaping @Sendable () -> Bool = { CGPreflightScreenCaptureAccess() },
+                 run: @escaping @Sendable (Process, String) -> Result<String, ScreenCaptureFailure> = {
+                     runScreenCapture($0, path: $1) { true }
+                 }) -> [String: Any] {
+        let (deadline, start) = state.withLock { value in
+            if let deadline = value.deadline { return (deadline, false) }
+            let deadline = DispatchTime.now() + 2
+            value.deadline = deadline
+            completed.enter()
+            return (deadline, true)
+        }
+        if start {
+            DispatchQueue.global().async { [self] in
+                defer { completed.leave() }
+                let permitted = allowed()
+                guard DispatchTime.now() < deadline else { return }
+                guard permitted else {
+                    state.withLock { $0.result = .failure(.permissionDenied) }
+                    return
+                }
+                let path = FileManager.default.temporaryDirectory.appendingPathComponent("ararat-timeout-\(UUID()).png").path
+                let task = Process()
+                task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                task.arguments = ["-x", "-m", path]
+                DispatchQueue.global().asyncAfter(deadline: deadline) {
+                    if task.isRunning { task.terminate() }
+                }
+                let captured = run(task, path)
+                if DispatchTime.now() < deadline { state.withLock { $0.result = captured } }
+            }
+        }
+        _ = completed.wait(timeout: deadline)
+        return fields
     }
 }
 

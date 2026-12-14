@@ -34,8 +34,17 @@ private func sample(_ time: TimeInterval, _ numbers: [Int] = [676, 674, 667],
         let check = LittleWindowCheckState()
         #expect(check.observeStack(sample(10, [674, 676, 667]), stage: stage) == nil)
         #expect(check.observeStack(sample(11, key: false), stage: stage) == nil)
-        #expect(check.observeStack(last, stage: stage) == false)
+        let screen = TimeoutScreen()
+        #expect(CheckWindowWait.resultContext(screen: screen)["timeout_screen"] == nil)
+        let matched = check.observeStack(last, stage: stage) {
+            let context = CheckWindowWait.timeoutContext(bundleID: nil, windows: [], ownPID: 1)
+            return context.merging(screen.capture(allowed: { true }) { _, _ in .success("/tmp/test.png") }) { _, new in new }
+        }
+        #expect(matched == false)
         let result = check.details[stage] as? [String: Any]
+        #expect(result?["timeout_screen"] as? String == "/tmp/test.png")
+        let final = check.diagnostics(screen: false).merging(CheckWindowWait.resultContext(screen: screen)) { old, _ in old }
+        #expect(final["timeout_screen"] as? String == "/tmp/test.png")
         #expect(result?["timed_out"] as? Bool == true)
         #expect(result?["frontmost_bundle_id"] != nil)
         #expect(result?["other_windows"] != nil)
