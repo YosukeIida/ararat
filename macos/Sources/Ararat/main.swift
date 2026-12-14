@@ -1895,8 +1895,13 @@ final class Runtime: NSObject, NSMenuItemValidation {
       self?.refreshTranslationOffer()
       return self?.sidebar?.pageTranslationItem
     }
-    adapter.onWindowTitle = { [weak self] pageTitle in
-      self.flatMap { Self.workspaceWindowTitle(pageTitle: pageTitle, snapshot: $0.snapshot) }
+    adapter.onWindowTitle = { [weak self, weak sidebar, weak host] pageTitle in
+      guard let self, let sidebar, self.sidebar === sidebar, let host, self.host === host else { return nil }
+      if sidebar.deferWindowTitle({ [weak self, weak host] in
+        guard let self, let host, self.host === host, self.hasUsableHost else { return }
+        host.refreshWorkspaceWindowTitle()
+      }) { return nil }
+      return Self.workspaceWindowTitle(pageTitle: pageTitle, snapshot: self.snapshot)
     }
     if SpaceWheelMotionCheck.enabled {
       adapter.onSnapshotTrace = { [weak sidebar] in sidebar?.traceSpaceWheelMotion($0) }

@@ -49,6 +49,62 @@ struct SpaceWheelRecordingResetTests {
         return NSEvent(cgEvent: cg)!
     }
 
+    private func titleWindow() -> (NSWindow, SidebarView) {
+        _ = NSApplication.shared
+        let sidebar = SidebarView(snapshot: snapshot(2))
+        sidebar.spaceReduceMotion = { false }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 720), styleMask: [], backing: .buffered, defer: false)
+        window.contentView = sidebar
+        sidebar.layoutSubtreeIfNeeded()
+        return (window, sidebar)
+    }
+
+    @Test func titleRefreshReadsCurrentPageAfterMovingFrame() throws {
+        let (window, sidebar) = titleWindow()
+        defer { window.contentView = nil }
+        sidebar.scrollWheel(with: wheel(dx: 2, time: 99))
+        let previous = try #require(sidebar.lookSampling)
+        sidebar.finishScrollPresentation()
+        sidebar.scrollWheel(with: wheel(dx: 2, time: 100))
+        let link = try #require(sidebar.lookSampling)
+        var titles: [String] = []
+        var page = "Loading"
+        #expect(sidebar.deferWindowTitle { titles.append("obsolete") })
+        #expect(sidebar.deferWindowTitle { titles.append(page) })
+        sidebar.sampleSpaceTitle(previous, offset: 120, timestamp: 0, target: 1)
+        sidebar.sampleSpaceTitle(link, offset: nil, timestamp: 1, target: 2)
+        sidebar.sampleSpaceTitle(link, offset: 240, timestamp: 2, target: 3)
+        sidebar.sampleSpaceTitle(link, offset: 200, timestamp: 3, target: 4)
+        #expect(titles.isEmpty)
+        page = "Article"
+        sidebar.sampleSpaceTitle(link, offset: 120, timestamp: 4, target: 5)
+        #expect(titles == ["Article"])
+        #expect(!sidebar.deferWindowTitle { titles.append("late") })
+        sidebar.finishScrollPresentation()
+        #expect(titles == ["Article"])
+    }
+
+    @Test func titleRefreshSurvivesMissingDisplayCallbacks() {
+        let (window, sidebar) = titleWindow()
+        defer { window.contentView = nil }
+        var titles: [Int] = []
+        for index in 3...5 {
+            sidebar.scrollWheel(with: wheel(dx: 2, time: Double(index)))
+            #expect(sidebar.deferWindowTitle { titles.append(index) })
+            if index == 4 { sidebar.finishScrollPresentation() }
+        }
+        #expect(titles == [3, 4])
+        window.contentView = nil
+        #expect(titles == [3, 4, 5])
+        sidebar.scrollWheel(with: wheel(dx: -2, time: 6))
+        #expect(!sidebar.deferWindowTitle {})
+        window.contentView = sidebar
+        sidebar.spaceReduceMotion = { true }
+        sidebar.scrollWheel(with: wheel(dx: -2, time: 7))
+        #expect(sidebar.spaceShown == 3)
+        #expect(!sidebar.deferWindowTitle {})
+    }
+
     @Test func liveBurstsKeepTheReviewCountsAfterEveryStoreReset() throws {
         let bursts = try bursts()
         #expect(bursts.count == 31)

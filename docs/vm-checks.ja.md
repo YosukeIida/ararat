@@ -190,6 +190,17 @@ wheel-motion の標本採取が有効な場合だけ，`before-waiting` と `exi
 
 ScreenCaptureKitは報告専用であり，タイミングの計測時は `--ararat-wheel-skip-drawn-capture` で省略できる．
 
+アニメーションでスペースを切り替えるときは，プレゼンテーションレイヤーの位置が動いたフレームの表示予定時刻を記録する．
+後続のディスプレイリンクの時刻がその値に達すると，Araratは最新のウィンドウタイトルを問い合わせる．
+コールバックが届かなくても，アニメーションの完了時や中断時に保留を解除する．
+「視差効果を減らす」が有効な場合やスペースを直接選んだ場合はすぐに更新する．
+ホイールトレースの`marks`で`title-deferred`と`title-refresh`を照合する．後者には`display-link`か`stopped`が残る．
+どちらの記録からも実画面への表示は確認できない．
+
+再生後の`window_title`は動きの合否と分けて確認する．空のスペース（`empty`がtrue）では，ホストの`NSWindow.title`を示す`native`と`space`を照合する．
+WindowServerの名前（`server`）と，Windowメニューでそのウィンドウを対象とする項目（`menu`）も`native`と照合する．
+名前を取得できない場合やメニューがない場合は`null`，該当項目がない場合は空配列となる．Mission Controlの表示はゲストで別に確認する．
+
 模擬Touch ID（`screen-passwords-touch-id`）にはdev-checkエンジンが必要である．リリースエンジンでは `engine-inapplicable` と報告し，失敗件数から除外する．
 
 試験用のVMは，lume 0.10以降で動かす．`vm-unit.sh`は，すべてのクローンを`--audio-device null-output`で起動する．ゲストには音声の出力装置があり，アプリはそこへ再生できるが，音はホストに届かない．lumeの既定の，ホストにつないだ音声装置では，ゲストのChromiumの音声サービスが`OutputController::RecreateStream_Open`で1分以上止まった．このため音のある動画の再生位置が進まず，音声付きのPiPとメディアカードの検査は時間切れになった．`null-output`では，`RecreateStream_Open`の最長は74ミリ秒であった（2026-12-11）．BlackHoleは入れず，ゲストの既定の出力も変えない．
