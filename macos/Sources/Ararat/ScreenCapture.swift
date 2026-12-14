@@ -18,3 +18,30 @@ func hasOpaquePixel(inPNG url: URL) -> Bool {
         UnsafeRawBufferPointer(start: data, count: image.width * image.height).contains(255)
     }
 }
+
+enum ScreenCaptureFailure: Error {
+    case setup
+    case launch
+    case exit(Int32)
+    case noOpaquePixel
+    case jsonWrite
+
+    var stage: String {
+        switch self {
+        case .setup: return "setup"
+        case .launch: return "launch"
+        case .exit: return "exit"
+        case .noOpaquePixel: return "no_opaque_pixel"
+        case .jsonWrite: return "json_write"
+        }
+    }
+}
+
+func runScreenCapture(_ task: Process, path: String, writeTree: () -> Bool) -> Result<String, ScreenCaptureFailure> {
+    do { try task.run() } catch { return .failure(.launch) }
+    task.waitUntilExit()
+    guard task.terminationStatus == 0 else { return .failure(.exit(task.terminationStatus)) }
+    guard hasOpaquePixel(inPNG: URL(fileURLWithPath: path)) else { return .failure(.noOpaquePixel) }
+    guard writeTree() else { return .failure(.jsonWrite) }
+    return .success(path)
+}

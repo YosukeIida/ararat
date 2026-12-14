@@ -8,11 +8,11 @@ struct RestoreBubbleCapture {
     private var heightOK: Bool?
     private var anchorOK: Bool?
     private var windowMatched: Bool?
-    private var screenshotOK: Bool?
+    private var failure: ScreenCaptureFailure?
     private(set) var screenshot: String?
 
     init<Window>(state: [String: Any], nearAnchor: (NSRect) -> Bool,
-                 findWindow: (NSRect) -> Window?, capture: (Window) -> String?) {
+                 findWindow: (NSRect) -> Window?, capture: (Window) -> Result<String, ScreenCaptureFailure>) {
         self.state = state
         visible = state["visible"] as? Bool == true
         guard visible else { return }
@@ -27,12 +27,14 @@ struct RestoreBubbleCapture {
         let window = findWindow(frame)
         windowMatched = window != nil
         guard let window else { return }
-        screenshot = capture(window)
-        screenshotOK = screenshot != nil
+        switch capture(window) {
+        case .success(let path): screenshot = path
+        case .failure(let error): failure = error
+        }
     }
 
     var diagnostics: [String: Any] {
-        [
+        var result: [String: Any] = [
             "state": state,
             "visible": visible,
             "width": frame?.width as Any? ?? NSNull(),
@@ -41,8 +43,13 @@ struct RestoreBubbleCapture {
             "height_ok": heightOK as Any? ?? NSNull(),
             "anchor_ok": anchorOK as Any? ?? NSNull(),
             "window_matched": windowMatched as Any? ?? NSNull(),
-            "screenshot_ok": screenshotOK as Any? ?? NSNull(),
+            "screenshot_ok": windowMatched == true ? (screenshot != nil) as Any : NSNull(),
             "screenshot": screenshot as Any? ?? NSNull()
         ]
+        if let failure {
+            result["screenshot_failure"] = failure.stage
+            if case .exit(let status) = failure { result["screenshot_exit_status"] = status }
+        }
+        return result
     }
 }

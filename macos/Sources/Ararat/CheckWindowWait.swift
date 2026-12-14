@@ -34,8 +34,8 @@ enum CheckWindowWait {
     static var isWaitingForKeyWindow: Bool { waitingForKeyWindow.withLock { $0 } }
 
     @MainActor
-    static func resultContext(keyWindowTimedOut: Bool = false) -> [String: Any] {
-        var context: [String: Any] = [:]
+    static func resultContext(timedOut: Bool = false, keyWindowTimedOut: Bool = false) -> [String: Any] {
+        var context = timedOut ? timeoutContext() : [:]
         if keyWindowTimedOut {
             context["window_focus_at_failure"] = foreignFocus() ?? araratFocus()
         }
@@ -45,7 +45,25 @@ enum CheckWindowWait {
         return context
     }
 
+    static func timeoutContext() -> [String: Any] {
+        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        return timeoutContext(bundleID: bundleID, windows: windows as? [[String: Any]],
+                              ownPID: ProcessInfo.processInfo.processIdentifier)
+    }
+
+    static func timeoutContext(bundleID: String?, windows: [[String: Any]]?, ownPID: Int32) -> [String: Any] {
+        let others = windows?.compactMap { window -> [String: Any]? in
+            guard let pid = window[kCGWindowOwnerPID as String] as? Int32, pid != ownPID else { return nil }
+            return ["owner": (window[kCGWindowOwnerName as String] as? String) as Any? ?? NSNull(),
+                    "layer": (window[kCGWindowLayer as String] as? Int) as Any? ?? NSNull()]
+        }
+        return ["frontmost_bundle_id": bundleID as Any? ?? NSNull(),
+                "other_windows": others as Any? ?? NSNull()]
+    }
+
     static func watchdogContext() -> [String: Any] {
+        var context = timeoutContext()
         let focusTimedOut = isWaitingForKeyWindow
         let completed = DispatchSemaphore(value: 0)
         let snapshot = OSAllocatedUnfairLock(initialState: (focus: nil as String?, access: nil as Bool?))
@@ -59,7 +77,6 @@ enum CheckWindowWait {
         // Why bound the wait: the watchdog must still exit if AppKit is hung.
         _ = completed.wait(timeout: .now() + .milliseconds(500))
         let observed = snapshot.withLock { $0 }
-        var context: [String: Any] = [:]
         if focusTimedOut {
             context["window_focus_at_failure"] = observed.focus ?? foreignFocus() ?? "Ararat key window unavailable to watchdog"
         }

@@ -33,7 +33,7 @@ final class RestoreBubbleCaptureTests: XCTestCase {
             }, capture: { window in
                 operations.append("screenshot")
                 XCTAssertEqual(window, 42, test.name)
-                return path
+                return path.map { .success($0) } ?? .failure(.exit(17))
             })
             let encoded = try JSONSerialization.data(withJSONObject: capture.diagnostics)
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
@@ -43,6 +43,8 @@ final class RestoreBubbleCaptureTests: XCTestCase {
             XCTAssertEqual(operations, test.operations, test.name)
             XCTAssertEqual(capture.screenshot, path, test.name)
             XCTAssertEqual(json["screenshot"] as? String, path, test.name)
+            XCTAssertEqual(json["screenshot_failure"] as? String, test.name == "screenshot" ? "exit" : nil)
+            XCTAssertEqual(json["screenshot_exit_status"] as? Int, test.name == "screenshot" ? 17 : nil)
             if path == nil {
                 XCTAssertTrue(json["screenshot"] is NSNull, test.name)
             }

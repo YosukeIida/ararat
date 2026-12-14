@@ -138,6 +138,7 @@ final class LittleWindowCheckState {
         result["first"] = first.details
         result["elapsed"] = elapsed
         result["timed_out"] = timedOut
+        if timedOut { result.merge(CheckWindowWait.timeoutContext()) { earlier, _ in earlier } }
         if matched { result["matched_uptime"] = sample.uptime }
         details[stage] = result
         if matched || timedOut {
@@ -255,8 +256,13 @@ extension Runtime {
         func row(_ id: String) -> Row? {
             snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.first { $0.id == id }
         }
+        func failTimedOutStep(_ name: String) {
+            check.details["\(name)_timeout"] = CheckWindowWait.timeoutContext()
+            check.mark(name, false)
+        }
         func finish(timedOut: Bool = false) {
-            let result = check.diagnostics(screen: screen)
+            var result = check.diagnostics(screen: screen)
+            if timedOut { result["timeout"] = true }
             finishBrowserCheck(ok: (result["failed_conditions"] as? [String] ?? ["invalid"]).isEmpty,
                                values: result, keyWindowTimedOut: timedOut && CheckWindowWait.isWaitingForKeyWindow)
         }
@@ -276,7 +282,7 @@ extension Runtime {
             check.pageURL = LittleWindowCheckState.fixtureURL(port: port)
             guard let row = snapshot.spaces.first(where: { $0.id == snapshot.shownSpaceId })?.today.first,
                   let url = row.url, url.hasPrefix("data:") else {
-                if phaseTicks() > 200 { check.mark("seed", false); finish(); return }
+                if phaseTicks() > 200 { check.mark("seed", false); finish(timedOut: true); return }
                 wait("seed row"); return
             }
             if host.activeItemId() != row.id || snapshot.selectedId != row.id {
@@ -341,7 +347,7 @@ extension Runtime {
             browserCheckPhase = 2
         case 2:
             guard let controller = controller(), let panel = controller.checkProfilePanel else {
-                if phaseTicks() > 60 { check.mark("profile_menu", false); browserCheckPhase = 3; return }
+                if phaseTicks() > 60 { failTimedOutStep("profile_menu"); browserCheckPhase = 3; return }
                 wait("profile menu"); return
             }
             let titles = panel.checkRowTitles.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "✓ ")) }
@@ -358,7 +364,7 @@ extension Runtime {
             browserCheckPhase = 4
         case 4:
             guard let controller = controller(), let panel = controller.checkSpacePanel else {
-                if phaseTicks() > 60 { check.mark("space_menu", false); browserCheckPhase = 5; return }
+                if phaseTicks() > 60 { failTimedOutStep("space_menu"); browserCheckPhase = 5; return }
                 wait("space menu"); return
             }
             let titles = panel.checkRowTitles.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "✓ ")) }
@@ -370,7 +376,7 @@ extension Runtime {
             browserCheckPhase = 5
         case 5:
             guard let controller = controller(), let panel = controller.checkSpacePanel else {
-                if phaseTicks() > 60 { check.mark("space_search", false); browserCheckPhase = 6; return }
+                if phaseTicks() > 60 { failTimedOutStep("space_search"); browserCheckPhase = 6; return }
                 wait("space search"); return
             }
             let titles = panel.checkRowTitles.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "✓ ")) }
@@ -407,7 +413,7 @@ extension Runtime {
             wait("command bar")
         case 8:
             guard let tab = popupTab(), !tab.isLoading, tab.url == check.pageURL, tab.navigationCount > 0 else {
-                if phaseTicks() > 200 { check.mark("command_bar_navigates", false); finish(); return }
+                if phaseTicks() > 200 { check.mark("command_bar_navigates", false); finish(timedOut: true); return }
                 wait("command bar navigation"); return
             }
             check.mark("command_bar_navigates")
@@ -512,7 +518,7 @@ extension Runtime {
             browserCheckPhase = 9
         case 9:
             guard let controller = controller(), let panel = controller.checkExtensionPanel else {
-                if phaseTicks() > 60 { check.mark("extensions_button", false); browserCheckPhase = 10; return }
+                if phaseTicks() > 60 { failTimedOutStep("extensions_button"); browserCheckPhase = 10; return }
                 wait("extensions popover"); return
             }
             check.mark("extensions_button")
@@ -565,7 +571,7 @@ extension Runtime {
             }
         case 11:
             guard let controller = controller(), let window = popupWindow(), controller.popup.host?.hasBrowser() == true else {
-                if phaseTicks() > 300 { check.mark("frame_remembered", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("frame_remembered", false); finish(timedOut: true); return }
                 wait("reopened little window"); return
             }
             let saved = check.savedFrame
@@ -584,7 +590,7 @@ extension Runtime {
             browserCheckPhase = 13
         case 13:
             guard let tab = popupTab(), !tab.isLoading, tab.url == check.pageURL else {
-                if phaseTicks() > 200 { check.mark("open_in", false); finish(); return }
+                if phaseTicks() > 200 { check.mark("open_in", false); finish(timedOut: true); return }
                 wait("reopened page"); return
             }
             check.handoffLive = tab.liveId
@@ -602,7 +608,7 @@ extension Runtime {
             }
             guard littleWindows.isEmpty, let openedIn = littleWindowCheckController?.checkOpenedIn,
                   let todayRow = row(openedIn.item) else {
-                if phaseTicks() > 300 { check.mark("open_in", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("open_in", false); finish(timedOut: true); return }
                 wait("open in destination row"); return
             }
             check.mark("open_key", check.openViaKey)
@@ -643,7 +649,7 @@ extension Runtime {
             browserCheckPhase = 16
         case 16:
             guard let controller = controller(), let tab = popupTab(), !tab.isLoading, tab.url == check.pageURL else {
-                if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(timedOut: true); return }
                 wait("third little window"); return
             }
             if !screen, let popup = controller.window, !popup.isVisible {
@@ -653,7 +659,7 @@ extension Runtime {
             browserCheckPhase = 17
         case 17:
             guard let controller = controller(), let panel = controller.checkSpacePanel else {
-                if phaseTicks() > 60 { check.mark("menu_destination", false); finish(); return }
+                if phaseTicks() > 60 { check.mark("menu_destination", false); finish(timedOut: true); return }
                 wait("space menu"); return
             }
             panel.checkTypeSearch("read")
@@ -669,7 +675,7 @@ extension Runtime {
         case 19:
             guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn,
                   let todayRow = row(opened.item) else {
-                if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("menu_handoff", false); finish(timedOut: true); return }
                 wait("menu handoff destination row"); return
             }
             let reading = snapshot.spaces.first { $0.title == "Reading" }
@@ -699,7 +705,7 @@ extension Runtime {
         case 20:
             guard let controller = controller(), let tab = popupTab(), !tab.isLoading,
                   tab.url == check.pageURL else {
-                if phaseTicks() > 300 { check.mark("profile_switch", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("profile_switch", false); finish(timedOut: true); return }
                 wait("fourth little window"); return
             }
             if !screen, let popup = controller.window, !popup.isVisible {
@@ -709,7 +715,7 @@ extension Runtime {
             browserCheckPhase = 21
         case 21:
             guard let controller = controller(), let panel = controller.checkProfilePanel else {
-                if phaseTicks() > 60 { check.mark("profile_switch", false); finish(); return }
+                if phaseTicks() > 60 { check.mark("profile_switch", false); finish(timedOut: true); return }
                 wait("profile menu"); return
             }
             let originProfile = host.profileDirectory()
@@ -727,7 +733,7 @@ extension Runtime {
                     let names = littleWindows.map(\.profileName)
                     check.details["profile_switch_after"] = ["windows": names, "origin": host.profileDirectory()]
                     check.mark("profile_switch", false)
-                    finish()
+                    finish(timedOut: true)
                     return
                 }
                 wait("profile switch"); return
@@ -749,7 +755,7 @@ extension Runtime {
         case 34:
             guard let controller = controller(), let panel = controller.checkExtensionPanel,
                   let id = panel.checkItems.first else {
-                if phaseTicks() > 60 { finish(); return }
+                if phaseTicks() > 60 { finish(timedOut: true); return }
                 wait("Profile 1 extension"); return
             }
             check.manageURL = "chrome://extensions/?id=" + id
@@ -761,7 +767,7 @@ extension Runtime {
                   let item = page.itemId, let space = snapshot.spaces.first(where: { space in
                       space.today.contains { $0.id == item }
                   }) else {
-                if phaseTicks() > 120 { finish(); return }
+                if phaseTicks() > 120 { finish(timedOut: true); return }
                 wait("extension management tab"); return
             }
             check.details["manage_extension_profile"] = ["url": page.url, "space": space.id,
@@ -783,7 +789,7 @@ extension Runtime {
         case 23:
             guard littleWindows.isEmpty, let opened = littleWindowCheckController?.checkOpenedIn,
                   let todayRow = row(opened.item) else {
-                if phaseTicks() > 300 { check.mark("open_button", false); finish(); return }
+                if phaseTicks() > 300 { check.mark("open_button", false); finish(timedOut: true); return }
                 wait("open button destination row"); return
             }
             let tab = (host.tabs() as? [any ARTabAPI])?.first { $0.liveId == check.openButtonLive }

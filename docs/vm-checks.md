@@ -264,6 +264,21 @@ again, turn its switch on. To return to the unanswered state, remove the app
 entry in Local Network settings.
 [Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy#Reset-local-network-state)
 
+On a browser check timeout, inspect `frontmost_bundle_id` and `other_windows`
+in the `.out` JSON, even if the check was waiting for something other than a
+key window. Little Window and Profile Delete also record these fields on their
+own terminal timeouts. Profile Delete samples them before taking a screenshot.
+When Little Window continues after a timeout, look under `details` in the
+corresponding `<step>_timeout`, `external_after_click`, or `external_after_key` entry.
+Each entry in `other_windows` contains only the `owner` and `layer` of an
+on-screen window from another process, in front-to-back order. The list
+excludes desktop elements and windows without a known PID. Unavailable values
+are `null`. An empty array means the query succeeded and no windows qualified.
+
+For a `c2-close-split` timeout in phase 60, check whether `shown_space_id` is
+`default` and whether `selected_item`, `active_item_id`, and
+`expected_default_item_id` agree.
+
 For checks that report a key-window timeout, `window_focus_at_failure` gives the foreign
 foreground window and its owner if macOS provides them. If Ararat is in
 front, it reports whether Ararat has a key window. `post_event_access`
@@ -1017,6 +1032,12 @@ in that order. Each field is `true` if the check passed, `false` if it failed,
 or `null` if an earlier check prevented it from running. The window must be
 visible and have exactly the sampled frame. The capture must produce a readable
 PNG with an opaque pixel and save the view tree.
+
+When `screenshot_ok=false`, `screenshot_failure` identifies the first failed
+step. `setup` means the check could not prepare the capture. `launch` means
+`screencapture` could not start. For `exit`, read `screenshot_exit_status`.
+`no_opaque_pixel` means the PNG was missing, unreadable, incomplete, or had
+no fully opaque pixel. `json_write` means saving the view tree failed.
 
 On capture success, all five fields are `true` and `screenshot` matches
 `restore_screenshot`. On `error="restore bubble capture"`, find the first
