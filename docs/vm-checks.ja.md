@@ -545,6 +545,10 @@ ZIPの保存名は通常時が `regular-check.zip`，プライベート時が `p
 `vm-u16matrix.sh WORKTREE BUNDLE_DIR OUTDIR BUILD_ID . profiledelete` を使う．
 フルVMゲートでは `full-exit-extras.txt` がこの検査を指定する．
 
+`profiledelete` では，`verify` での再起動も含め，起動のたびに
+`--disable-features=SystemNotifications,AsyncDns` を1つの引数として渡す．
+引数を分けたり，機能の一覧を変えたりすると検査は起動しない．
+
 `--ararat-check=profiledelete` はケースごとに新しい一時ディレクトリ
 `ararat-profiledelete.*` を使う．Chromium未作成の登録を含む3つの合成プロファイルを用意する．
 通常のケースでは，Settingsでの削除拒否，同名カードと確認シート，beforeunloadでの中止，

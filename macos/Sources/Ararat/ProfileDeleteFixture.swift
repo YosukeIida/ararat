@@ -54,7 +54,7 @@ struct ProfileDeleteFixture {
               profile.hasPrefix("/"), db.hasPrefix("/"),
               args.count == 6, Set(args) == [
                 Self.modeArgument, Self.caseArgument + stage, "--user-data-dir=" + profile,
-                "--ararat-db=" + db, "--use-mock-keychain", "--disable-features=SystemNotifications"
+                "--ararat-db=" + db, "--use-mock-keychain", "--disable-features=SystemNotifications,AsyncDns"
               ] else { throw Failure("invalid check arguments") }
 
         let folder = URL(fileURLWithPath: profile).deletingLastPathComponent().resolvingSymlinksInPath()

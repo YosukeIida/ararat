@@ -890,6 +890,10 @@ Apply the profile deletion runner patch to the design scripts. Run
 against the disposable VM to run only this check. The full gate includes
 it through `full-exit-extras.txt`.
 
+On every `profiledelete` launch, including each `verify` restart, pass
+`--disable-features=SystemNotifications,AsyncDns` as a single argument.
+The fixture rejects separate switches and any other feature list.
+
 `--ararat-check=profiledelete` uses a fresh `ararat-profiledelete.*`
 temporary directory for each case. It creates three fixture profiles,
 including a workspace registration with no Chromium directory. The live
