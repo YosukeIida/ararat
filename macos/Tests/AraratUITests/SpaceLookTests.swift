@@ -322,7 +322,7 @@ func lookSwitchesEffectsAndAppearanceAtHalfPage() {
 }
 
 @Test @MainActor
-func lookSamplingStopsWhenTrackpadInterruptsSettle() async throws {
+func lookSamplingStopsWhenTrackpadInterruptsSettle() throws {
     _ = NSApplication.shared
     let spaces = (0..<2).map { index in
         SpaceSnapshot(pinnedCount: 0, todayCount: 0, profileKey: "default", pinnedId: "", todayId: "", favoritesId: nil, archiveAfter: .hours12, profileName: "Default", profile: .`default`, id: "s\(index)", title: "Space", icon: nil,
@@ -330,6 +330,7 @@ func lookSamplingStopsWhenTrackpadInterruptsSettle() async throws {
     }
     let sidebar = SidebarView(snapshot: WorkspaceSnapshot(archive: [], shownSpaceId: "s0", selectedId: nil, spaces: spaces))
     sidebar.onLookChanged = { _, _, _, _ in }
+    sidebar.spaceReduceMotion = { false }
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 720), styleMask: [], backing: .buffered, defer: false)
     defer { sidebar.finishScrollPresentation(); window.contentView = nil }
     window.contentView = sidebar
@@ -342,10 +343,12 @@ func lookSamplingStopsWhenTrackpadInterruptsSettle() async throws {
     }
     sidebar.scrollWheel(with: try event(-100, phase: nil, time: 100))
     #expect(sidebar.spaceShown == 1)
-    try await waitUntil { sidebar.lookSampling != nil }
     _ = try #require(sidebar.lookSampling)
+    var refreshed = false
+    #expect(sidebar.deferWindowTitle { refreshed = true })
     sidebar.scrollWheel(with: try event(20, phase: .began, time: 100.01))
     #expect(sidebar.lookSampling == nil)
+    #expect(refreshed)
     #expect(!window.isVisible)
 }
 
