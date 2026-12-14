@@ -2,9 +2,17 @@ import ImageIO
 import UniformTypeIdentifiers
 import os
 
+func readCapture(at url: URL) throws(ScreenCaptureFailure) -> Data {
+    do { return try Data(contentsOf: url) }
+    catch CocoaError.fileReadNoSuchFile { throw .missingFile }
+    catch { throw .invalidPNG }
+}
+
 func pngCaptureFailure(at url: URL) -> ScreenCaptureFailure? {
+    let png: Data
+    do { png = try readCapture(at: url) } catch { return error }
     let iend: [UInt8] = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]
-    guard let png = try? Data(contentsOf: url), png.suffix(iend.count).elementsEqual(iend),
+    guard png.suffix(iend.count).elementsEqual(iend),
           let source = CGImageSourceCreateWithData(png as CFData, nil),
           CGImageSourceGetType(source) == UTType.png.identifier as CFString,
           let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
@@ -26,6 +34,7 @@ enum ScreenCaptureFailure: Error {
     case setup
     case launch
     case exit(Int32)
+    case missingFile
     case invalidPNG
     case noOpaquePixel
     case jsonWrite
@@ -46,6 +55,7 @@ enum ScreenCaptureFailure: Error {
         case .setup: return "setup"
         case .launch: return "launch"
         case .exit: return "exit"
+        case .missingFile: return "missing_file"
         case .invalidPNG: return "invalid_png"
         case .noOpaquePixel: return "no_opaque_pixel"
         case .jsonWrite: return "json_write"

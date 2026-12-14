@@ -126,6 +126,7 @@ Araratは，`CheckWindowWait` が最初に時間切れを記録したときに�
 ゲストの再起動前に，最終JSONの直下にある `timeout_screen` のパスからPNGをコピーする．他のアプリも写るため，画像は機密情報として扱う．
 Little Windowの各手順を含め，同じ検査で再び時間切れになったときは最初の撮影結果を使う．従来の `screenshot` にはウィンドウの画像が残る．
 撮影に失敗すると，`timeout_screen` は `null` になり，`timeout_screen_failure` に理由が入る．画面収録の許可がなければ `permission_denied`，撮影が2秒以内に終わらなければ `timeout` になる．
+`screencapture` が終了コード0で終了してもファイルがなければ `missing_file`（ログでは `missingFile`），ファイルをPNGとして読み込めなければ `invalid_png`（ログでは `invalidPNG`）になる．
 
 `c2-close-split` のフェーズ60で時間切れになったら，`shown_space_id` が `default` か，
 `selected_item`，`active_item_id`，`expected_default_item_id` が一致するかを確認する．
@@ -710,7 +711,8 @@ Findバーにフォーカスがある状態で選択タブを切り替え，入�
 `screenshot_ok=false` のときは，`screenshot_failure` でその撮影が失敗した段階を確認する．
 `setup` は撮影の準備，`launch` は `screencapture` の起動に失敗したことを示す．
 `exit` の場合は `screenshot_exit_status` で終了ステータスを確認する．
-`invalid_png` はファイルの読み込み，PNGの検証，デコードのいずれかに失敗したことを示す．
+`missing_file` は `screencapture` が終了コード0で終了してもファイルがなかったことを示す．
+`invalid_png` はファイルが存在し，読み込み，PNGの検証，デコードのいずれかに失敗したことを示す．
 `no_opaque_pixel` はデコードに成功し，アルファ値が255の画素がなかった場合に記録する．
 `json_write` はビュー階層のJSONを保存できなかったことを示す．
 

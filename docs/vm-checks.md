@@ -288,7 +288,9 @@ path before rebooting the guest. Treat it as sensitive. The check reuses this
 result across later timeouts, including Little Window steps. The existing
 `screenshot` still shows the window. If capture fails, `timeout_screen` is
 `null` and `timeout_screen_failure` gives the reason, such as
-`permission_denied` or `timeout` (two seconds).
+`permission_denied` or `timeout` (two seconds). If `screencapture` exits
+with status 0 but leaves no file, the reason is `missing_file` (`missingFile`
+in the trace). An unreadable or invalid PNG gives `invalid_png` (`invalidPNG`).
 
 For a `c2-close-split` timeout in phase 60, check whether `shown_space_id` is
 `default` and whether `selected_item`, `active_item_id`, and
@@ -1137,7 +1139,8 @@ means no capture ran. If `screenshot_ok` is null, check for `timeout` or
 When `screenshot_ok=false`, `screenshot_failure` identifies the failed
 step in that attempt. `setup` means the check could not prepare the capture. `launch` means
 `screencapture` could not start. For `exit`, read `screenshot_exit_status`.
-`invalid_png` means the file could not be read, validated, or decoded.
+`missing_file` means `screencapture` exited with status 0 but left no file.
+`invalid_png` means the file exists but could not be read, validated, or decoded.
 `no_opaque_pixel` means decoding succeeded but no pixel had alpha 255.
 `json_write` means saving the view tree failed.
 
