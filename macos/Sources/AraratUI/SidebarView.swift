@@ -2806,6 +2806,10 @@ public final class SidebarView: NSView {
         wheelMotionTrace?.recordEntry(name)
     }
 
+    package func checkTraceWindowEncodes(host: NSWindow?) {
+        wheelMotionTrace?.observeWindowEncodes(host: host)
+    }
+
     public func checkFinishSpaceWheelMotion() {
         guard CommandLine.arguments.contains("--ararat-screen=space-wheel-motion") else { return }
         wheelMotionTrace?.finish("check-complete")

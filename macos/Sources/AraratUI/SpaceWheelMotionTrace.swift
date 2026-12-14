@@ -233,6 +233,8 @@ final class SpaceWheelMotionTrace {
     private let measuresMainThread: Bool
     private let measuresScheduler: Bool
     private(set) var scheduler: WheelSchedulerProbe?
+    private var restoreWindowMethod: (() -> Void)?
+    private(set) var windowEncodes: [[String: Any]] = []
     private(set) var mainThread: [String: [String: Any]] = [:]
     var switches = 0
     var sampleCounts: [String: Int] = [:]
@@ -266,6 +268,42 @@ final class SpaceWheelMotionTrace {
             ? Double(cpu.tv_sec) + Double(cpu.tv_nsec) / 1e9 : nil
         mainThread[name] = ["wall_s": wall, "cpu_s": seconds as Any? ?? NSNull(),
                             "run_loop_mode": RunLoop.main.currentMode?.rawValue as Any? ?? NSNull()]
+    }
+
+    func observeWindowEncodes(host: NSWindow?) {
+        guard measuresScheduler, restoreWindowMethod == nil else { return }
+        let selector = #selector(NSWindow.encodeRestorableState(with:))
+        guard let method = class_getInstanceMethod(NSWindow.self, selector),
+              method != class_getInstanceMethod(NSResponder.self, selector) else { return }
+        let original = method_getImplementation(method)
+        typealias Encode = @convention(c) (NSWindow, Selector, NSCoder) -> Void
+        let encode = unsafeBitCast(original, to: Encode.self)
+        let block: @convention(block) (NSWindow, NSCoder) -> Void = { [weak self, weak host] window, coder in
+            guard let self, let start = self.start else {
+                encode(window, selector, coder)
+                return
+            }
+            let windowClass = object_getClassName(window)
+            let number = window.windowNumber
+            let restorable = window.isRestorable
+            let main = NSApp.mainWindow?.windowNumber
+            let browser = host?.windowNumber
+            let begin = CACurrentMediaTime()
+            encode(window, selector, coder)
+            let end = CACurrentMediaTime()
+            guard self.start == start else { return }
+            self.windowEncodes.append(["start_s": begin - start, "end_s": end - start,
+                                       "window_class": String(cString: windowClass),
+                                       "window_number": number, "is_restorable": restorable,
+                                       "main_window_number": main as Any? ?? NSNull(),
+                                       "host_window_number": browser as Any? ?? NSNull()])
+        }
+        let hook = imp_implementationWithBlock(block)
+        method_setImplementation(method, hook)
+        restoreWindowMethod = {
+            method_setImplementation(method, original)
+            imp_removeBlock(hook)
+        }
     }
 
     nonisolated static func isOutermostAfterCommit() -> Bool? {
@@ -308,6 +346,7 @@ final class SpaceWheelMotionTrace {
         samples = []
         marks = []
         mainThread.removeAll(keepingCapacity: true)
+        windowEncodes.removeAll(keepingCapacity: true)
         animation = nil
         refreshes = []
         landing = nil
@@ -445,7 +484,8 @@ final class SpaceWheelMotionTrace {
         observers.forEach { CFRunLoopObserverInvalidate($0) }
         observers.removeAll()
         mark("trace-end", detail: reason)
-        let schedulerReport = scheduler?.finish(origin: start)
+        var schedulerReport = scheduler?.finish(origin: start)
+        schedulerReport?["window_encodes"] = restoreWindowMethod == nil ? NSNull() : windowEncodes as Any
         scheduler = nil
         let probe = onsetProbe?.finish()
         let onset = probe?.frames ?? []
@@ -518,6 +558,8 @@ final class SpaceWheelMotionTrace {
     }
 
     func stopSampling() {
+        restoreWindowMethod?()
+        restoreWindowMethod = nil
         onsetProbe?.stop()
         onsetProbe = nil
         displayLink?.invalidate()

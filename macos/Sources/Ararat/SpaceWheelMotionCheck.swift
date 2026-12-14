@@ -268,6 +268,9 @@ extension Runtime {
                     }
                 }
                 check.replayScheduled = true
+                if CommandLine.arguments.contains("--ararat-wheel-scheduler") {
+                    sidebar.checkTraceWindowEncodes(host: host?.window())
+                }
                 if !CommandLine.arguments.contains("--ararat-wheel-no-sampling") {
                     let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in
                         MainActor.assumeIsolated { self?.sidebar?.checkSampleSpaceWheelMotion() }

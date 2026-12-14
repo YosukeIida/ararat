@@ -3,6 +3,60 @@ import AppKit
 import WheelWaitStack
 @testable import AraratUI
 
+@Test @MainActor
+func wheelWindowEncodesMatchTheSwitchClockAndRestoreTheMethod() throws {
+    _ = NSApplication.shared
+    let host = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+    let panel = NSPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+    panel.isRestorable = true
+    let method = try #require(class_getInstanceMethod(NSWindow.self, #selector(NSWindow.encodeRestorableState(with:))))
+    let coder = NSKeyedArchiver(requiringSecureCoding: true)
+    var calls = 0
+    let stub: @convention(block) (NSWindow, NSCoder) -> Void = { window, received in
+        #expect(window === panel)
+        #expect(received === coder)
+        calls += 1
+    }
+    let implementation = imp_implementationWithBlock(stub)
+    let original = method_setImplementation(method, implementation)
+    defer {
+        method_setImplementation(method, original)
+        imp_removeBlock(implementation)
+    }
+    let trace = SpaceWheelMotionTrace(measuresMainThread: true, schedulerRequested: true)
+    defer { trace.stopSampling() }
+    trace.observeWindowEncodes(host: host)
+    trace.observeWindowEncodes(host: host)
+    trace.begin("first")
+    let start = try #require(trace.start)
+    trace.animationStarted(from: 173, response: 0.25, damping: 0.88, duration: 0.4, scale: 1, at: start)
+    let before = CACurrentMediaTime() - start
+    panel.encodeRestorableState(with: coder)
+    let after = CACurrentMediaTime() - start
+    coder.finishEncoding()
+    #expect(calls == 1)
+    #expect(trace.windowEncodes.count == 1)
+    let entry = try #require(trace.windowEncodes.first)
+    let begin = try #require(entry["start_s"] as? Double)
+    let end = try #require(entry["end_s"] as? Double)
+    #expect(before <= begin && begin <= end && end <= after)
+    #expect(entry["window_class"] as? String == String(cString: object_getClassName(panel)))
+    #expect(entry["window_number"] as? Int == panel.windowNumber)
+    #expect(entry["host_window_number"] as? Int == host.windowNumber)
+    #expect(entry["main_window_number"] != nil)
+    #expect(entry["main_window_number"] as? Int == NSApp.mainWindow?.windowNumber)
+    #expect(entry["is_restorable"] as? Bool == true)
+    #expect(panel.isRestorable)
+    #expect(JSONSerialization.isValidJSONObject(entry))
+    trace.begin("next")
+    #expect(trace.windowEncodes.isEmpty)
+    trace.stopSampling()
+    #expect(method_getImplementation(method) == implementation)
+    let ordinary = SpaceWheelMotionTrace(measuresMainThread: true, schedulerRequested: false)
+    ordinary.observeWindowEncodes(host: host)
+    #expect(method_getImplementation(method) == implementation)
+}
+
 #if arch(arm64)
 @Test @MainActor
 func wheelWaitStackRefusesTheCallingMainThread() {
