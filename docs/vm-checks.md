@@ -778,6 +778,28 @@ only `window` and `last_selected` rows, which still appear in `diff`.
 `read=false` means the snapshot was unavailable. A failed comparison also records `popup_key`,
 `active` and `frontmost_bundle_id`.
 
+## Site controls after Allow
+
+Run `--ararat-check=site-controls` five times on macOS 27 with a fresh profile
+each time. Keep each run's `exit/site-controls.err` and result separately.
+The screen variant `--ararat-screen=site-controls` emits the same trace.
+Find `ararat-trace: site-controls phase=` on stderr. Compare phase 10
+(`popover=chooseBegin` through `popover=chooseEnd` with `accepted=true` for Allow)
+with phase 11 (Reset, `item=-1`). The popover should stay open between choices.
+`popover=show` follows presentation. If the wait says `reset choice` with
+`popover=false` and no `chooseBegin item=-1`, the visibility guard stopped
+Reset. The check calls the action directly without tracking a menu.
+
+`popover=performClose` marks an explicit request from Ararat.
+`popoverShouldClose` allows closure. `popoverWillClose` marks its start and
+`popoverDidClose` its completion. A forced close can skip the question.
+`reason=nil` means no reason was supplied. A standard reason does not identify
+the trigger. Compare `keyWindow` and `eventWindow` with `hostWindow` and
+`popoverWindow` while shown. A detached view may report `popoverWindow=nil`.
+Check `front` (bundle ID) and compare `t` with `eventTime` in seconds since boot.
+`event` is the last AppKit event's raw type (1 for leftMouseDown, 10 for keyDown).
+The event may be stale or absent. Its timing alone cannot establish cause.
+
 ## Two extension actions below the URL field
 
 Run `screen-ext-actions+png@windows,urlfield-one,urlfield-two` in the VM exit

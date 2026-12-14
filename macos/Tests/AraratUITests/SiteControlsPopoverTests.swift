@@ -3,6 +3,37 @@ import AraratKit
 import Testing
 @testable import AraratUI
 
+@Test @MainActor
+func siteControlsCloseTracePreservesConsentAndReportsOnlySuppliedReasons() {
+    _ = NSApplication.shared
+    let controls = SiteControlsPopover()
+    let popover = NSPopover()
+    #expect(controls.popoverShouldClose(popover))
+    var lines: [String] = []
+    controls.checkTrace = { lines.append($0) }
+    #expect(controls.popoverShouldClose(popover))
+    controls.popoverWillClose(Notification(name: NSPopover.willCloseNotification, object: popover))
+    let reason = NSPopover.CloseReason.standard.rawValue
+    controls.popoverWillClose(Notification(name: NSPopover.willCloseNotification, object: popover,
+                                           userInfo: [NSPopover.closeReasonUserInfoKey: reason]))
+    #expect(lines.map { $0.split(separator: " ").first } == ["popover=popoverShouldClose", "popover=popoverWillClose", "popover=popoverWillClose"])
+    #expect(lines.prefix(2).allSatisfy { $0.contains(" reason=nil ") })
+    #expect(lines.last?.contains(" reason=\(reason) ") == true)
+    #expect(lines.allSatisfy { $0.contains(" hostWindow=nil popoverWindow=nil ") })
+    #expect(lines.allSatisfy { $0.contains(" t=") && $0.contains(" keyWindow=") && $0.contains(" front=") && $0.contains(" event=") })
+}
+
+@Test @MainActor
+func siteControlsTraceRecordsEventMetadataWithoutInput() throws {
+    _ = NSApplication.shared
+    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                             timestamp: 12.5, windowNumber: 42, context: nil,
+                                             characters: "x", charactersIgnoringModifiers: "x",
+                                             isARepeat: false, keyCode: 7))
+    #expect(SiteControlsPopover.eventTrace(event) == "event=10 eventWindow=42 eventTime=12.5")
+    #expect(SiteControlsPopover.eventTrace(nil) == "event=nil")
+}
+
 private func siteState(security: String, chain: [Data] = []) -> SiteState {
     SiteState(["document": "https://docs.example.org/page", "origin": "https://docs.example.org",
                "security": security, "certificateChain": chain, "permissions": [], "blocked": false,
