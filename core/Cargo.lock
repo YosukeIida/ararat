@@ -39,6 +39,7 @@ name = "ararat-core"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "base64ct",
  "bip39",
  "chacha20poly1305 0.10.1",
  "ciborium",
@@ -50,9 +51,11 @@ dependencies = [
  "opaque-ke",
  "rand",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "url",
  "zeroize",
 ]
