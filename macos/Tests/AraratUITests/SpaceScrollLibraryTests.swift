@@ -281,7 +281,7 @@ func sampledSwitchWorkCounts() throws {
             CATransaction.commit()
 
             // Why not wait for the display link? A model transform gives the sampler fixed positions.
-            #expect(NSApp.sendAction(NSSelectorFromString("sampleLook"), to: sidebar, from: nil))
+            sidebar.sampleLook()
             #expect(dock.selectionPosition == position)
             refreshedCells += cells.filter { $0.checkGlyphColor != marker }.count
             if library.libraryFill.backgroundColor != marker.cgColor { fillUpdates += 1 }

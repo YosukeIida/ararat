@@ -225,6 +225,17 @@ extension Runtime {
                 })
                 var values = result.values
                 values["samples"] = counts
+                if let window = host?.window(), window.windowNumber > 0 {
+                    let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(window.windowNumber)) as? [[String: Any]]
+                    values["window_title"] = [
+                        "number": window.windowNumber,
+                        "native": window.title,
+                        "server": info?.first?[kCGWindowName as String] ?? NSNull(),
+                        "menu": NSApp.windowsMenu?.items.filter { $0.target === window }.map(\.title) as Any? ?? NSNull(),
+                        "space": snapshot.spaces.first { $0.id == snapshot.shownSpaceId }?.title as Any? ?? NSNull(),
+                        "empty": snapshot.selectedId == nil
+                    ] as [String: Any]
+                }
                 finishBrowserCheck(ok: result.ok, values: values)
             }
             return

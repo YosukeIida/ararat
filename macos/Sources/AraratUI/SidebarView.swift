@@ -149,6 +149,13 @@ public final class SidebarView: NSView {
     var wheelMotionTrace = SpaceWheelMotionTrace.enabled ? SpaceWheelMotionTrace() : nil
     var wheelDrawnRow: SpaceWheelDrawnRow?
     private(set) var lookSampling: CADisplayLink?
+    private enum SpaceTitleWait {
+        case movement(from: Double)
+        case display(target: CFTimeInterval)
+    }
+    private var spaceTitleWait: SpaceTitleWait?
+    private var pendingTitleRefresh: (() -> Void)?
+    var spaceReduceMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private var libraryLookSpaceID: String?
     private var creationLookSpaceID: String?
 
@@ -1671,8 +1678,6 @@ public final class SidebarView: NSView {
             preparedScrollPreviews.removeAll()
             wheelMotionTrace?.finish("window-detached")
             wheelMotionTrace?.stopSampling()
-            lookSampling?.invalidate()
-            lookSampling = nil
             return
         }
         tooltip.capture(in: self)
@@ -2662,8 +2667,7 @@ public final class SidebarView: NSView {
             playWheelPull(from: Double(offset ?? 0))
             return (true, "pull")
         case .follow(let followed):
-            lookSampling?.invalidate()
-            lookSampling = nil
+            stopLookSampling()
             listScroll.stopReveal()
             stopPullAnimation()
             scrollGeneration += 1
@@ -2697,6 +2701,7 @@ public final class SidebarView: NSView {
             }
             let excess = pullIndicator.excess
             let from = offset + Double(index - logicalIndex) * spacePagePitch
+            let previousSpace = spaceIndex
             if switched {
                 if index == -1 { setLibraryOpen(true, scrolling: true) }
                 else { setLibraryOpen(false, scrolling: true); setCreateSpaceOpen(false, scrolling: true); scrollToSpace(at: index) }
@@ -2704,6 +2709,9 @@ public final class SidebarView: NSView {
             prepareScrollPages(offset: from, departingIndex: logicalIndex)
             diagnosesCommit = input.kind == .wheel && SpaceWheelMotionTrace.diagnosesLayers
             settleScroll(from: from, switched: switched, wheel: input.kind == .wheel)
+            if spaceIndex != previousSpace, lookSampling != nil, from != 0, !spaceReduceMotion() {
+                spaceTitleWait = .movement(from: from)
+            }
             if excess > 0 { returnPullIndicator(excess: excess) }
             return (true, "settle \(logicalIndex)->\(index)\(switched ? " switched" : "")")
         }
@@ -3119,21 +3127,62 @@ public final class SidebarView: NSView {
         Double(pageView.layer?.presentation()?.transform.m41 ?? pageView.layer?.transform.m41 ?? 0)
     }
 
-    @objc private func sampleLook() {
-        let offset = pagePresentationOffset
+    package func deferWindowTitle(_ refresh: @escaping () -> Void) -> Bool {
+        guard spaceTitleWait != nil else { return false }
+        if pendingTitleRefresh == nil { traceSpaceWheelMotion("title-deferred") }
+        pendingTitleRefresh = refresh
+        return true
+    }
+
+    private func releaseWindowTitle(_ reason: String) {
+        spaceTitleWait = nil
+        guard let refresh = pendingTitleRefresh else { return }
+        pendingTitleRefresh = nil
+        traceSpaceWheelMotion("title-refresh", detail: reason)
+        refresh()
+    }
+
+    private func stopLookSampling() {
+        lookSampling?.invalidate()
+        lookSampling = nil
+        releaseWindowTitle("stopped")
+    }
+
+    func sampleSpaceTitle(_ link: CADisplayLink, offset: CGFloat?, timestamp: Double, target: Double) {
+        guard link === lookSampling else { return }
+        switch spaceTitleWait {
+        case .movement(let from):
+            if let offset, offset != from { spaceTitleWait = .display(target: target) }
+        case .display(let deadline):
+            if timestamp >= deadline { releaseWindowTitle("display-link") }
+        case nil: break
+        }
+    }
+
+    @objc private func sampleLook(_ link: CADisplayLink) {
+        guard link === lookSampling else { return }
+        let layer = pageView.layer
+        let offset = layer?.presentation()?.transform.m41
+        sampleLook(offset: offset ?? layer?.transform.m41 ?? 0)
+        sampleSpaceTitle(link, offset: offset, timestamp: link.timestamp, target: link.targetTimestamp)
+    }
+
+    private func sampleLook(offset: Double) {
         refreshLook(offset: offset, sampling: true)
         updateDockSelection(offset: offset, sampling: true)
     }
 
-    // Check hook: the sampler above runs from a display link, which delivers no callbacks on a VM
-    // display, so the dock screen check pumps the same sampler from its own timer. Returns the
-    // offset just read, so a failed run shows whether presentation frames existed at all.
+    @discardableResult
+    func sampleLook() -> Double {
+        let offset = pagePresentationOffset
+        sampleLook(offset: offset)
+        return offset
+    }
+
     @discardableResult
     public func dockCheckSampleLook() -> Double {
         guard CommandLine.arguments.contains("--ararat-screen=dock") else { return 0 }
-        let offset = pagePresentationOffset
-        sampleLook()
-        return offset
+        return sampleLook()
     }
 
     // Check hook: the page slide's layer state, so an offset of 0 in the trace can be told apart —
@@ -3152,9 +3201,9 @@ public final class SidebarView: NSView {
         traceSpaceWheelMotion("settleScroll", detail: "from=\(offset) to=0 switched=\(switched)")
         refreshLook(offset: offset)
         updateDockSelection(offset: offset)
-        lookSampling?.invalidate()
+        stopLookSampling()
         if window != nil {
-            lookSampling = displayLink(target: self, selector: #selector(sampleLook))
+            lookSampling = displayLink(target: self, selector: #selector(sampleLook(_:)))
             lookSampling?.add(to: .main, forMode: .common)
         }
         scrollGeneration += 1
@@ -3215,8 +3264,7 @@ public final class SidebarView: NSView {
 
     private func clearScrollPresentation(drainSnapshots: Bool = true) {
         traceSpaceWheelMotion("clearScrollPresentation")
-        lookSampling?.invalidate()
-        lookSampling = nil
+        stopLookSampling()
         refreshLook()
         updateDockSelection()
         stopPullAnimation()
@@ -3307,6 +3355,7 @@ public final class SidebarView: NSView {
     }
 
     private func playWheelPull(from offset: Double) {
+        stopLookSampling()
         let spring = pullSpring(switched: true)
         scrollGeneration += 1
         for (view, _) in scrollPages { removeSpaceScrollAnimation(view) }

@@ -460,6 +460,21 @@ of either wheel case.
 ScreenCaptureKit is an optional report-only diagnostic. Pass
 `--ararat-wheel-skip-drawn-capture` to omit it from timing runs.
 
+For an animated space switch, the sidebar waits for a change in the presentation
+offset. A later display link callback must reach the moving frame's target
+timestamp before Ararat requests the current window title. Completion or
+interruption also releases a pending request, even without callbacks.
+Reduce Motion and direct space selection update the title immediately.
+In the wheel trace, compare `title-deferred` and `title-refresh` in `marks`.
+The latter records `display-link` or `stopped`. Neither proves physical display.
+
+After replay, check `window_title` in the result separately from motion.
+For an empty space (`empty` is true), compare `native` (the host's
+`NSWindow.title`) with `space`. Check the WindowServer name (`server`) and
+the Window menu entries targeting that window (`menu`) against `native`.
+A missing name or menu is `null`. An empty array means no matching items.
+Inspect Mission Control separately in the guest.
+
 Simulated Touch ID (`screen-passwords-touch-id`) requires the dev-check
 engine. For a release engine, report this case as `engine-inapplicable`
 and exclude it from the failure count.
