@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use sync_support::*;
 
-const ORIGIN: &str = "https://sync.example.test";
+const ORIGIN: &str = "https://ararat-sync.iodine2.net";
 const NOW: u64 = 1_796_000_000_000;
 const RECOVERY_ADMIT: [u8; 32] = [47; 32];
 

@@ -286,7 +286,7 @@ v1で同期するのはspace，ピン留めした行，お気に入り，フォ�
 
 ### 8.5 サーバー
 
-オーナーは2026-12-06に `iodine2.net` を管理するCloudflareアカウントのWorkers Freeで，`sync.iodine2.net` を運用すると決めた．Workerを入口に，グループごとのblobのput/get/list，端末鍵の検証，レート制限，容量の制限を行う．有効なデプロイ世代ごとにSQLite-backed Durable Objectを1つ使い，暗号文と認可情報を保持する．スナップショットを上限付きのチャンクに分けて仮置きし，メンバー変更と復旧用資格情報の更新と同時にそのマニフェストへの参照を原子的に確定する．グループの廃止・復元時に通信を遮断する設定はDOのDBの外に置く．デプロイとFreeプランの見積もりは[同期プロトコル§8](sync-protocol.ja.md)に記す．デプロイはオーナーが行う．
+オーナーは2026-12-06に `iodine2.net` を管理するCloudflareアカウントのWorkers Freeを選び，2026-12-14にホスト名を `ararat-sync.iodine2.net` に決めた．Workerを入口に，グループごとのblobのput/get/list，端末鍵の検証，レート制限，容量の制限を行う．有効なデプロイ世代ごとにSQLite-backed Durable Objectを1つ使い，暗号文と認可情報を保持する．スナップショットを上限付きのチャンクに分けて仮置きし，メンバー変更と復旧用資格情報の更新と同時にそのマニフェストへの参照を原子的に確定する．グループの廃止・復元時に通信を遮断する設定はDOのDBの外に置く．デプロイとFreeプランの見積もりは[同期プロトコル§8](sync-protocol.ja.md)に記す．デプロイはオーナーが行う．
 
 ### 8.6 採用しなかった案
 
@@ -367,7 +367,7 @@ Preview のタグは `develop` に付ける．Stable をリリースするとき
 | Liquid Glass の見た目 | 作ったとおりの `NSGlassEffectView` / mock の近似に合わせる | macOS 26 では `NSGlassEffectView` で作ってある．画面で mock と比べる |
 | ライブフォルダ（GitHub の PR などの仕事のサービス） | 後で，作るときにサービスごとに設計する | 後で望む．YouTube のようなサイト向けではない（2026-11-11） |
 | Safe Browsing | URL とダウンロードの評判の情報源は未決 | オーナーは2026-12-05に，API キーを設定せず V4 リスト更新を止めると決めた（§9）．日常利用の前には引き続き評判の検査が必要である（§4.9）． |
-| 同期v1 | 2026-12-06に決定 | `iodine2.net` を管理するアカウントのWorkers Freeで，`sync.iodine2.net` を運用する．Todayとアーカイブを含むworkspaceと設定を同期し，初回は両Macをmergeする．パスワードとWeb Store拡張は後続版で扱う（§§8.4–8.5）． |
+| 同期v1 | Workers Freeは2026-12-06，ホスト名は2026-12-14に決定 | `iodine2.net` を管理するアカウントのWorkers Freeで，`ararat-sync.iodine2.net` を運用する．Todayとアーカイブを含むworkspaceと設定を同期し，初回は両Macをmergeする．パスワードとWeb Store拡張は後続版で扱う（§§8.4–8.5）． |
 
 ## 15. ロードマップ
 

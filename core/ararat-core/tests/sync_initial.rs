@@ -27,7 +27,7 @@ use ararat_core::{
 };
 use sync_support::{GENERATION, PROFILE, reopen, temporary};
 
-const ORIGIN: &str = "https://sync.example.test";
+const ORIGIN: &str = "https://ararat-sync.iodine2.net";
 const NOW: u64 = 1_796_000_000_000;
 
 struct Relay {

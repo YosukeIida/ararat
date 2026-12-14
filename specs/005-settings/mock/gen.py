@@ -1436,9 +1436,9 @@ sync(
 def deployment(dest):
     filled = dest == other
     return (
-        row("Relay origin", field("https://sync.example.net", dest))
-        + row("Deployment generation", field("3" if filled else "Generation", dest))
-        + row("Operator public key", field("sample · 83…ab" if filled else "Public key", dest))
+        row("Relay origin", field("https://ararat-sync.iodine2.net", dest))
+        + row("Deployment generation", field("RnDk0yCloqEok7QnDsFYqg" if filled else "22 characters · base64url", dest))
+        + row("Operator public key", field("sample · Ivwp…dLY" if filled else "43 characters · base64url", dest))
     )
 
 
@@ -1478,7 +1478,7 @@ for k, t in [
         if k == "Proof":
             body += row(action("Import signed operator proof…", "Merge"))
         if k == "InvalidSetup":
-            body += error("Enter the deployment generation and operator public key in hexadecimal.")
+            body += error("Enter a 22-character generation and a 43-character operator public key in unpadded base64url.")
     sync(k, t, "Set up sync", body + buttons(action("Back", "~Sync"), cta), hero="")
 sync(
     "PairWait",

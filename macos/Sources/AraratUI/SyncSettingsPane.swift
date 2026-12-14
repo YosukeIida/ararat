@@ -163,7 +163,7 @@ struct SyncSettingsPane: View {
     }
 
     @StateObject private var model: SyncSettingsModel
-    @State private var origin = "https://sync.iodine2.net"
+    @State private var origin = "https://ararat-sync.iodine2.net"
     @State private var generation = ""
     @State private var operatorKey = ""
     @State private var recoveryPhrase = ""
@@ -186,7 +186,16 @@ struct SyncSettingsPane: View {
                 card("First sync") { Button("Review Workspace Merge") { model.refreshPreview() } }
             }
             else if let restored = model.status.restoredWriter { restoredCard(restored) }
-            else if model.status.active { deviceCard }
+            else if model.status.active {
+                deviceCard
+                if let deployment = model.status.deployment {
+                    card("Deployment details") {
+                        LabeledContent("Relay origin", value: deployment.origin)
+                        LabeledContent("Deployment generation", value: WorkspaceSync.base64url(deployment.generation))
+                        LabeledContent("Operator public key", value: WorkspaceSync.base64url(deployment.operator))
+                    }.textSelection(.enabled)
+                }
+            }
             else if !model.status.publishing { setupCard }
             if model.pairing || model.status.resumingPairing { pairingCard }
         }
@@ -257,9 +266,7 @@ struct SyncSettingsPane: View {
             }
             if let mode = model.rootMode {
                 if !model.pairing {
-                    TextField("Relay origin", text: $origin)
-                    TextField("Deployment generation", text: $generation)
-                    TextField("Operator public key", text: $operatorKey)
+                    deploymentFields
                     if mode == .create { createControls }
                     if mode == .phrase {
                         phraseRecoveryControls
@@ -531,9 +538,7 @@ struct SyncSettingsPane: View {
                     model.run({ try $0.reviewRestoredReplacement() }) { model.replacement = $0 }
                 }
                 DisclosureGroup("Use the recovery phrase instead") {
-                    TextField("Relay origin", text: $origin)
-                    TextField("Deployment generation", text: $generation)
-                    TextField("Operator public key", text: $operatorKey)
+                    deploymentFields
                     phraseRecoveryControls
                 }
             }
@@ -642,20 +647,20 @@ struct SyncSettingsPane: View {
     }
 
     private func withDeployment(_ action: (SyncDeployment) -> Void) {
-        guard let generation = decodeKey(generation, count: 16), let key = decodeKey(operatorKey, count: 32) else {
-            model.error = "Enter the deployment generation and operator public key in hexadecimal."
+        guard let generation = WorkspaceSync.decodeBase64url(generation, count: 16),
+              let key = WorkspaceSync.decodeBase64url(operatorKey, count: 32) else {
+            model.error = "Enter a 22-character generation and a 43-character operator public key in unpadded base64url."
             return
         }
         action(SyncDeployment(origin: origin, generation: generation, operator: key))
     }
 
-    private func decodeKey(_ text: String, count: Int) -> Data? {
-        let bytes = Array(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
-        guard bytes.count == count * 2 else { return nil }
-        let values = stride(from: 0, to: bytes.count, by: 2).compactMap { index in
-            UInt8(String(decoding: bytes[index...index + 1], as: UTF8.self), radix: 16)
-        }
-        return values.count == count ? Data(values) : nil
+    @ViewBuilder private var deploymentFields: some View {
+        TextField("Relay origin", text: $origin)
+        TextField("Deployment generation", text: $generation)
+        TextField("Operator public key", text: $operatorKey)
+        Text("Use unpadded base64url for the generation (22 characters) and public key (43 characters).")
+            .font(.caption)
     }
 
     private func recordKey(_ value: Any?) -> SyncRecordKey? {

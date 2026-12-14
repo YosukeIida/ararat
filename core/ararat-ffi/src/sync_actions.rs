@@ -522,8 +522,12 @@ impl SyncGroupAction {
         )?)
     }
 
-    pub fn operator_key(&self) -> Vec<u8> {
-        self.operator.to_vec()
+    pub fn deployment(&self) -> SyncDeployment {
+        SyncDeployment {
+            origin: self.origin.clone(),
+            generation: self.epoch.generation().to_vec(),
+            operator: self.operator.to_vec(),
+        }
     }
 }
 
