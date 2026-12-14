@@ -565,10 +565,11 @@ and card dismissal includes the downloads-list URLs and the current Peek's
 live ID and URL.
 
 `print_trace` identifies the print preview among the parent window's new
-children by its `chrome://print/` web area. When the visible preview exposes
-an enabled button, the check sends one HID click at the print heading to
-activate the dialog, then waits for it to become key with its renderer as
-first responder before sending Esc once. The trace records the click target,
+children by a web area with scheme `chrome` and host `print`. When the
+visible preview exposes an enabled button, the check sends one HID click
+at the print heading to activate the dialog. It sends Esc once the dialog
+is key and the first responder is the renderer or one of its descendants.
+The trace records the click target,
 the resulting focus, and the renderer accessibility child counts, roles and
 URLs for new windows. It also records the parent, dialog and key window
 numbers, first responders, preview visibility, modal state, and Peek live IDs
@@ -576,6 +577,15 @@ and titles at Esc and on timeout. The check reports modal dismissal,
 `afterprint`, retention of the same Peek, and the parent's return to key
 status as four independent outcomes. Renderer accessibility remains enabled
 for subsequent cases in the process and can affect their timing.
+
+For this Esc only, stderr contains `ararat-trace: peek-print-escape` lines
+immediately before and after the synchronous `NSApp.sendEvent` call.
+Compare `kind=keyDown code=53`, the target and key window numbers, and each
+first responder's class and membership in the selected renderer's view tree.
+`observed_print_host=true` refers to the earlier scheme and host check.
+The trace makes no further accessibility queries. A Chromium filter log
+between the lines establishes log order only. It cannot identify the key
+Chromium filtered or map a window to a FrameSinkId.
 
 `popup_traces` records the ordinary-tab and Peek `window.open` checks.
 Both wait for the fixture to render after installing its click handler.

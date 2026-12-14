@@ -337,6 +337,21 @@ func peekDownloadFixtureHoldsAttachmentUntilReleased() async throws {
 }
 
 @MainActor
+@Test func peekPrintEscapeDistinguishesRendererFocusFromAnotherViewOfTheSameClass() {
+    let renderer = NSView()
+    let child = NSView()
+    renderer.addSubview(child)
+    #expect(PeekCheck.printResponder(renderer, renderer: renderer, prefix: "target") ==
+            "target_first_responder=NSView target_in_print_renderer=true")
+    #expect(PeekCheck.printResponder(child, renderer: renderer, prefix: "key") ==
+            "key_first_responder=NSView key_in_print_renderer=true")
+    #expect(PeekCheck.printResponder(NSView(), renderer: renderer, prefix: "key") ==
+            "key_first_responder=NSView key_in_print_renderer=false")
+    #expect(PeekCheck.printResponder(nil, renderer: nil, prefix: "key") ==
+            "key_first_responder=none key_in_print_renderer=false")
+}
+
+@MainActor
 @Test func peekPrintActivationTargetsHeadingWhenPreviewControlsAreReady() {
     let area = NSAccessibilityElement()
     let heading = NSAccessibilityElement()

@@ -1053,11 +1053,27 @@ final class PeekCheck {
         let ready = snapshot()
         printTrace["after_activation"] = ready
         printTrace["at_escape"] = ready
-        try key("\u{1b}", code: 53, in: dialog, trace: "close print preview")
+        try key("\u{1b}", code: 53, in: dialog, trace: "close print preview") { phase, event in
+            let keyWindow = NSApp.keyWindow
+            let kind = event.type == .keyDown ? "keyDown" : String(event.type.rawValue)
+            let line = "ararat-trace: peek-print-escape \(phase) kind=\(kind) code=\(event.keyCode)" +
+                " target_window=\(event.windowNumber) key_window=\(keyWindow.map { String($0.windowNumber) } ?? "none")" +
+                " app_is_active=\(NSApp.isActive) observed_print_host=true" +
+                " \(Self.printResponder(dialog.firstResponder, renderer: renderer, prefix: "target"))" +
+                " \(Self.printResponder(keyWindow?.firstResponder, renderer: renderer, prefix: "key"))\n"
+            FileHandle.standardError.write(Data(line.utf8))
+        }
         inputReady = nil
         defer { conditions.merge(outcomes()) { _, new in new } }
         try await wait("Closing Peek print preview", onTimeout: timeout) { outcomes().values.allSatisfy { $0 } }
         printTrace["after_escape"] = snapshot()
+    }
+
+    static func printResponder(_ responder: NSResponder?, renderer: NSView?, prefix: String) -> String {
+        let name = responder.map { NSStringFromClass(type(of: $0)) } ?? "none"
+        let view = responder as? NSView
+        let matches = renderer.map { view === $0 || view?.isDescendant(of: $0) == true } ?? false
+        return "\(prefix)_first_responder=\(name) \(prefix)_in_print_renderer=\(matches)"
     }
 
     private func printRenderers(in window: NSWindow) -> [NSView] {
@@ -1645,7 +1661,8 @@ final class PeekCheck {
     }
 
     private func key(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = [],
-                     charactersIgnoringModifiers: String? = nil, in window: NSWindow, trace: String) throws {
+                     charactersIgnoringModifiers: String? = nil, in window: NSWindow, trace: String,
+                     traceDispatch: ((String, NSEvent) -> Void)? = nil) throws {
         guard window.isKeyWindow, let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                                context: nil, characters: text,
@@ -1655,6 +1672,8 @@ final class PeekCheck {
                           "window": window.windowNumber, "key_window": NSApp.keyWindow?.windowNumber as Any? ?? NSNull(),
                           "target": window.firstResponder.map { NSStringFromClass(type(of: $0)) } as Any? ?? NSNull(),
                           "request_offset": fixture?.peekRouteRequests().count ?? 0])
+        traceDispatch?("before", event)
         NSApp.sendEvent(event)
+        traceDispatch?("after", event)
     }
 }
