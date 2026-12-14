@@ -41,6 +41,8 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     /// U27w W4: the popover's last row opens Settings › Websites on this site's page.
     public var onAllSiteSettings: ((SiteState) -> Void)?
     public var onClose: (() -> Void)?
+    public var checkClosingChanged: ((Bool) -> Void)?
+    public var checkTrace: ((String) -> Void)?
     public var onExtensionOpen: ((ExtensionActionItem) -> Void)?
     public var onExtensionMenu: ((ExtensionActionItem) -> NSMenu?)?
     private var pendingAction: ExtensionActionItem?
@@ -103,6 +105,7 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
         popover.contentViewController = controller
         popover.contentSize = content.preferredSize
         popover.show(relativeTo: rect, of: view, preferredEdge: .minY)
+        trace("show")
     }
 
     /// Keeps an open popover in step with a changed snapshot (a permission decision, a
@@ -122,10 +125,40 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
 
     public func close() {
         guard popover.isShown else { return }
+        trace("performClose")
         popover.performClose(nil)
     }
 
+    static func eventTrace(_ event: NSEvent?) -> String {
+        guard let event else { return "event=nil" }
+        return "event=\(event.type.rawValue) eventWindow=\(event.windowNumber) eventTime=\(event.timestamp)"
+    }
+
+    private func trace(_ action: String, reason: String? = nil) {
+        guard let checkTrace else { return }
+        let time = ProcessInfo.processInfo.systemUptime
+        let last = Self.eventTrace(NSApp.currentEvent)
+        let key = NSApp.keyWindow.map { String($0.windowNumber) } ?? "nil"
+        let host = hostWindow?().map { String($0.windowNumber) } ?? "nil"
+        let panel = content?.window.map { String($0.windowNumber) } ?? "nil"
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+        checkTrace("popover=\(action) t=\(time) shown=\(isShown) reason=\(reason ?? "nil") "
+                   + "keyWindow=\(key) hostWindow=\(host) popoverWindow=\(panel) front=\(front) \(last)")
+    }
+
+    public func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        trace("popoverShouldClose")
+        return true
+    }
+
+    public func popoverWillClose(_ notification: Notification) {
+        checkClosingChanged?(true)
+        trace("popoverWillClose", reason: notification.userInfo?[NSPopover.closeReasonUserInfoKey] as? String)
+    }
+
     public func popoverDidClose(_ notification: Notification) {
+        trace("popoverDidClose", reason: notification.userInfo?[NSPopover.closeReasonUserInfoKey] as? String)
+        checkClosingChanged?(false)
         content = nil
         onClose?()
         if let item = pendingAction {
@@ -196,7 +229,10 @@ public final class SiteControlsPopover: NSObject, NSPopoverDelegate {
     public var checkSectionFrames: [NSRect] { content?.sectionFrames ?? [] }
 
     public func checkChoosePermission(row: Int, item: Int) -> Bool {
-        content?.checkChoosePermission(row: row, item: item) ?? false
+        trace("chooseBegin item=\(item)")
+        let accepted = content?.checkChoosePermission(row: row, item: item) ?? false
+        trace("chooseEnd item=\(item) accepted=\(accepted)")
+        return accepted
     }
 
     public func checkClickFooter() -> Bool {

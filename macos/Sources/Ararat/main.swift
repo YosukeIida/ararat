@@ -3753,6 +3753,12 @@ final class Runtime: NSObject, NSMenuItemValidation {
       controls = existing
     } else {
       controls = SiteControlsPopover()
+      if browserCheckMode == "site-controls" || browserCheckMode == "screen-site-controls" {
+        controls.checkTrace = { [weak self] detail in
+          guard let self else { return }
+          FileHandle.standardError.write(Data("ararat-trace: site-controls phase=\(self.browserCheckPhase) \(detail)\n".utf8))
+        }
+      }
       controls.onCaptureRegion = { [weak self] model in self?.beginRegionCapture(model) }
       controls.onCaptureFullPage = { [weak self] model in self?.captureFullPage(model) }
       controls.onPermissionChange = { [weak self] _, request in self?.changePermission(request) ?? false }

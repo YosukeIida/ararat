@@ -447,6 +447,29 @@ macOS 27と26.4のVMでexitスイートの`screen-dock+png`を実行する．
 `read=false` は保存行の取得失敗を示す．
 比較に失敗すると，`popup_key`，`active`，`frontmost_bundle_id` も記録する．
 
+## 「Allow」を選んだ後のサイト設定
+
+macOS 27 で毎回新しいプロファイルを使い，`--ararat-check=site-controls` を5回実行する．
+各回の `exit/site-controls.err` と結果を別々に保存する．
+`--ararat-screen=site-controls` でも同じログが標準エラーに出る．
+`ararat-trace: site-controls phase=` の行で，phase 10 の「Allow」
+（`popover=chooseBegin` から `popover=chooseEnd` の `accepted=true` まで）と
+phase 11 の「Reset」（`item=-1`）の間にポップオーバーが閉じていないかを確認する．
+表示直後に `popover=show` が出る．`reset choice` 待ちで `popover=false` になり，
+`chooseBegin item=-1` が出ていなければ，表示の確認で止まり「Reset」を実行していない．
+検査はメニューを開かずに選択時の処理を直接呼ぶ．
+
+`popover=performClose` は Ararat が明示的に閉じるよう求めた時点を示す．
+`popoverShouldClose` は閉じることを許可し，`popoverWillClose` は閉じ始め，
+`popoverDidClose` は完了を示す．強制的に閉じるときは許可を求めないことがある．
+`reason=nil` は理由の指定がない場合に出る．標準の終了理由だけでは契機を特定できない．
+キーウィンドウ（`keyWindow`）とイベントの対象（`eventWindow`）の番号を，
+表示中のホスト（`hostWindow`）とポップオーバー（`popoverWindow`）の番号と照合する．
+ビューがウィンドウから外れると `popoverWindow=nil` になる．
+前面アプリのバンドル ID（`front`）を確認し，起動後の秒数（`t` と `eventTime`）を比較する．
+`event` は AppKit の直近のイベント種別の rawValue で，1 は leftMouseDown，10 は keyDown を示す．
+イベントは古い場合や取得できない場合があり，時刻だけでは因果関係を判断できない．
+
 ## URL 欄の下に並ぶ拡張機能のボタン2件
 
 VM の exit 検査で `screen-ext-actions+png@windows,urlfield-one,urlfield-two` を実行する．
