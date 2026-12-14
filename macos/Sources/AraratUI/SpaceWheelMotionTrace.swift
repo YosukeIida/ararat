@@ -231,6 +231,8 @@ final class SpaceWheelMotionTrace {
     var samples: [[String: Any]] = []
     var marks: [[String: Any]] = []
     private let measuresMainThread: Bool
+    private let measuresScheduler: Bool
+    private(set) var scheduler: WheelSchedulerProbe?
     private(set) var mainThread: [String: [String: Any]] = [:]
     var switches = 0
     var sampleCounts: [String: Int] = [:]
@@ -248,8 +250,10 @@ final class SpaceWheelMotionTrace {
     private var observers: [CFRunLoopObserver] = []
     fileprivate static let log = OSLog(subsystem: "Ararat", category: .pointsOfInterest)
 
-    init(measuresMainThread: Bool = SpaceScrollTrace.enabled && SpaceWheelMotionTrace.diagnosesLayers) {
+    init(measuresMainThread: Bool = SpaceScrollTrace.enabled && SpaceWheelMotionTrace.diagnosesLayers,
+         schedulerRequested: Bool = CommandLine.arguments.contains("--ararat-wheel-scheduler")) {
         self.measuresMainThread = measuresMainThread
+        measuresScheduler = measuresMainThread && schedulerRequested
     }
 
     func recordEntry(_ name: String) {
@@ -287,6 +291,9 @@ final class SpaceWheelMotionTrace {
         animation = (.init(from: from, response: response, damping: damping,
                            duration: duration, halfPixel: 0.5 / scale), time - start)
         mark("animation-start", detail: "from=\(from) response=\(response) damping=\(damping) duration=\(duration)")
+        if measuresScheduler {
+            scheduler = WheelSchedulerProbe(start: time)
+        }
     }
 
     func observeOnset(layer: CALayer, origin: Double) {
@@ -438,6 +445,8 @@ final class SpaceWheelMotionTrace {
         observers.forEach { CFRunLoopObserverInvalidate($0) }
         observers.removeAll()
         mark("trace-end", detail: reason)
+        let schedulerReport = scheduler?.finish(origin: start)
+        scheduler = nil
         let probe = onsetProbe?.finish()
         let onset = probe?.frames ?? []
         var verdict: [String: Bool] = [:]
@@ -487,7 +496,7 @@ final class SpaceWheelMotionTrace {
             conditions.merge(verdict) { $0 && $1 }
             inconclusive.formUnion(inconclusiveConditions)
         }
-        let value: [String: Any] = ["trace": "space-wheel-motion", "switch": switches, "conditions": verdict,
+        var value: [String: Any] = ["trace": "space-wheel-motion", "switch": switches, "conditions": verdict,
                                     "main_thread": mainThread,
                                     "start": start, "samples": samples, "marks": marks, "refresh_counts": refreshCounts,
                                     "submit_outermost": submitOutermost as Any? ?? NSNull(),
@@ -499,6 +508,7 @@ final class SpaceWheelMotionTrace {
                                     "jump_timing_tolerance": SpaceWheelMotionCurve.jumpTimingTolerance,
                                     "transactions": transactions, "inconclusive_conditions": inconclusiveConditions.sorted(),
                                     "pre_start_offset": preStart.map { $0.offset } as Any? ?? NSNull()]
+        value["scheduler"] = schedulerReport
         if let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) {
             FileHandle.standardError.write(data)
             FileHandle.standardError.write(Data([10]))

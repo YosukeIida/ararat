@@ -3,6 +3,52 @@ import AppKit
 @testable import AraratUI
 
 @Test @MainActor
+func wheelSchedulerRequiresBothMotionDiagnosticsAndExplicitOptIn() throws {
+    for (motion, requested) in [(false, false), (false, true), (true, false), (true, true)] {
+        let trace = SpaceWheelMotionTrace(measuresMainThread: motion, schedulerRequested: requested)
+        trace.begin("switch")
+        #expect(trace.scheduler == nil)
+        trace.animationStarted(from: 173, response: 0.25, damping: 0.88, duration: 0.4, scale: 1,
+                               at: CACurrentMediaTime())
+        #expect((trace.scheduler != nil) == (motion && requested))
+        trace.begin("interruption")
+        #expect(trace.scheduler == nil)
+        trace.finish("test")
+    }
+}
+
+@Test @MainActor
+func wheelSchedulerSamplesTheMainThreadBeforeReplyAndBoundsTheWindow() async throws {
+    let start = CACurrentMediaTime()
+    let probe = WheelSchedulerProbe(start: start)
+    try await Task.sleep(for: .milliseconds(90))
+    let report = probe.finish(origin: start)
+    #expect(JSONSerialization.isValidJSONObject(report))
+    let rows = try #require(report["samples"] as? [[String: Any]])
+    #expect((2...70).contains(rows.count))
+    let end = try #require(report["end_s"] as? Double)
+    #expect(abs(end - 0.070) < 0.000001)
+    #expect(rows.first?["run_state"] as? Int32 == TH_STATE_RUNNING)
+    var previous = 0.0
+    var maxGap = 0.0
+    var cpu = 0.0
+    for row in rows {
+        let wall = try #require(row["wall_s"] as? Double)
+        let gap = try #require(row["gap_s"] as? Double)
+        let current = try #require(row["cpu_s"] as? Double)
+        #expect(current >= cpu)
+        #expect(wall >= previous && wall < end)
+        #expect(gap == wall - previous)
+        #expect(row["kern_return"] as? Int32 == KERN_SUCCESS)
+        #expect(row["run_state"] as? Int32 != nil)
+        maxGap = max(maxGap, gap)
+        previous = wall
+        cpu = current
+    }
+    #expect(report["max_gap_s"] as? Double == max(maxGap, end - previous))
+}
+
+@Test @MainActor
 func wheelMainThreadTracePairsFirstEntriesWithTheReplyPerSwitch() throws {
     let trace = SpaceWheelMotionTrace(measuresMainThread: true)
     trace.begin("first")

@@ -328,6 +328,31 @@ Compare `run_loop_mode` at both ends. Equal modes do not rule out a nested
 loop. Entry times and presentation samples cannot establish when pixels
 reached the display. These measurements do not affect the verdict.
 
+For a separate diagnostic run, add `--ararat-wheel-scheduler` to both flags
+above and keep sampling enabled. The first `scheduler.samples` row is a
+main-thread baseline at spring start, before the reply. An independent task
+then reads the main thread's Mach `THREAD_BASIC_INFO` at 1 ms intervals for
+up to 70 ms, skipping missed ticks. It never suspends the main thread.
+The ordinary gate omits `scheduler`. Sampling itself can affect timing.
+
+All `_s` fields use seconds. Align `start_s`, `end_s` and each read's
+`wall_s` with `marks[].t` on the same switch clock. Inspect `before-timers`
+through `before-timers-end` and the gap after `space-reply-end`.
+`read_s` is the query duration. `gap_s` measures time since the previous
+query began or since spring start. `max_gap_s` includes both window edges.
+Check `kern_return` and exclude rows with null `run_state` or `cpu_s`.
+Subtract cumulative user plus system CPU seconds within this series only.
+Mach CPU time can advance in steps even while a thread runs. Compare
+across the gap and check the bracketing `main_thread` deltas when available.
+
+Repeated `TH_STATE_WAITING` (3) samples indicate waiting at those instants.
+`TH_STATE_RUNNING` (1) covers both running and runnable threads. Little CPU
+progress across a sustained series of running samples suggests a runnable
+thread waiting for CPU. Two adjacent readings alone cannot establish this.
+Keep other states separate. Sparse samples, long reads and missing data
+leave transitions unresolved. These samples cannot identify the wait
+object or establish display timing. They never affect the gate.
+
 With `--ararat-trace-space-scroll`, each `SpaceWheelWork` signpost reports one
 completed main-thread call as `operation start=… end=…` in host seconds.
 Match the process and intersect these intervals with `start + marks[].t` from
