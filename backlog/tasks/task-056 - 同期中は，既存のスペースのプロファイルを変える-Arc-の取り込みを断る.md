@@ -1,0 +1,43 @@
+---
+id: TASK-056
+title: 同期中は，既存のスペースのプロファイルを変える Arc の取り込みを断る
+status: In Progress
+assignee: []
+created_date: '2026-12-16T21:33:17Z'
+updated_date: '2026-12-16T23:16:27Z'
+labels: []
+dependencies:
+  - TASK-042
+ordinal: 62000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+同期中に Arc をもう一度取り込み，多くのタブがあるスペースのプロファイルが変わると，その変更は 1 行に収まらず，送れないまま残る．そのスペースの新しいタブも送られず，アプリからは直せない（TASK-042，syncheld-3.md）．大きさを見ずに，同期中はプロファイルの変更を伴う取り込みを，書き込みの前に断る．
+判断は syncheld-design-4.md．同期を案内する Stable の条件とする．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 この Mac がグループに入っている間（オフラインや送信の停止中も含む）は，既存のスペースのプロファイルが変わる取り込みが断られ，何も書き込まれない
+- [ ] #2 論理的なプロファイルで比べ，ディレクトリの名前だけが違うときは断らない
+- [ ] #3 断られるのは Workspace だけで，選んだパスワードなどは取り込まれ，取り込まれなかったものが結果に表示される
+- [ ] #4 決まった文で，最初のスペースの名前とほかの数，直し方が表示される
+- [ ] #5 同期していないときの取り込みと，プロファイルが変わらない同期中の取り込みは，今までどおり動く
+- [ ] #6 sync-protocol.md（日英）に規則が書かれ，約 2,400 タブの制限の記述が置き換わっている
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+t1t4 が実装を始めた（importrule-implementation-2-1.md，branch は fix/sync-import-profile，TASK-042 の snapshot 64179126 の上）．
+
+所属の判定と保存を同じトランザクションで行うため，storage.rs の変更を認めた（importrule-implementation-2-2.md）．初回の公開中も同期中として扱う．
+
+実装が届いた（importrule-2.md，snapshot a606bb74）．TASK-042 と一緒に審査する（syncheld-review-1.md）．結果の画面の言葉 2 か所を design に確認している（orch-to-design-importrule-1.md）．
+
+design が結果の画面の言葉を決めた（importrule-design-1.md）．指示は importrule-implementation-2-3.md で，TASK-051 と TASK-046 の直しの後に渡す．
+
+結果の画面の言葉を直した（importrule-3.md，snapshot 4afe19f1）．TASK-042 と一緒に審査する．
+<!-- SECTION:NOTES:END -->

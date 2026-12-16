@@ -4,7 +4,7 @@ title: 初回同期で項目を共有しない選択を，範囲が分かり，�
 status: To Do
 assignee: []
 created_date: '2026-12-16T16:08:23Z'
-updated_date: '2026-12-16T16:31:41Z'
+updated_date: '2026-12-16T18:58:10Z'
 labels: []
 dependencies: []
 type: enhancement
@@ -24,6 +24,7 @@ ordinal: 54000
 - [ ] #3 使われない core の処理が残っていない
 - [ ] #4 同期から外した space で新しいタブを開く，共有タブを移す，規則の行き先にする，のどれをしても，その Mac の送信が止まらない
 - [ ] #5 同期から外したフォルダと分割に新しいタブを作る，共有タブを移す，外したプロファイルに space を作る，のどれをしても，その Mac の送信が止まらない
+- [ ] #6 この Mac だけの space で開いたタブが，共有の Today に送られない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,4 +35,6 @@ space を同期から外すと，その space の新しい記録で送信が止�
 フォルダ，分割，プロファイルを外したときも同じように止まることを，t1t4 が core の試験で確かめた（orch-to-design-syncfirst-4.md）．
 
 design が，フォルダと分割もこの task に入れると決めた（syncfirst-design-3.md）．TASK-045 では，大きすぎる記録のうち中に他のものが入るものを外せないようにする．
+
+TASK-041 の報告（syncstall-3.md）では，この Mac だけの space で開いたタブは，共有の Today に置かれて送られる見込みである．その space への道を開く前に直す（syncstall-design-4.md）．
 <!-- SECTION:NOTES:END -->

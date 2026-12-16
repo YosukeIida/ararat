@@ -1,10 +1,10 @@
 ---
 id: TASK-049
 title: 初回同期の後に追加したプロファイルが，ほかの Mac にも現れるようにする
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-16T16:31:40Z'
-updated_date: '2026-12-16T16:39:18Z'
+updated_date: '2026-12-16T23:08:25Z'
 labels: []
 dependencies:
   - TASK-045
@@ -20,14 +20,40 @@ design が VM で見つけた（syncfirst-design-3.md，039 + 044 + 040 の統�
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 修正前に失敗する core の試験で原因が確かめられ，そのプロファイルを参照するタブ，規則，移動がどうなるかが示されている
+- [x] #1 修正前に失敗する core の試験で原因が確かめられ，そのプロファイルを参照するタブ，規則，移動がどうなるかが示されている
 - [ ] #2 同期中に届いた新しいプロファイルに，空のディレクトリが自動で用意され，その space とタブが表示される．サインインは Mac ごとのままである
 - [ ] #3 ディレクトリを作れないときと，途中で再起動したときの動作が決まり，試験がある
 - [ ] #4 割り当てる前に削除されたプロファイルには，何も作られない
+- [ ] #5 2 台が同期した後に同じ Arc のデータを両方で取り込んでも，タブと space は失われず，2 台の表示が一致し，新しいタブと送信が続く
+- [ ] #6 ディレクトリを作れない間は受信を反映せず，自動で再試行し，設定の Sync に理由と Retry を出し，Independently verified と表示しない
+- [ ] #7 同期中は，Arc の取り込み画面の Workspace の横に，1 台だけで取り込むよう案内する 1 行が出る．同期していないときは出ない
+- [ ] #8 タブのプロファイルが変わると，開いていたページは古いアカウントのまま残らず，選んだときに新しいプロファイルで読み込まれる
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 VM では，B に一度も表示されなかったプロファイルを A で消すと，そのタブは B のアーカイブに出て復元できた（sync-merged-design-1.md）．B の再起動で現れるかは design が確かめている．
+
+VM（e0de9465）で B を 2 回再起動し，それぞれ 75 秒以上待っても現れなかった．A の送信待ちは空で，B の profile_binding は Default だけだった．B が新しい記録を受け取っていたかは直接確かめていない．分析の試験で確かめる（addedprofile-design-1.md）．
+
+分析を始めた（addedprofile-implementation-2-1.md，branch は fix/sync-added-profile）．
+
+原因を core の試験で確かめた（addedprofile-1.md）．B は記録を受け取って検証するが，ディレクトリの割り当てが初回同期にしかない．914b528e でも同じ．関係のない space でタブを作れない，規則が欠けてリンクの行き先が変わる，という影響もある．design に 4 点の判断を頼んだ（orch-to-design-addedprofile-1.md）．
+
+design の判断（addedprofile-design-2.md）．同じ名前でも結び付けず，新しいプロファイルを作る．作れないときはその回の受信を反映しない．待つ間のリンクには何も加えない．落ちたら新しい名前で作り直す．割り当てと記録は，通常の受信，復旧，再参加のどれでも 1 つの transaction で書く．実装は TASK-045 の commit の後に行う（指示書は addedprofile-implementation-2-2.md）．
+
+実装ができた（addedprofile-2.md，未コミット，未審査）．両方で同じ Arc のデータを取り込む試験だけが失敗する．同じ ID を両方が別の値で作ると編集を止める，という前からの動作が原因で，TASK-041 で直る見込み．取り込んで確かめる．
+
+design の判断（addedprofile-design-3.md）．両方で同じ Arc を取り込むと先に送った Mac の 2 つ目のプロファイルの space が，サインインのない新しいプロファイルに移ることは，既知の制限として受け入れる．merge は TASK-041 の後で，そのとき失敗中の試験が通ること．
+
+2 回目の修正が届いた（addedprofile-3.md，snapshot 515e679e）．同じ Arc の取り込みの試験は，TASK-041 の上で両方の送信順とも通った．古いアカウントのページを確実に閉じるため，エンジンに discardProfileTab を足した．VM の前にエンジンのビルドが要る．
+
+design がエンジンの変更を受け入れた（addedprofile-design-4.md）．未送信のフォームが失われることは commit log に書く．審査の approve の後に design がエンジンをビルドし，この task を含む次の release の前に，新しいエンジンで VM の全検査を行う．ほかにエンジンの変更があれば 1 回のビルドにまとめる．
+
+1 回目の審査は要修正 1 件（addedprofile-review-1.md）．閉じる確認を出しているページは，プロファイルが変わっても閉じられず，元のアカウントのまま残り，そのウィンドウのエンジンの通知がすべて拒否される．指示は addedprofile-implementation-2-4.md で，TASK-046 の直しの後に t1t4 に渡す．
+
+t1t4 が要修正の修正を始めた．
+
+3 回目の修正が届いた（addedprofile-4.md，snapshot 7abcf22c）．エンジンの discardProfileTab は，ウィンドウの間を移動中のページも閉じる形に変わった．狭い範囲の審査を待つ（addedprofile-review-2.md）．エンジンのビルドを待たせているので，TASK-051 の確認の次に行う．
 <!-- SECTION:NOTES:END -->

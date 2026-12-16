@@ -4,7 +4,7 @@ title: 2 台目の Mac の初回同期の確認を，オーナーが判断でき
 status: In Progress
 assignee: []
 created_date: '2026-12-16T13:46:33Z'
-updated_date: '2026-12-16T16:28:29Z'
+updated_date: '2026-12-16T22:11:31Z'
 labels: []
 dependencies: []
 type: bug
@@ -42,4 +42,26 @@ design の判断（syncfirst-design-1.md）．プロファイルの対応は最�
 コードの桁数の修正を commit して push した（審査で approve，syncfirst-review-1.md）．画面の実装を始めた．プロファイルを分けたままのときの Meet の規則と，ページの違うタブの尋ね方は，design に決め直しを頼んだ（orch-to-design-syncfirst-2.md）．
 
 design の 2 回目の判断（syncfirst-design-2.md）．プロファイルを分けたままのときだけ Meet のリンクを開くプロファイルを尋ね，全ての Mac に効くと書く．ページの違うタブは全てまとめて 1 回だけ尋ね，ページ名は選んだ URL に合わせる．オーナーが付けたタブの名前が違うときは別に尋ねる．
+
+画面の実装が届いた（syncfirst-2.md）．develop を取り込み（68d8480b），審査の前に design が画面を見ている．
+
+4 回目の修正が届いた（syncfirst-4.md）．新規どうしは質問 0 で space は 1 つ．条件は「作られた直後と同じ見た目と中身」（syncfirst-design-5.md）．答えた行に Change が付いた．削除済みのプロファイルの件は別の task に分けた．その画面は，最初の 2 文だけを赤にする（syncfirst-design-6.md，未対応）．審査の approve の後，design が VM で新規どうしと，使用中の Mac への参加を確かめる．
+
+3 回目の版の審査は修正が必要だった（syncfirst-review-2.md，must-fix 4 件）．4 回目の差分も続けて審査し，まとめて直す．分割を含むフォルダの件と並び順の件は別の task にした．
+
+Meet の規則がグループで消されていたら，削除を優先し，この Mac からも消えるとまとめに書く．オーナーが変えていなければ尋ねない（syncfirst-design-7.md）．
+
+5 回目の修正が届いた（syncfirst-5.md）．審査の 4 件と細かい点，削除済みのプロファイルの画面の色を直した．4 回目の差分の審査を待って，続けて審査に出す．
+
+4 回目の差分の審査（syncfirst-review-3.md）．must-fix の 1 件は TASK-051 で直す．5 回目の修正（7ea1a74f の snapshot）を審査に出した．私の側の試験は core と FFI 704 件，Swift Testing 1,293 件，XCTest 8 件が成功．
+
+5 回目の版の審査（syncfirst-review-4.md）: 前の 4 件は直った．新しい must-fix が 2 件（合わなくなった保存済みの答えで進めなくなる，多くのエラーに違う文が出る）．6 回目の指示書は syncfirst-implementation-2-8.md で，t1t4 の TASK-053 の分析の後に渡す．
+
+6 回目の修正が届いた（syncfirst-6.md，snapshot 5a524c96）．狭い範囲の審査を待つ（syncfirst-review-5.md）．
+
+6 回目の審査は要修正 1 件（syncfirst-review-5.md）．最初のまとまりを送った後，Keep Both で増えたタブをもう一方の Mac で使うと，初回同期が進まなくなる．直しとテストを足せば，次の審査なしで承認になる．指示は syncfirst-implementation-2-9.md で，TASK-051 の後に渡す．
+
+7 回目の修正が届いた（syncfirst-7.md，snapshot 2048ae2a）．審査席の直しの範囲を超える変更が 1 か所（アーカイブの状態が違うときの扱い）あるので，TASK-051 の確認と合わせて審査席が見る（synclocal-review-2.md）．両方の Mac が初回の公開中に編集する試験では，2,400 件のうち 13 件で編集を送れなかった．修正前からあり，TASK-041 と合わせて確かめる．
+
+審査で承認された（synclocal-review-2.md）．push 済み（fix/sync-first-review の 6fd5f684）．TASK-051 と同じ release に入れる．design が VM で確かめてから merge する．
 <!-- SECTION:NOTES:END -->
