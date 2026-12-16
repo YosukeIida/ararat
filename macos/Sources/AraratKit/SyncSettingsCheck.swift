@@ -422,7 +422,7 @@ public enum SyncSettingsCheck {
         }
         guard preview.readiness else {
             let value = try JSONSerialization.jsonObject(with: Data(preview.previewJson.utf8)) as? [String: Any]
-            let conflicts = (value?["conflicts"] as? [[String: Any]])?.compactMap { $0["field"] as? String } ?? []
+            let conflicts = (value?["questions"] as? [[String: Any]])?.compactMap { $0["field"] as? String } ?? []
             throw CoreError.Store(message: "Fixture preview needs choices: " + conflicts.joined(separator: ", "))
         }
         let lease = try group.initialAcquire(platform: profile.slot)
