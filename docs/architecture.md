@@ -332,8 +332,8 @@ The owner chose Workers Free in the account that owns `iodine2.net` on 2026-12-0
 
 Pair each tracked `.md` file with a tracked `.ja.md` translation unless it already ends in `.ja.md`, is `docs/HANDOVER.md`, ends in `-codex.md` under `docs/reviews/`, is under `.specify/` or a `speckit-*` skill directory in `.agents/skills/` or `.claude/skills/`, or is anywhere under `backlog/`, where translation copies of Backlog.md records would duplicate IDs.
 
-- `macos/Package.swift` sets the minimum macOS version for Stable and Preview. `bundle-app.sh` writes it to the main app's `LSMinimumSystemVersion` and checks it against the executable's `LC_BUILD_VERSION` (`minos`). Sparkle reads the plist for new items. `make-appcast.sh` rejects any item whose `sparkle:minimumSystemVersion` is missing or differs from the package target. If an older item fails this check, leave the signed output untouched and regenerate the feed after you set `sparkle:minimumSystemVersion` to `15.0` in the input item or remove that item.
-- Publish the feed and archives to the owner's chosen host (GitHub Releases or iodine2.net).
+- `macos/Package.swift` sets the minimum macOS version for Stable and Preview. `bundle-app.sh` writes it to the main app's `LSMinimumSystemVersion` and checks it against the executable's `LC_BUILD_VERSION` (`minos`). Sparkle reads the plist for new items. `make-appcast.sh` rejects any item whose `sparkle:minimumSystemVersion` is missing or differs from the package target.
+- GitHub Releases hosts both signed feeds, `stable.xml` and `preview.xml`, on the permanent `update-feed` prerelease, excluded from Latest. Each version keeps its own ZIP. Stable 0.0.7 and Preview preview.20 lack a feed URL. Install the first feed-enabled build manually to receive subsequent updates through Sparkle.
 - Bundle id, team id, entitlements (keychain access group for passkeys, Bluetooth usage) and helper signing are settled in the phase-3 spike, because credential storage depends on them.
 - Passkey creation through iCloud Keychain or the Touch ID profile authenticator requires the team-bound browser credential or keychain access-group entitlement, respectively. The ad-hoc bundle omits both. Production capability approval and verification require the owner's Developer ID setup (ours).
 - The phase-3 bundle has no `NSBluetoothAlwaysUsageDescription`. WebAuthn discovery can reach Bluetooth before its dialog; a Bluetooth API call can abort the process or trigger a system permission prompt. Exercise this path only in the visible prompts screen check (ours).
@@ -342,6 +342,20 @@ Pair each tracked `.md` file with a tracked `.ja.md` translation unless it alrea
 Before publishing a Preview release or merging an engine change, run the full VM suite (the U16 matrix and exit checks) on builds from the candidate app and engine revisions. Apply the [full VM gate criteria](vm-checks.md#full-vm-gate-criteria).
 
 Tag Preview releases on `develop`. For a Stable release, design merges `develop` into `main` up to a Preview tag that has been used without problems, then the release is tagged on `main`. For a Stable fix, create a short-lived branch from `main`, merge the fix into `main` and tag it there, then merge `main` back into `develop`. Do not create `release/*` branches. Preview releases require a passing full VM suite and can proceed without owner approval (owner decision, 2026-12-04). Get the owner's approval each time you publish a Stable release or merge `develop` into `main`.
+
+Use one Ed25519 key pair for both channels. Encode the 32-byte public key and 32-byte private seed separately as single lines of Base64. Store the seed outside the repository in a file readable only by its owner. This example publishes Preview. For Stable use a tag such as `tag=v1.2.3`.
+
+```sh
+export ARARAT_SIGNING_IDENTITY='Developer ID Application: NAME (TEAMID)'
+export ARARAT_ED_PUBLIC_KEY="$(cat "$HOME/signing/ararat.pub")"
+export ARARAT_ED_KEY_FILE="$HOME/signing/ararat.key"
+tag=v1.2.3-preview.1
+macos/scripts/release.sh "$tag"
+```
+
+Before building, `release.sh` checks the key pair. It sets only `ARARAT_FEED_URL` for Stable (`https://github.com/YosukeIida/ararat/releases/download/update-feed/stable.xml`) or `ARARAT_PREVIEW_FEED_URL` for Preview (`preview.xml` at the same location). A conflicting value stops the release. With `--dry-run`, the build needs only the public half of the pair and prints the notarization and publication commands.
+
+After publication, `publish-feed.sh` downloads the notarized ZIP and signs a feed containing just that version. Publish one version per channel at a time. A failed replacement can leave update checks unavailable. Run `macos/scripts/publish-feed.sh "$tag"` with the same keys and tag to restore the feed without rebuilding. It refuses to replace a feed with a higher build number.
 
 Pass `--notes-file <file>` to `macos/scripts/release.sh` to append release notes to the installation instructions. The script keeps release files in the worktree's `.scratch/` and prints the output directory.
 

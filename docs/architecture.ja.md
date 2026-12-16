@@ -333,8 +333,8 @@ v1で同期するのはspace，ピン留めした行，お気に入り，フォ�
 
 Gitで追跡する`.md`ファイルには対応する`.ja.md`も登録し，`.ja.md`で終わるファイル，`docs/HANDOVER.md`，`docs/reviews/`配下で`-codex.md`で終わるファイル，`.specify/`配下，`.agents/skills/`と`.claude/skills/`にある`speckit-*`スキルディレクトリの配下，および翻訳ファイルを作るとBacklog.mdが管理するIDが重複する`backlog/`配下を例外とする．
 
-- StableとPreviewが対応するmacOSの最低版は`macos/Package.swift`で指定する．`bundle-app.sh`は主アプリの`LSMinimumSystemVersion`にこの値を書き込み，主実行ファイルの`LC_BUILD_VERSION`の`minos`と照合する．Sparkleは新しい項目を作るときにplistの値を使う．`make-appcast.sh`は，`sparkle:minimumSystemVersion`がない項目や最低版が異なる項目があれば失敗する．古い項目がこの検査に通らない場合は，署名済みの出力には手を加えず，入力側でその項目の`sparkle:minimumSystemVersion`に`15.0`を指定するか，項目を削除してからフィードを再生成する．
-- フィードとアーカイブは，オーナーが選ぶ配布先（GitHub Releases または iodine2.net）に公開する．
+- StableとPreviewが対応するmacOSの最低版は`macos/Package.swift`で指定する．`bundle-app.sh`は主アプリの`LSMinimumSystemVersion`にこの値を書き込み，主実行ファイルの`LC_BUILD_VERSION`の`minos`と照合する．Sparkleは新しい項目を作るときにplistの値を使う．`make-appcast.sh`は，`sparkle:minimumSystemVersion`がない項目や最低版が異なる項目があれば失敗する．
+- GitHub Releases の `update-feed` は Latest にしないプレリリースとし，署名済みの `stable.xml` と `preview.xml` だけを置く．各版の ZIP はその版のリリースに置く．Stable 0.0.7 と Preview の preview.20 にはフィード URL がないため，最初の対応版を手動でインストールする．その次の版から Sparkle で更新できる．
 - bundle id，team id，entitlement（passkey 用のキーチェーンのアクセスグループ，Bluetooth の使用），ヘルパーの署名は，資格情報の保存がこれらに依存するため，phase 3 の spike で確定する．
 - iCloud Keychain または Touch ID の profile authenticator で passkey を作成するには，それぞれ team に結び付いた browser credential entitlement または keychain access group が必要である．ad-hoc バンドルは両方を外す．本番の entitlement の承認と検証には，オーナーによる Developer ID の設定が必要である（我々の規則）．
 - phase 3 のバンドルには `NSBluetoothAlwaysUsageDescription` がない．WebAuthn の discovery はダイアログの表示前に Bluetooth に到達し得る．Bluetooth API の呼び出しでプロセスが異常終了するか，システムの権限確認が出る可能性がある．この経路は表示ありの prompts の画面検査でのみ試す（我々の規則）．
@@ -343,6 +343,20 @@ Gitで追跡する`.md`ファイルには対応する`.ja.md`も登録し，`.ja
 Previewのリリース前とエンジン変更のマージ前に，候補のアプリとエンジンのリビジョンからビルドし，VMの全テスト（U16マトリクスとexit checks）を実行する．合否は[フルVMゲートの通過条件](vm-checks.ja.md#フルvmゲートの通過条件)に従う．
 
 Preview のタグは `develop` に付ける．Stable をリリースするときは，利用して問題がなかった Preview のタグが指すコミットまでを design が `develop` から `main` にマージし，`main` にタグを付ける．Stable を修正するときは，`main` から短期の修正ブランチを作り，`main` にマージしてタグを付けた後，`main` を `develop` にマージする．`release/*` ブランチは作らない．PreviewはフルVMゲートを通過すれば，オーナーの承認なしでリリースできる（オーナーの決定，2026-12-04）．Stable のリリースと `develop` から `main` へのマージは，実施前に毎回オーナーの承認を得る．
+
+両チャンネルで同じ Ed25519 鍵ペアを使う．公開鍵と秘密鍵のシードは各 32 バイトで，それぞれ Base64 で 1 行に符号化する．秘密鍵はリポジトリ外の本人だけが読めるファイルに保存する．以下は Preview の例である．Stable では `tag=v1.2.3` のように指定する．
+
+```sh
+export ARARAT_SIGNING_IDENTITY='Developer ID Application: NAME (TEAMID)'
+export ARARAT_ED_PUBLIC_KEY="$(cat "$HOME/signing/ararat.pub")"
+export ARARAT_ED_KEY_FILE="$HOME/signing/ararat.key"
+tag=v1.2.3-preview.1
+macos/scripts/release.sh "$tag"
+```
+
+`release.sh` はビルド前に鍵の組を照合する．Stable では `ARARAT_FEED_URL` に `https://github.com/YosukeIida/ararat/releases/download/update-feed/stable.xml` を，Preview では `ARARAT_PREVIEW_FEED_URL` に同じ場所の `preview.xml` の URL を設定する．対象の変数に異なる値があれば停止する．`--dry-run` では公開鍵だけで署名用のビルドを試し，公証と公開のコマンドを表示する．
+
+版の公開後に `publish-feed.sh` が公証済み ZIP をダウンロードし，その版だけを載せたフィードを署名して差し替える．同じチャンネルの公開は一度に 1 件ずつ行う．差し替え中に失敗すると更新確認ができないことがある．同じ鍵とタグで `macos/scripts/publish-feed.sh "$tag"` を再実行する．再ビルドは不要である．公開中のフィードのビルド番号が大きければ停止する．
 
 `macos/scripts/release.sh`に`--notes-file <file>`を渡すと，インストール手順の後にそのリリースの変更点を追記できる．スクリプトはリリース用のファイルをworktreeの`.scratch/`に保存し，出力先を表示する．
 
