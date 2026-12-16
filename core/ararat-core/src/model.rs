@@ -834,9 +834,11 @@ impl Workspace {
     // children() gives items, so the same records give every device the same rule order.
     pub fn routing(&self) -> crate::routing::Routing {
         use crate::routing::Destination;
-        let blocked = |d: &Destination| matches!(d, Destination::LittleWindow(p) if self.profile_deletions.contains_key(p.directory()));
+        let deleted = |p: &Profile| self.profile_deletions.contains_key(p.directory())
+            || self.logical_profile_id(p.directory()).is_some_and(|id| self.retired_profiles.contains(&id));
+        let blocked = |d: &Destination| matches!(d, Destination::LittleWindow(p) if deleted(p));
         let mut rules: Vec<_> = self.routing_rules.values().filter(|s|
-            !self.profile_deletions.contains_key(s.rule.profile.directory()) && !blocked(&s.rule.destination)).collect();
+            !deleted(&s.rule.profile) && !blocked(&s.rule.destination)).collect();
         rules.sort_by(|a, b| (&a.order, &a.rule.id).cmp(&(&b.order, &b.rule.id)));
         let default = if blocked(&self.routing_default) {
             self.profile_deletions.values().find_map(ProfileDeletionState::fallback).map(|id| Destination::LittleWindow(Profile::from_directory(id)))

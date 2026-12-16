@@ -1970,18 +1970,16 @@ impl Workspace {
     }
 
     pub fn move_rule(&mut self, id: &str, index: usize) -> Result<Vec<Op>, EditError> {
-        let mut list: Vec<crate::routing::StoredRule> = self.routing_rules.values().cloned().collect();
-        list.sort_by(|a, b| (&a.order, &a.rule.id).cmp(&(&b.order, &b.rule.id)));
-        let others: Vec<&crate::routing::StoredRule> = list.iter().filter(|s| s.rule.id != id).collect();
+        let list = self.routing().rules;
+        let others: Vec<_> = list.iter().filter(|rule| rule.id != id).map(|rule| &self.routing_rules[&rule.id]).collect();
         // The range is checked before the id, so a bad index is reported for an unknown one too.
         if index > others.len() { return Err(EditError("rule index out of range".into())); }
-        let position = list.iter().position(|s| s.rule.id == id)
+        let position = list.iter().position(|rule| rule.id == id)
             .ok_or_else(|| EditError(format!("unknown rule {id}")))?;
         // A move to the position the rule already holds changes nothing.
         if position == index { return Ok(Vec::new()); }
-        let stored = self.routing_rules.get(id).ok_or_else(|| EditError(format!("unknown rule {id}")))?;
         let (key, mut ops) = Self::rule_join_keys(&others, index);
-        ops.push(Op::Put(Record::RoutingRule { order: key, rule: stored.rule.clone() }));
+        ops.push(Op::Put(Record::RoutingRule { order: key, rule: list[position].clone() }));
         Ok(self.commit_edit(ops))
     }
 
