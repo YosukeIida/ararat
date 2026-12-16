@@ -4,7 +4,7 @@ title: 並行した削除の後もタブを作成，選択，アーカイブで�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T10:46:16Z'
-updated_date: '2026-12-16T14:42:28Z'
+updated_date: '2026-12-16T22:11:31Z'
 labels: []
 dependencies:
   - TASK-041
@@ -41,4 +41,10 @@ ordinal: 49000
 分析が終わった（synctree-1.md）．原因は 1 つで，受信後の木の修復が表示用の写しにしか行われない．改名や URL の更新だけでも起きる．実装では，修復による場所の変更を TASK-040 の回収が編集とみなして送らないことを先に確かめる．修復は 1 回の走査で行う．失敗するテストは fix/sync-orphan-view の作業ツリーにある（未コミット）．
 
 design の判断は synctree-design-1.md．A は TASK-041 と同じ規則．TASK-040 の回収は，端末内の記録を，共有の記録を修復した結果と比べる．移動の時計は共有の値と比べたままにする．画面のエラー表示はこの task では足さない．
+
+実装を始めた（synctree-implementation-2.md，TASK-041 の snapshot 3371f31d の上）．
+
+実装が届いた（synctree-2.md，snapshot 845548ee，TASK-041 の 3371f31d の上）．審査待ち（synctree-review-1.md）．復元でも見える場所を送ることと，TASK-040 のテスト 1 件の期待値の変更を，design に確認している（orch-to-design-synctree-2.md）．
+
+design が 2 つの選び方と増えた時間を受け入れた（synctree-design-3.md）．新しい space へ移したフォルダがアーカイブに入る件（seed 2826）は，TASK-041 の今の修正で触る所なら直し，違えば小さい task に分ける．
 <!-- SECTION:NOTES:END -->

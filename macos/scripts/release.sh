@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   printf 'usage: release.sh <tag> [--engine <Chromium.app>] [--notes-file <file>] [--dry-run]\n'
-  printf 'Set ARARAT_SIGNING_IDENTITY; ARARAT_NOTARY_PROFILE names the notarytool keychain profile (default: ararat-notary).\n'
+  printf 'Set ARARAT_SIGNING_IDENTITY, ARARAT_NOTARY_KEY (App Store Connect API key file), ARARAT_NOTARY_KEY_ID and ARARAT_NOTARY_ISSUER.\n'
   printf 'Set ARARAT_ED_PUBLIC_KEY and, except for --dry-run, ARARAT_ED_KEY_FILE.\n'
 }
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
@@ -57,7 +57,9 @@ if [[ "$dry_run" == 1 ]]; then
 fi
 
 [[ -n "${ARARAT_SIGNING_IDENTITY:-}" ]] || die "set ARARAT_SIGNING_IDENTITY to the Developer ID Application identity"
-notarize=("$scripts/notarize.sh" --keychain-profile "${ARARAT_NOTARY_PROFILE:-ararat-notary}")
+[[ -f "${ARARAT_NOTARY_KEY:-}" && -r "$ARARAT_NOTARY_KEY" ]] || die "set ARARAT_NOTARY_KEY to the App Store Connect API key file"
+[[ -n "${ARARAT_NOTARY_KEY_ID:-}" && -n "${ARARAT_NOTARY_ISSUER:-}" ]] || die "set ARARAT_NOTARY_KEY_ID and ARARAT_NOTARY_ISSUER"
+notarize=("$scripts/notarize.sh" --key "$ARARAT_NOTARY_KEY" --key-id "$ARARAT_NOTARY_KEY_ID" --issuer "$ARARAT_NOTARY_ISSUER")
 engine="$(cd -- "$engine" && pwd -P)" || die "engine app directory does not exist"
 [[ -d "$engine/Contents/MacOS" ]] || die "no engine app: $engine"
 [[ "${!feed_variable-$release_feed}" == "$release_feed" ]] || die "$feed_variable must be $release_feed"
