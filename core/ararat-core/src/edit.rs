@@ -39,6 +39,46 @@ impl WindowState {
     }
 }
 
+fn insertion_key<T>(rows: &[&T], index: usize, id: &str, position: fn(&T) -> (&str, &str),
+    put: fn(&T, String) -> Record) -> Result<(String, Vec<Op>), EditError> {
+    use crate::order::key_between;
+    if index > rows.len() { return Err(EditError("item index out of range".into())); }
+    let (left, right) = rows.split_at(index);
+    let before = left.last().map(|row| position(row));
+    let after = right.first().map(|row| position(row));
+    let lo = before.map(|p| p.0);
+    let hi = after.map(|p| p.0);
+    let (Some((a, prev)), Some((b, next))) = (before, after) else {
+        return Ok((key_between(lo, hi), Vec::new()));
+    };
+    if a > b { return Err(EditError("neighbours are out of order".into())); }
+    if a != b { return Ok((key_between(lo, hi), Vec::new())); }
+    if prev < id && id < next { return Ok((a.into(), Vec::new())); }
+    let start = left.partition_point(|row| position(row).0 < a);
+    let end = right.partition_point(|row| position(row).0 == a);
+    let prefix = &left[start..];
+    let suffix = &right[..end];
+    let mut ops = Vec::new();
+    let key = if prefix.len() < suffix.len() {
+        let mut lower = left[..start].last().map(|row| position(row).0.to_owned());
+        for row in prefix {
+            let key = key_between(lower.as_deref(), hi);
+            ops.push(Op::Put(put(row, key.clone())));
+            lower = Some(key);
+        }
+        key_between(lower.as_deref(), Some(&key_between(lower.as_deref(), hi)))
+    } else {
+        let mut upper = right.get(end).map(|row| position(row).0.to_owned());
+        for row in suffix.iter().rev() {
+            let key = key_between(lo, upper.as_deref());
+            ops.push(Op::Put(put(row, key.clone())));
+            upper = Some(key);
+        }
+        key_between(Some(&key_between(lo, upper.as_deref())), upper.as_deref())
+    };
+    Ok((key, ops))
+}
+
 impl Workspace {
     pub fn move_pane(&mut self, id: &str, forward: bool) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
@@ -238,19 +278,9 @@ impl Workspace {
         Ok(ops)
     }
 
-    // One key for a row joining a split's active children at `index`, with a tied run at that
-    // seam re-keyed first (the item moves' insertion_keys rule); the re-keys ride in the same
-    // transaction.
-    fn join_key(&self, split: &str, index: usize) -> Result<(String, Vec<Op>), EditError> {
-        let others: Vec<crate::model::Item> = self.active_children(split);
-        let refs: Vec<&crate::model::Item> = others.iter().collect();
-        let (mut keys, ops) = Self::insertion_keys(&refs, index, 1)?;
-        Ok((keys.remove(0), ops))
-    }
-
     // Puts a row into a split at `index` among its active children.
     fn insert_into_split(&mut self, mut item: crate::model::Item, split: &str, index: usize) -> Result<Vec<Op>, EditError> {
-        let (key, mut ops) = self.join_key(split, index)?;
+        let (key, mut ops) = self.item_order(split, index, &HashSet::new(), &item.id)?;
         item.membership.previous_parent = item.membership.parent.replace(split.into());
         item.membership.order = key;
         ops.push(Op::Put(Record::Item(item)));
@@ -262,12 +292,9 @@ impl Workspace {
     // active children (the pane stands at `index` with itself left out). Only the moved pane and
     // a tied run at that seam are written (review 1, S2).
     fn rekey_pane(&mut self, id: &str, split: &str, index: usize) -> Result<Vec<Op>, EditError> {
-        let others: Vec<crate::model::Item> = self.active_children(split).into_iter()
-            .filter(|child| child.id != id).collect();
-        let refs: Vec<&crate::model::Item> = others.iter().collect();
-        let (mut keys, mut ops) = Self::insertion_keys(&refs, index, 1)?;
+        let (order, mut ops) = self.item_order(split, index, &HashSet::from([id.into()]), id)?;
         let mut moved = self.items.get(id).cloned().ok_or_else(|| EditError(format!("unknown item {id}")))?;
-        moved.membership.order = keys.remove(0);
+        moved.membership.order = order;
         ops.push(Op::Put(Record::Item(moved)));
         for op in &ops { self.apply(op); }
         Ok(ops)
@@ -300,7 +327,7 @@ impl Workspace {
         let row = self.list_row(&split);
         let index = self.active_children(&today).iter().position(|child| child.id == row)
             .map(|position| position + 1).unwrap_or(0);
-        let (order, mut ops) = self.item_order(&today, index, &HashSet::from([id.to_string()]))?;
+        let (order, mut ops) = self.item_order(&today, index, &HashSet::from([id.to_string()]), id)?;
         let mut item = self.items[id].clone();
         item.membership.previous_parent = item.membership.parent.replace(today);
         item.membership.order = order;
@@ -421,8 +448,7 @@ impl Workspace {
         let parent = original.membership.parent.as_deref().ok_or_else(|| EditError("item has no parent".into()))?;
         let siblings: Vec<_> = self.children(parent).into_iter()
             .filter(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).collect();
-        let index = siblings.iter().position(|item| item.id == original.id).unwrap() + 1;
-        let (order, mut ops) = self.item_order(parent, index, &HashSet::new())?;
+        let insertion = siblings.iter().position(|item| item.id == original.id).unwrap() + 1;
         let mut originals = vec![original.clone()];
         let mut index = 0;
         while index < originals.len() {
@@ -442,6 +468,7 @@ impl Workspace {
             };
             ids.insert(item.id.clone(), id);
         }
+        let (order, mut ops) = self.item_order(parent, insertion, &HashSet::new(), &ids[&original.id])?;
         let now = self.lifecycle_time();
         for mut item in originals {
             let old_id = item.id.clone();
@@ -513,37 +540,14 @@ impl Workspace {
         Ok(())
     }
 
-    fn insertion_keys(others: &[&crate::model::Item], index: usize, count: usize) -> Result<(Vec<String>, Vec<Op>), EditError> {
-        if index > others.len() { return Err(EditError("item index out of range".into())); }
-        let mut before = index.checked_sub(1).and_then(|i| others.get(i)).map(|i| i.membership.order.clone());
-        let mut after = others.get(index).map(|i| i.membership.order.clone());
-        let mut ops = Vec::new();
-        if count > 0 && before.as_ref().zip(after.as_ref()).is_some_and(|(a, b)| a == b) {
-            let tied: Vec<_> = others[index..].iter().take_while(|i| Some(&i.membership.order) == before.as_ref()).collect();
-            let next = others.get(index + tied.len()).map(|i| i.membership.order.as_str());
-            let mut previous = before.clone();
-            for (position, item) in tied.into_iter().enumerate() {
-                let mut item = (**item).clone();
-                item.membership.order = crate::order::key_between(previous.as_deref(), next);
-                if position == 0 { after = Some(item.membership.order.clone()); }
-                previous = Some(item.membership.order.clone());
-                ops.push(Op::Put(Record::Item(item)));
-            }
-        }
-        let mut keys = Vec::new();
-        for _ in 0..count {
-            let key = crate::order::key_between(before.as_deref(), after.as_deref());
-            before = Some(key.clone());
-            keys.push(key);
-        }
-        Ok((keys, ops))
-    }
-
-    fn item_order(&self, container: &str, index: usize, excluding: &HashSet<Id>) -> Result<(String, Vec<Op>), EditError> {
+    fn item_order(&self, container: &str, index: usize, excluding: &HashSet<Id>, id: &str) -> Result<(String, Vec<Op>), EditError> {
         let others: Vec<_> = self.children(container).into_iter()
             .filter(|item| !excluding.contains(&item.id) && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)).collect();
-        let (mut keys, ops) = Self::insertion_keys(&others, index, 1)?;
-        Ok((keys.remove(0), ops))
+        insertion_key(&others, index, id, |item| (&item.membership.order, &item.id), |item, order| {
+            let mut item = item.clone();
+            item.membership.order = order;
+            Record::Item(item)
+        })
     }
 
     pub fn item_profile(&self, id: &str) -> Option<&crate::model::Profile> {
@@ -592,7 +596,7 @@ impl Workspace {
         }
         let entering_today = !self.list_for(&item.id).is_some_and(|(_, today)| today)
             && self.list_for(container).is_some_and(|(_, today)| today);
-        let (order, mut ops) = self.item_order(container, index, &HashSet::from([item.id.clone()]))?;
+        let (order, mut ops) = self.item_order(container, index, &HashSet::from([item.id.clone()]), id)?;
         item.membership.order = order;
         if !same_parent { item.membership.previous_parent = item.membership.parent.replace(container.into()); }
         let id = item.id.clone();
@@ -631,7 +635,7 @@ impl Workspace {
         let ordered: Vec<_> = [&space.pinned, &space.today].into_iter()
             .flat_map(|root| self.outline_entries(root)).filter(|(_, i, _)| selected.contains(&i.id))
             .map(|(_, i, _)| i.clone()).collect();
-        let (order, mut ops) = self.item_order(container, index, &selected)?;
+        let (order, mut ops) = self.item_order(container, index, &selected, id)?;
         let folder = crate::model::Item {
             id: id.into(), profile_id: self.logical_profile_id(space.profile.directory()), title: Some(name.into()), kind: ItemKind::Folder, lifecycle: Lifecycle::Open,
             lifecycle_changed_at: self.lifecycle_time(), archive: None, membership: crate::model::Membership {
@@ -682,7 +686,7 @@ impl Workspace {
             let id = format!("{:016x}{:016x}", random.hash_one(0u8), random.hash_one(1u8));
             if !self.items.contains_key(&id) && !self.spaces.iter().any(|space| space.id == id) { break id; }
         };
-        let (order, mut ops) = self.item_order(&today, 0, &HashSet::new())?;
+        let (order, mut ops) = self.item_order(&today, 0, &HashSet::new(), &id)?;
         let now = self.lifecycle_time();
         let item = crate::model::Item {
             id: id.clone(),
@@ -723,7 +727,7 @@ impl Workspace {
         let today = space.today.clone();
         page.profile_id = self.logical_profile_id(space.profile.directory());
         page.id = self.fresh_id();
-        let (order, mut ops) = self.item_order(&today, 0, &HashSet::new())?;
+        let (order, mut ops) = self.item_order(&today, 0, &HashSet::new(), &page.id)?;
         page.membership = crate::model::Membership { parent: Some(today), order, hlc: Default::default(), previous_parent: None };
         page.lifecycle = Lifecycle::Open;
         page.lifecycle_changed_at = now;
@@ -840,8 +844,13 @@ impl Workspace {
     pub fn move_space(&mut self, id: &str, index: usize) -> Result<Vec<Op>, EditError> {
         if index >= self.spaces.len() { return Err(EditError("space index out of range".into())); }
         let others: Vec<_> = self.spaces.iter().filter(|space| space.id != id).collect();
-        let order = crate::order::key_between(index.checked_sub(1).and_then(|i| others.get(i)).map(|s| s.order.as_str()), others.get(index).map(|s| s.order.as_str()));
-        self.edit_space(id, |space| space.order = order)
+        let mut moved = self.spaces.iter().find(|space| space.id == id).cloned()
+            .ok_or_else(|| EditError(format!("unknown space {id}")))?;
+        let (order, mut ops) = insertion_key(&others, index, id, |space| (&space.order, &space.id),
+            |space, order| Record::Space(crate::model::Space { order, ..space.clone() }))?;
+        moved.order = order;
+        ops.push(Op::Put(Record::Space(moved)));
+        Ok(self.commit_edit(ops))
     }
 
     pub fn delete_space(&mut self, id: &str) -> Result<Vec<Op>, EditError> {
@@ -1899,30 +1908,6 @@ impl Workspace {
 // neighbours' keys, and a move onto a tied run re-keys that run, so the same records give
 // every device the same rule order.
 impl Workspace {
-    // One new key for a rule joining `others` at `index`: between the neighbours' keys, with
-    // a tied run at that seam re-keyed first, the way the item moves' `insertion_keys` does,
-    // so an equal key is never the gap a later key must fall between — key_between needs
-    // lo < hi.
-    fn rule_join_keys(others: &[&crate::routing::StoredRule], index: usize) -> (String, Vec<Op>) {
-        let before = index.checked_sub(1).and_then(|i| others.get(i)).map(|s| s.order.clone());
-        let mut after = others.get(index).map(|s| s.order.clone());
-        let mut ops = Vec::new();
-        if before.as_ref().zip(after.as_ref()).is_some_and(|(a, b)| a == b) {
-            let tied: Vec<_> = others[index..].iter().take_while(|s| Some(&s.order) == before.as_ref()).collect();
-            let next = others.get(index + tied.len()).map(|s| s.order.as_str());
-            let mut previous = before.clone();
-            for (position, stored) in tied.into_iter().enumerate() {
-                let mut spaced = (**stored).clone();
-                spaced.order = crate::order::key_between(previous.as_deref(), next);
-                if position == 0 { after = Some(spaced.order.clone()); }
-                previous = Some(spaced.order.clone());
-                ops.push(Op::Put(Record::RoutingRule { order: spaced.order, rule: spaced.rule }));
-            }
-        }
-        let key = crate::order::key_between(before.as_deref(), after.as_deref());
-        (key, ops)
-    }
-
     pub fn add_rule(&mut self, mut rule: crate::routing::Rule) -> Result<Vec<Op>, EditError> {
         if rule.id.trim().is_empty() { return Err(EditError("rule id is empty".into())); }
         if self.routing_rules.contains_key(&rule.id) {
@@ -1978,7 +1963,8 @@ impl Workspace {
             .ok_or_else(|| EditError(format!("unknown rule {id}")))?;
         // A move to the position the rule already holds changes nothing.
         if position == index { return Ok(Vec::new()); }
-        let (key, mut ops) = Self::rule_join_keys(&others, index);
+        let (key, mut ops) = insertion_key(&others, index, id, |stored| (&stored.order, &stored.rule.id),
+            |stored, order| Record::RoutingRule { order, rule: stored.rule.clone() })?;
         ops.push(Op::Put(Record::RoutingRule { order: key, rule: list[position].clone() }));
         Ok(self.commit_edit(ops))
     }
