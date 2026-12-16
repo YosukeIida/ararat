@@ -402,8 +402,7 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
     let session = WorkspaceSession()
-    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path,
-                                             enableInitialShortcut: false)
+    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path)
     let model = settingsTestModel()
     let controller = SettingsWindowController(model: model)
     controller.setWorkspaceSync(try #require(session.workspaceSync))
@@ -415,7 +414,10 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     #expect(model.page == .sync)
     try await waitUntil {
         probe.layout()
+        guard let create = probe.profileMarker("sync-create") else { return false }
         return probe.marker("sync-settings") != nil
+            && probe.profileMarker("sync-setup-heading")?.text == "Set up sync"
+            && create.text == "Create a sync group" && create.enabled && !create.frame.isEmpty
     }
     #expect(!store.syncActive())
 }

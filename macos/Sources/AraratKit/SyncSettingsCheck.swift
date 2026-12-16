@@ -139,6 +139,7 @@ public enum SyncSettingsCheck {
         do {
             let restarted = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
                                           slot: credentialSlot, installed: {})
+            restarted.start()
             storedPair = try withExtendedLifetime(restarted) {
                 guard credentialSlot.completedPair.wait(timeout: .now() + 45) == .success,
                       let keys = try credentialSlot.read(.group) else {

@@ -27,6 +27,8 @@ pub const PROFILE: ProfileId = ProfileId([4; 16]);
 
 #[derive(Default)]
 pub struct MemoryPins {
+    pub reads: std::sync::atomic::AtomicUsize,
+    pub writes: std::sync::atomic::AtomicUsize,
     pub slot: Mutex<Option<Vec<u8>>>,
     pub fail_after_write: std::sync::atomic::AtomicBool,
     pub reading: Mutex<Option<Reading>>,
@@ -34,10 +36,12 @@ pub struct MemoryPins {
 
 impl PinStorage for MemoryPins {
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.slot.lock().unwrap().clone())
     }
 
     fn compare_and_set(&self, expected: Option<&[u8]>, next: &[u8]) -> Result<(), StoreError> {
+        self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut slot = self.slot.lock().unwrap();
         if slot.as_deref() != expected {
             return Err(StoreError("Independent sync pins changed".into()));

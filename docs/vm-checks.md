@@ -438,6 +438,21 @@ never advanced and the audible PiP and media card checks timed out. With
 `null-output` the longest `RecreateStream_Open` was 74 ms (2026-12-11).
 Do not install BlackHole or change the guest's default output.
 
+## Sync setup after relaunch
+
+Run the bundled executable in the guest console.
+
+```sh
+"$HOME/Ararat.app/Contents/MacOS/Ararat" --ararat-check=relaunch-sync
+```
+
+The driver creates a temporary profile and workspace, quits, and reopens
+the same database. The second launch opens **Settings › Sync** through
+search and checks the **Set up sync** heading. The **Create a sync group**
+button must be enabled and have a nonempty frame. The check leaves it
+unpressed. Expect exit status 0 and a JSON result with
+`check` set to `relaunch-sync` and `setup`, `create`, and `ok` all true.
+
 ## Private window startup
 
 Run `--ararat-check=private-window` and `--ararat-screen=private-window` separately
