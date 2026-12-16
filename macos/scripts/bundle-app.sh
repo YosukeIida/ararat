@@ -80,11 +80,8 @@ fi
 if [[ -n "$build_version" && ! "$build_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
   die "expected a numeric ARARAT_BUILD_VERSION"
 fi
-feed_url="${ARARAT_FEED_URL:-}"
-feed_variable=ARARAT_FEED_URL
+feed_url="${!feed_variable:-}"
 if [[ "$release_channel" == preview ]]; then
-  feed_url="${ARARAT_PREVIEW_FEED_URL:-}"
-  feed_variable=ARARAT_PREVIEW_FEED_URL
   [[ -z "${ARARAT_FEED_URL:-}" || "$feed_url" != "$ARARAT_FEED_URL" ]] ||
     die "Preview and Stable must use separate Sparkle feeds"
 fi

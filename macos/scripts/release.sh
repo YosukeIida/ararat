@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
   printf 'usage: release.sh <tag> [--engine <Chromium.app>] [--notes-file <file>] [--dry-run]\n'
   printf 'Set ARARAT_SIGNING_IDENTITY; ARARAT_NOTARY_PROFILE names the notarytool keychain profile (default: ararat-notary).\n'
+  printf 'Set ARARAT_ED_PUBLIC_KEY and, except for --dry-run, ARARAT_ED_KEY_FILE.\n'
 }
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
@@ -14,6 +15,7 @@ shift
 
 scripts="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 . "$scripts/release-version.sh"
+. "$scripts/configure-updates.sh"
 # The devshell's DEVELOPER_DIR names nix's apple-sdk, where /usr/bin/git and codesign find no tools.
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 unset SDKROOT
@@ -58,6 +60,10 @@ fi
 notarize=("$scripts/notarize.sh" --keychain-profile "${ARARAT_NOTARY_PROFILE:-ararat-notary}")
 engine="$(cd -- "$engine" && pwd -P)" || die "engine app directory does not exist"
 [[ -d "$engine/Contents/MacOS" ]] || die "no engine app: $engine"
+[[ "${!feed_variable-$release_feed}" == "$release_feed" ]] || die "$feed_variable must be $release_feed"
+unset ARARAT_FEED_URL ARARAT_PREVIEW_FEED_URL
+export "$feed_variable=$release_feed"
+check_release_keys "$release_feed" "$dry_run"
 cd -- "$scripts/../.."
 
 changes="$(git status --porcelain --untracked-files=normal)"
@@ -80,6 +86,7 @@ require_new_tag() {
 }
 require_new_tag
 repo="$(gh repo view "$(git remote get-url origin)" --json nameWithOwner --jq .nameWithOwner)"
+[[ "$repo" == "$release_repo" ]] || die "expected origin to be $release_repo"
 
 nix develop ./nix --no-update-lock-file -c "$scripts/build-core.sh"
 (cd macos && swift build -c release)
@@ -107,8 +114,14 @@ publish=(gh release create "$tag" "$zip" "$source_archive" "$source_archive.sha2
 if [[ "$dry_run" == 1 ]]; then
   printf '%q ' "${publish[@]}"
   printf '\n'
+  printf '%q %q (feed %s)\n' "$scripts/publish-feed.sh" "$tag" "$release_feed"
 else
   require_new_tag
   "${publish[@]}"
+  if ! "$scripts/publish-feed.sh" "$tag"; then
+    printf '%s is published, but its feed is not confirmed. Retry with\n%q %q\n' \
+      "$tag" "$scripts/publish-feed.sh" "$tag" >&2
+    exit 1
+  fi
 fi
 printf 'Release files: %s\n' "$out"
