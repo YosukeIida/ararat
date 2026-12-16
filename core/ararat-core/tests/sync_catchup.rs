@@ -1284,3 +1284,9 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .unwrap()
     );
 }
+
+#[path = "sync_catchup/unqueued.rs"]
+mod unqueued;
+
+#[path = "sync_catchup/recovery.rs"]
+mod recovery;

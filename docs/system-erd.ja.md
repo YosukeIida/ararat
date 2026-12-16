@@ -1,8 +1,8 @@
 # Ararat のシステム全体の ERD
 
-内容が食い違うときは[英語版](system-erd.md)に従う．対象は `ararat-core` がワークスペースの SQLite データベースに作る18表49列である．最初の3表は[ワークスペースの保存処理](../core/ararat-core/src/storage.rs)が，残りの15表は[同期の保存処理](../core/ararat-core/src/sync/store.rs)が定義する．Chromium のプロファイルと同期の中継サーバーのデータベースは対象外である．
+内容が食い違うときは[英語版](system-erd.md)に従う．対象は `ararat-core` がワークスペースの SQLite データベースに作る永続テーブル19表51列である．最初の3表は[ワークスペースの保存処理](../core/ararat-core/src/storage.rs)が，残りの16表は[同期の保存処理](../core/ararat-core/src/sync/store.rs)が定義する．同期時に必要に応じて `sync_journal_cursor` を作成する．Chromium のプロファイルと同期の中継サーバーのデータベースは対象外である．
 
-SQLite は `AUTOINCREMENT` の採番に使う内部テーブル `sqlite_sequence` も作成する．この表は18表に含めない．
+SQLite は `AUTOINCREMENT` の採番に使う内部テーブル `sqlite_sequence` も作成する．この表は19表に含めない．
 
 ## 図の読み方
 
@@ -132,12 +132,17 @@ erDiagram
         BLOB payload "NOT NULL"
         BLOB raw "NOT NULL"
     }
+    sync_journal_cursor {
+        INTEGER only_row PK "NOT NULL CHECK (only_row = 1)"
+        INTEGER seq "NOT NULL"
+    }
     sync_checkpoint {
         INTEGER only_row PK "NOT NULL CHECK (only_row = 1)"
         BLOB checkpoint "NOT NULL"
     }
     classDef ararat fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e
     class sync_log ararat
+    class sync_journal_cursor ararat
     class sync_checkpoint ararat
 ```
 
@@ -147,6 +152,8 @@ erDiagram
 | `sync_log` | `digest` | この位置にあるバッチのダイジェスト |
 | `sync_log` | `payload` | 同期状態の再構築に使う符号化済みのログ |
 | `sync_log` | `raw` | 元のバッチのバイト列．同期状態の適用時に取得できなければ空 |
+| `sync_journal_cursor` | `only_row` | 唯一の行を識別する値（1） |
+| `sync_journal_cursor` | `seq` | 検証済みのレコードを反映した時点でjournalに割り当てた最後の番号．未採番なら0 |
 | `sync_checkpoint` | `only_row` | 唯一の行を識別する値（1） |
 | `sync_checkpoint` | `checkpoint` | ログ再生の起点を表す JSON．エポック，チェックポイントのハッシュ，時計，各ストリームの末尾を順に格納する |
 
@@ -267,4 +274,4 @@ erDiagram
 | `sync_initial_edit` | `ordinal` | 初回送信中に加えた編集の再生順 |
 | `sync_initial_edit` | `body` | 統合したワークスペースを適用するときにキーを割り当て直す編集の JSON 配列 |
 | `sync_local_key` | `kind` | この ID を送信対象から外すために記録した同期キーの種別 |
-| `sync_local_key` | `id` | 初回の統合で端末内に残すと決めた種別内の ID |
+| `sync_local_key` | `id` | 初回の統合時か，未対応のリンク先の編集時期を判定できない場合に端末内に残すID |
