@@ -595,9 +595,9 @@ impl References {
             Target::Space { id } => self
                 .spaces
                 .get(id)
-                .is_some_and(|space| profile.is_none_or(|p| p == space.profile)),
+                .is_none_or(|space| profile.is_none_or(|p| p == space.profile)),
             Target::LittleWindow { profile } => {
-                self.profiles.contains(profile) && !self.retired.contains(profile)
+                self.profiles.contains(profile) || self.retired.contains(profile)
             }
         }
     }
@@ -678,7 +678,10 @@ impl References {
                     clock_ok
                         && (!ownership_changed
                             || self.profiles.contains(&item.profile)
-                                && !self.retired.contains(&item.profile))
+                                && !self.retired.contains(&item.profile)
+                            || item.state == ItemState::Archived
+                                && item.membership.parent.is_none()
+                                && self.retired.contains(&item.profile))
                         && (!placement_changed || self.placement(&op.key.id, &item))
                 }
                 Some(Body::RoutingRule(rule)) => {

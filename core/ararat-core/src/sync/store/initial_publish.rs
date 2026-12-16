@@ -574,8 +574,10 @@ pub(super) fn write_local(
                 before.get(&key).cloned(),
                 after.get(&key).cloned(),
             )?;
-            if key.kind == "last_selected" && edit.after.is_some() {
-                edit.stamp = Some(Stamp(platform.and_then(PinStorage::clock)));
+            if key.kind == "last_selected"
+                && let Some(raw) = &edit.after
+            {
+                edit.stamp = Some(Stamp::capture(platform.and_then(PinStorage::clock), raw)?);
             }
             Ok(edit)
         })
