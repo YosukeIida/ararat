@@ -220,6 +220,12 @@ public final class WorkspaceSync: @unchecked Sendable {
         self.slot = slot
         self.invitationLifetime = invitationLifetime
         self.installed = installed
+    }
+
+    var isStarted: Bool { timer != nil }
+
+    public func start() {
+        guard !isStarted else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .seconds(1))
         timer.setEventHandler { [weak self] in self?.tick() }

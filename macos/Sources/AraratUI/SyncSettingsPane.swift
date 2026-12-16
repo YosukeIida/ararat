@@ -260,14 +260,16 @@ struct SyncSettingsPane: View {
     }
 
     private var setupCard: some View {
-        card("Set up sync") {
+        card("Set up sync", marker: "sync-setup") {
             if model.rootMode == nil {
-                Button("Create a sync group") {
+                let create = "Create a sync group"
+                Button(create) {
                     model.rootMode = .create
                     model.run({ try $0.preflight() }) { json in
                         model.oversized = (try? JSONDecoder().decode([SyncRecordKey].self, from: Data(json.utf8))) ?? []
                     }
                 }
+                .background { SettingsMarker(id: "sync-create", text: create) }
                 .id("sync-create")
                 Button("Join with a recovery phrase") { model.rootMode = .phrase }
                     .id("sync-join")
@@ -646,8 +648,8 @@ struct SyncSettingsPane: View {
         model.run({ try $0.removalCandidates(lost: lost) }) { model.candidates = $0 }
     }
 
-    private func card<Content: View>(_ heading: String, @ViewBuilder content: () -> Content) -> some View {
-        SettingsGroupCard(heading: heading) {
+    private func card<Content: View>(_ heading: String, marker: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+        SettingsGroupCard(heading: heading, marker: marker) {
             VStack(alignment: .leading, spacing: 10, content: content)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)

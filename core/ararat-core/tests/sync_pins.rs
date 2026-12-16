@@ -254,3 +254,74 @@ fn derived_archive_respects_the_strict_minute_boundary_and_never_writes() {
     let view = origin.sync_archive_view(stored).unwrap();
     assert!(!view.is_archived(&one) && !view.is_archived(&two));
 }
+
+#[test]
+fn pinned_browser_preserves_an_existing_local_workspace_without_accessing_pins() {
+    let path = temporary("local");
+    let pins = pins(&path);
+    let records = || {
+        Connection::open(&path)
+            .unwrap()
+            .prepare("SELECT kind, id, body FROM records ORDER BY kind, id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<(String, String, String)>>>()
+            .unwrap()
+    };
+    let (plain, mut workspace) = Store::open(&path).unwrap();
+    plain
+        .write_confirmed(workspace.create_space("w", "Work", "work").unwrap())
+        .unwrap();
+    drop(plain);
+    let before = records();
+    let (opened, mut local) = Store::open_pinned(&path, Some(false), pins.clone()).unwrap();
+    assert_eq!(records(), before);
+    assert!(!opened.sync_enabled());
+    assert_eq!(opened.sync_restored_device().unwrap(), None);
+    assert_eq!(opened.writer_state().unwrap(), None);
+    opened
+        .write_confirmed(local.create_space("w", "Home", "home").unwrap())
+        .unwrap();
+    drop(opened);
+    let (reopened, persisted) = Store::open_pinned(&path, Some(true), pins.clone()).unwrap();
+    assert_eq!(persisted, local);
+    assert!(!reopened.sync_enabled());
+    assert_eq!(reopened.sync_restored_device().unwrap(), None);
+    drop(reopened);
+    assert_eq!(pins.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(pins.writes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn pinned_browser_resumes_a_member_with_matching_pins() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("member");
+    drop(store(&path, &A, &epoch, &genesis, "Default"));
+    let pins = pins(&path);
+    let reads = pins.reads.load(Ordering::SeqCst);
+    let (member, mut workspace) = Store::open_pinned(&path, Some(false), pins.clone()).unwrap();
+    assert_eq!(pins.reads.load(Ordering::SeqCst), reads);
+    assert!(member.sync_enabled());
+    assert_eq!(member.sync_restored_device().unwrap(), None);
+    member
+        .write_confirmed(workspace.create_space("w", "Work", "work").unwrap())
+        .unwrap();
+    assert_eq!(member.writer_state().unwrap(), Some(WriterState::Unsealed));
+    member
+        .seal_sync(epoch, Zeroizing::new(A), 1_796_000_000_000)
+        .unwrap();
+    assert_eq!(member.writer_state().unwrap(), Some(WriterState::Sealed));
+}
+
+#[test]
+fn pinned_browser_uses_the_channel_shortcut_only_on_first_migration() {
+    for enabled in [true, false] {
+        let path = temporary("shortcut");
+        std::fs::File::create(&path).unwrap();
+        for requested in [enabled, !enabled] {
+            let (_, workspace) = Store::open_pinned(&path, Some(requested), pins(&path)).unwrap();
+            assert_eq!(workspace.little_window_device.hot_key.is_some(), enabled);
+        }
+    }
+}

@@ -37,8 +37,7 @@ final class ProfileDeletion: ObservableObject {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         if exists {
-            let store = try WorkspaceStore.open(path: path)
-            session.store = store
+            let store = try session.openRegularStore(path: path)
             blocked = store.blockedProfileDirectories()
             if !blocked.isEmpty {
                 fallback = pending?.fallback ?? store.snapshot(windowId: "").spaces.first {
@@ -95,6 +94,7 @@ final class ProfileDeletion: ObservableObject {
     }
 
     func reconcileAtStartup(reportRegistryError: (Error) -> Void) {
+        defer { session.workspaceSync?.start() }
         let directories = engine.regularDirectories()
         if !directories.isEmpty {
             do {

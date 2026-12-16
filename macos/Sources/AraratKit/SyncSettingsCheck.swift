@@ -115,6 +115,7 @@ public enum SyncSettingsCheck {
         init(_ fixture: ProfileFixture, credentials: TestCredentials = TestCredentials(), lifetime: Duration = .seconds(299)) {
             sync = WorkspaceSync(store: fixture.store, path: fixture.backup, platform: fixture.slot,
                                  slot: credentials, invitationLifetime: lifetime, installed: {})
+            sync.start()
             sync.observe { [weak self] event in
                 switch event {
                 case .status(let status): self?.status = status
@@ -254,6 +255,7 @@ public enum SyncSettingsCheck {
         do {
             let restarted = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
                                           slot: credentialSlot, installed: {})
+            restarted.start()
             storedPair = try withExtendedLifetime(restarted) {
                 guard credentialSlot.completedPair.wait(timeout: .now() + 45) == .success,
                       let keys = try credentialSlot.read(.group) else {

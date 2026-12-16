@@ -402,8 +402,7 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
     let session = WorkspaceSession()
-    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path,
-                                             enableInitialShortcut: false)
+    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path)
     let model = settingsTestModel()
     let controller = SettingsWindowController(model: model)
     controller.setWorkspaceSync(try #require(session.workspaceSync))
@@ -415,7 +414,10 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     #expect(model.page == .sync)
     try await waitUntil {
         probe.layout()
+        guard let create = probe.profileMarker("sync-create") else { return false }
         return probe.marker("sync-settings") != nil
+            && probe.profileMarker("sync-setup-heading")?.text == "Set up sync"
+            && create.text == "Create a sync group" && create.enabled && !create.frame.isEmpty
     }
     #expect(!store.syncActive())
 }
@@ -427,7 +429,7 @@ func syncPaneShowsTheErrorAndTheInvitationNoticeTogether() async throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
     let session = WorkspaceSession()
-    _ = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path, enableInitialShortcut: false)
+    _ = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path)
     let model = SyncSettingsModel(sync: try #require(session.workspaceSync))
     let host = NSHostingView(rootView: SyncSettingsPane(model: model))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: .titled, backing: .buffered, defer: true)
