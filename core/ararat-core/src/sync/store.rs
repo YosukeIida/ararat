@@ -232,12 +232,20 @@ fn save_clock(db: &Connection, clock: Clock) -> Result<()> {
 }
 
 fn pending_keys(db: &Connection) -> Result<BTreeSet<Key>> {
-    let mut scan = db.prepare_cached("SELECT intent FROM sync_outbox")?;
+    scan_pending(db, |_| Ok(()))
+}
+
+fn scan_pending(
+    db: &Connection,
+    mut visit: impl FnMut(&Edit) -> Result<()>,
+) -> Result<BTreeSet<Key>> {
+    let mut scan = db.prepare_cached("SELECT intent FROM sync_outbox ORDER BY ordinal")?;
     let mut rows = scan.query([])?;
     let mut keys = initial_publish::local_keys(db)?;
     while let Some(row) = rows.next()? {
         let raw: Vec<u8> = row.get(0)?;
         for edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
+            visit(&edit)?;
             keys.insert(edit.key);
         }
     }
@@ -262,13 +270,222 @@ pub(crate) fn write(
     if is_fenced(tx)? {
         return storage::write_ops(tx, ops, true);
     }
-    let Ok(pins) = Pins::check(tx, storage) else {
+    let Some(platform) = storage else {
         return storage::write_ops(tx, ops, true);
     };
-    let platform = storage.expect("verified independent pins");
-    if capture(tx, ops, platform)? {
+    let Ok(pins) = Pins::check(tx, storage) else {
+        tx.execute_batch("DROP TABLE IF EXISTS temp.sync_checked")?;
+        return storage::write_ops(tx, ops, true);
+    };
+    let recovered = recover_edits(tx, None)?;
+    if capture(tx, ops, platform)? || recovered {
         pins.write(tx, platform)?;
     }
+    Ok(())
+}
+
+const JOURNAL_CURSOR: &str = "CREATE TABLE IF NOT EXISTS sync_journal_cursor (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    seq INTEGER NOT NULL
+)";
+
+fn detached_archive(mut item: records::ItemBody) -> Result<Vec<u8>> {
+    item.state = ItemState::Archived;
+    if item.membership.parent.is_some() {
+        item.membership.previous_parent = item.membership.parent.take();
+    }
+    Ok(serde_json::to_vec(&item)?)
+}
+
+fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool> {
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS sync_checked (id INTEGER PRIMARY KEY, version INTEGER)",
+    )?;
+    if tx.execute(
+        "INSERT INTO temp.sync_checked VALUES (1, (SELECT data_version FROM pragma_data_version))
+         ON CONFLICT(id) DO UPDATE SET version = excluded.version WHERE version <> excluded.version",
+        [],
+    )? == 0 {
+        return Ok(false);
+    }
+    let local = storage::load(tx)?;
+    let state = load_state(tx)?;
+    let mut excluded = initial_publish::local_keys(tx)?;
+    for batch in state.batches.values() {
+        for op in &batch.log.operations {
+            if op.key.schema != 1 {
+                excluded.insert(Key::v1(&op.key.kind, &op.key.id));
+            }
+        }
+    }
+    let mut before = super::initial::remote_records(&state);
+    let mut scan = tx.prepare_cached("SELECT intent, status FROM sync_outbox ORDER BY ordinal")?;
+    let mut rows = scan.query([])?;
+    while let Some(row) = rows.next()? {
+        let (raw, status): (Vec<u8>, String) = (row.get(0)?, row.get(1)?);
+        for edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
+            let after = if status == "queued" {
+                edit.reapply(before.get(&edit.key).map(Vec::as_slice))?
+            } else {
+                edit.after
+            };
+            if let Some(raw) = after {
+                before.insert(edit.key, raw);
+            } else {
+                before.remove(&edit.key);
+            }
+        }
+    }
+    let after = records::project(&local)?;
+    let retired = |id: &str| {
+        let key = Key::v1("profile_deletion", id);
+        after.contains_key(&key) && !before.contains_key(&key)
+    };
+    let mut shared_roots = BTreeSet::new();
+    for (key, raw) in before
+        .iter()
+        .filter(|(key, _)| key.kind == "space" && key.schema == 1)
+    {
+        if let Some(Body::Space(space)) = records::parse(key, raw)? {
+            shared_roots.extend([space.pinned, space.today, space.favorites]);
+        }
+    }
+    tx.execute_batch(JOURNAL_CURSOR)?;
+    let cursor: Option<i64> = tx
+        .query_row("SELECT seq FROM sync_journal_cursor", [], |row| row.get(0))
+        .optional()?;
+    let mut journal = tx.prepare_cached(
+        "SELECT body IS NULL FROM journal WHERE kind = ?1 AND id = ?2 AND seq > ?3 ORDER BY seq DESC LIMIT 1",
+    )?;
+    let mut edits = Vec::new();
+    let mut deletes = Vec::new();
+    for key in before
+        .keys()
+        .chain(after.keys().filter(|key| !before.contains_key(*key)))
+    {
+        let old = before.get(key);
+        let new = after.get(key);
+        if old == new || key.schema != 1 || excluded.contains(key) {
+            continue;
+        }
+        let mut previous_item = None;
+        if let Some(raw) = old {
+            let Some(body) = records::parse(key, raw)? else {
+                continue;
+            };
+            let needs_evidence = match &body {
+                Body::DeviceLabel(_) | Body::InitialReady(_) => continue,
+                Body::ProfileName(_) | Body::ArchiveAfter(_) => !retired(&key.id),
+                Body::Space(_) | Body::RoutingRule(_) => true,
+                Body::RoutingDefault(target) => {
+                    !matches!(target, records::Target::LittleWindow { profile } if retired(profile))
+                }
+                Body::Settings(settings) if *settings == Default::default() && new.is_none() => {
+                    continue;
+                }
+                _ => false,
+            };
+            if let Body::Item(item) = body {
+                previous_item = Some(item);
+            } else if needs_evidence {
+                let Some(Op::Delete(kind, id)) = records::deletion(&local, key) else {
+                    continue;
+                };
+                let evidence = journal
+                    .query_row(params![kind.as_str(), id, cursor.unwrap_or(0)], |row| {
+                        row.get::<_, bool>(0)
+                    })
+                    .optional()?;
+                if cursor.is_none() && records::materialize(&local, key, body, 0)?.is_empty() {
+                    if evidence.is_some() {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
+                            params![key.kind, key.id],
+                        )?;
+                    }
+                    continue;
+                }
+                if (cursor.is_some() || new.is_none()) && evidence != Some(new.is_none()) {
+                    continue;
+                }
+            }
+        }
+        let mut value = new.cloned();
+        if let Some(raw) = new {
+            let deleted = |profile: &str| after.contains_key(&Key::v1("profile_deletion", profile));
+            match records::parse(key, raw)? {
+                Some(Body::Space(space)) if old.is_none() && deleted(&space.profile) => continue,
+                Some(Body::RoutingRule(rule)) if old.is_none() && deleted(&rule.profile) => {
+                    continue;
+                }
+                Some(Body::Item(item))
+                    if !previous_item.is_some_and(|prior| {
+                        prior.profile == item.profile && prior.same_placement(&item)
+                    }) && (deleted(&item.profile)
+                        || local.item_root(&key.id).is_none_or(|root| {
+                            !shared_roots.contains(root)
+                                && !local.spaces.iter().any(|space| space.owns_root(root))
+                        })) =>
+                {
+                    value = Some(detached_archive(item)?);
+                    if value.as_ref() == old {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut edit = Edit::between(key.clone(), old.cloned(), value)?;
+        if key.kind == "last_selected" {
+            if excluded.contains(&Key::v1("item", &key.id)) {
+                continue;
+            }
+            if let Some(raw) = new {
+                let minute: u64 = serde_json::from_slice(raw)?;
+                if let Some(old) = old
+                    && serde_json::from_slice::<u64>(old)? >= minute
+                {
+                    continue;
+                }
+                if let Some(now) = relay_millis {
+                    edit.after = Some(serde_json::to_vec(&minute.min(now / 60_000))?);
+                } else {
+                    edit.stamp = Some(Stamp::Recovered(minute));
+                }
+            } else if local.items.contains_key(&key.id)
+                || !before.contains_key(&Key::v1("item", &key.id))
+            {
+                continue;
+            }
+        }
+        if new.is_none() {
+            deletes.push(edit);
+        } else {
+            edits.push(edit);
+        }
+    }
+    if deletes.is_empty()
+        && !before.keys().any(|key| key.kind == "profile_name")
+        && edits.iter().all(|edit| edit.key.kind == "profile_name")
+    {
+        return Ok(false);
+    }
+    edits.sort_by_cached_key(|edit| match edit.key.kind.as_str() {
+        "profile_name" | "profile_deletion" => (0, 0),
+        "space" => (1, 0),
+        "item" => (2, local.ancestors(&edit.key.id).count()),
+        _ => (3, 0),
+    });
+    let changed = enqueue(tx, &edits)?;
+    Ok(enqueue(tx, &deletes)? || changed)
+}
+
+fn record_journal_position(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(JOURNAL_CURSOR)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO sync_journal_cursor VALUES (1, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'journal'), 0))",
+        [],
+    )?;
     Ok(())
 }
 
@@ -318,14 +535,46 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         after.apply(op);
     }
     storage::write_ops(tx, &corrections, false)?;
+    let mut reopened = BTreeMap::new();
+    let prior_pending = scan_pending(tx, |edit| {
+        let key = &edit.key;
+        if key.kind != "item"
+            || !before.is_archived(&key.id)
+            || !after.items.contains_key(&key.id)
+            || after.is_archived(&key.id)
+            || edit.before.is_some()
+                && edit.after.is_some()
+                && !edit.fields.iter().any(|field| field == "membership")
+        {
+            return Ok(());
+        }
+        if let Some(raw) = &edit.after
+            && let Some(Body::Item(item)) = records::parse(key, raw)?
+            && item.state == ItemState::Archived
+            && item.membership.parent.is_none()
+        {
+            reopened.insert(key.clone(), item.membership);
+        } else {
+            reopened.remove(key);
+        }
+        Ok(())
+    })?;
     let local = initial_publish::local_keys(tx)?;
     let mut before = records::project(&before)?;
+    for (key, membership) in reopened {
+        if let Some(raw) = before.get_mut(&key)
+            && let Some(Body::Item(mut item)) = records::parse(&key, raw)?
+        {
+            item.membership = membership;
+            item.state = ItemState::Archived;
+            *raw = serde_json::to_vec(&item)?;
+        }
+    }
     let mut after = records::project(&after)?;
     before.retain(|key, _| !local.contains(key));
     after.retain(|key, _| !local.contains(key));
     let state = load_state(tx)?;
     let winning = state.winners();
-    let prior_pending = pending_keys(tx)?;
     let mut changed = BTreeSet::new();
     changed.extend(
         stamp
@@ -361,21 +610,39 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         if state.opaque_key(&key) {
             return Err(invalid("A newer schema blocks this record's local edit"));
         }
-        let old = before.get(&key).cloned();
+        let mut old = before.get(&key).cloned();
         let new = after.get(&key).cloned();
+        if key.kind == "item"
+            && prior_pending.contains(&key)
+            && let Some(raw) = &old
+            && let Some(Body::Item(item)) = records::parse(&key, raw)?
+            && item.membership.parent.is_some()
+            && before.contains_key(&Key::v1("profile_deletion", &item.profile))
+            && let Some(raw) = &new
+            && matches!(records::parse(&key, raw)?, Some(Body::Item(next)) if next.profile != item.profile)
+        {
+            old = Some(detached_archive(item)?);
+        }
         if new.is_none() && !winning.contains_key(&key) && !prior_pending.contains(&key) {
             continue;
         }
         let mut edit = Edit::between(key, old, new)?;
-        if corrected.is_none() && edit.key.kind == "last_selected" && edit.after.is_some() {
-            edit.stamp = Some(Stamp(reading.clone()));
+        if corrected.is_none()
+            && edit.key.kind == "last_selected"
+            && let Some(raw) = &edit.after
+        {
+            edit.stamp = Some(Stamp::capture(reading.clone(), raw)?);
         }
         edits.push(edit);
     }
+    enqueue(tx, &edits)
+}
+
+fn enqueue(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
     if !edits.is_empty() {
         tx.execute(
             "INSERT INTO sync_outbox (intent) VALUES (?1)",
-            [serde_json::to_vec(&edits)?],
+            [serde_json::to_vec(edits)?],
         )?;
     }
     Ok(!edits.is_empty())
@@ -424,13 +691,14 @@ impl Store {
             if is_fenced(tx)? {
                 return Err(invalid("This sync incarnation is fenced"));
             }
+            let recovered = recover_edits(tx, None)?;
             let corrected = settle_stamps(tx, &sample)?;
             tx.execute(
                 "INSERT OR REPLACE INTO sync_time VALUES (1, ?1)",
                 [serde_json::to_vec(&sample)?],
             )?;
             let renewed = refresh_selected(tx, &sample, platform.as_ref())?;
-            if corrected || renewed {
+            if corrected || renewed || recovered {
                 pins.write(tx, platform.as_ref())?;
             }
             Ok(())
@@ -889,6 +1157,9 @@ impl Store {
                 fence(tx, pins, platform.as_ref(), "Verified stream contains an unexpected own append")?;
                 return Ok(Err(invalid("Verified stream contains an unexpected own append")));
             }
+            if !staged.confirmed_recovery {
+                recover_edits(tx, Some(relay_millis))?;
+            }
             if let Some(ordinal) = confirmed {
                 tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
             }
@@ -1007,9 +1278,13 @@ impl Store {
             }
             let entries = state.winners();
             let mut operations = Vec::new();
-            for edit in serde_json::from_slice::<Vec<Edit>>(&intent)? {
-                if edit.stamp.is_some() {
-                    return Err(invalid("Waiting for a fresh relay clock sample"));
+            for mut edit in serde_json::from_slice::<Vec<Edit>>(&intent)? {
+                match edit.stamp.take() {
+                    Some(Stamp::Captured(_)) => return Err(invalid("Waiting for a fresh relay clock sample")),
+                    Some(Stamp::Recovered(local)) => {
+                        edit.after = Some(serde_json::to_vec(&local.min(relay_millis / 60_000))?);
+                    }
+                    None => {}
                 }
                 if state.opaque_key(&edit.key) {
                     return Err(invalid("A newer schema blocks this pending edit"));
@@ -1127,6 +1402,7 @@ impl Store {
             let mut state = load_state(tx)?;
             let local = storage::load(tx)?;
             let Some(batch) = state.admit(&epoch, opened, relay_millis)? else { return Ok(Ok(local)); };
+            recover_edits(tx, Some(relay_millis))?;
             if batch.head.dot.device == scope.device {
                 let expected: Option<(i64, Vec<u8>)> = tx.query_row(
                     "SELECT ordinal, blob FROM sync_outbox WHERE status IN ('sealed', 'uncertain', 'accepted') ORDER BY ordinal LIMIT 1", [],
@@ -1143,6 +1419,7 @@ impl Store {
             save_clock(tx, clock)?;
             storage::write_ops(tx, &state.materialization(&local, &pending_keys(tx)?)?, false)?;
             let workspace = storage::load(tx)?;
+            record_journal_position(tx)?;
             pins.heads = state.heads();
             pins.roster_revision = epoch.revision();
             pins.roster_hash = epoch.roster_tip();
@@ -1182,7 +1459,10 @@ fn settle_stamps(tx: &Transaction<'_>, sample: &Sample) -> Result<bool> {
         let mut changed = false;
         for edit in &mut edits {
             if let Some(stamp) = edit.stamp.take() {
-                let minute = sample.captured_minute(stamp.0.as_ref());
+                let minute = match stamp {
+                    Stamp::Captured(reading) => sample.captured_minute(Some(&reading)),
+                    Stamp::Recovered(local) => local.min(sample.relay_millis / 60_000),
+                };
                 edit.after = Some(serde_json::to_vec(&minute)?);
                 ops.push(Op::Put(Record::LastSelected {
                     item: edit.key.id.clone(),
@@ -1525,6 +1805,7 @@ fn repair_rebased_create(
 }
 
 fn install_cut(tx: &Transaction<'_>, staged: &Staged, epoch: &Epoch, device: Device) -> Result<()> {
+    record_journal_position(tx)?;
     tx.execute("DELETE FROM sync_log", [])?;
     let mut insert = tx.prepare_cached("INSERT INTO sync_log VALUES (?1, ?2, ?3, ?4)")?;
     for (dot, batch) in &staged.state.batches {
