@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod opaque_peer;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -11,18 +13,27 @@ use ararat_core::{
     storage::{Store, StoreError},
     sync::{
         clock::{Reading, Sample},
-        crypto::{Epoch, Sealed, digest, public_key},
+        crypto::{Epoch, Sealed, derive, digest, public_key},
         merge::State,
         pins::PinStorage,
         snapshot::{self, Snapshot, Verified},
         wire::*,
     },
 };
+use chacha20poly1305::{
+    KeyInit, XChaCha20Poly1305, XNonce,
+    aead::{Aead, Payload},
+};
+
 pub const GROUP: Group = [42; 16];
 pub const GENERATION: Group = [43; 16];
 pub const CONTENT: [u8; 32] = [44; 32];
 pub const A: [u8; 32] = [45; 32];
 pub const B: [u8; 32] = [46; 32];
+pub const OLD_PAIR: &str = "ararat-sync/v1/pair";
+pub const OLD_CAPSULE: &str = "ararat-sync/v1/capsule";
+pub const PAIR: &str = "ararat-sync/v1/pair-2";
+pub const CAPSULE: &str = "ararat-sync/v1/capsule-2";
 pub const PROFILE: ProfileId = ProfileId([4; 16]);
 
 #[derive(Default)]
@@ -79,6 +90,39 @@ pub fn reopen(path: &Path) -> (Store, Workspace) {
 
 pub fn device(seed: &[u8; 32]) -> Device {
     digest(&public_key(seed))
+}
+
+pub fn capsule_aad(label: &str, locator: Digest, group: Group) -> Vec<u8> {
+    encode(&array([text(label), bytes(locator), bytes(group), uint(1)]))
+}
+
+pub fn recovery_key(recovery: &[u8; 32], purpose: &str) -> zeroize::Zeroizing<[u8; 32]> {
+    derive(recovery, b"ararat-sync/v1/recovery", array([text(purpose)]))
+}
+
+pub fn capsule(
+    label: &str,
+    recovery: &[u8; 32],
+    content: &[u8; 32],
+    group: Group,
+    genesis: Device,
+) -> Vec<u8> {
+    let nonce = [48; 24];
+    let content = encode(&array([bytes(content), bytes(genesis)]));
+    let mut padded = vec![0; 1024];
+    padded[..4].copy_from_slice(&(content.len() as u32).to_be_bytes());
+    padded[4..4 + content.len()].copy_from_slice(&content);
+    let aad = capsule_aad(label, *recovery_key(recovery, "locator"), group);
+    let sealed = XChaCha20Poly1305::new((&*recovery_key(recovery, "seal")).into())
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &padded,
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    encode(&array([bytes(nonce), bytes(sealed)]))
 }
 
 pub fn fixture() -> (Arc<Epoch>, Verified, Snapshot, Vec<Vec<u8>>) {

@@ -173,7 +173,11 @@ struct SyncSettingsPane: View {
     @State private var restoreConfirmation = false
 
     init(sync: WorkspaceSync) {
-        _model = StateObject(wrappedValue: SyncSettingsModel(sync: sync))
+        self.init(model: SyncSettingsModel(sync: sync))
+    }
+
+    init(model: @autoclosure @escaping () -> SyncSettingsModel) {
+        _model = StateObject(wrappedValue: model())
     }
 
     var body: some View {
@@ -246,6 +250,11 @@ struct SyncSettingsPane: View {
             if model.busy { ProgressView().controlSize(.small).accessibilityLabel("Working") }
             if let error = model.error ?? model.status.error {
                 Text(statusMessage(error)).foregroundStyle(.red).textSelection(.enabled)
+                    .background { SettingsMarker(id: "sync-error", text: statusMessage(error)) }
+            }
+            if let notice = model.status.invitationNotice {
+                Text(notice).foregroundStyle(.red).textSelection(.enabled)
+                    .background { SettingsMarker(id: "sync-invitation-notice", text: notice) }
             }
         }
     }

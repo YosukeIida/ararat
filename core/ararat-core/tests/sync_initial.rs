@@ -25,10 +25,20 @@ use ararat_core::{
         wire::*,
     },
 };
-use sync_support::{GENERATION, PROFILE, reopen, temporary};
+use chacha20poly1305::{
+    KeyInit, XChaCha20Poly1305, XNonce,
+    aead::{Aead, Payload},
+};
+use sync_support::{
+    CAPSULE, GENERATION, OLD_CAPSULE, OLD_PAIR, PAIR, PROFILE, capsule, capsule_aad,
+    opaque_peer::{OpaqueJoiner, OpaqueSponsor},
+    recovery_key, reopen, temporary,
+};
 
 const ORIGIN: &str = "https://ararat-sync.iodine2.net";
 const NOW: u64 = 1_796_000_000_000;
+const PAIRING_FAILED: &str = "Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation.";
+const CAPSULE_UNREADABLE: &str = "This Mac could not open the group's recovery data. Update Ararat on all your Macs, then try again.";
 
 struct Relay {
     epoch: Arc<Epoch>,
@@ -319,6 +329,130 @@ fn repeated_ke1_consumes_the_invitation_even_before_mutual_confirmation() {
     );
     let (_, ke3) = joiner.finish(&ke2, 4).unwrap();
     assert!(sponsor.finish(&ke3, 5).is_err());
+}
+
+#[test]
+fn an_old_joiner_fails_against_a_new_sponsor_before_it_can_confirm() {
+    let device = DeviceKeys::generate().unwrap().candidate().unwrap().sign;
+    for (label, accepted) in [(OLD_PAIR, false), (PAIR, true)] {
+        let (mut sponsor, code) = Sponsor::create(0).unwrap();
+        let (joiner, ke1) = OpaqueJoiner::start(label, sponsor.id(), &code);
+        let ke2 = sponsor.start(&ke1, device, 1).unwrap();
+        let ke3 = joiner.finish(&ke2);
+        assert_eq!(ke3.is_some(), accepted, "{label}");
+        if let Some(ke3) = ke3 {
+            assert!(sponsor.finish(&ke3, 2).is_ok());
+        }
+    }
+}
+
+#[test]
+fn a_new_joiner_fails_against_an_old_sponsor_before_it_can_confirm() {
+    for (label, accepted) in [(OLD_PAIR, false), (PAIR, true)] {
+        let code = zeroize::Zeroizing::new("01234567".to_string());
+        let (joiner, ke1) = Joiner::start([71; 16], code.clone(), 300, 0).unwrap();
+        let (sponsor, ke2) = OpaqueSponsor::start(label, [71; 16], &code, &ke1);
+        match joiner.finish(&ke2, 1) {
+            Ok((_, ke3)) => assert!(accepted && sponsor.finish(&ke3), "{label}"),
+            Err(error) => {
+                assert!(!accepted, "{label}");
+                assert_eq!(error.0, PAIRING_FAILED);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mistyped_code_asks_for_the_code_and_the_version() {
+    let (mut sponsor, code) = Sponsor::create(0).unwrap();
+    let typed = if *code == "00000000" {
+        "00000001"
+    } else {
+        "00000000"
+    };
+    let (joiner, ke1) = Joiner::start(sponsor.id(), typed.to_string().into(), 300, 1).unwrap();
+    let device = DeviceKeys::generate().unwrap().candidate().unwrap().sign;
+    let ke2 = sponsor.start(&ke1, device, 2).unwrap();
+    assert_eq!(joiner.finish(&ke2, 3).err().unwrap().0, PAIRING_FAILED);
+}
+
+#[test]
+fn a_mistyped_phrase_fails_before_the_relay_is_asked() {
+    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
+    let relay = RecoveryLookup {
+        genesis: &genesis,
+        revision: 1,
+        tip: digest(&genesis.roster),
+        requests: Mutex::default(),
+    };
+    let seed = DeviceKeys::generate().unwrap().signing;
+    let client = Client::new(&relay, ORIGIN, [0; 16], GENERATION, seed).unwrap();
+    for phrase in ["ararat ".repeat(24), "abandon ".repeat(24)] {
+        let error = client
+            .lookup_recovery(phrase.trim(), NOW / 1000)
+            .err()
+            .unwrap();
+        assert_eq!(error.0, "Invalid English recovery phrase");
+    }
+    assert!(relay.requests.lock().unwrap().is_empty());
+}
+
+fn open_capsule(genesis: &Genesis, label: &str) -> Option<Vec<u8>> {
+    let capsule = decode(&genesis.capsule, 1200).unwrap();
+    let [nonce, sealed] = capsule.as_array().unwrap().as_slice() else {
+        panic!("expected a nonce and a ciphertext");
+    };
+    let aad = capsule_aad(
+        label,
+        EpochSecrets::locator(&genesis.secrets.recovery),
+        genesis.request.group,
+    );
+    XChaCha20Poly1305::new((&*recovery_key(&genesis.secrets.recovery, "seal")).into())
+        .decrypt(
+            XNonce::from_slice(nonce.as_bytes().unwrap()),
+            Payload {
+                msg: sealed.as_bytes().unwrap(),
+                aad: &aad,
+            },
+        )
+        .ok()
+}
+
+#[test]
+fn an_old_build_cannot_open_a_new_recovery_capsule() {
+    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
+    assert!(open_capsule(&genesis, OLD_CAPSULE).is_none());
+    assert!(open_capsule(&genesis, CAPSULE).is_some());
+}
+
+#[test]
+fn a_new_build_rejects_an_old_recovery_capsule_before_it_registers() {
+    for (label, accepted) in [(OLD_CAPSULE, false), (CAPSULE, true)] {
+        let mut genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
+        genesis.capsule = capsule(
+            label,
+            &genesis.secrets.recovery,
+            &genesis.secrets.content,
+            genesis.request.group,
+            public_key(&genesis.keys.signing),
+        );
+        let relay = RecoveryLookup {
+            genesis: &genesis,
+            revision: 1,
+            tip: digest(&genesis.roster),
+            requests: Mutex::default(),
+        };
+        let device = DeviceKeys::generate().unwrap();
+        let client = Client::new(&relay, ORIGIN, [0; 16], GENERATION, device.signing).unwrap();
+        let offer = client.lookup_recovery(&genesis.secrets.phrase().unwrap(), NOW / 1000);
+        assert_eq!(offer.is_ok(), accepted, "{label}");
+        if let Err(error) = offer {
+            assert_eq!(error.0, CAPSULE_UNREADABLE);
+        }
+        let requests = relay.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("/v1/recovery/") && !requests[0].ends_with("/prepare"));
+    }
 }
 
 #[test]
