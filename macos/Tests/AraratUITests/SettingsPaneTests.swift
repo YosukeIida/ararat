@@ -415,7 +415,10 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     #expect(model.page == .sync)
     try await waitUntil {
         probe.layout()
+        guard let create = probe.profileMarker("sync-create") else { return false }
         return probe.marker("sync-settings") != nil
+            && probe.profileMarker("sync-setup-heading")?.text == "Set up sync"
+            && create.text == "Create a sync group" && create.enabled && !create.frame.isEmpty
     }
     #expect(!store.syncActive())
 }

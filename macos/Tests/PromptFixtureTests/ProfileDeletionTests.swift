@@ -217,3 +217,23 @@ func profileDeletionWithUnverifiedDirectoryCanBeCanceled(registered: Bool) throw
     engine.finish?(.completed, nil)
     #expect(deletion.state == .deleted(target))
 }
+
+@Test @MainActor
+func existingWorkspaceKeepsSyncAndStoreAtLaunch() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    _ = try WorkspaceStore.open(path: path)
+    let startup = try ProfileDeletion(engine: StartupProfiles(), userData: directory.path,
+                                      arguments: ["--ararat-db=" + path], checkScenario: nil)
+    let session = startup.session
+    let existing = try #require(session.store)
+    let sync = try #require(session.workspaceSync)
+    let launched = try session.queue.sync {
+        try session.openRegularStore(path: path, enableInitialShortcut: false)
+    }
+    #expect(launched === existing)
+    #expect(session.workspaceSync === sync)
+    #expect(!launched.syncActive())
+}

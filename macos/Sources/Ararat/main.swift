@@ -166,7 +166,7 @@ if PasswordsStoreCheck.guardOptions(CommandLine.arguments).contains("--ararat-sc
   MainActor.assumeIsolated { PasswordsRealAuthCheck.readPassword() }
 }
 
-if let check = CommandLine.arguments.first(where: { $0 == "--ararat-check=relaunch" || $0 == "--ararat-check=crash" || $0 == "--ararat-check=relaunch-pins" || $0 == "--ararat-check=relaunch-windows" || $0 == "--ararat-check=relaunch-windows-new" || $0 == "--ararat-check=private-durability" }) {
+if let check = CommandLine.arguments.first(where: { $0 == "--ararat-check=relaunch" || $0 == "--ararat-check=relaunch-sync" || $0 == "--ararat-check=crash" || $0 == "--ararat-check=relaunch-pins" || $0 == "--ararat-check=relaunch-windows" || $0 == "--ararat-check=relaunch-windows-new" || $0 == "--ararat-check=private-durability" }) {
   if check == "--ararat-check=private-durability" { exit(runPrivateDurabilityDriver()) }
   exit(runRelaunchDriver(check == "--ararat-check=relaunch-pins" ? "pins" : String(check.dropFirst(15))))
 }
@@ -4449,6 +4449,26 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       relaunchWindowsCheck?.tick(seeding: mode == "relaunch-seed", newWindow: relaunchMode == "relaunch-windows-new")
       return
     }
+    if mode == "relaunch-verify", relaunchMode == "relaunch-sync" {
+      if browserCheckPhase == 0 {
+        if settings == nil { openSettings() }
+        guard let probe = settings?.checkProbe() else { return }
+        probe.setQuery("Create a sync group")
+        guard probe.searchKey(.return), probe.paneID == "sync" else { return }
+        browserCheckPhase = 1
+        browserCheckAttempts = 0
+        return
+      }
+      guard let probe = settings?.checkProbe() else { return }
+      probe.layout()
+      let setup = probe.profileMarker("sync-setup-heading")?.text == "Set up sync"
+      let create = probe.profileMarker("sync-create").map {
+        $0.text == "Create a sync group" && $0.enabled && !$0.frame.isEmpty
+      } ?? false
+      guard setup && create || browserCheckAttempts > 120 else { return }
+      finishBrowserCheck(ok: setup && create, values: ["setup": setup, "create": create, "pane": probe.paneID])
+      return
+    }
     if mode == "relaunch-verify", relaunchMode == "last-closed-frame" {
       let frame = closeCheckFrame()
       let matches = host.window().frame == frame
@@ -4515,7 +4535,7 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
                   self.finishBrowserCheck(ok: false, values: ["error": "cannot encode ready state"]); return
                 }
                 print(line); fflush(stdout)
-                if CommandLine.arguments.contains("--ararat-relaunch-mode=relaunch") {
+                if relaunchMode == "relaunch" || relaunchMode == "relaunch-sync" {
                   self.finishBrowserCheck(ok: true, values: [:])
                 }
               }
@@ -4965,6 +4985,9 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
     let limit = mode == "screen-pip" ? 1500 : ["screen-mediaplayer", "screen-translation", PeekCheck.mode, "screen-tab-switcher", "screen-little-window", "keyboard", "screen-keyboard", "errorpages", "screen-errorpages", "downloads", "screen-downloads", "toasts", "screen-toasts", "private-window", "screen-private-window", "private-isolation", "private-downloads", "private-durability-seed", "private-durability-verify", "split-focus", "screen-split-focus", "split-commands", "screen-split-commands", "urlfield", "screen-urlfield", "site-controls", "screen-site-controls", "ext-actions", "screen-ext-actions", "onboarding", "screen-onboarding", "window-drag", "screen-window-drag", "create-space", "screen-create-space"].contains(mode) || SettingsScreenCheck.Mode.mode(mode) != nil ? 900 : 300
     let pinDeadline = mode == "screen-errorpages" ? errorPagePinWait?.deadline : nil
     if browserCheckAttempts > min(limit, pinDeadline ?? limit) {
+      if mode == "relaunch-verify", CommandLine.arguments.contains("--ararat-relaunch-mode=relaunch-sync") {
+        timeoutValues["error"] = "Timed out opening Settings › Sync"
+      }
       if mode == "profiles", browserCheckPhase == 60, CommandLine.arguments.contains("--ararat-split-close-check") {
         timeoutValues["shown_space_id"] = snapshot.shownSpaceId as Any? ?? NSNull()
         timeoutValues["active_item_id"] = host?.activeItemId() as Any? ?? NSNull()
