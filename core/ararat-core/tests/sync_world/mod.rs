@@ -1,0 +1,552 @@
+#![allow(dead_code)]
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
+
+use ararat_core::{
+    key_bindings::KeyCombination,
+    model::{Id, Op, Profile, ProfileId, ProfileName, Record, Workspace},
+    routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition},
+    storage::{ProfileDeletionStep, Store, StoreError},
+    sync::{
+        WriterState,
+        catchup::CatchUp,
+        clock::{Reading, Sample},
+        crypto::{Epoch, Sealed, digest, epoch_key, public_key, sign},
+        records::{self, Projection},
+        snapshot::{self, Snapshot},
+        transport::{Client, Request, Response, Transport, base64url},
+        wire::*,
+    },
+};
+use zeroize::Zeroizing;
+
+pub use crate::sync_support::*;
+
+pub const ORIGIN: &str = "https://ararat-sync.iodine2.net";
+pub const START: u64 = 1_796_000_000_000;
+pub const C: [u8; 32] = [48; 32];
+pub const SECOND: &str = "Profile 1";
+pub const SECOND_ID: ProfileId = ProfileId([5; 16]);
+
+pub struct Relay {
+    pub epoch: Arc<Epoch>,
+    pub snapshot: Snapshot,
+    pub logs: Vec<Sealed>,
+}
+
+impl Relay {
+    pub fn heads(&self) -> Vec<Head> {
+        let mut heads = BTreeMap::new();
+        for log in &self.logs {
+            let Coordinate::Log(seq) = log.header.coordinate else {
+                unreachable!()
+            };
+            let dot = Dot {
+                epoch: log.header.epoch,
+                device: log.header.device,
+                seq,
+            };
+            heads.insert(
+                dot.device,
+                Head {
+                    dot,
+                    digest: log.chain,
+                },
+            );
+        }
+        heads.into_values().collect()
+    }
+
+    pub fn append(&mut self, log: Sealed) {
+        if self
+            .logs
+            .iter()
+            .all(|known| known.header.name != log.header.name)
+        {
+            self.logs.push(log);
+        }
+    }
+
+    pub fn stream(&self, query: &str) -> Vec<u8> {
+        let mut query = query.split('&').map(|pair| pair.split_once('=').unwrap().1);
+        let (device, after) = (query.next().unwrap(), query.next().unwrap());
+        let after: u64 = after.parse().unwrap();
+        let rows: Vec<_> = self
+            .logs
+            .iter()
+            .filter(|log| base64url(&log.header.device) == device)
+            .filter_map(|log| match log.header.coordinate {
+                Coordinate::Log(seq) if seq > after => {
+                    Some(array([uint(seq), bytes(log.header.name), bytes(log.chain)]))
+                }
+                _ => None,
+            })
+            .collect();
+        let page = rows.iter().take(32).cloned();
+        encode(&array([rows.last().unwrap().clone(), array(page)]))
+    }
+}
+
+impl Transport for Relay {
+    fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        let manifest = digest(&self.snapshot.manifest);
+        let tail = request.url.rsplit('/').next().unwrap();
+        let body = if tail == "blobs" {
+            encode(&array([
+                array(self.heads().iter().map(Head::value)),
+                bytes(self.epoch.roster_tip()),
+                bytes(self.epoch.base()),
+                bytes(manifest),
+                array([]),
+            ]))
+        } else if let Some(query) = tail.strip_prefix("blobs?") {
+            self.stream(query)
+        } else if tail == base64url(&manifest) {
+            self.snapshot.manifest.clone()
+        } else {
+            self.logs
+                .iter()
+                .find(|log| base64url(&log.header.name) == tail)
+                .map_or_else(|| self.snapshot.chunks[0].clone(), |log| log.raw.clone())
+        };
+        Ok(Response { status: 200, body })
+    }
+}
+
+pub fn three_member_epoch(mut lineage: Vec<Vec<u8>>) -> Arc<Epoch> {
+    let last = decode(lineage.last().unwrap(), 4096).unwrap();
+    let mut statement = last.as_array().unwrap()[0].as_array().unwrap().clone();
+    let (id, key, seal, rendezvous) = (device(&C), public_key(&C), [49; 32], bytes([65; 16]));
+    statement[4] = uint(lineage.len() as u64 + 1);
+    statement[5] = bytes(digest(lineage.last().unwrap()));
+    statement[6] = text("add");
+    statement[13] = array([array([bytes(id), bytes([63; 32])])]);
+    let mut members = statement[7].as_array().unwrap().clone();
+    members.push(array([bytes(id), bytes(key), bytes(seal)]));
+    members.sort_by_key(|member| member.as_array().unwrap()[0].as_bytes().unwrap().clone());
+    statement[7] = array(members);
+    let proof = sign(
+        &C,
+        &array([
+            text("ararat-sync/v1/admit"),
+            bytes(GROUP),
+            statement[5].clone(),
+            statement[4].clone(),
+            rendezvous.clone(),
+            bytes(id),
+            bytes(key),
+            bytes(seal),
+        ]),
+    );
+    statement[15] = array([bytes(id), rendezvous, bytes(proof)]);
+    let (statement, signer) = (array(statement), array([text("device"), bytes(device(&A))]));
+    let signature = sign(
+        &A,
+        &array([
+            text("ararat-sync/v1/roster"),
+            statement.clone(),
+            signer.clone(),
+        ]),
+    );
+    lineage.push(encode(&array([statement, signer, bytes(signature)])));
+    Arc::new(Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap())
+}
+
+pub struct Mac {
+    pub path: PathBuf,
+    pub seed: [u8; 32],
+    pub store: Option<Store>,
+    pub workspace: Workspace,
+}
+
+impl Mac {
+    pub fn store(&self) -> &Store {
+        self.store.as_ref().unwrap()
+    }
+
+    pub fn edit(&mut self, change: impl FnOnce(&mut Workspace) -> Vec<Op>) {
+        let ops = change(&mut self.workspace);
+        self.store().write_confirmed(ops).unwrap();
+    }
+
+    pub fn open_tab(&mut self, url: &str) -> Id {
+        self.edit(|workspace| workspace.create_tab("w", url).unwrap());
+        self.workspace.selected("w").unwrap().to_owned()
+    }
+
+    pub fn local(&self) -> Projection {
+        records::project(&self.workspace).unwrap()
+    }
+
+    pub fn shared(&self) -> Projection {
+        let state = self.store().sync_state().unwrap();
+        state
+            .winners()
+            .into_iter()
+            .filter_map(|(key, entry)| Some((key, entry.operation.body?)))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    pub stage: &'static str,
+    pub error: String,
+}
+
+impl Stop {
+    pub fn stops(&self) -> &'static str {
+        match self.stage {
+            "fetch" | "install" => "receiving",
+            "seal" => "sending",
+            _ => "other",
+        }
+    }
+}
+
+pub fn at(stage: &'static str) -> impl Fn(StoreError) -> Stop {
+    move |error| Stop {
+        stage,
+        error: error.0,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Acknowledged,
+    LostReceipt,
+    LostRequest,
+}
+
+pub struct World {
+    pub relay: Relay,
+    pub macs: Vec<Mac>,
+    pub clock: u64,
+    pub labels: BTreeMap<String, Id>,
+}
+
+impl World {
+    pub fn new(count: usize) -> Self {
+        let (mut epoch, _, snapshot, lineage) = fixture();
+        if count == 3 {
+            epoch = three_member_epoch(lineage);
+        }
+        let genesis = snapshot::verify(&epoch, &snapshot, 0).unwrap();
+        let macs = [A, B, C]
+            .into_iter()
+            .take(count)
+            .map(|seed| {
+                let path = temporary("stall");
+                let (store, workspace) = store(&path, &seed, &epoch, &genesis, "Default");
+                Mac {
+                    path,
+                    seed,
+                    store: Some(store),
+                    workspace,
+                }
+            })
+            .collect();
+        let mut world = Self {
+            relay: Relay {
+                epoch,
+                snapshot,
+                logs: Vec::new(),
+            },
+            macs,
+            clock: START,
+            labels: BTreeMap::new(),
+        };
+        for mac in &mut world.macs {
+            mac.edit(|workspace| {
+                let ops = vec![
+                    Op::Put(Record::ProfileName {
+                        directory: SECOND.into(),
+                        value: ProfileName {
+                            name: "Work".into(),
+                            user_renamed: true,
+                        },
+                    }),
+                    Op::Put(Record::ProfileBinding {
+                        directory: SECOND.into(),
+                        profile_id: SECOND_ID,
+                    }),
+                ];
+                for op in &ops {
+                    workspace.apply(op);
+                }
+                ops
+            });
+        }
+        world.macs[0].edit(|workspace| workspace.create_space("w", "Home", "home").unwrap());
+        world.settle().unwrap();
+        for mac in &mut world.macs[1..] {
+            mac.edit(|workspace| workspace.show_space("w", "home").unwrap());
+        }
+        world
+    }
+
+    pub fn reopen(&mut self, index: usize) {
+        let mac = &mut self.macs[index];
+        mac.store = None;
+        let (store, workspace) = reopen(&mac.path);
+        mac.store = Some(store);
+        mac.workspace = workspace;
+    }
+
+    pub fn delete_second_profile(&mut self, index: usize) -> Result<(), Stop> {
+        let mac = &mut self.macs[index];
+        let second = Profile::from_directory(SECOND);
+        let mut owned: Vec<_> = mac.workspace.spaces.clone();
+        owned.retain(|space| space.profile == second);
+        for space in owned {
+            let Ok(ops) = mac.workspace.delete_space(&space.id) else {
+                return Ok(());
+            };
+            mac.store().write_confirmed(ops).map_err(at("write"))?;
+        }
+        let begin = ProfileDeletionStep::Begin {
+            fallback: "Default".into(),
+            rule_count: mac.workspace.profile_deletion_rule_count(SECOND),
+        };
+        if mac.store().delete_profile(SECOND.into(), begin).is_ok() {
+            mac.store()
+                .delete_profile(SECOND.into(), ProfileDeletionStep::Finish)
+                .map_err(at("write"))?;
+        }
+        self.reopen(index);
+        Ok(())
+    }
+
+    pub fn set_clocks(&self) -> Reading {
+        let reading = Reading {
+            boot: "fixture".into(),
+            monotonic_millis: self.clock - START,
+        };
+        for mac in &self.macs {
+            *pins(&mac.path).reading.lock().unwrap() = Some(reading.clone());
+        }
+        reading
+    }
+
+    pub fn wait_past_the_activity_interval(&mut self) {
+        self.clock += 6 * 60_000;
+        self.set_clocks();
+    }
+
+    pub fn receive(&mut self, index: usize) -> Result<(), Stop> {
+        self.clock += 1;
+        let now = self.clock;
+        let reading = self.set_clocks();
+        let mac = &mut self.macs[index];
+        mac.store()
+            .sync_record_sample(Sample {
+                reading,
+                relay_millis: now,
+            })
+            .map_err(at("sample"))?;
+        let epoch = &self.relay.epoch;
+        let client = Client::new(
+            &self.relay,
+            ORIGIN,
+            GROUP,
+            GENERATION,
+            Zeroizing::new(mac.seed),
+        )
+        .unwrap();
+        let in_flight = matches!(
+            mac.store().writer_state().unwrap(),
+            Some(WriterState::Sealed | WriterState::Uncertain | WriterState::Accepted)
+        );
+        let staged = CatchUp {
+            epoch,
+            previous: None,
+            read_seed: &epoch_key(&CONTENT, GROUP, epoch.epoch(), "relay"),
+            relay_millis: now,
+            recovery_approval: None,
+        }
+        .fetch(
+            &client,
+            mac.store().independent_pins().unwrap().unwrap(),
+            in_flight,
+        )
+        .map_err(at("fetch"))?;
+        mac.workspace = mac
+            .store()
+            .install_sync(epoch.clone(), staged, now)
+            .map_err(at("install"))?;
+        Ok(())
+    }
+
+    pub fn sync_with(&mut self, index: usize, delivery: Delivery) -> Result<bool, Stop> {
+        self.receive(index)?;
+        let mac = &self.macs[index];
+        if mac.store().writer_state().unwrap() == Some(WriterState::Accepted) {
+            return Ok(true);
+        }
+        let Some(log) = mac
+            .store()
+            .seal_sync(
+                self.relay.epoch.clone(),
+                Zeroizing::new(mac.seed),
+                self.clock,
+            )
+            .map_err(at("seal"))?
+        else {
+            return Ok(false);
+        };
+        let name = log.header.name;
+        mac.store().sync_mark_sent(name).unwrap();
+        if delivery != Delivery::LostRequest {
+            self.relay.append(log);
+        }
+        if delivery == Delivery::Acknowledged {
+            mac.store().sync_mark_acknowledged(name).unwrap();
+        }
+        Ok(true)
+    }
+
+    pub fn sync(&mut self, index: usize) -> Result<bool, Stop> {
+        self.sync_with(index, Delivery::Acknowledged)
+    }
+
+    pub fn settle(&mut self) -> Result<(), Stop> {
+        for _ in 0..200 {
+            let mut busy = false;
+            for index in 0..self.macs.len() {
+                busy |= self.sync(index)?;
+            }
+            if !busy {
+                return Ok(());
+            }
+        }
+        Err(Stop {
+            stage: "settle",
+            error: "Sync never becomes idle".into(),
+        })
+    }
+
+    pub fn converge(&mut self) -> Result<(), Stop> {
+        self.settle()?;
+        let first = self.macs[0].shared();
+        for mac in &self.macs {
+            let pending = mac.store().sync_pending().unwrap();
+            if (
+                pending.queued,
+                pending.sealed,
+                pending.oversized,
+                pending.paused,
+            ) != (0, 0, 0, false)
+            {
+                return Err(Stop {
+                    stage: "outbox",
+                    error: format!("{pending:?}"),
+                });
+            }
+            let shared = mac.shared();
+            let mut differing = differing_kinds(&first, &shared);
+            if !shared.keys().any(|key| key.kind == "profile_deletion") {
+                differing.extend(differing_kinds(&visible(shared), &mac.local()));
+            }
+            if !differing.is_empty() {
+                return Err(Stop {
+                    stage: "compare",
+                    error: format!("{differing:?}"),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn differing_kinds(a: &Projection, b: &Projection) -> BTreeSet<String> {
+    a.keys()
+        .chain(b.keys())
+        .filter(|key| a.get(key) != b.get(key))
+        .map(|key| key.kind.clone())
+        .collect()
+}
+
+pub fn visible(mut shared: Projection) -> Projection {
+    let items: BTreeSet<_> = shared
+        .keys()
+        .filter(|key| key.kind == "item")
+        .map(|key| key.id.clone())
+        .collect();
+    shared.retain(|key, _| key.kind != "last_selected" || items.contains(&key.id));
+    shared
+}
+
+pub fn rule(workspace: &Workspace, id: Id, to: &Destination) -> Rule {
+    let profile = match to {
+        Destination::LittleWindow(profile) => Some(profile),
+        Destination::Space(SpaceTarget::Space(id)) => workspace
+            .spaces
+            .iter()
+            .find(|space| space.id == *id)
+            .map(|space| &space.profile),
+        Destination::Space(SpaceTarget::MostRecent) => None,
+    };
+    Rule {
+        id,
+        conditions: vec![UrlCondition {
+            style: MatchStyle::Contains,
+            text: "x.test".into(),
+        }],
+        destination: to.clone(),
+        profile: profile.cloned().unwrap_or(Profile::Default),
+    }
+}
+
+impl World {
+    pub fn with_shared_spaces(spaces: &[&str]) -> Self {
+        let mut world = Self::new(2);
+        for space in spaces {
+            world.macs[0].edit(|workspace| workspace.create_space("w", space, space).unwrap());
+        }
+        world.macs[0].edit(|workspace| workspace.show_space("w", "home").unwrap());
+        world.settle().unwrap();
+        world
+    }
+
+    pub fn with_shared_tab() -> (Self, Id) {
+        let mut world = Self::new(2);
+        let tab = world.macs[0].open_tab("https://shared.test");
+        world.settle().unwrap();
+        (world, tab)
+    }
+
+    pub fn send(&mut self, index: usize) {
+        while self.sync(index).unwrap() {}
+    }
+
+    pub fn assert_both_still_send(&mut self) {
+        let last = [0, 1].map(|index| {
+            let mac = &mut self.macs[index];
+            mac.edit(|workspace| workspace.show_space("w", "home").unwrap());
+            mac.open_tab(&format!("https://last-edit-of-{index}.test"))
+        });
+        if let Err(stop) = self.converge() {
+            let pending = [0, 1].map(|index| self.macs[index].store().sync_pending().unwrap());
+            panic!("{stop:?}, outboxes {pending:?}");
+        }
+        for mac in &self.macs {
+            for tab in &last {
+                assert!(mac.workspace.items.contains_key(tab));
+            }
+        }
+    }
+}
+
+pub fn shortcut(key: &str, command: bool, option: bool) -> KeyCombination {
+    KeyCombination {
+        key: key.into(),
+        command,
+        control: false,
+        option,
+        shift: false,
+    }
+}
