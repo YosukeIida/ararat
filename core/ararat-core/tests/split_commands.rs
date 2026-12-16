@@ -401,3 +401,17 @@ fn pane_ops_reach_the_journal_and_a_reopen_matches_in_memory() {
     drop(store);
     for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
+
+#[test]
+fn inserting_a_pane_between_three_tied_panes_only_rekeys_one_neighbour() {
+    let mut ws = workspace();
+    let (_, _, _, _, split) = today_split(&mut ws);
+    let mut ids = children(&ws, &split);
+    ids.sort();
+    for id in &ids { ws.items.get_mut(id).unwrap().membership.order = "V".into(); }
+    let (ops, change) = replayed_split(&mut ws, |ws| ws.add_split_pane(&ids[0], SplitSide::Right));
+    let changed = ops.iter().filter(|op| matches!(op, Op::Put(ararat_core::model::Record::Item(row)) if ids.contains(&row.id))).count();
+    assert!(changed <= 1);
+    ids.insert(1, change.pane);
+    assert_eq!(children(&ws, &split), ids);
+}
