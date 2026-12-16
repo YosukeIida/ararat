@@ -74,7 +74,7 @@ impl Binding {
         Self {
             joiner: encode(&array([uint(1), bytes(id), text("joiner")])),
             sponsor: encode(&array([uint(1), bytes(id), text("sponsor")])),
-            context: encode(&array([text("ararat-sync/v1/pair"), bytes(id)])),
+            context: encode(&array([text("ararat-sync/v1/pair-2"), bytes(id)])),
         }
     }
 
@@ -229,7 +229,9 @@ impl Joiner {
                     Some(&ksf()),
                 ),
             )
-            .map_err(failure)?;
+            .map_err(|_| {
+                invalid("Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation.")
+            })?;
         Ok((
             JoinerChannel {
                 channel: Channel::new(self.invitation, Side::Joiner, &result.session_key),

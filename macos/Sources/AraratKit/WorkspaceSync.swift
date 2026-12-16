@@ -98,6 +98,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var epoch: UInt64 = 1
     public var pinsPresent: Bool?
     public var error: String?
+    public var invitationNotice: String?
 
     public init() {}
 }
@@ -189,6 +190,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     private let path: String
     private let queue = DispatchQueue(label: "Ararat.sync")
     private let installed: () -> Void
+    private let invitationLifetime: Duration
     private var observer: (@MainActor @Sendable (WorkspaceSyncEvent) -> Void)?
     private var status = WorkspaceSyncStatus()
     private var timer: DispatchSourceTimer?
@@ -210,11 +212,13 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var pairDeadline: ContinuousClock.Instant?
 
     init(store: WorkspaceStore, path: String, platform: any SyncPlatform,
-         slot: any SyncCredentialSlot, installed: @escaping () -> Void) {
+         slot: any SyncCredentialSlot, invitationLifetime: Duration = .seconds(299),
+         installed: @escaping () -> Void) {
         self.store = store
         self.path = path
         self.platform = platform
         self.slot = slot
+        self.invitationLifetime = invitationLifetime
         self.installed = installed
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .seconds(1))
@@ -299,8 +303,14 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         if let deadline = pairDeadline, ContinuousClock.now >= deadline {
-            stopPairing()
-            failed(invalid("The pairing invitation expired."))
+            switch pair {
+            case .joinWait, .joinTarget, .joinConfirm:
+                stopPairing()
+                failed(invalid("The pairing invitation expired."))
+            default:
+                status.invitationNotice = "The pairing invitation expired. If the other Mac showed an error, update Ararat on both Macs and create a new invitation."
+                stopPairing()
+            }
         } else if pair != nil {
             do { try advancePair() }
             catch {
@@ -374,6 +384,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         group = updated
         status.deployment = updated.deployment()
+        if !Set(devices.map(\.id)).isSubset(of: status.devices.map(\.id)) { status.invitationNotice = nil }
         status.devices = devices
         status.epoch = epoch
         status.membershipAvailable = try store.syncCanChangeMembership()
@@ -699,9 +710,12 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func invite() throws -> WorkspaceSyncInvite {
         try requireMembershipWriter()
         let group = try requireGroup()
+        let deadline = ContinuousClock.now.advanced(by: invitationLifetime)
         let invite = try group.createInvitation(platform: platform)
         pair = .sponsorWait(group, invite)
-        pairDeadline = .now.advanced(by: .seconds(300))
+        pairDeadline = deadline
+        status.invitationNotice = nil
+        emit(.status(status))
         return WorkspaceSyncInvite(link: "ararat-sync:" + Self.base64url(invite.rendezvous),
                                    code: invite.code, expires: Date(timeIntervalSince1970: Double(invite.expires)))
     }

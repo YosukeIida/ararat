@@ -332,7 +332,7 @@ impl EpochSecrets {
 
     fn capsule_aad(recovery: &[u8; 32], group: Group, epoch: u64) -> Vec<u8> {
         encode(&array([
-            text("ararat-sync/v1/capsule"),
+            text("ararat-sync/v1/capsule-2"),
             bytes(Self::locator(recovery)),
             bytes(group),
             uint(epoch),
@@ -550,7 +550,10 @@ impl RecoveryOffer {
             &fixed(nonce)?,
             sealed,
             &EpochSecrets::capsule_aad(&recovery, group, epoch),
-        )?;
+        )
+        .map_err(|_| {
+            invalid("This Mac could not open the group's recovery data. Update Ararat on all your Macs, then try again.")
+        })?;
         let plain = crypto::unpad(&plain)?;
         if plain.len() != 69 || plain[..3] != [0x82, 0x58, 0x20] || plain[35..37] != [0x58, 0x20] {
             return Err(invalid("Invalid capsule plaintext"));

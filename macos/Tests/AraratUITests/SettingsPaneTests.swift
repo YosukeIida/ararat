@@ -421,6 +421,43 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
 }
 
 @Test @MainActor
+func syncPaneShowsTheErrorAndTheInvitationNoticeTogether() async throws {
+    _ = NSApplication.shared
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = WorkspaceSession()
+    _ = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path, enableInitialShortcut: false)
+    let model = SyncSettingsModel(sync: try #require(session.workspaceSync))
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: .titled, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil }
+    func marker(_ id: String, in view: NSView) -> SettingsMarkerView? {
+        if let view = view as? SettingsMarkerView, view.identifier?.rawValue == id { return view }
+        return view.subviews.lazy.compactMap { marker(id, in: $0) }.first
+    }
+    func shown(_ id: String) -> String? {
+        host.layoutSubtreeIfNeeded()
+        return marker(id, in: host)?.text
+    }
+    try await waitUntil { marker("sync-settings", in: host) != nil }
+    _ = await withCheckedContinuation { done in model.sync.perform({ _ in }) { done.resume(returning: $0) } }
+    #expect(shown("sync-error") == nil && shown("sync-invitation-notice") == nil)
+    var status = WorkspaceSyncStatus()
+    status.error = "Pairing failed."
+    status.invitationNotice = "The pairing invitation expired."
+    model.status = status
+    try await waitUntil { shown("sync-invitation-notice") == "The pairing invitation expired." }
+    #expect(shown("sync-error") == "Pairing failed.")
+    status.error = nil
+    model.status = status
+    try await waitUntil { shown("sync-error") == nil }
+    #expect(shown("sync-invitation-notice") == "The pairing invitation expired.")
+}
+
+@Test @MainActor
 func syncConflictChoicesEncodeOnlyTheOwnersCurrentResolution() throws {
     let key = SyncRecordKey(kind: "item", schema: 1, id: "tab")
     var choices = SyncSettingsChoices()

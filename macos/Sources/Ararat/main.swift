@@ -16,7 +16,7 @@ import AraratUI
 SparkleVM.prepare()
 #endif
 
-if CommandLine.arguments.contains(SyncSettingsCheck.argument) {
+if [SyncSettingsCheck.argument, SyncSettingsCheck.invitationArgument].contains(where: CommandLine.arguments.contains) {
   exit(SyncSettingsCheck.main(arguments: CommandLine.arguments))
 }
 
