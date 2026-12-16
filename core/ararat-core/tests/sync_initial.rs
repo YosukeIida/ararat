@@ -721,7 +721,11 @@ fn two_occupied_stores_publish_with_exact_replay_and_rebase_edits_made_during_th
         NOW,
     )
     .unwrap();
+    let review = b_backup.with_added_extension("review");
+    std::fs::write(&review, b"answers").unwrap();
     b.sync_cancel_initial().unwrap();
+    assert!(!review.exists() && b_backup.exists());
+    std::fs::write(&review, b"answers").unwrap();
     assert!(!b.sync_enabled());
     let deleted = sync_support::seal(
         &relay.lock().state,
@@ -781,6 +785,7 @@ fn two_occupied_stores_publish_with_exact_replay_and_rebase_edits_made_during_th
         match step {
             PublicationStep::Append(blob) => append(&relay, &joined, &peer, &blob),
             PublicationStep::Installed(workspace) => {
+                assert!(!review.exists() && b_backup.exists());
                 assert_eq!(workspace.spaces.len(), 1);
                 assert!(!workspace.items.contains_key(&removed));
                 assert!(workspace.items.contains_key(&kept));
@@ -1262,16 +1267,153 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
             Op::Put(Record::Item(item))
         })
         .collect();
+    for op in &updates { workspace.apply(op); }
     db.write_confirmed(updates).unwrap();
-    let needs_exclusion = db.sync_initial_preflight().unwrap();
-    assert_eq!(
-        needs_exclusion,
-        BTreeSet::from([
-            Key::v1("item", &first),
-            Key::v1("item", &second),
-            Key::v1("item", &split.split),
-            Key::v1("last_selected", &first),
-            Key::v1("last_selected", &second),
-        ])
-    );
+    let oversized = initial::preview([0; 16], &workspace, &State::default(), &Choices::default())
+        .unwrap().too_large;
+    assert_eq!(oversized, BTreeSet::from([
+        Key::v1("item", &first),
+        Key::v1("item", &second),
+        Key::v1("item", &split.split),
+    ]));
+    let excluded = initial::preview([0; 16], &workspace, &State::default(), &Choices {
+        keep_local: oversized, ..Default::default()
+    }).unwrap();
+    for id in [&first, &second] {
+        assert!(excluded.local_only.contains(&Key::v1("last_selected", &excluded.mapping.id(id))));
+    }
 }
+
+#[test]
+fn joining_windows_and_routes_follow_the_shared_space_on_three_macs() {
+    use ararat_core::routing::{Destination, SpaceTarget};
+    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
+    let mut epoch = Arc::new(genesis.epoch().unwrap());
+    let mut roster = vec![genesis.roster];
+    let relay = LocalRelay(Mutex::new(Relay {
+        epoch: epoch.clone(),
+        checkpoint: genesis.snapshot,
+        state: State::default(),
+        logs: vec![],
+    }));
+    let mut keys = genesis.keys;
+    for (index, id) in ["shared", "second", "third"].into_iter().enumerate() {
+        let path = temporary(id);
+        let (db, mut w) =
+            Store::open_pinned(&path, Some(false), sync_support::pins(&path)).unwrap();
+        db.write_confirmed(w.create_space("owner", "Space", id).unwrap())
+            .unwrap();
+        let mut choices = Choices::default();
+        if index > 0 {
+            keys = DeviceKeys::generate().unwrap();
+            let target = AdmissionTarget::current(&epoch);
+            let proposal = Proposal::add(
+                &epoch,
+                &genesis.secrets,
+                keys.admit(&target, None).unwrap(),
+                None,
+            )
+            .unwrap();
+            roster.push(proposal.roster);
+            epoch = Arc::new(
+                Epoch::verify_roster(
+                    &roster,
+                    target.group,
+                    GENERATION,
+                    target.genesis,
+                    &genesis.secrets.content,
+                )
+                .unwrap(),
+            );
+            relay.lock().epoch = epoch.clone();
+        }
+        let route = |id: &str| Destination::Space(SpaceTarget::Space(id.into()));
+        if index == 2 {
+            let mut rule = w.routing_rules.values().next().unwrap().rule.clone();
+            rule.id = "local-rule".into();
+            rule.destination = route(id);
+            db.write_confirmed(w.add_rule(rule).unwrap()).unwrap();
+            db.write_confirmed(w.set_default_destination(route(id)).unwrap())
+                .unwrap();
+            let first = initial::preview(epoch.group(), &w, &relay.lock().state, &choices).unwrap();
+            assert!(!first.ready());
+            let shared = first.review().unwrap()["missing"][0]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            choices
+                .profiles
+                .insert(hex(&w.profile_bindings["Default"].0), shared);
+        }
+        let backup = temporary("backup");
+        db.sync_backup(backup.clone()).unwrap();
+        let staged = || stage(&relay, &db, &epoch, &genesis.secrets, &keys);
+        let preview = db
+            .sync_initial_preview(&epoch, &staged(), &backup, &choices)
+            .unwrap();
+        assert!(preview.ready(), "{:?}", preview.conflicts);
+        let lease = relay.lock().lease([index as u8 + 1; 16]);
+        db.sync_begin_initial(
+            epoch.clone(),
+            staged(),
+            Publication {
+                role: if index == 0 {
+                    InitialRole::Creator
+                } else {
+                    InitialRole::Joiner
+                },
+                lease: lease.clone(),
+                approval: preview.approved_content,
+                choices,
+                backup,
+                device: keys.candidate().unwrap().id,
+            },
+            NOW,
+        )
+        .unwrap();
+        loop {
+            match db
+                .sync_initial_step(
+                    epoch.clone(),
+                    staged(),
+                    lease.clone(),
+                    keys.signing.clone(),
+                    NOW,
+                )
+                .unwrap()
+            {
+                PublicationStep::Append(blob) => append(&relay, &epoch, &keys, &blob),
+                PublicationStep::Installed(installed) => {
+                    assert_eq!(installed.spaces.len(), 1);
+                    assert_eq!(installed.shown_space("owner"), Some("shared"));
+                    assert_eq!(
+                        installed.windows["owner"].shown_space.as_deref(),
+                        Some("shared")
+                    );
+                    if index == 2 {
+                        assert_eq!(installed.routing_default, route("shared"));
+                        assert_eq!(
+                            installed.routing_rules["local-rule"].rule.destination,
+                            route("shared")
+                        );
+                    }
+                    break;
+                }
+                _ => panic!("initial publication stopped"),
+            }
+        }
+        assert_eq!(
+            relay
+                .lock()
+                .state
+                .winners()
+                .keys()
+                .filter(|k| k.kind == "space")
+                .count(),
+            1
+        );
+    }
+}
+
+#[path = "sync_initial/publication.rs"]
+mod publication;
