@@ -194,6 +194,12 @@ public enum SyncSettingsCheck {
         try expect(inviter.status.invitationNotice == nil, "A joined device kept the expiry notice.")
 
         let used = try inviter.call { try $0.invite() }
+        for code in [String(used.code.dropLast()), used.code + "0", "1234567a", "１２３４５６７８"] {
+            do {
+                try third.call { try $0.joinPair(deployment: deployment, link: used.link, code: code) }
+                throw CoreError.Store(message: "A malformed pairing code was accepted.")
+            } catch CoreError.Store("Invalid invitation or eight-digit code") {}
+        }
         try third.call { try $0.joinPair(deployment: deployment, link: used.link, code: used.code) }
         try wait("The inviting workspace did not ask for approval.") { inviter.approval != nil }
         try inviter.call { try $0.approvePairing() }
