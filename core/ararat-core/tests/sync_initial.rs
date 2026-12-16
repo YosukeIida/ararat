@@ -625,12 +625,15 @@ fn two_occupied_stores_publish_with_exact_replay_and_rebase_edits_made_during_th
         NOW,
     )
     .unwrap();
-    b.write_confirmed(
-        local_b
-            .create_tab("owner", "https://example.test/during")
-            .unwrap(),
-    )
-    .unwrap();
+    let mut ops = local_b
+        .create_tab("owner", "https://example.test/during")
+        .unwrap();
+    let during = local_b.selected("owner").unwrap().to_owned();
+    ops.push(Op::Put(Record::LastSelected {
+        item: during.clone(),
+        at: NOW + 86_400_000,
+    }));
+    b.write_confirmed(ops).unwrap();
     loop {
         let step = b
             .sync_initial_step(
@@ -682,6 +685,20 @@ fn two_occupied_stores_publish_with_exact_replay_and_rebase_edits_made_during_th
         )
         .unwrap();
     assert!(installed.items.contains_key(&local_id));
+    let log = b
+        .seal_sync(joined.clone(), peer.signing.clone(), NOW)
+        .unwrap()
+        .unwrap();
+    let opened = joined.open(&log.raw, &log.header.name).unwrap();
+    let mut state = relay.lock().state.clone();
+    state.admit(&joined, opened, NOW).unwrap().unwrap();
+    let winners = state.winners();
+    let minute = winners[&Key::v1("last_selected", &during)]
+        .operation
+        .body
+        .as_ref()
+        .unwrap();
+    assert_eq!(serde_json::from_slice::<u64>(minute).unwrap(), NOW / 60_000);
     assert!(
         !relay
             .lock()
