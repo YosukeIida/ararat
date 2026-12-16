@@ -215,3 +215,34 @@ fn equal_reorder_keys_use_the_id_tie_breaker_on_every_replica() {
     assert_eq!(replicas[0], replicas[1]);
     assert_eq!(replicas[0].spaces.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["space-home", "space-work"]);
 }
+
+#[test]
+fn tied_spaces_use_the_id_gap_or_rekey_only_the_shorter_side() {
+    for (id, index, writes) in [("bb", 2, 1), ("z", 1, 2), ("z", 3, 2)] {
+        let mut ws = Workspace::default();
+        for name in ["d", "c", "b", "a", id] {
+            ws.create_space("w", name, name).unwrap();
+            let mut row = ws.spaces.last().unwrap().clone();
+            row.order = if name == id { "w" } else { "V" }.into();
+            ws.apply(&Op::Put(Record::Space(row)));
+        }
+        let mut expected = vec!["a", "b", "c", "d"];
+        expected.insert(index, id);
+        replay(&mut ws, |ws| {
+            let ops = ws.move_space(id, index).unwrap();
+            assert_eq!(ops.len(), writes);
+            ops
+        });
+        assert_eq!(ws.spaces.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn reversed_space_neighbours_refuse_the_move_without_changes() {
+    let mut ws = workspace();
+    ws.create_space("w", "Third", "third").unwrap();
+    ws.spaces.swap(0, 1);
+    let before = ws.clone();
+    assert!(ws.move_space("third", 1).is_err());
+    assert_eq!(ws, before);
+}

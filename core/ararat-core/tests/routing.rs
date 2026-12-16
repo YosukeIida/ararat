@@ -972,3 +972,16 @@ fn the_deleted_space_query_names_the_rule_and_default_destinations() {
         ararat_core::routing::DeletedDestination { rule_id: None, space_id: "space-home".into() },
     ]);
 }
+
+#[test]
+fn tied_rules_only_rekey_the_shorter_side() {
+    let mut ws = Workspace::default();
+    for id in ["c", "b", "a", "z"] {
+        ws.apply(&Op::Put(Record::RoutingRule {
+            order: if id == "z" { "w" } else { "V" }.into(),
+            rule: rule(id, vec![contains(&format!("{id}.example"))], little_window()),
+        }));
+    }
+    assert_eq!(ws.move_rule("z", 1).unwrap().len(), 2);
+    assert_eq!(ws.routing().rules.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "z", "b", "c"]);
+}

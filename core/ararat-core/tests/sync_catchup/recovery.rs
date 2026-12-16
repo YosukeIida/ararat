@@ -2122,3 +2122,106 @@ fn restart_after_retry_preserves_the_peers_url_until_confirmation() {
         retry_with_peer_edit(5, true, later, false);
     }
 }
+
+#[test]
+fn moving_between_tied_spaces_converges_on_both_macs() {
+    for reverse in [false, true] {
+        let (mut world, mut macs) = World::new(2);
+        for (mac, id) in macs.iter_mut().zip(["a", "b"]) {
+            let ops = mac.ws.create_space("w", id, id).unwrap();
+            mac.write(ops);
+        }
+        let ops = macs[0].ws.create_space("w", "Third", "third").unwrap();
+        macs[0].write(ops);
+        if reverse {
+            macs.reverse();
+        }
+        world.settle(&mut macs).unwrap();
+        for mac in &mut macs {
+            mac.reopen(true);
+        }
+        let spaces = &macs[1].ws.spaces;
+        assert_eq!(spaces[0].order, spaces[1].order);
+        let ops = macs[1].ws.move_space("third", 1).unwrap();
+        macs[1].write(ops);
+        world.settle(&mut macs).unwrap();
+        for mac in macs {
+            assert_eq!(
+                mac.ws
+                    .spaces
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["a", "third", "b"]
+            );
+        }
+    }
+}
+
+#[test]
+fn concurrent_moves_into_reopened_ties_keep_the_winning_position() {
+    for (destinations, next, final_order) in [
+        ([1, 2], 4, ["a", "b", "c", "d", "z", "e"]),
+        ([4, 3], 1, ["a", "z", "b", "c", "d", "e"]),
+    ] {
+        for reverse in [false, true] {
+            let (mut world, mut macs) = World::new(2);
+            let m = &mut macs[0];
+            let mut ops = Vec::new();
+            for id in ["a", "b", "c", "d", "e", "z"] {
+                ops.extend(m.ws.create_space("w", id, id).unwrap());
+                let mut space = m.ws.spaces.last().unwrap().clone();
+                if id != "z" {
+                    space.order = "V".into();
+                }
+                let op = Op::Put(Record::Space(space));
+                m.ws.apply(&op);
+                ops.push(op);
+            }
+            m.write(ops);
+            world.settle(&mut macs).unwrap();
+            for (m, index) in macs.iter_mut().zip(destinations) {
+                m.reopen(true);
+                let ops = m.ws.move_space("z", index).unwrap();
+                m.write(ops);
+            }
+            for index in if reverse { [1, 0] } else { [0, 1] } {
+                assert!(world.push(&mut macs[index]).unwrap());
+            }
+            world.settle(&mut macs).unwrap();
+            let winner = macs[0].store().sync_state().unwrap().winners()[&Key::v1("space", "z")]
+                .dot
+                .device;
+            let mut expected = vec!["a", "b", "c", "d", "e"];
+            expected.insert(
+                if winner == device(&A) {
+                    destinations[0]
+                } else {
+                    destinations[1]
+                },
+                "z",
+            );
+            for m in &macs {
+                assert_eq!(
+                    m.ws.spaces
+                        .iter()
+                        .map(|s| s.id.as_str())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+            let ops = macs[1].ws.move_space("z", next).unwrap();
+            macs[1].write(ops);
+            world.settle(&mut macs).unwrap();
+            for m in &macs {
+                assert_eq!(
+                    m.ws.spaces
+                        .iter()
+                        .map(|s| s.id.as_str())
+                        .collect::<Vec<_>>(),
+                    final_order
+                );
+            }
+        }
+    }
+}
