@@ -402,8 +402,7 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
     let session = WorkspaceSession()
-    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path,
-                                             enableInitialShortcut: false)
+    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path)
     let model = settingsTestModel()
     let controller = SettingsWindowController(model: model)
     controller.setWorkspaceSync(try #require(session.workspaceSync))

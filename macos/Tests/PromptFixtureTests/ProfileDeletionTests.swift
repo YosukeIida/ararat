@@ -1,5 +1,5 @@
 import AraratEngineAPI
-import AraratKit
+@testable import AraratKit
 import Foundation
 import Testing
 @testable import Ararat
@@ -100,6 +100,7 @@ func profileDeletionStartupFailureKeepsThePendingIntentForSettings() throws {
     let intent = try #require(startup.pending)
     engine.directories = ["unused"]
     startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    #expect(startup.session.workspaceSync?.isStarted == true)
     guard case .failed("Unused", let message) = startup.state else {
         Issue.record("Expected startup to publish the profile deletion failure")
         return
@@ -230,10 +231,30 @@ func existingWorkspaceKeepsSyncAndStoreAtLaunch() throws {
     let session = startup.session
     let existing = try #require(session.store)
     let sync = try #require(session.workspaceSync)
-    let launched = try session.queue.sync {
-        try session.openRegularStore(path: path, enableInitialShortcut: false)
-    }
+    #expect(!sync.isStarted)
+    let launched = try session.queue.sync { try session.openRegularStore(path: path) }
     #expect(launched === existing)
     #expect(session.workspaceSync === sync)
+    #expect(!sync.isStarted)
+    startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    #expect(sync.isStarted)
     #expect(!launched.syncActive())
+}
+
+@Test(arguments: ["net.iodine2.ararat", "net.iodine2.ararat.preview"]) @MainActor
+func newWorkspaceStartsSyncAfterReconciliationAndUsesChannelShortcut(bundleIdentifier: String) throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let startup = try ProfileDeletion(engine: StartupProfiles(), userData: directory.path,
+                                      arguments: ["--ararat-db=" + path], checkScenario: nil)
+    let session = startup.session
+    #expect(session.workspaceSync == nil)
+    let store = try session.queue.sync { try session.openRegularStore(path: path, bundleIdentifier: bundleIdentifier) }
+    #expect((store.littleWindowDevice().hotKey != nil) == (bundleIdentifier == "net.iodine2.ararat"))
+    let sync = try #require(session.workspaceSync)
+    #expect(!sync.isStarted)
+    startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
+    #expect(sync.isStarted)
 }

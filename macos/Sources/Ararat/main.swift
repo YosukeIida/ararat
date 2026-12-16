@@ -1652,12 +1652,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     if session == nil || reopening || restoringWindow != nil {
       let owner = root ?? self
       let openIDs = Set(([owner] + owner.children).filter { $0.hasUsableHost }.map(\.windowID))
-      let enableInitialShortcut = Bundle.main.bundleIdentifier != "net.iodine2.ararat.preview"
-      try running.queue.sync {
-        // Without the persisted workspace, restoration would lose its spaces and the registry that protects deleted profiles.
-        running.store = try running.store ?? running.openRegularStore(
-          path: path, enableInitialShortcut: enableInitialShortcut)
-      }
+      _ = try running.queue.sync { try running.openRegularStore(path: path) }
       if session == nil { deletion.reconcileAtStartup(reportRegistryError: report) }
       let kept = running.queue.sync { running.store?.keptWindows() ?? [] }
       let launchRoot = session == nil && !reopening && restoringWindow == nil
