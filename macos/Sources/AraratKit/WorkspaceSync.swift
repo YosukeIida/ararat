@@ -745,6 +745,9 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard !slot.activated && !slot.contains(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
         let id = link.hasPrefix("ararat-sync:") ? String(link.dropFirst("ararat-sync:".count)) : link
         guard let rendezvous = Self.decodeBase64url(id, count: 16) else { throw invalid("Enter a valid pairing link or rendezvous ID.") }
+        guard code.utf8.count == 8, code.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            throw invalid("Invalid invitation or eight-digit code")
+        }
         let path = try nextBackup()
         try store.initialSyncBackup(path: path)
         backup = path
