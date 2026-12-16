@@ -1,0 +1,37 @@
+---
+id: TASK-048
+title: 初回同期で項目を共有しない選択を，範囲が分かり，後から戻せる操作にする
+status: To Do
+assignee: []
+created_date: '2026-12-16T16:08:23Z'
+updated_date: '2026-12-16T16:31:41Z'
+labels: []
+dependencies: []
+type: enhancement
+ordinal: 54000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+初回同期の確認画面の「Keep Local Only」は，1 つの項目だけに見えて，その記録全体と依存するもの全てを同期から外す．外した後に画面で別の答えを選んでも，外れたままになる（syncfirst-1.md）．TASK-045 では，この操作を競合の行から外すだけにする．core の部分をどうするかは，この task で決める．同期を案内する Stable の条件ではない（syncfirst-design-1.md）．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 同期から外れるものが，選ぶ前に名前の一覧で示される
+- [ ] #2 同期を有効にする前なら，選択を取り消して元に戻せる
+- [ ] #3 使われない core の処理が残っていない
+- [ ] #4 同期から外した space で新しいタブを開く，共有タブを移す，規則の行き先にする，のどれをしても，その Mac の送信が止まらない
+- [ ] #5 同期から外したフォルダと分割に新しいタブを作る，共有タブを移す，外したプロファイルに space を作る，のどれをしても，その Mac の送信が止まらない
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+space を同期から外すと，その space の新しい記録で送信が止まる．914b528e にもある（syncfirst-review-1.md の 7）．直すまで，space を外す操作を画面に出さない．
+
+フォルダ，分割，プロファイルを外したときも同じように止まることを，t1t4 が core の試験で確かめた（orch-to-design-syncfirst-4.md）．
+
+design が，フォルダと分割もこの task に入れると決めた（syncfirst-design-3.md）．TASK-045 では，大きすぎる記録のうち中に他のものが入るものを外せないようにする．
+<!-- SECTION:NOTES:END -->
