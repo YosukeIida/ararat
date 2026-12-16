@@ -542,7 +542,10 @@ impl Edit {
         else {
             return Ok(self.after.clone());
         };
-        if self.fields.is_empty() || old == current {
+        if old == new {
+            return Ok(Some(current.to_vec()));
+        }
+        if self.fields.is_empty() || old == current || self.key.kind == "key_binding" {
             return Ok(self.after.clone());
         }
         fn overlay(
@@ -550,6 +553,10 @@ impl Edit {
             new: &serde_json::Value,
             current: &mut serde_json::Value,
         ) {
+            if current.get("type") != new.get("type") {
+                *current = new.clone();
+                return;
+            }
             match (old.as_object(), new.as_object(), current.as_object_mut()) {
                 (Some(old), Some(new), Some(current)) => {
                     for field in old.keys().filter(|field| !new.contains_key(*field)) {
@@ -576,9 +583,22 @@ impl Edit {
             }
         }
         let previous = serde_json::from_slice(old)?;
-        let desired = serde_json::from_slice(new)?;
-        let mut result = serde_json::from_slice(current)?;
+        let desired: serde_json::Value = serde_json::from_slice(new)?;
+        let shared: serde_json::Value = serde_json::from_slice(current)?;
+        let mut result = shared.clone();
         overlay(&previous, &desired, &mut result);
+        if self.key.kind == "item"
+            && result["state"] == "live"
+            && (result["membership"]["parent"].is_null() || !result["source_today"].is_null())
+        {
+            let archived = if desired["state"] == "archived" {
+                &desired
+            } else {
+                &shared
+            };
+            result["source_today"] = archived["source_today"].clone();
+            result["state"] = "archived".into();
+        }
         let body = serde_json::to_vec(&result)?;
         Ok(Some(match parse(&self.key, &body)? {
             Some(typed) => serde_json::to_vec(&typed)?,
