@@ -332,11 +332,6 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
             }
         }
     }
-    let after = records::project(&local)?;
-    let retired = |id: &str| {
-        let key = Key::v1("profile_deletion", id);
-        after.contains_key(&key) && !before.contains_key(&key)
-    };
     let mut shared_roots = BTreeSet::new();
     for (key, raw) in before
         .iter()
@@ -346,6 +341,11 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
             shared_roots.extend([space.pinned, space.today, space.favorites]);
         }
     }
+    let after = super::initial::project_archive(&local, Some(&before), &shared_roots)?;
+    let retired = |id: &str| {
+        let key = Key::v1("profile_deletion", id);
+        after.contains_key(&key) && !before.contains_key(&key)
+    };
     tx.execute_batch(JOURNAL_CURSOR)?;
     let cursor: Option<i64> = tx
         .query_row("SELECT seq FROM sync_journal_cursor", [], |row| row.get(0))
@@ -417,7 +417,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
                 Some(Body::Item(item))
                     if !previous_item.is_some_and(|prior| {
                         prior.profile == item.profile && prior.same_placement(&item)
-                    }) && (deleted(&item.profile)
+                    }) && !local.is_archived(&key.id) && (deleted(&item.profile)
                         || local.item_root(&key.id).is_none_or(|root| {
                             !shared_roots.contains(root)
                                 && !local.spaces.iter().any(|space| space.owns_root(root))
@@ -556,7 +556,7 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         Ok(())
     })?;
     let local = initial_publish::local_keys(tx)?;
-    let mut before = records::project(&before)?;
+    let mut before = super::initial::project_archive(&before, None, &BTreeSet::new())?;
     for (key, membership) in reopened {
         if let Some(raw) = before.get_mut(&key)
             && let Some(Body::Item(mut item)) = records::parse(&key, raw)?
@@ -566,7 +566,7 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
             *raw = serde_json::to_vec(&item)?;
         }
     }
-    let mut after = records::project(&after)?;
+    let mut after = super::initial::project_archive(&after, Some(&before), &BTreeSet::new())?;
     before.retain(|key, _| !local.contains(key));
     after.retain(|key, _| !local.contains(key));
     let state = load_state(tx)?;

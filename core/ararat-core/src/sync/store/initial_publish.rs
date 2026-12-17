@@ -37,7 +37,6 @@ struct Publish {
     guard: Option<Group>,
     sealed: Option<Vec<u8>>,
     expected: Vec<(Key, Vec<u8>)>,
-    choices: Choices,
     backup: PathBuf,
 }
 
@@ -58,6 +57,14 @@ impl Publish {
             [serde_json::to_vec(self)?],
         )?;
         Ok(())
+    }
+
+    fn discard_review(&self) -> Result<()> {
+        match std::fs::remove_file(self.backup.with_added_extension("review")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(invalid("Could not remove saved answers. Check the backup folder permissions and try again.")),
+        }
     }
 
     fn operations(&self) -> Vec<wire::Operation> {
@@ -165,11 +172,14 @@ impl Store {
             return Err(invalid("Private workspaces cannot contribute to sync"));
         }
         check_initial_stage(epoch, staged, staged.pins.device)?;
-        initial::preview(epoch.group(), &read_backup(backup)?, &staged.state, choices)
-    }
-
-    pub fn sync_initial_preflight(&self) -> Result<BTreeSet<Key>> {
-        self.sync_transaction(|tx| initial::preflight_local(&storage::load(tx)?))
+        let pending = self.sync_transaction(|tx| Publish::read(tx))?;
+        initial::preview_with_mapping(
+            epoch.group(),
+            &read_backup(backup)?,
+            &staged.state,
+            choices,
+            pending.as_ref().map(|p| &p.preview.mapping),
+        )
     }
 
     pub fn sync_initial_backup_matches(&self, backup: PathBuf) -> Result<bool> {
@@ -294,7 +304,6 @@ impl Store {
                 cursor: 0,
                 guard: None,
                 sealed: None,
-                choices,
                 backup,
             };
             progress.save(tx)?;
@@ -396,7 +405,7 @@ impl Store {
                     epoch.group(),
                     &read_backup(&progress.backup)?,
                     &staged.state,
-                    &progress.choices,
+                    &progress.preview.choices,
                     Some(&progress.preview.mapping),
                 )?;
                 if reconciled {
@@ -415,6 +424,7 @@ impl Store {
             }
             if progress.cursor > progress.preview.batches.len() {
                 let workspace = install_initial(tx, &epoch, &staged, &progress, device, now)?;
+                progress.discard_review()?;
                 pins.write(tx, platform.as_ref())?;
                 return Ok(PublicationStep::Installed(Box::new(workspace)));
             }
@@ -429,16 +439,7 @@ impl Store {
                 .map_or(Some(1), |head| head.dot.seq.checked_add(1))
                 .ok_or_else(|| invalid("Initial stream sequence exhausted"))?;
             let clock = state.high_water().advance(None, now, device)?;
-            let mut operations = Vec::new();
-            for operation in progress.operations() {
-                let current = current.get(&operation.key);
-                let edit = Edit::between(operation.key, current.cloned(), operation.body)?;
-                operations.push(edit.operation(
-                    operation.verb,
-                    clock,
-                    current.map(Vec::as_slice),
-                )?);
-            }
+            let operations = initial::publication_operations(progress.operations(), &current, clock)?;
             let log = Log {
                 base: staged.checkpoint,
                 dependencies: state.heads(),
@@ -514,7 +515,6 @@ impl Store {
             }
             progress.expected = preview.remote.clone();
             progress.preview = preview;
-            progress.choices = choices;
             progress.lease = lease.id;
             progress.cursor = 0;
             progress.save(tx)?;
@@ -539,6 +539,7 @@ impl Store {
                 .ok_or_else(|| invalid("Independent sync pins are required"))?;
             let pins = Pins::check(tx, Some(platform))?;
             tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit;")?;
+            progress.discard_review()?;
             pins.write(tx, platform)
         })
     }
@@ -557,9 +558,9 @@ pub(super) fn write_local(
     if !publishing {
         return storage::write_ops(tx, ops, true);
     }
-    let before = records::project(&storage::load(tx)?)?;
+    let before = initial::project_archive(&storage::load(tx)?, None, &BTreeSet::new())?;
     storage::write_ops(tx, ops, true)?;
-    let after = records::project(&storage::load(tx)?)?;
+    let after = initial::project_archive(&storage::load(tx)?, Some(&before), &BTreeSet::new())?;
     let changed: BTreeSet<_> = before
         .keys()
         .chain(after.keys())
@@ -620,7 +621,18 @@ fn install_initial(
         .collect::<std::result::Result<_, _>>()?;
     for raw in intents {
         let mut mapped = Vec::new();
-        for intent in serde_json::from_slice::<Vec<Edit>>(&raw)? {
+        for mut intent in serde_json::from_slice::<Vec<Edit>>(&raw)? {
+            if intent.key.kind == "space" && progress.preview.empty_spaces.contains(&intent.key.id) {
+                let Some(after) = &mut intent.after else { continue };
+                if intent.fields == ["title"] {
+                    continue;
+                }
+                if let Some(before) = &intent.before {
+                    let mut body: records::SpaceBody = serde_json::from_slice(after)?;
+                    body.title = serde_json::from_slice::<records::SpaceBody>(before)?.title;
+                    *after = serde_json::to_vec(&body)?;
+                }
+            }
             let stamp = intent.stamp.clone();
             let (key, before, after) = remap_edit(mapping, intent)?;
             if !progress.preview.local_only.contains(&key) {
@@ -664,7 +676,7 @@ fn install_initial(
             }));
         }
     }
-    for (id, directory) in &progress.choices.directories {
+    for (id, directory) in &progress.preview.choices.directories {
         if local.profile_bindings.contains_key(directory) {
             return Err(invalid(
                 "A confirmed empty profile became occupied during publication",

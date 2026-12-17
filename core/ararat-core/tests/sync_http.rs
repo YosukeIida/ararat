@@ -15,18 +15,18 @@ use ararat_core::{
             AdmissionTarget, DeviceKeys, EpochSecrets, Proposal, RecoveryRotation,
             RecoverySelection,
         },
+        pairing::{Joiner, Sponsor},
         snapshot::{self, Snapshot},
         transport::{Client as SyncClient, Request, Response, Transport},
         wire::*,
     },
 };
-use chacha20poly1305::{
-    KeyInit, XChaCha20Poly1305, XNonce,
-    aead::{Aead, Payload},
-};
 use zeroize::Zeroizing;
 
-use sync_support::*;
+use sync_support::{
+    opaque_peer::{OpaqueJoiner, OpaqueSponsor},
+    *,
+};
 
 const OPERATOR: [u8; 32] = [66; 32];
 const RECOVERY: [u8; 32] = [47; 32];
@@ -191,30 +191,9 @@ fn genesis(
     let [statement, signer, _] = tuple(&original);
     let mut statement = statement.as_array().unwrap().clone();
     statement[2] = bytes(generation);
-    let recovery = |label| derive(&RECOVERY, b"ararat-sync/v1/recovery", array([text(label)]));
-    let locator = recovery("locator");
-    let nonce = [48; 24];
-    let content = encode(&array([bytes(CONTENT), bytes(public_key(&A))]));
-    let mut padded = vec![0; 1024];
-    padded[..4].copy_from_slice(&(content.len() as u32).to_be_bytes());
-    padded[4..4 + content.len()].copy_from_slice(&content);
-    let aad = encode(&array([
-        text("ararat-sync/v1/capsule"),
-        bytes(*locator),
-        bytes(GROUP),
-        uint(1),
-    ]));
-    let sealed = XChaCha20Poly1305::new((&*recovery("seal")).into())
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: &padded,
-                aad: &aad,
-            },
-        )
-        .unwrap();
-    let capsule = encode(&array([bytes(nonce), bytes(sealed)]));
-    statement[8] = bytes(*locator);
+    let recovery = |purpose| recovery_key(&RECOVERY, purpose);
+    let capsule = capsule(CAPSULE, &RECOVERY, &CONTENT, GROUP, public_key(&A));
+    statement[8] = bytes(*recovery("locator"));
     statement[10] = bytes(public_key(&recovery("read")));
     statement[11] = bytes(public_key(&recovery("admit")));
     statement[12] = bytes(digest(&capsule));
@@ -276,6 +255,72 @@ fn peer_epoch(genesis: Vec<u8>, add_template: &[u8], generation: Group) -> Arc<E
     Arc::new(
         Epoch::verify_roster(&[genesis, add], GROUP, generation, public_key(&A), &CONTENT).unwrap(),
     )
+}
+
+struct Mailbox<'a> {
+    sponsor: &'a SyncClient<'a>,
+    newcomer: SyncClient<'a>,
+    rendezvous: Group,
+    slot: Group,
+    sign: Device,
+    expires: u64,
+    now: u64,
+}
+
+impl<'a> Mailbox<'a> {
+    fn open(
+        sponsor: &'a SyncClient<'a>,
+        transport: &'a CurlTransport<'a>,
+        rendezvous: Group,
+    ) -> Self {
+        let keys = DeviceKeys::generate().unwrap();
+        let sign = keys.candidate().unwrap().sign;
+        let newcomer =
+            SyncClient::new(transport, LOOPBACK, [0; 16], GENERATION, keys.signing).unwrap();
+        sponsor.create_pair(rendezvous, 0).unwrap();
+        let (slot, expires) = newcomer.reserve_pair(rendezvous, sign).unwrap();
+        Self {
+            sponsor,
+            newcomer,
+            rendezvous,
+            slot,
+            sign,
+            expires,
+            now: expires - 300,
+        }
+    }
+
+    fn deliver_ke1(&self, ke1: &[u8]) -> Vec<u8> {
+        let payload = encode(&array([bytes(self.sign), bytes(ke1)]));
+        self.newcomer
+            .send_pair(self.rendezvous, Some(self.slot), 1, &payload, 0)
+            .unwrap();
+        let received = self
+            .sponsor
+            .poll_pair(self.rendezvous, None, 1, 0)
+            .unwrap()
+            .unwrap();
+        let received = decode(&received, 4096).unwrap();
+        let [_, ke1] = tuple(&received);
+        ke1.as_bytes().unwrap().clone()
+    }
+
+    fn deliver_ke2(&self, ke2: &[u8]) -> Vec<u8> {
+        self.sponsor
+            .send_pair(self.rendezvous, None, 1, ke2, 0)
+            .unwrap();
+        self.newcomer
+            .poll_pair(self.rendezvous, Some(self.slot), 1, 0)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn assert_handshake_stopped(&self) {
+        assert_eq!(
+            self.sponsor.poll_pair(self.rendezvous, None, 2, 0).unwrap(),
+            None
+        );
+    }
 }
 
 #[track_caller]
@@ -520,6 +565,11 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     }
     .phrase()
     .unwrap();
+    let another = EpochSecrets::generate().unwrap().phrase().unwrap();
+    assert_eq!(
+        sync.lookup_recovery(&another, 0).err().unwrap().0,
+        "Relay returned HTTP 401"
+    );
     let recovery = sync.lookup_recovery(&phrase, 0).unwrap();
     assert_eq!(recovery.claimed_revision, 1);
     assert_eq!(recovery.tip, bootstrapped.tip);
@@ -542,6 +592,49 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
     origin.install_sync(epoch, staged, millis).unwrap();
     assert_eq!(origin.sync_pending().unwrap().sealed, 0);
     if client.origin == LOOPBACK {
+        let operator_key = public_key(&operator);
+        let unchanged = || {
+            let after = sync.bootstrap(0, &operator_key).unwrap();
+            assert_eq!((after.tip, after.revisions.len()), (bootstrapped.tip, 1));
+        };
+
+        let (mut sponsor, code) = Sponsor::create(client.timestamp).unwrap();
+        let mailbox = Mailbox::open(&sync, &transport, sponsor.id());
+        let (old, ke1) = OpaqueJoiner::start(OLD_PAIR, sponsor.id(), &code);
+        let ke2 = sponsor
+            .start(&mailbox.deliver_ke1(&ke1), mailbox.sign, mailbox.now)
+            .unwrap();
+        assert!(old.finish(&mailbox.deliver_ke2(&ke2)).is_none());
+        mailbox.assert_handshake_stopped();
+        unchanged();
+
+        let rendezvous = [93; 16];
+        let mailbox = Mailbox::open(&sync, &transport, rendezvous);
+        let code = Zeroizing::new("01234567".to_string());
+        let (joiner, ke1) =
+            Joiner::start(rendezvous, code.clone(), mailbox.expires, mailbox.now).unwrap();
+        let (_, ke2) =
+            OpaqueSponsor::start(OLD_PAIR, rendezvous, &code, &mailbox.deliver_ke1(&ke1));
+        assert!(
+            joiner
+                .finish(&mailbox.deliver_ke2(&ke2), mailbox.now)
+                .is_err()
+        );
+        mailbox.assert_handshake_stopped();
+        unchanged();
+
+        let (mut sponsor, code) = Sponsor::create(client.timestamp).unwrap();
+        let mailbox = Mailbox::open(&sync, &transport, sponsor.id());
+        let (joiner, ke1) =
+            Joiner::start(sponsor.id(), code, mailbox.expires, mailbox.now).unwrap();
+        let ke2 = sponsor
+            .start(&mailbox.deliver_ke1(&ke1), mailbox.sign, mailbox.now)
+            .unwrap();
+        let (_, ke3) = joiner
+            .finish(&mailbox.deliver_ke2(&ke2), mailbox.now)
+            .unwrap();
+        assert!(sponsor.finish(&ke3, mailbox.now).is_ok());
+
         let keys = DeviceKeys::generate().unwrap();
         let joiner = SyncClient::new(
             &transport,
@@ -552,7 +645,6 @@ fn signed_edit_survives_lost_ack_and_replays_into_a_separate_sqlite_store() {
         )
         .unwrap()
         .with_relay_clock(&relay_clock);
-        let operator_key = public_key(&operator);
         let prepared = joiner
             .begin_recovery(&recovery, keys.candidate().unwrap(), &operator_key, 0)
             .unwrap();

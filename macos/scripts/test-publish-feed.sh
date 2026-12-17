@@ -10,6 +10,8 @@ scratch="$(cd "$scratch" && pwd)"
 trap 'echo "Failed at line $LINENO" >&2; tail -8 "$scratch/log" | grep -vF -f "$scratch/key" -f "$scratch/other" >&2' ERR
 trap 'rm -rf -- "$scratch"' EXIT
 export scratch ARARAT_SIGNING_IDENTITY=fixture
+export ARARAT_NOTARY_KEY="$scratch/notary.p8" ARARAT_NOTARY_KEY_ID=id ARARAT_NOTARY_ISSUER=issuer
+touch "$ARARAT_NOTARY_KEY"
 repo="$scratch/repo"
 bin="$repo/macos/scripts"
 tools="$repo/macos/.build/artifacts/sparkle/Sparkle/bin"

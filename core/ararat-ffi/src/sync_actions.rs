@@ -95,24 +95,20 @@ fn summary(preview: &Preview) -> Result<SyncInitialPreview, CoreError> {
     Ok(SyncInitialPreview {
         approval: preview.approved_content.to_vec(),
         readiness: preview.ready(),
-        preview_json: to_json(&serde_json::json!({
-            "heads": preview.heads,
-            "added": preview.added,
-            "matched_spaces": preview.matched_spaces,
-            "conflicts": preview.conflicts,
-            "local_only": preview.local_only,
-            "too_large": preview.too_large,
-            "markers": preview.markers,
-            "rebound": preview.rebound,
-            "mapping_options": preview.mapping_choices(),
-        }))?,
+        preview_json: to_json(&preview.review()?)?,
     })
 }
 
 #[uniffi::export]
 impl WorkspaceStore {
     pub fn initial_sync_preflight(&self) -> Result<String, CoreError> {
-        to_json(&self.store.sync_initial_preflight()?)
+        let preview = ararat_core::sync::initial::preview(
+            [0; 16],
+            &self.workspace.lock().unwrap(),
+            &Default::default(),
+            &Choices::default(),
+        )?;
+        to_json(&preview.review()?["oversized"])
     }
 
     pub fn initial_sync_backup(&self, path: String) -> Result<(), CoreError> {

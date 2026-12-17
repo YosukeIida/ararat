@@ -114,7 +114,7 @@ fn unpin_uses_the_supplied_time_and_today_reorders_preserve_it() {
 }
 
 #[test]
-fn a_tied_suffix_rekeys_only_that_run_and_keeps_membership_history() {
+fn tied_folders_rekey_only_the_shorter_side_and_keep_membership_history() {
     let mut ws = workspace();
     for id in ["a", "b", "c", "d"] { ws.create_folder(id, id, "pin-home", ws.children("pin-home").len(), &[]).unwrap(); }
     let key = ws.items["a"].membership.order.clone();
@@ -122,10 +122,21 @@ fn a_tied_suffix_rekeys_only_that_run_and_keeps_membership_history() {
     let before = ws.clone();
     let ops = replay(&mut ws, |ws| ws.move_item("tab-mail", "pin-home", 1, false).unwrap());
     assert_eq!(ids(&ws, "pin-home"), ["a", "tab-mail", "b", "c", "d"]);
-    assert_eq!(ws.items["a"], before.items["a"]); assert_eq!(ws.items["d"], before.items["d"]);
-    assert_eq!(ops.len(), 3);
-    for id in ["b", "c"] {
-        let mut expected = before.items[id].clone(); expected.membership.order = ws.items[id].membership.order.clone();
-        assert_eq!(ws.items[id], expected);
+    assert_eq!(ops.len(), 2);
+    for id in ["b", "c", "d"] { assert_eq!(ws.items[id], before.items[id]); }
+    let mut expected = before.items["a"].clone();
+    expected.membership.order = ws.items["a"].membership.order.clone();
+    assert_eq!(ws.items["a"], expected);
+}
+
+#[test]
+fn folder_between_tied_tabs_uses_id_order() {
+    let mut ws = workspace();
+    for id in ["tab-mail", "tab-spec"] {
+        ws.move_item(id, "pin-home", 0, false).unwrap();
+        ws.items.get_mut(id).unwrap().membership.order = "V".into();
     }
+    let ops = replay(&mut ws, |ws| ws.create_folder("tab-new", "New", "pin-home", 1, &[]).unwrap());
+    assert_eq!(ids(&ws, "pin-home"), ["tab-mail", "tab-new", "tab-spec"]);
+    assert_eq!(ops.len(), 1);
 }

@@ -8,8 +8,6 @@ struct SyncRecordKey: Codable, Hashable, Sendable {
     let kind: String
     let schema: UInt32
     let id: String
-
-    var label: String { "\(kind.replacingOccurrences(of: "_", with: " ").capitalized) \(id)" }
 }
 
 struct SyncSettingsChoices: Codable, Sendable {
@@ -19,24 +17,86 @@ struct SyncSettingsChoices: Codable, Sendable {
         let choice: String
     }
 
+    struct Answer: Codable, Sendable {
+        let key: SyncRecordKey
+        let field: String
+        let text: String
+    }
+
     var profiles: [String: String] = [:]
     var directories: [String: String] = [:]
-    var spaces: [String: String] = [:]
+    var inputs: [String: String] = [:]
+    var answers: [Answer] = []
     var values: [Resolution] = []
     var keepLocal: Set<SyncRecordKey> = []
 
     enum CodingKeys: String, CodingKey {
-        case profiles, directories, spaces, values
+        case profiles, directories, values, inputs
         case keepLocal = "keep_local"
     }
 
     mutating func resolve(key: SyncRecordKey, field: String, choice: String) {
         values.removeAll { $0.key == key && $0.field == field }
-        if choice == "Exclude" {
-            keepLocal.insert(key)
+        values.append(.init(key: key, field: field, choice: choice))
+    }
+
+    mutating func exclude(_ record: OversizedRecord) {
+        if record.allowed { keepLocal.insert(record.key) }
+    }
+
+    mutating func answer(_ questions: [SyncReview.Question], _ choice: String) {
+        guard let first = questions.first else { return }
+        let side = choice == "Local" ? "this Mac" : "other Macs"
+        let text: String
+        if first.field == "kind.url" {
+            if choice == "KeepBoth" {
+                let keys = Set(questions.map(\.key))
+                answers.removeAll { $0.field == "title" && keys.contains($0.key) }
+                values.removeAll { $0.field == "title" && keys.contains($0.key) }
+            }
+            text = Self.pages(choice, questions.count)
         } else {
-            values.append(.init(key: key, field: field, choice: choice))
+            let value = choice == "Local" ? first.local : first.shared
+            text = "\(first.result): \(value) (\(side))"
         }
+        answers.append(Answer(key: first.key, field: first.field, text: text))
+        for question in questions { resolve(key: question.key, field: question.field, choice: choice) }
+    }
+
+    private static func pages(_ choice: String, _ count: Int) -> String {
+        let side = choice == "KeepBoth" ? "both" : choice == "Local" ? "this Mac" : "other Macs"
+        return "Pages: \(side), \(count) \(count == 1 ? "tab" : "tabs")"
+    }
+
+    mutating func reopen(_ answer: Answer) {
+        answers.removeAll { $0.field == answer.field && (answer.field == "kind.url" || $0.key == answer.key) }
+        values.removeAll { $0.field == answer.field && (answer.field == "kind.url" || $0.key == answer.key) }
+    }
+
+    mutating func pair(shared: String, local: String?) {
+        profiles = profiles.filter { $0.value != shared }
+        directories[shared] = nil
+        if let local { profiles[local] = shared }
+        else { directories[shared] = SyncProfileDirectory.newName() }
+        inputs.removeAll()
+        answers.removeAll()
+        values.removeAll()
+        keepLocal.removeAll()
+    }
+
+    static func restored(_ preview: SyncInitialPreview, answers: Data?) throws -> Self {
+        struct Review: Decodable { var choices: SyncSettingsChoices }
+        var result = try JSONDecoder().decode(Review.self, from: Data(preview.previewJson.utf8)).choices
+        let rows = answers.flatMap { try? JSONDecoder().decode([Answer].self, from: $0) } ?? []
+        let pages = Dictionary(grouping: result.values.filter { $0.field == "kind.url" }, by: \.choice)
+        result.answers = result.values.compactMap { value in
+            if value.field == "kind.url" {
+                guard let group = pages[value.choice], group.first?.key == value.key else { return nil }
+                return Answer(key: value.key, field: value.field, text: Self.pages(value.choice, group.count))
+            }
+            return rows.first { $0.key == value.key && $0.field == value.field }
+        }
+        return result
     }
 
     func json() throws -> String {
@@ -51,7 +111,7 @@ final class SyncSettingsModel: ObservableObject {
     @Published var error: String?
     @Published var preview: SyncInitialPreview?
     @Published var choices = SyncSettingsChoices()
-    @Published var oversized: [SyncRecordKey] = []
+    @Published var oversized: [OversizedRecord] = []
     @Published var provision: Data?
     @Published var invite: WorkspaceSyncInvite?
     @Published var pairApproval: String?
@@ -69,9 +129,6 @@ final class SyncSettingsModel: ObservableObject {
     @Published var keep: Set<Data> = []
     @Published var recoveryMode = false
     @Published var rootMode: RootMode?
-    @Published var mappingKind = "spaces"
-    @Published var localID = ""
-    @Published var sharedID = ""
 
     enum RootMode: Hashable { case create, phrase, pairing }
     private var auth: LAContext?
@@ -85,7 +142,14 @@ final class SyncSettingsModel: ObservableObject {
             guard let self else { return }
             switch event {
             case .status(let status): self.status = status
-            case .preview(let preview): self.preview = preview
+            case .preview(let preview, let answers):
+                do {
+                    self.choices = try SyncSettingsChoices.restored(preview, answers: answers)
+                    self.preview = preview
+                } catch {
+                    self.preview = nil
+                    self.error = "Could not read the saved answers. Open Review Workspace Merge to try again."
+                }
             case .sponsorApproval(let device), .joinApproval(let device): pairApproval = device
             case .pairingFinished: closePairing()
             case .phraseCreated: revealPhrase()
@@ -143,9 +207,8 @@ final class SyncSettingsModel: ObservableObject {
         pairApproval = nil
     }
 
-    func refreshPreview() {
-        let choices = choices
-        run({ try $0.preview(choices: choices.json()) }) { self.preview = $0 }
+    func refreshPreview(_ next: SyncSettingsChoices) {
+        run({ _ = try $0.preview(choices: next.json(), answers: JSONEncoder().encode(next.answers)) })
     }
 
     func approvePreview() {
@@ -157,10 +220,6 @@ final class SyncSettingsModel: ObservableObject {
 }
 
 struct SyncSettingsPane: View {
-    private struct MappingOption: Identifiable {
-        let id: String
-        let label: String
-    }
 
     @StateObject private var model: SyncSettingsModel
     @State private var origin = "https://ararat-sync.iodine2.net"
@@ -173,7 +232,11 @@ struct SyncSettingsPane: View {
     @State private var restoreConfirmation = false
 
     init(sync: WorkspaceSync) {
-        _model = StateObject(wrappedValue: SyncSettingsModel(sync: sync))
+        self.init(model: SyncSettingsModel(sync: sync))
+    }
+
+    init(model: @autoclosure @escaping () -> SyncSettingsModel) {
+        _model = StateObject(wrappedValue: model())
     }
 
     var body: some View {
@@ -182,8 +245,8 @@ struct SyncSettingsPane: View {
             if model.status.rotating || model.status.replacing || model.status.resumingPairing {}
             else if let preview = model.preview { previewCard(preview) }
             else if let devices = model.recoveryDevices { recoveryCard(devices) }
-            else if model.status.setupAvailable && !model.status.publishing {
-                card("First sync") { Button("Review Workspace Merge") { model.refreshPreview() } }
+            else if model.status.setupAvailable && (!model.status.publishing || model.status.reviewingPublication) {
+                card("First sync") { Button("Review Workspace Merge") { model.run({ try $0.resumePreview() }) } }
             }
             else if let restored = model.status.restoredWriter { restoredCard(restored) }
             else if model.status.active {
@@ -244,21 +307,32 @@ struct SyncSettingsPane: View {
                       systemImage: "exclamationmark.triangle")
             }
             if model.busy { ProgressView().controlSize(.small).accessibilityLabel("Working") }
+            if let folder = model.status.blockedFolder {
+                Button("Show Profile Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            }
             if let error = model.error ?? model.status.error {
-                Text(statusMessage(error)).foregroundStyle(.red).textSelection(.enabled)
+                Text(Self.statusMessage(error)).foregroundStyle(.red).textSelection(.enabled)
+                    .background { SettingsMarker(id: "sync-error", text: Self.statusMessage(error)) }
+            }
+            if let notice = model.status.invitationNotice {
+                Text(notice).foregroundStyle(.red).textSelection(.enabled)
+                    .background { SettingsMarker(id: "sync-invitation-notice", text: notice) }
             }
         }
     }
 
     private var setupCard: some View {
-        card("Set up sync") {
+        card("Set up sync", marker: "sync-setup") {
             if model.rootMode == nil {
-                Button("Create a sync group") {
+                let create = "Create a sync group"
+                Button(create) {
                     model.rootMode = .create
-                    model.run({ try $0.preflight() }) { json in
-                        model.oversized = (try? JSONDecoder().decode([SyncRecordKey].self, from: Data(json.utf8))) ?? []
+                    model.choices = SyncSettingsChoices()
+                    model.run({ try JSONDecoder().decode([OversizedRecord].self, from: Data($0.preflight().utf8)) }) {
+                        model.oversized = $0
                     }
                 }
+                .background { SettingsMarker(id: "sync-create", text: create) }
                 .id("sync-create")
                 Button("Join with a recovery phrase") { model.rootMode = .phrase }
                     .id("sync-join")
@@ -277,7 +351,7 @@ struct SyncSettingsPane: View {
                         Button("Start pairing") {
                             withDeployment { deployment in
                                 let link = pairingLink
-                                let code = pairingCode
+                                let code = Self.pastedCode(pairingCode)
                                 pairingCode = ""
                                 model.run({ try $0.joinPair(deployment: deployment, link: link, code: code) }) {
                                     model.pairing = true
@@ -297,13 +371,15 @@ struct SyncSettingsPane: View {
     }
 
     @ViewBuilder private var createControls: some View {
-        if !model.oversized.isEmpty {
-            Text("Select oversized records to keep on this Mac.")
-            ForEach(model.oversized, id: \.self) { key in
-                Toggle(key.label, isOn: Binding(get: { model.choices.keepLocal.contains(key) }, set: { keep in
-                    if keep { model.choices.keepLocal.insert(key) } else { model.choices.keepLocal.remove(key) }
-                }))
+        ForEach(model.oversized, id: \.key) { record in
+            if model.choices.keepLocal.contains(record.key) {
+                Button("Include \(record.name) Again") { model.choices.keepLocal.remove(record.key) }
+            } else {
+                OversizedNotice(record: record) { model.choices.exclude(record) }
             }
+        }
+        if !model.oversized.isEmpty {
+            Button("Review Later") { model.rootMode = nil }
         }
         Button("Export public provisioning request…") {
             withDeployment { deployment in
@@ -319,7 +395,7 @@ struct SyncSettingsPane: View {
                 }
             }
         }
-        .disabled(!Set(model.oversized).isSubset(of: model.choices.keepLocal))
+        .disabled(model.oversized.contains { !$0.allowed || !model.choices.keepLocal.contains($0.key) })
         if model.provision != nil {
             Button("Import signed operator proof…") {
                 withDeployment { deployment in
@@ -339,73 +415,18 @@ struct SyncSettingsPane: View {
         }
     }
 
+    nonisolated static func pastedCode(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func previewCard(_ preview: SyncInitialPreview) -> some View {
-        let values = ((try? JSONSerialization.jsonObject(with: Data(preview.previewJson.utf8))) as? [String: Any]) ?? [:]
-        let conflicts = values["conflicts"] as? [[String: Any]] ?? []
-        let incoming = (values["added"] as? [Any])?.count ?? 0
-        let matched = (values["matched_spaces"] as? [Any])?.count ?? 0
-        let markers = (values["markers"] as? [Any])?.count ?? 0
-        let local = (values["local_only"] as? [Any])?.count ?? 0
-        let rebound = (values["rebound"] as? [Any])?.count ?? 0
-        let mapping = values["mapping_options"] as? [String: [String: [[String: String]]]] ?? [:]
-        return card("Review first sync") {
-            Text("\(incoming) additions · \(matched) matched spaces · \(rebound) reassigned · \(markers) deletion markers · \(local) local only")
-            if !conflicts.isEmpty { Text("Resolve each conflict, then update the preview.") }
-            ForEach(Array(conflicts.enumerated()), id: \.offset) { _, conflict in
-                if let key = recordKey(conflict["key"]), let field = conflict["field"] as? String {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(key.label) · \(field)").font(.headline)
-                        Text("This Mac: \(String(describing: conflict["local"] ?? ""))")
-                        Text("Shared: \(String(describing: conflict["remote"] ?? ""))")
-                        HStack {
-                            ForEach(["Local", "Remote"] + ((conflict["keep_both"] as? Bool == true) ? ["KeepBoth"] : []) + ["Exclude"], id: \.self) { choice in
-                                Button(conflictTitle(choice)) { model.choices.resolve(key: key, field: field, choice: choice) }
-                                    .tint(selected(key: key, field: field, choice: choice) ? .accentColor : nil)
-                            }
-                        }
-                    }
-                }
+        SyncReviewCard(preview: preview, choices: model.choices, update: model.refreshPreview, later: {
+            model.run({ $0.closePreview() }) {
+                model.preview = nil
+                model.choices = SyncSettingsChoices()
             }
-            ForEach((values["too_large"] as? [Any] ?? []).compactMap(recordKey), id: \.self) { key in
-                Button("Keep \(key.label) on this Mac") { model.choices.keepLocal.insert(key) }
-            }
-            DisclosureGroup("Profile and space mapping") {
-                Picker("Map", selection: $model.mappingKind) {
-                    Text("Spaces").tag("spaces")
-                    Text("Profiles").tag("profiles")
-                    Text("Local directories").tag("directories")
-                }
-                .onChange(of: model.mappingKind) {
-                    model.localID = ""
-                    model.sharedID = ""
-                }
-                if model.mappingKind == "directories" {
-                    mappingPicker("Shared profile", options: options(mapping["shared"]?["profiles"]), selection: $model.localID)
-                    TextField("New local profile directory", text: $model.sharedID)
-                } else {
-                    mappingPicker("On this Mac", options: options(mapping["local"]?[model.mappingKind]), selection: $model.localID)
-                    mappingPicker("Shared", options: options(mapping["shared"]?[model.mappingKind]), selection: $model.sharedID)
-                }
-                Button("Update Mapping") {
-                    switch model.mappingKind {
-                    case "profiles": model.choices.profiles[model.localID] = model.sharedID
-                    case "directories": model.choices.directories[model.localID] = model.sharedID
-                    default: model.choices.spaces[model.localID] = model.sharedID
-                    }
-                    model.refreshPreview()
-                }
-                .disabled(model.localID.isEmpty || model.sharedID.isEmpty)
-            }
-            HStack {
-                Button("Update Preview") { model.refreshPreview() }
-                Button("Review Later") {
-                    model.run({ $0.closePreview() }) { model.preview = nil }
-                }.disabled(model.status.publishing)
-                Button("Enable Sync") { model.approvePreview() }
-                    .disabled(!preview.readiness)
-                    .accessibilityIdentifier("sync-approve-preview")
-            }
-        }
+        }, approve: model.approvePreview)
+        .disabled(model.busy)
     }
 
     private var deviceCard: some View {
@@ -637,8 +658,8 @@ struct SyncSettingsPane: View {
         model.run({ try $0.removalCandidates(lost: lost) }) { model.candidates = $0 }
     }
 
-    private func card<Content: View>(_ heading: String, @ViewBuilder content: () -> Content) -> some View {
-        SettingsGroupCard(heading: heading) {
+    private func card<Content: View>(_ heading: String, marker: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+        SettingsGroupCard(heading: heading, marker: marker) {
             VStack(alignment: .leading, spacing: 10, content: content)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -663,46 +684,11 @@ struct SyncSettingsPane: View {
             .font(.caption)
     }
 
-    private func recordKey(_ value: Any?) -> SyncRecordKey? {
-        guard let value, let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
-        return try? JSONDecoder().decode(SyncRecordKey.self, from: data)
-    }
-
-    private func selected(key: SyncRecordKey, field: String, choice: String) -> Bool {
-        choice == "Exclude" ? model.choices.keepLocal.contains(key)
-            : model.choices.values.contains { $0.key == key && $0.field == field && $0.choice == choice }
-    }
-
-    private func options(_ values: [[String: String]]?) -> [MappingOption] {
-        (values ?? []).compactMap { value in
-            guard let id = value["id"], let label = value["label"] else { return nil }
-            return MappingOption(id: id, label: label)
-        }
-    }
-
-    private func mappingPicker(_ title: String, options: [MappingOption], selection: Binding<String>) -> some View {
-        Picker(title, selection: selection) {
-            Text("Choose…").tag("")
-            ForEach(options) { option in
-                Text(option.label + " · " + String(option.id.prefix(8))).tag(option.id)
-            }
-        }
-    }
-
-    private func conflictTitle(_ choice: String) -> String {
-        switch choice {
-        case "Local": "This Mac"
-        case "Remote": "Shared"
-        case "KeepBoth": "Keep Both"
-        default: "Keep Local Only"
-        }
-    }
-
     private func deviceName(_ id: Data) -> String {
         "Mac " + id.prefix(5).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func statusMessage(_ error: String) -> String {
+    nonisolated static func statusMessage(_ error: String) -> String {
         switch error {
         case "Relay returned HTTP 507": "Relay storage or write quota reached. Edits remain on this Mac."
         case "Relay returned HTTP 429": "The relay is rate limiting sync. Edits are queued for retry."
@@ -710,6 +696,23 @@ struct SyncSettingsPane: View {
             "The relay denied authorization. Edits remain on this Mac."
         case "Signed roster no longer admits this device":
             "The signed roster confirms that this Mac was removed. Its local workspace is retained."
+        case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":
+            "The workspace changed. Choose Review Later, then open Review Workspace Merge and check your answers."
+        case "Invalid schema-1 item membership", "Invalid record reference or membership clock at author's cut":
+            "These tabs or link rules cannot be combined. Review your choices or undo the last change to the workspace, then try again."
+        case "Expected fixed-width lowercase hex":
+            "Ararat could not read a sync record. Update Ararat on both Macs and try again."
+        case "Relay request failed":
+            "Check your internet connection and try syncing again."
+        case "Invalid invitation or eight-digit code":
+            "Enter the eight-digit code shown on the other Mac."
+        case "Pairing authentication failed",
+             "Pairing failed. Check the code, and make sure both Macs have the latest version of Ararat. Then create a new invitation.":
+            "Check the code. Update Ararat on both Macs, create a new invitation and enter its eight-digit code."
+        case "Invalid English recovery phrase", "Recovery requires 24 words":
+            "Check all 24 words of your recovery phrase and enter them in order."
+        case "Local sync clock is ahead of relay time", "Snapshot clock is ahead of relay time":
+            "Check the date and time on both Macs and try syncing again."
         default: error
         }
     }

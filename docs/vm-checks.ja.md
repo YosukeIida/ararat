@@ -215,6 +215,19 @@ WindowServerの名前（`server`）と，Windowメニューでそのウィンド
 
 試験用のVMは，lume 0.10以降で動かす．`vm-unit.sh`は，すべてのクローンを`--audio-device null-output`で起動する．ゲストには音声の出力装置があり，アプリはそこへ再生できるが，音はホストに届かない．lumeの既定の，ホストにつないだ音声装置では，ゲストのChromiumの音声サービスが`OutputController::RecreateStream_Open`で1分以上止まった．このため音のある動画の再生位置が進まず，音声付きのPiPとメディアカードの検査は時間切れになった．`null-output`では，`RecreateStream_Open`の最長は74ミリ秒であった（2026-12-11）．BlackHoleは入れず，ゲストの既定の出力も変えない．
 
+## 再起動後の同期設定
+
+ゲストのコンソールで次のコマンドを実行する．
+
+```sh
+"$HOME/Ararat.app/Contents/MacOS/Ararat" --ararat-check=relaunch-sync
+```
+
+検査用のプロファイルとワークスペースを一時ディレクトリに作り，アプリを終了する．
+2回目の起動では同じデータベースを開き，設定画面の検索から **Settings › Sync** に移る．
+検査は **Set up sync** の見出しを確認する．**Create a sync group** ボタンは有効で，幅と高さがともに正であることを確認する．ボタンは押さない．
+終了コードが0で，出力のJSONの`check`が`relaunch-sync`，`setup`，`create`，`ok`がすべて`true`なら合格とする．
+
 ## プライベートウィンドウの起動
 
 ゲストのコンソールで`--ararat-check=private-window`と`--ararat-screen=private-window`を別々に実行する．

@@ -547,6 +547,38 @@ pub(super) struct References {
     pub(super) retired: BTreeSet<String>,
 }
 
+pub(super) fn validate_initial(
+    rows: &records::Projection,
+    batches: &[Vec<Operation>],
+) -> Result<()> {
+    let clock = Clock {
+        millis: 1,
+        counter: 0,
+        device: [0; 32],
+    };
+    let mut current = rows.clone();
+    for batch in batches {
+        let old = current
+            .iter()
+            .map(|(k, v)| (k, v.as_slice()))
+            .collect::<BTreeMap<_, _>>();
+        let mut resulting = old.clone();
+        let edits = super::initial::publication_operations(batch.clone(), &current, clock)?;
+        for op in &edits {
+            if let Some(body) = &op.body {
+                resulting.insert(&op.key, body);
+            }
+        }
+        References::new(&resulting)?.validate(&edits, &old, clock)?;
+        for op in edits {
+            if let Some(body) = op.body {
+                current.insert(op.key, body);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl References {
     fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
         let mut refs = Self::default();

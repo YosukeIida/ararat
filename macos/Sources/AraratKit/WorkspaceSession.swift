@@ -38,13 +38,18 @@ public final class WorkspaceSession: @unchecked Sendable {
     private var expectedTransfers: [String: (destination: String, token: UInt64)] = [:]
     private var transferSerial: UInt64 = 0
 
-    public init() {}
+    private let userData: URL?
 
-    public func openRegularStore(path: String, enableInitialShortcut: Bool) throws -> WorkspaceStore {
+    public init(userData: URL? = nil) { self.userData = userData }
+
+    public func openRegularStore(path: String, bundleIdentifier: String? = Bundle.main.bundleIdentifier) throws -> WorkspaceStore {
+        if let store { return store }
         let platform = SyncPlatformAdapter(path: path)
+        let enableInitialShortcut = bundleIdentifier != "net.iodine2.ararat.preview"
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: enableInitialShortcut, platform: platform)
+        self.store = store
         syncPlatform = platform
-        workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path)) { [weak self] in
+        workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path), userData: userData) { [weak self] in
             DispatchQueue.main.async {
                 self?.attachedAdapters().forEach { $0.refresh() }
             }

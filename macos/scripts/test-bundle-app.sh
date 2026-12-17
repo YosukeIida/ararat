@@ -358,7 +358,8 @@ mkdir -p "$repo/source/out/Ararat"
 cp -R "$engine" "$repo/source/out/Ararat/Chromium.app"
 ln -s "$scratch/source/chrome" "$repo/source/chrome"
 if ARARAT_ED_PUBLIC_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
-  ARARAT_SPARKLE_VM=1 ARARAT_SIGNING_IDENTITY="$hash" /bin/bash "$repo/macos/scripts/release.sh" \
+  ARARAT_SPARKLE_VM=1 ARARAT_SIGNING_IDENTITY="$hash" \
+  ARARAT_NOTARY_KEY="$scratch/log" ARARAT_NOTARY_KEY_ID=id ARARAT_NOTARY_ISSUER=issuer /bin/bash "$repo/macos/scripts/release.sh" \
   v1.2.3-preview.1 --dry-run --engine "$repo/source/out/Ararat/Chromium.app" > "$scratch/log" 2>&1; then
   echo "Release accepted the VM update executable" >&2
   exit 1

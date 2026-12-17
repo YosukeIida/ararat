@@ -402,8 +402,7 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
     let session = WorkspaceSession()
-    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path,
-                                             enableInitialShortcut: false)
+    let store = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path)
     let model = settingsTestModel()
     let controller = SettingsWindowController(model: model)
     controller.setWorkspaceSync(try #require(session.workspaceSync))
@@ -415,9 +414,49 @@ func syncPaneOpensFromSearchWithSyncDisabledInARegularWorkspace() async throws {
     #expect(model.page == .sync)
     try await waitUntil {
         probe.layout()
+        guard let create = probe.profileMarker("sync-create") else { return false }
         return probe.marker("sync-settings") != nil
+            && probe.profileMarker("sync-setup-heading")?.text == "Set up sync"
+            && create.text == "Create a sync group" && create.enabled && !create.frame.isEmpty
     }
     #expect(!store.syncActive())
+}
+
+@Test @MainActor
+func syncPaneShowsTheErrorAndTheInvitationNoticeTogether() async throws {
+    _ = NSApplication.shared
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = WorkspaceSession()
+    _ = try session.openRegularStore(path: root.appendingPathComponent("workspace.sqlite").path)
+    let model = SyncSettingsModel(sync: try #require(session.workspaceSync))
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: .titled, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil }
+    func marker(_ id: String, in view: NSView) -> SettingsMarkerView? {
+        if let view = view as? SettingsMarkerView, view.identifier?.rawValue == id { return view }
+        return view.subviews.lazy.compactMap { marker(id, in: $0) }.first
+    }
+    func shown(_ id: String) -> String? {
+        host.layoutSubtreeIfNeeded()
+        return marker(id, in: host)?.text
+    }
+    try await waitUntil { marker("sync-settings", in: host) != nil }
+    _ = await withCheckedContinuation { done in model.sync.perform({ _ in }) { done.resume(returning: $0) } }
+    #expect(shown("sync-error") == nil && shown("sync-invitation-notice") == nil)
+    var status = WorkspaceSyncStatus()
+    status.error = "Pairing failed."
+    status.invitationNotice = "The pairing invitation expired."
+    model.status = status
+    try await waitUntil { shown("sync-invitation-notice") == "The pairing invitation expired." }
+    #expect(shown("sync-error") == "Pairing failed.")
+    status.error = nil
+    model.status = status
+    try await waitUntil { shown("sync-error") == nil }
+    #expect(shown("sync-invitation-notice") == "The pairing invitation expired.")
 }
 
 @Test @MainActor
