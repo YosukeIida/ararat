@@ -24,6 +24,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
 const SCHEMA_VERSION: i64 = 8;
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
@@ -481,4 +482,17 @@ pub(crate) fn write_ops(tx: &rusqlite::Transaction<'_>, ops: &[Op], journaled: b
         }
     }
     Ok(())
+}
+
+#[test]
+fn local_writes_need_neither_readable_items_nor_sync_tables() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute("INSERT INTO records VALUES ('item', 'broken', 'invalid')", []).unwrap();
+    let purge = Op::Put(Record::HistoryPurge {
+        id: "one".into(), profile: Profile::Default, item: "tab".into(), changed_at: 1,
+    });
+    write_batch(&mut db, &[purge], 0, None, false).unwrap();
+    write_batch(&mut db, &[Op::Delete(Kind::HistoryPurge, "one".into())], 0, None, false).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
 }

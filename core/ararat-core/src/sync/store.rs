@@ -387,26 +387,46 @@ pub(crate) fn import_conflict(
     Ok((!large.is_empty()).then_some(storage::ImportConflict::Items(large)))
 }
 
+fn local_only(op: &Op) -> bool {
+    let kind = match op {
+        Op::Put(record) => record.kind(),
+        Op::Delete(kind, _) => *kind,
+    };
+    match kind {
+        Kind::Window | Kind::LastClosedWindow | Kind::LittleWindow | Kind::LittleWindowDevice
+        | Kind::DownloadDevice | Kind::FolderState | Kind::SectionState | Kind::HistoryPurge
+        | Kind::HistoryProfile | Kind::WebStoreExtensions | Kind::ProfileDeletion => true,
+        Kind::ProfileBinding | Kind::RetiredProfile | Kind::KeyBinding | Kind::Space
+        | Kind::Item | Kind::ArchiveAfter | Kind::LastSelected | Kind::Settings
+        | Kind::RoutingRule | Kind::RoutingDefault | Kind::ProfileName => false,
+    }
+}
+
 pub(crate) fn write(
     tx: &Transaction<'_>,
     ops: &[Op],
     storage: Option<&dyn PinStorage>,
 ) -> Result<()> {
+    let local = ops.iter().all(local_only);
+    if local && !tx.query_row("SELECT EXISTS(SELECT 1 FROM uncaptured_edits)", [], |r| r.get::<_, bool>(0))? {
+        return storage::write_ops(tx, ops, true);
+    }
     if Scope::read(tx)?.is_none() {
         return initial_publish::write_local(tx, ops, storage);
     }
     if is_fenced(tx)? {
         return storage::write_ops(tx, ops, true);
     }
-    let Some(platform) = storage else {
-        return storage::write_ops(tx, ops, true);
-    };
-    let Ok(pins) = Pins::check(tx, storage) else {
-        tx.execute_batch("DROP TABLE IF EXISTS temp.sync_checked")?;
+    let (Some(platform), Ok(pins)) = (storage, Pins::check(tx, storage)) else {
+        tx.execute_batch("DROP TABLE IF EXISTS temp.sync_checked;
+                          INSERT OR IGNORE INTO uncaptured_edits VALUES (1)")?;
         return storage::write_ops(tx, ops, true);
     };
     let recovered = recover_edits(tx, None)?;
-    if capture(tx, ops, platform)? || recovered {
+    if local {
+        storage::write_ops(tx, ops, true)?;
+    }
+    if (!local && capture(tx, ops, platform)?) || recovered {
         pins.write(tx, platform)?;
     }
     Ok(())
@@ -436,6 +456,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
     )? == 0 {
         return Ok(false);
     }
+    tx.execute("DELETE FROM uncaptured_edits", [])?;
     let local = storage::load(tx)?;
     let state = load_state(tx)?;
     let mut excluded = initial_publish::local_keys(tx)?;

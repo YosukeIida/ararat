@@ -1003,14 +1003,14 @@ impl WorkspaceStore {
         HistoryAdmission { stamp, purges }
     }
 
-    pub fn acknowledge_history_purge(&self, id: String) -> Result<(), CoreError> {
+    pub fn acknowledge_history_purges(&self, ids: Vec<String>) -> Result<(), CoreError> {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
-        if !workspace.history_purges.contains_key(&id) { return Ok(()); }
-        let op = ararat_core::model::Op::Delete(ararat_core::model::Kind::HistoryPurge, id);
-        self.store.write(vec![op.clone()]);
-        self.store.flush()?;
-        workspace.apply(&op);
+        let ops: Vec<_> = ids.into_iter().filter(|id| workspace.history_purges.contains_key(id))
+            .map(|id| ararat_core::model::Op::Delete(ararat_core::model::Kind::HistoryPurge, id)).collect();
+        if ops.is_empty() { return Ok(()); }
+        self.store.write_confirmed(ops.clone())?;
+        for op in &ops { workspace.apply(op); }
         Ok(())
     }
 
@@ -3030,7 +3030,7 @@ mod tests {
         assert!(store.history_admission(item.clone()).stamp > first.changed_at);
         store.archive_item("one".into(), item.clone()).unwrap();
         assert_eq!(store.pending_history_purges().unwrap().len(), 2);
-        store.acknowledge_history_purge(first.id.clone()).unwrap();
+        store.acknowledge_history_purges(vec![first.id.clone(), first.id.clone()]).unwrap();
         let remaining = store.pending_history_purges().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].item, item);
