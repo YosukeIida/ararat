@@ -1,0 +1,253 @@
+import AppKit
+import CryptoKit
+import SwiftUI
+import Foundation
+import Testing
+@testable import AraratKit
+@testable import AraratUI
+
+private final class StatusStore: WorkspaceStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = true
+    var initial = false
+    override func syncInitialLease() throws -> Data? {
+        initial ? Data(repeating: 7, count: 16) : try super.syncInitialLease()
+    }
+    private var delay = false
+    let reading = DispatchSemaphore(value: 0)
+    let finish = DispatchSemaphore(value: 0)
+
+    func turnOff() { lock.withLock { enabled = false } }
+    func delayRead() { lock.withLock { delay = true } }
+    override func syncActive() -> Bool { lock.withLock { enabled } && super.syncActive() }
+
+    override func syncPending() throws -> SyncPending {
+        let pending = try super.syncPending()
+        if lock.withLock({ delay }) {
+            reading.signal()
+            _ = finish.wait(timeout: .now() + 4)
+        }
+        return pending
+    }
+}
+
+private struct FixtureCredentials: SyncCredentialSlot {
+    let store: StatusStore
+    let data: Data
+    var marker: SyncCredentialItem?
+
+    init(store: StatusStore) throws {
+        self.store = store
+        let seed = Data(repeating: 45, count: 32)
+        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation
+        let content = [Int](repeating: 44, count: 32)
+        let values: [String: Any] = [
+            "origin": "https://relay.test", "group": [Int](repeating: 42, count: 16),
+            "generation": [Int](repeating: 43, count: 16), "genesis": Array(key), "operator": Array(key),
+            "signing": Array(seed), "sealing": content, "content": content, "recovery": content, "epoch": 1
+        ]
+        let credentials = try JSONSerialization.data(withJSONObject: values)
+        data = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: credentials, backup: "", creator: false))
+    }
+
+    func contains(_ item: SyncCredentialItem) -> Bool { marker == item || item == .group && store.syncActive() }
+    func read(_ item: SyncCredentialItem) throws -> Data? { item == .group && contains(item) ? data : nil }
+    func save(_ data: Data, as item: SyncCredentialItem) throws { Issue.record("Unexpected credential write") }
+    func remove(_ item: SyncCredentialItem) throws { Issue.record("Unexpected credential removal") }
+}
+
+@Test @MainActor
+func syncStatusDuringReceive() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite").path
+    let platform = MemorySlot(path)
+    let entered = DispatchSemaphore(value: 0)
+    let resume = DispatchSemaphore(value: 0)
+    platform.onRequest = {
+        entered.signal()
+        _ = resume.wait(timeout: .now() + 12)
+    }
+    defer { resume.signal() }
+    let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+    let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: try FixtureCredentials(store: store), installed: {})
+    let before = SyncSettingsModel(sync: sync)
+    #expect(before.status.connectionStatus == "Checking…")
+    var notices: [String] = []
+    let observation = before.$status.sink { notices.append($0.connectionStatus) }
+    defer { observation.cancel() }
+    before.attach()
+    sync.perform({ $0.retry() }) { _ in }
+    let wait: @Sendable () -> Bool = { entered.wait(timeout: .now() + 2) == .success }
+    let started = await Task.detached { wait() }.value
+    try #require(started, "Transport did not start: \(before.status.error ?? "no error")")
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(before.status.active)
+    #expect(before.status.connectionStatus != "Receiving edits…")
+    let during = SyncSettingsModel(sync: sync)
+    during.attach()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(during.status.active)
+    #expect(during.status.connectionStatus != "Sync is off")
+    try await Task.sleep(for: .seconds(3))
+    #expect(before.status.connectionStatus == "Receiving edits…")
+    #expect(during.status.connectionStatus == "Receiving edits…")
+    #expect(notices.contains("Receiving edits…"))
+
+    before.detach()
+    _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
+    sync.workspaceChanged()
+    try await Task.sleep(for: .milliseconds(250))
+    let pending = try store.syncPending()
+    #expect(pending.queued > 0)
+    #expect(during.status.connectionStatus == "Waiting to send")
+    #expect(during.status.pending?.queued == pending.queued)
+    let ending = SyncSettingsModel(sync: sync)
+    ending.attach()
+    resume.signal()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(ending.status.error != nil)
+    #expect(during.status.error != nil)
+    #expect(before.status.error == nil)
+    ending.detach()
+    store.delayRead()
+    sync.workspaceChanged()
+    let reading: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 1) == .success }
+    let waiting = await Task.detached { reading() }.value
+    #expect(waiting)
+    #expect(during.status.pending == nil)
+    store.turnOff()
+    await withCheckedContinuation { done in
+        sync.perform({ $0.retry() }) { _ in done.resume() }
+    }
+    #expect(during.status.connectionStatus == "Sync is off")
+    store.finish.signal()
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(!during.status.active && during.status.pending == nil)
+    during.detach()
+
+    let session = WorkspaceSession()
+    _ = try session.openRegularStore(path: root.appendingPathComponent("disabled.sqlite").path)
+    let disabled = SyncSettingsModel(sync: try #require(session.workspaceSync))
+    #expect(disabled.status.connectionStatus == "Checking…")
+    disabled.attach()
+    try await waitUntil { disabled.status.connectionStatus == "Sync is off" }
+    #expect(!disabled.status.active && disabled.status.pending == nil)
+    disabled.detach()
+}
+
+@Test @MainActor
+func syncStatusShortReceiveKeepsFocusAndQueuesTheClick() async throws {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let platform = MemorySlot(path)
+    let resume = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    platform.onRequest = {
+        entered.signal()
+        _ = resume.wait(timeout: .now() + 5)
+    }
+    defer { resume.signal() }
+    let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+    let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: try FixtureCredentials(store: store), installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.recoveryDevices = []
+    model.candidates = []
+    model.reviewCut = true
+    let id = Data(repeating: 1, count: 32)
+    model.lost = [id]
+    model.recoveryStreams = [SyncRecoveryStream(device: id, head: 10, keepThrough: 7)]
+    let host = NSHostingView(rootView: SyncSettingsPane(model: model))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: .titled, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; model.detach() }
+    func field(_ view: NSView) -> NSTextField? {
+        if let text = view as? NSTextField, text.isEditable { return text }
+        return view.subviews.lazy.compactMap { field($0) }.first
+    }
+    host.layoutSubtreeIfNeeded()
+    model.attach()
+    let text = try #require(field(host))
+    try #require(window.makeFirstResponder(text))
+    let editor = try #require(text.currentEditor())
+    sync.perform({ $0.retry() }) { _ in }
+    let started: @Sendable () -> Bool = { entered.wait(timeout: .now() + 2) == .success }
+    let waiting = await Task.detached { started() }.value
+    try #require(waiting)
+    try await Task.sleep(for: .milliseconds(120))
+    host.layoutSubtreeIfNeeded()
+    #expect(text.isEnabled && text.currentEditor() === editor)
+    var clicks = 0
+    model.run({ _ in 1 }) { clicks += $0 }
+    #expect(model.busy && clicks == 0)
+    resume.signal()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!model.busy && clicks == 1)
+}
+
+@Test @MainActor
+func syncStatusLeftoverMarksPermitSetupOrReview() async throws {
+    for item in SyncCredentialItem.allCases {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let platform = MemorySlot(path)
+        let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+        let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
+        store.turnOff()
+        var credentials = try FixtureCredentials(store: store)
+        credentials.marker = item
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: credentials, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        await withCheckedContinuation { done in
+            sync.perform({ $0.retry() }) { _ in done.resume() }
+        }
+        #expect(model.status.connectionStatus != "Checking…")
+        if item == .group {
+            #expect(model.status.setupAvailable)
+        } else {
+            #expect(model.status.connectionStatus == "Sync is off")
+            #expect(!model.status.rotating && !model.status.replacing && !model.status.resumingPairing)
+        }
+        model.detach()
+    }
+}
+
+@Test @MainActor
+func syncStatusFirstPublicationAndPreview() async throws {
+    for publishing in [true, false] {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let platform = MemorySlot(path)
+        let entered = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        platform.onRequest = {
+            entered.signal()
+            _ = resume.wait(timeout: .now() + 8)
+        }
+        defer { resume.signal() }
+        let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+        let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
+        store.initial = publishing
+        let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: try FixtureCredentials(store: store), installed: {})
+        var finished = false
+        sync.perform({ sync in
+            if publishing { sync.retry() } else { try sync.resumePreview() }
+        }) { _ in finished = true }
+        let started: @Sendable () -> Bool = { entered.wait(timeout: .now() + 2) == .success }
+        let waiting = await Task.detached { started() }.value
+        try #require(waiting)
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        try await Task.sleep(for: .milliseconds(3200))
+        #expect(model.status.connectionStatus == (publishing ? "First sync" : "Receiving edits…"))
+        resume.signal()
+        try await waitUntil { finished }
+        #expect(model.status.connectionStatus != "Receiving edits…")
+        model.detach()
+    }
+}
