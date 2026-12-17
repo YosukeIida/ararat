@@ -139,6 +139,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public fileprivate(set) var canSetUp = false
     public var lastVerified: Date?
     public var pending: SyncPending?
+    fileprivate var showsPending: Bool { active && !setupAvailable && !publishing }
     public var deployment: SyncDeployment?
     public var devices: [SyncDeviceStatus] = []
     public var firstVerified: [Data: Date] = [:]
@@ -461,7 +462,12 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     @MainActor private func display(_ event: WorkspaceSyncEvent) {
-        if case .status(let next) = event {
+        if case .status(var next) = event {
+            if !next.showsPending {
+                next.pending = nil
+            } else if displayed.showsPending {
+                next.pending = displayed.pending
+            }
             pendingRead?.cancel()
             pendingRead = nil
             displayed = next
@@ -472,8 +478,10 @@ public final class WorkspaceSync: @unchecked Sendable {
                     self.notify(.status(self.displayed))
                 }
             }
+            notify(.status(displayed))
+        } else {
+            notify(event)
         }
-        notify(event)
     }
 
     @MainActor private func notify(_ event: WorkspaceSyncEvent) {
@@ -496,7 +504,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func workspaceChanged() {
         DispatchQueue.main.async {
-            guard self.displayed.active else { return }
+            guard self.displayed.showsPending else { return }
             if self.displayed.pending?.queued == 0 { self.displayed.pending = nil }
             self.notify(.status(self.displayed))
             self.refreshDisplayedPending()
@@ -504,7 +512,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     @MainActor private func refreshDisplayedPending() {
-        guard displayed.active, !observers.isEmpty else { return }
+        guard displayed.showsPending, !observers.isEmpty else { return }
         pendingChanged = true
         guard pendingRead == nil else { return }
         pendingRead = Task {
@@ -811,6 +819,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         case .installed:
             self.lease = nil
             status.publishing = false
+            status.setupAvailable = false
             status.active = true
             status.pending = try store.syncPending()
             status.progress = try store.syncWriterProgress()
@@ -1230,7 +1239,9 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func cancelPairing() throws {
-        if slot.hasSaved(.pairing) { try slot.remove(.pairing) }
+        let saved = slot.hasSaved(.pairing)
+        if saved { try slot.remove(.pairing) }
+        if saved || status.resumingPairing || pair != nil { status.error = nil }
         stopPairing()
     }
 
