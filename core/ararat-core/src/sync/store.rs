@@ -60,6 +60,11 @@ CREATE TABLE IF NOT EXISTS sync_fence (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
     reason TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_removed (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1)
+);
+CREATE TRIGGER IF NOT EXISTS sync_clear_removal AFTER DELETE ON sync_fence
+BEGIN DELETE FROM sync_removed; END;
 CREATE TABLE IF NOT EXISTS sync_time (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
     sample BLOB NOT NULL
@@ -264,6 +269,66 @@ fn sample(db: &Connection) -> Result<Option<Sample>> {
         .query_row("SELECT sample FROM sync_time", [], |r| r.get(0))
         .optional()?;
     Ok(raw.as_deref().map(serde_json::from_slice).transpose()?)
+}
+
+pub(crate) fn import_conflict(
+    tx: &Transaction<'_>,
+    ops: &[Op],
+    platform: Option<&dyn PinStorage>,
+    changes_space: bool,
+    now: u64,
+) -> Result<Option<storage::ImportConflict>> {
+    let syncing: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_initial_publish) OR
+         (EXISTS(SELECT 1 FROM sync_configuration) AND NOT EXISTS(SELECT 1 FROM sync_removed))",
+        [], |row| row.get(0),
+    )?;
+    if !syncing {
+        return Ok(None);
+    }
+    if changes_space {
+        return Ok(Some(storage::ImportConflict::Space));
+    }
+    let before = storage::load(tx)?;
+    let mut after = before.clone();
+    for op in ops {
+        after.apply(op);
+    }
+    let state = load_state(tx)?;
+    let (edits, _) = capture_edits(tx, ops, platform, &before, &mut after, &state)?;
+    let moved = |key: &Key| {
+        key.kind == "item" && before.items.get(&key.id).is_some_and(|old| {
+            after.items.get(&key.id).is_some_and(|new| old.profile_id != new.profile_id)
+        })
+    };
+    let clock = match Scope::read(tx)? {
+        Some(scope) => load_clock(tx)?.advance(Some(state.high_water()), now, scope.device)?,
+        None => Clock { millis: now, ..Default::default() },
+    };
+    let envelope = Log { base: [0; 32], dependencies: state.heads(), clock, operations: Vec::new() };
+    let overhead = wire::encode(&envelope.value()).len();
+    let mut large = Vec::new();
+    for unit in batches::units(&edits, &before)? {
+        let Some(root) = unit.iter().map(|&i| &edits[i].key)
+            .find(|key| moved(key)) else { continue };
+        let mut bytes = 0;
+        for &i in &unit {
+            let edit = &edits[i];
+            let verb = if edit.after.is_none() {
+                Verb::Delete
+            } else if edit.before.is_none() && records::entity(&edit.key.kind) {
+                Verb::Create
+            } else {
+                Verb::Put
+            };
+            let op = edit.operation(verb, clock, edit.before.as_deref())?;
+            bytes += wire::encode(&op.value()).len();
+        }
+        if !batches::fits(overhead, bytes, unit.len()) {
+            large.push(root.id.clone());
+        }
+    }
+    Ok((!large.is_empty()).then_some(storage::ImportConflict::Items(large)))
 }
 
 pub(crate) fn write(
@@ -491,11 +556,25 @@ fn record_journal_position(tx: &Transaction<'_>) -> Result<()> {
 }
 
 fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Result<bool> {
-    let reading = platform.clock();
-    let corrected = sample(tx)?.and_then(|sample| sample.now(reading.as_ref()?));
     let before = storage::load(tx)?;
     storage::write_ops(tx, ops, true)?;
     let mut after = storage::load(tx)?;
+    let state = load_state(tx)?;
+    let (edits, corrections) = capture_edits(tx, ops, Some(platform), &before, &mut after, &state)?;
+    storage::write_ops(tx, &corrections, false)?;
+    enqueue(tx, &edits)
+}
+
+fn capture_edits(
+    tx: &Transaction<'_>,
+    ops: &[Op],
+    platform: Option<&dyn PinStorage>,
+    before: &Workspace,
+    after: &mut Workspace,
+    state: &State,
+) -> Result<(Vec<Edit>, Vec<Op>)> {
+    let reading = platform.and_then(PinStorage::clock);
+    let corrected = sample(tx)?.and_then(|sample| sample.now(reading.as_ref()?));
     let pinned = |workspace: &Workspace, id: &str| {
         workspace.space_of(id).is_some_and(|space| {
             workspace
@@ -511,7 +590,7 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
                 if let ItemKind::Tab { url, .. } = &item.kind
                     && (before.items.get(&item.id).is_some_and(
                         |old| matches!(&old.kind, ItemKind::Tab { url: old, .. } if old != url),
-                    ) || pinned(&after, &item.id) && !pinned(&before, &item.id)) =>
+                    ) || pinned(after, &item.id) && !pinned(before, &item.id)) =>
             {
                 Some(item.id.clone())
             }
@@ -535,7 +614,6 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
     for op in &corrections {
         after.apply(op);
     }
-    storage::write_ops(tx, &corrections, false)?;
     let mut reopened = BTreeMap::new();
     let prior_pending = scan_pending(tx, |edit| {
         let key = &edit.key;
@@ -561,7 +639,7 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         Ok(())
     })?;
     let local = initial_publish::local_keys(tx)?;
-    let mut before = super::initial::project_archive(&before, None, &BTreeSet::new())?;
+    let mut before = super::initial::project_archive(before, None, &BTreeSet::new())?;
     for (key, membership) in reopened {
         if let Some(raw) = before.get_mut(&key)
             && let Some(Body::Item(mut item)) = records::parse(&key, raw)?
@@ -571,10 +649,9 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
             *raw = serde_json::to_vec(&item)?;
         }
     }
-    let mut after = super::initial::project_archive(&after, Some(&before), &BTreeSet::new())?;
+    let mut after = super::initial::project_archive(after, Some(&before), &BTreeSet::new())?;
     before.retain(|key, _| !local.contains(key));
     after.retain(|key, _| !local.contains(key));
-    let state = load_state(tx)?;
     let winning = state.winners();
     let mut changed = BTreeSet::new();
     changed.extend(
@@ -599,7 +676,7 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         }
     }
     if changed.is_empty() {
-        return Ok(false);
+        return Ok((Vec::new(), corrections));
     }
     for key in after.keys().filter(|key| key.kind == "profile_name") {
         if !winning.contains_key(key) && !prior_pending.contains(key) {
@@ -637,7 +714,7 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         }
         edits.push(edit);
     }
-    enqueue(tx, &edits)
+    Ok((edits, corrections))
 }
 
 fn enqueue(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
@@ -1063,9 +1140,14 @@ impl Store {
         let roster = roster.clone();
         self.sync_transaction(move |tx| {
             let scope = Scope::read(tx)?.ok_or_else(|| invalid("Sync is disabled"))?;
-            let pins = Pins::check(tx, Some(platform.as_ref()))?;
+            let independent = platform.read()?;
+            let mirror = Pins::mirror(tx)?;
+            let restored = independent != mirror;
+            let raw = independent.as_deref().or(mirror.as_deref())
+                .ok_or_else(|| invalid("Workspace has no matching independent writer anchor"))?;
+            let pins = Pins::decode(raw)?;
             let latest = roster.tip();
-            if roster.group != scope.group
+            if pins.group != scope.group || roster.group != scope.group
                 || roster.generation != scope.generation
                 || roster.revisions[0].hash != scope.genesis
                 || roster.revision(pins.roster_revision)?.hash != pins.roster_hash
@@ -1075,9 +1157,15 @@ impl Store {
                 return Err(invalid("Bootstrap does not extend the pinned roster"));
             }
             if latest.members.contains_key(&pins.device) {
+                if restored {
+                    return Err(invalid("Independent sync pins fence this incarnation"));
+                }
                 return Ok(false);
             }
-            if !is_fenced(tx)? {
+            tx.execute("INSERT OR IGNORE INTO sync_removed VALUES (1)", [])?;
+            if restored {
+                tx.execute("INSERT OR IGNORE INTO sync_fence VALUES (1, 'Restored local workspace')", [])?;
+            } else if !is_fenced(tx)? {
                 fence(
                     tx,
                     pins,

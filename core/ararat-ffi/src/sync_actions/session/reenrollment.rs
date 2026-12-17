@@ -54,7 +54,7 @@ pub fn prepare_sync_replacement(
     credentials: Vec<u8>,
     platform: Arc<dyn SyncPlatform>,
 ) -> Result<SyncReplacementReview, CoreError> {
-    let group = restore_sync_group(credentials, platform)?;
+    let group = restore_group(credentials, platform, Some(&workspace))?;
     let old = workspace.store.sync_check_restored_group(&group.epoch)?;
     if group.device.keys.candidate()?.id != old {
         return Err(invalid("The restored writer's signing key is unavailable."));

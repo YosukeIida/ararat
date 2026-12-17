@@ -63,9 +63,15 @@ impl From<std::io::Error> for StoreError {
 
 type SyncJob = Box<dyn FnOnce(Result<&mut Connection, StoreError>) + Send>;
 
+pub enum ImportConflict {
+    Space,
+    Items(Vec<String>),
+}
+
 enum Msg {
     Sync(SyncJob),
     Write(Vec<Op>),
+    Import(Vec<Op>, bool, bool, u64, Sender<Result<Option<ImportConflict>, StoreError>>),
     Flush(Vec<Op>, Sender<Result<(), StoreError>>),
     DeleteProfile { target: String, step: ProfileDeletionStep, reply: Sender<Result<Vec<Op>, StoreError>> },
 }
@@ -192,6 +198,13 @@ impl Store {
         done.recv().expect("storage writer stopped")
     }
 
+    pub fn write_import(&self, ops: Vec<Op>, changes_space: bool, loaded: bool, now: u64) -> Result<Option<ImportConflict>, StoreError> {
+        if self.is_private() { return Err(StoreError("Import requires a regular workspace.".into())); }
+        let (ack, done) = mpsc::channel();
+        self.send(Msg::Import(ops, changes_space, loaded, now, ack));
+        done.recv().expect("storage writer stopped")
+    }
+
     pub fn delete_profile(&self, target: String, step: ProfileDeletionStep) -> Result<Vec<Op>, StoreError> {
         if self.tx.is_none() { return Err(StoreError("Cannot delete profiles in a private workspace.".into())); }
         let (ack, done) = mpsc::channel();
@@ -301,6 +314,21 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
             Ok(Msg::Sync(job)) => {
                 let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).map(|_| &mut conn);
                 job(result);
+                pending.is_empty()
+            }
+            Ok(Msg::Import(ops, changes_space, loaded, now, ack)) => {
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).and_then(|_| {
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    check_deletion_revision(&tx, deletion_revision)?;
+                    let conflict = crate::sync::store::import_conflict(&tx, &ops, pins, changes_space, now)?;
+                    if conflict.is_none() && !loaded {
+                        crate::sync::store::write(&tx, &ops, pins)?;
+                        tx.commit()?;
+                    }
+                    Ok(conflict)
+                });
+                *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
+                let _ = ack.send(result);
                 pending.is_empty()
             }
             Ok(Msg::DeleteProfile { target, step, reply }) => {

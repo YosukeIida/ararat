@@ -383,12 +383,10 @@ impl WorkspaceStore {
         ops.retain(|op| !matches!(op, Op::Put(Record::ProfileName { directory, .. }) if imported.profile_names.contains_key(directory)));
         let rebound = import::bind_imported_items(&next, &mut imported);
         let live = self.live.lock().unwrap();
-        if imported.items.values().chain(rebound.iter().filter_map(|op| match op {
+        let changes_loaded_tab = imported.items.values().chain(rebound.iter().filter_map(|op| match op {
             Op::Put(Record::Item(item)) => Some(item), _ => None,
         })).any(|item| live.live_tab(&item.id).is_some() && workspace.items.get(&item.id)
-            .is_some_and(|before| before.profile_id != item.profile_id)) {
-            return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
-        }
+            .is_some_and(|before| before.profile_id != item.profile_id));
         for item in imported.items.values_mut().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
             imported.last_selected.entry(item.id.clone()).or_insert(now);
             if let Some(current) = workspace.items.get(&item.id).filter(|current| current.lifecycle == Lifecycle::Open)
@@ -410,9 +408,62 @@ impl WorkspaceStore {
             ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
         }
         for op in &ops { next.apply(op); }
-        self.store.write_confirmed(ops)?;
+        let mut changed = imported.spaces.iter().filter_map(|space| {
+            let old = workspace.spaces.iter().find(|old| old.id == space.id)?;
+            (next.logical_profile_id(old.profile.directory()) != next.logical_profile_id(space.profile.directory()))
+                .then_some(&old.title)
+        });
+        let first = changed.next();
+        let moves_item = imported.items.values().any(|item| workspace.items.get(&item.id)
+            .is_some_and(|old| old.profile_id != item.profile_id));
+        if first.is_some() || moves_item {
+            use ararat_core::storage::ImportConflict;
+            if let Some(conflict) = self.store.write_import(ops, first.is_some(), changes_loaded_tab, now)? {
+                let (reason, action) = match conflict {
+                    ImportConflict::Space => {
+                        let first = first.unwrap();
+                        let spaces = match changed.count() {
+                            0 => first.clone(),
+                            1 => format!("{first} and 1 other space"),
+                            n => format!("{first} and {n} other spaces"),
+                        };
+                        (format!("change the profile of {spaces}, and that isn't possible"), "change the profile back")
+                    }
+                    ImportConflict::Items(ids) => {
+                        let item = &next.items[&ids[0]];
+                        let (label, subject, action) = match item.kind {
+                            ItemKind::Split { .. } => {
+                                let panes = next.children(&item.id).iter().map(|pane| pane.display_title()).collect::<Vec<_>>().join(", ");
+                                (format!("the split view {panes}"), "it", "move the split view back")
+                            }
+                            ItemKind::Folder if item.display_title().trim().is_empty() => ("a folder".into(), "it", "move the folder back"),
+                            ItemKind::Folder => (format!("the folder {}", item.display_title()), item.display_title(), "move the folder back"),
+                            _ => (format!("the tab {}", item.display_title()), "it", "move the tab back"),
+                        };
+                        match ids.len() - 1 {
+                            0 => (format!("move {label} to another profile, and {subject} is too large to move"), action),
+                            n => {
+                                let others = if n == 1 { "item" } else { "items" };
+                                (format!("move {label} and {n} other {others} to another profile, and they are too large to move"), "move them back")
+                            }
+                        }
+                    }
+                };
+                return Ok(ImportResult {
+                    workspace_refusal: Some(format!("Workspace was not imported. It would {reason} while sync is on. If you already imported it on another Mac, you don't need to import it here. Otherwise, {action} in Arc and import again.")),
+                    snapshot: snapshot(workspace.clone(), &window_id),
+                    report: import::ImportReport::default().into(),
+                    favicon_profiles: Vec::new(),
+                });
+            }
+        } else if !changes_loaded_tab {
+            self.store.write_confirmed(ops)?;
+        }
+        if changes_loaded_tab {
+            return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
+        }
         *workspace = next;
-        Ok(ImportResult { snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
+        Ok(ImportResult { workspace_refusal: None, snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
     }
 
     pub fn arc_favicon_backfill(&self, sidebar: String) -> Result<Vec<ArcFaviconProfile>, CoreError> {
@@ -2124,6 +2175,7 @@ impl From<import::ImportReport> for ImportReport {
 
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct ImportResult {
+    pub workspace_refusal: Option<String>,
     pub snapshot: WorkspaceSnapshot,
     pub report: ImportReport,
     pub favicon_profiles: Vec<ArcFaviconProfile>,
@@ -2493,7 +2545,7 @@ impl From<ararat_core::live::ApplyOutcome> for LiveApplyOutcome {
 pub fn import_arc_sidebar(json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
     let (ws, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
     let favicon_profiles = arc_favicon_profiles(&ws, ws.profile_names.keys().map(String::as_str));
-    Ok(ImportResult { snapshot: snapshot(ws, ""), report: report.into(), favicon_profiles })
+    Ok(ImportResult { workspace_refusal: None, snapshot: snapshot(ws, ""), report: report.into(), favicon_profiles })
 }
 
 // Arc's StorableLinkRouting.json on its own, for the pane and tests; the sibling import
