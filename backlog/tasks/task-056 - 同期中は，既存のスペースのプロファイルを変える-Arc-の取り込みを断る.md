@@ -4,7 +4,7 @@ title: 同期中は，既存のスペースのプロファイルを変える Arc
 status: In Progress
 assignee: []
 created_date: '2026-12-16T21:33:17Z'
-updated_date: '2026-12-16T23:16:27Z'
+updated_date: '2026-12-17T00:30:07Z'
 labels: []
 dependencies:
   - TASK-042
@@ -40,4 +40,6 @@ t1t4 が実装を始めた（importrule-implementation-2-1.md，branch は fix/s
 design が結果の画面の言葉を決めた（importrule-design-1.md）．指示は importrule-implementation-2-3.md で，TASK-051 と TASK-046 の直しの後に渡す．
 
 結果の画面の言葉を直した（importrule-3.md，snapshot 4afe19f1）．TASK-042 と一緒に審査する．
+
+t1t3 が TASK-042 と一緒に審査を始めた．
 <!-- SECTION:NOTES:END -->

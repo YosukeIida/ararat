@@ -4,7 +4,7 @@ title: 送信が保留された編集をオーナーが確かめて解決でき�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T10:14:09Z'
-updated_date: '2026-12-16T21:33:17Z'
+updated_date: '2026-12-17T00:30:07Z'
 labels: []
 dependencies:
   - TASK-041
@@ -62,4 +62,6 @@ design の判断（syncheld-design-3.md）．プロファイルの変更が大�
 取り込み前の判定は 5〜6 ファイルの変更になるため作らず，その AC を外した（syncheld-4.md）．この task は 64179126 で審査に進む．同期中はプロファイルの変更を伴う取り込みを始めない，という簡単な規則を design に勧めた（orch-to-design-syncheld-4.md）．
 
 design が簡単な規則に同意した（syncheld-design-4.md）．TASK-056 として分けた．
+
+t1t3 が審査を始めた（syncheld-review-1.md，TASK-056 も含む）．
 <!-- SECTION:NOTES:END -->

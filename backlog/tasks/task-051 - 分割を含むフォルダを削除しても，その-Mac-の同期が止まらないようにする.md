@@ -4,7 +4,7 @@ title: 分割を含むフォルダを削除しても，その Mac の同期が�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T17:44:39Z'
-updated_date: '2026-12-16T22:27:15Z'
+updated_date: '2026-12-17T00:21:23Z'
 labels: []
 dependencies: []
 type: bug
@@ -59,4 +59,14 @@ t1t4 が 3 回目の修正を始めた．
 t1t4 が最後の 1 件の修正を始めた．branch は TASK-045 の 6fd5f684 を取り込んだ（9cc3de86）．
 
 4 回目の修正が届いた（synclocal-4.md，snapshot a179ff9e）．審査席の直しでは足りない 2 つの場合も直したので，短い確認をする（synclocal-review-3.md）．TASK-049 の審査の次に行う．
+
+3 回目の審査は要修正 1 か所（synclocal-review-3.md）．この Mac だけで作った分割が，両方の Mac でスペースを削除した後の初回同期で，復元しても空になる．直しとテストを足せば，次の審査なしで承認になる．指示は synclocal-implementation-2-5.md で，先に空いた t1t4 に渡す．名前の出ない写しは TASK-058 に分けた．
+
+t1t4 が最後の 1 か所の修正を始めた（synclocal-implementation-2-5.md）．
+
+5 回目の修正が届いた（synclocal-5.md，snapshot f8391e1e，develop を取り込み済み）．審査席の直しだけでは，共有のフォルダの中の分割の送信が拒否され，再承認の後に分割が空になったので，条件を変えた．事前の承認の範囲を出るため，変えた 2 か所だけを確かめてもらう（synclocal-review-4.md）．
+
+4 回目の審査は小さい要修正 1 件で，審査席の直しとテスト（data/synclocal-review-4/fix.patch）を当てれば承認である（synclocal-review-4.md）．そのまま当てた（snapshot a2b181dd）．全件の試験の後に commit する．
+
+承認され，a4dd9b7b まで push した（fix/sync-local-tree，TASK-045 と 051）．design の VM の初回同期の確認と merge を待つ（orch-to-design-synclocal-6.md）．
 <!-- SECTION:NOTES:END -->

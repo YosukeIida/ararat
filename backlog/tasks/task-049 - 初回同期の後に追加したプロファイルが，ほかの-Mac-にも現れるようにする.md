@@ -4,7 +4,7 @@ title: 初回同期の後に追加したプロファイルが，ほかの Mac �
 status: In Progress
 assignee: []
 created_date: '2026-12-16T16:31:40Z'
-updated_date: '2026-12-16T23:08:25Z'
+updated_date: '2026-12-17T00:30:07Z'
 labels: []
 dependencies:
   - TASK-045
@@ -56,4 +56,12 @@ design がエンジンの変更を受け入れた（addedprofile-design-4.md）�
 t1t4 が要修正の修正を始めた．
 
 3 回目の修正が届いた（addedprofile-4.md，snapshot 7abcf22c）．エンジンの discardProfileTab は，ウィンドウの間を移動中のページも閉じる形に変わった．狭い範囲の審査を待つ（addedprofile-review-2.md）．エンジンのビルドを待たせているので，TASK-051 の確認の次に行う．
+
+2 回目の審査は要修正 1 件（addedprofile-review-2.md）．初回同期の承認で，アカウントの変わらないページまで閉じる．エンジンの変更は審査を通った．指示は addedprofile-implementation-1.md で，TASK-041 の報告の後に t1t2 に渡す．
+
+最後の要修正の修正は，先に空いた t1t4 が始めた（addedprofile-implementation-2-5.md）．
+
+最後の要修正の修正が届いた（addedprofile-5.md，snapshot c66be672）．狭い範囲の確認を待つ（addedprofile-review-3.md）．
+
+3 回目の審査で承認（addedprofile-review-3.md，snapshot c66be672）．TASK-041 と 051 が develop に入った後に載せ替え，全件の試験をして commit する．前からある別の不具合は TASK-061 に分けた．
 <!-- SECTION:NOTES:END -->

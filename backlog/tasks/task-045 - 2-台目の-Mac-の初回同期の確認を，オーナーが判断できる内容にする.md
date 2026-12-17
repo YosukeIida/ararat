@@ -4,7 +4,7 @@ title: 2 台目の Mac の初回同期の確認を，オーナーが判断でき
 status: In Progress
 assignee: []
 created_date: '2026-12-16T13:46:33Z'
-updated_date: '2026-12-16T22:11:31Z'
+updated_date: '2026-12-17T00:30:51Z'
 labels: []
 dependencies: []
 type: bug
@@ -64,4 +64,8 @@ Meet の規則がグループで消されていたら，削除を優先し，こ
 7 回目の修正が届いた（syncfirst-7.md，snapshot 2048ae2a）．審査席の直しの範囲を超える変更が 1 か所（アーカイブの状態が違うときの扱い）あるので，TASK-051 の確認と合わせて審査席が見る（synclocal-review-2.md）．両方の Mac が初回の公開中に編集する試験では，2,400 件のうち 13 件で編集を送れなかった．修正前からあり，TASK-041 と合わせて確かめる．
 
 審査で承認された（synclocal-review-2.md）．push 済み（fix/sync-first-review の 6fd5f684）．TASK-051 と同じ release に入れる．design が VM で確かめてから merge する．
+
+承認され，a4dd9b7b まで push した（fix/sync-local-tree，TASK-045 と 051）．design の VM の初回同期の確認と merge を待つ（orch-to-design-synclocal-6.md）．
+
+design が手元で merge し，試験と VM の確認を始めた．
 <!-- SECTION:NOTES:END -->

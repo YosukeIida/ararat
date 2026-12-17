@@ -1,10 +1,10 @@
 ---
 id: TASK-052
 title: 並び順のキーが同じ space の間に space を動かしても，処理が異常終了しないようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T17:44:39Z'
-updated_date: '2026-12-16T20:05:12Z'
+updated_date: '2026-12-16T23:21:48Z'
 labels: []
 dependencies: []
 type: bug
@@ -41,4 +41,6 @@ branch は fix/sync-local-tree（synclocal-implementation-2-1.md）．
 審査で承認された（synclocal-review-1.md）．両方の Mac が同じ行を同時に動かすと，どちらのオーナーも選んでいない位置に入ることがまれにある．2 台の表示は一致し，失われるものはない．修正前より減っている．
 
 push 済み（fix/sync-local-tree の 22097cb2）．design が preview.22 の公開後に develop へ merge する．
+
+develop に merge された（design，22097cb2 まで）．worktree と branch は，TASK-051 が続けて使うため残す．
 <!-- SECTION:NOTES:END -->

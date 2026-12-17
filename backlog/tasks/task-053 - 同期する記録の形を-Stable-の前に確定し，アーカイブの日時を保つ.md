@@ -4,7 +4,7 @@ title: 同期する記録の形を Stable の前に確定し，アーカイブ�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T18:27:14Z'
-updated_date: '2026-12-16T21:44:55Z'
+updated_date: '2026-12-17T00:11:44Z'
 labels: []
 dependencies:
   - TASK-041
@@ -44,4 +44,14 @@ ordinal: 59000
 design の判断（syncrecord-design-1.md）．5 点とも勧めた案．初回同期で同じ項目が両方でアーカイブ済みのとき，日時の違いは尋ねず，遅いほうを使う．表示する日時は競合の勝ち負けに使わない．検証の変更に，審査 2 回の後も must-fix が残ったら外し，TASK-051 の制限を残して日時だけ進め，design に知らせる．label は pair-3 と capsule-3．全ての部分をまとめて merge し，間に Preview も Stable も出さない．この後，記録の形は固定する．
 
 実装は TASK-057 の分析が終わってから始める．記録の形を変える必要が出る場合があるため（syncstall-design-5.md）．
+
+形式の凍結は，TASK-057 の 2 回目の分析に design が答えるまで待つ．署名のラベルの変更は TASK-057 と一緒に 1 回で行う（signedloss-design-1.md）．
+
+TASK-057 と 1 つの変更として，TASK-059 の後に実装する（signedloss-design-2.md）．
+
+t1t4 が，TASK-057 と合わせた実装前の短い設計を書き始めた（syncrecord-implementation-2-2.md）．
+
+TASK-057 と合わせた設計が届いた（syncrecord-2.md）．design の答えを待つ（orch-to-design-syncrecord-2.md）．
+
+design が TASK-057 と合わせた設計を承認した（syncrecord-design-2.md）．守ること: 送る側も受け取る側と同じ検査を署名の前に行う．行とキーの変換は 1 か所に置く．名前のないタブも item_title を書き，大きさを測る．設定のリセットは，既定と違うキーだけを消す．commit は 2 つに分け，先にキーの分割（検査は変えず 300 万件で比べる），次にスペースのない分割と archived_at を入れ，ラベルは後の方で 1 回だけ変える．TASK-059 の merge の後に始める．
 <!-- SECTION:NOTES:END -->
