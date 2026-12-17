@@ -1779,7 +1779,6 @@ fn initial_order_preserves_both_lists_between_common_rows() {
 
 #[test]
 fn second_approval_places_the_local_space_between_updated_neighbours() {
-    use crate::sync::merge::Batch;
     let mut local = Workspace::default();
     local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
     for id in ["a", "x", "b"] {
@@ -1792,39 +1791,7 @@ fn second_approval_places_the_local_space_between_updated_neighbours() {
     for (seq, lo, hi) in [(1, "A", "B"), (2, "X", "Y")] {
         shared.spaces[0].order = lo.into();
         shared.spaces[1].order = hi.into();
-        let device = [1; 32];
-        let clock = Clock {
-            millis: seq,
-            counter: 0,
-            device,
-        };
-        let current = remote_records(&state);
-        let ops = records::project(&shared)
-            .unwrap()
-            .into_iter()
-            .filter(|(key, _)| key.kind == "space" || key.kind == "profile_name")
-            .map(|(key, raw)| Operation {
-                key,
-                verb: if seq == 1 { Verb::Create } else { Verb::Put },
-                body: Some(raw),
-            })
-            .collect();
-        state.load_batch(Batch {
-            head: Head {
-                dot: Dot { epoch: 1, device, seq },
-                digest: [seq as u8; 32],
-            },
-            log: Log {
-                base: [0; 32],
-                dependencies: state.heads(),
-                clock,
-                operations: publication_operations(ops, &current, clock)
-                    .unwrap()
-                    .iter()
-                    .flat_map(|op| records::expand(op, current.get(&op.key).map(Vec::as_slice)).unwrap())
-                    .collect(),
-            },
-        });
+        publish_for_preview(&mut state, &shared, seq);
         let p = preview_with_mapping(
             [1; 16],
             &local,
@@ -1841,5 +1808,120 @@ fn second_approval_places_the_local_space_between_updated_neighbours() {
         let body: records::SpaceBody = serde_json::from_slice(spaces[0].body.as_ref().unwrap()).unwrap();
         assert!(lo < body.order.as_str() && body.order.as_str() < hi);
         previous = Some(p);
+    }
+}
+
+#[cfg(test)]
+fn publish_for_preview(state: &mut State, shared: &Workspace, seq: u64) {
+    use crate::sync::merge::Batch;
+    let device = [1; 32];
+    let clock = Clock {
+        millis: seq,
+        counter: 0,
+        device,
+    };
+    let current = remote_records(state);
+    let ops = records::project(shared)
+        .unwrap()
+        .into_iter()
+        .filter(|(key, _)| matches!(key.kind.as_str(), "space" | "profile_name" | "item"))
+        .map(|(key, raw)| Operation {
+            key,
+            verb: if seq == 1 { Verb::Create } else { Verb::Put },
+            body: Some(raw),
+        })
+        .collect();
+    state.load_batch(Batch {
+        head: Head {
+            dot: Dot { epoch: 1, device, seq },
+            digest: [seq as u8; 32],
+        },
+        log: Log {
+            base: [0; 32],
+            dependencies: state.heads(),
+            clock,
+            operations: publication_operations(ops, &current, clock)
+                .unwrap()
+                .iter()
+                .flat_map(|op| records::expand(op, current.get(&op.key).map(Vec::as_slice)).unwrap())
+                .collect(),
+        },
+    });
+}
+
+#[test]
+fn first_sync_keeps_the_chosen_position_after_moving_to_another_list() {
+    use crate::model::SplitSide;
+    for case in ["tab", "folder", "pane", "local folder", "group folder"] {
+        let mut local = Workspace::default();
+        local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+        local.create_space("w", "Home", "home").unwrap();
+        let [left, right, child] = ["left", "right", "child"].map(|name| {
+            local.create_tab("w", &format!("https://{name}.test")).unwrap();
+            let id = local.selected("w").unwrap().to_owned();
+            local.move_item(&id, "home:pinned", 0, false).unwrap();
+            id
+        });
+        let row = if case == "folder" {
+            local.create_folder("row", "Row", "home:pinned", 0, &[child.clone()]).unwrap();
+            "row"
+        } else {
+            &child
+        };
+        let target = if case == "pane" {
+            local.make_split(&right, &left, SplitSide::Right).unwrap().1.split
+        } else {
+            local.create_folder("target", "Target", "home:pinned", 0, &[left.clone(), right.clone()]).unwrap();
+            "target".to_owned()
+        };
+        let mut shared = local.clone();
+        if case == "local folder" {
+            local.create_folder("only", "Only here", "home:pinned", 0, &[]).unwrap();
+            local.move_item(row, "only", 0, false).unwrap();
+        } else {
+            for (id, a, b) in [(&left, "A", "X"), (&right, "B", "Y")] {
+                local.items.get_mut(id).unwrap().membership.order = a.into();
+                shared.items.get_mut(id).unwrap().membership.order = b.into();
+            }
+            if case == "pane" {
+                local.make_split(row, &left, SplitSide::Right).unwrap();
+            } else {
+                local.move_item(row, &target, 1, false).unwrap();
+            }
+        }
+        if case == "group folder" {
+            shared.create_folder("other", "Other", "home:pinned", 0, &[]).unwrap();
+            shared.move_item(row, "other", 0, false).unwrap();
+        } else if case != "folder" {
+            shared.move_item(row, "home:today", 0, false).unwrap();
+        }
+        let mut state = State::default();
+        publish_for_preview(&mut state, &shared, 1);
+        let question = preview([1; 16], &local, &state, &Choices::default()).unwrap();
+        assert!(question.conflicts.iter().any(|c| c.key.id == row && c.field == "membership"), "{case}: {:?}", question.conflicts);
+        for (choice, expected) in [(Choice::Remote, &shared), (Choice::Local, &local)] {
+            let mut choices = question.choices.clone();
+            choices.values.extend(question.conflicts.iter().map(|c| Resolution {
+                key: c.key.clone(), field: c.field.clone(), choice: choice.clone(),
+            }));
+            let result = preview([1; 16], &local, &state, &choices).unwrap();
+            assert!(result.ready(), "{case}: {:?}", result.conflicts);
+            let mut merged = remote_records(&state);
+            for op in result.batches.iter().flatten() {
+                merged.insert(op.key.clone(), op.body.clone().unwrap());
+            }
+            let after = items(&merged).unwrap();
+            let parent = expected.items[row].membership.parent.as_deref().unwrap();
+            assert_eq!(after[row].membership.parent.as_deref(), Some(parent));
+            if case == "folder" {
+                assert_eq!(after[&child].membership.parent.as_deref(), Some(row));
+            }
+            let mut rows: Vec<_> = after.iter().filter(|(_, item)| item.membership.parent.as_deref() == Some(parent))
+                .map(|(id, item)| (&item.membership.order, id)).collect();
+            rows.sort();
+            let actual: Vec<_> = rows.iter().map(|(_, id)| id.as_str()).collect();
+            let wanted: Vec<_> = expected.children(parent).iter().map(|item| item.id.as_str()).collect();
+            assert_eq!(actual, wanted, "{case} {choice:?}");
+        }
     }
 }
