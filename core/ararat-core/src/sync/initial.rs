@@ -1606,3 +1606,145 @@ fn initial_publication_rejects_duplicate_names_before_rewriting() {
         assert!(publication_operations(vec![op], &Projection::new(), Clock::default()).is_err());
     }
 }
+
+#[test]
+fn initial_order_preserves_both_lists_between_common_rows() {
+    fn list(ids: &str, keys: &str) -> Projection {
+        ids.chars()
+            .zip(keys.chars())
+            .map(|(id, order)| {
+                (
+                    Key::v1("space", &id.to_string()),
+                    serde_json::to_vec(&serde_json::json!({"order":order})).unwrap(),
+                )
+            })
+            .collect()
+    }
+    let original = list("xabyzcw", "ABCDEFG");
+    for remote in [list("arbc", "UVWX"), list("ambnc", "12345")] {
+        let mut local = original.clone();
+        align_orders(&mut local, &remote).unwrap();
+        for (key, value) in &remote {
+            if let Some(raw) = local.get(key) {
+                assert_eq!(raw, value);
+            }
+        }
+        let mut merged = remote.clone();
+        merged.extend(local);
+        let mut rows: Vec<_> = merged
+            .iter()
+            .map(|(k, v)| {
+                (
+                    serde_json::from_slice::<Value>(v).unwrap()["order"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                    k.id.as_str(),
+                )
+            })
+            .collect();
+        rows.sort();
+        for side in [&original, &remote] {
+            let ids: Vec<_> = rows
+                .iter()
+                .filter(|(_, id)| side.contains_key(&Key::v1("space", id)))
+                .map(|(_, id)| *id)
+                .collect();
+            assert_eq!(
+                ids.concat(),
+                if side == &original {
+                    "xabyzcw"
+                } else if side.len() == 4 {
+                    "arbc"
+                } else {
+                    "ambnc"
+                }
+            );
+        }
+    }
+    let tied = list("acefg", "VVVWX");
+    let mut local = list("abczeg", "123456");
+    align_orders(&mut local, &tied).unwrap();
+    let order = |id| {
+        serde_json::from_slice::<Value>(&local[&Key::v1("space", id)]).unwrap()["order"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(order("b"), "V");
+    assert!(order("z").as_str() > "V" && order("z").as_str() < "W");
+    for id in ["a", "c", "e", "g"] {
+        let k = Key::v1("space", id);
+        assert_eq!(local[&k], tied[&k]);
+    }
+    let mut changed = original.clone();
+    align_orders(&mut changed, &list("cba", "UVX")).unwrap();
+    assert_eq!(changed, original);
+}
+
+#[test]
+fn second_approval_places_the_local_space_between_updated_neighbours() {
+    use crate::sync::merge::Batch;
+    let mut local = Workspace::default();
+    local.profile_bindings.insert("Default".into(), ProfileId([4; 16]));
+    for id in ["a", "x", "b"] {
+        local.create_space("w", id, id).unwrap();
+    }
+    let mut shared = local.clone();
+    shared.spaces.remove(1);
+    let mut state = State::default();
+    let mut previous = None;
+    for (seq, lo, hi) in [(1, "A", "B"), (2, "X", "Y")] {
+        shared.spaces[0].order = lo.into();
+        shared.spaces[1].order = hi.into();
+        let device = [1; 32];
+        let clock = Clock {
+            millis: seq,
+            counter: 0,
+            device,
+        };
+        let current = remote_records(&state);
+        let ops = records::project(&shared)
+            .unwrap()
+            .into_iter()
+            .filter(|(key, _)| key.kind == "space" || key.kind == "profile_name")
+            .map(|(key, raw)| Operation {
+                key,
+                verb: if seq == 1 { Verb::Create } else { Verb::Put },
+                body: Some(raw),
+            })
+            .collect();
+        state.load_batch(Batch {
+            head: Head {
+                dot: Dot { epoch: 1, device, seq },
+                digest: [seq as u8; 32],
+            },
+            log: Log {
+                base: [0; 32],
+                dependencies: state.heads(),
+                clock,
+                operations: publication_operations(ops, &current, clock)
+                    .unwrap()
+                    .iter()
+                    .flat_map(|op| records::expand(op, current.get(&op.key).map(Vec::as_slice)).unwrap())
+                    .collect(),
+            },
+        });
+        let p = preview_with_mapping(
+            [1; 16],
+            &local,
+            &state,
+            &Choices::default(),
+            previous.as_ref(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert!(p.ready(), "{:?}", p.conflicts);
+        let spaces: Vec<_> = p.batches.iter().flatten().filter(|op| op.key.kind == "space").collect();
+        assert_eq!(spaces.len(), 1);
+        assert_eq!(spaces[0].key.id, "x");
+        let body: records::SpaceBody = serde_json::from_slice(spaces[0].body.as_ref().unwrap()).unwrap();
+        assert!(lo < body.order.as_str() && body.order.as_str() < hi);
+        previous = Some(p);
+    }
+}

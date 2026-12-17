@@ -1147,3 +1147,46 @@ fn close_inverse_matches_the_first_change_in_random_workspaces() {
         assert_eq!(Live::close_inverse(&before, &after, &ops), expected);
     }
 }
+
+#[test]
+fn year_of_created_and_adopted_tabs() {
+    for adopt in [false, true] {
+        for n in [0, 1000, 4000] {
+            let mut ws = Workspace::default();
+            ws.create_space("w", "Home", "home").unwrap();
+            ws.create_tab("w", "https://example.test/").unwrap();
+            let mut last = ws.selected("w").unwrap().to_owned();
+            if n > 0 {
+                ws.items.get_mut(&last).unwrap().membership.order =
+                    if adopt { "z".repeat(n) } else { "0".repeat(n - 1) + "1" };
+            }
+            let mut longest = 0;
+            let mut archived = None;
+            for _ in 0..365 {
+                for _ in 0..100 {
+                    let next = if adopt {
+                        Live::adopt(&mut ws, "w", &Profile::Default, false).unwrap().1
+                    } else {
+                        ws.create_tab("w", "https://example.test/").unwrap();
+                        ws.selected("w").unwrap().to_owned()
+                    };
+                    let key = &ws.items[&next].membership.order;
+                    assert_eq!(key > &ws.items[&last].membership.order, adopt);
+                    longest = longest.max(key.len());
+                    assert!(longest <= n + 20);
+                    ws.archive_item(&last).unwrap();
+                    assert!(ws.is_archived(&last));
+                    if let Some(old) = archived.replace(last) {
+                        ws.items.remove(&old);
+                        ws.last_selected.remove(&old);
+                    }
+                    last = next;
+                }
+            }
+            eprintln!(
+                "adopt {adopt} start {n} max {longest} final {}",
+                ws.items[&last].membership.order.len()
+            );
+        }
+    }
+}

@@ -1683,3 +1683,68 @@ fn archived_rows_from_deleted_profile() {
 fn archived_rows_on_an_older_copy() {
     publish_archive(true, Deletion::OlderCopy);
 }
+
+#[test]
+fn matching_arc_order_needs_no_question_or_edit() {
+    use ararat_core::import::{arc_sidebar, bind_imported_items};
+    use sync_support::{A, fixture, store};
+    let (epoch, genesis, _, _) = fixture();
+    let (db, mut local) = store(&temporary("order-preview"), &A, &epoch, &genesis, "Default");
+    let mut source: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/arc-sidebar-synthetic.json")).unwrap();
+    let c = &mut source["sidebar"]["containers"][1];
+    c["spaces"].as_array_mut().unwrap().truncate(2);
+    c["topAppsContainerIDs"] = serde_json::json!([]);
+    c["items"].as_array_mut().unwrap().retain(|v| {
+        matches!(
+            v.as_str().or_else(|| v["id"].as_str()),
+            Some("pin-work" | "folder-docs" | "tab-spec" | "split-1" | "tab-a" | "tab-b" | "today-work")
+        )
+    });
+    let (mut imported, _) = arc_sidebar(&source.to_string(), None, None, None, None, None).unwrap();
+    bind_imported_items(&local, &mut imported);
+    for op in imported.to_ops() {
+        local.apply(&op);
+    }
+    let mut frozen = local.clone();
+    for (id, key) in [("folder-docs", "V"), ("split-1", "l"), ("tab-a", "V"), ("tab-b", "l")] {
+        frozen.items.get_mut(id).unwrap().membership.order = key.into();
+    }
+    db.write_confirmed(frozen.to_ops()).unwrap();
+    while let Some(blob) = db.seal_sync(epoch.clone(), zeroize::Zeroizing::new(A), NOW).unwrap() {
+        db.receive_sync(epoch.clone(), blob.header.name, blob.raw, NOW).unwrap();
+    }
+    let state = db.sync_state().unwrap();
+    for ws in [&frozen, &local] {
+        let p = initial::preview(epoch.group(), ws, &state, &Choices::default()).unwrap();
+        eprintln!(
+            "questions {} batches {} added {:?}",
+            p.conflicts.len(),
+            p.remaining(),
+            p.added
+        );
+        assert!(p.ready() && p.remaining() == 0, "{:?}", p.conflicts);
+    }
+}
+
+#[test]
+fn simultaneous_tabs_at_the_same_end_keep_id_order() {
+    use ararat_core::model::Workspace;
+    let mut left = Workspace::default();
+    left.create_space("w", "Home", "s").unwrap();
+    left.create_tab("w", "https://example.test/").unwrap();
+    let mut right = left.clone();
+    let a = left.create_tab("w", "https://a.test/").unwrap();
+    let b = right.create_tab("w", "https://b.test/").unwrap();
+    for op in &a {
+        right.apply(op);
+    }
+    for op in &b {
+        left.apply(op);
+    }
+    for ws in [&left, &right] {
+        let rows = ws.children(&ws.spaces[0].today);
+        assert_eq!(rows[0].membership.order, rows[1].membership.order);
+        assert!(rows[0].id < rows[1].id);
+    }
+}
