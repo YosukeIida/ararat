@@ -39,7 +39,7 @@ export function prepare(
     db.query("UPDATE stage SET expires = ? WHERE lease = ?", leaseExpiry, lease.id);
   } else {
     requireThat(value.lease === null, 409);
-    db.capacity(group, 256);
+    db.capacity(group, 256, 0, true);
     db.mutation(target, auth, 1);
     db.query("INSERT OR REPLACE INTO provisional VALUES (1, ?, ?, ?, ?, ?)",
       bind(value.device), bind(value.key), bind(value.seal), group.roster_hash, expires);

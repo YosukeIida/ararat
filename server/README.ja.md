@@ -62,6 +62,10 @@ WorkerとDurable ObjectのfetchごとのCPU時間，操作ごとのSQLカーソ�
 
 3. デプロイ前に，このホスト名に対して下記の正規化前のパスの検査を設定する．オーナーの承認後，`iodine2.net` を管理するCloudflareアカウントの権限を限定した認証情報を用意し，同じシェルで公開鍵を変えずに実行する．
 
+   初めて新しい表の形式を反映するときは，反映の直前，直後，10分後に，本番のDurable Objectを数える．新版が行き渡るまでは旧版も要求を受け，グループがなくても旧形式の表を作ることがある．
+
+   読み取り専用で `GET /accounts/{account_id}/workers/durable_objects/namespaces` を呼び，本番Workerの `Relay` の名前空間を選ぶ．[オブジェクト一覧](https://developers.cloudflare.com/api/durable-objects/namespaces/objects/methods/list/)の `GET /accounts/{account_id}/workers/durable_objects/namespaces/{namespace_id}/objects` を呼ぶ．次のページがあればカーソルをたどり，全ページの `result` の件数を合計する．3回とも0件なら確認を終える．1件でもあれば作業を止め，グループがないことを確かめる．確認に失敗した場合も含め，解決するまでグループを作らない．
+
    ```sh
    npm exec -- cf deploy --mode ararat-production
    ```
