@@ -424,3 +424,30 @@ fn deleting_the_contents_of_an_archived_folder_can_span_logs() {
         assert!(ids.iter().all(|id| !mac.workspace.items.contains_key(id)));
     }
 }
+
+#[test]
+fn reset_ends_an_unfinished_clear_and_keeps_the_recovery_copy() {
+    let mut w = World::new(2);
+    let ids = archive_many(&mut w, "old", 65);
+    w.converge().unwrap();
+    assert!(clear(&mut w, ids.clone()));
+    w.macs[0].store = None;
+    let db = rusqlite::Connection::open(&w.macs[0].path).unwrap();
+    db.execute_batch(
+        "INSERT INTO sync_previous_local VALUES (x'01', x'0203', x'0405');
+        PRAGMA user_version=8",
+    )
+    .unwrap();
+    w.reopen(0);
+    assert_eq!(clear_rows(&w, 0), (0, 0));
+    assert!(w.macs[0].workspace.is_archived(&ids[64]));
+    assert!(
+        ids[..64]
+            .iter()
+            .all(|id| !w.macs[0].workspace.items.contains_key(id))
+    );
+    assert!(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_previous_local WHERE revision=x'01' AND records=x'0203' AND intents=x'0405')",
+        [], |row| row.get::<_, bool>(0)
+    ).unwrap());
+}

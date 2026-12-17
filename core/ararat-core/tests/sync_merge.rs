@@ -1104,3 +1104,12 @@ fn signed_group_matrix() {
         }
     }
 }
+
+#[test]
+fn unknown_bodies_allow_127_levels_of_arrays_and_objects() {
+    let key = Key::v1("ext_item_future", "tab");
+    for n in [126, 127] {
+        let body = format!("{{\"a\":{}0{}}}", "[".repeat(n), "]".repeat(n));
+        assert_eq!(ararat_core::sync::records::parse(&key, body.as_bytes()).is_ok(), n == 126);
+    }
+}
