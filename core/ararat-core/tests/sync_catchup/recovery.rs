@@ -2936,3 +2936,115 @@ fn oversized_restore_waits_intact_until_one_pane_is_shortened() {
         }
     }
 }
+
+#[test]
+fn receive_archive_before_delete_or_in_one_install() {
+    for separate in [true, false] {
+        for split in [false, true] {
+            let (mut world, mut macs) = World::new(2);
+            let first = home(&mut world, &mut macs);
+            let g = &mut macs[0];
+            let tab = g.ws.selected("w").unwrap().to_owned();
+            let root = if split {
+                let (ops, _) = g.ws.make_split(&tab, &first, SplitSide::Right).unwrap();
+                g.write(ops);
+                g.ws.outermost_split(&tab).unwrap()
+            } else {
+                tab.clone()
+            };
+            for window in ["w", "inactive"] {
+                let ops = g.ws.select_item(window, &tab).unwrap();
+                g.write(ops);
+            }
+            if split {
+                let mut window = g.ws.windows["inactive"].clone();
+                window.selected = Some(root.clone());
+                g.write(vec![Op::Put(Record::Window(window))]);
+            }
+            world.settle(&mut macs).unwrap();
+            let f = &mut macs[1];
+            let ops = f.ws.archive_item(&root).unwrap();
+            f.write(ops);
+            world.settle(&mut macs[1..]).unwrap();
+            if separate {
+                let previous = macs[0].ws.windows["w"].clone();
+                world.install(&mut macs[0]).unwrap();
+                assert!(macs[0].ws.is_archived(&tab));
+                assert_eq!(macs[0].ws.selected("w"), None);
+                assert_eq!(macs[0].ws.selected("inactive"), None);
+                macs[0].write(vec![Op::Put(Record::Window(previous))]);
+                macs[0].reopen(true);
+            }
+            let f = &mut macs[1];
+            let ops = f.ws.delete_archive_item(&root).unwrap();
+            f.write(ops);
+            world.settle(&mut macs[1..]).unwrap();
+            let staged = world.stage(&macs[0]).unwrap();
+            let g = &mut macs[0];
+            g.reopen(true);
+            g.ws = g
+                .store()
+                .install_sync(
+                    world.epoch.clone(),
+                    prepare(g.store(), staged, false),
+                    now(),
+                )
+                .unwrap();
+            world.settle(&mut macs).unwrap();
+            for mac in &macs {
+                let tabs: Vec<_> = mac
+                    .ws
+                    .items
+                    .values()
+                    .filter(|item| matches!(item.kind, ItemKind::Tab { .. }))
+                    .collect();
+                assert_eq!(
+                    tabs.len(),
+                    usize::from(!split) + usize::from(!separate),
+                    "separate={separate} split={split}"
+                );
+                assert!(!mac.ws.items.contains_key(&tab));
+            }
+            let ws = &macs[0].ws;
+            assert_eq!(ws.selected("w"), ws.selected("inactive"));
+            if !separate {
+                let replacement = ws.selected("w").unwrap();
+                assert!(
+                    matches!(&ws.items[replacement].kind, ItemKind::Tab { url, .. } if url == "https://two.test")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn receive_archive_discards_old_pending_archived_and_unfocused_pages() {
+    let (mut world, mut macs) = World::new(2);
+    let first = home(&mut world, &mut macs);
+    let g = &mut macs[0];
+    let db = rusqlite::Connection::open(&g.path).unwrap();
+    for (id, lifecycle, windows) in [
+        ("closed", Lifecycle::Closed, vec!["w"]),
+        ("archived", Lifecycle::Archived, vec!["w"]),
+        ("sibling", Lifecycle::Open, vec![]),
+    ] {
+        let mut item = g.ws.items[&first].clone();
+        item.id = id.into();
+        item.lifecycle = lifecycle;
+        let raw = serde_json::to_vec(&serde_json::json!({"item":item,"windows":windows})).unwrap();
+        db.execute(
+            "INSERT INTO sync_selected VALUES (?1, ?2)",
+            rusqlite::params![id, raw],
+        )
+        .unwrap();
+    }
+    g.reopen(true);
+    world.install(g).unwrap();
+    assert_eq!(g.store().sync_pending().unwrap().queued, 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM sync_selected", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

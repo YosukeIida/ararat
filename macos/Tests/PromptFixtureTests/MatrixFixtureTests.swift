@@ -3177,8 +3177,8 @@ func syncExpiryStopsPlaybackInAnotherWindowWithoutAnEngineNotice() async throws 
     #expect(page.didClose && !page.playing)
     #expect(host.entries.isEmpty && host.closeRequests == 0)
 }
-@Test @MainActor
-func reviewReplacedSelectedRowLoadsItsPage() async throws {
+@Test(arguments: [true, false]) @MainActor
+func reviewReplacedSelectedRowLoadsItsPage(_ closing: Bool) async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -3209,9 +3209,10 @@ func reviewReplacedSelectedRowLoadsItsPage() async throws {
     back.host = otherAPI
     engine.onSnapshot = { front.updatePageVisibility($0) }
     second.onSnapshot = { back.updatePageVisibility($0) }
-    session.refreshAfterSync(closing: ["old"])
+    if !closing { host.entries.removeFirst(); host.active = "neighbour" }
+    session.refreshAfterSync(closing: closing ? ["old"] : [])
     try await matrixWait { host.active == replacement && other.hidden }
-    #expect(old.didClose)
+    #expect(old.didClose == closing)
     #expect(host.opened.count == 1 && other.opened.isEmpty)
     #expect(other.presentation("other")["visible"] as? Bool == false)
     front.updatePageVisibility(store.snapshot(windowId: "w"))
@@ -3294,4 +3295,68 @@ func choosingALoadedTabWhileTheNewRowHasNoPage(_ scene: LoadedTabSelection) asyn
     engine.windowHost(api, didReceiveTransaction: notice)
     try await matrixWait { store.selectedItem(windowId: "w") == loaded && !host.hidden }
     #expect(host.active == loaded)
+}
+
+enum UnrelatedReceive: CaseIterable {
+    case startup, inactive, switchingSpace, opening, failed, unloaded, handoff, peekSource
+}
+
+@Test(arguments: UnrelatedReceive.allCases) @MainActor
+func unrelatedReceiveOnlyPublishesTheWorkspace(_ scene: UnrelatedReceive) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("db").path
+    let session = WorkspaceSession()
+    let store = SpaceSwitchCountingStore(unsafeFromHandle: try WorkspaceStore.open(path: path).uniffiCloneHandle())
+    session.store = store
+    let engine = try EngineAdapter(path: path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    host.fakeWindow.keyForTest = scene != .inactive
+    engine.attach(api)
+    let url = "https://selected.test/"
+    let tab = try session.queue.sync {
+        _ = try store.createSpace(windowId: "w", name: "Home", spaceId: "home")
+        let id = try #require(store.createTab(windowId: "w", url: url).selectedId)
+        if scene == .switchingSpace {
+            _ = try store.createSpace(windowId: "w", name: "Work", spaceId: "work")
+            _ = try store.showSpaceSelectingTab(windowId: "w", spaceId: "home", itemId: id)
+        }
+        return id
+    }
+    if scene == .opening || scene == .failed {
+        host.deferOpen = scene == .opening
+        host.refuseOpen = scene == .failed
+        engine.select(id: tab, url: url)
+        try await matrixWait { host.openAttempts == 1 && (scene == .opening || !engine.hasPendingSelectionForCheck) }
+    }
+    if scene == .handoff { engine.beginTabHandoff() }
+    defer { if scene == .handoff { engine.endTabHandoff(replayKeySelection: false) } }
+    if scene == .unloaded || scene == .peekSource {
+        let tabs = scene == .unloaded ? [] : [LiveTab(offTheRecord: false, profile: .default, liveId: "source",
+            item: tab, opener: nil, navigated: false, url: nil, title: nil)]
+        let strip = LiveStrip(window: "w", tabs: tabs, active: tabs.first?.liveId)
+        let transaction = LiveTransaction(offTheRecord: false, epoch: 1, rev: 0, cause: .engine, strips: [strip])
+        try #require(store.liveApply(transaction: transaction).applied)
+        #expect(store.selectedItem(windowId: "w") == tab)
+        #expect(store.snapshot(windowId: "w").selectedId == (scene == .unloaded ? nil : tab))
+    }
+    if scene == .peekSource {
+        host.entries = [MatrixFakeTab(item: tab, live: "source", profile: "Default", owner: host)]
+        host.active = tab
+    }
+    let attempts = host.openAttempts
+    let pending = host.pendingOpens
+    let active = host.active
+    session.queue.sync { store.snapshotCalls = [:] }
+    session.refreshAfterSync(closing: scene == .startup ? [] : ["unrelated"])
+    let reads = session.queue.sync { store.snapshotCalls.values.reduce(0, +) }
+    #expect(reads == 1)
+    #expect(engine.hasPendingSelectionForCheck == (scene == .opening))
+    await withCheckedContinuation { reply in
+        session.queue.async { DispatchQueue.main.async { reply.resume() } }
+    }
+    #expect(host.openAttempts == attempts && host.pendingOpens == pending)
+    #expect(host.active == active && host.activated.isEmpty && host.transferAttempts == 0)
 }
