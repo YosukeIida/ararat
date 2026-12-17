@@ -105,13 +105,46 @@ impl Transport for Relay {
             ]))
         } else if let Some(query) = tail.strip_prefix("blobs?") {
             self.stream(query)
+        } else if let Some(query) = tail.strip_prefix("proofs?") {
+            let mut args = query.split('&').map(|pair| pair.split_once('=').unwrap().1);
+            let device = args.next().unwrap();
+            let after: u64 = args.next().unwrap().parse().unwrap();
+            let links = self
+                .logs
+                .iter()
+                .filter(|log| {
+                    base64url(&log.header.device) == device
+                        && matches!(log.header.coordinate, Coordinate::Log(n) if n > after)
+                })
+                .take(32)
+                .map(|log| {
+                    let mut value = decode(&log.raw, LOG_LIMIT + 1024).unwrap();
+                    let fields = value.as_array_mut().unwrap();
+                    fields[2] = bytes(digest(fields[2].as_bytes().unwrap()));
+                    value
+                });
+            encode(&array([array(links), Value::Null]))
         } else if tail == base64url(&manifest) {
             self.snapshot.manifest.clone()
         } else {
             self.logs
                 .iter()
                 .find(|log| base64url(&log.header.name) == tail)
-                .map_or_else(|| self.snapshot.chunks[0].clone(), |log| log.raw.clone())
+                .map_or_else(
+                    || {
+                        self.snapshot
+                            .chunks
+                            .iter()
+                            .find(|chunk| {
+                                let value = decode(chunk, CHUNK_LIMIT + 512).unwrap();
+                                let header = Header::parse(&value.as_array().unwrap()[0]).unwrap();
+                                base64url(&header.name) == tail
+                            })
+                            .unwrap_or_else(|| panic!("missing {}", request.url))
+                            .clone()
+                    },
+                    |log| log.raw.clone(),
+                )
         };
         Ok(Response { status: 200, body })
     }
@@ -665,4 +698,105 @@ pub fn shortcut(key: &str, command: bool, option: bool) -> KeyCombination {
         option,
         shift: false,
     }
+}
+
+fn batch_tabs(w: &mut Workspace, n: usize, root: &str, profile: Option<ProfileId>) -> Vec<Op> {
+    let url = format!("https://example.test/{}", "山".repeat(850));
+    let mut ops = w.create_tab("w", &url).unwrap();
+    let first = w.selected("w").unwrap().to_owned();
+    let mut item = w.items[&first].clone();
+    item.membership.parent = Some(root.into());
+    if profile.is_some() {
+        item.profile_id = profile;
+    }
+    for i in 0..n {
+        item.id = format!("t{i:030x}");
+        item.membership.order = format!("V{i:08}z");
+        ops.push(Op::Put(Record::Item(item.clone())));
+    }
+    for op in &ops {
+        w.apply(op);
+    }
+    ops
+}
+
+pub fn retire_unshared(world: &mut World, mac: usize, n: usize) {
+    world.reopen_without_pins(mac);
+    let dir = "Profile 2";
+    let id = ProfileId([7; 16]);
+    world.macs[mac].edit(|w| {
+        let mut ops = vec![
+            Op::Put(Record::ProfileName {
+                directory: dir.into(),
+                value: ProfileName {
+                    name: "Tmp".into(),
+                    user_renamed: true,
+                },
+            }),
+            Op::Put(Record::ProfileBinding {
+                directory: dir.into(),
+                profile_id: id,
+            }),
+        ];
+        for op in &ops {
+            w.apply(op);
+        }
+        let more = w.create_space_in_profile_ops("Tmp", "tmp", dir).unwrap();
+        for op in &more {
+            w.apply(op);
+        }
+        ops.extend(more);
+        ops.extend(w.show_space("w", "tmp").unwrap());
+        ops
+    });
+    world.macs[mac].edit(|w| batch_tabs(w, n, "tmp:today", Some(id)));
+    world.macs[mac].edit(|w| w.delete_space("tmp").unwrap());
+    let device = &world.macs[mac];
+    let count = device.workspace.profile_deletion_rule_count(dir);
+    device
+        .store()
+        .delete_profile(
+            dir.into(),
+            ProfileDeletionStep::Begin {
+                fallback: "Default".into(),
+                rule_count: count,
+            },
+        )
+        .unwrap();
+    device
+        .store()
+        .delete_profile(dir.into(), ProfileDeletionStep::Finish)
+        .unwrap();
+    world.reopen(mac);
+}
+
+pub fn end_split(world: &mut World, mac: usize, n: usize) {
+    let a = world.macs[mac].open_tab("https://a.test");
+    let b = world.macs[mac].open_tab("https://b.test");
+    world.macs[mac].edit(|w| {
+        w.make_split(&a, &b, ararat_core::model::SplitSide::Right)
+            .unwrap()
+            .0
+    });
+    world.converge().unwrap();
+    world.macs[mac].edit(|w| {
+        let mut ops = w
+            .create_folder("zouter", "Outer", "home:pinned", 0, &[])
+            .unwrap();
+        ops.extend(
+            w.create_folder("zinner", "Inner", "zouter", 0, &[])
+                .unwrap(),
+        );
+        let mut pane = w.items[&a].clone();
+        pane.membership.parent = Some("zinner".into());
+        let mut other = w.items[&b].clone();
+        other.membership.parent = Some("home:pinned".into());
+        for item in [pane, other] {
+            let op = Op::Put(Record::Item(item));
+            w.apply(&op);
+            ops.push(op);
+        }
+        ops.extend(batch_tabs(w, n, "home:today", None));
+        ops
+    });
 }

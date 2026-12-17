@@ -1146,6 +1146,7 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
     let page = archived.items.get_mut(&selected).unwrap();
     page.lifecycle = Lifecycle::Archived;
     page.archive = Some(ArchiveInfo {
+        local_changed_at: None,
         profile: ararat_core::model::Profile::Default,
         source: "tabs".into(),
         group: None,

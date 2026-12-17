@@ -206,6 +206,9 @@ enum Place {
 
 #[derive(Debug, Clone)]
 enum Act {
+    Batch,
+    EndSplit,
+    RetireUnshared,
     Tab,
     Navigate(String),
     Rename(String),
@@ -467,6 +470,17 @@ impl World {
                 self.reopen_without_pins(mac);
                 Ok(())
             }
+            Act::EndSplit | Act::RetireUnshared => {
+                let before = self.macs[mac].local();
+                let count = ararat_core::sync::wire::LOG_LIMIT.div_ceil(2550);
+                if matches!(act, Act::EndSplit) {
+                    end_split(self, mac, count);
+                } else {
+                    retire_unshared(self, mac, count);
+                }
+                ledger.record(mac, &before, &self.macs[mac].local());
+                Ok(())
+            }
             Act::DeleteProfile => {
                 let before = self.macs[mac].local();
                 let result = self.delete_second_profile(mac);
@@ -506,6 +520,17 @@ impl World {
         let place = |place: &Place| self.place(mac, place);
         let id = |label: &String| self.id(label);
         match act {
+            Act::Batch => {
+                let mut ops = Vec::new();
+                for i in 0..8 {
+                    let url = format!(
+                        "https://{name}-{i}.test/{}",
+                        "x".repeat(ararat_core::sync::wire::LOG_LIMIT / 8 + 1)
+                    );
+                    ops.extend(next.create_tab("w", &url).ok()?);
+                }
+                return Some(ops);
+            }
             Act::Tab => next.create_tab("w", &format!("https://{name}.test")),
             Act::Navigate(tab) => next.set_tab_url(&id(tab), &format!("https://{name}.test")),
             Act::Rename(tab) => next.rename_tab(&id(tab), &name),
@@ -562,6 +587,8 @@ impl World {
             | Act::Wait
             | Act::Settle
             | Act::LosePins
+            | Act::EndSplit
+            | Act::RetireUnshared
             | Act::DeleteProfile => unreachable!(),
         }
         .ok()
@@ -699,6 +726,9 @@ fn explore(search: Search, seed: u64) -> Result<(), (Stop, Vec<Step>, PathBuf)> 
     for number in 0..search.length {
         let mac = rng.below(search.macs);
         let act = match rng.below(if search.outages { 23 } else { 20 }) {
+            _ if number == 0 && seed.is_multiple_of(40) => Act::Batch,
+            _ if number == 0 && seed % 40 == 10 => Act::EndSplit,
+            _ if number == 0 && seed % 40 == 20 => Act::RetireUnshared,
             0 | 1 => Act::Receive,
             2..=4 => Act::Sync(Delivery::Acknowledged),
             5 => Act::Sync(Delivery::LostReceipt),
@@ -757,7 +787,7 @@ fn failures(search: Search, seeds: std::ops::Range<u64>) -> Vec<String> {
     let next = AtomicU64::new(seeds.start);
     let found = Mutex::new(BTreeMap::new());
     std::thread::scope(|scope| {
-        for _ in 0..8 {
+        for _ in 0..4 {
             scope.spawn(|| {
                 loop {
                     let seed = next.fetch_add(1, Ordering::SeqCst);
@@ -839,4 +869,109 @@ fn saved_stops_recover() {
     }
     eprintln!("{recovered} recovered, {} did not", stuck.len());
     assert!(stuck.is_empty(), "{}", stuck.join("\n"));
+}
+
+#[test]
+fn a_long_title_does_not_block_other_edits_and_shortening_sends_it() {
+    let (mut world, tab) = World::with_shared_tab();
+    world.macs[0].edit(|w| w.rename_tab(&tab, &"x".repeat(1_049_000)).unwrap());
+    world.macs[0].edit(|w| w.set_theme(Theme::Dark));
+    world.settle().unwrap();
+    assert_eq!(world.macs[1].workspace.settings.theme, Theme::Dark);
+    assert_eq!(world.macs[0].store().sync_pending().unwrap().oversized, 1);
+    world.reopen(0);
+    world.macs[0].edit(|w| w.rename_tab(&tab, "short").unwrap());
+    world.converge().unwrap();
+    assert_eq!(
+        world.macs[1].workspace.items[&tab].title.as_deref(),
+        Some("short")
+    );
+}
+
+#[test]
+fn shortening_a_new_folder_releases_its_children_without_another_edit() {
+    let mut world = World::new(2);
+    world.macs[0].edit(|w| {
+        let mut ops = w
+            .create_folder("big", &"x".repeat(1_049_000), "home:pinned", 0, &[])
+            .unwrap();
+        for id in ["child", "second", "third", "fourth"] {
+            ops.extend(w.create_folder(id, id, "big", 0, &[]).unwrap());
+        }
+        ops.extend(w.set_theme(Theme::Dark));
+        ops
+    });
+    world.settle().unwrap();
+    assert_eq!(world.macs[1].workspace.settings.theme, Theme::Dark);
+    assert!(!world.macs[1].workspace.items.contains_key("child"));
+    let pending = world.macs[0].store().sync_pending().unwrap();
+    assert_eq!((pending.oversized, pending.dependent), (1, 4));
+    assert_eq!(pending.examples.len(), 4);
+    assert!(pending.examples[0].contains("Home › "));
+    assert!(pending.examples[1].contains("Waiting for an item"));
+    world.macs[0].edit(|w| w.rename_folder("big", "Small").unwrap());
+    world.converge().unwrap();
+    assert_eq!(
+        world.macs[1].workspace.items["child"]
+            .membership
+            .parent
+            .as_deref(),
+        Some("big")
+    );
+}
+
+#[test]
+fn shortening_an_address_releases_the_tab_and_its_activity() {
+    let mut world = World::new(2);
+    let tab = world.macs[0].open_tab(&format!("https://big.test/{}", "x".repeat(1_049_000)));
+    let other = world.macs[0].open_tab("https://small.test");
+    world.settle().unwrap();
+    let pending = world.macs[0].store().sync_pending().unwrap();
+    assert_eq!((pending.oversized, pending.dependent), (1, 1));
+    assert!(pending.examples[0].contains("https://big.test/"));
+    assert!(pending.examples[0].len() < 256);
+    assert!(pending.examples[1].contains("Activity for https://big.test/"));
+    assert!(world.macs[1].workspace.items.contains_key(&other));
+    assert!(!world.macs[1].workspace.items.contains_key(&tab));
+    world.macs[0].edit(|w| w.set_tab_url(&tab, "https://short.test").unwrap());
+    world.converge().unwrap();
+    assert!(world.macs[1].workspace.last_selected.contains_key(&tab));
+}
+
+#[test]
+fn retrying_a_held_address_does_not_advance_the_writer() {
+    let mut world = World::new(2);
+    let tab = world.macs[0].open_tab(&format!("https://big.test/{}", "a".repeat(1_049_000)));
+    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
+    let pins = world.macs[0].store().independent_pins().unwrap();
+    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
+    assert_eq!(world.macs[0].store().independent_pins().unwrap(), pins);
+    world.macs[0].edit(|w| w.set_tab_url(&tab, "https://short.test").unwrap());
+    assert!(world.upload(0, Delivery::Acknowledged).unwrap());
+    world.converge().unwrap();
+    assert!(world.macs[1].workspace.items.contains_key(&tab));
+}
+
+#[test]
+fn a_fresh_clock_sample_reaches_activity_inside_a_held_unit() {
+    let mut world = World::new(2);
+    world.macs[0].open_tab(&format!("https://long.test/{}", "a".repeat(1_049_000)));
+    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
+    world.wait_past_the_activity_interval();
+    world.macs[0].edit(|w| {
+        let mut ops = w.create_tab("w", "https://second.test").unwrap();
+        let id = w.selected("w").unwrap().to_owned();
+        ops.extend(w.rename_tab(&id, &"b".repeat(1_049_000)).unwrap());
+        ops
+    });
+    let tab = world.macs[0].workspace.selected("w").unwrap().to_owned();
+    assert!(!world.upload(0, Delivery::Acknowledged).unwrap());
+    world.receive(0).unwrap();
+    world.macs[0].edit(|w| w.rename_tab(&tab, "Short").unwrap());
+    assert!(world.upload(0, Delivery::Acknowledged).unwrap());
+    world.receive(1).unwrap();
+    assert_eq!(
+        world.macs[1].workspace.last_selected[&tab],
+        world.clock / 60_000 * 60_000
+    );
 }

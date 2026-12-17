@@ -1,5 +1,5 @@
 import AppKit
-import AraratKit
+@testable import AraratKit
 import SwiftUI
 import Testing
 @testable import AraratUI
@@ -275,6 +275,8 @@ import Testing
     }
     for (error, advice) in [
         ("Relay request failed", "connection"),
+        ("Relay request failed", "sync server"), ("The relay already hosts a different genesis.", "sync server"),
+        ("The relay returned an older epoch.", "sync server"),
         ("Invalid English recovery phrase", "in order"), ("Recovery requires 24 words", "in order"),
         ("Owner approval is for a different preview", "Review Workspace Merge"),
         ("The local or remote inputs need a new preview approval", "Review Workspace Merge"),
@@ -286,12 +288,13 @@ import Testing
         ("Relay returned HTTP 409", "409"), ("Relay returned HTTP 500", "500"),
         ("Relay is reclaiming snapshot storage", "reclaiming"), ("Invalid relay origin", "origin"),
         ("Relay returned HTTP 507", "quota"), ("Relay returned HTTP 429", "retry"),
-        ("Relay returned HTTP 401", "authorization"), ("Relay returned HTTP 403", "authorization"),
+        ("Relay returned HTTP 401", "refused"), ("Relay returned HTTP 403", "refused"),
         ("Signed roster no longer admits this device", "removed"),
         ("The pairing invitation expired.", "expired"), ("The local backup is unavailable.", "backup")
     ] {
         let text = SyncSettingsPane.statusMessage(error)
         print("\(error) → \(text)")
+        #expect(!text.localizedCaseInsensitiveContains("relay"))
         #expect(text.contains(advice))
     }
 }
@@ -314,13 +317,16 @@ import Testing
 @Test func failedProfileSetupOffersRetryUntilSyncSucceeds() {
     var status = WorkspaceSyncStatus()
     status.active = true
-    status.progress = "Independently verified"
+    status.progress = "Up to date"
     status.error = "Could not create an empty profile."
     #expect(status.canRetry)
-    #expect(status.connectionStatus != "Independently verified")
+    #expect(status.connectionStatus != "Up to date")
     status.error = nil
     #expect(!status.canRetry)
-    #expect(status.connectionStatus == "Independently verified")
+    #expect(status.connectionStatus != "Up to date")
+    status.lastVerified = Date()
+    status.pending = SyncPending(queued: 0, sealed: 0, oversized: 0, blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
+    #expect(status.connectionStatus == "Up to date")
 }
 
 @Test @MainActor func refreshingAddedSpaceKeepsSelectionAndKeyboardFocus() async throws {
@@ -350,4 +356,89 @@ import Testing
     #expect(after.shownSpaceId == before.shownSpaceId)
     #expect(after.selectedId == before.selectedId)
     #expect(window.firstResponder === field)
+}
+
+@Test func unsentEditsOverrideTheLastVerification() {
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.progress = "Up to date"
+    status.pending = SyncPending(queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0, examples: [], first: 7, paused: false)
+    #expect(status.connectionStatus == "Waiting to send")
+    for reason in ["Relay request failed", "Relay returned HTTP 429"] {
+        status.error = reason
+        #expect(status.connectionStatus == "Waiting to send")
+        status.pending?.queued = 0
+        status.pending?.first = nil
+        #expect(status.connectionStatus == "Sync interrupted")
+        status.pending?.queued = 1
+        status.pending?.first = 7
+    }
+    status.error = "Relay returned HTTP 403"
+    #expect(status.authorizationRefused)
+    #expect(status.connectionStatus == "Sending stopped")
+    status.error = nil
+    status.pending = SyncPending(queued: 0, sealed: 0, oversized: 1, blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
+    #expect(status.connectionStatus == "Some edits not sent")
+}
+
+@Test func onlyRepeatedConnectedAttemptsAtTheSameEditStopSending() {
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.pending = SyncPending(queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0,
+                                 examples: [], first: 7, paused: false)
+    let start = ContinuousClock.now
+    for seconds in [0, 15, 29] {
+        status.recordAttempt(first: 7, now: start.advanced(by: .seconds(seconds)))
+        #expect(status.connectionStatus == "Waiting to send")
+    }
+    status.recordAttempt(first: 7, now: start.advanced(by: .seconds(30)))
+    #expect(status.connectionStatus == "Sending stopped")
+    #expect(status.canRetry)
+    status.pending?.first = 8
+    status.recordAttempt(first: 7, now: start.advanced(by: .seconds(45)))
+    #expect(status.connectionStatus == "Waiting to send")
+    for seconds in [46, 90] {
+        status.recordAttempt(first: 8, now: start.advanced(by: .seconds(seconds)))
+        #expect(status.connectionStatus == "Waiting to send")
+    }
+    status.recordAttempt(first: nil)
+    status.recordAttempt(first: 8, now: start.advanced(by: .seconds(100)))
+    #expect(status.connectionStatus == "Waiting to send")
+}
+
+@Test func heldEditsAndStorageReceiptsRemainVisible() {
+    #expect(SyncSettingsPane.statusMessage("Unsupported sync envelope version") == "Sync is paused. Update Ararat to continue.")
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.progress = "Up to date"
+    status.pending = SyncPending(queued: 0, sealed: 0, oversized: 0, blocked: 2, dependent: 0,
+                                 examples: ["Travel", "Rail"], first: nil, paused: false)
+    #expect(status.connectionStatus == "Some edits not sent")
+    status.pending?.blocked = 0
+    status.pending?.paused = false
+    status.pending?.dependent = 1
+    #expect(status.connectionStatus == "Some edits not sent")
+    status.pending?.dependent = 0
+    status.pending?.sealed = 1
+    #expect(status.connectionStatus == "Waiting for confirmation")
+    status.progress = "Sent"
+    #expect(status.connectionStatus == "Sent")
+    status.error = "Relay returned HTTP 507"
+    #expect(!status.authorizationRefused)
+    #expect(status.connectionStatus == "Sending stopped")
+    status.error = "Relay returned HTTP 503"
+    #expect(status.connectionStatus == "Waiting to send")
+}
+
+@Test func pausedSyncTakesPrecedenceOverQueuedAndHeldEdits() {
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.error = "Unsupported sync envelope version"
+    status.pending = SyncPending(queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0,
+                                 examples: [], first: 7, paused: true)
+    #expect(status.connectionStatus == "Sending stopped")
+    status.pending?.blocked = 1
+    #expect(status.connectionStatus == "Sending stopped")
+    status.pending?.queued = 0
+    #expect(status.connectionStatus == "Sending stopped")
 }
