@@ -1940,7 +1940,7 @@ fn recovered_folder_keeps_the_shared_pinned_root_when_its_space_is_deleted() {
 }
 
 #[test]
-fn broken_parent_chain_detaches_both_panes_before_sealing() {
+fn a_broken_parent_chain_is_repaired_before_sealing() {
     let (mut world, mut macs) = World::new(2);
     home(&mut world, &mut macs);
     let m = &mut macs[0];
@@ -1948,7 +1948,7 @@ fn broken_parent_chain_detaches_both_panes_before_sealing() {
     let (left, right, split) = make_pair(m, SplitSide::Right);
     let pinned = m.ws.spaces[0].pinned.clone();
     let mut ops =
-        m.ws.create_folder("f", "Folder", &pinned, 0, &[split])
+        m.ws.create_folder("f", "Folder", &pinned, 0, std::slice::from_ref(&split))
             .unwrap();
     ops.push(Op::Delete(Kind::Item, "f".into()));
     m.write(ops);
@@ -1958,9 +1958,13 @@ fn broken_parent_chain_detaches_both_panes_before_sealing() {
     assert!(world.push(m).unwrap());
     world.settle(&mut macs).unwrap();
     for id in [&left, &right] {
-        assert!(macs[1].ws.is_archived(id));
-        assert!(item_body(&macs[1], id)["membership"]["parent"].is_null());
+        assert!(!macs[1].ws.is_archived(id));
+        assert_eq!(item_body(&macs[1], id)["membership"]["parent"], split);
     }
+    assert_eq!(
+        item_body(&macs[1], &split)["membership"]["parent"],
+        "home:today"
+    );
     assert_eq!(macs[1].ws.settings.theme, Theme::Dark);
 }
 

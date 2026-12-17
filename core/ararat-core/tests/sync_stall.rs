@@ -14,7 +14,11 @@ use ararat_core::{
     key_bindings::KeyCombination,
     model::{ArchiveAfter, Id, ItemKind, Op, Profile, SplitSide, Theme, Workspace},
     routing::{Destination, SpaceTarget},
-    sync::{records::Projection, wire::Key},
+    sync::{
+        clock::Sample,
+        records::{self, Projection},
+        wire::Key,
+    },
 };
 
 use sync_world::*;
@@ -705,9 +709,176 @@ fn replay(count: usize, steps: &[Step]) -> Result<(), Stop> {
     let mut ledger = Ledger::default();
     for step in steps {
         world.perform(&mut ledger, step)?;
+        world.check_every_mac(step)?;
     }
-    finish(&mut world, &ledger)
+    finish(&mut world, &ledger)?;
+    world.use_every_visible_item()
 }
+
+fn visible_items(workspace: &Workspace) -> BTreeSet<Id> {
+    let mut view = workspace.clone();
+    view.repair_tree();
+    view.collapse_splits();
+    let roots = view.spaces.iter().flat_map(|space| {
+        [
+            Some(&space.pinned),
+            Some(&space.today),
+            space.favorites.as_ref(),
+        ]
+    });
+    roots
+        .flatten()
+        .flat_map(|root| view.outline(root))
+        .map(|(_, item)| item.id.clone())
+        .collect()
+}
+
+impl World {
+    fn unsent_item_edits(&self, mac: usize) -> usize {
+        let database = rusqlite::Connection::open(&self.macs[mac].path).unwrap();
+        let mut rows = database.prepare("SELECT intent FROM sync_outbox").unwrap();
+        let rows = rows.query_map([], |row| row.get::<_, Vec<u8>>(0)).unwrap();
+        rows.map(|raw| {
+            let edits: Vec<records::Edit> = serde_json::from_slice(&raw.unwrap()).unwrap();
+            edits.iter().filter(|edit| edit.key.kind == "item").count()
+        })
+        .sum()
+    }
+
+    fn check_every_mac(&mut self, step: &Step) -> Result<(), Stop> {
+        let failed = |error: String| Stop {
+            stage: "use",
+            error,
+        };
+        for mac in self.macs.iter().filter(|mac| mac.online) {
+            mac.workspace.check_tree().map_err(failed)?;
+            if stored_places(mac) != places(&mac.workspace) {
+                return Err(failed("the stored places differ from the shown ones".into()));
+            }
+        }
+        if matches!(step.act, Act::Reopen) && self.recovered.contains(&step.mac) {
+            let before = self.unsent_item_edits(step.mac);
+            let reading = self.set_clocks();
+            let sample = Sample {
+                reading,
+                relay_millis: self.clock,
+            };
+            let store = self.macs[step.mac].store();
+            store.sync_record_sample(sample).map_err(at("sample"))?;
+            if self.unsent_item_edits(step.mac) != before {
+                return Err(failed("a restart made an item edit".into()));
+            }
+        }
+        match step.act {
+            Act::LosePins => {
+                self.recovered.remove(&step.mac);
+            }
+            Act::Settle => self.recovered.extend(0..self.macs.len()),
+            Act::Receive | Act::Sync(_) => {
+                self.recovered.insert(step.mac);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn use_item(&mut self, mac: usize, label: &str, id: &str, act: Use) -> Result<(), Stop> {
+        let mut next = self.macs[mac].workspace.clone();
+        let ops = act(&mut next).map_err(|error| Stop {
+            stage: "use",
+            error: format!("{label} {id} on Mac {mac}: {}", error.0),
+        })?;
+        let mac = &mut self.macs[mac];
+        mac.store().write_confirmed(ops).map_err(at("write"))?;
+        mac.workspace = next;
+        Ok(())
+    }
+
+    fn use_every_visible_item(&mut self) -> Result<(), Stop> {
+        for mac in 0..self.macs.len() {
+            if self.macs[mac].workspace.spaces.is_empty() {
+                return Ok(());
+            }
+            let items_before = self.shared_items(mac);
+            self.reopen(mac);
+            self.use_item(mac, "theme", "", &|next| Ok(next.set_theme(Theme::System)))?;
+            self.converge()?;
+            if self.shared_items(mac) != items_before {
+                return Err(Stop {
+                    stage: "use",
+                    error: "a restart changed a shared item".into(),
+                });
+            }
+            self.use_item(mac, "new tab", "", &|next| {
+                next.create_tab("w", "https://used.test")
+            })?;
+            let visible = visible_items(&self.macs[mac].workspace);
+            let repeated = |id: &&Id| id.starts_with("t0") && !id.ends_with("01");
+            for id in visible.iter().filter(|id| !repeated(id)) {
+                let workspace = &self.macs[mac].workspace;
+                if !visible_items(workspace).contains(id) {
+                    continue;
+                }
+                let tab = matches!(workspace.items[id].kind, ItemKind::Tab { .. });
+                let folder = matches!(workspace.items[id].kind, ItemKind::Folder);
+                let space = workspace.space_of(id).unwrap();
+                let (pinned, favorites) = (space.pinned.clone(), space.favorites.clone());
+                let row = workspace.outermost_split(id).unwrap_or_else(|| id.clone());
+                let favorite_split =
+                    row != *id && workspace.items[&row].membership.parent == favorites;
+                if tab {
+                    self.use_item(mac, "select", id, &|next| next.select_item("w", id))?;
+                    self.use_item(mac, "rename", id, &|next| next.rename_tab(id, "Used"))?;
+                }
+                if tab && !favorite_split {
+                    self.use_item(mac, "archive", id, &|next| next.archive_item(id))?;
+                    self.use_item(mac, "restore", id, &|next| next.restore_item("w", id))?;
+                }
+                let row = self.macs[mac]
+                    .workspace
+                    .outermost_split(id)
+                    .unwrap_or_else(|| id.clone());
+                if tab || folder {
+                    self.use_item(mac, "move", &row, &|next| {
+                        next.move_item(&row, &pinned, 0, false)
+                    })?;
+                }
+                if !visible_items(&self.macs[mac].workspace).contains(id) {
+                    return Err(Stop {
+                        stage: "use",
+                        error: format!("{id} disappeared on Mac {mac}"),
+                    });
+                }
+                let ItemKind::Tab { url, .. } = &self.macs[mac].workspace.items[id].kind else {
+                    continue;
+                };
+                if url.len() > ararat_core::sync::wire::LOG_LIMIT / 8 {
+                    self.converge()?;
+                    checkpoint(self);
+                }
+            }
+            let used = visible_items(&self.macs[mac].workspace);
+            self.converge()?;
+            for (other, seen_on) in self.macs.iter().enumerate() {
+                if visible_items(&seen_on.workspace) != used {
+                    return Err(Stop {
+                        stage: "use",
+                        error: format!("Mac {other} differs after use on Mac {mac}"),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn shared_items(&self, mac: usize) -> records::Projection {
+        let mut shared = self.macs[mac].shared();
+        shared.retain(|key, _| key.kind == "item");
+        shared
+    }
+}
+
+type Use<'a> = &'a dyn Fn(&mut Workspace) -> Result<Vec<Op>, ararat_core::edit::EditError>;
 
 #[derive(Clone, Copy)]
 struct Search {
@@ -715,6 +886,7 @@ struct Search {
     length: usize,
     outages: bool,
     minimize: bool,
+    use_every: u64,
 }
 
 fn explore(search: Search, seed: u64) -> Result<(), (Stop, Vec<Step>, PathBuf)> {
@@ -740,13 +912,23 @@ fn explore(search: Search, seed: u64) -> Result<(), (Stop, Vec<Step>, PathBuf)> 
             _ => world.choose(mac, &mut rng),
         };
         steps.push(Step { number, mac, act });
-        result = world.perform(&mut ledger, steps.last().unwrap());
+        let step = steps.last().unwrap();
+        result = world
+            .perform(&mut ledger, step)
+            .and_then(|()| world.check_every_mac(step));
         if result.is_err() {
             break;
         }
     }
     result
         .and_then(|()| finish(&mut world, &ledger))
+        .and_then(|()| {
+            if seed % search.use_every == 0 {
+                world.use_every_visible_item()
+            } else {
+                Ok(())
+            }
+        })
         .map_err(|stop| {
             let name = temporary(&format!("stop-{}-{seed}", search.macs));
             let directory = std::env::var_os("KEEP")
@@ -826,6 +1008,7 @@ fn random_concurrent_edits_never_stop_sync_or_get_lost() {
             length: 60,
             outages,
             minimize: false,
+            use_every: 5,
         };
         let found = failures(search, 1..41);
         assert!(
@@ -845,6 +1028,7 @@ fn search_for_stalls_and_shrink_them() {
         length: variable("LENGTH", 60) as usize,
         outages: variable("OUTAGES", 0) == 1,
         minimize: variable("SHRINK", 1) == 1,
+        use_every: 1,
     };
     let found = failures(search, from..from + seeds);
     assert!(

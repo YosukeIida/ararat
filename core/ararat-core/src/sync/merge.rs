@@ -664,7 +664,7 @@ impl References {
         }
     }
 
-    fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
+    pub(super) fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
         let mut child = &item.kind;
         let mut visited = BTreeSet::from([id]);
         let mut parent = item.membership.parent.as_deref();

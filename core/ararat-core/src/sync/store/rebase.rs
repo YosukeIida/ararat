@@ -1,7 +1,10 @@
 use super::*;
-use crate::{model::Hlc, sync::merge::References};
+use crate::{
+    model::{Hlc, Lifecycle},
+    sync::merge::References,
+};
 
-struct Rebase<'a> {
+pub(super) struct Rebase<'a> {
     local: &'a Workspace,
     now: u64,
     settled: BTreeMap<Key, Option<Vec<u8>>>,
@@ -36,6 +39,8 @@ pub(super) fn rebase_intents(
     for (ordinal, raw, status) in rows {
         let original: Vec<Edit> = serde_json::from_slice(&raw)?;
         if matches!(status.as_str(), "sealed" | "accepted" | "uncertain") {
+            let items = original.iter().filter(|edit| edit.key.kind == "item");
+            touched.extend(items.map(|edit| edit.key.clone()));
             rebase.settle(original)?;
             continue;
         }
@@ -89,6 +94,96 @@ pub(super) fn rebase_intents(
         )?);
     }
     storage::write_ops(tx, &ops, false)
+}
+
+pub(super) fn replay<'a>(
+    tx: &Transaction<'_>,
+    local: &'a Workspace,
+    state: &State,
+) -> Result<Rebase<'a>> {
+    let mut replay = Rebase::new(local, state, 0, Clock::default())?;
+    let mut query = tx.prepare_cached("SELECT intent, status FROM sync_outbox ORDER BY ordinal")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let (raw, status): (Vec<u8>, String) = (row.get(0)?, row.get(1)?);
+        let mut removed = false;
+        for mut edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
+            if status == "queued" {
+                edit.after = edit.reapply(replay.shared(&edit.key))?;
+            }
+            removed |= match edit.key.kind.as_str() {
+                "profile_deletion" => true,
+                "space" => edit.after.is_none(),
+                "item" => {
+                    edit.after.is_none()
+                        && replay
+                            .view
+                            .items
+                            .get(&edit.key.id)
+                            .is_some_and(|item| !matches!(item.kind, ItemKind::Tab { .. }))
+                }
+                _ => false,
+            };
+            replay.settle(vec![edit])?;
+        }
+        if removed {
+            replay.view.repair_tree();
+        }
+    }
+    replay.view.repair_tree();
+    Ok(replay)
+}
+
+pub(super) fn repair_local(tx: &Transaction<'_>, state: &State) -> Result<()> {
+    let mut local = storage::load(tx)?;
+    if local.clone().repair_tree().is_empty() {
+        return Ok(());
+    }
+    if !pending_keys(tx)?.is_empty() {
+        return storage::write_ops(tx, &repair_from(tx, &local, state)?, false);
+    }
+    let spaces = &local.spaces;
+    local.items.retain(|id, item| {
+        !matches!(item.kind, ItemKind::Container) || spaces.iter().any(|space| space.owns_root(id))
+    });
+    storage::write_ops(tx, &local.repair_tree(), false)
+}
+
+fn repair_from(tx: &Transaction<'_>, local: &Workspace, state: &State) -> Result<Vec<Op>> {
+    let mut repaired = local.clone();
+    let replay = replay(tx, local, state)?;
+    let mut changed = BTreeSet::new();
+    for id in replay.derived() {
+        let (shown, shared) = (&replay.view.items[id], &replay.refs.items[id]);
+        let Some(item) = repaired.items.get_mut(id) else {
+            continue;
+        };
+        if item.membership.parent != shared.membership.parent
+            || item.membership.previous_parent != shared.membership.previous_parent
+        {
+            continue;
+        }
+        item.membership.parent = shown.membership.parent.clone();
+        item.membership.previous_parent = shown.membership.previous_parent.clone();
+        if shown.membership.parent.is_none() && shared.state == ItemState::Live {
+            item.lifecycle = shown.lifecycle;
+            item.archive = shown.archive.clone();
+        }
+        changed.insert(id.clone());
+    }
+    let mut ops: Vec<_> = changed
+        .iter()
+        .map(|id| Op::Put(Record::Item(repaired.items[id].clone())))
+        .collect();
+    ops.extend(repaired.repair_tree());
+    Ok(ops)
+}
+
+pub(crate) fn stored_repair(tx: &Transaction<'_>, local: &Workspace) -> Result<Vec<Op>> {
+    if local.clone().repair_tree().is_empty() {
+        return Ok(Vec::new());
+    }
+    repair_from(tx, local, &load_state(tx)?)
 }
 
 fn changes_something(edit: &Edit) -> bool {
@@ -171,6 +266,40 @@ impl<'a> Rebase<'a> {
             .map_or_else(|| self.shared(key), |edit| edit.after.as_deref())
     }
 
+    fn derived(&self) -> impl Iterator<Item = &String> {
+        self.refs.items.iter().filter_map(|(id, shared)| {
+            let shown = &self.view.items.get(id)?.membership;
+            (shown.parent != shared.membership.parent
+                || shown.previous_parent != shared.membership.previous_parent)
+                .then_some(id)
+        })
+    }
+
+    pub(super) fn visible_records(&self) -> Result<records::Projection> {
+        let mut visible: records::Projection = self
+            .settled
+            .iter()
+            .filter_map(|(key, raw)| Some((key.clone(), raw.clone()?)))
+            .collect();
+        for id in self.derived() {
+            let mut body = self.refs.items[id].clone();
+            if self.local.items.get(id).is_some_and(|item| {
+                item.membership.parent == body.membership.parent
+                    && item.membership.previous_parent == body.membership.previous_parent
+            }) {
+                continue;
+            }
+            let shown = &self.view.items[id].membership;
+            body.membership.parent = shown.parent.clone();
+            body.membership.previous_parent = shown.previous_parent.clone();
+            if shown.parent.is_none() {
+                body.state = ItemState::Archived;
+            }
+            visible.insert(Key::v1("item", id), serde_json::to_vec(&body)?);
+        }
+        Ok(visible)
+    }
+
     fn settle(&mut self, edits: Vec<Edit>) -> Result<()> {
         for edit in edits {
             self.refs.set(&edit.key, edit.after.as_deref())?;
@@ -181,6 +310,10 @@ impl<'a> Rebase<'a> {
     }
 
     fn show(&mut self, edit: &Edit) -> Result<()> {
+        let after = item_body(&edit.key, edit.after.as_deref())?;
+        let before = item_body(&edit.key, self.shared(&edit.key))?;
+        let stays = matches!((&before, &after), (Some(before), Some(after)) if before.same_placement(after));
+        let shown = self.view.items.get(&edit.key.id).filter(|_| stays).cloned();
         for op in records::reflect(
             &self.view,
             &self.view,
@@ -192,11 +325,18 @@ impl<'a> Rebase<'a> {
         )? {
             self.view.apply(&op);
         }
-        if let Some(after) = item_body(&edit.key, edit.after.as_deref())?
-            && item_body(&edit.key, self.shared(&edit.key))?
-                .is_none_or(|before| !before.same_placement(&after))
-            && let Some(item) = self.view.items.get_mut(&edit.key.id)
-        {
+        let Some(item) = self.view.items.get_mut(&edit.key.id) else {
+            return Ok(());
+        };
+        if let Some(shown) = shown {
+            item.membership = shown.membership;
+            if item.membership.parent.is_none()
+                && !matches!(shown.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
+            {
+                item.lifecycle = shown.lifecycle;
+                item.archive = shown.archive;
+            }
+        } else if after.is_some() {
             self.moves += 1;
             item.membership.hlc = Hlc {
                 millis: u64::MAX,
@@ -240,9 +380,10 @@ impl<'a> Rebase<'a> {
             if let (Some(mut item), Some(former)) = (
                 item_body(&edit.key, after.as_deref())?,
                 item_body(&edit.key, current)?,
-            ) && item.same_placement(&former)
+            ) && (item.same_placement(&former)
+                || self.only_reorders_where_it_was(&edit, &former)?)
             {
-                item.membership.hlc = former.membership.hlc;
+                item.membership = former.membership;
                 after = Some(serde_json::to_vec(&item)?);
             }
             let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
@@ -320,6 +461,21 @@ impl<'a> Rebase<'a> {
         }
         *edits = kept;
         Ok(())
+    }
+
+    fn only_reorders_where_it_was(&self, edit: &Edit, shared: &records::ItemBody) -> Result<bool> {
+        let (Some(before), Some(after)) = (
+            item_body(&edit.key, edit.before.as_deref())?,
+            item_body(&edit.key, edit.after.as_deref())?,
+        ) else {
+            return Ok(false);
+        };
+        let place = before.membership.parent;
+        let shown = self.view.items.get(&edit.key.id);
+        Ok(place == after.membership.parent
+            && shared.membership.parent.is_some()
+            && shared.membership.parent != place
+            && shown.is_none_or(|item| item.membership.parent != place))
     }
 
     fn hold_dependents(&mut self, edits: &mut Vec<Edit>) -> Result<()> {
@@ -544,7 +700,13 @@ impl<'a> Rebase<'a> {
                     .parent
                     .as_ref()
                     .is_some_and(|parent| archived.contains(parent));
+            let restored = item.state == ItemState::Live
+                && former
+                    .as_ref()
+                    .is_some_and(|former| former.state == ItemState::Archived)
+                && !self.refs.placement(&id, &item);
             if !newly_archived
+                && !restored
                 && self
                     .refs
                     .accepts(&id, &Body::Item(item), former.map(Body::Item).as_ref())

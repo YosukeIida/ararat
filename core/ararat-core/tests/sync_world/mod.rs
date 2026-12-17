@@ -17,138 +17,23 @@ use ararat_core::{
         clock::{Reading, Sample},
         crypto::{Epoch, Sealed, digest, epoch_key, public_key, sign},
         records::{self, Body, Projection},
-        snapshot::{self, Snapshot},
-        transport::{Client, Request, Response, Transport, base64url},
+        snapshot,
+        transport::Client,
         wire::*,
     },
 };
 use zeroize::Zeroizing;
 
+mod relay;
+
 pub use crate::sync_support::*;
+pub use relay::Relay;
 
 pub const ORIGIN: &str = "https://ararat-sync.iodine2.net";
 pub const START: u64 = 1_796_000_000_000;
 pub const C: [u8; 32] = [48; 32];
 pub const SECOND: &str = "Profile 1";
 pub const SECOND_ID: ProfileId = ProfileId([5; 16]);
-
-pub struct Relay {
-    pub epoch: Arc<Epoch>,
-    pub snapshot: Snapshot,
-    pub logs: Vec<Sealed>,
-}
-
-impl Relay {
-    pub fn heads(&self) -> Vec<Head> {
-        let mut heads = BTreeMap::new();
-        for log in &self.logs {
-            let Coordinate::Log(seq) = log.header.coordinate else {
-                unreachable!()
-            };
-            let dot = Dot {
-                epoch: log.header.epoch,
-                device: log.header.device,
-                seq,
-            };
-            heads.insert(
-                dot.device,
-                Head {
-                    dot,
-                    digest: log.chain,
-                },
-            );
-        }
-        heads.into_values().collect()
-    }
-
-    pub fn append(&mut self, log: Sealed) {
-        if self
-            .logs
-            .iter()
-            .all(|known| known.header.name != log.header.name)
-        {
-            self.logs.push(log);
-        }
-    }
-
-    pub fn stream(&self, query: &str) -> Vec<u8> {
-        let mut query = query.split('&').map(|pair| pair.split_once('=').unwrap().1);
-        let (device, after) = (query.next().unwrap(), query.next().unwrap());
-        let after: u64 = after.parse().unwrap();
-        let rows: Vec<_> = self
-            .logs
-            .iter()
-            .filter(|log| base64url(&log.header.device) == device)
-            .filter_map(|log| match log.header.coordinate {
-                Coordinate::Log(seq) if seq > after => {
-                    Some(array([uint(seq), bytes(log.header.name), bytes(log.chain)]))
-                }
-                _ => None,
-            })
-            .collect();
-        let page = rows.iter().take(32).cloned();
-        encode(&array([rows.last().unwrap().clone(), array(page)]))
-    }
-}
-
-impl Transport for Relay {
-    fn execute(&self, request: Request) -> Result<Response, StoreError> {
-        let manifest = digest(&self.snapshot.manifest);
-        let tail = request.url.rsplit('/').next().unwrap();
-        let body = if tail == "blobs" {
-            encode(&array([
-                array(self.heads().iter().map(Head::value)),
-                bytes(self.epoch.roster_tip()),
-                bytes(self.epoch.base()),
-                bytes(manifest),
-                array([]),
-            ]))
-        } else if let Some(query) = tail.strip_prefix("blobs?") {
-            self.stream(query)
-        } else if let Some(query) = tail.strip_prefix("proofs?") {
-            let mut args = query.split('&').map(|pair| pair.split_once('=').unwrap().1);
-            let device = args.next().unwrap();
-            let after: u64 = args.next().unwrap().parse().unwrap();
-            let links = self
-                .logs
-                .iter()
-                .filter(|log| {
-                    base64url(&log.header.device) == device
-                        && matches!(log.header.coordinate, Coordinate::Log(n) if n > after)
-                })
-                .take(32)
-                .map(|log| {
-                    let mut value = decode(&log.raw, LOG_LIMIT + 1024).unwrap();
-                    let fields = value.as_array_mut().unwrap();
-                    fields[2] = bytes(digest(fields[2].as_bytes().unwrap()));
-                    value
-                });
-            encode(&array([array(links), Value::Null]))
-        } else if tail == base64url(&manifest) {
-            self.snapshot.manifest.clone()
-        } else {
-            self.logs
-                .iter()
-                .find(|log| base64url(&log.header.name) == tail)
-                .map_or_else(
-                    || {
-                        self.snapshot
-                            .chunks
-                            .iter()
-                            .find(|chunk| {
-                                let value = decode(chunk, CHUNK_LIMIT + 512).unwrap();
-                                let header = Header::parse(&value.as_array().unwrap()[0]).unwrap();
-                                base64url(&header.name) == tail
-                            })
-                            .unwrap_or_else(|| panic!("missing {}", request.url))
-                            .clone()
-                    },
-                    |log| log.raw.clone(),
-                )
-        };
-        Ok(Response { status: 200, body })
-    }
-}
 
 pub fn three_member_epoch(mut lineage: Vec<Vec<u8>>) -> Arc<Epoch> {
     let last = decode(lineage.last().unwrap(), 4096).unwrap();
@@ -271,12 +156,17 @@ pub struct World {
     pub clock: u64,
     pub labels: BTreeMap<String, Id>,
     pub once_without_spaces: BTreeSet<String>,
+    pub recovered: BTreeSet<usize>,
 }
 
 impl World {
     pub fn new(count: usize) -> Self {
+        Self::with_members(count, count)
+    }
+
+    pub fn with_members(members: usize, count: usize) -> Self {
         let (mut epoch, _, snapshot, lineage) = fixture();
-        if count == 3 {
+        if members == 3 {
             epoch = three_member_epoch(lineage);
         }
         let genesis = snapshot::verify(&epoch, &snapshot, 0).unwrap();
@@ -305,6 +195,7 @@ impl World {
             clock: START,
             labels: BTreeMap::new(),
             once_without_spaces: BTreeSet::new(),
+            recovered: BTreeSet::new(),
         };
         for mac in &mut world.macs {
             mac.edit(|workspace| {
@@ -580,8 +471,10 @@ impl World {
                 pending.queued,
                 pending.sealed,
                 pending.oversized,
+                pending.blocked,
+                pending.dependent,
                 pending.paused,
-            ) != (0, 0, 0, false)
+            ) != (0, 0, 0, 0, 0, false)
             {
                 return Err(Stop {
                     stage: "outbox",
@@ -591,7 +484,17 @@ impl World {
             let shared = mac.shared();
             let mut differing = differing_kinds(&first, &shared);
             if !shared.keys().any(|key| key.kind == "profile_deletion") {
-                differing.extend(differing_kinds(&visible(shared), &mac.local()));
+                let (shared, local) = (visible(shared), mac.local());
+                differing.extend(differing_kinds(&placeless(&shared), &placeless(&local)));
+                if shown(&self.macs[0].workspace) != shown(&mac.workspace) {
+                    differing.insert("sidebar".into());
+                }
+            }
+            if let Err(error) = mac.workspace.check_tree() {
+                return Err(Stop {
+                    stage: "tree",
+                    error,
+                });
             }
             if !differing.is_empty() {
                 return Err(Stop {
@@ -610,6 +513,74 @@ pub fn differing_kinds(a: &Projection, b: &Projection) -> BTreeSet<String> {
         .filter(|key| a.get(key) != b.get(key))
         .map(|key| key.kind.clone())
         .collect()
+}
+
+pub fn shown(workspace: &Workspace) -> (Vec<String>, Vec<Id>) {
+    let mut view = workspace.clone();
+    view.repair_tree();
+    let archive = view.archive().iter().map(|item| item.id.clone()).collect();
+    view.collapse_splits();
+    let mut rows = Vec::new();
+    for space in &view.spaces {
+        for root in [
+            &space.pinned,
+            &space.today,
+            space.favorites.as_ref().unwrap(),
+        ] {
+            for (depth, item) in view.outline(root) {
+                rows.push(format!("{root} {depth} {}", item.id));
+            }
+        }
+    }
+    (rows, archive)
+}
+
+pub fn checkpoint(world: &mut World) {
+    use ararat_core::sync::snapshot::{self, Purpose};
+    world.relay.snapshot = snapshot::seal(
+        &world.relay.epoch,
+        &world.macs[1].store().sync_state().unwrap(),
+        Purpose::Periodic,
+        [world.relay.logs.len() as u8; 16],
+        &B,
+    )
+    .unwrap();
+}
+
+pub fn places(workspace: &Workspace) -> BTreeMap<Id, Option<Id>> {
+    let items = workspace.items.values();
+    items
+        .map(|item| (item.id.clone(), item.membership.parent.clone()))
+        .collect()
+}
+
+pub fn stored_places(mac: &Mac) -> BTreeMap<Id, Option<Id>> {
+    let database = rusqlite::Connection::open(&mac.path).unwrap();
+    let mut rows = database
+        .prepare("SELECT id, body FROM records WHERE kind = 'item'")
+        .unwrap();
+    let rows = rows
+        .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+        .unwrap();
+    rows.map(|row| {
+        let (id, body) = row.unwrap();
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let parent = body["membership"]["parent"].as_str().map(Into::into);
+        (id, parent)
+    })
+    .collect()
+}
+
+fn placeless(records: &Projection) -> Projection {
+    let mut records = records.clone();
+    for (_, raw) in records.iter_mut().filter(|(key, _)| key.kind == "item") {
+        let mut body: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        for field in ["membership", "state", "source_today"] {
+            body[field].take();
+        }
+        *raw = serde_json::to_vec(&body).unwrap();
+    }
+    records
 }
 
 pub fn visible(mut shared: Projection) -> Projection {

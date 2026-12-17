@@ -92,17 +92,6 @@ fn clearing_today_survives_each_stop_and_undo() {
     );
 }
 
-fn checkpoint(world: &mut World) {
-    use ararat_core::sync::snapshot::{self, Purpose};
-    world.relay.snapshot = snapshot::seal(
-        &world.relay.epoch,
-        &world.macs[1].store().sync_state().unwrap(),
-        Purpose::Periodic,
-        [world.relay.logs.len() as u8; 16],
-        &B,
-    )
-    .unwrap();
-}
 fn rows(world: &mut World, mut check: impl FnMut(&ararat_core::model::Workspace, usize)) {
     let mut n = 0;
     while world.sync(0).unwrap() {

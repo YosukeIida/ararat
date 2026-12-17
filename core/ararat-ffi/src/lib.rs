@@ -1402,7 +1402,7 @@ impl WorkspaceStore {
             })
         })?;
         let relay_millis = relay_now()?;
-        {
+        let sealed = {
             let mut workspace = self.workspace.lock().unwrap();
             let current = if let Some(approval) = reenrollment {
                 let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
@@ -1415,10 +1415,11 @@ impl WorkspaceStore {
             if let Some(current) = self.store.sync_advance_clear()? && *workspace != current {
                 self.install_received(&mut workspace, current);
             }
-        }
-        self.sync_attempts.fetch_add(1, Ordering::Release);
-        if self.store.writer_state()? != Some(WriterState::Accepted)
-            && let Some(sealed) = self.store.seal_sync(epoch, signing, relay_millis)? {
+            self.sync_attempts.fetch_add(1, Ordering::Release);
+            if self.store.writer_state()? == Some(WriterState::Accepted) { None }
+                else { self.store.seal_sync(epoch, signing, relay_millis)? }
+        };
+        if let Some(sealed) = sealed {
             self.store.sync_mark_sent(sealed.header.name)?;
             client.append(&sealed, relay_millis / 1000)?;
             self.store.sync_mark_acknowledged(sealed.header.name)?;
@@ -2732,8 +2733,8 @@ fn row(ws: &Workspace, tree: &SidebarTree, depth: usize, sibling_index: usize, i
         title: item.display_title().to_string(),
         url,
         depth: depth as u32,
+        unloaded: kind != RowKind::Folder && item.lifecycle == Lifecycle::Unloaded,
         kind,
-        unloaded: item.lifecycle == Lifecycle::Unloaded,
         last_selected_at: ws.last_selected.get(&item.id).copied(),
     })
 }
