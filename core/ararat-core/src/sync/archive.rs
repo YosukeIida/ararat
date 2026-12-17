@@ -1,8 +1,9 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
-use rusqlite::OptionalExtension;
-
-use super::{Result, clock::Sample, invalid, records::Edit};
+use super::{
+    Result, invalid,
+    store::{pending_stamps, sample},
+};
 use crate::{model::Workspace, storage::Store};
 
 pub(crate) struct CachedView {
@@ -52,11 +53,7 @@ impl Store {
         };
         let cache = self.archive.clone();
         self.sync_transaction(move |tx| {
-            let raw: Option<Vec<u8>> = tx
-                .query_row("SELECT sample FROM sync_time", [], |r| r.get(0))
-                .optional()?;
-            let sample: Option<Sample> = raw.as_deref().map(serde_json::from_slice).transpose()?;
-            let Some(now) = sample.and_then(|s| s.corrected_time(&reading)) else {
+            let Some(now) = sample(tx)?.and_then(|s| s.corrected_time(&reading)) else {
                 return Ok(workspace);
             };
             let minute = now / 60_000;
@@ -80,21 +77,8 @@ impl Store {
             {
                 return Ok(entry.derived.clone().unwrap_or(workspace));
             }
-            let mut pending = BTreeSet::new();
-            let mut query = tx.prepare_cached(
-                "SELECT intent FROM sync_outbox WHERE blob IS NULL ORDER BY ordinal",
-            )?;
-            let mut rows = query.query([])?;
-            while let Some(row) = rows.next()? {
-                let raw: Vec<u8> = row.get(0)?;
-                for edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
-                    if edit.stamp.is_some() {
-                        pending.insert(edit.key.id);
-                    }
-                }
-            }
             let (view, first, next) = workspace
-                .sync_archive_expiry(now, &pending)
+                .sync_archive_expiry(now, &pending_stamps(tx)?)
                 .map_err(|e| invalid(&e.0))?;
             let unchanged = minute < first && workspace == view;
             let stamps = if unchanged {

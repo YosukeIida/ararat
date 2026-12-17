@@ -320,7 +320,7 @@ fn check_read_pins(current: &Pins, expected: &Pins, reason: &str) -> Result<()> 
     Err(invalid(reason))
 }
 
-fn sample(db: &Connection) -> Result<Option<Sample>> {
+pub(super) fn sample(db: &Connection) -> Result<Option<Sample>> {
     let raw: Option<Vec<u8>> = db
         .query_row("SELECT sample FROM sync_time", [], |r| r.get(0))
         .optional()?;
@@ -2074,7 +2074,7 @@ impl Store {
     }
 }
 
-fn pending_stamps(db: &Connection) -> Result<BTreeSet<String>> {
+pub(super) fn pending_stamps(db: &Connection) -> Result<BTreeSet<String>> {
     let mut query = db.prepare_cached(
         "SELECT intent FROM sync_outbox WHERE blob IS NULL ORDER BY ordinal",
     )?;

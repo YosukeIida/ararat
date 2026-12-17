@@ -153,6 +153,7 @@ public struct WorkspaceSyncStatus: Sendable {
     public var epoch: UInt64 = 1
     public var pinsPresent: Bool?
     public var error: String?
+    fileprivate var errorFromPairing = false
     public var invitationNotice: String?
     private var attempts: (first: Int64, since: ContinuousClock.Instant, count: Int)?
     public private(set) var stalled = false
@@ -527,9 +528,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard (try? resumeReset()) != nil, status.reset == nil else { return }
         guard !store.syncActive(), !SyncCredentialItem.allCases.contains(where: slot.hasSaved) else { return }
         guard !status.canSetUp else { return }
-        let error = status.error
+        let previous = status
         status = WorkspaceSyncStatus()
-        status.error = error
+        status.error = previous.error
+        status.errorFromPairing = previous.errorFromPairing
         status.canSetUp = true
         status.progress = "Sync is off"
         emit(.status(status))
@@ -622,7 +624,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    private func failed(_ error: Error, retrying: Bool = false) {
+    private func failed(_ error: Error, retrying: Bool = false, pairing: Bool = false) {
         refreshPending()
         let reason = message(error)
         if reason == "Local edits changed during sync. Try again." {
@@ -632,6 +634,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         status.error = reason
+        status.errorFromPairing = pairing
         if retrying, status.error == "Some sync data is missing, so this Mac can’t finish yet. Try again later." {
             status.error = "Some sync data is missing, so this Mac can’t finish syncing yet. Ararat keeps trying."
         }
@@ -700,14 +703,14 @@ public final class WorkspaceSync: @unchecked Sendable {
             return
         }
         if slot.hasSaved(.pairing), ContinuousClock.now >= nextSync {
-            do { try resumePairing() } catch { failed(error) }
+            do { try resumePairing() } catch { failed(error, pairing: true) }
             return
         }
         if let deadline = pairDeadline, ContinuousClock.now >= deadline {
             switch pair {
             case .joinWait, .joinTarget, .joinConfirm:
                 stopPairing()
-                failed(invalid("The pairing invitation expired."))
+                failed(invalid("The pairing invitation expired."), pairing: true)
             default:
                 status.invitationNotice = "The pairing invitation expired. If the other Mac showed an error, update Ararat on both Macs and create a new invitation."
                 stopPairing()
@@ -716,7 +719,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             do { try advancePair() }
             catch {
                 stopPairing()
-                failed(error)
+                failed(error, pairing: true)
             }
         }
         guard store.syncActive() || slot.activated else {
@@ -1355,9 +1358,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func cancelPairing() throws {
-        let saved = slot.hasSaved(.pairing)
-        if saved { try slot.remove(.pairing) }
-        if saved || status.resumingPairing || pair != nil { status.error = nil }
+        if slot.hasSaved(.pairing) { try slot.remove(.pairing) }
+        if status.errorFromPairing { status.error = nil }
         stopPairing()
     }
 
