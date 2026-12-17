@@ -86,15 +86,17 @@ impl Publish {
     }
 }
 
-fn held_keys(db: &Connection) -> Result<BTreeSet<Key>> {
+fn held_edits(db: &Connection) -> Result<Vec<Edit>> {
     let mut query = db.prepare_cached("SELECT intent FROM sync_outbox WHERE status = 'blocked'")?;
-    let mut held = BTreeSet::new();
+    let mut held = Vec::new();
     for raw in query.query_map([], |row| row.get::<_, Vec<u8>>(0))? {
-        for edit in serde_json::from_slice::<Vec<Edit>>(&raw?)? {
-            held.insert(edit.key);
-        }
+        held.extend(serde_json::from_slice::<Vec<Edit>>(&raw?)?);
     }
     Ok(held)
+}
+
+fn held_keys(db: &Connection) -> Result<BTreeSet<Key>> {
+    Ok(held_edits(db)?.into_iter().map(|edit| edit.key).collect())
 }
 
 fn read_backup(path: &std::path::Path) -> Result<Workspace> {
@@ -671,6 +673,16 @@ fn install_initial(
     use crate::model::{Kind, ProfileId};
     let local = storage::load(tx)?;
     let mapping = &progress.preview.mapping;
+    let held = held_edits(tx)?;
+    if !held.is_empty() {
+        tx.execute("DELETE FROM sync_outbox WHERE status = 'blocked'", [])?;
+        let retained = held.into_iter().filter(|edit| progress.preview.held.contains(&edit.key))
+            .map(|edit| remap_edit(mapping, edit)).collect::<Result<Vec<_>>>()?;
+        if !retained.is_empty() {
+            tx.execute("INSERT INTO sync_outbox(intent,status) VALUES (?1,'blocked')",
+                [serde_json::to_vec(&retained)?])?;
+        }
+    }
     let mut pending = progress.preview.local_only.clone();
     pending.extend(pending_keys(tx)?);
     let mut ordinary = tx.prepare_cached("SELECT body FROM sync_initial_edit ORDER BY ordinal")?;
@@ -691,14 +703,12 @@ fn install_initial(
                     *after = serde_json::to_vec(&body)?;
                 }
             }
-            let owner_millis = intent.owner_millis;
-            let stamp = intent.stamp.clone();
-            let (key, before, after) = remap_edit(mapping, intent)?;
-            if !progress.preview.local_only.contains(&key) {
-                pending.insert(key.clone());
-                let mut edit = Edit::between(key, before, after)?;
-                edit.stamp = stamp;
-                edit.owner_millis = owner_millis;
+            let intent = remap_edit(mapping, intent)?;
+            if !progress.preview.local_only.contains(&intent.key) {
+                pending.insert(intent.key.clone());
+                let mut edit = Edit::between(intent.key, intent.before, intent.after)?;
+                edit.stamp = intent.stamp;
+                edit.owner_millis = intent.owner_millis;
                 mapped.push(edit);
             }
         }
@@ -844,9 +854,7 @@ fn install_initial(
     super::installed_workspace(tx, &base, &staged.state, storage::load(tx)?)
 }
 
-type MappedEdit = (Key, Option<Vec<u8>>, Option<Vec<u8>>);
-
-fn remap_edit(mapping: &initial::Mapping, edit: Edit) -> Result<MappedEdit> {
+fn remap_edit(mapping: &initial::Mapping, mut edit: Edit) -> Result<Edit> {
     let before = edit
         .before
         .as_deref()
@@ -857,13 +865,11 @@ fn remap_edit(mapping: &initial::Mapping, edit: Edit) -> Result<MappedEdit> {
         .as_deref()
         .map(|body| mapping.record(&edit.key, body))
         .transpose()?;
-    let key = after
+    edit.key = after
         .as_ref()
         .or(before.as_ref())
         .map_or(edit.key, |(key, _)| key.clone());
-    Ok((
-        key,
-        before.map(|(_, body)| body),
-        after.map(|(_, body)| body),
-    ))
+    edit.before = before.map(|(_, body)| body);
+    edit.after = after.map(|(_, body)| body);
+    Ok(edit)
 }

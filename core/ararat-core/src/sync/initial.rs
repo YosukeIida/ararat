@@ -229,6 +229,7 @@ pub struct Preview {
     pub local_only: BTreeSet<Key>,
     pub too_large: BTreeSet<Key>,
     pub added: Vec<Key>,
+    pub(super) held: BTreeSet<Key>,
     pub(super) empty_spaces: BTreeSet<String>,
     pub matched_spaces: Vec<(String, String)>,
     pub markers: Vec<Key>,
@@ -363,6 +364,29 @@ pub(super) fn preview_with_mapping(
     }
     let local_version = review_version(&source, Some(local))?;
     let original = source.clone();
+    let held: BTreeSet<_> = held.iter().filter(|key| {
+        remote.winning().contains_key(*key) || remote.opaque_key(key)
+    }).cloned().collect();
+    let missing: Vec<_> = held.iter().filter(|key| {
+        matches!(key.kind.as_str(), "item" | "space")
+            && source.contains_key(*key) && !shown.contains_key(*key)
+    }).collect();
+    let mut repaired;
+    let local = if missing.is_empty() {
+        local
+    } else {
+        repaired = local.clone();
+        for key in missing {
+            if let Some(op) = records::deletion(local, key) {
+                repaired.apply(&op);
+            }
+            source.remove(key);
+            source.remove(&Key::v1("last_selected", &key.id));
+        }
+        repaired.repair_tree();
+        source.extend(records::project(&repaired)?);
+        &repaired
+    };
     let mut detached = source.clone();
     let remote_spaces = spaces(&shown)?;
     let remote_owners = owners(&remote_spaces, remote_items);
@@ -844,7 +868,7 @@ pub(super) fn preview_with_mapping(
         &mapping,
         &choices,
         local_version,
-        held,
+        &held,
         deleted.iter().filter(|key| key.kind != "last_selected").collect::<Vec<_>>(),
         &conflicts,
         &local_only,
@@ -858,6 +882,7 @@ pub(super) fn preview_with_mapping(
         .cloned()
         .collect();
     Ok(Preview {
+        held,
         empty_spaces: use_shared.into_iter().cloned().collect(),
         choices,
         meet_removed: deleted.contains(&Key::v1(
