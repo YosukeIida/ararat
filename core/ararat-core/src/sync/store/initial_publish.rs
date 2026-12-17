@@ -92,7 +92,7 @@ fn read_backup(path: &std::path::Path) -> Result<Workspace> {
 }
 
 fn follows_lease(lease: &Lease, staged: &Staged) -> bool {
-    lease.checkpoint == staged.checkpoint && lease.heads == staged.state.heads()
+    lease.checkpoint == staged.checkpoint && staged.matches_lease(lease)
 }
 
 fn check_initial_stage(epoch: &Epoch, staged: &Staged, device: Device) -> Result<()> {
@@ -157,6 +157,24 @@ impl Store {
         Ok(staged)
     }
 
+    pub(super) fn sync_initial_needs_cut(&self, lease: Group, staged: &Staged) -> Result<bool> {
+        let prior = self.sync_transaction(move |tx| {
+            let Some(mut progress) = Publish::read(tx)? else { return Ok(None); };
+            if progress.lease != lease {
+                progress.lease = lease;
+                progress.save(tx)?;
+            }
+            Ok(progress.sealed.filter(|_| progress.guard.is_some_and(|id| id != lease)))
+        })?;
+        let Some(raw) = prior else { return Ok(false); };
+        let attempt = Sealed::stored(raw)?;
+        let Coordinate::Log(seq) = attempt.header.coordinate else {
+            return Err(invalid("Invalid initial publication coordinate"));
+        };
+        Ok(attempt.header.checkpoint == Some(staged.checkpoint)
+            && staged.state.head(&attempt.header.device).is_none_or(|head| head.dot.seq < seq))
+    }
+
     pub fn sync_initial_lease(&self) -> Result<Option<Group>> {
         self.sync_transaction(|tx| Ok(Publish::read(tx)?.map(|pending| pending.lease)))
     }
@@ -178,14 +196,14 @@ impl Store {
             &read_backup(backup)?,
             &staged.state,
             choices,
-            pending.as_ref().map(|p| &p.preview.mapping),
+            pending.as_ref().map(|p| &p.preview),
         )
     }
 
     pub fn sync_initial_backup_matches(&self, backup: PathBuf) -> Result<bool> {
-        let baseline = initial::local_version(&records::project(&read_backup(&backup)?)?)?;
+        let baseline = initial::review_version(&records::project(&read_backup(&backup)?)?, None)?;
         self.sync_transaction(move |tx| {
-            Ok(initial::local_version(&records::project(&storage::load(tx)?)?)? == baseline)
+            Ok(initial::review_version(&records::project(&storage::load(tx)?)?, None)? == baseline)
         })
     }
 
@@ -238,17 +256,17 @@ impl Store {
             if lease.expires <= now / 1000 || !follows_lease(&lease, &staged) {
                 return Err(invalid("The frozen lease differs from the verified target"));
             }
-            let backup_original = read_backup(&backup)?;
-            let preview =
-                initial::preview(epoch.group(), &backup_original, &staged.state, &choices)?;
-            if !preview.ready()
-                || preview.approved_content != approval
-                || initial::local_version(&records::project(&storage::load(tx)?)?)?
-                    != preview.local_version
+            let original = read_backup(&backup)?;
+            let local = storage::load(tx)?;
+            let changed = || invalid("The local or remote inputs need a new preview approval");
+            if initial::review_version(&records::project(&original)?, Some(&original))?
+                != initial::review_version(&records::project(&local)?, Some(&local))?
             {
-                return Err(invalid(
-                    "The local or remote inputs need a new preview approval",
-                ));
+                return Err(changed());
+            }
+            let preview = initial::preview(epoch.group(), &local, &staged.state, &choices)?;
+            if !preview.ready() || preview.approved_content != approval {
+                return Err(changed());
             }
             let ready = staged
                 .state
@@ -278,8 +296,8 @@ impl Store {
                     return Err(invalid("Restored writer or independent anchor changed"));
                 }
                 tx.execute_batch(
-                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox; DELETE FROM sync_log;
-                     DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
+                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox; DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download;
+                     DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload; DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
                      DELETE FROM sync_clear; DELETE FROM sync_clear_cursor; DELETE FROM sync_selected;
                      DELETE FROM sync_local_key;",
                 )?;
@@ -400,13 +418,13 @@ impl Store {
             }
             let current = initial::remote_records(&staged.state);
             let expected = progress.expected.iter().cloned().collect();
-            if initial::local_version(&current)? != initial::local_version(&expected)? {
+            if initial::review_version(&current, None)? != initial::review_version(&expected, None)? {
                 let preview = initial::preview_with_mapping(
                     epoch.group(),
                     &read_backup(&progress.backup)?,
                     &staged.state,
                     &progress.preview.choices,
-                    Some(&progress.preview.mapping),
+                    Some(&progress.preview),
                 )?;
                 if reconciled {
                     pins.write(tx, platform.as_ref())?;
@@ -508,7 +526,7 @@ impl Store {
                 &read_backup(&progress.backup)?,
                 &staged.state,
                 &choices,
-                Some(&progress.preview.mapping),
+                Some(&progress.preview),
             )?;
             if !preview.ready() || preview.approved_content != approval {
                 return Err(invalid("Owner approval is for a different preview"));
@@ -538,7 +556,7 @@ impl Store {
                 .as_deref()
                 .ok_or_else(|| invalid("Independent sync pins are required"))?;
             let pins = Pins::check(tx, Some(platform))?;
-            tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit;")?;
+            tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit; DELETE FROM sync_download; DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload;")?;
             progress.discard_review()?;
             pins.write(tx, platform)
         })
@@ -642,12 +660,7 @@ fn install_initial(
                 mapped.push(edit);
             }
         }
-        if !mapped.is_empty() {
-            tx.execute(
-                "INSERT INTO sync_outbox (intent) VALUES (?1)",
-                [serde_json::to_vec(&mapped)?],
-            )?;
-        }
+        enqueue_local(tx, &mapped)?;
     }
     for key in &progress.preview.local_only {
         tx.execute(

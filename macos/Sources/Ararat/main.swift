@@ -2461,7 +2461,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
     let rows = space.map { $0.today + $0.pinned + $0.favorites } ?? []
     let visible = snapshot.selectedId.map { id in
       let owner = splitOwner(id, rows: rows)
-      return rows.contains { $0.id == owner }
+      return rows.contains { $0.id == owner } && adapter?.pageMatchesSyncSelection(id, rows: rows) != false
     } ?? false
     host?.setWorkspacePageHidden(!visible)
     peek.refreshPreferences()
@@ -3550,23 +3550,17 @@ final class Runtime: NSObject, NSMenuItemValidation {
       switch result {
       case .failure(let error): self.showArchiveDeleteResult(.failure(error))
       case .success(let items):
-        if let items {
-          guard !items.isEmpty else { return }
-          let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
-          scroll.hasVerticalScroller = true
-          let list = NSTextView(frame: scroll.bounds)
-          list.isEditable = false
-          list.string = items.map(\.label).joined(separator: "\n")
-          scroll.documentView = list
-          alert.accessoryView = scroll
-          alert.informativeText = "The \(items.count) items shown here will be deleted."
-          self.confirmArchiveDelete(alert) { [weak self] in
-            self?.workspace?.clearArchive(items: items) { [weak self] in self?.showArchiveDeleteResult($0) }
-          }
-        } else {
-          self.confirmArchiveDelete(alert) { [weak self] in
-            self?.workspace?.clearArchive { [weak self] in self?.showArchiveDeleteResult($0) }
-          }
+        guard !items.isEmpty else { return }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
+        scroll.hasVerticalScroller = true
+        let list = NSTextView(frame: scroll.bounds)
+        list.isEditable = false
+        list.string = items.map(\.label).joined(separator: "\n")
+        scroll.documentView = list
+        alert.accessoryView = scroll
+        alert.informativeText = "Only listed items still in Archive when you confirm will be deleted."
+        self.confirmArchiveDelete(alert) { [weak self] in
+          self?.workspace?.clearArchive(items: items) { [weak self] in self?.showArchiveDeleteResult($0) }
         }
       }
     }
@@ -7227,10 +7221,13 @@ static func dispatchPopupCheck(mode: String, phase: Int, devtools: () -> Void, r
       if !screen {
         // Why not present the sheet here: hidden checks must never order a window on screen.
         browserCheckPhase = 100
-        workspace?.clearArchive { [weak self] result in
-          guard let self else { return }
-          self.showArchiveDeleteResult(result)
-          if case .success = result { self.browserCheckPhase = 3656 }
+        workspace?.previewClearArchive { [weak self] preview in
+          guard let self, case .success(let items) = preview else { return }
+          self.workspace?.clearArchive(items: items) { [weak self] result in
+            guard let self else { return }
+            self.showArchiveDeleteResult(result)
+            if case .success = result { self.browserCheckPhase = 3656 }
+          }
         }
         return
       }
@@ -12011,6 +12008,7 @@ var callbacks = AraratCallbacks(
   },
   will_shut_down: { _ in
     MainActor.assumeIsolated {
+      Launcher.profileDeletion?.session.workspaceSync?.flushBeforeSuspension()
       Launcher.runtime?.shutdown()
       if Launcher.runtime?.quitMode == nil { Launcher.runtime = nil }
     }

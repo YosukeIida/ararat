@@ -52,7 +52,7 @@ export default defineConfig(({ mode }) => {
     key: stagingKey,
   } : {
     name: "ararat-sync-local",
-    origin: "http://127.0.0.1:8787",
+    origin: mode === "checkpoint-test" || mode === "http-test" ? "http://127.0.0.1:18759" : "http://127.0.0.1:8787",
     generation: "KysrKysrKysrKysrKysrKw",
     key: localKey,
   };
@@ -61,7 +61,7 @@ export default defineConfig(({ mode }) => {
     worker: {
       name,
       domains: production ? [productionDomain] : [],
-      entrypoint: "./src/worker.ts",
+      entrypoint: mode === "checkpoint-test" ? "./test/checkpoint-clock.ts" : "./src/worker.ts",
       compatibilityDate,
       workersDev: false,
       previewUrls: false,

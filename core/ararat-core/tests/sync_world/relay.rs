@@ -12,6 +12,7 @@ use ararat_core::{
 
 pub struct Relay {
     pub epoch: Arc<Epoch>,
+    pub history: BTreeMap<String, Vec<u8>>,
     pub snapshot: Snapshot,
     pub logs: Vec<Sealed>,
 }
@@ -71,6 +72,9 @@ impl Relay {
 
 impl Transport for Relay {
     fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        if let Some(reply) = super::bulk::execute(&request, |part| self.execute(part)) {
+            return reply;
+        }
         let manifest = digest(&self.snapshot.manifest);
         let tail = request.url.rsplit('/').next().unwrap();
         let body = if tail == "blobs" {
@@ -102,6 +106,8 @@ impl Transport for Relay {
                     value
                 });
             encode(&array([array(links), Value::Null]))
+        } else if let Some(raw) = self.history.get(tail) {
+            raw.clone()
         } else if tail == base64url(&manifest) {
             self.snapshot.manifest.clone()
         } else {

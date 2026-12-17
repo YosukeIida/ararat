@@ -116,6 +116,7 @@ pub struct Live {
     map: HashMap<Id, Id>,
     reverse: HashMap<Id, Id>,
     windows: HashMap<Id, Id>,
+    discarded: HashMap<Id, Id>,
     pending: HashMap<Id, (CommandKind, Id)>,
     open_selections: HashMap<Id, OpenSelection>,
     close_undo: HashMap<Id, CancelledClose>,
@@ -139,6 +140,7 @@ impl Live {
     }
 
     pub fn release_window(&mut self, window: &str) {
+        self.discarded.retain(|_, owner| owner != window);
         let items = self.windows.iter().filter(|(_, owner)| *owner == window)
             .filter_map(|(live, _)| self.reverse.get(live).cloned()).collect();
         self.release_items(&items);
@@ -168,6 +170,17 @@ impl Live {
     }
 
     pub fn forget_items(&mut self, items: &HashSet<Id>) {
+        for live in items.iter().filter_map(|item| self.map.get(item)) {
+            if let Some(window) = self.windows.get(live) {
+                self.discarded.insert(live.clone(), window.clone());
+            }
+        }
+        for (command, close) in &self.close_undo {
+            if self.pending.get(command).is_some_and(|(_, item)| items.contains(item))
+                && let Some(window) = &close.window {
+                self.discarded.insert(close.live.clone(), window.clone());
+            }
+        }
         self.release_items(items);
         for selection in self.open_selections.values_mut() {
             if selection.previous.as_ref().is_some_and(|(id, _)| items.contains(id.as_str())) { selection.previous = None; }
@@ -706,6 +719,7 @@ impl Live {
         let mut ops = Vec::new();
 
         if is_new_epoch {
+            self.discarded.clear();
             // A new epoch clears the commands in flight, and the map is rebuilt from the
             // snapshot, not merged.
             next_pending.clear();
@@ -906,7 +920,7 @@ impl Live {
                 };
                 // A pending close is in flight for the item: no re-map, no re-selection,
                 // no second close until the engine's completion lands.
-                if pending_closes.contains(item) { continue; }
+                if pending_closes.contains(item) || self.discarded.contains_key(&tab.live_id) { continue; }
                 match next.items.get(item) {
                     Some(existing) if matches!(existing.kind, ItemKind::Tab { .. })
                         && !next.is_archived(item) => {}
@@ -941,7 +955,9 @@ impl Live {
         }
         for strip in &transaction.strips {
             if matches!(transaction.cause, Cause::Engine) || changed_windows.contains(&strip.window) { continue; }
-            if let Some(active) = &strip.active {
+            let target = intent.as_ref().filter(|(window, _)| *window == strip.window)
+                .and_then(|(_, item)| next_map.get(item)).filter(|live| strip.tabs.iter().any(|tab| tab.live_id == **live)).cloned();
+            if let Some(active) = strip.active.as_ref().or(target.as_ref()) {
                 if let Some(item) = next_reverse.get(active).cloned() {
                     let opened_active = matches!(&transaction.cause, Cause::Command(id) if id == active
                         && self.pending.get(id).is_some_and(|(kind, _)| *kind == CommandKind::Open));
@@ -992,6 +1008,7 @@ impl Live {
 
         Self::update_metadata(&mut next, &transaction.strips, &next_reverse, &mut ops);
         next_intents.retain(|id, _| next_pending.contains_key(id));
+        self.discarded.retain(|live, window| !carried.contains(window) || reported.contains(live));
 
         // Commit: the workspace and the maps take the accepted transaction in one step.
         *workspace = next;

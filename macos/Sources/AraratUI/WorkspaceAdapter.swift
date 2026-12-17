@@ -185,8 +185,14 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     }
 
     public func autoArchive(now: UInt64, completion: @escaping Completion<WorkspaceSnapshot?>) {
-        enqueue({ try self.opened().liveAutoArchive(windowId: self.windowID, now: now) }) { result in
-            completion(result.map { batch in
+        enqueue({
+            let store = try self.opened()
+            return (try store.liveAutoArchive(windowId: self.windowID, now: now), store.takeSyncPageChanges())
+        }) { result in
+            completion(result.map { batch, pages in
+                if !pages.closed.isEmpty || !pages.selections.isEmpty {
+                    self.session.refreshAfterSync(closing: pages.closed, selections: pages.selections)
+                }
                 if let batch { self.session.closeLiveTargets(batch.targets, report: self.report) }
                 return batch?.snapshot
             })
@@ -248,16 +254,22 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueue({ try self.opened().deleteArchiveItem(windowId: self.windowID, id: id) }, completion: completion)
     }
 
-    public func clearArchive(completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().clearArchive(windowId: self.windowID) }, completion: completion)
-    }
-
-    public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]?>) {
+    public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]>) {
         enqueue({ try self.opened().syncClearArchivePreview(windowId: self.windowID) }, completion: completion)
     }
 
     public func clearArchive(items: [ClearArchiveItem], completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().confirmSyncClearArchive(windowId: self.windowID, items: items) }, completion: completion)
+        enqueue({
+            let store = try self.opened()
+            return (try store.confirmSyncClearArchive(windowId: self.windowID, items: items), store.takeSyncPageChanges())
+        }) { result in
+            completion(result.map { snapshot, pages in
+                if !pages.closed.isEmpty || !pages.selections.isEmpty {
+                    self.session.refreshAfterSync(closing: pages.closed, selections: pages.selections)
+                }
+                return snapshot
+            })
+        }
     }
 
     public func archiveLittleWindow(profile: String, url: String, title: String, completion: @escaping Completion<WorkspaceSnapshot>) {

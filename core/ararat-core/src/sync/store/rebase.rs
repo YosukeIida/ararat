@@ -140,6 +140,7 @@ pub(super) fn repair_local(tx: &Transaction<'_>, state: &State) -> Result<()> {
         return Ok(());
     }
     if !pending_keys(tx)?.is_empty() {
+        separate_visits(tx)?;
         return storage::write_ops(tx, &repair_from(tx, &local, state)?, false);
     }
     let spaces = &local.spaces;

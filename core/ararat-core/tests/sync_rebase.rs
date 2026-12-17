@@ -1130,3 +1130,28 @@ fn replacing_the_only_space_sends_all_unsent_tabs_across_rows() {
         }
     }
 }
+
+#[test]
+fn unsigned_visits_send_the_last_page_without_changing_a_signed_visit() {
+    let (mut world, tab) = World::with_shared_tab();
+    for url in ["https://first.test", "https://second.test"] {
+        world.macs[0].edit(|ws| ws.set_tab_url(&tab, url).unwrap());
+    }
+    assert_eq!(outbox(&world.macs[0]).len(), 1);
+    assert!(world.macs[0].store().sync_pending().unwrap().visits_only);
+    assert!(world.sync_with(0, Delivery::LostReceipt).unwrap());
+    let signed = outbox(&world.macs[0]);
+    for url in ["https://third.test", "https://last.test"] {
+        world.macs[0].edit(|ws| ws.set_tab_url(&tab, url).unwrap());
+    }
+    let pending = outbox(&world.macs[0]);
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0], signed[0]);
+    world.macs[0].edit(|ws| ws.rename_tab(&tab, "Mine").unwrap());
+    assert!(!world.macs[0].store().sync_pending().unwrap().visits_only);
+    assert!(world.macs[0].store().sync_pending().unwrap().visits_first);
+    world.settle().unwrap();
+    let item = &world.macs[1].workspace.items[&tab];
+    assert_eq!(item.title.as_deref(), Some("Mine"));
+    assert!(matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://last.test"));
+}

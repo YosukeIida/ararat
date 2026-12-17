@@ -325,7 +325,7 @@ import Testing
     #expect(!status.canRetry)
     #expect(status.connectionStatus != "Up to date")
     status.lastVerified = Date()
-    status.pending = SyncPending(queued: 0, sealed: 0, oversized: 0, blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
+    status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 0, sealed: 0, oversized: 0, blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
     #expect(status.connectionStatus == "Up to date")
 }
 
@@ -362,7 +362,7 @@ import Testing
     var status = WorkspaceSyncStatus()
     status.active = true
     status.progress = "Up to date"
-    status.pending = SyncPending(queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0, examples: [], first: 7, paused: false)
+    status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0, examples: [], first: 7, paused: false)
     #expect(status.connectionStatus == "Waiting to send")
     for reason in ["Relay request failed", "Relay returned HTTP 429"] {
         status.error = reason
@@ -377,14 +377,14 @@ import Testing
     #expect(status.authorizationRefused)
     #expect(status.connectionStatus == "Sending stopped")
     status.error = nil
-    status.pending = SyncPending(queued: 0, sealed: 0, oversized: 1, blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
+    status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 0, sealed: 0, oversized: 1, blocked: 0, dependent: 0, examples: [], first: nil, paused: false)
     #expect(status.connectionStatus == "Some edits not sent")
 }
 
 @Test func onlyRepeatedConnectedAttemptsAtTheSameEditStopSending() {
     var status = WorkspaceSyncStatus()
     status.active = true
-    status.pending = SyncPending(queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0,
+    status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0,
                                  examples: [], first: 7, paused: false)
     let start = ContinuousClock.now
     for seconds in [0, 15, 29] {
@@ -411,7 +411,7 @@ import Testing
     var status = WorkspaceSyncStatus()
     status.active = true
     status.progress = "Up to date"
-    status.pending = SyncPending(queued: 0, sealed: 0, oversized: 0, blocked: 2, dependent: 0,
+    status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 0, sealed: 0, oversized: 0, blocked: 2, dependent: 0,
                                  examples: ["Travel", "Rail"], first: nil, paused: false)
     #expect(status.connectionStatus == "Some edits not sent")
     status.pending?.blocked = 0
@@ -434,7 +434,7 @@ import Testing
     var status = WorkspaceSyncStatus()
     status.active = true
     status.error = "Unsupported sync envelope version"
-    status.pending = SyncPending(queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0,
+    status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 1, sealed: 0, oversized: 0, blocked: 0, dependent: 0,
                                  examples: [], first: 7, paused: true)
     #expect(status.connectionStatus == "Sending stopped")
     status.pending?.blocked = 1

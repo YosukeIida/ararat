@@ -30,6 +30,9 @@ struct Relay {
 
 impl Transport for Relay {
     fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        if let Some(reply) = crate::sync_support::bulk::execute(&request, |part| self.execute(part)) {
+            return reply;
+        }
         assert!(
             request
                 .headers
@@ -1190,6 +1193,33 @@ fn edits_of_a_deleted_page_are_complete_and_the_selected_page_is_made_again() {
 }
 
 #[test]
+fn a_restore_received_before_confirm_keeps_the_tab() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("clear-restored");
+    let (origin, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+    origin.write_confirmed(ws.create_space("owner", "One", "one").unwrap()).unwrap();
+    origin.write_confirmed(ws.create_tab("owner", "https://example.test/").unwrap()).unwrap();
+    let id = ws.selected("owner").unwrap().to_owned();
+    origin.write_confirmed(ws.archive_item(&id).unwrap()).unwrap();
+    while let Some(batch) = origin.seal_sync(epoch.clone(), Zeroizing::new(A), NOW).unwrap() {
+        ws = origin.receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW).unwrap();
+    }
+    let listed = origin.sync_clear_preview(ws.clone(), Some(&ararat_core::model::Profile::Default)).unwrap();
+    assert_eq!(listed, [id.clone()]);
+    ws.restore_item("owner", &id).unwrap();
+    let key = Key::v1("item", &id);
+    let body = records::project(&ws).unwrap().remove(&key).unwrap();
+    let batch = seal(&origin.sync_state().unwrap(), &epoch, &B, vec![Operation {
+        key, verb: Verb::Put, body: Some(body),
+    }], NOW + 1);
+    let restored = origin.receive_sync(epoch, batch.header.name, batch.raw, NOW + 1).unwrap();
+    assert!(!restored.is_archived(&id));
+    assert!(origin.confirm_clear(listed).unwrap().is_none());
+    assert!(origin.sync_advance_clear().unwrap().is_none());
+    assert!(reopen(&path).1.items.contains_key(&id));
+}
+
+#[test]
 fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacement() {
     use ararat_core::{model::Membership, sync::records::ItemBody};
     let (epoch, genesis, _, _) = fixture();
@@ -1260,8 +1290,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .sync_clear_preview(workspace, Some(&ararat_core::model::Profile::Default))
         .unwrap();
     assert_eq!(frozen.len(), 20_000);
-    origin.sync_freeze_clear(frozen.clone()).unwrap();
-    let first_page = origin.sync_advance_clear().unwrap().unwrap();
+    let first_page = origin.confirm_clear(frozen.clone()).unwrap().unwrap();
     assert_eq!(first_page.archive().len(), 19_936);
     drop(origin);
 

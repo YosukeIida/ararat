@@ -1,0 +1,1165 @@
+use super::*;
+use crate::{SyncClockReading, SyncHttpRequest, SyncHttpResponse};
+use ararat_core::model::{Op, ProfileId, ProfileName, Record};
+use ararat_core::sync::{
+    crypto::{Sealed, public_key},
+    membership::DeviceKeys,
+    merge::State,
+    wire::*,
+};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+pub fn advance_clock(ms: u64) -> bool {
+    advance(ms);
+    true
+}
+pub static NOW: AtomicU64 = AtomicU64::new(1_796_000_000_000);
+pub static REQS: AtomicUsize = AtomicUsize::new(0);
+pub fn advance(ms: u64) {
+    NOW.fetch_add(ms, SeqCst);
+}
+
+const ORIGIN: &str = "http://127.0.0.1:18759";
+const GENERATION: [u8; 16] = [43; 16];
+const OPERATOR: [u8; 32] = [66; 32];
+fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) -> (u16, Vec<u8>, Option<u64>) {
+    use std::io::{Read, Write};
+    REQS.fetch_add(1, SeqCst);
+    advance(100);
+    let mut s = std::net::TcpStream::connect("127.0.0.1:18759").unwrap();
+    let path = url.strip_prefix(ORIGIN).unwrap();
+    let mut m = format!(
+        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:18759\r\nConnection: close\r\nX-Test-Clock: {}\r\n",
+        NOW.load(SeqCst)
+    );
+    for (k, v) in headers {
+        m.push_str(&format!("{k}: {v}\r\n"));
+    }
+    m.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    s.write_all(m.as_bytes()).unwrap();
+    s.write_all(body).unwrap();
+    let mut r = Vec::new();
+    s.read_to_end(&mut r).unwrap();
+    let b = r.split_off(r.windows(4).position(|p| p == b"\r\n\r\n").unwrap() + 4);
+    let headers = std::str::from_utf8(&r).unwrap();
+    (
+        headers
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap(),
+        b,
+        headers.lines().filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("Retry-After"))
+            .map(|(_, value)| value.trim().parse().unwrap()),
+    )
+}
+type Hook = Box<dyn FnMut(&str, &str, &[u8], u16) + Send>;
+#[derive(Default)]
+pub struct Mac {
+    on_read: Mutex<Option<Box<dyn Fn() + Send>>>,
+    pins: Mutex<Option<Vec<u8>>>,
+    lose_reply: Mutex<Option<String>>,
+    forget: std::sync::atomic::AtomicBool,
+    quota: std::sync::atomic::AtomicBool,
+    roster: Mutex<Option<Vec<u8>>>,
+    replay: std::sync::atomic::AtomicBool,
+    busy: std::sync::atomic::AtomicBool,
+    hook: Mutex<Option<Hook>>,
+    before: Mutex<Option<Box<dyn FnMut(&str, &str) -> bool + Send>>>,
+    log: Mutex<Vec<(u64, String, String, u16)>>,
+}
+impl SyncPlatform for Mac {
+    fn allocate_profiles(
+        &self,
+        n: u64,
+        _: Vec<String>,
+        _: Vec<String>,
+    ) -> Result<Vec<String>, CoreError> {
+        Ok((0..n).map(|i| format!("Profile {}", i + 1)).collect())
+    }
+    fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
+        if let Some(check) = self.on_read.lock().unwrap().as_ref() {
+            check();
+        }
+        Ok(self.pins.lock().unwrap().clone())
+    }
+    fn pin_advance(&self, e: Option<Vec<u8>>, n: Vec<u8>) -> Result<(), CoreError> {
+        let mut p = self.pins.lock().unwrap();
+        assert_eq!(*p, e);
+        *p = Some(n);
+        Ok(())
+    }
+    fn clock(&self) -> Option<SyncClockReading> {
+        Some(SyncClockReading {
+            boot: "b".into(),
+            monotonic_millis: NOW.load(SeqCst),
+        })
+    }
+    fn request(&self, mut q: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+        if let Some(f) = self.before.lock().unwrap().as_mut()
+            && f(&q.method, &q.url)
+        {
+            return Err(invalid("cut"));
+        }
+        if q.url.ends_with("/blobs") && self.forget.swap(false, SeqCst) {
+            q.headers.insert("X-Test-Forget".into(), "1".into());
+        }
+        if self.busy.swap(false, SeqCst) {
+            return Ok(SyncHttpResponse {
+                status: 429,
+                retry_after: Some(137),
+                body: vec![],
+            });
+        }
+        if q.method == "PUT" && self.quota.swap(false, SeqCst) {
+            q.headers.insert("X-Test-Quota".into(), "1".into());
+        }
+        let (status, body, retry_after) = send(&q.method, &q.url, q.headers.into_iter().collect(), &q.body);
+        if q.url.contains("/bootstrap?after=") {
+            let mut roster = self.roster.lock().unwrap();
+            if self.replay.swap(false, SeqCst) {
+                return Ok(SyncHttpResponse {
+                    retry_after,
+                    status,
+                    body: roster.take().unwrap(),
+                });
+            }
+            if roster.is_none() && status == 200 {
+                *roster = Some(body.clone());
+            }
+        }
+        self.log
+            .lock()
+            .unwrap()
+            .push((NOW.load(SeqCst), q.method.clone(), q.url.clone(), status));
+        let mut lost = self.lose_reply.lock().unwrap();
+        if status == 200
+            && q.method != "GET"
+            && lost.as_ref().is_some_and(|part| q.url.contains(part))
+        {
+            lost.take();
+            return Err(invalid("lost reply"));
+        }
+        drop(lost);
+        let h = self.hook.lock().unwrap().take();
+        if let Some(mut h) = h {
+            h(&q.method, &q.url, &q.body, status);
+            let mut s = self.hook.lock().unwrap();
+            if s.is_none() {
+                *s = Some(h);
+            }
+        }
+        Ok(SyncHttpResponse {
+            retry_after,
+            status,
+            body,
+        })
+    }
+}
+struct Raw;
+impl ararat_core::sync::transport::Transport for Raw {
+    fn execute(
+        &self,
+        r: ararat_core::sync::transport::Request,
+    ) -> SyncResult<ararat_core::sync::transport::Response> {
+        let (status, body, _) = send(
+            r.method.as_str(),
+            &r.url,
+            r.headers.into_iter().collect(),
+            &r.body,
+        );
+        Ok(ararat_core::sync::transport::Response { status, body })
+    }
+}
+fn relay_clock() -> SyncResult<u64> {
+    advance(1100);
+    Ok(NOW.load(SeqCst) / 1000)
+}
+static CLOCK: fn() -> SyncResult<u64> = relay_clock;
+pub struct Peer {
+    keys: DeviceKeys,
+    state: State,
+    epoch: Arc<Epoch>,
+    basis: Digest,
+    read: [u8; 32],
+    n: usize,
+}
+impl Peer {
+    fn client(&self) -> Client<'static> {
+        Client::new(
+            &Raw,
+            ORIGIN,
+            self.epoch.group(),
+            GENERATION,
+            self.keys.signing.clone(),
+        )
+        .unwrap()
+        .with_relay_clock(&CLOCK)
+    }
+    fn refresh(&mut self) {
+        advance(61_000);
+        let c = CatchUp {
+            epoch: &self.epoch,
+            previous: None,
+            read_seed: &self.read,
+            relay_millis: NOW.load(SeqCst),
+            recovery_approval: None,
+        };
+        let s = c
+            .fetch_initial(&self.client(), self.keys.candidate().unwrap().id)
+            .unwrap();
+        self.state = s.state().clone();
+        self.basis = s.checkpoint();
+    }
+    fn seal(&self, operation: Operation) -> Sealed {
+        let d = self.keys.candidate().unwrap().id;
+        let prior = self.state.head(&d);
+        let log = Log {
+            base: self.basis,
+            dependencies: self.state.heads(),
+            clock: self
+                .state
+                .high_water()
+                .advance(None, NOW.load(SeqCst) / 1000 * 1000, d)
+                .unwrap(),
+            operations: vec![operation],
+        };
+        self.epoch
+            .seal(
+                Header {
+                    group: self.epoch.group(),
+                    epoch: self.epoch.epoch(),
+                    device: d,
+                    coordinate: Coordinate::Log(prior.map_or(1, |h| h.dot.seq + 1)),
+                    previous: prior.map(|h| h.digest),
+                    revision: self.epoch.revision(),
+                    name: [0; 32],
+                    checkpoint: Some(self.basis),
+                    guard: None,
+                },
+                &encode(&log.value()),
+                &self.keys.signing,
+            )
+            .unwrap()
+    }
+    fn post(&mut self, size: usize) -> SyncResult<()> {
+        advance(1500);
+        self.n += 1;
+        let s = self.seal(Operation {
+            key: Key {
+                kind: "test".into(),
+                schema: 2,
+                id: format!("p{}", self.n % 7),
+            },
+            verb: Verb::Put,
+            body: Some(format!("\"{}\"", "x".repeat(size)).into_bytes()),
+        });
+        self.client().append(&s, 0)?;
+        self.state.admit(
+            &self.epoch,
+            self.epoch.open(&s.raw, &s.header.name)?,
+            NOW.load(SeqCst),
+        )?;
+        Ok(())
+    }
+}
+
+fn begin(
+    tabs: usize,
+) -> (
+    Arc<WorkspaceStore>,
+    Arc<Mac>,
+    Arc<SyncGroupAction>,
+    Arc<SyncLeaseAction>,
+    std::path::PathBuf,
+    SyncInitialApproval,
+) {
+    advance(61_000);
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.scratch")
+        .join(format!(
+            "review-{}-{}",
+            std::process::id(),
+            NOW.load(SeqCst)
+        ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mac = Arc::new(Mac::default());
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    {
+        let ops = vec![
+            Op::Put(Record::ProfileName {
+                directory: "Default".into(),
+                value: ProfileName {
+                    name: "P".into(),
+                    user_renamed: true,
+                },
+            }),
+            Op::Put(Record::ProfileBinding {
+                directory: "Default".into(),
+                profile_id: ProfileId([4; 16]),
+            }),
+        ];
+        ws.store.write_confirmed(ops.clone()).unwrap();
+        let mut w = ws.workspace.lock().unwrap();
+        for o in &ops {
+            w.apply(o);
+        }
+        let ops = w.create_space("w", "Home", "home").unwrap();
+        ws.store.write_confirmed(ops).unwrap();
+        for i in 0..tabs {
+            let ops = w
+                .create_tab("w", &format!("https://example.test/{i}"))
+                .unwrap();
+            ws.store.write(ops);
+        }
+        ws.store.flush().unwrap();
+    }
+    let backup = dir.join("backup").to_string_lossy().into_owned();
+    let g = ws
+        .prepare_sync_genesis(
+            ORIGIN.into(),
+            GENERATION.to_vec(),
+            backup.clone(),
+            "{}".into(),
+        )
+        .unwrap();
+    let group = g.confirm_signature(mac.clone());
+    let p = group
+        .initial_preview(ws.clone(), backup.clone(), "{}".into(), mac.clone())
+        .unwrap();
+    assert!(p.readiness);
+    let lease = group.initial_acquire(mac.clone()).unwrap();
+    group
+        .initial_begin(
+            ws.clone(),
+            lease.clone(),
+            SyncInitialApproval {
+                backup: backup.clone(),
+                approval: p.approval.clone(),
+                choices: "{}".into(),
+                creator: true,
+            },
+            mac.clone(),
+        )
+        .unwrap();
+    (
+        ws,
+        mac,
+        group,
+        lease,
+        dir,
+        SyncInitialApproval {
+            backup,
+            approval: p.approval,
+            choices: "{}".into(),
+            creator: true,
+        },
+    )
+}
+
+#[test]
+#[ignore]
+fn publication_duplicate_approval_keeps_the_live_lease() {
+    let (ws, mac, group, lease, _, approval) = begin(1);
+    let duplicate = group.initial_acquire(mac.clone()).unwrap();
+    assert_eq!(duplicate.lease_id(), lease.lease_id());
+    assert!(
+        group
+            .initial_begin(ws, duplicate, approval, mac.clone())
+            .is_err()
+    );
+    group.initial_renew(lease, mac).unwrap();
+}
+
+#[test]
+#[ignore]
+fn publication_missing_append() {
+    resume_append(false);
+}
+
+#[test]
+#[ignore]
+fn publication_lost_receipt() {
+    resume_append(true);
+}
+
+fn resume_append(accepted: bool) {
+    let (ws, mac, group, lease, dir, _) = begin(1);
+    if accepted {
+        mac.lose_reply.lock().unwrap().replace("/blobs/".into());
+    } else {
+        *mac.before.lock().unwrap() = Some(Box::new(|method, url| {
+            method == "PUT" && url.contains("/blobs/")
+        }));
+    }
+    assert!(
+        group
+            .initial_step(ws.clone(), lease.clone(), "w".into(), mac.clone())
+            .is_err()
+    );
+    mac.before.lock().unwrap().take();
+    drop(ws);
+    rusqlite::Connection::open(dir.join("a.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE sync_download;
+             DROP TABLE sync_retired_checkpoint;
+             DROP TABLE sync_checkpoint_release;
+             DROP TABLE sync_checkpoint_retry;
+             DROP TABLE sync_checkpoint_upload;
+             DROP TABLE sync_checkpoint_progress;
+             PRAGMA user_version = 7;",
+        )
+        .unwrap();
+    advance(2_400_000);
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    let renewed = group
+        .resume_initial(ws.sync_initial_lease().unwrap().unwrap(), mac.clone())
+        .unwrap();
+    assert_ne!(renewed.lease_id(), lease.lease_id());
+    if accepted {
+        assert!(matches!(
+            group
+                .initial_step(ws.clone(), renewed.clone(), "w".into(), mac.clone())
+                .unwrap(),
+            SyncPublicationStep::Sent
+        ));
+    } else {
+        mac.lose_reply.lock().unwrap().replace("/snapshots".into());
+        assert!(
+            group
+                .initial_step(ws.clone(), renewed.clone(), "w".into(), mac.clone())
+                .is_err()
+        );
+        assert!(mac.lose_reply.lock().unwrap().is_none());
+        assert_eq!(
+            ws.sync_initial_lease().unwrap().unwrap(),
+            renewed.lease_id()
+        );
+    }
+    drop(ws);
+    advance(301_000);
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    let id = ws.sync_initial_lease().unwrap().unwrap();
+    mac.lose_reply
+        .lock()
+        .unwrap()
+        .replace("/exclusive-lease".into());
+    assert!(group.resume_initial(id.clone(), mac.clone()).is_err());
+    advance(601_000);
+    assert!(
+        matches!(group.initial_acquire(mac.clone()), Err(CoreError::Store { message }) if message.starts_with("Waiting for the exclusive sync lease."))
+    );
+    let current = group.resume_initial(id, mac.clone()).unwrap();
+    assert_eq!(current.lease_id(), renewed.lease_id());
+    for _ in 0..3 {
+        match group
+            .initial_step(ws.clone(), current.clone(), "w".into(), mac.clone())
+            .unwrap()
+        {
+            SyncPublicationStep::Installed { .. } => break,
+            SyncPublicationStep::Sent => advance(5000),
+            _ => panic!("publication stopped"),
+        }
+    }
+    assert!(ws.sync_active());
+    assert_eq!(
+        mac.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.1 == "PUT" && r.2.contains("/blobs/") && r.3 == 200)
+            .count(),
+        2
+    );
+    use ararat_core::sync::records::{self, Body, ItemBodyKind};
+    let state = ws.store.sync_state().unwrap();
+    assert_eq!(state.heads()[0].dot.seq, 2);
+    let tabs: Vec<_> = state
+        .winners()
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let Body::Item(item) =
+                records::parse(&key, value.operation.body.as_deref()?).unwrap()?
+            else {
+                return None;
+            };
+            let ItemBodyKind::Tab { url, .. } = item.kind else {
+                return None;
+            };
+            Some(url)
+        })
+        .collect();
+    assert_eq!(tabs, ["https://example.test/0"]);
+}
+
+fn setup(
+    tabs: usize,
+) -> (
+    Arc<WorkspaceStore>,
+    Arc<Mac>,
+    Arc<SyncGroupAction>,
+    Peer,
+    std::path::PathBuf,
+) {
+    let (ws, mac, group, lease, dir, _) = begin(tabs);
+    loop {
+        match group
+            .initial_step(ws.clone(), lease.clone(), "w".into(), mac.clone())
+            .unwrap()
+        {
+            SyncPublicationStep::Installed { .. } => break,
+            SyncPublicationStep::Sent => advance(5000),
+            _ => panic!(),
+        }
+    }
+    let op = public_key(&OPERATOR);
+    let keys = DeviceKeys::generate().unwrap();
+    let c = Client::new(
+        &Raw,
+        ORIGIN,
+        group.epoch.group(),
+        GENERATION,
+        keys.signing.clone(),
+    )
+    .unwrap()
+    .with_relay_clock(&CLOCK);
+    let offer = c
+        .lookup_recovery(&group.secrets.phrase().unwrap(), 0)
+        .unwrap();
+    let prepared = c
+        .begin_recovery(&offer, keys.candidate().unwrap(), &op, 0)
+        .unwrap();
+    let adm = keys
+        .admit(
+            &ararat_core::sync::membership::AdmissionTarget::current(&prepared),
+            None,
+        )
+        .unwrap();
+    let add =
+        ararat_core::sync::membership::Proposal::add(&prepared, &group.secrets, adm, None).unwrap();
+    c.submit_recovery(&offer, &add, 0).unwrap();
+    let now = restore_sync_group(group.credential_bytes().unwrap(), mac.clone()).unwrap();
+    let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+    let mut peer = Peer {
+        keys,
+        state: State::default(),
+        epoch: now.epoch.clone(),
+        basis: [0; 32],
+        read: *read,
+        n: 0,
+    };
+    peer.refresh();
+    (ws, mac, now, peer, dir)
+}
+impl SyncGenesisAction {
+    fn confirm_signature(&self, p: Arc<Mac>) -> Arc<SyncGroupAction> {
+        let g = &self.genesis;
+        let sig = g.request.sign(&OPERATOR);
+        let op = public_key(&OPERATOR);
+        let p = Platform(p);
+        let c = Client::new(
+            &p,
+            ORIGIN,
+            g.request.group,
+            GENERATION,
+            g.keys.signing.clone(),
+        )
+        .unwrap();
+        c.create(g, &op, &sig, c.time().unwrap()).unwrap();
+        Arc::new(SyncGroupAction {
+            epoch: Arc::new(g.epoch().unwrap()),
+            secrets: EpochSecrets {
+                content: g.secrets.content.clone(),
+                recovery: g.secrets.recovery.clone(),
+            },
+            device: Arc::new(SyncDeviceAction {
+                keys: DeviceKeys {
+                    signing: g.keys.signing.clone(),
+                    sealing: g.keys.sealing.clone(),
+                },
+            }),
+            origin: ORIGIN.into(),
+            operator: op,
+        })
+    }
+}
+pub fn open(path: &std::path::Path, mac: Arc<Mac>) -> Arc<WorkspaceStore> {
+    let (store, workspace) =
+        ararat_core::storage::Store::open_pinned(path, None, Arc::new(Platform(mac))).unwrap();
+    Arc::new(WorkspaceStore {
+        store,
+        workspace: Mutex::new(workspace),
+        live: Mutex::new(ararat_core::live::Live::new()),
+        private: false,
+        sync_attempts: Default::default(),
+        sync_installs: Default::default(),
+        sync_page_changes: Default::default(),
+        receive: Default::default(),
+    })
+}
+
+#[test]
+#[ignore]
+fn receive_cost_and_interruption() {
+    let (ws, mac, group, mut peer, dir) = setup(3);
+    let cycle = |ws: &Arc<WorkspaceStore>, send| {
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            send,
+        )
+    };
+    let measure = |ws: &Arc<WorkspaceStore>, count, send| {
+        let start = NOW.load(SeqCst);
+        let n = mac.log.lock().unwrap().len();
+        let result = cycle(ws, send).unwrap();
+        let elapsed = NOW.load(SeqCst) - start;
+        let requests = mac.log.lock().unwrap().len() - n;
+        eprintln!(
+            "tail {count}, send {send}, {elapsed} ms, {requests} requests, {}",
+            result.progress
+        );
+        (elapsed, requests)
+    };
+    advance(61_000);
+    cycle(&ws, false).unwrap();
+    let mut tail = peer.state.heads().iter().map(|h| h.dot.seq).sum::<u64>();
+    for count in [10, 50, 200, 500] {
+        for _ in tail..count {
+            peer.post(8).unwrap();
+        }
+        tail = count;
+        advance(61_000);
+        measure(&ws, count, false);
+        assert_eq!(measure(&ws, count, true), (300, 3));
+    }
+    for _ in 0..500 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    let before = mac.log.lock().unwrap().len();
+    let mut remaining = 20;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, _| {
+        remaining -= 1;
+        remaining == 0
+    }));
+    assert!(cycle(&ws, false).is_err());
+    *mac.before.lock().unwrap() = None;
+    let first = mac.log.lock().unwrap()[before..]
+        .iter()
+        .find(|r| r.2.contains("?names="))
+        .unwrap()
+        .2
+        .clone();
+    drop(ws);
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    advance(61_000);
+    let resumed = measure(&ws, 1000, false);
+    assert!(resumed.0 < 120_000 && resumed.1 < 81);
+    assert_eq!(
+        mac.log.lock().unwrap()[before..]
+            .iter()
+            .filter(|r| r.2 == first)
+            .count(),
+        1
+    );
+    advance(61_000);
+    let peer = Arc::new(Mutex::new(peer));
+    let racer = peer.clone();
+    let mut raced = false;
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, status| {
+        if url.ends_with("/snapshot-stage") && status == 200 && !raced {
+            raced = true;
+            racer.lock().unwrap().post(8).unwrap();
+        }
+    }));
+    ws.rename_space("w".into(), "home".into(), "While away".into())
+        .unwrap();
+    ws.store.flush().unwrap();
+    assert!(measure(&ws, 1000, true).0 < 60_000);
+    let log = mac.log.lock().unwrap();
+    let leases: Vec<_> = log[before..]
+        .iter()
+        .filter(|r| r.2.ends_with("/exclusive-lease") && r.3 == 200)
+        .collect();
+    assert_eq!(leases.len(), 2);
+    let held = leases[1].0 - leases[0].0;
+    eprintln!("lease held {held} ms");
+    assert!(held < 60_000);
+    assert!(log.last().unwrap().2.contains("/blobs/"));
+    drop(log);
+    assert_eq!(ws.sync_pending().unwrap().queued, 0);
+    mac.hook.lock().unwrap().take();
+    let mut peer = peer.lock().unwrap();
+    peer.refresh();
+    let sync = || {
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            true,
+        )
+        .unwrap()
+    };
+    sync();
+    for _ in 0..500 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    let start = NOW.load(SeqCst);
+    sync();
+    let elapsed = NOW.load(SeqCst) - start;
+    eprintln!("all 500 new {elapsed} ms");
+    assert!(elapsed <= 120_000);
+    let saved = ws.store.sync_state().unwrap();
+    let author = group.device.keys.candidate().unwrap().id;
+    let fresh = || {
+        let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+        let catchup = CatchUp {
+            epoch: &group.epoch,
+            previous: None,
+            read_seed: &read,
+            relay_millis: NOW.load(SeqCst),
+            recovery_approval: None,
+        };
+        let joining = open(&dir.join("joining.sqlite"), Arc::new(Mac::default()));
+        catchup.restart(
+            &group
+                .client(&Platform(mac.clone()))
+                .unwrap()
+                .with_relay_clock(&CLOCK),
+            None,
+            author,
+            false,
+            &joining.store,
+        )
+    };
+    advance(61_000);
+    let before = mac.log.lock().unwrap().len();
+    let mut left = 20;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, _| {
+        left -= 1;
+        left == 0
+    }));
+    assert_eq!(fresh().err().unwrap().0, "Relay request failed");
+    *mac.before.lock().unwrap() = None;
+    advance(61_000);
+    assert_eq!(fresh().unwrap().state().winners(), saved.winners());
+    let log = mac.log.lock().unwrap();
+    let first = log[before..]
+        .iter()
+        .find(|r| r.2.contains("?names="))
+        .unwrap();
+    assert_eq!(log[before..].iter().filter(|r| r.2 == first.2).count(), 1);
+    drop(log);
+    mac.forget.store(true, SeqCst);
+    advance(61_000);
+    sync();
+    advance(61_000);
+    let failure = fresh().err().unwrap();
+    assert_eq!(
+        failure.0,
+        "Some sync data is missing, so this Mac can’t finish yet. Try again later."
+    );
+    assert_eq!(saved, ws.store.sync_state().unwrap());
+    advance(61_000);
+    ws.rename_space("w".into(), "home".into(), "After loss".into())
+        .unwrap();
+    ws.store.flush().unwrap();
+    sync();
+    assert_eq!(ws.sync_pending().unwrap().queued, 0);
+    for _ in 0..12 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    sync();
+    advance(61_000);
+    let recovered = fresh().unwrap();
+    assert_ne!(recovered.checkpoint(), peer.basis);
+    assert_eq!(
+        recovered.state().winners(),
+        ws.store.sync_state().unwrap().winners()
+    );
+    peer.refresh();
+    let start = NOW.load(SeqCst);
+    let mut longest = 0;
+    for i in 0..120 {
+        let due = start + i * 30_000;
+        advance(due.checked_sub(NOW.load(SeqCst)).unwrap());
+        peer.post(8).unwrap();
+        ws.rename_space("w".into(), "home".into(), format!("Change {i}"))
+            .unwrap();
+        ws.store.flush().unwrap();
+        sync();
+        assert_eq!(ws.sync_pending().unwrap().queued, 0);
+        let id = peer.keys.candidate().unwrap().id;
+        assert_eq!(
+            ws.store.sync_state().unwrap().head(&id),
+            peer.state.head(&id)
+        );
+        longest = longest.max(NOW.load(SeqCst) - due);
+        assert!(longest < 15_000);
+    }
+    eprintln!("120 pairs, longest {longest} ms");
+    peer.refresh();
+    let draft = snapshot::seal(
+        &peer.epoch,
+        &peer.state,
+        Purpose::Periodic,
+        [77; 16],
+        &peer.keys.signing,
+    )
+    .unwrap();
+    let checkpoint = peer
+        .client()
+        .publish_checkpoint(&draft, peer.epoch.roster_tip(), None, 0, None)
+        .unwrap();
+    advance(61_000);
+    sync();
+    let new = DeviceKeys::generate().unwrap();
+    let id = peer.keys.candidate().unwrap().id;
+    let replacement = ararat_core::sync::membership::Proposal::replace(
+        &peer.epoch,
+        &group.secrets,
+        &peer.keys,
+        &new,
+        peer.state.head(&id),
+    )
+    .unwrap();
+    peer.client().submit_membership(&replacement, 0).unwrap();
+    advance(61_000);
+    let before = mac.log.lock().unwrap().len();
+    let active = sync();
+    assert!(
+        !mac.log.lock().unwrap()[before..]
+            .iter()
+            .any(|r| r.2.contains("?device="))
+    );
+    let read = epoch_key(&group.secrets.content, group.epoch.group(), 1, "relay");
+    let target = group
+        .client(&Platform(mac.clone()))
+        .unwrap()
+        .heads(1, NOW.load(SeqCst) / 1000, &read)
+        .unwrap();
+    assert_ne!(target.checkpoint, checkpoint);
+    assert_eq!(target.roster, active.group.epoch.roster_tip());
+    let pins = mac.pin_read().unwrap();
+    mac.replay.store(true, SeqCst);
+    assert!(cycle(&ws, false).is_err());
+    assert_eq!(mac.pin_read().unwrap(), pins);
+    mac.busy.store(true, SeqCst);
+    let error = run_credential_sync(
+        ws.clone(),
+        group.credential_bytes().unwrap(),
+        mac.clone(),
+        true,
+    )
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("137 seconds"));
+    advance(138_000);
+    mac.quota.store(true, SeqCst);
+    ws.rename_space("w".into(), "home".into(), "Quota".into())
+        .unwrap();
+    ws.store.flush().unwrap();
+    for suffix in ["/blobs", "/limits"] {
+        *mac.before.lock().unwrap() = Some(Box::new(move |_, url| url.ends_with(suffix)));
+        let error = cycle(&ws, true).err().unwrap();
+        assert!(matches!(error, CoreError::Store { message } if message == "Relay request failed"));
+        assert!(!ws.sync_pending().unwrap().paused);
+    }
+    *mac.before.lock().unwrap() = None;
+    assert_eq!(ws.sync_pending().unwrap().sealed, 1);
+    let pending = sync();
+    assert!(pending.wait.is_some_and(|s| s <= 86400 && s > 0));
+    assert_eq!(pending.daily_limit.unwrap().reset.unwrap() % 86400, 0);
+    ws.rename_space("w".into(), "home".into(), "Waiting".into())
+        .unwrap();
+    ws.store.flush().unwrap();
+    let before = mac.log.lock().unwrap().len();
+    for _ in 0..2 {
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            false,
+        )
+        .unwrap();
+    }
+    assert_eq!(mac.log.lock().unwrap().len() - before, 6);
+    assert_eq!(
+        mac.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.2.ends_with("/limits"))
+            .count(),
+        1
+    );
+    assert_eq!(ws.sync_pending().unwrap().queued, 1);
+    assert_eq!(ws.sync_pending().unwrap().sealed, 1);
+}
+
+#[test]
+#[ignore]
+fn publication_lost_checkpoint_release() {
+    let (ws, mac, group, mut peer, dir) = setup(1);
+    for _ in 0..5 {
+        peer.post(900_000).unwrap();
+    }
+    let mut raced = false;
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, status| {
+        if url.ends_with("/snapshot-stage") && status == 200 && !raced {
+            raced = true;
+            peer.post(8).unwrap();
+        }
+    }));
+    let mut leases = 0;
+    *mac.before.lock().unwrap() = Some(Box::new(move |_, url| {
+        if url.ends_with("/exclusive-lease") {
+            leases += 1;
+            return leases == 2;
+        }
+        false
+    }));
+    let cycle = |ws| run_credential_sync(ws, group.credential_bytes().unwrap(), mac.clone(), true);
+    assert!(cycle(ws).is_err());
+    assert!(
+        mac.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.2.ends_with("/snapshots") && r.3 == 200)
+    );
+    mac.before.lock().unwrap().take();
+    advance(601_000);
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    ws.rename_space("w".into(), "home".into(), "After restart".into())
+        .unwrap();
+    ws.store.flush().unwrap();
+    cycle(ws.clone()).unwrap();
+    assert_eq!(ws.sync_pending().unwrap().sealed, 1);
+    assert_eq!(
+        ws.store.writer_state().unwrap(),
+        Some(ararat_core::sync::WriterState::Accepted)
+    );
+}
+
+#[test]
+#[ignore]
+fn receiving_a_folder_deletion_excludes_tab_moves_until_signing() {
+    let (ws, mac, group, mut peer, dir) = setup(1);
+    let cycle = || {
+        advance(61_000);
+        run_credential_sync(
+            ws.clone(),
+            group.credential_bytes().unwrap(),
+            mac.clone(),
+            true,
+        )
+        .unwrap();
+    };
+    let tab = ws
+        .workspace
+        .lock()
+        .unwrap()
+        .items
+        .values()
+        .find(|item| matches!(item.kind, ararat_core::model::ItemKind::Tab { .. }))
+        .unwrap()
+        .id
+        .clone();
+    ws.create_folder(
+        "w".into(),
+        "gone".into(),
+        "Gone".into(),
+        "home:pinned".into(),
+        0,
+        vec![],
+    )
+    .unwrap();
+    cycle();
+    cycle();
+    peer.refresh();
+    let deletion = peer.seal(Operation {
+        key: Key::v1("item", "gone"),
+        verb: Verb::Delete,
+        body: None,
+    });
+    peer.client().append(&deletion, 0).unwrap();
+    ws.rename_space("w".into(), "home".into(), "Local".into())
+        .unwrap();
+    let mut before = ws.workspace.lock().unwrap().clone();
+    before.move_item(&tab, "gone", 0, false).unwrap();
+    let installs = ws.sync_install_count();
+    let attempts = ws.sync_attempts();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let checks = observed.clone();
+    let weak = Arc::downgrade(&ws);
+    *mac.on_read.lock().unwrap() = Some(Box::new(move || {
+        let ws = weak.upgrade().unwrap();
+        if ws.sync_install_count() > installs && ws.sync_attempts() == attempts {
+            checks
+                .lock()
+                .unwrap()
+                .push(ws.workspace.try_lock().is_err());
+        }
+    }));
+    cycle();
+    *mac.on_read.lock().unwrap() = None;
+    assert_eq!(ws.sync_attempts(), attempts + 1);
+    assert!(!ws.workspace.lock().unwrap().items.contains_key("gone"));
+    assert!(
+        ws.move_item("w".into(), tab, "gone".into(), 0, false)
+            .is_err()
+    );
+    let checks = observed.lock().unwrap();
+    assert!(
+        !checks.is_empty() && checks.iter().all(|locked| *locked),
+        "{checks:?}"
+    );
+    drop(ws);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore]
+fn browsing_during_receive() {
+    let (ws, mac, group, mut peer, _) = setup(3);
+    let cycle = || run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), true);
+    advance(61_000);
+    cycle().unwrap();
+    let tab = ws.workspace.lock().unwrap().items.values()
+        .find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).unwrap().id.clone();
+    for _ in 0..500 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    let start = NOW.load(SeqCst);
+    let before = mac.log.lock().unwrap().len();
+    let editor = ws.clone();
+    let mut list = true;
+    let visits = Arc::new(AtomicUsize::new(0));
+    let count = visits.clone();
+    let mut next = start + 7500;
+    *mac.hook.lock().unwrap() = Some(Box::new(move |method, url, _, _| {
+        if list && method == "GET" && url.ends_with("/blobs") {
+            list = false;
+            editor.rename_space("w".into(), "home".into(), "Reading".into()).unwrap();
+            editor.store.flush().unwrap();
+        }
+        while NOW.load(SeqCst) >= next {
+            next += 15_000;
+            let n = count.fetch_add(1, SeqCst);
+            let ops = editor.workspace.lock().unwrap().set_tab_url(&tab, &format!("https://visit.test/{n}")).unwrap();
+            editor.store.write_confirmed(ops).unwrap();
+        }
+    }));
+    for _ in 0..8 {
+        let result = cycle();
+        assert!(!ws.sync_pending().unwrap().paused, "{:?}", result.err());
+        match result {
+            Ok(_) => break,
+            Err(CoreError::Store { message }) if message == "Local edits changed during sync. Try again." => advance(1000),
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+    mac.hook.lock().unwrap().take();
+    let log = mac.log.lock().unwrap();
+    let requests = &log[before..];
+    let first = &requests.iter().find(|r| r.2.contains("?names=")).unwrap().2;
+    assert_eq!(requests.iter().filter(|r| &r.2 == first).count(), 1);
+    let elapsed = NOW.load(SeqCst) - start;
+    eprintln!("500 logs in {elapsed} ms, {} visits, {} requests", visits.load(SeqCst), requests.len());
+    assert!(visits.load(SeqCst) >= 2);
+    assert!(elapsed < 180_000);
+    assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
+}
+
+#[test]
+#[ignore]
+fn lease_blocks_writes_but_not_receive() {
+    let (ws, mac, group, mut peer, _) = setup(1);
+    let cycle = |send| run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), send);
+    advance(61_000);
+    cycle(true).unwrap();
+    advance(61_000);
+    cycle(true).unwrap();
+    peer.refresh();
+    peer.post(8).unwrap();
+    let lease = peer.client().acquire_initial(peer.epoch.roster_tip(), 0).unwrap();
+    ws.rename_space("w".into(), "home".into(), "Local".into()).unwrap();
+    ws.store.flush().unwrap();
+    let blocked = cycle(true).unwrap();
+    assert!(blocked.waiting_for_lease && blocked.heads_changed);
+    assert!(matches!(blocked.wait, Some(1..=1800)));
+    assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
+    let received = cycle(false).unwrap();
+    assert!(!received.heads_changed);
+    assert_eq!(received.wait, None);
+    let before = mac.log.lock().unwrap().len();
+    assert!(cycle(true).unwrap().waiting_for_lease);
+    assert_eq!(mac.log.lock().unwrap().len() - before, 4);
+    peer.client().release_initial(lease.id, 0).unwrap();
+    assert_eq!(cycle(true).unwrap().wait, None);
+    cycle(false).unwrap();
+    assert_eq!(ws.sync_pending().unwrap().sealed, 0);
+    peer.refresh();
+    for _ in 0..520 {
+        peer.post(8).unwrap();
+    }
+    advance(61_000);
+    assert!(cycle(false).unwrap().heads_changed);
+    let lease = peer.client().acquire_initial(peer.epoch.roster_tip(), 0).unwrap();
+    ws.rename_space("w".into(), "home".into(), "Second".into()).unwrap();
+    ws.store.flush().unwrap();
+    let checkpoint = cycle(true).unwrap();
+    assert!(checkpoint.waiting_for_lease);
+    assert!(matches!(checkpoint.wait, Some(1..=1800)));
+    peer.client().release_initial(lease.id, 0).unwrap();
+    assert_eq!(cycle(true).unwrap().wait, None);
+    cycle(false).unwrap();
+    assert_eq!(ws.sync_pending().unwrap().sealed, 0);
+}
+
+#[test]
+#[ignore]
+fn title_changes_on_every_request_allow_receive() {
+    let (ws, mac, group, mut peer, _) = setup(1);
+    let cycle = || run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), false);
+    advance(61_000);
+    cycle().unwrap();
+    peer.refresh();
+    peer.post(8).unwrap();
+    advance(61_000);
+    let editor = ws.clone();
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, _, _, _| {
+        advance(900);
+        let mut w = editor.workspace.lock().unwrap();
+        let mut item = w.items.values().find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. })).unwrap().clone();
+        let ararat_core::model::ItemKind::Tab { saved_title, .. } = &mut item.kind else { unreachable!() };
+        *saved_title = Some(NOW.load(SeqCst).to_string());
+        let op = Op::Put(Record::Item(item));
+        w.apply(&op);
+        editor.store.write_confirmed(vec![op]).unwrap();
+    }));
+    assert!(matches!(cycle(), Err(CoreError::Store { message }) if message == "Local edits changed during sync. Try again."));
+    advance(1000);
+    assert!(cycle().unwrap().heads_changed);
+    mac.hook.lock().unwrap().take();
+    assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
+    assert!(ws.sync_pending().unwrap().visits_only);
+    let writer = mac.clone();
+    *mac.hook.lock().unwrap() = Some(Box::new(move |_, url, _, _| {
+        if url.ends_with("/blobs") {
+            let mut pins = ararat_core::sync::pins::Pins::decode(&writer.pin_read().unwrap().unwrap()).unwrap();
+            pins.generation += 1;
+            *writer.pins.lock().unwrap() = Some(serde_json::to_vec(&pins).unwrap());
+        }
+    }));
+    assert!(matches!(cycle(), Err(CoreError::Store { message }) if message == "Independent sync pins fence this incarnation"));
+    mac.hook.lock().unwrap().take();
+}

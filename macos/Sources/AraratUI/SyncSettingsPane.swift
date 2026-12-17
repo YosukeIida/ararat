@@ -341,6 +341,12 @@ struct SyncSettingsPane: View {
     private var statusCard: some View {
         card("Connection") {
             SyncConnectionStatus(status: model.status)
+            if let reason = model.status.dailyLimitMessage {
+                Text(verbatim: reason).textSelection(.enabled)
+            }
+            if let retry = model.status.retryAt, !model.status.authorizationRefused {
+                Text("Ararat will try again at \(retry.formatted(date: .omitted, time: .standard)).")
+            }
             if model.status.pinsPresent == false {
                 Label("Independent rollback pins are missing. Verify the recovery choices before proceeding.",
                       systemImage: "exclamationmark.triangle")

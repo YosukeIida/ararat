@@ -165,6 +165,9 @@ impl Relay {
 
 impl Transport for LocalRelay {
     fn execute(&self, request: Request) -> Result<Response, Error> {
+        if let Some(reply) = crate::sync_support::bulk::execute(&request, |part| self.execute(part)) {
+            return reply;
+        }
         let mut relay = self.lock();
         Ok(Response {
             status: 200,

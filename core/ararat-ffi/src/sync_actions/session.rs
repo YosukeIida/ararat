@@ -119,19 +119,7 @@ impl SyncGroupAction {
         let seconds = client.time()?;
         let seed = epoch_key(&self.secrets.content, epoch.group(), epoch.epoch(), "relay");
         let acknowledgments = client.verified_acks(epoch, seconds, &seed)?;
-        Ok(epoch
-            .roster()
-            .active_devices()
-            .into_iter()
-            .map(|(member, revision)| SyncDeviceStatus {
-                id: member.to_vec(),
-                revision,
-                own: member == id,
-                acknowledged: acknowledgments.contains(&member),
-                ack_expected: epoch.expects_acknowledgment(&member),
-                joined_with_phrase: epoch.roster().admitted_by_recovery(&member),
-            })
-            .collect())
+        Ok(self.devices(id, &acknowledgments))
     }
 
     pub fn ack_epoch(&self, platform: Arc<dyn SyncPlatform>) -> Result<(), CoreError> {
@@ -151,9 +139,10 @@ impl SyncGroupAction {
         let platform = Platform(platform);
         let client = self.client(&platform)?;
         let seconds = client.time()?;
-        let lease = client
-            .renew_initial(sync_fixed(id)?, seconds)
-            .or_else(|_| self.acquire_initial_lease(&platform, &client))?;
+        let lease = match client.renew_initial(sync_fixed(id)?, seconds) {
+            Err(error) if error.0 == "Relay returned HTTP 409" => self.acquire_initial_lease(&platform, &client)?,
+            result => result?,
+        };
         Ok(Arc::new(SyncLeaseAction {
             lease: Mutex::new(lease),
         }))
@@ -221,6 +210,23 @@ impl SyncGroupAction {
 }
 
 impl SyncGroupAction {
+    fn devices(&self, id: Device, acknowledgments: &[Device]) -> Vec<SyncDeviceStatus> {
+        let epoch = &self.epoch;
+        epoch
+            .roster()
+            .active_devices()
+            .into_iter()
+            .map(|(member, revision)| SyncDeviceStatus {
+                id: member.to_vec(),
+                revision,
+                own: member == id,
+                acknowledged: acknowledgments.contains(&member),
+                ack_expected: epoch.expects_acknowledgment(&member),
+                joined_with_phrase: epoch.roster().admitted_by_recovery(&member),
+            })
+            .collect()
+    }
+
     pub(super) fn acquire_initial_lease(&self, platform: &Platform, client: &Client<'_>) -> SyncResult<Lease> {
         use ararat_core::sync::transport::SNAPSHOT_CLEANUP;
         let clock = rotation::paced_clock(platform, client, u64::MAX, |_| Ok(()));
@@ -257,8 +263,8 @@ impl SyncGroupAction {
             let candidate = self.device.keys.candidate()?;
             let clock = rotation::paced_clock(adapter, &client, 1500, |now| client.renew_rotation(lease_id, candidate, None, now));
             let paced = self.client(adapter)?.with_relay_clock(&clock);
-            let (staged, _) = self.stage(&paced, workspace)?;
-            if staged.state().heads() != lease.heads || staged.checkpoint() != lease.checkpoint {
+            let (staged, _) = self.stage(&paced, workspace, None)?;
+            if !staged.matches_lease(&lease) {
                 return Err(invalid("The frozen rotation target changed."));
             }
             Ok(Proposal::rotate(DeviceRotation {
@@ -371,16 +377,31 @@ fn restore_group(
     }))
 }
 
+#[derive(uniffi::Record)]
+pub struct SyncDailyLimit {
+    pub reset: Option<u64>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncReceipt {
+    pub group: Arc<SyncGroupAction>,
+    pub devices: Vec<SyncDeviceStatus>,
+    pub progress: String,
+    pub wait: Option<u64>,
+    pub waiting_for_lease: bool,
+    pub heads_changed: bool,
+    pub daily_limit: Option<SyncDailyLimit>,
+}
+
 #[uniffi::export]
 pub fn run_credential_sync(
     workspace: Arc<WorkspaceStore>,
-    window: String,
     bytes: Vec<u8>,
     platform: Arc<dyn SyncPlatform>,
-) -> Result<WorkspaceSnapshot, CoreError> {
+    send: bool,
+) -> Result<SyncReceipt, CoreError> {
     let credentials = Credentials::read(bytes)?;
-    workspace.run_sync_cycle(
-        window,
+    let result = workspace.receive_cycle(
         crate::SyncCycle {
             origin: credentials.origin.clone(),
             group: credentials.group.to_vec(),
@@ -394,8 +415,27 @@ pub fn run_credential_sync(
             recovery_approval: None,
             reenrollment_approval: None,
         },
-        platform,
-    )
+        platform, send,
+    )?;
+    let group = Arc::new(SyncGroupAction {
+        epoch: result.epoch,
+        origin: credentials.origin.clone(),
+        operator: credentials.operator,
+        secrets: EpochSecrets {
+            content: result.content,
+            recovery: result.recovery.unwrap_or_else(|| Zeroizing::new(credentials.recovery)),
+        },
+        device: Arc::new(SyncDeviceAction { keys: DeviceKeys {
+            signing: Zeroizing::new(credentials.signing),
+            sealing: Zeroizing::new(credentials.sealing),
+        }}),
+    });
+    let devices = group.devices(group.device.keys.candidate()?.id, &result.acknowledgments);
+    Ok(SyncReceipt {
+        group, devices, wait: result.wait, daily_limit: result.daily_limit,
+        waiting_for_lease: result.waiting_for_lease, heads_changed: result.heads_changed,
+        progress: result.notice.unwrap_or(workspace.sync_writer_progress()?),
+    })
 }
 
 #[derive(uniffi::Record)]

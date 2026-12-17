@@ -91,6 +91,22 @@ public struct WorkspaceSyncStatus: Sendable {
     public var restoredWriter: SyncRestoredWriter?
     public var rotating = false
     public var replacing = false
+    public var dailyLimit: SyncDailyLimit?
+    public var retryAt: Date?
+    var waitingForLease = false
+
+    mutating func expireWait(at now: Date) -> Bool {
+        var changed = false
+        if let retryAt, retryAt <= now {
+            self.retryAt = nil
+            changed = true
+        }
+        if let limit = dailyLimit, limit.reset.map({ Double($0) <= now.timeIntervalSince1970 }) ?? changed {
+            dailyLimit = nil
+            changed = true
+        }
+        return changed
+    }
     public var progress = "Sync is off"
     public var lastVerified: Date?
     public var pending: SyncPending?
@@ -132,9 +148,13 @@ public struct WorkspaceSyncStatus: Sendable {
         return code == 507 || (400..<500).contains(code) && ![408, 409, 425, 429].contains(code)
     }
 
-    public var canRetry: Bool { active && (error != nil || stalled) && restoredWriter == nil }
+    public var canRetry: Bool { active && (error != nil || stalled || waitingForLease) && restoredWriter == nil }
     public var connectionStatus: String {
         if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
+        if authorizationRefused { return "Sending stopped" }
+        if dailyLimitMessage != nil || retryAt != nil || error?.hasPrefix("Waiting for the exclusive sync lease.") == true {
+            return "Waiting to send"
+        }
         if let pending, restoredWriter == nil {
             if pending.queued + pending.sealed > 0 {
                 if rejected || stalled { return "Sending stopped" }
@@ -147,6 +167,11 @@ public struct WorkspaceSyncStatus: Sendable {
             return error == nil ? "Checking sync" : "Sync interrupted"
         }
         return canRetry ? "Sync interrupted" : progress
+    }
+    public var dailyLimitMessage: String? {
+        guard let dailyLimit, !authorizationRefused else { return nil }
+        if let reset = dailyLimit.reset, Double(reset) <= Date().timeIntervalSince1970 { return nil }
+        return dailyLimit.message()
     }
 
     public init() {}
@@ -281,6 +306,10 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var status = WorkspaceSyncStatus()
     private var timer: DispatchSourceTimer?
     private var nextSync = ContinuousClock.now
+    private var pace = SyncPace(now: .now)
+    private var nextPair = ContinuousClock.now
+    private var activity: SyncActivity?
+    private var sendProgress = ""
     private var failures = 0
     private var backup: String?
     private var creator = false
@@ -310,10 +339,44 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     var isStarted: Bool { timer != nil }
 
+    @MainActor public func startForApplication() {
+        guard !isStarted else { return }
+        activity = SyncActivity(sync: self)
+        start()
+    }
+
+    func changeActivity(_ active: Bool, wake: Bool) {
+        let now = ContinuousClock.now
+        queue.async {
+            let flush = self.pace.active && !active
+            if active && !self.pace.active { self.retryLease(at: now) }
+            self.pace.activity(active, at: now, wake: wake)
+            self.tick(flush: flush)
+        }
+    }
+
+    func networkRestored() {
+        queue.async {
+            guard self.pace.active else { return }
+            self.pace.reconnected(at: .now)
+            self.tick()
+        }
+    }
+
+    public func flushBeforeSuspension() {
+        guard store.syncActive() else { return }
+        let done = DispatchSemaphore(value: 0)
+        queue.async {
+            self.tick(flush: true)
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + .milliseconds(150))
+    }
+
     public func start() {
         guard !isStarted else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .seconds(1))
+        timer.schedule(deadline: .now(), repeating: .seconds(1), leeway: .milliseconds(100))
         timer.setEventHandler { [weak self] in self?.tick() }
         self.timer = timer
         timer.resume()
@@ -373,18 +436,26 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
-    private func failed(_ error: Error) {
+    private func failed(_ error: Error, retrying: Bool = false) {
         refreshPending()
-        status.error = message(error)
+        let reason = message(error)
+        if reason == "Local edits changed during sync. Try again." {
+            nextSync = .now
+            pace.retry(at: nextSync)
+            return
+        }
+        status.error = reason
+        if retrying, status.error == "Some sync data is missing, so this Mac can’t finish yet. Try again later." {
+            status.error = "Some sync data is missing, so this Mac can’t finish syncing yet. Ararat keeps trying."
+        }
         status.membershipAvailable = false
         failures = min(failures + 1, 6)
-        let delay: Double
-        switch status.error {
-        case "Relay returned HTTP 429": delay = 60
-        case "Relay is reclaiming snapshot storage": delay = 5
-        default: delay = Double(3 << failures)
+        let now = ContinuousClock.now
+        let deadline = pace.failed(status.error, failures: failures, at: now, jitter: Double.random(in: 0...3))
+        nextSync = reason == "Relay request failed" ? now : deadline
+        if pace.retryAfter > now {
+            status.retryAt = Date().addingTimeInterval(TimeInterval(now.duration(to: pace.retryAfter).components.seconds + 1))
         }
-        nextSync = .now.advanced(by: .seconds(delay + Double.random(in: 0...3)))
         emit(.status(status))
     }
 
@@ -397,10 +468,28 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func retry() {
         nextSync = .now
-        tick()
+        retryLease(at: nextSync)
+        pace.retry(at: nextSync)
+        tick(force: true)
     }
 
-    private func tick() {
+    private func retryLease(at now: ContinuousClock.Instant) {
+        guard status.waitingForLease else { return }
+        pace.retryLease(at: now)
+        status.waitingForLease = false
+        if pace.retryAfter <= now { status.retryAt = nil }
+        sendProgress = ""
+    }
+
+    private func tick(flush: Bool = false, force: Bool = false) {
+        let now = ContinuousClock.now
+        if status.expireWait(at: Date()) { emit(.status(status)) }
+        guard pace.ready(at: now) else { return }
+        let heartbeat = now >= nextPair
+        if heartbeat { nextPair = now + .seconds(5) }
+        let due = status.active && (now >= pace.receive || now >= pace.edit ||
+            (status.pending?.visitsOnly == true && now >= pace.visits && now >= pace.writesAfter))
+        guard heartbeat || force || flush || due else { return }
         if slot.contains(.rotation) || slot.contains(.replacement) {
             guard ContinuousClock.now >= nextSync else { return }
             do {
@@ -409,7 +498,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.error = nil
                 failures = 0
                 emit(.status(status))
-            } catch { failed(error) }
+            } catch { failed(error, retrying: true) }
             return
         }
         if slot.contains(.pairing), ContinuousClock.now >= nextSync {
@@ -425,7 +514,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 status.invitationNotice = "The pairing invitation expired. If the other Mac showed an error, update Ararat on both Macs and create a new invitation."
                 stopPairing()
             }
-        } else if pair != nil {
+        } else if pair != nil, heartbeat || force {
             do { try advancePair() }
             catch {
                 stopPairing()
@@ -433,14 +522,35 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
         }
         guard slot.activated || store.syncActive() else { return }
-        guard ContinuousClock.now >= nextSync else {
+        guard now >= nextSync else {
             if observer != nil && status.pending?.first == nil && status.pending?.examples.isEmpty != false {
                 refreshPending()
                 emit(.status(status))
             }
             return
         }
+        var retrying = false
         do {
+            var send = false
+            if status.active && !status.publishing && !force {
+                guard flush || due || failures > 0 else { return }
+                let pending = try store.syncPending()
+                status.pending = pending
+                let work: SyncPace.Work
+                if pending.queued > 0 {
+                    work = pending.visitsOnly ? .visits : .edit
+                } else if pending.sealed > 0, try store.syncWriterState() != .accepted {
+                    work = .edit
+                } else {
+                    work = .idle
+                }
+                send = pace.send(work, at: now, flush: flush)
+                pace.checked(at: now)
+                guard send || now >= pace.receive || failures > 0 else { return }
+                if work == .idle { send = now >= pace.writesAfter && now >= pace.visits }
+            } else {
+                send = now >= pace.writesAfter
+            }
             status.active = store.syncActive()
             status.publishing = try store.syncInitialLease() != nil
             status.restoredWriter = try store.syncRestoredWriter()
@@ -462,23 +572,33 @@ public final class WorkspaceSync: @unchecked Sendable {
                 try releaseSavedInitialLease()
             }
             if status.publishing && !status.reviewingPublication {
+                retrying = true
                 try publish()
             } else if status.active && status.restoredWriter == nil && !reenrolling {
-                try cycle()
+                retrying = true
+                let visitsBeforeEdit = send && status.pending?.visitsFirst == true && status.pending?.visitsOnly == false
+                let queued = status.pending?.queued ?? 0
+                try cycle(send: send)
+                if visitsBeforeEdit, let pending = status.pending, pending.queued < queued,
+                   pending.queued > 0, ContinuousClock.now >= pace.writesAfter,
+                   try store.syncWriterState() == .accepted {
+                    try cycle(send: true)
+                }
             } else if status.restoredWriter != nil {
                 status.membershipAvailable = false
                 status.progress = "Restored writer fenced"
             }
             status.error = nil
             failures = 0
-            nextSync = .now.advanced(by: .seconds(status.publishing ? 5 : 15))
+            pace.received(at: now, jitter: Double.random(in: 0...3))
+            nextSync = status.active && !status.publishing ? now : .now + .seconds(status.publishing ? 5 : 15)
             emit(.status(status))
         } catch {
-            failed(error)
+            failed(error, retrying: retrying)
         }
     }
 
-    private func cycle() throws {
+    private func cycle(send: Bool) throws {
         var saved = try savedGroup
         let data = saved.credentials
         status.pinsPresent = try store.syncPinsAvailable()
@@ -491,22 +611,37 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         let first = status.pending?.first
         let attempts = store.syncAttempts()
+        let receipt: SyncReceipt
         do {
-            _ = try runCredentialSync(workspace: store, window: "", bytes: data, platform: platform)
+            receipt = try runCredentialSync(workspace: store, bytes: data, platform: platform, send: send)
         } catch {
             refreshPending()
             let transient = ["Relay request failed", "Relay returned HTTP 429", "Relay is reclaiming snapshot storage"]
-            status.recordAttempt(first: attempts != store.syncAttempts() && !transient.contains(message(error)) ? first : nil)
+            status.recordAttempt(first: send && attempts != store.syncAttempts() && !transient.contains(message(error)) && !message(error).hasPrefix("Sync is busy.") ? first : nil)
             throw error
         }
+        if send {
+            sendProgress = ""
+            status.waitingForLease = receipt.waitingForLease
+            status.dailyLimit = receipt.dailyLimit
+            if status.pending?.visitsFirst == true { pace.sentVisits(at: .now) }
+        } else if receipt.headsChanged {
+            retryLease(at: .now)
+        }
+        if let wait = receipt.wait {
+            let delay = Double(receipt.waitingForLease ? min(wait, 60) : wait) + Double.random(in: 0...3)
+            pace.writesAfter = .now + .seconds(delay)
+            status.retryAt = Date().addingTimeInterval(delay)
+            sendProgress = receipt.progress
+        }
+        status.progress = send || sendProgress.isEmpty ? receipt.progress : sendProgress
         status.lastVerified = Date()
-        status.progress = try store.syncWriterProgress()
         status.pending = try store.syncPending()
-        status.recordAttempt(first: first)
-        let updated = try restoreSyncGroup(bytes: data, platform: platform)
+        if attempts != store.syncAttempts() { status.recordAttempt(first: receipt.wait == nil ? first : nil) }
+        let updated = receipt.group
         let epoch = updated.epochNumber()
-        var devices = try updated.deviceStatus(platform: platform)
-        if devices.contains(where: { $0.own && $0.ackExpected && !$0.acknowledged }), status.epoch != epoch {
+        var devices = receipt.devices
+        if send, receipt.wait == nil, devices.contains(where: { $0.own && $0.ackExpected && !$0.acknowledged }) {
             try updated.ackEpoch(platform: platform)
             devices = try updated.deviceStatus(platform: platform)
         }
@@ -536,13 +671,17 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func publish() throws {
         let group = try requireGroup()
-        let pending = try savedGroup
+        var pending = try savedGroup
         status.blockedFolder = nil
         try checkProfiles(pending.newProfiles ?? [], existing: pending.newProfiles ?? [], publishing: true)
         if lease == nil, let id = try store.syncInitialLease() {
             lease = try group.resumeInitial(id: id, platform: platform)
         }
         guard let lease else { throw invalid("The initial publication lease is unavailable.") }
+        if pending.pendingRelease != lease.leaseId() {
+            pending.pendingRelease = lease.leaseId()
+            try slot.save(JSONEncoder().encode(pending))
+        }
         switch try group.initialStep(workspace: store, lease: lease, window: "", platform: platform) {
         case .sent:
             status.progress = "Sent"
@@ -675,7 +814,11 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func approvePreview(_ preview: SyncInitialPreview, choices: String) throws {
         guard preview.readiness, let backup else { throw invalid("Resolve the preview choices first.") }
         let group = try requireGroup()
-        if status.reviewingPublication { try releaseSavedInitialLease() }
+        if status.reviewingPublication {
+            try releaseSavedInitialLease()
+        } else if try store.syncInitialLease() != nil {
+            throw invalid("Initial publication is already in progress.")
+        }
         var saved = try savedGroup
         struct Bindings: Decodable { var directories: [String: String]? }
         let bindings = try JSONDecoder().decode(Bindings.self, from: Data(choices.utf8))
@@ -879,7 +1022,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 let action = try restoreSyncGroup(bytes: credentials, platform: platform)
                 _ = try preparePreview(action, choices: "{}", reenrollment: saved.reenrollment, prior: saved.prior)
             } else {
-                try cycle()
+                try cycle(send: ContinuousClock.now >= pace.writesAfter)
                 emit(.phraseCreated)
             }
             try finishRotation(saved)

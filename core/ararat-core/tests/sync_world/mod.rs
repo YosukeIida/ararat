@@ -18,7 +18,7 @@ use ararat_core::{
         crypto::{Epoch, Sealed, digest, epoch_key, public_key, sign},
         records::{self, Body, Projection},
         snapshot,
-        transport::Client,
+        transport::{Client, base64url},
         wire::*,
     },
 };
@@ -188,6 +188,7 @@ impl World {
         let mut world = Self {
             relay: Relay {
                 epoch,
+                history: BTreeMap::new(),
                 snapshot,
                 logs: Vec::new(),
             },
@@ -343,6 +344,10 @@ impl World {
     }
 
     pub fn receive(&mut self, index: usize) -> Result<(), Stop> {
+        self.receive_cycle(index, false)
+    }
+
+    fn receive_cycle(&mut self, index: usize, send: bool) -> Result<(), Stop> {
         if !self.macs[index].online {
             self.reopen(index);
         }
@@ -376,12 +381,17 @@ impl World {
             relay_millis: now,
             recovery_approval: None,
         }
-        .fetch(
+        .receive(
             &client,
             mac.store().independent_pins().unwrap().unwrap(),
             in_flight,
+            Some(mac.store()),
         )
         .map_err(at("fetch"))?;
+        if send && staged.needs_checkpoint() && std::env::var("CHECKPOINTS").as_deref() == Ok("1") {
+            self.checkpoint(index, staged.state())?;
+            return self.receive(index);
+        }
         mac.workspace = mac
             .store()
             .install_sync(epoch.clone(), staged, now)
@@ -410,8 +420,21 @@ impl World {
             .extend(owners.difference(&housed).cloned());
     }
 
+    pub fn checkpoint(&mut self, index: usize, state: &ararat_core::sync::merge::State) -> Result<(), Stop> {
+        let snapshot = snapshot::seal(
+            &self.relay.epoch,
+            state,
+            snapshot::Purpose::Periodic,
+            (self.clock as u128).to_be_bytes(),
+            &self.macs[index].seed,
+        ).map_err(at("checkpoint"))?;
+        let old = std::mem::replace(&mut self.relay.snapshot, snapshot);
+        self.relay.history.insert(base64url(&digest(&old.manifest)), old.manifest);
+        Ok(())
+    }
+
     pub fn sync_with(&mut self, index: usize, delivery: Delivery) -> Result<bool, Stop> {
-        self.receive(index)?;
+        self.receive_cycle(index, true)?;
         self.upload(index, delivery)
     }
 

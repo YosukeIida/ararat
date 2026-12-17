@@ -250,6 +250,10 @@ pub(super) fn cut(
         [],
     )?;
     tx.execute(
+        "UPDATE sync_visit_boundary SET ordinal = ordinal + 1 WHERE ordinal >= ?1",
+        [ordinal],
+    )?;
+    tx.execute(
         "UPDATE sync_outbox SET intent = ?1 WHERE ordinal = ?2",
         params![serde_json::to_vec(&prefix)?, ordinal],
     )?;

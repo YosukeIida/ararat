@@ -784,6 +784,34 @@ fn a_launch_that_cannot_write_shows_the_repaired_tree_and_writes_it_later() {
     }
 }
 
+#[test]
+fn a_deferred_launch_repair_separates_unsigned_visits() {
+    let mut world = shared_start(&[], &[&empty_folder]);
+    sign_concurrently(&mut world, 0, [&delete_folder, &enter_folder]);
+    let id = tab(&world.macs[0].workspace, SHARED);
+    let before = shared_places(&world);
+    world.macs[0].edit(|ws| ws.set_tab_url(&id, "https://before.test").unwrap());
+    forget_repairs(&world, 0, "");
+    world.macs[0].store = None;
+    let db = rusqlite::Connection::open(&world.macs[0].path).unwrap();
+    db.execute("INSERT INTO sync_download VALUES (zeroblob(32), 'pending', zeroblob(1))", []).unwrap();
+    let saved = || db.query_row("SELECT count(*) FROM sync_download", [], |r| r.get::<_, i64>(0)).unwrap();
+    let other = write_lock(&world, 0);
+    world.reopen(0);
+    world.macs[0].workspace.check_tree().unwrap();
+    assert_ne!(stored_places(&world.macs[0]), places(&world.macs[0].workspace));
+    other.execute_batch("ROLLBACK").unwrap();
+    for url in ["https://after.test", "https://last.test"] {
+        world.macs[0].edit(|ws| ws.set_tab_url(&id, url).unwrap());
+    }
+    assert_eq!(world.macs[0].store().sync_pending().unwrap().queued, 2);
+    assert_eq!(saved(), 1);
+    world.settle().unwrap();
+    assert_eq!(saved(), 0);
+    assert_eq!(shared_places(&world), before);
+    assert_eq!(tab(&world.macs[1].workspace, "https://last.test"), id);
+}
+
 fn stage(world: &World, epoch: &Epoch, seed: [u8; 32], store: &Store) -> Staged {
     let client = Client::new(
         &world.relay,
@@ -1027,8 +1055,7 @@ fn clearing_an_archived_split_leaves_the_pane_added_on_the_other_mac_usable() {
     frozen.retain(|item| item.id != added);
     let mut frozen: Vec<_> = frozen.iter().map(|item| item.id.clone()).collect();
     frozen.push(split);
-    world.macs[0].store().sync_freeze_clear(frozen).unwrap();
-    let cleared = world.macs[0].store().sync_advance_clear().unwrap().unwrap();
+    let cleared = world.macs[0].store().confirm_clear(frozen).unwrap().unwrap();
     cleared.check_tree().unwrap();
     world.macs[0].workspace = cleared;
     world.settle().unwrap();
