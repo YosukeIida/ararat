@@ -4,7 +4,7 @@ title: 同期する記録の形を Stable の前に確定し，アーカイブ�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T18:27:14Z'
-updated_date: '2026-12-17T04:20:40Z'
+updated_date: '2026-12-17T05:42:46Z'
 labels: []
 dependencies:
   - TASK-041
@@ -56,4 +56,8 @@ TASK-057 と合わせた設計が届いた（syncrecord-2.md）．design の答�
 design が TASK-057 と合わせた設計を承認した（syncrecord-design-2.md）．守ること: 送る側も受け取る側と同じ検査を署名の前に行う．行とキーの変換は 1 か所に置く．名前のないタブも item_title を書き，大きさを測る．設定のリセットは，既定と違うキーだけを消す．commit は 2 つに分け，先にキーの分割（検査は変えず 300 万件で比べる），次にスペースのない分割と archived_at を入れ，ラベルは後の方で 1 回だけ変える．TASK-059 の merge の後に始める．
 
 design の条件（syncstall-design-7.md）: 編集の時刻は記録に加えない．その代わり，既知の記録に未知の欄があっても，その Mac が欄を保ち，その Mac での編集，checkpoint，初回の同期の後も残ることを試験で示す．これがなければ固定を承認しない．
+
+データベースの版を変えるなら 9 を使い，Preview を出した後に 8 の意味を変えない（checkpoint-design-3.md）．
+
+design の決定（freeze-design-1.md）: 既知の記録は厳しく検査し，後から足す欄は ext_item_，ext_space_，ext_rule_ のキーにする．未知の欄を保つという前の条件は取り下げ．固定の条件: ext_ を知らない Mac が，そのキーを 1 バイトも変えずに保つこと（編集，移動，アーカイブ，復元，checkpoint，初回同期，復旧，再登録，再起動，大きな変更の分割の後）．エラーに見せず，送受信を止めず，大きさに数え，削除された項目を戻さない．土台は t1t4 がまとめている syncstack．
 <!-- SECTION:NOTES:END -->

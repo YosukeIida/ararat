@@ -4,7 +4,7 @@ title: 並行した削除の後もタブを作成，選択，アーカイブで�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T10:46:16Z'
-updated_date: '2026-12-17T04:57:32Z'
+updated_date: '2026-12-17T07:08:01Z'
 labels: []
 dependencies:
   - TASK-041
@@ -59,4 +59,8 @@ t1t3 が審査を始めた．
 審査と並行して，042，056，046 の上への載せ替えを t1t2 が始めた．
 
 取り込みの順は 049・061，中継，042・056・046（1 つの SHA），043・065，063，059（order-design-1.md）．
+
+審査で承認された（synctree-review-1.md，必須の修正なし）．042，056，046 の上に載せ替えた後，差分をもう一度見る．
+
+042，056，046 の上への載せ替えができた（treestack-1.md，snapshot a6b2625b）．b638e350 の上で，審査の任意の指摘 2 件（起動時の修復，ロックの試験）を t1t2 が直している（treemerge-implementation-1.md）．その後に審査する．
 <!-- SECTION:NOTES:END -->

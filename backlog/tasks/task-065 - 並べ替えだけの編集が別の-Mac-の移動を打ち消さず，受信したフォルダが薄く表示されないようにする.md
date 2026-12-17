@@ -4,7 +4,7 @@ title: 並べ替えだけの編集が別の Mac の移動を打ち消さず，�
 status: To Do
 assignee: []
 created_date: '2026-12-17T04:20:39Z'
-updated_date: '2026-12-17T04:57:32Z'
+updated_date: '2026-12-17T07:08:01Z'
 labels: []
 dependencies: []
 priority: medium
@@ -33,4 +33,6 @@ t1t2 が実装を始めた（syncreorder-implementation-1.md）．
 t1t2 が実装した（syncreorder-1.md，snapshot 3c93ba00）．TASK-043 と一緒に 042，056，046 の上に載せ替え中（worktree treestack）．審査はまだである．
 
 design の決定: TASK-043 と一緒に審査し，042，056，046 の後に取り込む．残る制限は直さず，別のタスクに記録した．
+
+042，056，046 の上への載せ替えができた（treestack-1.md，snapshot a6b2625b）．b638e350 の上で，審査の任意の指摘 2 件（起動時の修復，ロックの試験）を t1t2 が直している（treemerge-implementation-1.md）．その後に審査する．
 <!-- SECTION:NOTES:END -->

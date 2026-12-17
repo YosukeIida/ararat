@@ -4,7 +4,7 @@ title: 送信が保留された編集をオーナーが確かめて解決でき�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T10:14:09Z'
-updated_date: '2026-12-17T04:23:27Z'
+updated_date: '2026-12-17T06:53:16Z'
 labels: []
 dependencies:
   - TASK-041
@@ -76,4 +76,10 @@ TASK-041 の審査の条件: 未送信のタブが 2,000 件を超え，別の M
 t1t4 が TASK-049 と 061（36b894c5）の上への載せ替えを始めた（worktree syncheldmerge，syncheldmerge-implementation-2-1.md）．2 回目の審査は載せ替えた後のコードで行う．
 
 042，056，046 を develop と TASK-049・061 の上（36b894c5）に載せ替えた（syncheldmerge-1.md）．全テストを確認中で，2 回目の審査を待っている．
+
+2 回目の審査: 必須の修正 1 件（動かしていないフォルダを挟むと分割の順番が崩れ，送信が止まる）．t1t4 が直している（syncheldmerge-implementation-2-2.md）．
+
+審査と design の指摘を t1t4 が直した（syncheldmerge-1.md の Round 2，042・056・046 の snapshot は 7f19ad9a・34dd8ab2・a8b4dbe9）．t1t3 が差分を確認中で，全試験も走らせている．
+
+審査で承認され，全試験が通った．b638e350（origin/fix/sync-held）を design に渡した．取り込みと VM の確認を待っている．
 <!-- SECTION:NOTES:END -->

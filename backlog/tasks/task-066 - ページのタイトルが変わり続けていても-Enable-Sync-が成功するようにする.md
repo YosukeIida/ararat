@@ -4,6 +4,7 @@ title: ページのタイトルが変わり続けていても Enable Sync が成
 status: To Do
 assignee: []
 created_date: '2026-12-17T04:45:16Z'
+updated_date: '2026-12-17T05:36:16Z'
 labels: []
 dependencies: []
 priority: high
@@ -23,3 +24,11 @@ ordinal: 72000
 - [ ] #3 Which pages should these tabs keep? で尋ねたタブは，題名が変わっても取り消さず，URL が変わると取り消す
 - [ ] #4 公開の途中や再起動の後に題名が変わり続けても，公開が終わる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+t1t4 が f55abf61 の上で実装を始めた（titlechange-implementation-2-1.md）．
+
+t1t4 が実装した（titlechange-1.md，snapshot c0296738）．試験と審査を待っている．
+<!-- SECTION:NOTES:END -->
