@@ -2249,3 +2249,35 @@ fn warn_before_quitting_defaults_on_and_survives_reopen() {
     assert!(!records(&path).iter().any(|(kind, _, _)| kind == "settings"));
     for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
 }
+
+#[test]
+fn only_a_newer_workspace_returns_newer_data() {
+    assert_eq!(ararat_core::storage::SCHEMA_VERSION, 9);
+    for version in 2..=8 {
+        let path = fresh_db(&format!("old-{version}"));
+        let name = path.display().to_string();
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        assert_eq!(ararat_ffi::newer_workspace_message(name.clone()), None);
+        drop(WorkspaceStore::open_browser(name, true).unwrap());
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 9);
+    }
+    let path = fresh_db("newer");
+    let open = || WorkspaceStore::open_browser(path.display().to_string(), true);
+    let warning = || ararat_ffi::newer_workspace_message(path.display().to_string());
+    drop(open().unwrap());
+    assert_eq!(warning(), None);
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE").unwrap();
+    assert_eq!(warning(), None);
+    assert!(matches!(open(), Err(CoreError::Store { message }) if message == "database is locked"));
+    db.execute_batch("ROLLBACK").unwrap();
+    db.pragma_update(None, "user_version", ararat_core::storage::SCHEMA_VERSION + 1).unwrap();
+    drop(db);
+    assert!(matches!(open(), Err(CoreError::NewerData { message }) if warning() == Some(message.clone())));
+    std::fs::write(&path, b"not a database").unwrap();
+    assert_eq!(warning(), None);
+    assert!(matches!(open(), Err(CoreError::Store { message }) if message == "file is not a database"));
+}

@@ -103,7 +103,7 @@ fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry
 
     let before = std::fs::read(&path).unwrap();
     let error = ararat_core::storage::Store::open(&path).err().unwrap();
-    assert!(error.0.contains("sync_checkpoint_upload"), "{error:?}");
+    assert!(matches!(error, ararat_core::storage::OpenError::Store(ref e) if e.0.contains("sync_checkpoint_upload")), "{error:?}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -141,20 +141,39 @@ fn failed_checkpoint_upgrade_preserves_version_seven_and_pending_edits_for_retry
 
 #[test]
 fn newer_database_version_is_refused_without_changing_a_byte() {
+    use ararat_core::storage::Store;
+    use std::fs;
+
     let mut world = World::with_shared_spaces(&["trip"]);
     let mac = &mut world.macs[0];
     mac.store = None;
     let db = rusqlite::Connection::open(&mac.path).unwrap();
-    db.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA user_version = 10;")
-        .unwrap();
+    let version = ararat_core::storage::SCHEMA_VERSION;
+    db.pragma_update(None, "user_version", version + 1).unwrap();
+    let check = |suffixes: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.sqlite");
+        fs::copy(&mac.path, &path).unwrap();
+        for suffix in suffixes {
+            fs::copy(format!("{}{suffix}", mac.path.display()), dir.path().join(format!("workspace.sqlite{suffix}"))).unwrap();
+        }
+        let snapshot = || fs::read_dir(dir.path()).unwrap().map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        }).collect::<std::collections::BTreeMap<_, _>>();
+        let before = snapshot();
+        let error = Store::open(&path).err().unwrap();
+        assert!(snapshot() == before, "workspace files changed ({suffixes:?})");
+        assert_eq!(error, ararat_core::storage::OpenError::NewerData);
+    };
+    check(&["-wal"]);
+    check(&["-wal", "-shm"]);
     drop(db);
-    let before = std::fs::read(&mac.path).unwrap();
-    let error = ararat_core::storage::Store::open(&mac.path).err().unwrap();
-    assert!(
-        error.0.contains("unsupported database version"),
-        "{error:?}"
-    );
-    assert_eq!(std::fs::read(&mac.path).unwrap(), before);
+    check(&[]);
+    let db = rusqlite::Connection::open(&mac.path).unwrap();
+    db.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
+    drop(db);
+    check(&[]);
 }
 
 fn records(db: &rusqlite::Connection) -> Vec<(String, String, String)> {

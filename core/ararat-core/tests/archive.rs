@@ -78,7 +78,7 @@ fn old_database_versions_are_rejected_without_a_migration() {
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("CREATE TABLE records (kind TEXT, id TEXT, body TEXT)").unwrap();
     drop(conn);
-    assert!(Store::open(&path).err().unwrap().0.contains("unsupported database version"));
+    assert!(matches!(Store::open(&path), Err(ararat_core::storage::OpenError::Store(e)) if e.0.contains("unsupported database version")));
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn version_one_database_is_refused_without_changes() {
     let _ = std::fs::remove_file(&path);
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute_batch("PRAGMA user_version = 1; CREATE TABLE records (kind TEXT, id TEXT, body TEXT);").unwrap();
-    assert_eq!(Store::open(&path).err().unwrap().0, "unsupported database version; use a new database");
+    assert_eq!(Store::open(&path).err().unwrap(), ararat_core::storage::StoreError("unsupported database version; use a new database".into()).into());
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
     assert_eq!(version, 1);
 }
