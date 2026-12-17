@@ -816,7 +816,10 @@ fn kept_copy_edit(edit: &str, restart: bool) {
     loop {
         match step(&b, &lease) {
             PublicationStep::Append(x) => append(&net.relay, &net.joined, keys, &x),
-            PublicationStep::Installed(_) => break,
+            PublicationStep::Installed(w) => {
+                assert!(w.history_purges.is_empty(), "{edit}");
+                break;
+            }
             _ => panic!("{edit}"),
         }
     }

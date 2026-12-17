@@ -186,7 +186,9 @@ mod tests {
         store.install_received(&mut local, received.clone());
         assert_eq!(*local, received);
         drop(local);
+        assert!(store.pending_history_purges().unwrap().is_empty());
         let mut closed = store.take_sync_page_changes().closed;
+        assert_eq!(store.pending_history_purges().unwrap().len(), received.history_purges.len());
         closed.sort();
         pages.sort();
         assert_eq!(closed, pages);
@@ -1030,6 +1032,24 @@ mod tests {
         let id = store.create_tab("w".into(), "https://example.test/".into()).unwrap().selected_id.unwrap();
         let page = store.live_open("w".into(), id.clone(), "https://example.test/".into()).unwrap().id;
         (id, page)
+    }
+
+    #[test]
+    fn deleting_one_expired_row_purges_only_that_tab_and_closes_its_page() {
+        let (store, path) = review_store("expired-row");
+        let (idle, page) = review_tab(&store);
+        let (other, _) = review_tab(&store);
+        review_tab(&store);
+        review_sample(&store, 60_000_000 + 12 * 3_600_000 + 60_000);
+        let after = store.delete_archive_item("w".into(), idle.clone()).unwrap();
+        assert_eq!(after.archive.len(), 1);
+        assert_eq!(after.archive[0].id, other);
+        assert!(!store.workspace.lock().unwrap().is_archived(&other));
+        assert_eq!(store.take_sync_page_changes().closed, [page]);
+        let purges = store.pending_history_purges().unwrap();
+        assert_eq!(purges.len(), 1);
+        assert_eq!(purges[0].item, idle);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

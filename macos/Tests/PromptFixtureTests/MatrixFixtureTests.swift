@@ -81,6 +81,7 @@ private final class MatrixFakeHost: NSObject {
         return MatrixFakeWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [], backing: .buffered, defer: false)
     }()
     var profileReady = true
+    var onDiscard: (() -> Void)?
     var preparedProfiles: [String] = []
     var deferOpen = false
     var refuseOpen = false
@@ -105,6 +106,7 @@ private final class MatrixFakeHost: NSObject {
         guard let tab = entries.first(where: { $0.liveId == live }) ?? detached, tab.liveId == live else { return }
         if detached === tab { detached = nil }
         tab.didClose = true
+        onDiscard?()
         tab.playing = false
         entries.removeAll { $0 === tab }
         if active == tab.itemId { active = nil }
@@ -3360,4 +3362,75 @@ func unrelatedReceiveOnlyPublishesTheWorkspace(_ scene: UnrelatedReceive) async 
     }
     #expect(host.openAttempts == attempts && host.pendingOpens == pending)
     #expect(host.active == active && host.activated.isEmpty && host.transferAttempts == 0)
+}
+
+@Test @MainActor
+func syncClosesThePageBeforePurgingItsLastWrite() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("db").path
+    let session = WorkspaceSession()
+    session.store = try WorkspaceStore.open(path: path)
+    let engine = try EngineAdapter(path: path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    engine.attach(api)
+    session.queue.sync {}
+    let store = try #require(session.store)
+    let item = try #require(store.createTab(windowId: "w", url: "https://example.test/").selectedId)
+    let admission = store.historyAdmission(item: item).stamp
+    let page = MatrixFakeTab(item: item, live: "old", profile: "Default", owner: host)
+    host.entries = [page]
+    _ = try store.archiveItem(windowId: "w", id: item)
+    let cutoff = try #require(store.pendingHistoryPurges().first).changedAt
+    let file = dir.appendingPathComponent("history")
+    host.onDiscard = {
+        do { try String(admission).write(to: file, atomically: true, encoding: .utf8) }
+        catch { Issue.record(error) }
+    }
+    var submitted = false
+    session.purgeHistory = { _, id, stamp, done in
+        #expect(page.didClose && id == item && stamp == cutoff)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        if let saved = try? String(contentsOf: file, encoding: .utf8), let time = UInt64(saved), time < stamp {
+            try? FileManager.default.removeItem(at: file)
+        }
+        submitted = true
+        done(true)
+    }
+    session.refreshAfterSync(closing: ["old"])
+    try await matrixWait { submitted && (try? store.pendingHistoryPurges().isEmpty) == true }
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+}
+
+private final class LargePurgeStore: WorkspaceStore, @unchecked Sendable {
+    var batches: [[String]] = []
+    override func pendingHistoryPurges() throws -> [HistoryPurge] {
+        (0..<3000).map { HistoryPurge(id: String($0), profile: .default, item: String($0), changedAt: 2) }
+    }
+    override func acknowledgeHistoryPurges(ids: [String]) throws { batches.append(ids) }
+}
+
+@Test @MainActor
+func receivingThreeThousandDeletionsLetsTheMainQueueRunBetweenSubmissions() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let store = LargePurgeStore(unsafeFromHandle: try WorkspaceStore.open(path: dir.appendingPathComponent("db").path).uniffiCloneHandle())
+    session.store = store
+    var submitted = 0
+    var firstTurn = 0
+    session.purgeHistory = { _, _, _, done in
+        submitted += 1
+        if submitted == 1 { DispatchQueue.main.async { firstTurn = submitted } }
+        done(true)
+    }
+    session.refreshAfterSync(closing: [])
+    try await matrixWait { session.queue.sync { store.batches.flatMap { $0 }.count == 3000 } }
+    let batches = session.queue.sync { store.batches }
+    #expect(firstTurn > 0 && firstTurn < 3000)
+    #expect(batches.count < 3000)
+    #expect(Set(batches.flatMap { $0 }).count == 3000)
 }

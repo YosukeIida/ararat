@@ -325,3 +325,57 @@ fn pinned_browser_uses_the_channel_shortcut_only_on_first_migration() {
         }
     }
 }
+
+#[test]
+fn archive_deletions_leave_the_same_history_purges_with_and_without_sync() {
+    use ararat_core::model::{Profile, SplitSide, Workspace};
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("purge-parity");
+    let (on, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+    let mut ops = ws.create_space("w", "Today", "one").unwrap();
+    let mut tabs = Vec::new();
+    for n in 0..7 {
+        ops.extend(ws.create_tab("w", &format!("https://example.test/{n}")).unwrap());
+        tabs.push(ws.selected("w").unwrap().to_owned());
+    }
+    ops.extend(ws.archive_item(&tabs[0]).unwrap());
+    ops.extend(ws.make_split(&tabs[2], &tabs[3], SplitSide::Right).unwrap().0);
+    ops.extend(ws.create_folder("folder", "Folder", &ws.spaces[0].pinned.clone(), 0, &tabs[4..5]).unwrap());
+    ops.extend(ws.archive_item(&tabs[4]).unwrap());
+    on.write_confirmed(ops).unwrap();
+    let now = ws.last_selected.values().max().unwrap() + 48 * 60 * 60_000;
+    on.sync_record_sample(Sample {
+        reading: Reading { boot: "fixture".into(), monotonic_millis: 0 },
+        relay_millis: now,
+    }).unwrap();
+    let expired = on.sync_archive_view(ws.clone()).unwrap();
+    assert!(expired.is_archived(&tabs[1]) && !ws.is_archived(&tabs[1]));
+    let mut local = expired;
+    local.history_purges = ws.history_purges.clone();
+    let (off, _) = Store::open(&temporary("purge-off")).unwrap();
+    off.write_confirmed(local.to_ops()).unwrap();
+    let run = |db: &Store, mut current: Workspace| {
+        let prior = current.history_purges.clone();
+        for id in &tabs[..2] {
+            let mut view = db.sync_archive_view(current.clone()).unwrap();
+            let ops = view.delete_archive_item(id).unwrap();
+            db.write_confirmed(ops.clone()).unwrap();
+            for op in &ops { current.apply(op); }
+        }
+        let ids = db.sync_clear_preview(current, Some(&Profile::Default)).unwrap();
+        let cleared = db.confirm_clear(ids).unwrap().unwrap();
+        let mut purges: Vec<_> = cleared.history_purges.iter()
+            .filter(|(id, _)| !prior.contains_key(*id))
+            .map(|(_, (profile, item, at))| {
+                assert!(*at > 0);
+                assert!(!cleared.items.contains_key(item));
+                assert!(!cleared.history_profiles.contains_key(item));
+                (item.clone(), profile.directory().to_owned())
+            }).collect();
+        purges.sort();
+        purges
+    };
+    let expected = run(&off, local);
+    assert_eq!(expected.len(), 6);
+    assert_eq!(run(&on, ws), expected);
+}
