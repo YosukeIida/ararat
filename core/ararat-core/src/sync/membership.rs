@@ -332,7 +332,7 @@ impl EpochSecrets {
 
     fn capsule_aad(recovery: &[u8; 32], group: Group, epoch: u64) -> Vec<u8> {
         encode(&array([
-            text("ararat-sync/v1/capsule-2"),
+            text("ararat-sync/v1/capsule-3"),
             bytes(Self::locator(recovery)),
             bytes(group),
             uint(epoch),
