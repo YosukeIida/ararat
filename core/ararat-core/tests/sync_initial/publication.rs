@@ -71,7 +71,7 @@ fn publish(
     }
 }
 
-fn network(a: &Store) -> Net {
+fn fresh_network() -> Net {
     let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
     let epoch = Arc::new(genesis.epoch().unwrap());
     let relay = LocalRelay(Mutex::new(Relay {
@@ -102,13 +102,17 @@ fn network(a: &Store) -> Net {
         )
         .unwrap(),
     );
-    let net = Net {
+    Net {
         relay,
         epoch,
         joined,
         genesis,
         peer,
-    };
+    }
+}
+
+fn network(a: &Store) -> Net {
+    let net = fresh_network();
     let backup = temporary("backup-a");
     a.sync_backup(backup.clone()).unwrap();
     publish(&net, a, backup, false, Choices::default(), 7).unwrap();
@@ -300,8 +304,14 @@ fn reapprove(partial: bool) {
             .unwrap();
         let o = w.rename_space("space-work", "Studio").unwrap();
         d.write_confirmed(o).unwrap();
+        d.write_confirmed(w.select_item("w", "tab-a").unwrap()).unwrap();
+        d.write_confirmed(w.create_tab("w", "https://first.test/").unwrap()).unwrap();
     });
+    let mut wb = wb;
+    let id = wb.selected("w").unwrap().to_owned();
+    page_update(&b, &mut wb, &id, "https://next.test/", "At approval");
     let installed = approve_again(&net, &a, wa, b, &wb, backup, partial);
+    assert_eq!(installed.items[&id].kind, wb.items[&id].kind);
     for w in [installed, drain(&net, &a, false).unwrap()] {
         assert!(w.spaces.iter().any(|s| s.title == "Studio"));
         let copies = w.items.values().filter(|i| {
@@ -1239,4 +1249,175 @@ fn receiving_a_url_and_split_width_keeps_the_pages_open() {
         assert_eq!(installed.items[id].lifecycle, Lifecycle::Open);
         assert_eq!(received.items[id].lifecycle, Lifecycle::Open, "{id}");
     }
+}
+
+fn page_update(db: &Store, w: &mut Workspace, id: &str, url: &str, title: &str) {
+    let mut item = w.items[id].clone();
+    item.kind = ararat_core::model::ItemKind::Tab {
+        url: url.into(),
+        saved_title: Some(title.into()),
+    };
+    let op = Op::Put(Record::Item(item));
+    w.apply(&op);
+    db.write_confirmed(vec![op]).unwrap();
+}
+
+#[test]
+fn approval_publishes_the_current_page_and_title() {
+    for joining in [false, true] {
+        let (a, mut owner) = open("owner");
+        arc_into(&a, &mut owner);
+        let net = if joining { network(&a) } else { fresh_network() };
+        let (db, mut w) = open("review");
+        arc_into(&db, &mut w);
+        db.write_confirmed(w.select_item("w", "tab-spec").unwrap()).unwrap();
+        db.write_confirmed(w.create_tab("w", "https://first.test/").unwrap()).unwrap();
+        let id = w.selected("w").unwrap().to_owned();
+        let backup = temporary("review");
+        db.sync_backup(backup.clone()).unwrap();
+        let choices = Choices {
+            profiles: if joining { pairs(&w, &owner) } else { BTreeMap::new() },
+            ..Default::default()
+        };
+        let epoch = if joining { &net.joined } else { &net.epoch };
+        let keys = if joining { &net.peer } else { &net.genesis.keys };
+        let staged = stage(&net.relay, &db, epoch, &net.genesis.secrets, keys);
+        let preview = db.sync_initial_preview(epoch, &staged, &backup, &choices).unwrap();
+        assert!(preview.ready(), "{:?}", preview.conflicts);
+        page_update(&db, &mut w, &id, "https://first.test/", "Tick");
+        assert!(db.sync_initial_backup_matches(backup.clone()).unwrap());
+        page_update(&db, &mut w, &id, "https://next.test/", "Tock");
+        let installed = publish(&net, &db, backup, joining, choices, 9).unwrap();
+        let expected = &w.items[&id].kind;
+        assert_eq!(&installed.items[&id].kind, expected);
+        let body = net.relay.lock().state.winners()[&Key::v1("item", &id)].operation.body.clone().unwrap();
+        let row: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(row["kind"]["url"], "https://next.test/");
+        assert_eq!(row["kind"]["saved_title"], "Tock");
+    }
+}
+
+#[test]
+fn approval_rejects_owner_edits() {
+    for joining in [false, true] {
+        let (a, mut owner) = open("owner");
+        arc_into(&a, &mut owner);
+        let net = if joining { network(&a) } else { fresh_network() };
+        for edit in ["open", "delete", "move", "rename", "profile", "pin URL"] {
+            let (db, mut w) = open("review");
+            arc_into(&db, &mut w);
+            db.write_confirmed(w.select_item("w", "tab-spec").unwrap()).unwrap();
+            let backup = temporary("review");
+            db.sync_backup(backup.clone()).unwrap();
+            let choices = Choices {
+                profiles: if joining { pairs(&w, &owner) } else { BTreeMap::new() },
+                ..Default::default()
+            };
+            let ops = match edit {
+                "open" => w.create_tab("w", "https://new.test/").unwrap(),
+                "delete" => {
+                    let mut ops = w.archive_item("tab-spec").unwrap();
+                    ops.extend(w.delete_archive_item("tab-spec").unwrap());
+                    ops
+                }
+                "move" => w.move_item("tab-spec", "pin-work", 0, false).unwrap(),
+                "rename" => w.rename_tab("tab-spec", "Mine").unwrap(),
+                "profile" => vec![w.rename_profile("Default".into(), "Mine").unwrap()],
+                _ => w.set_tab_url("tab-spec", "https://changed.test/").unwrap(),
+            };
+            db.write_confirmed(ops).unwrap();
+            let error = publish(&net, &db, backup, joining, choices, 9).unwrap_err();
+            assert!(error.contains("new preview approval"), "{edit}: {error}");
+        }
+    }
+}
+
+#[test]
+fn approval_binds_the_answer_to_the_today_address_only() {
+    fn setup(db: &Store, w: &mut Workspace) {
+        arc_into(db, w);
+        db.write_confirmed(w.move_item("tab-spec", "today-work", 0, false).unwrap()).unwrap();
+    }
+    let (net, _, wa, b, mut wb, backup) = two(setup, |db, w| {
+        setup(db, w);
+        db.write_confirmed(w.set_tab_url("tab-spec", "https://local.test/").unwrap()).unwrap();
+    });
+    let st = || stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let p = b.sync_initial_preview(&net.joined, &st(), &backup, &Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    }).unwrap();
+    let mut choices: Choices = serde_json::from_value(p.review().unwrap()["choices"].clone()).unwrap();
+    assert!(p.conflicts.iter().any(|q| q.field == "kind.url"));
+    for q in p.conflicts {
+        choices.values.push(Resolution { key: q.key, field: q.field, choice: Choice::Local });
+    }
+    let p = b.sync_initial_preview(&net.joined, &st(), &backup, &choices).unwrap();
+    assert!(p.ready());
+    let begin = || {
+        let lease = net.relay.lock().lease([9; 16]);
+        b.sync_begin_initial(net.joined.clone(), st(), Publication {
+            role: InitialRole::Joiner,
+            lease,
+            approval: p.approved_content,
+            choices: choices.clone(),
+            backup: backup.clone(),
+            device: net.peer.candidate().unwrap().id,
+        }, NOW)
+    };
+    page_update(&b, &mut wb, "tab-spec", "https://local.test/", "Tick");
+    begin().unwrap();
+    b.sync_cancel_initial().unwrap();
+    page_update(&b, &mut wb, "tab-spec", "https://other.test/", "Tick");
+    assert!(begin().unwrap_err().0.contains("new preview approval"));
+}
+
+#[test]
+fn title_updates_during_publication_survive_restart() {
+    let (net, a, mut wa, b, mut wb, backup) = two(arc_into, |db, w| {
+        arc_into(db, w);
+        db.write_confirmed(w.select_item("w", "tab-spec").unwrap()).unwrap();
+        db.write_confirmed(w.create_tab("w", "https://timer.test/").unwrap()).unwrap();
+    });
+    let id = wb.selected("w").unwrap().to_owned();
+    let keys = &net.peer;
+    let st = |db: &Store| stage(&net.relay, db, &net.joined, &net.genesis.secrets, keys);
+    let choices = Choices { profiles: pairs(&wb, &wa), ..Default::default() };
+    let p = b.sync_initial_preview(&net.joined, &st(&b), &backup, &choices).unwrap();
+    let lease = net.relay.lock().lease([9; 16]);
+    b.sync_begin_initial(net.joined.clone(), st(&b), Publication {
+        role: InitialRole::Joiner,
+        lease: lease.clone(),
+        approval: p.approved_content,
+        choices,
+        backup: backup.clone(),
+        device: keys.candidate().unwrap().id,
+    }, NOW).unwrap();
+    page_update(&b, &mut wb, &id, "https://timer.test/", "Tick");
+    page_update(&a, &mut wa, "tab-spec", "https://docs.example.com/spec", "Remote tick");
+    drain(&net, &a, false).unwrap();
+    drop(b);
+    let (b, mut wb) = reopen(&backup.with_extension("joining"));
+    page_update(&b, &mut wb, &id, "https://timer.test/", "Tock");
+    for n in 0..300 {
+        page_update(&b, &mut wb, &id, "https://timer.test/", &format!("Tick {n}"));
+    }
+    b.write_confirmed(wb.rename_tab(&id, "Timer").unwrap()).unwrap();
+    page_update(&b, &mut wb, &id, "https://timer.test/", "Latest");
+    let lease = net.relay.lock().lease([10; 16]);
+    loop {
+        match b.sync_initial_step(net.joined.clone(), st(&b), lease.clone(), keys.signing.clone(), NOW).unwrap() {
+            PublicationStep::Append(batch) => append(&net.relay, &net.joined, keys, &batch),
+            PublicationStep::Installed(w) => {
+                assert_eq!(w.items[&id].kind, wb.items[&id].kind);
+                break;
+            }
+            _ => panic!("a title update interrupted publication"),
+        }
+    }
+    assert_eq!(b.sync_pending().unwrap().queued, 3);
+    drain(&net, &b, true).unwrap();
+    let other = drain(&net, &a, false).unwrap();
+    assert_eq!(other.items[&id].title.as_deref(), Some("Timer"));
+    assert_eq!(other.items[&id].kind, wb.items[&id].kind);
 }
