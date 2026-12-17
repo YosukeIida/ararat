@@ -4,7 +4,7 @@ title: 同期中に削除したタブの閲覧履歴が残らないようにす�
 status: In Progress
 assignee: []
 created_date: '2026-12-17T08:33:31Z'
-updated_date: '2026-12-17T15:58:40Z'
+updated_date: '2026-12-17T21:48:09Z'
 labels: []
 dependencies: []
 priority: high
@@ -43,4 +43,12 @@ design の決定（syncfreeze-design-1.md）: 別の Mac から届いた削除�
 積み重ね 966d875a で私の側の全試験が成功: core と FFI 981 件，Swift 1,334 件と XCTest 8 件，失敗 0．063・072・073 の直しを加えた最終版でもう一度実行する．
 
 積み重ね fa919921（76d31339 の上の 22 commit）で私の側の全試験が成功: core と FFI 993 件，Swift 1,335 件と XCTest 8 件，失敗 0．
+
+最終候補 34978b44（develop 9895ca76 の上の 42 commit）で私の側の全試験が成功: core と FFI 1,043 件，Swift 1,339 件と XCTest 8 件，失敗 0．HTTP は席で 13 件が成功．審査の最後の判定を待って push する．
+
+審査が「固定してよい」と判定した（finalstack-review-3.md）．origin/merge/sync-final の 34978b44 を push し，design に渡した．統合と VM を待つ（orch-to-design-frozen-28.md）．
+
+design が develop に統合した（8df44d0d，2026-12-18）．自動の試験は模擬のホストを使い，実際の Chromium の履歴と，戻る・進むのファイルが消えることは確かめていない（syncfreeze-1.md の未検証）．design に短い VM の確認を頼み，その後に条件を確かめて Done にする．
+
+design: 両方の OS の全体の確認で history-purge の検査が走る（8df44d0d）．合格したら条件を確かめて Done にする．
 <!-- SECTION:NOTES:END -->

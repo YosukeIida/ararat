@@ -1,10 +1,10 @@
 ---
 id: TASK-060
 title: 中継の保存の無駄をなくし，同期の上限が近いことを知らせる
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-17T00:04:17Z'
-updated_date: '2026-12-17T16:28:36Z'
+updated_date: '2026-12-17T21:47:31Z'
 labels: []
 dependencies: []
 ordinal: 66000
@@ -18,10 +18,10 @@ ordinal: 66000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 中継の保存量と 1 日の枠に収まることを，実際の制限の値で示す
-- [ ] #2 上限の 75% と 90% で，実際の量を示して知らせる
-- [ ] #3 中継の表の形が変わり，短いログ 1 本の保存量が今の半分以下になる（実際の DO の databaseSize で示す）
-- [ ] #4 最大の鍵の交代に必要な容量を，普通の追記が使い切らない
+- [x] #1 中継の保存量と 1 日の枠に収まることを，実際の制限の値で示す
+- [x] #2 上限の 75% と 90% で，実際の量を示して知らせる
+- [x] #3 中継の表の形が変わり，短いログ 1 本の保存量が今の半分以下になる（実際の DO の databaseSize で示す）
+- [x] #4 最大の鍵の交代に必要な容量を，普通の追記が使い切らない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -58,4 +58,14 @@ design の決定（synclifetime-design-3.md）: 本番の表は手順で守る�
 積み重ねに移したアプリと文書の審査は可，必須なし（finalstack-review-1.md の 6）．
 
 積み重ね a47448a6（26 commit）で私の側の全試験が成功: core と FFI 998 件，Swift 1,339 件と XCTest 8 件，失敗 0．
+
+最終候補 34978b44（develop 9895ca76 の上の 42 commit）で私の側の全試験が成功: core と FFI 1,043 件，Swift 1,339 件と XCTest 8 件，失敗 0．HTTP は席で 13 件が成功．審査の最後の判定を待って push する．
+
+審査が「固定してよい」と判定した（finalstack-review-3.md）．origin/merge/sync-final の 34978b44 を push し，design に渡した．統合と VM を待つ（orch-to-design-frozen-28.md）．
+
+design の VM（2026-12-18）: 版 7 と 8 のデータからの更新は合格．続けて新しいグループの確認中．
+
+design がオーナーの承認を受け，本番の中継を反映した（2026-12-18 04:52，版 eb3aabf4，戻す先は 493f278e）．DO は直前も直後も 0 個，/v1/time は 200 で世代も一致．
+
+design が develop に統合した（8df44d0d，2026-12-18）．中継は本番に反映済み．本文 1,303 B のログ 1 本の保存量は 5,202 B から 1,925 B（ローカルの workerd の DO，synclifetime-2.md）．75% と 90% の知らせは自動の試験だけで確かめ，VM の画面では見ていない．
 <!-- SECTION:NOTES:END -->

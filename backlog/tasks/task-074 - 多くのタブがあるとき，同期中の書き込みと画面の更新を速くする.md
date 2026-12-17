@@ -4,7 +4,7 @@ title: 多くのタブがあるとき，同期中の書き込みと画面の更�
 status: In Progress
 assignee: []
 created_date: '2026-12-17T11:06:33Z'
-updated_date: '2026-12-17T16:43:08Z'
+updated_date: '2026-12-17T21:06:17Z'
 labels: []
 dependencies: []
 priority: medium
@@ -48,4 +48,10 @@ design の決定（lock-18 への返事）: 送信を伴う場合の 69 ms も S
 表示の計算の使い回しができた（archiveview-1.md，snapshot d2c6bcbf，a47448a6 の上）: 4,000 タブ，同期ありの計測で，1 クリックのメインスレッドの照合 86.7 → 22.0 ms，直列キュー 353 → 153 ms．同期なしは変わらない．実際のクリックは測っていない．条件 1（書き込み 16 ms 以内）は未達で，同期済みの状態で約 34 ms．2 回目の読み込みを省く試作で約 25 ms．16 ms には，編集の取り込みを選択だけの差分にする変更が要る．審査は archiveview-review-1.md．
 
 design の決定: 書き込み 16 ms 以内の条件は，Stable の後の別タスクに分けた．今の差分（syncidle，thumbprune，archiveview）は，Stable の条件が片付いてから審査して統合する．
+
+Stable の後に入れる 8 件の積み重ねに入った（afterstable-1.md，先頭 30c66a30，d251bb66 の上の 18 commit）．席の全試験は core 903，FFI 160，Swift 1,362 件が成功．審査は afterstable-review-1.md．
+
+積み重ね 30c66a30 で私の側の全試験も終えた（core と FFI，Swift．結果は finalcheck の orch-core8.log と orch-serial8.log）．
+
+審査（afterstable-review-1.md，2026-12-18）: 最初の更新に入れてよい．必須の修正なし．091 を重ねた積み重ね（d4c52cf0）に載せた．小さい指摘は stacknits で直す．
 <!-- SECTION:NOTES:END -->

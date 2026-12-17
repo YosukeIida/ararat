@@ -1,10 +1,10 @@
 ---
 id: TASK-066
 title: ページのタイトルが変わり続けていても Enable Sync が成功するようにする
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-17T04:45:16Z'
-updated_date: '2026-12-17T17:07:18Z'
+updated_date: '2026-12-17T17:22:02Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,10 +19,10 @@ ordinal: 72000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 確認から承認までの間に題名，今表示しているページ，最後に使った時刻，選択，読み込みの状態が変わっても，承認が取り消されない．承認した時点の値が共有される
-- [ ] #2 項目の追加，削除，移動，プロファイル，オーナーが付けた名前の変更は，今までどおり承認を取り消す
-- [ ] #3 Which pages should these tabs keep? で尋ねたタブは，題名が変わっても取り消さず，URL が変わると取り消す
-- [ ] #4 公開の途中や再起動の後に題名が変わり続けても，公開が終わる
+- [x] #1 確認から承認までの間に題名，今表示しているページ，最後に使った時刻，選択，読み込みの状態が変わっても，承認が取り消されない．承認した時点の値が共有される
+- [x] #2 項目の追加，削除，移動，プロファイル，オーナーが付けた名前の変更は，今までどおり承認を取り消す
+- [x] #3 Which pages should these tabs keep? で尋ねたタブは，題名が変わっても取り消さず，URL が変わると取り消す
+- [x] #4 公開の途中や再起動の後に題名が変わり続けても，公開が終わる
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -47,4 +47,6 @@ TASK-063 の VM の不具合の直しを待って，3 つを 1 回で統合す�
 fix/sync-receive-pace の 76d31339 を push した（063・059・066 の全部）．core と FFI 927 件，Swift 1,331 件と XCTest 8 件が成功，失敗 0．design の統合と VM の確認を待つ．
 
 VM で合格（design）．develop との統合は手元で済み，HTTP の試験の後に push される．
+
+develop に入った（merge 74c0d8a8）．全試験と審査に加え，VM で合格（design）．
 <!-- SECTION:NOTES:END -->

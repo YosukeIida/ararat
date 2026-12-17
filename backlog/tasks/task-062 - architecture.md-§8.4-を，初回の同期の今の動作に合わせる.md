@@ -1,9 +1,10 @@
 ---
 id: TASK-062
 title: architecture.md §8.4 を，初回の同期の今の動作に合わせる
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T03:27:34Z'
+updated_date: '2026-12-17T21:06:17Z'
 labels: []
 dependencies: []
 priority: low
@@ -21,3 +22,15 @@ docs/architecture.md と .ja.md の §8.4 が，TASK-045 の後のコードと 2
 - [ ] #1 §8.4 が，スペースの対応付けは ID の一致と，空の Space の自動の対応付けだけだと日英で述べる
 - [ ] #2 §8.4 が，端末だけに残せるのは分割の外のタブ，規則，設定だけだと日英で述べる
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+もう 1 か所ある（afterstable-1.md）: Library の説明では，一覧と Clear Archive の対象は現在のプロファイルに限られる．実装では，退役したプロファイルの行も，代わりの表示先の一覧と一括削除に含める．文書を実装に合わせる．
+
+t1t2 が着手（archdocs-implementation-1.md）．
+
+t1t2 が日英の architecture の 2 か所をコードに合わせた（archdocs-1.md，7434f7cd）．審査は afterstable-review-1.md と一緒に行う．
+
+審査（afterstable-review-1.md，2026-12-18）: 最初の更新に入れてよい．必須の修正なし．091 を重ねた積み重ね（d4c52cf0）に載せた．小さい指摘は stacknits で直す．
+<!-- SECTION:NOTES:END -->

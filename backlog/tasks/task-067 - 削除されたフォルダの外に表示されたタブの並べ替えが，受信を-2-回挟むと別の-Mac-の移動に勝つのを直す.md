@@ -1,10 +1,10 @@
 ---
 id: TASK-067
 title: 削除されたフォルダの外に表示されたタブの並べ替えが，受信を 2 回挟むと別の Mac の移動に勝つのを直す
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-17T04:57:31Z'
-updated_date: '2026-12-17T11:54:53Z'
+updated_date: '2026-12-17T21:06:17Z'
 labels: []
 dependencies: []
 priority: medium
@@ -30,4 +30,14 @@ ordinal: 73000
 sync-protocol.md §4 に，この例外を 1 文足す（まとめの branch）．
 
 例外の 1 文を sync-protocol.md（日英）に入れた（fix/sync-pages の 91d35844）．
+
+t1t2 が着手（foldersleft-implementation-1.md，34978b44 の上）．記録の形を変えずに直せない場合は止めて報告する．
+
+t1t2 が固定の版で再現し，直した（foldersleft-1.md の B，snapshot 99fcac13）．端末の中の送信待ちの編集に並べ替えだけの印を残す．記録の形，通信，データベースの版は変えない．プロトコル文書の第 4 節の例外の記載を，日英とも直す．審査は積み重ねの上で行う．
+
+Stable の後に入れる 8 件の積み重ねに入った（afterstable-1.md，先頭 30c66a30，d251bb66 の上の 18 commit）．席の全試験は core 903，FFI 160，Swift 1,362 件が成功．審査は afterstable-review-1.md．
+
+積み重ね 30c66a30 で私の側の全試験も終えた（core と FFI，Swift．結果は finalcheck の orch-core8.log と orch-serial8.log）．
+
+審査（afterstable-review-1.md，2026-12-18）: 最初の更新に入れてよい．必須の修正なし．091 を重ねた積み重ね（d4c52cf0）に載せた．小さい指摘は stacknits で直す．
 <!-- SECTION:NOTES:END -->

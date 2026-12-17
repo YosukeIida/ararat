@@ -1,10 +1,10 @@
 ---
 id: TASK-068
 title: データが新しい版で保存されているとき，アプリが理由を表示して終了するようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-17T05:42:45Z'
-updated_date: '2026-12-17T16:28:36Z'
+updated_date: '2026-12-17T21:47:32Z'
 labels: []
 dependencies: []
 priority: low
@@ -19,8 +19,8 @@ ordinal: 74000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 版の新しいデータベースで起動すると警告が 1 つ出て，Quit で終了する
-- [ ] #2 データベースのファイルが変わらない
+- [x] #1 版の新しいデータベースで起動すると警告が 1 つ出て，Quit で終了する
+- [x] #2 データベースのファイルが変わらない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,14 @@ design の決定（synclifetime-design-2.md）: 今度の Stable に入れてお
 審査は可，必須なし（finalstack-review-1.md の 7．警告の画面は未確認）．一時領域が使えないときだけ，新しい版のデータを拒む際に WAL が本体へ書き込まれる．記録は失われないので直さない．
 
 積み重ね a47448a6（26 commit）で私の側の全試験が成功: core と FFI 998 件，Swift 1,339 件と XCTest 8 件，失敗 0．
+
+最終候補 34978b44（develop 9895ca76 の上の 42 commit）で私の側の全試験が成功: core と FFI 1,043 件，Swift 1,339 件と XCTest 8 件，失敗 0．HTTP は席で 13 件が成功．審査の最後の判定を待って push する．
+
+審査が「固定してよい」と判定した（finalstack-review-3.md）．origin/merge/sync-final の 34978b44 を push し，design に渡した．統合と VM を待つ（orch-to-design-frozen-28.md）．
+
+design の VM（2026-12-18）: 版 7 と 8 のデータからの更新は合格．続けて新しいグループの確認中．
+
+design の VM で合格（2026-12-18，macOS 27.2.1，2 台）: 版 10 のデータで警告が 1 つ出て，ファイルは変わらない．
+
+design が develop に統合した（8df44d0d，2026-12-18）．全試験と VM は合格．
 <!-- SECTION:NOTES:END -->

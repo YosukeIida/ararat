@@ -1,10 +1,10 @@
 ---
 id: TASK-073
 title: 大きいフォルダを削除しても画面が止まらないようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-17T11:06:32Z'
-updated_date: '2026-12-17T15:58:40Z'
+updated_date: '2026-12-17T21:47:32Z'
 labels: []
 dependencies: []
 priority: medium
@@ -19,10 +19,10 @@ ordinal: 79000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 3,000 タブのフォルダの削除の準備が，今の約 38 秒から 1 秒未満になる
-- [ ] #2 入れ子のフォルダ，分割，アーカイブ済みのタブを含むランダムな木で，直す前と同じ結果になる
-- [ ] #3 100，300，1,000，3,000 件の時間が報告されている
-- [ ] #4 3,000 タブの Clear Today の準備が 1 秒未満になり，結果が直す前と同じである
+- [x] #1 3,000 タブのフォルダの削除の準備が，今の約 38 秒から 1 秒未満になる
+- [x] #2 入れ子のフォルダ，分割，アーカイブ済みのタブを含むランダムな木で，直す前と同じ結果になる
+- [x] #3 100，300，1,000，3,000 件の時間が報告されている
+- [x] #4 3,000 タブの Clear Today の準備が 1 秒未満になり，結果が直す前と同じである
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,14 @@ ordinal: 79000
 審査の必須の直しができた（finalstack-1.md の Review of 070 to 073，積み重ね fa919921）．2 回目の審査は finalstack-review-1.md の 5．
 
 積み重ね fa919921（76d31339 の上の 22 commit）で私の側の全試験が成功: core と FFI 993 件，Swift 1,335 件と XCTest 8 件，失敗 0．
+
+最終候補 34978b44（develop 9895ca76 の上の 42 commit）で私の側の全試験が成功: core と FFI 1,043 件，Swift 1,339 件と XCTest 8 件，失敗 0．HTTP は席で 13 件が成功．審査の最後の判定を待って push する．
+
+審査が「固定してよい」と判定した（finalstack-review-3.md）．origin/merge/sync-final の 34978b44 を push し，design に渡した．統合と VM を待つ（orch-to-design-frozen-28.md）．
+
+design の VM で途中まで合格: 2,992 タブのフォルダの削除が両方に届いた（258a4564 のビルド，macOS 27.2.1，2 台，2026-12-18，vmfinal-design-1.md）．
+
+design の VM で合格（2026-12-18，macOS 27.2.1，2 台）: 3,000 タブのスペースの削除は，確定したときに約 0.7 秒（条件は 1 秒未満）．
+
+design が develop に統合した（8df44d0d，2026-12-18）．全試験と VM は合格．
 <!-- SECTION:NOTES:END -->
