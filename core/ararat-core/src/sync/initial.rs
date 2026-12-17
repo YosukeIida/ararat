@@ -781,6 +781,7 @@ pub(super) fn preview_with_mapping(
             local_only.insert(Key::v1("item", &mapping.id(&key.id)));
         }
     }
+    align_orders(&mut remapped, &comparison)?;
     let mut additions: Projection = changed_remote
         .keys()
         .map(|key| (key.clone(), comparison[key].clone()))
@@ -1064,6 +1065,100 @@ fn spaces(records: &Projection) -> Result<BTreeMap<String, records::SpaceBody>> 
             Ok((key.id.clone(), space))
         })
         .collect()
+}
+
+fn align_orders(local: &mut Projection, remote: &Projection) -> Result<()> {
+    type Groups = BTreeMap<(String, Option<String>), Vec<(String, Key)>>;
+    fn groups(records: &Projection) -> Result<Groups> {
+        let mut groups = Groups::new();
+        for (key, raw) in records {
+            if key.schema != 1 || !matches!(key.kind.as_str(), "item" | "space" | "routing_rule") {
+                continue;
+            }
+            let body: Value = serde_json::from_slice(raw)?;
+            let place = if key.kind == "item" { &body["membership"] } else { &body };
+            let Some(order) = place["order"].as_str() else { continue };
+            let parent = place["parent"].as_str().map(str::to_owned);
+            groups
+                .entry((key.kind.clone(), parent))
+                .or_default()
+                .push((order.to_owned(), key.clone()));
+        }
+        Ok(groups)
+    }
+    if remote.is_empty() {
+        return Ok(());
+    }
+    let shared = groups(remote)?;
+    for (parent, mut rows) in groups(local)? {
+        let Some(others) = shared.get(&parent) else { continue };
+        let keys: BTreeMap<_, _> = others.iter().map(|(order, key)| (key, order.as_str())).collect();
+        rows.sort();
+        let anchors: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, key))| keys.get(key).map(|&order| (i, order, key)))
+            .collect();
+        if !anchors.windows(2).all(|w| (w[0].1, w[0].2) < (w[1].1, w[1].2))
+            || anchors.iter().all(|&(i, order, _)| rows[i].0 == order)
+        {
+            continue;
+        }
+        let mut write = |key: &Key, order: &str| -> Result<()> {
+            let raw = local.get_mut(key).unwrap();
+            let mut body: Value = serde_json::from_slice(raw)?;
+            let place = if key.kind == "item" {
+                &mut body["membership"]
+            } else {
+                &mut body
+            };
+            place["order"] = Value::String(order.to_owned());
+            *raw = serde_json::to_vec(&body)?;
+            Ok(())
+        };
+        let mut start = 0;
+        let mut lower: Option<(&str, &Key)> = None;
+        let mut deferred = Vec::new();
+        for upper in anchors.into_iter().map(Some).chain(std::iter::once(None)) {
+            let end = upper.map_or(rows.len(), |(i, _, _)| i);
+            let gap = rows[start..end]
+                .iter()
+                .map(|(_, key)| key)
+                .filter(|key| !remote.contains_key(*key));
+            let lo = lower.map(|(order, _)| order);
+            let hi = upper.map(|(_, order, _)| order);
+            if let (Some((a, left)), Some((_, b, right))) = (lower, upper)
+                && a == b
+            {
+                let mut previous = left;
+                for key in gap {
+                    if deferred.is_empty() && previous < key && key < right {
+                        write(key, a)?;
+                        previous = key;
+                    } else {
+                        deferred.push(key);
+                    }
+                }
+            } else {
+                let bound = if deferred.is_empty() {
+                    hi
+                } else {
+                    others.iter().map(|(k, _)| k.as_str()).filter(|&k| Some(k) > lo).min()
+                };
+                deferred.extend(gap);
+                let orders = crate::order::between_many(lo, bound, deferred.len());
+                for (key, order) in deferred.drain(..).zip(orders) {
+                    write(key, &order)?;
+                }
+            }
+            if let Some((i, order, key)) = upper {
+                write(key, order)?;
+                lower = Some((order, key));
+                start = i + 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn items(records: &Projection) -> Result<BTreeMap<String, ItemBody>> {

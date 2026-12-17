@@ -4,36 +4,94 @@
 const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 pub fn key_between(lo: Option<&str>, hi: Option<&str>) -> String {
-    let lo = lo.unwrap_or("");
-    if let Some(hi) = hi {
-        assert!(lo < hi, "key_between needs lo < hi, got {lo:?} >= {hi:?}");
+    match (lo, hi) {
+        (None, Some(first)) => edge(first, false),
+        (Some(last), None) => edge(last, true),
+        (Some(a), Some(b)) => {
+            assert!(a < b, "key_between needs lo < hi, got {a:?} >= {b:?}");
+            midpoint(a.as_bytes(), Some(b.as_bytes()))
+        }
+        (None, None) => midpoint(&[], None),
     }
-    midpoint(lo.as_bytes(), hi.map(str::as_bytes))
 }
 
-fn midpoint(a: &[u8], b: Option<&[u8]>) -> String {
-    if let Some(b) = b {
-        let common = (0..b.len())
-            .take_while(|&i| a.get(i).copied().unwrap_or(DIGITS[0]) == b[i])
-            .count();
-        if common > 0 {
-            let prefix = String::from_utf8(b[..common].to_vec()).unwrap();
-            return prefix + &midpoint(a.get(common..).unwrap_or(&[]), Some(&b[common..]));
+fn edge(key: &str, after: bool) -> String {
+    let limit = if after { b'z' } else { b'0' };
+    let prefix = key.bytes().take_while(|&b| b == limit).count();
+    let mut out = key.as_bytes()[..key.len().min(prefix + 4)].to_vec();
+    out.resize(prefix + 4, b'0');
+    for c in out[prefix..].iter_mut().rev() {
+        if *c != limit {
+            *c = DIGITS[if after { digit(*c) + 1 } else { digit(*c) - 1 }];
+            break;
         }
+        *c = if after { b'0' } else { b'z' };
     }
-    let da = a.first().map_or(0, |&c| digit(c));
-    let db = b.and_then(|b| b.first()).map_or(DIGITS.len(), |&c| digit(c));
-    if db - da > 1 {
-        return (DIGITS[(da + db).div_ceil(2)] as char).to_string();
+    while out.last() == Some(&b'0') {
+        out.pop();
     }
-    match b {
-        Some(b) if b.len() > 1 => (b[0] as char).to_string(),
-        _ => (DIGITS[da] as char).to_string() + &midpoint(a.get(1..).unwrap_or(&[]), None),
+    String::from_utf8(out).unwrap()
+}
+
+pub(crate) fn spaced(count: usize) -> impl DoubleEndedIterator<Item = String> {
+    let mut scale = 62u128;
+    while scale <= count as u128 {
+        scale *= 62;
+    }
+    (1..=count).map(move |i| {
+        let mut value = scale * i as u128 / (count as u128 + 1);
+        let mut place = scale;
+        let mut key = String::new();
+        while value != 0 {
+            place /= 62;
+            key.push(DIGITS[(value / place) as usize] as char);
+            value %= place;
+        }
+        key
+    })
+}
+
+pub(crate) fn between_many(lo: Option<&str>, hi: Option<&str>, count: usize) -> Vec<String> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![key_between(lo, hi)];
+    }
+    let mut prefix = lo.unwrap_or_default().to_owned();
+    if let Some(rest) = hi.and_then(|hi| hi.strip_prefix(&prefix)) {
+        prefix.extend(std::iter::repeat_n(
+            '0',
+            rest.bytes().take_while(|&b| b == b'0').count() + 1,
+        ));
+    }
+    spaced(count).map(|suffix| prefix.clone() + &suffix).collect()
+}
+
+fn midpoint(mut a: &[u8], mut b: Option<&[u8]>) -> String {
+    let mut out = String::new();
+    loop {
+        let da = a.first().map_or(0, |&c| digit(c));
+        let db = b.and_then(|b| b.first()).map_or(DIGITS.len(), |&c| digit(c));
+        if db - da > 1 {
+            out.push(DIGITS[(da + db).div_ceil(2)] as char);
+            return out;
+        }
+        if da != db && b.is_some_and(|b| b.len() > 1) {
+            out.push(DIGITS[db] as char);
+            return out;
+        }
+        out.push(DIGITS[da] as char);
+        a = a.get(1..).unwrap_or_default();
+        b = if da == db { b.map(|s| &s[1..]) } else { None };
     }
 }
 
 fn digit(c: u8) -> usize {
-    DIGITS.iter().position(|&d| d == c).expect("order key outside the base-62 alphabet")
+    DIGITS
+        .iter()
+        .position(|&d| d == c)
+        .expect("order key outside the base-62 alphabet")
 }
 
 #[cfg(test)]

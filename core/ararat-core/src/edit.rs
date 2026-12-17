@@ -59,22 +59,21 @@ fn insertion_key<T>(rows: &[&T], index: usize, id: &str, position: fn(&T) -> (&s
     let prefix = &left[start..];
     let suffix = &right[..end];
     let mut ops = Vec::new();
+    let slots = 2 * (prefix.len() + suffix.len());
     let key = if prefix.len() < suffix.len() {
-        let mut lower = left[..start].last().map(|row| position(row).0.to_owned());
-        for row in prefix {
-            let key = key_between(lower.as_deref(), hi);
+        let lower = left[..start].last().map(|row| position(row).0);
+        let keys = crate::order::between_many(lower, hi, slots);
+        for (row, key) in prefix.iter().zip(keys.iter().step_by(2)) {
             ops.push(Op::Put(put(row, key.clone())));
-            lower = Some(key);
         }
-        key_between(lower.as_deref(), Some(&key_between(lower.as_deref(), hi)))
+        keys[2 * prefix.len() - 1].clone()
     } else {
-        let mut upper = right.get(end).map(|row| position(row).0.to_owned());
-        for row in suffix.iter().rev() {
-            let key = key_between(lo, upper.as_deref());
+        let upper = right.get(end).map(|row| position(row).0);
+        let keys = crate::order::between_many(lo, upper, slots);
+        for (row, key) in suffix.iter().rev().zip(keys.iter().rev().step_by(2)) {
             ops.push(Op::Put(put(row, key.clone())));
-            upper = Some(key);
         }
-        key_between(Some(&key_between(lo, upper.as_deref())), upper.as_deref())
+        keys[slots - 2 * suffix.len()].clone()
     };
     Ok((key, ops))
 }
@@ -645,11 +644,9 @@ impl Workspace {
         };
         self.check_destination(&folder, container)?;
         ops.push(Op::Put(Record::Item(folder)));
-        let mut previous = None;
-        for mut item in ordered {
+        for (order, mut item) in crate::order::spaced(ordered.len()).zip(ordered) {
             item.membership.previous_parent = item.membership.parent.replace(id.into());
-            item.membership.order = crate::order::key_between(previous.as_deref(), None);
-            previous = Some(item.membership.order.clone());
+            item.membership.order = order;
             ops.push(Op::Put(Record::Item(item)));
         }
         Ok(self.commit_edit(ops))

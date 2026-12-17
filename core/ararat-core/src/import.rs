@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use crate::model::{Appearance, Hlc, Id, Item, ItemKind, Lifecycle, Look, LookColor, Membership, Op, Orientation, Profile, ProfileName, Record, Space, Workspace};
-use crate::order::key_between;
+use crate::order::{key_between, spaced};
 use crate::routing::{Destination, MatchStyle, Rule, Routing, SpaceTarget, UrlCondition};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,8 +75,8 @@ pub fn arc_sidebar_with_profiles(json: &str, windows_json: Option<&str>, key_bin
 
     let mut spaces = Vec::new();
     let mut report = ImportReport::default();
-    for (id, obj) in pairs(&container["spaces"])? {
-        let order = key_between(spaces.last().map(|s: &Space| s.order.as_str()), None);
+    let raw_spaces = pairs(&container["spaces"])?;
+    for (order, (id, obj)) in spaced(raw_spaces.len()).zip(raw_spaces) {
         let space = space(id, obj, order)?;
         if !Profile::regular_directory(space.profile.directory()) { return Err(err("invalid space profile directory")); }
         if !obj["customInfo"]["windowTheme"].is_null() && space.look.is_none() { report.unknown_space_looks += 1; }
@@ -236,13 +236,10 @@ fn count_import(workspace: &Workspace, report: &mut ImportReport) {
 }
 
 // An imported routing installs in file order (the matching reads by key, ties fall back to the
-// id, so chained keys reproduce the file order); same-id entries overwrite their row, the way
+// id, so the keys reproduce the file order); same-id entries overwrite their row, the way
 // an import that repeats itself stays idempotent.
 fn install_routing(workspace: &mut Workspace, routing: Routing) {
-    let mut previous: Option<String> = None;
-    for rule in routing.rules {
-        let order = key_between(previous.as_deref(), None);
-        previous = Some(order.clone());
+    for (order, rule) in spaced(routing.rules.len()).zip(routing.rules) {
         workspace.routing_rules.insert(rule.id.clone(), crate::routing::StoredRule { order, rule });
     }
     workspace.routing_default = routing.default;
@@ -471,10 +468,8 @@ fn item(id: String, obj: &Value, order: String) -> Result<Option<Item>> {
 fn order_keys<'a>(items: &'a [(Id, &Value)]) -> HashMap<&'a str, String> {
     let mut keys = HashMap::new();
     for (_, obj) in items {
-        let mut prev: Option<String> = None;
-        for child in obj["childrenIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let key = key_between(prev.as_deref(), None);
-            prev = Some(key.clone());
+        let Some(children) = obj["childrenIds"].as_array() else { continue };
+        for (key, child) in spaced(children.len()).zip(children.iter().filter_map(Value::as_str)) {
             keys.insert(child, key);
         }
     }
