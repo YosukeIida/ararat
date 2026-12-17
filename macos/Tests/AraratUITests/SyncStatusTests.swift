@@ -117,7 +117,7 @@ func syncStatusDuringReceive() async throws {
     let reading: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 1) == .success }
     let waiting = await Task.detached { reading() }.value
     #expect(waiting)
-    #expect(during.status.pending == nil)
+    #expect(during.status.pending?.queued == pending.queued)
     store.turnOff()
     await withCheckedContinuation { done in
         sync.perform({ $0.retry() }) { _ in done.resume() }
@@ -250,4 +250,127 @@ func syncStatusFirstPublicationAndPreview() async throws {
         #expect(model.status.connectionStatus != "Receiving edits…")
         model.detach()
     }
+}
+
+private final class StatusSlot: SyncCredentialSlot, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [SyncCredentialItem: Data]
+    init(_ items: [SyncCredentialItem: Data]) { self.items = items }
+    func contains(_ item: SyncCredentialItem) -> Bool { lock.withLock { items[item] != nil } }
+    func read(_ item: SyncCredentialItem) throws -> Data? { lock.withLock { items[item] } }
+    func save(_ data: Data, as item: SyncCredentialItem) throws { lock.withLock { items[item] = data } }
+    func remove(_ item: SyncCredentialItem) throws { lock.withLock { items[item] = nil } }
+}
+
+@MainActor private func statusParts(full: Bool = false) throws -> (String, MemorySlot, StatusStore, StatusSlot) {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    let platform = MemorySlot(path)
+    let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+    let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
+    let data = try FixtureCredentials(store: store).data
+    var saved = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data)
+    if full { saved.storageFull = true }
+    return (path, platform, store, StatusSlot([.group: try JSONEncoder().encode(saved)]))
+}
+
+@Test @MainActor
+func syncStatusAnotherStatusDoesNotBringBackAnOldCount() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    try await waitUntil { model.status.active && model.status.pending != nil }
+    #expect(model.status.pending?.queued == 0)
+    _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
+    sync.workspaceChanged()
+    let now = try store.syncPending().queued
+    try await waitUntil { model.status.pending?.queued == now }
+    await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
+    try await Task.sleep(for: .seconds(1))
+    #expect(model.status.pending?.queued == now)
+    model.detach()
+}
+
+@Test @MainActor
+func syncStatusAnErrorStaysWhenTheUnfinishedStepIsGone() async throws {
+    let (path, platform, store, _) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.turnOff()
+    let slot = StatusSlot([.rotation: Data("{}".utf8)])
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    await Task.yield()
+    let first = model.status.error
+    try slot.remove(.rotation)
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    await Task.yield()
+    #expect(first != nil && model.status.error == first)
+    model.detach()
+}
+
+@Test @MainActor
+func syncStatusTheCountStaysOnTheScreenDuringEdits() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    try await waitUntil { (model.status.pending?.queued ?? 0) > 0 }
+    var shown: [String] = []
+    let seen = model.$status.dropFirst().sink { shown.append("\($0.connectionStatus) \($0.pending.map { String($0.queued) } ?? "-")") }
+    for i in 0..<5 {
+        _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new\(i)", directory: "Default")
+        sync.workspaceChanged()
+        try await Task.sleep(for: .milliseconds(120))
+    }
+    seen.cancel()
+    #expect(!shown.contains { $0.hasSuffix("-") })
+    model.detach()
+}
+
+@Test @MainActor
+func syncStatusFullStorageDuringALongReceive() async throws {
+    let (path, platform, store, slot) = try statusParts(full: true)
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    let resume = DispatchSemaphore(value: 0)
+    platform.onRequest = { _ = resume.wait(timeout: .now() + 8) }
+    defer { resume.signal() }
+    _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    sync.perform({ $0.retry() }) { _ in }
+    try await Task.sleep(for: .seconds(1))
+    let early = model.status.connectionStatus
+    try await Task.sleep(for: .seconds(3))
+    #expect(early == "Sending stopped" && model.status.connectionStatus == "Sending stopped")
+    model.detach()
+}
+
+@Test @MainActor
+func syncStatusStartingPairingOrRotationEndsSetup() async throws {
+    let (path, platform, store, _) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.turnOff()
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: StatusSlot([:]), installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    try await waitUntil { model.status.canSetUp }
+    var approved = model.status
+    approved.resumingPairing = true
+    #expect(!approved.canSetUp)
+    #expect(approved.connectionStatus == "Checking…")
+    var queued = model.status
+    queued.rotating = true
+    queued.progress = "Rotation snapshot queued"
+    #expect(!queued.canSetUp)
+    queued.rotating = false
+    #expect(!queued.canSetUp)
 }
