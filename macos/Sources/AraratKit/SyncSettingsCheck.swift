@@ -129,11 +129,13 @@ public enum SyncSettingsCheck {
             sync = WorkspaceSync(store: fixture.store, path: fixture.backup, platform: fixture.slot,
                                  slot: credentials, invitationLifetime: lifetime, installed: {})
             sync.start()
-            sync.observe { [weak self] event in
-                switch event {
-                case .status(let status): self?.status = status
-                case .sponsorApproval(let device), .joinApproval(let device): self?.approval = device
-                default: break
+            DispatchQueue.main.async { [weak self] in
+                self?.sync.observe { [weak self] event in
+                    switch event {
+                    case .status(let status): self?.status = status
+                    case .sponsorApproval(let device), .joinApproval(let device): self?.approval = device
+                    default: break
+                    }
                 }
             }
         }

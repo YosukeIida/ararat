@@ -26,8 +26,9 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     }
 
     func removePins() throws { Self.lock.withLock { Self.slots[path] = nil } }
-    func clock() -> SyncClockReading? { nil }
-    func request(request: SyncHttpRequest) throws -> SyncHttpResponse { throw CoreError.Store(message: "offline") }
+    var onRequest: (() -> Void)?
+    func clock() -> SyncClockReading? { onRequest == nil ? nil : SyncClockReading(boot: "test", monotonicMillis: 1000) }
+    func request(request: SyncHttpRequest) throws -> SyncHttpResponse { onRequest?(); throw CoreError.Store(message: "offline") }
 }
 
 private func interruptedEdit(_ path: String) throws -> Bool {
