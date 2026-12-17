@@ -92,10 +92,44 @@ impl SyncPageChanges {
     }
 }
 
+struct WorkspaceState {
+    model: Workspace,
+    thumbnails: Option<ararat_core::command_bar::ThumbnailIndex>,
+}
+
+impl From<Workspace> for WorkspaceState {
+    fn from(model: Workspace) -> Self { Self { model, thumbnails: None } }
+}
+
+impl std::ops::Deref for WorkspaceState {
+    type Target = Workspace;
+    fn deref(&self) -> &Workspace { &self.model }
+}
+
+impl std::ops::DerefMut for WorkspaceState {
+    fn deref_mut(&mut self) -> &mut Workspace {
+        self.thumbnails = None;
+        &mut self.model
+    }
+}
+
+impl WorkspaceState {
+    fn update_thumbnails(&mut self, ops: &[Op]) {
+        let Some(index) = &mut self.thumbnails else { return };
+        for op in ops {
+            match op {
+                Op::Put(Record::LastSelected { item, at }) => index.select(item, *at),
+                Op::Put(Record::Window(_) | Record::FolderState { .. } | Record::SectionState { .. }) => {}
+                _ => { self.thumbnails = None; return; }
+            }
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct WorkspaceStore {
     store: Store,
-    workspace: Mutex<Workspace>,
+    workspace: Mutex<WorkspaceState>,
     live: Mutex<ararat_core::live::Live>,
     private: bool,
     sync_installs: AtomicU64,
@@ -324,8 +358,8 @@ impl WorkspaceStore {
             } else {
                 self.store.install_sync(epoch.clone(), staged, relay_millis)?
             };
-            if *workspace != current { self.install_received(&mut workspace, current); }
-            if let Some(current) = self.store.sync_advance_clear()? && *workspace != current {
+            if **workspace != current { self.install_received(&mut workspace, current); }
+            if let Some(current) = self.store.sync_advance_clear()? && **workspace != current {
                 self.install_received(&mut workspace, current);
             }
             if send && network.delay.get().is_none() && network.quota.get().is_none() && network.failure.borrow().is_none()
@@ -436,24 +470,24 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open(Path::new(&path))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_private(profile: Profile) -> Arc<Self> {
-        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() })
+        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into()).into()), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() })
     }
 
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
@@ -708,7 +742,7 @@ impl WorkspaceStore {
         if changes_loaded_tab {
             return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
         }
-        *workspace = next;
+        **workspace = next;
         Ok(ImportResult { workspace_refusal: None, snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
     }
 
@@ -746,7 +780,7 @@ impl WorkspaceStore {
         ops.extend(next.register_profile_bindings(reused, true)?);
         if !ops.is_empty() {
             self.store.write_confirmed(ops)?;
-            *workspace = next;
+            **workspace = next;
         }
         Ok(())
     }
@@ -903,7 +937,8 @@ impl WorkspaceStore {
     pub fn select_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.select_item(&window_id, &id)?;
+        let ops = workspace.model.select_item(&window_id, &id)?;
+        workspace.update_thumbnails(&ops);
         self.store.write(ops);
         Ok(snapshot(workspace.clone(), &window_id))
     }
@@ -945,7 +980,7 @@ impl WorkspaceStore {
             _ => {}
         }
         self.store.write(ops);
-        *workspace = next;
+        **workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -961,7 +996,7 @@ impl WorkspaceStore {
         if !valid { return Err(CoreError::Edit { message: "Tab is not visible in the requested space".into() }); }
         ops.extend(next.select_item(&window_id, &item_id)?);
         self.store.write(ops);
-        *workspace = next;
+        **workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -1088,7 +1123,7 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap();
         let mut next = workspace.clone();
         self.store.write_confirmed(next.archive_item(&id)?)?;
-        *workspace = next;
+        **workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -1138,7 +1173,7 @@ impl WorkspaceStore {
             next.restore_item_in_profile(&window_id, &id, profile.as_deref())?
         };
         self.store.write_confirmed(ops)?;
-        *workspace = next;
+        **workspace = next;
         Ok(snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
     }
 
@@ -1159,7 +1194,7 @@ impl WorkspaceStore {
         let mut ops = next.register_profile_bindings(vec![directory], false)?;
         ops.extend(next.create_space(&window_id, &name, &space_id)?);
         self.store.write_confirmed(ops)?;
-        *workspace = next;
+        **workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -1173,7 +1208,7 @@ impl WorkspaceStore {
         for op in &space_ops { next.apply(op); }
         ops.extend(space_ops);
         self.store.write_confirmed(ops)?;
-        *workspace = next;
+        **workspace = next;
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
@@ -1632,7 +1667,7 @@ impl WorkspaceStore {
         let mut next_live = live.clone();
         let (ops, commands) = next_live.archive_split(&mut next, &item)?;
         self.store.write_confirmed(ops)?;
-        *workspace = next;
+        **workspace = next;
         *live = next_live;
         Ok(commands.into_iter().map(|(live_id, command)| LiveCloseTarget { live_id, command: command.into() }).collect())
     }
@@ -1645,7 +1680,7 @@ impl WorkspaceStore {
         let mut next_live = live.clone();
         let (ops, command) = next_live.archive(&mut next, &item)?;
         self.store.write_confirmed(ops)?;
-        *workspace = next;
+        **workspace = next;
         *live = next_live;
         live.command_sent(&command);
         Ok(command.into())
@@ -1698,7 +1733,7 @@ impl WorkspaceStore {
         let has_items = if self.private { !ops.is_empty() } else { !batch.items.is_empty() };
         if has_items {
             self.store.write_confirmed(ops)?;
-            *workspace = next_workspace;
+            **workspace = next_workspace;
             *live = next_live;
         }
         Ok(LiveClearToday {
@@ -1719,7 +1754,7 @@ impl WorkspaceStore {
             matches!(op, ararat_core::model::Op::Put(ararat_core::model::Record::Window(state))
                 if state.id == window_id && state.selected.as_ref() == Some(id)))).cloned();
         self.store.write_confirmed(ops)?;
-        *workspace = next;
+        **workspace = next;
         let mut result = snapshot(workspace.clone(), &window_id);
         if restored_selection.is_some() { result.selected_id = restored_selection; }
         Ok(result)
@@ -1729,7 +1764,8 @@ impl WorkspaceStore {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut live = self.live.lock().unwrap();
-        let (ops, outcome) = live.apply(&mut workspace, transaction.into());
+        let (ops, outcome) = live.apply(&mut workspace.model, transaction.into());
+        workspace.update_thumbnails(&ops);
         if let Some(error) = &outcome.error { return Err(error.clone().into()); }
         self.store.write(ops);
         let mut outcome: LiveApplyOutcome = outcome.into();
@@ -3812,17 +3848,26 @@ impl WorkspaceStore {
     }
 
     pub fn switcher_thumbnail_spaces(&self, window_id: String) -> Vec<SwitcherThumbnailSpace> {
-        use ararat_core::command_bar::switcher_thumbnail_items;
-        let mut workspace = self.workspace.lock().unwrap().clone();
-        workspace.repair_tree();
-        workspace.spaces.iter().map(|space| SwitcherThumbnailSpace {
-            id: space.id.clone(),
-            profile: match &space.profile {
-                ararat_core::model::Profile::Default => "Default".into(),
-                ararat_core::model::Profile::Named(name) => name.clone(),
-            },
-            items: switcher_thumbnail_items(&workspace, &window_id, space),
-        }).collect()
+        use ararat_core::command_bar::ThumbnailIndex;
+        let mut state = self.workspace.lock().unwrap();
+        let WorkspaceState { model, thumbnails } = &mut *state;
+        let spaces = |workspace: &Workspace, index: &ThumbnailIndex| {
+            workspace.spaces.iter().map(|space| SwitcherThumbnailSpace {
+                id: space.id.clone(),
+                profile: match &space.profile {
+                    ararat_core::model::Profile::Default => "Default".into(),
+                    ararat_core::model::Profile::Named(name) => name.clone(),
+                },
+                items: index.items(workspace, &window_id, space),
+            }).collect()
+        };
+        if let Some(index) = thumbnails { return spaces(model, index); }
+        let mut view = model.clone();
+        let reusable = view.repair_tree().is_empty();
+        let index = ThumbnailIndex::new(&view);
+        let result = spaces(&view, &index);
+        if reusable { *thumbnails = Some(index); }
+        result
     }
 
     pub fn create_external_tab(&self, window_id: String, space: String, profile: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {

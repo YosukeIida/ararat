@@ -542,17 +542,23 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         let retry = tab != nil
         let now = ProcessInfo.processInfo.systemUptime
         guard let pending = switcherThumbnails.scheduleReserve(key, now: now, minimumDelay: delay, retry: retry) else { return false }
-        DispatchQueue.main.asyncAfter(deadline: .now() + pending.delay) { [weak self, weak tab] in
+        queue.asyncAfter(deadline: .now() + pending.delay) { [weak self, weak tab] in
             guard let self, !self.selectionClosed else { return }
-            self.reconcileSwitcherThumbnails()
-            guard let request = self.switcherThumbnails.startReserve(key, scheduled: pending.id,
-                now: ProcessInfo.processInfo.systemUptime) else { return }
-            guard let current = self.tab(key.live), current.itemId == key.item,
-                  !retry || current === tab else {
-                _ = self.switcherThumbnails.finish(key, request: request, image: nil, source: .reserve)
-                return
+            let eligible = self.store?.switcherThumbnailSpaces(windowId: self.windowID).contains {
+                $0.id == key.scope.space && $0.profile == key.scope.profile && $0.items.contains(key.item)
+            } == true
+            DispatchQueue.main.async { [weak self, weak tab] in
+                guard let self, !self.selectionClosed else { return }
+                if !eligible { self.reconcileSwitcherThumbnails() }
+                guard let request = self.switcherThumbnails.startReserve(key, scheduled: pending.id,
+                    now: ProcessInfo.processInfo.systemUptime) else { return }
+                guard let current = self.tab(key.live), current.itemId == key.item,
+                      !retry || current === tab else {
+                    _ = self.switcherThumbnails.finish(key, request: request, image: nil, source: .reserve)
+                    return
+                }
+                self.captureSwitcherThumbnail(current, key: key, request: request, source: .reserve, retry: retry)
             }
-            self.captureSwitcherThumbnail(current, key: key, request: request, source: .reserve, retry: retry)
         }
         return true
     }

@@ -648,7 +648,7 @@ pub fn open(path: &std::path::Path, mac: Arc<Mac>) -> Arc<WorkspaceStore> {
         ararat_core::storage::Store::open_pinned(path, None, Arc::new(Platform(mac))).unwrap();
     Arc::new(WorkspaceStore {
         store,
-        workspace: Mutex::new(workspace),
+        workspace: Mutex::new(workspace.into()),
         live: Mutex::new(ararat_core::live::Live::new()),
         private: false,
         sync_attempts: Default::default(),

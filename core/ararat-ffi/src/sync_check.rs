@@ -77,7 +77,7 @@ impl WorkspaceStore {
         store.write_confirmed(ops.clone())?;
         for op in &ops { workspace.apply(op); }
         store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     pub fn sync_writer_state(&self) -> Result<Option<SyncWriterState>, CoreError> {
@@ -185,7 +185,7 @@ mod tests {
         let mut received = local.clone();
         edit(&mut received);
         store.install_received(&mut local, received.clone());
-        assert_eq!(*local, received);
+        assert_eq!(**local, received);
         drop(local);
         assert!(store.pending_history_purges().unwrap().is_empty());
         let mut closed = store.take_sync_page_changes().closed;
@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(store.take_sync_page_changes().closed, [page.clone()]);
         store.live_auto_archive("second".into(), 0).unwrap();
         assert!(store.take_sync_page_changes().closed.is_empty());
-        assert_eq!(*store.workspace.lock().unwrap(), before);
+        assert_eq!(**store.workspace.lock().unwrap(), before);
         assert_eq!(store.store.sync_pending().unwrap(), pending);
         assert_eq!(store.store.independent_pins().unwrap(), pins);
         for (id, live) in [(a, pa), (b, pb), (selected, ps), (renewed, pr)] {
@@ -751,7 +751,7 @@ mod tests {
                 assert!(matches!(store.import_arc_sidebar("w".into(), both, None, None, None, None, None), Err(CoreError::Import { .. })));
                 assert_eq!(Store::open(&path).unwrap().1, loaded);
             } else {
-                assert_eq!(*store.workspace.lock().unwrap(), before, "{mode}");
+                assert_eq!(**store.workspace.lock().unwrap(), before, "{mode}");
                 assert!(result.workspace_refusal.unwrap().contains("profile of Home,"));
                 assert!(result.favicon_profiles.is_empty());
                 assert_eq!(store.last_error(), None);
@@ -761,7 +761,7 @@ mod tests {
                     let both = ARC.replace("Profile 1", "Profile 8").replace(r#""default": true"#,
                         r#""custom": { "_0": { "directoryBasename": "Profile 8" } }"#);
                     assert!(arc(&store, &both).workspace_refusal.unwrap().contains("Queued and 1 other space,"));
-                    assert_eq!(*store.workspace.lock().unwrap(), before);
+                    assert_eq!(**store.workspace.lock().unwrap(), before);
                     store.live_open("w".into(), "tab-spec".into(), "https://example.test".into()).unwrap();
                     assert!(arc(&store, &both).workspace_refusal.is_some());
                 }
@@ -784,7 +784,7 @@ mod tests {
         let sealed = first.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap().unwrap();
         for label in ["before", "after"] {
             let (store, workspace) = Store::open_pinned(&path(label), None, Arc::new(Platform(Arc::new(Slot::default())))).unwrap();
-            let second = WorkspaceStore { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() };
+            let second = WorkspaceStore { store, workspace: Mutex::new(workspace.into()), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() };
             let ops = ["Default", "Profile 9"].into_iter().zip([ProfileId([4; 16]), id]).flat_map(|(directory, profile_id)| [
                 Op::Put(Record::ProfileName { directory: directory.into(), value: ProfileName { name: directory.into(), user_renamed: true } }),
                 Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id }),
@@ -796,11 +796,11 @@ mod tests {
                 assert_eq!(arc(&second, ARC).snapshot.spaces.len(), 2);
             }
             let received = second.store.receive_sync(epoch.clone(), sealed.header.name, sealed.raw.clone(), now + 1000).unwrap();
-            *second.workspace.lock().unwrap() = received.clone();
+            **second.workspace.lock().unwrap() = received.clone();
             if label == "after" {
                 assert_eq!(received.spaces.iter().find(|s| s.id == "space-home").unwrap().profile.directory(), "Profile 9");
                 arc(&second, ARC);
-                assert_eq!(*second.workspace.lock().unwrap(), received);
+                assert_eq!(**second.workspace.lock().unwrap(), received);
                 let local = ARC.replace("Profile 1", "Profile 9").replace("tab-mail", "accepted");
                 arc(&second, &local);
                 assert!(second.workspace.lock().unwrap().items.contains_key("accepted"));
