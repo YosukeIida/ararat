@@ -2260,3 +2260,70 @@ fn install_cut(tx: &Transaction<'_>, staged: &Staged, epoch: &Epoch, device: Dev
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod purge_tests {
+    use super::*;
+
+    #[test]
+    fn pending_and_opaque_items_keep_their_history() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(SCHEMA).unwrap();
+        tx.execute_batch(
+            "CREATE TABLE records(kind TEXT, id TEXT, body TEXT, PRIMARY KEY(kind,id));
+             CREATE TABLE journal(kind TEXT, id TEXT, body TEXT)",
+        )
+        .unwrap();
+        let mut before = Workspace::default();
+        before.create_space("w", "Home", "home").unwrap();
+        let after = before.clone();
+        before.create_tab("w", "https://history.test").unwrap();
+        let id = before.selected("w").unwrap();
+        let mut state = State::default();
+        let device = [1; 32];
+        for schema in [1, 2] {
+            let seq = schema as u64;
+            state.load_batch(Batch {
+                head: Head {
+                    dot: Dot {
+                        epoch: 1,
+                        device,
+                        seq,
+                    },
+                    digest: [schema as u8; 32],
+                },
+                log: Log {
+                    base: [0; 32],
+                    dependencies: state.heads(),
+                    clock: Clock {
+                        millis: seq,
+                        counter: 0,
+                        device,
+                    },
+                    operations: vec![wire::Operation {
+                        key: Key {
+                            schema,
+                            ..Key::v1("item", id)
+                        },
+                        verb: Verb::Delete,
+                        body: None,
+                    }],
+                },
+            });
+            if schema == 1 {
+                assert!(deleted_items(&state).contains(id));
+                tx.execute(
+                    "INSERT INTO sync_local_key(kind,id) VALUES ('item',?1)",
+                    [id],
+                )
+                .unwrap();
+            } else {
+                tx.execute("DELETE FROM sync_local_key", []).unwrap();
+                assert!(!deleted_items(&state).contains(id));
+            }
+            let result = installed_workspace(&tx, &before, &state, after.clone()).unwrap();
+            assert!(result.history_purges.is_empty());
+        }
+    }
+}
