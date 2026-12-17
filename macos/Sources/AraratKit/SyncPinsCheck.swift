@@ -13,7 +13,9 @@ public struct SyncPinsCheck {
     public static let argument = "--ararat-check=" + mode
     public static let crashArgument = "--ararat-syncpins-crash="
     static let syncTables = ["sync_anchor", "sync_checkpoint", "sync_fence", "sync_time", "sync_clear",
-                             "sync_clear_cursor", "sync_selected", "sync_previous_local", "sync_pair_anchor",
+                             "sync_download", "sync_retired_checkpoint", "sync_checkpoint_release",
+                             "sync_checkpoint_retry", "sync_checkpoint_upload", "sync_checkpoint_progress",
+                             "sync_clear_cursor", "sync_visit_boundary", "sync_selected", "sync_previous_local", "sync_pair_anchor",
                              "sync_initial_publish", "sync_initial_edit", "sync_local_key"]
 
     struct Failure: Error, CustomStringConvertible {

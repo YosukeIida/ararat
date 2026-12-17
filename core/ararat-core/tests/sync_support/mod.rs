@@ -25,6 +25,8 @@ use chacha20poly1305::{
     aead::{Aead, Payload},
 };
 
+pub mod bulk;
+
 pub const GROUP: Group = [42; 16];
 pub const GENERATION: Group = [43; 16];
 pub const CONTENT: [u8; 32] = [44; 32];

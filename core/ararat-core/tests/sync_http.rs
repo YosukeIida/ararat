@@ -31,7 +31,7 @@ use sync_support::{
 const OPERATOR: [u8; 32] = [66; 32];
 const RECOVERY: [u8; 32] = [47; 32];
 const STAGING_ORIGIN: &str = "https://ararat-sync-staging.invalid";
-const LOOPBACK: &str = "http://127.0.0.1:8787";
+const LOOPBACK: &str = "http://127.0.0.1:18759";
 
 struct CurlTransport<'a>(&'a str);
 
@@ -89,7 +89,7 @@ fn http(route: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> (
         "--write-out",
         "%{http_code}",
         "--url",
-        &format!("{LOOPBACK}{route}"),
+        &format!("{}{route}", if std::env::var("ARARAT_SYNC_SCENARIO").as_deref() == Ok("staging") { "http://127.0.0.1:8787" } else { LOOPBACK }),
     ]);
     for (key, value) in headers {
         command.args(["--header", &format!("{key}: {value}")]);
@@ -746,3 +746,6 @@ fn strict_signature_acceptance_matches_the_worker_cases() {
     bad_s[32..].fill(255);
     assert!(verify(&key, &uint(3), &bad_s).is_err());
 }
+
+#[path = "sync_http/checkpoint.rs"]
+mod checkpoint;

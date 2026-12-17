@@ -355,3 +355,41 @@ fn restoring_and_reordering_a_tab_without_a_shared_place_does_not_stop_sync() {
         assert!(mac.workspace.is_archived(&tab));
     }
 }
+
+#[test]
+fn visits_stay_separate_across_a_received_reorder_or_tree_repair() {
+    for repair in [true, false] {
+        let (mut world, tab) = if repair {
+            shown_outside_its_deleted_folder()
+        } else {
+            let Scene { world, moved, .. } = scene(Container::Space, true);
+            (world, moved)
+        };
+        world.macs[0].edit(|ws| ws.set_tab_url(&tab, "https://first.test").unwrap());
+        if repair {
+            world.macs[1].edit(|ws| ws.rename_tab(&tab, "Renamed").unwrap());
+        } else {
+            world.macs[1].edit(|ws| reorder(ws, &tab));
+        }
+        world.send(1);
+        world.receive(0).unwrap();
+        assert_eq!(world.macs[0].store().sync_pending().unwrap().queued, 1);
+        world.reopen(0);
+        world.macs[0].edit(|ws| ws.set_tab_url(&tab, "https://second.test").unwrap());
+        assert_eq!(
+            world.macs[0].store().sync_pending().unwrap().queued,
+            2,
+            "repair={repair}"
+        );
+        world.settle().unwrap();
+        for mac in &world.macs {
+            assert_eq!(
+                shared_place(mac, &tab).0,
+                if repair { "folder" } else { "start:pinned" }
+            );
+            assert!(
+                matches!(&mac.workspace.items[&tab].kind, ararat_core::model::ItemKind::Tab { url, .. } if url == "https://second.test")
+            );
+        }
+    }
+}

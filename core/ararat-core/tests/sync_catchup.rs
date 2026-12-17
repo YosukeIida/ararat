@@ -30,6 +30,9 @@ struct Relay {
 
 impl Transport for Relay {
     fn execute(&self, request: Request) -> Result<Response, StoreError> {
+        if let Some(reply) = crate::sync_support::bulk::execute(&request, |part| self.execute(part)) {
+            return reply;
+        }
         assert!(
             request
                 .headers

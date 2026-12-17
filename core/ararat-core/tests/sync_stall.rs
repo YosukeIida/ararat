@@ -248,6 +248,7 @@ enum Act {
     SpaceInSecondProfile,
     DeleteProfile,
     Receive,
+    Checkpoint,
     Sync(Delivery),
     Reopen,
     Wait,
@@ -460,6 +461,11 @@ impl World {
         self.clock += 1_000;
         let result = match act {
             Act::Receive => self.receive(mac),
+            Act::Checkpoint => {
+                self.receive(mac)?;
+                let state = self.macs[mac].store().sync_state().map_err(at("checkpoint"))?;
+                self.checkpoint(mac, &state)
+            }
             Act::Sync(delivery) => self.sync_with(mac, *delivery).map(drop),
             Act::Settle => self.settle(),
             Act::Wait => {
@@ -586,6 +592,7 @@ impl World {
                 .rename_profile("Default".into(), &name)
                 .map(|op| vec![op]),
             Act::Receive
+            | Act::Checkpoint
             | Act::Sync(_)
             | Act::Reopen
             | Act::Wait
@@ -890,6 +897,7 @@ struct Search {
 }
 
 fn explore(search: Search, seed: u64) -> Result<(), (Stop, Vec<Step>, PathBuf)> {
+    let checkpoints = variable("CHECKPOINTS", 0) == 1;
     let mut world = World::new(search.macs);
     let mut ledger = Ledger::default();
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -911,6 +919,13 @@ fn explore(search: Search, seed: u64) -> Result<(), (Stop, Vec<Step>, PathBuf)> 
             20.. => Act::LosePins,
             _ => world.choose(mac, &mut rng),
         };
+        if checkpoints && number % 10 == 9 {
+            steps.push(Step { number, mac, act: Act::Checkpoint });
+            result = world.perform(&mut ledger, steps.last().unwrap());
+            if result.is_err() {
+                break;
+            }
+        }
         steps.push(Step { number, mac, act });
         let step = steps.last().unwrap();
         result = world
@@ -1020,7 +1035,7 @@ fn random_concurrent_edits_never_stop_sync_or_get_lost() {
 }
 
 #[test]
-#[ignore = "long search: set SEEDS, FROM, MACS, LENGTH, OUTAGES, SHRINK and KEEP"]
+#[ignore = "long search: set SEEDS, FROM, MACS, LENGTH, OUTAGES, CHECKPOINTS, SHRINK and KEEP"]
 fn search_for_stalls_and_shrink_them() {
     let (from, seeds) = (variable("FROM", 1), variable("SEEDS", 250));
     let search = Search {

@@ -77,13 +77,17 @@ impl WorkspaceStore {
         store.write_confirmed(ops.clone())?;
         for op in &ops { workspace.apply(op); }
         store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_closed_pages: Default::default() }))
     }
 
     pub fn sync_writer_state(&self) -> Result<Option<SyncWriterState>, CoreError> {
         Ok(self.store.writer_state()?.map(Into::into))
     }
 }
+
+#[cfg(test)]
+#[path = "../../ararat-core/tests/sync_support/bulk.rs"]
+mod bulk;
 
 #[cfg(test)]
 #[path = "../../ararat-core/tests/sync_world/relay.rs"]
@@ -96,7 +100,7 @@ mod tests {
     use ararat_core::model::Workspace;
 
     #[derive(Default)]
-    struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<Vec<u8>>>);
+    struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<SyncHttpResponse>>);
 
     impl SyncPlatform for Slot {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
@@ -113,7 +117,58 @@ mod tests {
             Ok(())
         }
         fn clock(&self) -> Option<SyncClockReading> { Some(SyncClockReading { boot: "test".into(), monotonic_millis: 0 }) }
-        fn request(&self, _: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> { Ok(SyncHttpResponse { status: 200, body: self.2.lock().unwrap().pop().unwrap() }) }
+        fn request(&self, _: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+            Ok(self.2.lock().unwrap().pop().unwrap())
+        }
+    }
+
+    #[test]
+    fn relay_waits_include_the_lease_and_the_tail_limit_without_a_header() {
+        use ararat_core::sync::{clock::{Reading, Sample}, transport::{Method, Request, Transport}, wire::*};
+        use crate::sync_actions::{CycleTransport, Receive};
+        for (status, seconds, expected) in [(409, 123, Some(123)), (409, 0, None), (409, 1801, None), (507, 300, Some(300))] {
+            let slot = Arc::new(Slot::default());
+            slot.2.lock().unwrap().push(SyncHttpResponse {
+                status, retry_after: None, body: encode(&array([uint(status.into()), uint(seconds)])),
+            });
+            let network = CycleTransport {
+                adapter: &Platform(slot),
+                sample: Sample { reading: Reading { boot: "test".into(), monotonic_millis: 0 }, relay_millis: 0 }.into(),
+                receive: &Receive::default(), delay: Default::default(), quota: Default::default(), failure: Default::default(),
+            };
+            network.execute(Request {
+                method: Method::Put, url: "https://relay.test/blobs/a".into(),
+                headers: vec![], body: vec![], response_limit: 128,
+            }).unwrap();
+            assert_eq!(network.delay.get(), expected);
+        }
+    }
+
+    #[test]
+    fn worker_error_pages_leave_the_edit_queued_across_restart() {
+        let path = std::env::temp_dir().join(format!("ararat-worker-{}.sqlite", std::process::id()));
+        let slot = Arc::new(Slot::default());
+        let mut store = WorkspaceStore::open_sync_pins_fixture(path.to_string_lossy().into(), slot.clone()).unwrap();
+        store.create_space_in_profile("w".into(), "One".into(), "one".into(), "Default".into()).unwrap();
+        for (status, text) in [(429, "<html>Error 1027</html>"), (503, "error code: 1027"), (403, "error code: 1027")] {
+            slot.2.lock().unwrap().push(SyncHttpResponse { status, retry_after: None, body: text.as_bytes().to_vec() });
+            let cycle = crate::SyncCycle {
+                origin: "https://relay.test".into(), group: GROUP.into(), generation: GENERATION.into(),
+                genesis_key: public_key(&DEVICE_SEED).into(), operator: vec![66; 32],
+                device_seed: DEVICE_SEED.into(), epoch_secret: CONTENT.into(), sealing_secret: None,
+                prior_secret: None, recovery_approval: None, reenrollment_approval: None,
+            };
+            let error = store.run_sync_cycle("w".into(), cycle, slot.clone()).err().unwrap();
+            let CoreError::Store { message } = error else { panic!() };
+            assert_eq!(message, "Relay request failed");
+            assert_eq!(store.sync_pending().unwrap().queued, 1);
+            drop(store);
+            store = WorkspaceStore::open_pinned_browser(path.to_string_lossy().into(), false, slot.clone()).unwrap();
+            assert_eq!(store.sync_pending().unwrap().queued, 1);
+            assert_eq!(store.sync_writer_state().unwrap(), Some(SyncWriterState::Unsealed));
+        }
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 
     fn receive_change(name: &str, items: &[&str], edit: impl FnOnce(&mut ararat_core::model::Workspace)) {
@@ -340,7 +395,8 @@ mod tests {
     struct Cycling {
         pins: Slot,
         relay: Mutex<Relay>,
-        bootstrap: Vec<u8>,
+        lineage: Vec<Vec<u8>>,
+        proof: ararat_core::sync::wire::Value,
         seconds: u64,
         waiting: Mutex<Option<(std::sync::Weak<WorkspaceStore>, u64, Change)>>,
     }
@@ -371,8 +427,9 @@ mod tests {
             let mut relay = self.relay.lock().unwrap();
             let body = if request.url.ends_with("/v1/time") {
                 encode(&array([uint(self.seconds), bytes(GENERATION)]))
-            } else if request.url.contains("/bootstrap?") {
-                self.bootstrap.clone()
+            } else if let Some((_, after)) = request.url.split_once("/bootstrap?after=") {
+                let entries = &self.lineage[after.parse::<usize>().unwrap()..];
+                encode(&array([uint(relay.epoch.epoch()), bytes(relay.epoch.roster_tip()), array(entries.iter().map(bytes)), Value::Null, self.proof.clone()]))
             } else if request.method == "PUT" {
                 let mut link = decode(&request.body, LOG_LIMIT + 512).unwrap().as_array().unwrap().clone();
                 link[2] = bytes(digest(link[2].as_bytes().unwrap()));
@@ -387,7 +444,7 @@ mod tests {
                     method: Method::Get, url: request.url, headers: Default::default(), body: Vec::new(), response_limit: LOG_LIMIT,
                 })?.body
             };
-            Ok(SyncHttpResponse { status: 200, body })
+            Ok(SyncHttpResponse { status: 200, retry_after: None, body })
         }
     }
 
@@ -408,11 +465,12 @@ mod tests {
         let platform = Arc::new(Cycling {
             pins: Slot::default(),
             relay: Mutex::new(Relay {
+                history: Default::default(),
                 epoch: epoch.clone(),
                 snapshot: fixture_genesis(&data).unwrap(),
                 logs: Vec::new(),
             }),
-            bootstrap: encode(&array([uint(epoch.epoch()), bytes(epoch.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
+            lineage, proof,
             seconds,
             waiting: Mutex::new(None),
         });
@@ -683,7 +741,7 @@ mod tests {
         let sealed = first.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap().unwrap();
         for label in ["before", "after"] {
             let (store, workspace) = Store::open_pinned(&path(label), None, Arc::new(Platform(Arc::new(Slot::default())))).unwrap();
-            let second = WorkspaceStore { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), sync_closed_pages: Default::default() };
+            let second = WorkspaceStore { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_closed_pages: Default::default() };
             let ops = ["Default", "Profile 9"].into_iter().zip([ProfileId([4; 16]), id]).flat_map(|(directory, profile_id)| [
                 Op::Put(Record::ProfileName { directory: directory.into(), value: ProfileName { name: directory.into(), user_renamed: true } }),
                 Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id }),
@@ -830,7 +888,7 @@ mod tests {
         *slot.2.lock().unwrap() = vec![
             encode(&array([uint(next.epoch()), bytes(next.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
             encode(&array([uint(1_796_000_000), bytes(GENERATION)])),
-        ];
+        ].into_iter().map(|body| SyncHttpResponse { status: 200, retry_after: None, body }).collect();
         let credentials = serde_json::to_vec(&serde_json::json!({
             "origin": origin, "generation": GENERATION, "group": GROUP, "genesis": public_key(&DEVICE_SEED),
             "operator": public_key(&operator), "signing": DEVICE_SEED, "sealing": CONTENT,

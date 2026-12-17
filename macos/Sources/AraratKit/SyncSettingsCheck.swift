@@ -39,7 +39,7 @@ public enum SyncSettingsCheck {
                 if loseChunkReceipt {
                     loseChunkReceipt = false
                     uncertainChunk = request.body
-                    return SyncHttpResponse(status: 429, body: Data())
+                    return SyncHttpResponse(retryAfter: nil, status: 429, body: Data())
                 }
                 if let uncertainChunk {
                     guard uncertainChunk == request.body else {
@@ -304,7 +304,7 @@ public enum SyncSettingsCheck {
         try first.store.registerRegularProfiles(directories: [directory])
         _ = try first.store.createSpaceInProfile(windowId: "window", name: "Retry check", spaceId: "retry", directory: directory)
         for _ in 0..<2 {
-            _ = try runCredentialSync(workspace: first.store, window: "window", bytes: leftCredentials, platform: first.slot)
+            _ = try runCredentialSync(workspace: first.store, bytes: leftCredentials, platform: first.slot, send: true)
         }
         let folders = root.appendingPathComponent("second/User Data")
         let moved = root.appendingPathComponent("second/moved")
@@ -337,7 +337,7 @@ public enum SyncSettingsCheck {
               try rotated.deviceStatus(platform: first.slot).allSatisfy({ $0.ackExpected && !$0.acknowledged }) else {
             throw CoreError.Store(message: "Rotation did not commit separately from survivor acknowledgments.")
         }
-        _ = try runCredentialSync(workspace: second.store, window: "window", bytes: rightCredentials, platform: second.slot)
+        _ = try runCredentialSync(workspace: second.store, bytes: rightCredentials, platform: second.slot, send: true)
         let survivor = try restoreSyncGroup(bytes: rightCredentials, platform: second.slot)
         try survivor.ackEpoch(platform: second.slot)
         guard try rotated.deviceStatus(platform: first.slot).filter(\.acknowledged).count == 1 else {
