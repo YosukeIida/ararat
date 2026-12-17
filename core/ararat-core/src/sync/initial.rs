@@ -365,7 +365,9 @@ pub(super) fn preview_with_mapping(
     let local_version = review_version(&source, Some(local))?;
     let original = source.clone();
     let held: BTreeSet<_> = held.iter().filter(|key| {
-        remote.winning().contains_key(*key) || remote.opaque_key(key)
+        remote.opaque_key(key)
+            || previous.is_none_or(|preview| preview.held.contains(*key))
+                && remote.winning().contains_key(*key)
     }).cloned().collect();
     let missing: Vec<_> = held.iter().filter(|key| {
         matches!(key.kind.as_str(), "item" | "space")
