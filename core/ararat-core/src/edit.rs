@@ -1218,6 +1218,7 @@ impl Workspace {
         ops.extend(self.history_purge_ops(&ops));
         for id in ids {
             ops.push(Op::Delete(Kind::HistoryProfile, id.clone()));
+            if self.folder_collapsed.contains_key(id) { ops.push(Op::Delete(Kind::FolderState, id.clone())); }
             if self.last_selected.contains_key(id) { ops.push(Op::Delete(Kind::LastSelected, id.clone())); }
         }
         ops

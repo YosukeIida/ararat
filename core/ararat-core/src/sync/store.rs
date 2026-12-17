@@ -1100,6 +1100,12 @@ impl Store {
                     .map(|item| item.id.clone()),
             );
         }
+        ids.extend(view.items.values().filter(|item| {
+            matches!(item.kind, ItemKind::Folder)
+                && view.is_archived(&item.id)
+                && (!view.item_profile_is_blocked(&item.id) || view.item_profile_is_retired(&item.id))
+                && include(view, &item.id)
+        }).map(|item| item.id.clone()));
         ids
     }
 
@@ -1213,12 +1219,7 @@ impl Store {
                         }
                     }
                 }
-                let mut ops = local.archive_delete_ops(&ids);
-                for id in ids {
-                    if local.folder_collapsed.contains_key(&id) {
-                        ops.push(Op::Delete(Kind::FolderState, id));
-                    }
-                }
+                let ops = local.archive_delete_ops(&ids);
                 tx.execute(
                     "UPDATE sync_clear_cursor SET verified = ?1, staged = ?2",
                     params![verified, last],
@@ -2263,7 +2264,8 @@ fn deleted_items(state: &State) -> BTreeSet<String> {
 
 fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &State, mut after: Workspace) -> Result<Workspace> {
     let mut removed: Vec<_> = before.items.values()
-        .filter(|item| matches!(item.kind, ItemKind::Tab { .. }) && !after.items.contains_key(&item.id))
+        .filter(|item| (matches!(item.kind, ItemKind::Tab { .. }) || before.folder_collapsed.contains_key(&item.id))
+            && !after.items.contains_key(&item.id))
         .map(|item| item.id.clone()).collect();
     if removed.is_empty() { return Ok(after); }
     let deleted = deleted_items(state);
@@ -2272,6 +2274,7 @@ fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &State, 
     let ops: Vec<_> = before.archive_delete_ops(&removed).into_iter().filter(|op| match op {
         Op::Put(Record::HistoryPurge { .. }) => true,
         Op::Delete(Kind::HistoryProfile, id) => after.history_profiles.contains_key(id),
+        Op::Delete(Kind::FolderState, id) => after.folder_collapsed.contains_key(id),
         _ => false,
     }).collect();
     if !ops.is_empty() {
