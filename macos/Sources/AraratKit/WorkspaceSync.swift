@@ -97,9 +97,18 @@ public struct WorkspaceSyncStatus: Sendable {
     public var blockedFolder: URL?
     public var setupAvailable = false
     public var membershipAvailable = false
-    public var resumingPairing = false
+    public var resumingPairing = false {
+        didSet {
+            if resumingPairing && canSetUp {
+                canSetUp = false
+                progress = "Checking…"
+            }
+        }
+    }
     public var restoredWriter: SyncRestoredWriter?
-    public var rotating = false
+    public var rotating = false {
+        didSet { if rotating { canSetUp = false } }
+    }
     public var replacing = false
     public var dailyLimit: SyncDailyLimit?
     var storageFull = false {
@@ -170,13 +179,13 @@ public struct WorkspaceSyncStatus: Sendable {
 
     public var canRetry: Bool { active && (error != nil || stalled || waitingForLease) && restoredWriter == nil }
     public var connectionStatus: String {
+        if storageFull { return "Sending stopped" }
+        if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
+        if authorizationRefused { return "Sending stopped" }
         if receiving {
             if publishing { return "First sync" }
             return (pending?.queued ?? 0) > 0 ? "Waiting to send" : "Receiving edits…"
         }
-        if storageFull { return "Sending stopped" }
-        if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
-        if authorizationRefused { return "Sending stopped" }
         if dailyLimitMessage != nil || retryAt != nil || error?.hasPrefix("Waiting for the exclusive sync lease.") == true {
             return "Waiting to send"
         }
@@ -432,7 +441,9 @@ public final class WorkspaceSync: @unchecked Sendable {
     private func checkDisabled() {
         guard !store.syncActive(), !SyncCredentialItem.allCases.contains(where: slot.hasSaved) else { return }
         guard !status.canSetUp else { return }
+        let error = status.error
         status = WorkspaceSyncStatus()
+        status.error = error
         status.canSetUp = true
         status.progress = "Sync is off"
         emit(.status(status))
@@ -455,8 +466,8 @@ public final class WorkspaceSync: @unchecked Sendable {
             pendingRead?.cancel()
             pendingRead = nil
             displayed = next
+            refreshDisplayedPending()
             if let start = next.receiveStarted {
-                refreshDisplayedPending()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                     guard let self, self.displayed.receiveStarted == start else { return }
                     self.notify(.status(self.displayed))
@@ -487,7 +498,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func workspaceChanged() {
         DispatchQueue.main.async {
             guard self.displayed.active else { return }
-            self.displayed.pending = nil
+            if self.displayed.pending?.queued == 0 { self.displayed.pending = nil }
             self.notify(.status(self.displayed))
             self.refreshDisplayedPending()
         }
