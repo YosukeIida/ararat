@@ -86,6 +86,17 @@ impl Publish {
     }
 }
 
+fn held_keys(db: &Connection) -> Result<BTreeSet<Key>> {
+    let mut query = db.prepare_cached("SELECT intent FROM sync_outbox WHERE status = 'blocked'")?;
+    let mut held = BTreeSet::new();
+    for raw in query.query_map([], |row| row.get::<_, Vec<u8>>(0))? {
+        for edit in serde_json::from_slice::<Vec<Edit>>(&raw?)? {
+            held.insert(edit.key);
+        }
+    }
+    Ok(held)
+}
+
 fn read_backup(path: &std::path::Path) -> Result<Workspace> {
     let read = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     storage::load(&read)
@@ -190,13 +201,14 @@ impl Store {
             return Err(invalid("Private workspaces cannot contribute to sync"));
         }
         check_initial_stage(epoch, staged, staged.pins.device)?;
-        let pending = self.sync_transaction(|tx| Publish::read(tx))?;
+        let (pending, held) = self.sync_transaction(|tx| Ok((Publish::read(tx)?, held_keys(tx)?)))?;
         initial::preview_with_mapping(
             epoch.group(),
             &read_backup(backup)?,
             &staged.state,
             choices,
             pending.as_ref().map(|p| &p.preview),
+            &held,
         )
     }
 
@@ -264,7 +276,7 @@ impl Store {
             {
                 return Err(changed());
             }
-            let preview = initial::preview(epoch.group(), &local, &staged.state, &choices)?;
+            let preview = initial::preview_with_mapping(epoch.group(), &local, &staged.state, &choices, None, &held_keys(tx)?)?;
             if !preview.ready() || preview.approved_content != approval {
                 return Err(changed());
             }
@@ -296,7 +308,7 @@ impl Store {
                     return Err(invalid("Restored writer or independent anchor changed"));
                 }
                 tx.execute_batch(
-                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox; DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download;
+                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox WHERE status <> 'blocked'; DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download;
                      DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload; DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
                      DELETE FROM sync_clear; DELETE FROM sync_clear_cursor; DELETE FROM sync_selected;
                      DELETE FROM sync_local_key;",
@@ -425,6 +437,7 @@ impl Store {
                     &staged.state,
                     &progress.preview.choices,
                     Some(&progress.preview),
+                    &held_keys(tx)?,
                 )?;
                 if reconciled {
                     pins.write(tx, platform.as_ref())?;
@@ -550,6 +563,7 @@ impl Store {
                 &staged.state,
                 &choices,
                 Some(&progress.preview),
+                &held_keys(tx)?,
             )?;
             if !preview.ready() || preview.approved_content != approval {
                 return Err(invalid("Owner approval is for a different preview"));
@@ -622,6 +636,7 @@ pub(super) fn write_local(
             {
                 edit.stamp = Some(Stamp::capture(platform.and_then(PinStorage::clock), raw)?);
             }
+            note_owner_edit(&mut edit);
             Ok(edit)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -657,6 +672,7 @@ fn install_initial(
     let local = storage::load(tx)?;
     let mapping = &progress.preview.mapping;
     let mut pending = progress.preview.local_only.clone();
+    pending.extend(pending_keys(tx)?);
     let mut ordinary = tx.prepare_cached("SELECT body FROM sync_initial_edit ORDER BY ordinal")?;
     let intents: Vec<Vec<u8>> = ordinary
         .query_map([], |row| row.get(0))?
@@ -675,12 +691,14 @@ fn install_initial(
                     *after = serde_json::to_vec(&body)?;
                 }
             }
+            let owner_millis = intent.owner_millis;
             let stamp = intent.stamp.clone();
             let (key, before, after) = remap_edit(mapping, intent)?;
             if !progress.preview.local_only.contains(&key) {
                 pending.insert(key.clone());
                 let mut edit = Edit::between(key, before, after)?;
                 edit.stamp = stamp;
+                edit.owner_millis = owner_millis;
                 mapped.push(edit);
             }
         }

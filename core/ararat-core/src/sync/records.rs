@@ -472,6 +472,12 @@ pub struct Edit {
     pub fields: Vec<String>,
     pub(super) generation: Option<super::wire::Dot>,
     pub(super) stamp: Option<super::clock::Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) owner_millis: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) newer: bool,
+    #[serde(flatten)]
+    pub(super) extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl Edit {
@@ -505,6 +511,9 @@ impl Edit {
             fields,
             generation: None,
             stamp: None,
+            newer: false,
+            owner_millis: None,
+            extra: BTreeMap::new(),
         })
     }
 

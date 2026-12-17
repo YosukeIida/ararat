@@ -12,7 +12,7 @@ pub(super) struct Rebase<'a> {
     refs: References,
     view: Workspace,
     moves: u32,
-    opaque: BTreeSet<Key>,
+    pub(super) opaque: BTreeSet<Key>,
     held: BTreeMap<Key, Edit>,
     parked: BTreeMap<Key, Vec<u8>>,
     large: BTreeMap<Key, Key>,
@@ -109,7 +109,9 @@ pub(super) fn replay<'a>(
         let (raw, status): (Vec<u8>, String) = (row.get(0)?, row.get(1)?);
         let mut removed = false;
         for mut edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
-            if status == "queued" {
+            if edit.newer {
+                replay.opaque.insert(edit.key.clone());
+            } else if status == "queued" {
                 edit.after = edit.reapply(replay.shared(&edit.key))?;
             }
             removed |= match edit.key.kind.as_str() {
@@ -384,7 +386,28 @@ impl<'a> Rebase<'a> {
             }
         }
         self.note_creations(&original);
-        for edit in original {
+        for mut edit in original {
+            if edit.newer || self.opaque.contains(&edit.key)
+                || self.held.get(&edit.key).is_some_and(|previous| previous.newer)
+            {
+                if let Some(previous) = self.held.remove(&edit.key) {
+                    let mut combined = Edit::between(edit.key, previous.before, edit.after)?;
+                    combined.generation = previous.generation;
+                    combined.stamp = edit.stamp;
+                    combined.extra = previous.extra;
+                    combined.extra.extend(edit.extra);
+                    combined.owner_millis = match (previous.owner_millis, edit.owner_millis) {
+                        (Some([first, _]), Some([_, last])) => Some([first, last]),
+                        (a, b) => a.or(b),
+                    };
+                    edit = combined;
+                }
+                edit.newer = true;
+                if changes_something(&edit) {
+                    self.held.insert(edit.key.clone(), edit);
+                }
+                continue;
+            }
             let generation = self.generations.get(&edit.entity_key()).copied();
             if edit.generation.is_some() && edit.generation != generation {
                 continue;
@@ -412,15 +435,13 @@ impl<'a> Rebase<'a> {
             let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
             let mut rebased = Edit::between(edit.key, shared, after)?;
             rebased.stamp = edit.stamp;
+            rebased.owner_millis = edit.owner_millis;
+            rebased.extra = edit.extra;
             rebased.generation = generation;
             self.held.remove(&rebased.key);
             self.large.remove(&rebased.key);
             self.waiting.remove(&rebased.key);
-            if self.opaque.contains(&rebased.key) {
-                self.held.insert(rebased.key.clone(), rebased);
-            } else {
-                edits.push(rebased);
-            }
+            edits.push(rebased);
         }
         if makes_space {
             for (key, wanted) in std::mem::take(&mut self.parked) {

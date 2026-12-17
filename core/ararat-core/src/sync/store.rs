@@ -496,11 +496,10 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
     )? == 0 {
         return Ok(false);
     }
-    tx.execute("DELETE FROM uncaptured_edits", [])?;
+    let uncaptured = tx.execute("DELETE FROM uncaptured_edits", [])? != 0;
     let local = storage::load(tx)?;
     let state = load_state(tx)?;
-    let mut excluded = initial_publish::local_keys(tx)?;
-    excluded.extend(state.opaque_keys());
+    let excluded = initial_publish::local_keys(tx)?;
     let replay = replay(tx, &local, &state)?;
     let before = replay.visible_records()?;
     let mut shared_roots = BTreeSet::new();
@@ -534,6 +533,25 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
         let new = after.get(key);
         if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
         if old == new || key.schema != 1 || excluded.contains(key) {
+            continue;
+        }
+        if replay.opaque.contains(key) {
+            if !uncaptured {
+                continue;
+            }
+            let Some(Op::Delete(kind, id)) = records::deletion(&local, key) else {
+                continue;
+            };
+            let deleted = journal.query_row(params![kind.as_str(), id, cursor.unwrap_or(0)],
+                |row| row.get::<_, bool>(0)).optional()?;
+            if deleted != Some(new.is_none()) {
+                continue;
+            }
+            let mut edit = Edit::between(key.clone(), old.cloned(), new.cloned())?;
+            edit.newer = true;
+            edit.generation = replay.generations.get(&edit.entity_key()).copied();
+            note_owner_edit(&mut edit);
+            edits.push(edit);
             continue;
         }
         let mut previous_item = None;
@@ -653,9 +671,9 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
     }
     if deletes.is_empty()
         && !before.keys().any(|key| key.kind == "profile_name")
-        && edits.iter().all(|edit| edit.key.kind == "profile_name")
+        && edits.iter().all(|edit| edit.newer || edit.key.kind == "profile_name")
     {
-        return Ok(false);
+        edits.retain(|edit| edit.newer);
     }
     edits.sort_by_cached_key(|edit| match edit.key.kind.as_str() {
         "profile_name" | "profile_deletion" => (0, 0),
@@ -683,7 +701,12 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
     let state = load_state(tx)?;
     let (edits, corrections) = capture_edits(tx, ops, Some(platform), &before, &mut after, &state)?;
     storage::write_ops(tx, &corrections, false)?;
-    enqueue_local(tx, &edits)
+    let changed = enqueue_local(tx, &edits)?;
+    if edits.iter().any(|edit| edit.newer) {
+        let now = state.high_water();
+        rebase_intents(tx, &after, &state, now.millis, now)?;
+    }
+    Ok(changed)
 }
 
 fn enqueue_local(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
@@ -744,7 +767,9 @@ fn capture_edits(
     }
     let mut reopened = BTreeMap::new();
     let mut creating = BTreeSet::new();
+    let mut opaque = state.opaque_keys();
     let prior_pending = scan_pending(tx, |edit| {
+        if edit.newer { opaque.insert(edit.key.clone()); }
         if edit.starts_generation() {
             creating.insert(edit.key.clone());
         }
@@ -819,12 +844,8 @@ fn capture_edits(
         }
     }
     let mut edits = Vec::new();
-    let opaque = state.opaque_keys();
     for key in changed {
         if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
-        if opaque.contains(&key) {
-            return Err(invalid("A newer schema blocks this record's local edit"));
-        }
         let mut old = before.get(&key).cloned();
         let new = after.get(&key).cloned();
         if key.kind == "item"
@@ -841,10 +862,12 @@ fn capture_edits(
                 original_items[&key.id].lifecycle_changed_at,
             )?);
         }
-        if new.is_none() && !winning.contains_key(&key) && !prior_pending.contains(&key) {
+        if new.is_none() && !winning.contains_key(&key) && !prior_pending.contains(&key) && !opaque.contains(&key) {
             continue;
         }
         let mut edit = Edit::between(key, old, new)?;
+        edit.newer = opaque.contains(&edit.key);
+        note_owner_edit(&mut edit);
         if edit.starts_generation() {
             creating.insert(edit.key.clone());
         }
@@ -861,6 +884,18 @@ fn capture_edits(
         edits.push(edit);
     }
     Ok((edits, corrections))
+}
+
+fn visible_hold(edit: &Edit) -> bool {
+    edit.key.kind != "last_selected" && !visits(std::slice::from_ref(edit))
+}
+
+fn note_owner_edit(edit: &mut Edit) {
+    if visible_hold(edit) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_millis() as u64;
+        edit.owner_millis = Some([now, now]);
+    }
 }
 
 fn visits(edits: &[Edit]) -> bool {
@@ -937,7 +972,7 @@ fn confirm_intent(tx: &Transaction<'_>, ordinal: i64, dot: Dot) -> Result<()> {
         if created.is_empty() { break; }
         let mut changed = false;
         for edit in &mut edits {
-            if created.contains(&edit.entity_key()) {
+            if !edit.newer && created.contains(&edit.entity_key()) {
                 edit.generation = Some(dot);
                 changed = true;
             }
@@ -1116,7 +1151,7 @@ impl Store {
                 let deleted = deleted_items(&state);
                 let mut pending = BTreeSet::new();
                 scan_pending(tx, |edit| {
-                    if edit.key.kind == "item" && edit.after.is_none() {
+                    if !edit.newer && edit.key.kind == "item" && edit.after.is_none() {
                         pending.insert(edit.key.id.clone());
                     }
                     Ok(())
@@ -1262,7 +1297,7 @@ impl Store {
             let mut query = tx.prepare_cached(
                 "SELECT status, intent FROM sync_outbox
                  WHERE status IN ('blocked', 'large', 'dependent')
-                 ORDER BY status = 'dependent', ordinal",
+                 ORDER BY status <> 'blocked', status = 'dependent', ordinal",
             )?;
             let mut scan = tx.prepare_cached("SELECT intent FROM sync_outbox WHERE status = 'queued' ORDER BY ordinal")?;
             let mut rows = scan.query([])?;
@@ -1278,10 +1313,13 @@ impl Store {
             pending.visits_only = visits_only;
             pending.visits_first = visits_first;
             let mut rows = query.query([])?;
-            let mut examples = Vec::new();
+            let mut examples: Vec<(Edit, String)> = Vec::new();
             while let Some(row) = rows.next()? {
                 let status: String = row.get(0)?;
-                let edits: Vec<Edit> = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+                let mut edits: Vec<Edit> = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+                if status == "blocked" {
+                    edits.retain(visible_hold);
+                }
                 let count = edits.len() as u64;
                 match status.as_str() {
                     "blocked" => pending.blocked += count,
@@ -1295,7 +1333,12 @@ impl Store {
                 let grouped = status == "large" && edits.iter().filter(|edit| edit.key.kind == "item").count() > 1;
                 let mut named = false;
                 for edit in edits {
-                    if examples.len() == 4 { break; }
+                    if examples.len() == 4 {
+                        if status != "large" || examples.iter().any(|(_, reason)| reason != "blocked") {
+                            break;
+                        }
+                        examples.pop();
+                    }
                     let reason = if status == "large" && edit.key.kind == "last_selected" && named {
                         "dependent"
                     } else if status == "large" && named {
@@ -1394,7 +1437,7 @@ impl Store {
             }
             let status: Option<String> = tx
                 .query_row(
-                    "SELECT status FROM sync_outbox ORDER BY status IN ('blocked', 'large', 'dependent'), ordinal LIMIT 1",
+                    "SELECT status FROM sync_outbox ORDER BY status IN ('blocked', 'large', 'dependent'), status = 'blocked', ordinal LIMIT 1",
                     [],
                     |row| row.get(0),
                 )
@@ -1406,7 +1449,17 @@ impl Store {
                 Some("uncertain") => Ok(Some(WriterState::Uncertain)),
                 Some("accepted") => Ok(Some(WriterState::Accepted)),
                 Some("large" | "dependent") => Ok(Some(WriterState::Oversized)),
-                Some("blocked") => Ok(Some(WriterState::Paused)),
+                Some("blocked") => {
+                    let mut query = tx.prepare_cached("SELECT intent FROM sync_outbox WHERE status = 'blocked'")?;
+                    let mut rows = query.query([])?;
+                    while let Some(row) = rows.next()? {
+                        let edits: Vec<Edit> = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
+                        if edits.iter().any(visible_hold) {
+                            return Ok(Some(WriterState::Oversized));
+                        }
+                    }
+                    Ok(None)
+                }
                 _ => Err(invalid("Invalid durable writer state")),
             }
         })
@@ -1790,7 +1843,7 @@ impl Store {
             let opaque = state.opaque_keys();
             let edits = serde_json::from_slice::<Vec<Edit>>(&intent)?;
             if edits.iter().any(|edit| {
-                edit.generation.is_some()
+                opaque.contains(&edit.key) || edit.generation.is_some()
                     && edit.generation != entries.get(&edit.entity_key()).and_then(|entry| entry.generation)
             }) {
                 rebase_intents(tx, &storage::load(tx)?, &state, relay_millis, clock)?;
@@ -1805,9 +1858,6 @@ impl Store {
                         edit.after = Some(serde_json::to_vec(&local.min(relay_millis / 60_000))?);
                     }
                     None => {}
-                }
-                if opaque.contains(&edit.key) {
-                    return Err(invalid("A newer schema blocks this pending edit"));
                 }
                 let current = entries
                     .get(&edit.key)
@@ -1940,7 +1990,11 @@ impl Store {
                 params![coordinate(batch.head.dot), batch.head.digest, wire::encode(&batch.log.value()), raw])?;
             let clock = load_clock(tx)?.advance(Some(batch.log.clock), relay_millis, scope.device)?;
             save_clock(tx, clock)?;
-            storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?)?, false)?;
+            let pending = pending_keys(tx)?;
+            storage::write_ops(tx, &state.materialization(&local, &local, &pending)?, false)?;
+            if !pending.is_disjoint(&state.opaque_keys()) {
+                rebase_intents(tx, &local, &state, relay_millis, clock)?;
+            }
             repair_local(tx, &state)?;
             let workspace = installed_workspace(tx, &local, &state, storage::load(tx)?)?;
             prune_clear(tx, Some(platform.as_ref()), Some(&workspace))?;
@@ -2196,7 +2250,8 @@ fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) ->
         ],
     )?;
     let mut local = storage::load(tx)?;
-    let excluded = initial_publish::local_keys(tx)?;
+    tx.execute("DELETE FROM sync_outbox WHERE status <> 'blocked'", [])?;
+    let excluded = pending_keys(tx)?;
     let winners = state.winning();
     let mut ops = Vec::new();
     for key in records::project(&local)?.keys() {
@@ -2208,7 +2263,7 @@ fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) ->
     ops.extend(state.materialization(&local, &local, &excluded)?);
     storage::write_ops(tx, &ops, false)?;
     tx.execute_batch(
-        "DELETE FROM sync_outbox; DELETE FROM sync_selected;
+        "DELETE FROM sync_selected;
          DELETE FROM sync_clear; DELETE FROM sync_clear_cursor;",
     )?;
     Ok(local)

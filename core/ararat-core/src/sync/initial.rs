@@ -328,7 +328,7 @@ pub fn preview(
     remote: &State,
     choices: &Choices,
 ) -> Result<Preview> {
-    preview_with_mapping(group, local, remote, choices, None)
+    preview_with_mapping(group, local, remote, choices, None, &BTreeSet::new())
 }
 
 pub(super) fn preview_with_mapping(
@@ -337,6 +337,7 @@ pub(super) fn preview_with_mapping(
     remote: &State,
     choices: &Choices,
     previous: Option<&Preview>,
+    held: &BTreeSet<Key>,
 ) -> Result<Preview> {
     if local.is_private() {
         return Err(invalid("Private workspaces cannot contribute to sync"));
@@ -474,7 +475,7 @@ pub(super) fn preview_with_mapping(
         .keys()
         .filter(|key| !original_exclusions.contains(*key))
     {
-        let loses_schema = remote.opaque_key(key);
+        let loses_schema = !held.contains(key) && remote.opaque_key(key);
         let retired_binding = key.kind == "profile_name"
             && shown.contains_key(&Key::v1("profile_deletion", &mapping.profile(&key.id)));
         if loses_schema || retired_binding {
@@ -654,6 +655,7 @@ pub(super) fn preview_with_mapping(
         }
     }
     for (id, item) in &local_items {
+        if held.contains(&Key::v1("item", id)) { continue; }
         let mut parent = Some(id.as_str());
         let mut seen = BTreeSet::new();
         while let Some(related) = parent.filter(|value| seen.insert(*value)) {
@@ -690,6 +692,7 @@ pub(super) fn preview_with_mapping(
     let mut remapped = Projection::new();
     let mut local_only = BTreeSet::new();
     for (key, body) in &source {
+        if held.contains(key) { continue; }
         if key.kind == "space" && use_shared.contains(&key.id) {
             continue;
         }
@@ -841,6 +844,7 @@ pub(super) fn preview_with_mapping(
         &mapping,
         &choices,
         local_version,
+        held,
         deleted.iter().filter(|key| key.kind != "last_selected").collect::<Vec<_>>(),
         &conflicts,
         &local_only,

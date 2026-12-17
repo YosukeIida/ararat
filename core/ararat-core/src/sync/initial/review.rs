@@ -185,7 +185,7 @@ impl Catalog {
             }
         }
         let reason = match status {
-            "blocked" => "Update Ararat to send this edit.",
+            "blocked" => "This edit stays on this Mac. Update Ararat on this Mac to choose whether to send it.",
             "dependent" => "Waiting for an item that is too large.",
             "folder" => "Folder too large to change profiles.",
             "rebind" => "Space too large to change profiles.",
