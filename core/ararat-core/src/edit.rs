@@ -873,17 +873,28 @@ impl Workspace {
         let changed_at = self.lifecycle_time();
         let mut ids: Vec<_> = changing.iter().collect();
         ids.sort();
-        let mut ops: Vec<_> = ids.into_iter().filter(|id| !self.is_archived(id)
-            && matches!(self.items[*id].kind, ItemKind::Tab { .. } | ItemKind::Split { .. } | ItemKind::Folder)).map(|id| {
-            let mut item = self.items[id].clone();
-            item.lifecycle = Lifecycle::Archived;
-            item.lifecycle_changed_at = changed_at;
-            item.archive = Some(crate::model::ArchiveInfo {
-                local_changed_at: None,
-                profile: space.profile.clone(), source: "tabs".into(), group: None, source_today: Some(space.today.clone()),
-            });
-            Op::Put(Record::Item(item))
-        }).collect();
+        let mut ops: Vec<_> = ids
+            .into_iter()
+            .filter(|id| {
+                !self.is_archived(id)
+                    && matches!(
+                        self.items[*id].kind,
+                        ItemKind::Tab { .. } | ItemKind::Split { .. } | ItemKind::Folder
+                    )
+            })
+            .map(|id| {
+                let mut item = self.items[id].clone();
+                item.lifecycle = Lifecycle::Archived;
+                item.lifecycle_changed_at = changed_at;
+                item.archive = Some(crate::model::ArchiveInfo {
+                    profile: space.profile.clone(),
+                    source: "tabs".into(),
+                    group: None,
+                    source_today: Some(space.today.clone()),
+                });
+                Op::Put(Record::Item(item))
+            })
+            .collect();
         let purge = self.history_purge_ops(&ops);
         ops.retain(|op| matches!(op, Op::Put(Record::Item(item)) if
             self.outermost_split(&item.id).is_none_or(|root| root == item.id)));
@@ -1040,18 +1051,48 @@ impl Workspace {
     }
 
     pub(crate) fn lifecycle_time(&self) -> u64 {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        now.max(self.items.values().map(|item| item.lifecycle_changed_at).max().unwrap_or(0).saturating_add(1))
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let next = |last: u64| now.max(last.saturating_add(1));
+        let previous = LAST.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| Some(next(last))).unwrap();
+        let latest = self.items.values()
+            .filter(|item| matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
+            .map(|item| item.lifecycle_changed_at)
+            .chain(self.history_purges.values().map(|(_, _, at)| *at))
+            .max().unwrap_or(0);
+        next(previous).max(latest.saturating_add(1))
     }
 
     pub fn archive(&self) -> Vec<&crate::model::Item> {
-        let mut items: Vec<_> = self.items.values().filter(|item|
-            self.is_archived(&item.id)
-            && (!self.item_profile_is_blocked(&item.id) || self.item_profile_is_retired(&item.id))
-            && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. })
-            && !self.ancestors(&item.id).skip(1).any(|ancestor| ancestor.profile_id == item.profile_id
-                && matches!(ancestor.kind, ItemKind::Split { .. }) && self.is_archived(&ancestor.id))).collect();
-        items.sort_by(|a, b| b.lifecycle_changed_at.cmp(&a.lifecycle_changed_at).then_with(|| a.id.cmp(&b.id)));
+        let mut items: Vec<_> = self
+            .items
+            .values()
+            .filter(|item| {
+                self.is_archived(&item.id)
+                    && (!self.item_profile_is_blocked(&item.id)
+                        || self.item_profile_is_retired(&item.id))
+                    && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. })
+                    && (!matches!(item.kind, ItemKind::Split { .. })
+                        || self
+                            .outline_entries(&item.id)
+                            .iter()
+                            .any(|(_, child, _)| matches!(child.kind, ItemKind::Tab { .. })))
+                    && !self.ancestors(&item.id).skip(1).any(|ancestor| {
+                        ancestor.profile_id == item.profile_id
+                            && matches!(ancestor.kind, ItemKind::Split { .. })
+                            && self.is_archived(&ancestor.id)
+                    })
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            b.lifecycle_changed_at
+                .cmp(&a.lifecycle_changed_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         items
     }
 
@@ -1068,12 +1109,32 @@ impl Workspace {
             .and_then(|id| self.spaces.iter().find(|space| space.id == id))
             .ok_or_else(|| EditError("no space for Little Window profile".into()))?;
         let item = crate::model::Item {
-            id: self.fresh_id(), profile_id: self.logical_profile_id(profile.directory()), title: None,
-            membership: crate::model::Membership { parent: Some(space.today.clone()), previous_parent: None,
-                order: crate::order::key_between(None, self.children(&space.today).first().map(|item| item.membership.order.as_str())), hlc: Default::default() },
-            kind: ItemKind::Tab { url: url.into(), saved_title: (!title.is_empty()).then(|| title.into()) },
-            lifecycle: Lifecycle::Archived, lifecycle_changed_at: self.lifecycle_time(),
-            archive: Some(crate::model::ArchiveInfo { local_changed_at: None, profile: profile.clone(), source: "littleArc".into(), group: None, source_today: Some(space.today.clone()) }),
+            id: self.fresh_id(),
+            profile_id: self.logical_profile_id(profile.directory()),
+            title: None,
+            membership: crate::model::Membership {
+                parent: Some(space.today.clone()),
+                previous_parent: None,
+                order: crate::order::key_between(
+                    None,
+                    self.children(&space.today)
+                        .first()
+                        .map(|item| item.membership.order.as_str()),
+                ),
+                hlc: Default::default(),
+            },
+            kind: ItemKind::Tab {
+                url: url.into(),
+                saved_title: (!title.is_empty()).then(|| title.into()),
+            },
+            lifecycle: Lifecycle::Archived,
+            lifecycle_changed_at: self.lifecycle_time(),
+            archive: Some(crate::model::ArchiveInfo {
+                profile: profile.clone(),
+                source: "littleArc".into(),
+                group: None,
+                source_today: Some(space.today.clone()),
+            }),
         };
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
     }
@@ -1468,9 +1529,6 @@ impl Workspace {
         for original in &batch.items {
             let Some(item) = self.items.get(&original.id) else { continue };
             let mut item = item.clone();
-            if let Some(stamp) = item.archive.as_mut().and_then(|info| info.local_changed_at.take()) {
-                item.lifecycle_changed_at = stamp;
-            }
             if &item != original || item.lifecycle != Lifecycle::Archived || item.lifecycle_changed_at != batch.changed_at { continue; }
             let profile = self.placement_profile(&item);
             let Some(space) = self.restore_space(&item, item.profile_id, profile.as_ref(), false) else { continue };
@@ -1565,7 +1623,6 @@ impl Workspace {
                 changed.lifecycle_changed_at = changed_at;
                 if today {
                     changed.archive = Some(crate::model::ArchiveInfo {
-                        local_changed_at: None,
                         profile: self.item_profile(id).cloned().unwrap_or_default(), source: "tabs".into(),
                         group: None, source_today: Some(space.today.clone()),
                     });
@@ -1846,7 +1903,7 @@ impl Workspace {
         let mut view = self.clone();
         view.repair_tree();
         let protected = view.archive_selection_protection();
-        let mut expired = HashSet::new();
+        let mut expired = std::collections::HashMap::new();
         let mut outlines = Vec::new();
         for space in &view.spaces {
             let threshold = view.archive_after.get(&space.profile).copied().unwrap_or_default().millis() / 60_000;
@@ -1859,7 +1916,7 @@ impl Workspace {
                 let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).max()
                     .copied().unwrap_or(item.lifecycle_changed_at) / 60_000;
                 if (now / 60_000).saturating_sub(last) > threshold {
-                    expired.insert(item.id.as_str());
+                    expired.insert(item.id.as_str(), (last + threshold + 1).saturating_mul(60_000));
                 }
             }
             outlines.push(outline);
@@ -1867,14 +1924,15 @@ impl Workspace {
         if expired.is_empty() { return Ok(view); }
         view.check_tree().map_err(EditError)?;
         let mut next = view.clone();
-        next.archive_expired(outlines, expired, now)?;
+        next.archive_expired(outlines, expired)?;
         Ok(next)
     }
 
     pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
         let protected = self.archive_selection_protection();
-        let mut expired = HashSet::new();
+        let mut expired = std::collections::HashMap::new();
+        let mut stamp = None;
         let mut outlines = Vec::new();
         let mut ops = Vec::new();
         for space in &self.spaces {
@@ -1886,7 +1944,7 @@ impl Workspace {
                     if self.is_archived(&item.id) { continue; }
                     match self.ancestors(&item.id).filter_map(|item| self.last_selected.get(&item.id)).max() {
                         None => ops.push(Op::Put(Record::LastSelected { item: item.id.clone(), at: now })),
-                        Some(at) if !protected.contains(&item.id) && now.saturating_sub(*at) > threshold => { expired.insert(item.id.as_str()); }
+                        Some(at) if !protected.contains(&item.id) && now.saturating_sub(*at) > threshold => { expired.insert(item.id.as_str(), *stamp.get_or_insert_with(|| self.lifecycle_time())); }
                         _ => {},
                     }
                 }
@@ -1896,24 +1954,29 @@ impl Workspace {
         if ops.is_empty() && expired.is_empty() { return Ok(ops); }
         let mut next = self.clone();
         for op in &ops { next.apply(op); }
-        if !expired.is_empty() { ops.extend(next.archive_expired(outlines, expired, self.lifecycle_time())?); }
+        if !expired.is_empty() {
+            ops.extend(next.archive_expired(outlines, expired)?);
+        }
         *self = next;
         Ok(ops)
     }
 
-    fn archive_expired(&mut self, outlines: Vec<Vec<(usize, &Item, bool)>>, expired: HashSet<&str>, now: u64) -> Result<Vec<Op>, EditError> {
+    fn archive_expired(&mut self, outlines: Vec<Vec<(usize, &Item, bool)>>, expired: std::collections::HashMap<&str, u64>) -> Result<Vec<Op>, EditError> {
         let mut ops = Vec::new();
         for outline in outlines {
             let mut skip = 0;
             for (position, &(depth, item, _)) in outline.iter().enumerate() {
                 if position < skip { continue; }
-                if matches!(item.kind, ItemKind::Split { .. }) && self.outermost_split(&item.id).as_ref() == Some(&item.id) {
+                let now = if matches!(item.kind, ItemKind::Split { .. }) && self.outermost_split(&item.id).as_ref() == Some(&item.id) {
                     let members = outline[position + 1..].iter().take_while(|(d, _, _)| *d > depth);
                     let mut tabs = members.clone().filter(|(_, child, _)|
                         matches!(child.kind, ItemKind::Tab { .. }) && !self.is_archived(&child.id)).peekable();
-                    if tabs.peek().is_none() || !tabs.all(|(_, child, _)| expired.contains(child.id.as_str())) { continue; }
+                    if tabs.peek().is_none() { continue; }
+                    let Some(last) = tabs.try_fold(0, |last, (_, child, _)|
+                        expired.get(child.id.as_str()).map(|at| last.max(*at))) else { continue; };
                     skip = position + 1 + members.count();
-                } else if !expired.contains(item.id.as_str()) { continue; }
+                    last
+                } else if let Some(at) = expired.get(item.id.as_str()) { *at } else { continue; };
                 ops.extend(self.finish_listed_item(&item.id, true, now, Some((&outline, position)))?);
             }
         }

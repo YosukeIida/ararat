@@ -167,10 +167,15 @@ impl State {
             .filter_map(|(k, v)| Some((k.clone(), winner(k, v)?.clone())))
             .collect();
         entries.retain(|key, values| {
-            if key.schema != 1 {
+            let kind = if key.kind.starts_with("ext_item_") {
+                "item"
+            } else if key.kind.starts_with("ext_space_") {
+                "space"
+            } else if key.kind.starts_with("ext_rule_") {
+                "routing_rule"
+            } else if key.schema != 1 {
                 return true;
-            }
-            let kind = if key.kind == "last_selected" {
+            } else if key.kind == "last_selected" {
                 "item"
             } else if let Some(owner) = fields::owner(&key.kind) {
                 owner
@@ -472,7 +477,7 @@ impl State {
 
     pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
         let mut projected = bindings_and_local_state.clone();
-        let ops = self.materialization(bindings_and_local_state, &projected, &BTreeSet::new(), None)?;
+        let ops = self.materialization(bindings_and_local_state, &projected, &BTreeSet::new())?;
         for op in &ops {
             projected.apply(op);
         }
@@ -486,7 +491,6 @@ impl State {
         before: &Workspace,
         local: &Workspace,
         pending: &BTreeSet<Key>,
-        device: Option<Device>,
     ) -> Result<Vec<Op>> {
         let winning = self.winning();
         let retired: BTreeSet<_> = winning
@@ -506,11 +510,6 @@ impl State {
                 entry.operation.body.as_deref(),
                 &retired,
                 entry.clock.millis,
-                if device == Some(entry.dot.device) {
-                    records::ArchiveSource::Confirmed
-                } else {
-                    records::ArchiveSource::Remote
-                },
             )?);
         }
         Ok(ops)
@@ -770,7 +769,7 @@ pub(super) fn validate_initial(
 }
 
 impl References {
-    fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
+    pub(super) fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
         let mut refs = Self::default();
         for (key, raw) in resulting {
             refs.set(key, Some(raw))?;
@@ -847,7 +846,11 @@ impl References {
     }
 
     pub(super) fn placement(&self, id: &str, item: &records::ItemBody) -> bool {
-        let mut child = &item.kind;
+        self.valid_path(id, item, true)
+    }
+
+    fn valid_path(&self, id: &str, item: &records::ItemBody, allow_space: bool) -> bool {
+        let mut top = item;
         let mut visited = BTreeSet::from([id]);
         let mut parent = item.membership.parent.as_deref();
         while let Some(id) = parent {
@@ -855,8 +858,9 @@ impl References {
                 return false;
             }
             if let Some(space) = self.roots.get(id).and_then(|root| self.spaces.get(root)) {
-                return space.profile == item.profile
-                    && (space.favorites != id || matches!(child, ItemBodyKind::Tab { .. }));
+                return allow_space
+                    && space.profile == item.profile
+                    && (space.favorites != id || matches!(top.kind, ItemBodyKind::Tab { .. }));
             }
             let Some(ancestor) = self
                 .items
@@ -866,7 +870,7 @@ impl References {
                 return false;
             };
             if !matches!(
-                (&ancestor.kind, child),
+                (&ancestor.kind, &top.kind),
                 (ItemBodyKind::Folder, _)
                     | (
                         ItemBodyKind::Split { .. },
@@ -875,10 +879,11 @@ impl References {
             ) {
                 return false;
             }
-            child = &ancestor.kind;
+            top = ancestor;
             parent = ancestor.membership.parent.as_deref();
         }
-        child == &item.kind && item.state == ItemState::Archived
+        top.state == ItemState::Archived
+            && (self.profiles.contains(&item.profile) || self.retired.contains(&item.profile))
     }
 
     pub(super) fn accepts(&self, id: &str, body: &Body, former: Option<&Body>) -> bool {
@@ -894,13 +899,17 @@ impl References {
                 let ownership_changed = former.is_none_or(|before| before.profile != item.profile);
                 let placement_changed =
                     ownership_changed || former.is_none_or(|before| !item.same_placement(before));
-                (!ownership_changed
-                    || self.profiles.contains(&item.profile)
-                        && !self.retired.contains(&item.profile)
-                    || item.state == ItemState::Archived
-                        && item.membership.parent.is_none()
-                        && self.retired.contains(&item.profile))
-                    && (!placement_changed || self.placement(id, item))
+                if !ownership_changed && item.membership.parent.is_none() {
+                    return item.state == ItemState::Archived;
+                }
+                !placement_changed
+                    || self.valid_path(
+                        id,
+                        item,
+                        !ownership_changed
+                            || self.profiles.contains(&item.profile)
+                                && !self.retired.contains(&item.profile),
+                    )
             }
             Body::RoutingRule(rule) => {
                 self.profiles.contains(&rule.profile)

@@ -441,8 +441,9 @@ const JOURNAL_CURSOR: &str = "CREATE TABLE IF NOT EXISTS sync_journal_cursor (
     seq INTEGER NOT NULL
 )";
 
-fn detached_archive(mut item: records::ItemBody) -> Result<Vec<u8>> {
+fn detached_archive(mut item: records::ItemBody, stamp: u64) -> Result<Vec<u8>> {
     item.state = ItemState::Archived;
+    item.archived_at.get_or_insert(stamp);
     if item.membership.parent.is_some() {
         item.membership.previous_parent = item.membership.parent.take();
     }
@@ -527,7 +528,9 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
                         row.get::<_, bool>(0)
                     })
                     .optional()?;
-                if cursor.is_none() && records::materialize(&local, &local, key, body, 0, records::ArchiveSource::Pending)?.is_empty() {
+                if cursor.is_none()
+                    && records::materialize(&local, &local, key, body, 0)?.is_empty()
+                {
                     if evidence.is_some() {
                         tx.execute(
                             "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
@@ -552,13 +555,29 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
                 Some(Body::Item(item))
                     if !previous_item.is_some_and(|prior| {
                         prior.profile == item.profile && prior.same_placement(&item)
-                    }) && !local.is_archived(&key.id) && (deleted(&item.profile)
-                        || local.item_root(&key.id).is_none_or(|root| {
-                            !shared_roots.contains(root)
-                                && !local.spaces.iter().any(|space| space.owns_root(root))
-                        })) =>
+                    }) && !local.is_archived(&key.id)
+                        && !item
+                            .membership
+                            .parent
+                            .as_ref()
+                            .and_then(|id| local.items.get(id))
+                            .is_some_and(|parent| {
+                                matches!(
+                                    parent.kind,
+                                    crate::model::ItemKind::Split { .. }
+                                        | crate::model::ItemKind::Folder
+                                ) && parent.profile_id == local.items[&key.id].profile_id
+                            })
+                        && (deleted(&item.profile)
+                            || local.item_root(&key.id).is_none_or(|root| {
+                                !shared_roots.contains(root)
+                                    && !local.spaces.iter().any(|space| space.owns_root(root))
+                            })) =>
                 {
-                    value = Some(detached_archive(item)?);
+                    value = Some(detached_archive(
+                        item,
+                        local.items[&key.id].lifecycle_changed_at,
+                    )?);
                     if value.as_ref() == old {
                         continue;
                     }
@@ -709,19 +728,22 @@ fn capture_edits(
             && item.state == ItemState::Archived
             && item.membership.parent.is_none()
         {
-            reopened.insert(key.clone(), item.membership);
+            reopened.insert(key.clone(), item);
         } else {
             reopened.remove(key);
         }
         Ok(())
     })?;
     let local = initial_publish::local_keys(tx)?;
+    let original_items = &before.items;
     let mut before = super::initial::project_archive(before, None, &BTreeSet::new())?;
-    for (key, membership) in reopened {
+    for (key, archived) in reopened {
         if let Some(raw) = before.get_mut(&key)
             && let Some(Body::Item(mut item)) = records::parse(&key, raw)?
         {
-            item.membership = membership;
+            item.membership = archived.membership;
+            item.archived_at = archived.archived_at;
+            item.source_today = archived.source_today;
             item.state = ItemState::Archived;
             *raw = serde_json::to_vec(&item)?;
         }
@@ -777,7 +799,10 @@ fn capture_edits(
             && let Some(raw) = &new
             && matches!(records::parse(&key, raw)?, Some(Body::Item(next)) if next.profile != item.profile)
         {
-            old = Some(detached_archive(item)?);
+            old = Some(detached_archive(
+                item,
+                original_items[&key.id].lifecycle_changed_at,
+            )?);
         }
         if new.is_none() && !winning.contains_key(&key) && !prior_pending.contains(&key) {
             continue;
@@ -1052,12 +1077,7 @@ impl Store {
                 return Err(invalid("This sync incarnation is fenced"));
             }
             let state = load_state(tx)?;
-            let winning = state.winners();
-            let deleted = |id: &str| {
-                winning
-                    .get(&Key::v1("item", id))
-                    .is_some_and(|entry| entry.operation.verb == Verb::Delete)
-            };
+            let deleted = deleted_items(&state);
             let mut select = tx.prepare_cached(
                 "SELECT ordinal, item FROM sync_clear WHERE ordinal > ?1 AND (?2 <= ?1 OR ordinal <= ?2) ORDER BY ordinal LIMIT 64",
             )?;
@@ -1071,7 +1091,7 @@ impl Store {
                     pins.write(tx, platform.as_ref())?;
                     return Ok(None);
                 };
-                if page.iter().all(|(_, id)| deleted(id)) {
+                if page.iter().all(|(_, id)| deleted.contains(id)) {
                     verified = *last;
                     continue;
                 }
@@ -1080,7 +1100,7 @@ impl Store {
                 }
                 let local = storage::load(tx)?;
                 let ids: Vec<_> = page.iter()
-                    .filter(|(_, id)| !deleted(id) && local.items.contains_key(id))
+                    .filter(|(_, id)| !deleted.contains(id) && local.items.contains_key(id))
                     .map(|(_, id)| id.clone()).collect();
                 let mut ops = local.archive_delete_ops(&ids);
                 for id in ids {
@@ -1574,7 +1594,7 @@ impl Store {
                 let mut local = storage::load(tx)?;
                 let pending = pending_keys(tx)?;
                 bind_profiles(tx, &staged, &mut local, &pending)?;
-                storage::write_ops(tx, &state.materialization(&local, &local, &pending, Some(previous.device))?, false)?;
+                storage::write_ops(tx, &state.materialization(&local, &local, &pending)?, false)?;
                 rebase_intents(tx, &local, state, relay_millis, clock.advance(None, relay_millis, previous.device)?)?;
                 local
             };
@@ -1851,7 +1871,7 @@ impl Store {
                 params![coordinate(batch.head.dot), batch.head.digest, wire::encode(&batch.log.value()), raw])?;
             let clock = load_clock(tx)?.advance(Some(batch.log.clock), relay_millis, scope.device)?;
             save_clock(tx, clock)?;
-            storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?, Some(scope.device))?, false)?;
+            storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?)?, false)?;
             repair_local(tx, &state)?;
             let workspace = installed_workspace(tx, &local, &state, storage::load(tx)?)?;
             separate_visits_after_move(tx, &local, &workspace)?;
@@ -2115,7 +2135,7 @@ fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) ->
         }
     }
     bind_profiles(tx, staged, &mut local, &excluded)?;
-    ops.extend(state.materialization(&local, &local, &excluded, None)?);
+    ops.extend(state.materialization(&local, &local, &excluded)?);
     storage::write_ops(tx, &ops, false)?;
     tx.execute_batch(
         "DELETE FROM sync_outbox; DELETE FROM sync_selected;
@@ -2137,7 +2157,7 @@ fn restore_selected(
     platform: &dyn PinStorage,
     relay_millis: u64,
 ) -> Result<Workspace> {
-    let entries = state.winners();
+    let deleted = deleted_items(state);
     let mut selected = BTreeMap::<String, SelectedPage>::new();
     for (window, record) in &before.windows {
         let Some(item) = record.selected.as_ref().and_then(|id| before.items.get(id)) else {
@@ -2156,10 +2176,7 @@ fn restore_selected(
             }
             _ => continue,
         };
-        if entries
-            .get(&Key::v1("item", &item.id))
-            .is_some_and(|e| e.operation.verb == Verb::Delete)
-        {
+        if deleted.contains(&item.id) {
             selected
                 .entry(item.id.clone())
                 .or_insert_with(|| SelectedPage {

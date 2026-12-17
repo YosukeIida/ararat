@@ -92,7 +92,6 @@ pub(super) fn rebase_intents(
             rebase.current(key),
             &rebase.refs.retired,
             now,
-            records::ArchiveSource::Pending,
         )?);
     }
     storage::write_ops(tx, &ops, false)
@@ -170,6 +169,7 @@ fn repair_from(tx: &Transaction<'_>, local: &Workspace, state: &State) -> Result
         item.membership.previous_parent = shown.membership.previous_parent.clone();
         if shown.membership.parent.is_none() && shared.state == ItemState::Live {
             item.lifecycle = shown.lifecycle;
+            item.lifecycle_changed_at = shown.lifecycle_changed_at;
             item.archive = shown.archive.clone();
         }
         changed.insert(id.clone());
@@ -219,7 +219,7 @@ pub(super) fn shared_view(local: &Workspace, state: &State) -> Result<Workspace>
     let mut view = local.clone();
     view.spaces.clear();
     view.items.clear();
-    for op in state.materialization(local, local, &BTreeSet::new(), None)? {
+    for op in state.materialization(local, local, &BTreeSet::new())? {
         view.apply(&op);
     }
     view.repair_tree();
@@ -302,6 +302,8 @@ impl<'a> Rebase<'a> {
             body.membership.previous_parent = shown.previous_parent.clone();
             if shown.parent.is_none() {
                 body.state = ItemState::Archived;
+                body.archived_at
+                    .get_or_insert(self.view.items[id].lifecycle_changed_at);
             }
             visible.insert(Key::v1("item", id), serde_json::to_vec(&body)?);
         }
@@ -336,7 +338,6 @@ impl<'a> Rebase<'a> {
             edit.after.as_deref(),
             &self.refs.retired,
             self.now,
-            records::ArchiveSource::Pending,
         )? {
             self.view.apply(&op);
         }
@@ -349,6 +350,7 @@ impl<'a> Rebase<'a> {
                 && !matches!(shown.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
             {
                 item.lifecycle = shown.lifecycle;
+                item.lifecycle_changed_at = shown.lifecycle_changed_at;
                 item.archive = shown.archive;
             }
         } else if after.is_some() {
@@ -691,6 +693,7 @@ impl<'a> Rebase<'a> {
             if item.state == ItemState::Live {
                 item.state = former.state;
                 item.source_today = former.source_today;
+                item.archived_at = former.archived_at;
             }
             sent = Some(serde_json::to_vec(&item)?);
         }
@@ -782,6 +785,8 @@ impl<'a> Rebase<'a> {
                         self.parked.insert(Key::v1("item", &id), wanted.clone());
                     }
                     body.state = ItemState::Archived;
+                    body.archived_at
+                        .get_or_insert(self.view.items[&step].lifecycle_changed_at);
                 }
                 if body == self.refs.items[&step] {
                     continue;

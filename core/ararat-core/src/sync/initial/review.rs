@@ -736,7 +736,14 @@ impl Preview {
         let oversized: Vec<_> = self
             .too_large
             .iter()
-            .map(|key| local.oversized(key))
+            .map(|key| {
+                if key.kind == "space" && self.rebound.contains(key) {
+                    json!({"key":key,"name":shared.label(key),"allowed":false,
+                        "advice":"This profile change is too large to send. Choose the shared profile to continue."})
+                } else {
+                    local.oversized(key)
+                }
+            })
             .collect();
         Ok(
             json!({"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),

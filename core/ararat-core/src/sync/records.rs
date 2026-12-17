@@ -65,6 +65,7 @@ pub struct ItemBody {
     pub membership: Membership,
     pub state: ItemState,
     pub source_today: Option<String>,
+    pub archived_at: Option<u64>,
 }
 
 impl ItemBody {
@@ -234,6 +235,7 @@ pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
             if !order(&m.order)
                 || (value.state == ItemState::Live
                     && (m.parent.is_none() || value.source_today.is_some()))
+                || (value.state == ItemState::Archived) != value.archived_at.is_some()
                 || value.source_today.as_ref().is_some_and(String::is_empty)
                 || m.parent
                     .as_deref()
@@ -365,6 +367,7 @@ fn project_item(item: Item, workspace: &Workspace) -> Option<ItemBody> {
         title: item.title,
         kind,
         membership,
+        archived_at: (state == ItemState::Archived).then_some(item.lifecycle_changed_at),
         state,
         source_today,
     })
@@ -610,6 +613,7 @@ impl Edit {
             } else {
                 &shared
             };
+            result["archived_at"] = archived["archived_at"].clone();
             result["source_today"] = archived["source_today"].clone();
             result["state"] = "archived".into();
         }
@@ -637,11 +641,6 @@ fn local_target(workspace: &Workspace, target: Target) -> Option<Destination> {
     })
 }
 
-pub(super) enum ArchiveSource {
-    Pending,
-    Confirmed,
-    Remote,
-}
 
 pub(super) fn materialize(
     before: &Workspace,
@@ -649,7 +648,6 @@ pub(super) fn materialize(
     key: &Key,
     body: Body,
     changed: u64,
-    source: ArchiveSource,
 ) -> Result<Vec<Op>> {
     let id = &key.id;
     let record = match body {
@@ -667,7 +665,6 @@ pub(super) fn materialize(
                 },
             };
             let archive = (body.state == ItemState::Archived).then(|| ArchiveInfo {
-                local_changed_at: None,
                 profile: local_profile(workspace, &body.profile).unwrap_or_default(),
                 source: "tabs".into(),
                 group: None,
@@ -684,34 +681,16 @@ pub(super) fn materialize(
             } else {
                 Lifecycle::Unloaded
             };
-            let mut item = Item {
+            let item = Item {
                 id: id.clone(),
                 profile_id: Some(profile_id),
                 kind,
                 title: body.title,
                 membership: body.membership,
                 lifecycle,
-                lifecycle_changed_at: changed,
+                lifecycle_changed_at: body.archived_at.unwrap_or(changed),
                 archive,
             };
-            if let Some(info) = &mut item.archive
-                && let Some(local) = workspace.items.get(id)
-                && let Some(previous) = &local.archive
-            {
-                match source {
-                    ArchiveSource::Remote => {}
-                    ArchiveSource::Confirmed => {
-                        info.local_changed_at = Some(previous.local_changed_at.unwrap_or(local.lifecycle_changed_at));
-                    }
-                    ArchiveSource::Pending => {
-                        info.local_changed_at = previous.local_changed_at;
-                        item.lifecycle_changed_at = local.lifecycle_changed_at;
-                        if &item != local {
-                            item.lifecycle_changed_at = changed;
-                        }
-                    }
-                }
-            }
             Record::Item(item)
         }
         Body::Space(body) => {
@@ -812,7 +791,6 @@ pub(super) fn reflect(
     raw: Option<&[u8]>,
     retired: &BTreeSet<String>,
     changed: u64,
-    source: ArchiveSource,
 ) -> Result<Vec<Op>> {
     let Some(raw) = raw else {
         return Ok(deletion(workspace, key).into_iter().collect());
@@ -828,7 +806,7 @@ pub(super) fn reflect(
     if hidden {
         Ok(deletion(workspace, key).into_iter().collect())
     } else {
-        materialize(before, workspace, key, body, changed, source)
+        materialize(before, workspace, key, body, changed)
     }
 }
 

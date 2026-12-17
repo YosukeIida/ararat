@@ -173,8 +173,6 @@ pub enum Lifecycle {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchiveInfo {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_changed_at: Option<u64>,
     pub profile: Profile,
     pub source: String,
     pub group: Option<Id>,

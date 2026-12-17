@@ -287,6 +287,7 @@ fn stable(key: &Key, raw: &[u8], local: Option<&Workspace>) -> Result<Value> {
             return Err(invalid("Invalid shared item"));
         };
         body.membership.hlc = Default::default();
+        body.archived_at = body.archived_at.map(|_| 0);
         if let ItemBodyKind::Tab { url, saved_title } = &mut body.kind {
             *saved_title = None;
             if local.is_some_and(|w| w.is_in_today(&key.id)) {
@@ -341,7 +342,10 @@ pub(super) fn preview_with_mapping(
         return Err(invalid("Private workspaces cannot contribute to sync"));
     }
     let shown = remote_records(remote);
-    let remote_items = items(&shown)?;
+    let remote_refs = super::merge::References::new(
+        &shown.iter().map(|(k, v)| (k, v.as_slice())).collect(),
+    )?;
+    let remote_items = &remote_refs.items;
     let prior = previous.map(|p| &p.mapping);
     let mut source = match previous {
         Some(p) => p.source.iter().cloned().collect(),
@@ -360,20 +364,13 @@ pub(super) fn preview_with_mapping(
     let original = source.clone();
     let mut detached = source.clone();
     let remote_spaces = spaces(&shown)?;
-    let remote_owners = owners(&remote_spaces, &remote_items);
-    let stranded = |id: &str| remote_items.contains_key(id) && !remote_owners.contains_key(id);
-    adjust_archive(local, &mut detached, &Projection::new(), &BTreeSet::new(), stranded)?;
+    let remote_owners = owners(&remote_spaces, remote_items);
+    adjust_archive(local, &mut detached, &Projection::new(), &BTreeSet::new())?;
     for (key, raw) in &mut source {
         if key.kind != "item" || *raw == detached[key] {
             continue;
         }
         let item: ItemBody = serde_json::from_slice(raw)?;
-        if matches!(item.kind, ItemBodyKind::Split { .. })
-            && stranded(&key.id)
-            && item.membership.parent.as_deref().is_some_and(stranded)
-        {
-            continue;
-        }
         let profile = choices.profiles.get(&item.profile).unwrap_or(&item.profile);
         if !remote_items.get(&key.id).is_some_and(|old| {
             old.profile == *profile && old.same_placement(&item)
@@ -646,7 +643,7 @@ pub(super) fn preview_with_mapping(
         let compatible = remote_items.get(id).is_some_and(|peer| {
             std::mem::discriminant(&peer.kind) == std::mem::discriminant(&item.kind)
                 && item.state == peer.state
-                && inherited_archive(item, &local_items) == inherited_archive(peer, &remote_items)
+                && inherited_archive(item, &local_items) == inherited_archive(peer, remote_items)
                 && mapping.record_profile(&key, &item.profile)
                     == remote_mapping.record_profile(&key, &peer.profile)
                 && local_owners.get(id).map(|space| mapping.id(space))
@@ -703,12 +700,16 @@ pub(super) fn preview_with_mapping(
             body
         };
         let (key_after, mut body) = mapping.record(key, body)?;
-        if new_item || key.kind == "item" && !extra_panes.is_empty() {
+        if key.kind == "item"
+            && (new_item || !extra_panes.is_empty()
+                || !remote_items.contains_key(&key.id) && local.is_archived(&key.id))
+        {
             let mut item: ItemBody = serde_json::from_slice(&body)?;
             if let Some(split) = extra_panes.get(&key.id) {
                 let placement = &split.membership;
                 if split.state == records::ItemState::Archived {
                     item.state = records::ItemState::Archived;
+                    item.archived_at = split.archived_at;
                 }
                 item.membership = placement.clone();
                 item.membership.parent = mapping.option(placement.parent.clone());
@@ -720,14 +721,15 @@ pub(super) fn preview_with_mapping(
                     }
                 }
             }
-            if new_item
-                && matches!(item.kind, ItemBodyKind::Tab { .. })
-                && item.membership.parent.as_ref().is_some_and(|id| local_items.contains_key(id) && stranded(id))
-                && local.space_of(&key.id).is_none()
+            if !remote_items.contains_key(&key_after.id)
+                && let Some(parent) = item.membership.parent.as_ref()
+                && let Some(row) = remote_items.get(parent)
+                && !remote_refs.placement(parent, row)
                 && local.is_archived(&key.id)
             {
-                item.state = records::ItemState::Archived;
                 item.membership.previous_parent = item.membership.parent.take();
+                item.state = records::ItemState::Archived;
+                item.archived_at.get_or_insert(local.items[&key.id].lifecycle_changed_at);
             }
             body = serde_json::to_vec(&item)?;
         }
@@ -760,11 +762,16 @@ pub(super) fn preview_with_mapping(
             let mut left: Value = serde_json::from_slice(&value)?;
             let right: Value = serde_json::from_slice(remote_raw)?;
             if key.kind == "item" {
-                let lost = left["state"] == "archived"
-                    && stranded(&key.id)
-                    && left["membership"]["parent"].as_str().is_some_and(stranded);
-                if lost || left["state"] != right["state"] {
-                    for field in ["state", "membership", "source_today"] {
+                if left["state"] == "archived"
+                    && !remote_owners.contains_key(&key.id)
+                    && left["membership"]["parent"].as_str().is_some_and(|id| {
+                        remote_items.contains_key(id) && !remote_owners.contains_key(id)
+                    })
+                {
+                    left["membership"] = right["membership"].clone();
+                }
+                if left["state"] != right["state"] {
+                    for field in ["state", "membership", "source_today", "archived_at"] {
                         left[field] = right[field].clone();
                     }
                 }
@@ -1168,6 +1175,13 @@ fn merge_value(
     resolutions: &BTreeMap<(Key, &str), Choice>,
     conflicts: &mut Vec<Conflict>,
 ) -> Result<Value> {
+    if key.kind == "item" && field == "archived_at" {
+        return Ok(if local.as_u64() > remote.as_u64() {
+            local
+        } else {
+            remote
+        });
+    }
     if local == remote {
         return Ok(remote);
     }
@@ -1344,7 +1358,7 @@ fn dependents(records: &Projection, roots: &BTreeSet<Key>) -> Result<BTreeSet<Ke
 pub(super) fn project_archive(local: &Workspace, prior: Option<&Projection>, shared_roots: &BTreeSet<String>) -> Result<Projection> {
     let mut source = records::project(local)?;
     if let Some(prior) = prior {
-        adjust_archive(local, &mut source, prior, shared_roots, |_| false)?;
+        adjust_archive(local, &mut source, prior, shared_roots)?;
     }
     Ok(source)
 }
@@ -1354,7 +1368,6 @@ fn adjust_archive(
     source: &mut Projection,
     prior: &Projection,
     shared_roots: &BTreeSet<String>,
-    stranded: impl Fn(&str) -> bool,
 ) -> Result<()> {
     for item in local.items.values() {
         let Some(owner) = item.profile_id else { continue };
@@ -1369,11 +1382,18 @@ fn adjust_archive(
         let Some(raw) = source.get_mut(&key) else { continue };
         let Some(Body::Item(mut body)) = records::parse(&key, raw)? else { continue };
         let space = local.fallback_today(item, item.profile_id, None, body.source_today.as_deref());
-        let parent = item.membership.parent.as_ref().and_then(|id| local.items.get(id));
-        if space.is_some() && parent.is_some_and(|row| match row.kind {
-            ItemKind::Container => shared_roots.contains(&row.id),
-            ItemKind::Folder if matches!(item.kind, ItemKind::Split { .. }) => !stranded(&row.id),
-            _ => true,
+        let parent = item
+            .membership
+            .parent
+            .as_ref()
+            .and_then(|id| local.items.get(id));
+        if parent.is_some_and(|row| {
+            row.profile_id == item.profile_id
+                && match row.kind {
+                    ItemKind::Container => shared_roots.contains(&row.id),
+                    ItemKind::Folder | ItemKind::Split { .. } => true,
+                    ItemKind::Tab { .. } => false,
+                }
         }) {
             continue;
         }
@@ -1387,6 +1407,7 @@ fn adjust_archive(
             body.membership.previous_parent = Some(old);
         }
         body.state = records::ItemState::Archived;
+        body.archived_at = Some(item.lifecycle_changed_at);
         body.membership.parent = space.and_then(|space| match item.kind {
             ItemKind::Folder => Some(space.pinned.clone()),
             ItemKind::Split { .. } => Some(space.today.clone()),
@@ -1510,6 +1531,10 @@ fn prepare_batches(
             }
         }
         if !padding_fits(group_size, group_count) {
+            if let Some(space) = group.iter().find_map(|op| rebinds.get(&op.key)) {
+                oversized.insert(Key::v1("space", space));
+                continue;
+            }
             oversized.extend(
                 group
                     .into_iter()
