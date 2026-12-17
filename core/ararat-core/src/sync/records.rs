@@ -763,6 +763,31 @@ pub(super) fn materialize(
     Ok(vec![Op::Put(record)])
 }
 
+pub(super) fn reflect(
+    workspace: &Workspace,
+    key: &Key,
+    raw: Option<&[u8]>,
+    retired: &BTreeSet<String>,
+    changed: u64,
+) -> Result<Vec<Op>> {
+    let Some(raw) = raw else {
+        return Ok(deletion(workspace, key).into_iter().collect());
+    };
+    let Some(body) = parse(key, raw)? else {
+        return Ok(Vec::new());
+    };
+    let hidden = match &body {
+        Body::Space(space) => retired.contains(&space.profile),
+        Body::ProfileName(_) => retired.contains(&key.id),
+        _ => false,
+    };
+    if hidden {
+        Ok(deletion(workspace, key).into_iter().collect())
+    } else {
+        materialize(workspace, key, body, changed)
+    }
+}
+
 pub(super) fn deletion(workspace: &Workspace, key: &Key) -> Option<Op> {
     let id = key.id.clone();
     Some(match key.kind.as_str() {

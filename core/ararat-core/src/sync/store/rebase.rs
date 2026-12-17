@@ -1,0 +1,551 @@
+use super::*;
+use crate::{model::Hlc, sync::merge::References};
+
+struct Rebase<'a> {
+    local: &'a Workspace,
+    now: u64,
+    settled: BTreeMap<Key, Option<Vec<u8>>>,
+    refs: References,
+    view: Workspace,
+    moves: u32,
+    opaque: BTreeSet<Key>,
+    held: BTreeMap<Key, Edit>,
+    parked: BTreeMap<Key, Vec<u8>>,
+}
+
+pub(super) fn rebase_intents(
+    tx: &Transaction<'_>,
+    local: &Workspace,
+    state: &State,
+    now: u64,
+) -> Result<()> {
+    let mut query =
+        tx.prepare_cached("SELECT ordinal, intent, status FROM sync_outbox ORDER BY ordinal")?;
+    let rows: Vec<(i64, Vec<u8>, String)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut rebase = Rebase::new(local, state, now)?;
+    let mut touched = BTreeSet::new();
+    for (ordinal, raw, status) in rows {
+        let original: Vec<Edit> = serde_json::from_slice(&raw)?;
+        if matches!(status.as_str(), "sealed" | "accepted" | "uncertain") {
+            rebase.settle(original)?;
+            continue;
+        }
+        touched.extend(original.iter().map(|edit| edit.key.clone()));
+        let edits = rebase.row(original)?;
+        touched.extend(edits.iter().map(|edit| edit.key.clone()));
+        if edits.is_empty() {
+            tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
+        } else {
+            tx.execute(
+                "UPDATE sync_outbox SET intent = ?1, status = 'queued' WHERE ordinal = ?2",
+                params![serde_json::to_vec(&edits)?, ordinal],
+            )?;
+        }
+        rebase
+            .settled
+            .extend(edits.into_iter().map(|edit| (edit.key, edit.after)));
+    }
+    let held: Vec<_> = rebase
+        .held
+        .values()
+        .filter(|edit| changes_something(edit))
+        .collect();
+    if !held.is_empty() {
+        tx.execute(
+            "INSERT INTO sync_outbox (intent, status) VALUES (?1, 'blocked')",
+            [serde_json::to_vec(&held)?],
+        )?;
+    }
+    let mut ops = Vec::new();
+    for key in &touched {
+        ops.extend(records::reflect(
+            local,
+            key,
+            rebase.current(key),
+            &rebase.refs.retired,
+            now,
+        )?);
+    }
+    storage::write_ops(tx, &ops, false)
+}
+
+fn changes_something(edit: &Edit) -> bool {
+    edit.before != edit.after || edit.stamp.is_some()
+}
+
+fn moves(edit: &Edit) -> Result<bool> {
+    let before = item_body(&edit.key, edit.before.as_deref())?;
+    let after = item_body(&edit.key, edit.after.as_deref())?;
+    Ok(match (before, after) {
+        (Some(before), Some(after)) => !before.same_placement(&after),
+        (before, after) => before.is_some() != after.is_some(),
+    })
+}
+
+fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>> {
+    Ok(
+        match raw
+            .map(|raw| records::parse(key, raw))
+            .transpose()?
+            .flatten()
+        {
+            Some(Body::Item(item)) => Some(item),
+            _ => None,
+        },
+    )
+}
+
+impl<'a> Rebase<'a> {
+    fn new(local: &'a Workspace, state: &State, now: u64) -> Result<Self> {
+        let settled: BTreeMap<_, _> = state
+            .winners()
+            .into_iter()
+            .map(|(key, entry)| (key, entry.operation.body))
+            .collect();
+        let mut refs = References::default();
+        for (key, raw) in &settled {
+            refs.set(key, raw.as_deref())?;
+        }
+        let mut view = local.clone();
+        view.spaces.clear();
+        view.items.clear();
+        for op in state.materialization(local, &BTreeSet::new())? {
+            view.apply(&op);
+        }
+        view.repair_tree();
+        Ok(Self {
+            local,
+            now,
+            settled,
+            refs,
+            view,
+            moves: 0,
+            opaque: state.opaque_keys(),
+            held: BTreeMap::new(),
+            parked: BTreeMap::new(),
+        })
+    }
+
+    fn shared(&self, key: &Key) -> Option<&[u8]> {
+        self.settled.get(key).and_then(Option::as_deref)
+    }
+
+    fn current(&self, key: &Key) -> Option<&[u8]> {
+        self.held
+            .get(key)
+            .map_or_else(|| self.shared(key), |edit| edit.after.as_deref())
+    }
+
+    fn settle(&mut self, edits: Vec<Edit>) -> Result<()> {
+        for edit in edits {
+            self.refs.set(&edit.key, edit.after.as_deref())?;
+            self.show(&edit)?;
+            self.settled.insert(edit.key, edit.after);
+        }
+        Ok(())
+    }
+
+    fn show(&mut self, edit: &Edit) -> Result<()> {
+        for op in records::reflect(
+            &self.view,
+            &edit.key,
+            edit.after.as_deref(),
+            &self.refs.retired,
+            self.now,
+        )? {
+            self.view.apply(&op);
+        }
+        if let Some(after) = item_body(&edit.key, edit.after.as_deref())?
+            && item_body(&edit.key, self.shared(&edit.key))?
+                .is_none_or(|before| !before.same_placement(&after))
+            && let Some(item) = self.view.items.get_mut(&edit.key.id)
+        {
+            self.moves += 1;
+            item.membership.hlc = Hlc {
+                millis: u64::MAX,
+                counter: self.moves,
+                node: String::new(),
+            };
+        }
+        Ok(())
+    }
+
+    fn row(&mut self, original: Vec<Edit>) -> Result<Vec<Edit>> {
+        let mut edits = Vec::new();
+        let makes_space = original.iter().any(|edit| edit.key.kind == "space");
+        for edit in original {
+            let parked = self.parked.remove(&edit.key);
+            let current = parked.as_deref().or_else(|| self.current(&edit.key));
+            if records::entity(&edit.key.kind)
+                && edit.before.is_some()
+                && edit.after.is_some()
+                && current.is_none()
+            {
+                continue;
+            }
+            let mut after = edit.reapply(current)?;
+            if let (Some(mut item), Some(former)) = (
+                item_body(&edit.key, after.as_deref())?,
+                item_body(&edit.key, current)?,
+            ) && item.same_placement(&former)
+            {
+                item.membership.hlc = former.membership.hlc;
+                after = Some(serde_json::to_vec(&item)?);
+            }
+            let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
+            let mut rebased = Edit::between(edit.key, shared, after)?;
+            rebased.stamp = edit.stamp;
+            self.held.remove(&rebased.key);
+            if self.opaque.contains(&rebased.key) {
+                self.held.insert(rebased.key.clone(), rebased);
+            } else {
+                self.refs.set(&rebased.key, rebased.after.as_deref())?;
+                edits.push(rebased);
+            }
+        }
+        if makes_space {
+            for (key, wanted) in std::mem::take(&mut self.parked) {
+                self.refs.set(&key, Some(&wanted))?;
+                let shared = self.shared(&key).map(<[u8]>::to_vec);
+                edits.push(Edit::between(key, shared, Some(wanted))?);
+            }
+        }
+        self.hold_dependents(&mut edits)?;
+        self.drop_orphans(&mut edits)?;
+        self.place(&mut edits)?;
+        edits.retain(changes_something);
+        Ok(edits)
+    }
+
+    fn hold_dependents(&mut self, edits: &mut Vec<Edit>) -> Result<()> {
+        while !self.held.is_empty() {
+            let mut waiting = BTreeSet::new();
+            for edit in self.held.values() {
+                waiting.insert((edit.key.kind.clone(), edit.key.id.clone()));
+                if let Some(raw) = edit.after.as_deref()
+                    && let Some(Body::Space(space)) = records::parse(&edit.key, raw)?
+                {
+                    for root in [space.pinned, space.today, space.favorites] {
+                        waiting.insert(("item".into(), root));
+                    }
+                }
+            }
+            let waits = |kind: &str, id: &str| waiting.contains(&(kind.into(), id.into()));
+            let mut dependent = None;
+            for (index, edit) in edits.iter().enumerate() {
+                let Some(raw) = edit.after.as_deref() else {
+                    continue;
+                };
+                let body = records::parse(&edit.key, raw)?;
+                let owner = match &body {
+                    Some(Body::Space(space)) => Some(&space.profile),
+                    Some(Body::Item(item)) => Some(&item.profile),
+                    Some(Body::RoutingRule(rule)) => Some(&rule.profile),
+                    _ => None,
+                };
+                let parent = match &body {
+                    Some(Body::Item(item)) => item.membership.parent.as_ref(),
+                    Some(Body::LastSelected(_)) => Some(&edit.key.id),
+                    _ => None,
+                };
+                if owner.is_some_and(|id| {
+                    !self.refs.profiles.contains(id)
+                        && !self.refs.retired.contains(id)
+                        && waits("profile_name", id)
+                }) || parent.is_some_and(|id| !self.refs.has_parent(id) && waits("item", id))
+                {
+                    dependent = Some(index);
+                    break;
+                }
+            }
+            let Some(index) = dependent else { break };
+            let edit = edits.remove(index);
+            let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
+            self.refs.set(&edit.key, shared.as_deref())?;
+            self.held.insert(edit.key.clone(), edit);
+        }
+        Ok(())
+    }
+
+    fn drop_orphans(&mut self, edits: &mut Vec<Edit>) -> Result<()> {
+        let mut kept = Vec::new();
+        for mut edit in std::mem::take(edits) {
+            let body = edit
+                .after
+                .as_deref()
+                .map(|raw| records::parse(&edit.key, raw))
+                .transpose()?
+                .flatten();
+            let orphan = match body {
+                Some(Body::Space(space)) => self.refs.retired.contains(&space.profile),
+                Some(Body::LastSelected(_)) => !self.refs.items.contains_key(&edit.key.id),
+                Some(Body::RoutingRule(rule)) if self.refs.retired.contains(&rule.profile) => true,
+                Some(Body::RoutingRule(mut rule))
+                    if !self.refs.target(&rule.destination, Some(&rule.profile)) =>
+                {
+                    rule.destination = records::Target::MostRecent;
+                    edit.after = Some(serde_json::to_vec(&rule)?);
+                    false
+                }
+                _ => false,
+            };
+            if orphan {
+                let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
+                self.refs.set(&edit.key, shared.as_deref())?;
+            } else {
+                kept.push(edit);
+            }
+        }
+        *edits = kept;
+        Ok(())
+    }
+
+    fn place(&mut self, edits: &mut Vec<Edit>) -> Result<()> {
+        let mut archived = BTreeSet::new();
+        for edit in edits.iter() {
+            if let Some(item) = item_body(&edit.key, edit.after.as_deref())?
+                && let Some(parent) = item.membership.parent
+                && self.view.is_archived(&parent)
+            {
+                archived.insert(parent);
+            }
+        }
+        loop {
+            let mut shown: BTreeMap<_, _> = edits
+                .iter()
+                .filter(|edit| !self.opaque.is_empty() && edit.key.kind == "item")
+                .map(|edit| &edit.key.id)
+                .map(|id| (id.clone(), self.view.items.get(id).cloned()))
+                .collect();
+            for edit in edits.iter() {
+                self.show(edit)?;
+            }
+            let waiting = self.repair_places(edits, &archived, &mut shown)?;
+            if waiting.is_empty() {
+                return Ok(());
+            }
+            for (id, item) in shown {
+                if let Some(item) = item {
+                    self.view.items.insert(id, item);
+                } else {
+                    self.view.items.remove(&id);
+                }
+            }
+            for index in waiting {
+                self.hold_placement(&mut edits[index])?;
+            }
+            self.hold_dependents(edits)?;
+            self.drop_orphans(edits)?;
+        }
+    }
+
+    fn hold_placement(&mut self, edit: &mut Edit) -> Result<()> {
+        let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
+        let wanted = edit.after.take();
+        let mut sent = shared.clone();
+        if let Some(mut item) = item_body(&edit.key, wanted.as_deref())?
+            && let Some(former) = item_body(&edit.key, shared.as_deref())?
+        {
+            item.profile = former.profile;
+            item.membership = former.membership;
+            if item.state == ItemState::Live {
+                item.state = former.state;
+                item.source_today = former.source_today;
+            }
+            sent = Some(serde_json::to_vec(&item)?);
+        }
+        self.refs.set(&edit.key, sent.as_deref())?;
+        let held = Edit::between(edit.key.clone(), sent.clone(), wanted)?;
+        self.held.insert(edit.key.clone(), held);
+        *edit = Edit::between(edit.key.clone(), shared, sent)?;
+        Ok(())
+    }
+
+    fn repair_places(
+        &mut self,
+        edits: &mut Vec<Edit>,
+        archived: &BTreeSet<String>,
+        shown: &mut BTreeMap<String, Option<Item>>,
+    ) -> Result<BTreeSet<usize>> {
+        let mut waiting = BTreeSet::new();
+        let mut parents_first: Vec<_> = (0..edits.len()).collect();
+        parents_first
+            .sort_by_cached_key(|index| self.view.ancestors(&edits[*index].key.id).count());
+        for index in parents_first {
+            let edit = &edits[index];
+            let Some(item) = item_body(&edit.key, edit.after.as_deref())? else {
+                continue;
+            };
+            let id = edit.key.id.clone();
+            let former = item_body(&edit.key, edit.before.as_deref())?;
+            let newly_archived = former.is_none()
+                && item.state == ItemState::Live
+                && !self.local.is_archived(&id)
+                && item
+                    .membership
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| archived.contains(parent));
+            if !newly_archived
+                && self
+                    .refs
+                    .accepts(&id, &Body::Item(item), former.map(Body::Item).as_ref())
+            {
+                continue;
+            }
+            if !self.opaque.is_empty() {
+                for item in self.view.ancestors(&id) {
+                    shown
+                        .entry(item.id.clone())
+                        .or_insert_with(|| Some(item.clone()));
+                }
+            }
+            let placed = self.view.place_visibly(&id);
+            let mut path = vec![id.clone()];
+            path.extend(
+                self.view
+                    .ancestors(&id)
+                    .skip(1)
+                    .filter(|_| placed)
+                    .filter(|item| !matches!(item.kind, ItemKind::Container))
+                    .map(|item| item.id.clone()),
+            );
+            if let Some(newer) = path.iter().position(|step| {
+                self.opaque.contains(&Key::v1("item", step))
+                    && self.visible_body(step) != self.refs.items[step]
+            }) {
+                let mut mover = index;
+                for step in &path[..newer] {
+                    let key = Key::v1("item", step);
+                    if let Some(index) = edits.iter().position(|edit| edit.key == key)
+                        && moves(&edits[index])?
+                    {
+                        mover = index;
+                    }
+                }
+                waiting.insert(mover);
+                continue;
+            }
+            for step in path {
+                let mut body = self.visible_body(&step);
+                if step == id && !placed {
+                    if let Some(wanted) = &edits[index].after {
+                        self.parked.insert(Key::v1("item", &id), wanted.clone());
+                    }
+                    body.state = ItemState::Archived;
+                }
+                if body == self.refs.items[&step] {
+                    continue;
+                }
+                let key = Key::v1("item", &step);
+                let raw = serde_json::to_vec(&body)?;
+                self.refs.set(&key, Some(&raw))?;
+                if let Some(edit) = edits.iter_mut().find(|edit| edit.key == key) {
+                    edit.after = Some(raw);
+                } else {
+                    let shared = self.shared(&key).map(<[u8]>::to_vec);
+                    edits.push(Edit::between(key, shared, Some(raw))?);
+                }
+            }
+        }
+        Ok(waiting)
+    }
+
+    fn visible_body(&self, id: &str) -> records::ItemBody {
+        let mut body = self.refs.items[id].clone();
+        let shown = &self.view.items[id].membership;
+        body.membership.parent = shown.parent.clone();
+        body.membership.previous_parent = shown.previous_parent.clone();
+        body.membership.order = shown.order.clone();
+        body
+    }
+}
+
+impl Workspace {
+    fn place_visibly(&mut self, id: &str) -> bool {
+        loop {
+            let item = &self.items[id];
+            let parent = item.membership.parent.as_deref();
+            let gone = parent.is_none_or(|id| !self.items.contains_key(id) || self.is_archived(id));
+            let (at, cycle) = if gone {
+                (id.to_owned(), false)
+            } else {
+                let mut path: Vec<&Item> = Vec::new();
+                let mut cycle = None;
+                for item in self.ancestors(id) {
+                    if matches!(item.kind, ItemKind::Container) {
+                        break;
+                    }
+                    path.push(item);
+                    let parent = item.membership.parent.as_deref();
+                    cycle = path.iter().position(|seen| parent == Some(&seen.id));
+                    if cycle.is_some() {
+                        break;
+                    }
+                }
+                let broken = if let Some(start) = cycle {
+                    path[start..]
+                        .iter()
+                        .min_by(|a, b| (&a.membership.hlc, &a.id).cmp(&(&b.membership.hlc, &b.id)))
+                } else {
+                    path.iter().rev().find(|item| !self.fits(item))
+                };
+                let Some(broken) = broken else { return true };
+                (broken.id.clone(), cycle.is_some())
+            };
+            let item = &self.items[&at];
+            let previous = item.membership.previous_parent.as_deref();
+            let source = item
+                .archive
+                .as_ref()
+                .and_then(|archive| archive.source_today.as_deref())
+                .or_else(|| {
+                    previous
+                        .and_then(|id| self.space_of(id))
+                        .map(|space| space.today.as_str())
+                })
+                .or_else(|| self.space_of(&at).map(|space| space.today.as_str()));
+            let profile = self.placement_profile(item);
+            let target = previous
+                .filter(|parent| {
+                    cycle
+                        && self
+                            .destination_space(
+                                item,
+                                parent,
+                                item.profile_id,
+                                profile.as_ref(),
+                                true,
+                            )
+                            .is_some()
+                })
+                .or_else(|| {
+                    self.fallback_today(item, item.profile_id, profile.as_ref(), source)
+                        .map(|space| space.today.as_str())
+                })
+                .map(str::to_owned);
+            let placed = target.is_some();
+            let moved = if placed { at.as_str() } else { id };
+            let membership = &mut self.items.get_mut(moved).unwrap().membership;
+            if let Some(parent) = std::mem::replace(&mut membership.parent, target) {
+                membership.previous_parent = Some(parent);
+            }
+            if !placed {
+                return false;
+            }
+        }
+    }
+
+    fn fits(&self, item: &Item) -> bool {
+        let profile = self.placement_profile(item);
+        item.membership.parent.as_deref().is_some_and(|parent| {
+            self.destination_space(item, parent, item.profile_id, profile.as_ref(), false)
+                .is_some()
+        })
+    }
+}
