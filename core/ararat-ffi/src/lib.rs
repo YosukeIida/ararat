@@ -2878,6 +2878,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn thumbnail_selection_reuses_the_tree_and_receive_drops_deleted_items() {
+        use ararat_core::model::{CHILDREN_BY_PARENT_SCANS, CHILDREN_SCANS};
+        let path = std::env::temp_dir().join(format!("ararat-thumbnails-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.to_string_lossy().into_owned()).unwrap();
+        store.create_space("one".into(), "Work".into(), "work".into()).unwrap();
+        let tabs: Vec<_> = (0..9).map(|i| store.create_tab("one".into(), format!("https://{i}.example")).unwrap().selected_id.unwrap()).collect();
+        let eligible = || store.switcher_thumbnail_spaces("one".into()).into_iter().find(|s| s.id == "work").unwrap().items;
+        assert_eq!(eligible().len(), 6);
+        for id in &tabs {
+            store.select_item("one".into(), id.clone()).unwrap();
+            CHILDREN_SCANS.set(0);
+            CHILDREN_BY_PARENT_SCANS.set(0);
+            let items = eligible();
+            assert_eq!((CHILDREN_SCANS.get(), CHILDREN_BY_PARENT_SCANS.get()), (0, 0));
+            assert_eq!(items.last(), Some(id));
+            assert_eq!(items.len(), 6);
+            assert_eq!(items[..5], store.recent_tabs("one".into(), None).iter().map(|row| match &row.target { SuggestionTarget::Tab { id, .. } => id.clone(), _ => unreachable!() }).collect::<Vec<_>>());
+        }
+        let mut local = store.workspace.lock().unwrap();
+        let mut received = local.clone();
+        received.archive_item(&tabs[8]).unwrap();
+        received.delete_archive_item(&tabs[8]).unwrap();
+        store.install_received(&mut local, received);
+        drop(local);
+        assert!(!eligible().contains(&tabs[8]));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn private_transactions_validate_before_epoch_and_live_closes_remove_rows() {
         let store = WorkspaceStore::open_private(Profile::Default);
         let tab = |live: &str| LiveTab { off_the_record: true, profile: Profile::Default, live_id: live.into(), item: None, opener: None, navigated: true, url: Some(format!("https://{live}.example/")), title: None };
