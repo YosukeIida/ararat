@@ -841,3 +841,6 @@ pub(super) fn deletion(workspace: &Workspace, key: &Key) -> Option<Op> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod reapply_tests;
