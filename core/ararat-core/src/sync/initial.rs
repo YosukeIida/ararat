@@ -1121,10 +1121,7 @@ fn align_orders(local: &mut Projection, remote: &Projection) -> Result<()> {
         let mut deferred = Vec::new();
         for upper in anchors.into_iter().map(Some).chain(std::iter::once(None)) {
             let end = upper.map_or(rows.len(), |(i, _, _)| i);
-            let gap = rows[start..end]
-                .iter()
-                .map(|(_, key)| key)
-                .filter(|key| !remote.contains_key(*key));
+            let gap = rows[start..end].iter().map(|(_, key)| key);
             let lo = lower.map(|(order, _)| order);
             let hi = upper.map(|(_, order, _)| order);
             if let (Some((a, left)), Some((_, b, right))) = (lower, upper)
