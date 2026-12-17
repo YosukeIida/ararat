@@ -606,6 +606,7 @@ pub(super) fn write_local(
         .keys()
         .chain(after.keys())
         .filter(|key| before.get(*key) != after.get(*key))
+        .filter(|key| key.kind != "key_binding" || crate::key_bindings::known_command(&key.id))
         .cloned()
         .collect();
     let edits = changed

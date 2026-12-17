@@ -171,6 +171,7 @@ pub fn validate_key(key: &Key) -> Result<()> {
         return Ok(());
     }
     match key.kind.as_str() {
+        "key_binding" => crate::key_bindings::validate_sync_command(&key.id)?,
         "profile_name" | "profile_deletion" | "archive_after" => {
             logical(&key.id)?;
         }
@@ -281,7 +282,7 @@ pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
         }
         "key_binding" => {
             let value: Option<KeyCombination> = exact(raw)?;
-            crate::key_bindings::validate_sync_binding(&key.id, value.as_ref())?;
+            if let Some(key) = &value { crate::key_bindings::validate_sync_binding(key)?; }
             Body::KeyBinding(value)
         }
         "settings" => Body::Settings(exact(raw)?),

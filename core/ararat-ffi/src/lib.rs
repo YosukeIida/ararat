@@ -3663,8 +3663,7 @@ pub struct KeyBinding {
 fn key_bindings(workspace: &Workspace) -> Vec<KeyBinding> {
     workspace.key_bindings().into_iter().map(|binding| {
         let command = binding.command;
-        let assigned_key = workspace.key_binding_overrides.get(&command.id).cloned()
-            .unwrap_or_else(|| command.default_key.clone()).map(Into::into);
+        let assigned_key = workspace.assigned_key(&command).map(Into::into);
         KeyBinding { customized: workspace.key_binding_overrides.contains_key(&command.id),
             key: binding.key.map(Into::into), conflicting: binding.conflicting, assigned_key,
             command: command.id, title: command.title, menu: command.menu, description: command.description,

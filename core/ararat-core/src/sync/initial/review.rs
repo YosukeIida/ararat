@@ -688,6 +688,7 @@ impl Preview {
         }
         for (from, to, local_source) in [(&local, &shared, true), (&shared, &local, false)] {
             for (key, v) in &from.rows {
+                if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
                 if !matches!(
                     key.kind.as_str(),
                     "key_binding" | "routing_default" | "archive_after"

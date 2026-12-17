@@ -532,6 +532,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
     {
         let old = before.get(key);
         let new = after.get(key);
+        if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
         if old == new || key.schema != 1 || excluded.contains(key) {
             continue;
         }
@@ -820,6 +821,7 @@ fn capture_edits(
     let mut edits = Vec::new();
     let opaque = state.opaque_keys();
     for key in changed {
+        if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
         if opaque.contains(&key) {
             return Err(invalid("A newer schema blocks this record's local edit"));
         }

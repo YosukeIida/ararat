@@ -750,6 +750,7 @@ pub(super) fn preview_with_mapping(
         .collect();
     let mut added = Vec::new();
     for (key, value) in remapped {
+        if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
         if deleted.contains(&key)
             && !matches!(
                 key.kind.as_str(),
@@ -1139,6 +1140,7 @@ fn resolve_shortcuts(
         };
         let chord = serde_json::to_vec(&binding)?;
         if let Some(previous) = claimed.insert(chord.clone(), key.clone()) {
+            if !additions.contains_key(&previous) && !additions.contains_key(&key) { continue; }
             let (local, remote) = if additions.contains_key(&key) {
                 (key, previous)
             } else {
