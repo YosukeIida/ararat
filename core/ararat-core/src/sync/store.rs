@@ -411,6 +411,41 @@ pub(crate) fn write(
     ops: &[Op],
     storage: Option<&dyn PinStorage>,
 ) -> Result<()> {
+    write_edits(tx, ops, storage)?;
+    if ops.iter().all(local_only) { return Ok(()); }
+    prune_clear(tx, storage, None)
+}
+
+fn prune_clear(tx: &Transaction<'_>, platform: Option<&dyn PinStorage>, workspace: Option<&Workspace>) -> Result<()> {
+    let mut query = tx.prepare_cached("SELECT item FROM sync_clear WHERE ordinal > (SELECT staged FROM sync_clear_cursor)")?;
+    let waiting = query.query_map([], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if waiting.is_empty() { return Ok(()); }
+    let view = clear_view(tx, platform, workspace)?;
+    let mut remove = tx.prepare_cached("DELETE FROM sync_clear WHERE item = ?1")?;
+    for id in waiting {
+        if !view.is_archived(&id) {
+            remove.execute([id])?;
+        }
+    }
+    Ok(())
+}
+
+fn clear_view(tx: &Transaction<'_>, platform: Option<&dyn PinStorage>, workspace: Option<&Workspace>) -> Result<Workspace> {
+    let mut view = match workspace {
+        Some(view) => view.clone(),
+        None => storage::load(tx)?,
+    };
+    if let Some(reading) = platform.and_then(|p| p.clock())
+        && let Some(now) = sample(tx)?.and_then(|s| s.corrected_time(&reading))
+    {
+        return view.derive_sync_archive(now, &pending_stamps(tx)?).map_err(|e| invalid(&e.0));
+    }
+    view.repair_tree();
+    Ok(view)
+}
+
+fn write_edits(tx: &Transaction<'_>, ops: &[Op], storage: Option<&dyn PinStorage>) -> Result<()> {
     let local = ops.iter().all(local_only);
     if local && !tx.query_row("SELECT EXISTS(SELECT 1 FROM uncaptured_edits)", [], |r| r.get::<_, bool>(0))? {
         return storage::write_ops(tx, ops, true);
@@ -1038,15 +1073,10 @@ impl Store {
     fn advance_clear(&self, listed: Option<Vec<String>>) -> Result<Option<Workspace>> {
         let platform = self.pins.clone();
         self.sync_transaction(move |tx| {
+            let mut confirmed = None;
             if let Some(mut items) = listed {
-                let mut view = storage::load(tx)?;
                 let synced = Scope::read(tx)?.is_some();
-                if synced && let Some(reading) = platform.as_ref().and_then(|p| p.clock())
-                    && let Some(now) = sample(tx)?.and_then(|s| s.corrected_time(&reading))
-                {
-                    view = view.derive_sync_archive(now, &pending_stamps(tx)?)
-                        .map_err(|e| invalid(&e.0))?;
-                }
+                let mut view = if synced { clear_view(tx, platform.as_deref(), None)? } else { storage::load(tx)? };
                 let archived = Self::archive_ids(&mut view, |_, _| true);
                 items.retain(|id| archived.contains(id));
                 if items.is_empty() {
@@ -1057,8 +1087,11 @@ impl Store {
                     write(tx, &ops, platform.as_deref())?;
                     return Ok(Some(storage::load(tx)?));
                 }
+                confirmed = Some(view);
                 tx.execute("INSERT INTO sync_clear_cursor VALUES (1, 0, 0) ON CONFLICT(only_row) DO NOTHING", [])?;
-                let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1) ON CONFLICT(item) DO NOTHING")?;
+                let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1)
+                    ON CONFLICT(item) DO UPDATE SET ordinal = (SELECT MAX(ordinal) + 1 FROM sync_clear)
+                    WHERE ordinal <= (SELECT staged FROM sync_clear_cursor)")?;
                 for item in items {
                     insert.execute([item])?;
                 }
@@ -1077,13 +1110,30 @@ impl Store {
                 return Err(invalid("This sync incarnation is fenced"));
             }
             let state = load_state(tx)?;
-            let deleted = deleted_items(&state);
+            if staged > verified {
+                let deleted = deleted_items(&state);
+                let mut pending = BTreeSet::new();
+                scan_pending(tx, |edit| {
+                    if edit.key.kind == "item" && edit.after.is_none() {
+                        pending.insert(edit.key.id.clone());
+                    }
+                    Ok(())
+                })?;
+                let mut sent = tx.prepare_cached("SELECT item FROM sync_clear WHERE ordinal > ?1 AND ordinal <= ?2")?;
+                for row in sent.query_map([verified, staged], |r| r.get::<_, String>(0))? {
+                    let id = row?;
+                    if !deleted.contains(&id) && pending.contains(&id) {
+                        return Ok(None);
+                    }
+                }
+                verified = staged;
+            }
             let mut select = tx.prepare_cached(
-                "SELECT ordinal, item FROM sync_clear WHERE ordinal > ?1 AND (?2 <= ?1 OR ordinal <= ?2) ORDER BY ordinal LIMIT 64",
+                "SELECT ordinal, item FROM sync_clear WHERE ordinal > ?1 ORDER BY ordinal LIMIT 64",
             )?;
             loop {
                 let page: Vec<(i64, String)> = select
-                    .query_map([verified, staged], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .query_map([verified], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<std::result::Result<_, _>>()?;
                 let Some((last, _)) = page.last() else {
                     tx.execute("DELETE FROM sync_clear", [])?;
@@ -1091,33 +1141,28 @@ impl Store {
                     pins.write(tx, platform.as_ref())?;
                     return Ok(None);
                 };
-                if page.iter().all(|(_, id)| deleted.contains(id)) {
+                let local = match &confirmed {
+                    Some(view) => view,
+                    None => confirmed.insert(clear_view(tx, Some(platform.as_ref()), None)?),
+                };
+                let ids: Vec<_> = page.iter()
+                    .filter(|(_, id)| local.is_archived(id))
+                    .map(|(_, id)| id.clone()).collect();
+                if ids.is_empty() {
                     verified = *last;
                     continue;
                 }
-                if staged > verified {
-                    return Ok(None);
-                }
-                let local = storage::load(tx)?;
-                let ids: Vec<_> = page.iter()
-                    .filter(|(_, id)| !deleted.contains(id) && local.items.contains_key(id))
-                    .map(|(_, id)| id.clone()).collect();
                 let mut ops = local.archive_delete_ops(&ids);
                 for id in ids {
                     if local.folder_collapsed.contains_key(&id) {
                         ops.push(Op::Delete(Kind::FolderState, id));
                     }
                 }
-                if ops.is_empty() {
-                    return Err(invalid(
-                        "Frozen Archive items are missing without verified tombstones",
-                    ));
-                }
                 tx.execute(
                     "UPDATE sync_clear_cursor SET verified = ?1, staged = ?2",
                     params![verified, last],
                 )?;
-                write(tx, &ops, Some(platform.as_ref()))?;
+                write_edits(tx, &ops, Some(platform.as_ref()))?;
                 repair_local(tx, &state)?;
                 return Ok(Some(storage::load(tx)?));
             }
@@ -1507,6 +1552,7 @@ impl Store {
             install_cut(tx, &staged, &epoch, device)?;
             save_clock(tx, staged.state.high_water())?;
             let workspace = installed_workspace(tx, &local, &staged.state, storage::load(tx)?)?;
+            prune_clear(tx, Some(platform.as_ref()), Some(&workspace))?;
             pins.device = device;
             pins.epoch = epoch.epoch();
             pins.base = epoch.base();
@@ -1607,6 +1653,7 @@ impl Store {
                 restore_selected(tx, &local, state, platform.as_ref(), relay_millis)?
             };
             let workspace = installed_workspace(tx, &local, state, workspace)?;
+            prune_clear(tx, Some(platform.as_ref()), Some(&workspace))?;
             separate_visits_after_move(tx, &local, &workspace)?;
             pins.epoch = epoch.epoch();
             pins.base = epoch.base();
@@ -1874,6 +1921,7 @@ impl Store {
             storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?)?, false)?;
             repair_local(tx, &state)?;
             let workspace = installed_workspace(tx, &local, &state, storage::load(tx)?)?;
+            prune_clear(tx, Some(platform.as_ref()), Some(&workspace))?;
             separate_visits_after_move(tx, &local, &workspace)?;
             record_journal_position(tx)?;
             pins.heads = state.heads();

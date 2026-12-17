@@ -332,7 +332,8 @@ public final class WorkspaceSession: @unchecked Sendable {
             for (id, profile) in batch { setHistoryPurgeFailed(false, id: id, profile: profile) }
         } catch {
             FileHandle.standardError.write(Data("ararat-history: purge-ack-failed count=\(batch.count) \(error)\n".utf8))
-            for (id, profile) in batch { setHistoryPurgeFailed(true, id: id, profile: profile) }
+            for (id, profile) in batch { failedPurges[profile, default: []].insert(id) }
+            for profile in Set(batch.values) { notifyHistoryFailure(profile: profile) }
             scheduleHistoryRetry()
         }
     }
@@ -343,6 +344,10 @@ public final class WorkspaceSession: @unchecked Sendable {
             guard failedPurges[profile]?.remove(id) != nil else { return }
             dismissedPurges[profile]?.remove(id)
         }
+        notifyHistoryFailure(profile: profile)
+    }
+
+    private func notifyHistoryFailure(profile: String) {
         let visible = historyFailureVisible(profile: profile)
         if !visible { announcedProfiles.remove(profile) }
         DispatchQueue.main.async {
