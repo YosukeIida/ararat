@@ -651,6 +651,7 @@ pub(super) fn preview_with_mapping(
         .map(|(key, _)| key)
         .collect();
     let mut collision_ids = BTreeSet::new();
+    let mut shared_archive = BTreeSet::new();
     let mut extra_panes = BTreeMap::new();
     for (id, item) in &local_items {
         let key = Key::v1("item", id);
@@ -668,13 +669,20 @@ pub(super) fn preview_with_mapping(
             || remote_owners.contains_key(id)
             || deleted.contains(&key);
         let compatible = remote_items.get(id).is_some_and(|peer| {
-            std::mem::discriminant(&peer.kind) == std::mem::discriminant(&item.kind)
-                && item.state == peer.state
-                && inherited_archive(item, &local_items) == inherited_archive(peer, remote_items)
-                && mapping.record_profile(&key, &item.profile)
-                    == remote_mapping.record_profile(&key, &peer.profile)
-                && local_owners.get(id).map(|space| mapping.id(space))
-                    == remote_owners.get(id).cloned()
+            let archived = inherited_archive(item, &local_items);
+            if std::mem::discriminant(&peer.kind) != std::mem::discriminant(&item.kind)
+                || item.state != peer.state
+                || archived != inherited_archive(peer, remote_items)
+                || mapping.record_profile(&key, &item.profile)
+                    != remote_mapping.record_profile(&key, &peer.profile)
+            {
+                return false;
+            }
+            if archived && local.space_of(id).is_none() {
+                shared_archive.insert(id.clone());
+                return true;
+            }
+            local_owners.get(id).map(|space| mapping.id(space)) == remote_owners.get(id).cloned()
         });
         if keep_both || original_exclusions.contains(&key) || collides && !compatible {
             collision_ids.insert(id.clone());
@@ -792,13 +800,10 @@ pub(super) fn preview_with_mapping(
             let mut left: Value = serde_json::from_slice(&value)?;
             let right: Value = serde_json::from_slice(remote_raw)?;
             if key.kind == "item" {
-                if left["state"] == "archived"
-                    && !remote_owners.contains_key(&key.id)
-                    && left["membership"]["parent"].as_str().is_some_and(|id| {
-                        remote_items.contains_key(id) && !remote_owners.contains_key(id)
-                    })
-                {
-                    left["membership"] = right["membership"].clone();
+                if shared_archive.contains(&key.id) {
+                    for field in ["membership", "source_today"] {
+                        left[field] = right[field].clone();
+                    }
                 }
                 if left["state"] != right["state"] {
                     for field in ["state", "membership", "source_today", "archived_at"] {
