@@ -512,6 +512,15 @@ impl State {
                 entry.clock.millis,
             )?);
         }
+        for id in local.last_selected.keys() {
+            let visit = Key::v1("last_selected", id);
+            if !winning.contains_key(&visit)
+                && !pending.contains(&visit)
+                && winning.get(&Key::v1("item", id)).is_some_and(|e| e.generation.is_some())
+            {
+                ops.extend(records::deletion(local, &visit));
+            }
+        }
         Ok(ops)
     }
 
