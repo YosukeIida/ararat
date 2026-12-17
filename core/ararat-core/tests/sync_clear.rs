@@ -292,3 +292,135 @@ fn a_concurrent_restore_of_a_staged_tab_preserves_the_selected_page_under_a_new_
         }
     }
 }
+
+fn restart_and_check(w: &mut World, ids: Vec<Id>) {
+    assert!(clear(w, ids.clone()));
+    w.reopen(0);
+    w.converge().unwrap();
+    for mac in &w.macs {
+        for id in &ids {
+            assert!(
+                !mac.workspace.items.contains_key(id) || mac.workspace.is_archived(id),
+                "{id}"
+            );
+        }
+    }
+    finish(w);
+    for mac in &w.macs {
+        assert!(ids.iter().all(|id| !mac.workspace.items.contains_key(id)));
+    }
+}
+
+#[test]
+fn a_split_stays_together_on_either_side_of_the_clear_boundary() {
+    for before in 61..=64 {
+        for position in 0..3 {
+            let mut w = World::new(2);
+            let mut ids = archive_many(&mut w, "old", before);
+            let a = w.macs[0].open_tab("https://a.test");
+            let b = w.macs[0].open_tab("https://b.test");
+            w.macs[0].edit(|x| x.make_split(&a, &b, SplitSide::Right).unwrap().0);
+            let split = w.macs[0].workspace.outermost_split(&a).unwrap();
+            w.macs[0].open_tab("https://keep.test");
+            w.macs[0].edit(|x| x.archive_item(&split).unwrap());
+            w.converge().unwrap();
+            ids.extend([a, b]);
+            ids.insert(before + position, split);
+            restart_and_check(&mut w, ids);
+        }
+    }
+}
+
+#[test]
+fn clear_includes_a_nested_split_and_tabs_under_an_archived_folder() {
+    let mut w = World::new(2);
+    w.macs[0].edit(|x| x.create_folder("f", "Old", "home:pinned", 0, &[]).unwrap());
+    let keep = w.macs[0].open_tab("https://keep.test");
+    w.macs[0].edit(|x| {
+        let mut folder = x.items["f"].clone();
+        folder.lifecycle = Lifecycle::Archived;
+        let mut ops = vec![Op::Put(Record::Item(folder))];
+        for i in 0..135 {
+            let mut item = x.items[&keep].clone();
+            item.id = format!("row-{i:03}");
+            item.membership.parent = Some(
+                match i {
+                    0 | 1 => "f",
+                    2 | 3 => "row-001",
+                    _ => "row-003",
+                }
+                .into(),
+            );
+            if matches!(i, 1 | 3) {
+                item.kind = ItemKind::Split {
+                    orientation: Orientation::Horizontal,
+                    width_factors: vec![],
+                };
+            }
+            ops.push(Op::Put(Record::Item(item)));
+        }
+        for op in &ops {
+            x.apply(op);
+        }
+        ops
+    });
+    w.converge().unwrap();
+    for id in ["row-004", "row-005"] {
+        w.macs[0].edit(|x| x.rename_tab(id, &"a".repeat(550_000)).unwrap());
+        w.converge().unwrap();
+    }
+    let m = &w.macs[0];
+    let ids = m
+        .store()
+        .sync_clear_preview(m.workspace.clone(), Some(&Profile::Default))
+        .unwrap();
+    assert_eq!(ids.len(), 135);
+    restart_and_check(&mut w, ids);
+    for mac in &w.macs {
+        assert!(mac.workspace.items.contains_key("f"));
+        assert!(mac.workspace.items.contains_key(&keep));
+    }
+}
+
+#[test]
+fn deleting_the_contents_of_an_archived_folder_can_span_logs() {
+    let mut w = World::new(2);
+    let keep = w.macs[0].open_tab("https://keep.test");
+    w.macs[0].edit(|x| {
+        let mut ops = x.create_folder("f", "Old", "home:pinned", 0, &[]).unwrap();
+        let mut folder = x.items["f"].clone();
+        folder.lifecycle = Lifecycle::Archived;
+        ops.push(Op::Put(Record::Item(folder)));
+        for i in 0..70 {
+            let mut item = x.items[&keep].clone();
+            item.id = format!("{i:016000}");
+            item.membership.parent = Some("f".into());
+            ops.push(Op::Put(Record::Item(item)));
+        }
+        for op in &ops {
+            x.apply(op);
+        }
+        ops
+    });
+    w.converge().unwrap();
+    checkpoint(&mut w);
+    let m = &w.macs[0];
+    let ids = m
+        .store()
+        .sync_clear_preview(m.workspace.clone(), Some(&Profile::Default))
+        .unwrap();
+    assert!(ids.iter().map(String::len).sum::<usize>() > ararat_core::sync::wire::LOG_LIMIT);
+    assert!(clear(&mut w, ids.clone()));
+    assert!(w.sync(0).unwrap());
+    w.reopen(0);
+    w.receive(1).unwrap();
+    let left = ids
+        .iter()
+        .filter(|id| w.macs[1].workspace.items.contains_key(*id))
+        .count();
+    assert!(left > 0 && left < ids.len());
+    finish(&mut w);
+    for mac in &w.macs {
+        assert!(ids.iter().all(|id| !mac.workspace.items.contains_key(id)));
+    }
+}
