@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Item, ItemKind, Kind, Op, Profile, Record, SidebarTree, Workspace};
+use crate::model::{Item, ItemKind, Kind, Op, Profile, ProfileId, Record, SidebarTree, Workspace};
 use crate::storage::{self, Store};
 
 use super::{
@@ -392,7 +392,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
                         row.get::<_, bool>(0)
                     })
                     .optional()?;
-                if cursor.is_none() && records::materialize(&local, key, body, 0)?.is_empty() {
+                if cursor.is_none() && records::materialize(&local, &local, key, body, 0)?.is_empty() {
                     if evidence.is_some() {
                         tx.execute(
                             "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
@@ -1044,6 +1044,32 @@ impl Store {
         })
     }
 
+    pub fn prepare_sync_profiles(
+        &self,
+        staged: Staged,
+        reenrollment: bool,
+        allocate: impl FnOnce(u64, Vec<String>, Vec<String>) -> Result<Vec<String>>,
+    ) -> Result<Staged> {
+        let (mut staged, missing, registered, existing) = self.sync_transaction(move |tx| {
+            let local = storage::load(tx)?;
+            let excluded = if reenrollment || staged.confirmed_recovery {
+                initial_publish::local_keys(tx)?
+            } else {
+                pending_keys(tx)?
+            };
+            let (missing, existing) = sync_profiles(&staged.state, &local, &excluded)?;
+            Ok((staged, missing, registered_directories(&local), existing))
+        })?;
+        if !missing.is_empty() || !existing.is_empty() {
+            let names = allocate(missing.len() as u64, registered, existing)?;
+            if names.len() != missing.len() {
+                return Err(invalid("Could not prepare every new profile"));
+            }
+            staged.directories = missing.into_iter().zip(names).collect();
+        }
+        Ok(staged)
+    }
+
     pub fn install_reenrollment(
         &self,
         epoch: std::sync::Arc<Epoch>,
@@ -1077,7 +1103,7 @@ impl Store {
                     "The signed transition does not replace the confirmed writer",
                 ));
             }
-            replace_local_cut(tx, &staged.state, approval)?;
+            replace_local_cut(tx, &staged, approval)?;
             tx.execute_batch("DELETE FROM sync_fence; DELETE FROM sync_time;")?;
             install_cut(tx, &staged, &epoch, device)?;
             save_clock(tx, staged.state.high_water())?;
@@ -1160,11 +1186,13 @@ impl Store {
                 tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
             }
             let state = &staged.state;
-            let local = storage::load(tx)?;
+            let mut local = storage::load(tx)?;
             if staged.confirmed_recovery {
-                replace_local_cut(tx, state, staged.roster)?;
+                replace_local_cut(tx, &staged, staged.roster)?;
             } else {
-                storage::write_ops(tx, &state.materialization(&local, &pending_keys(tx)?)?, false)?;
+                let pending = pending_keys(tx)?;
+                bind_profiles(tx, &staged, &mut local, &pending)?;
+                storage::write_ops(tx, &state.materialization(&local, &local, &pending)?, false)?;
                 rebase_intents(tx, &local, state, relay_millis)?;
             }
             install_cut(tx, &staged, &epoch, previous.device)?;
@@ -1411,7 +1439,7 @@ impl Store {
                 params![coordinate(batch.head.dot), batch.head.digest, wire::encode(&batch.log.value()), raw])?;
             let clock = load_clock(tx)?.advance(Some(batch.log.clock), relay_millis, scope.device)?;
             save_clock(tx, clock)?;
-            storage::write_ops(tx, &state.materialization(&local, &pending_keys(tx)?)?, false)?;
+            storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?)?, false)?;
             let workspace = storage::load(tx)?;
             record_journal_position(tx)?;
             pins.heads = state.heads();
@@ -1529,7 +1557,96 @@ fn fence(tx: &Transaction<'_>, pins: Pins, platform: &dyn PinStorage, reason: &s
     pins.write(tx, platform)
 }
 
-fn replace_local_cut(tx: &Transaction<'_>, state: &State, revision: Digest) -> Result<()> {
+fn registered_directories(local: &Workspace) -> Vec<String> {
+    local
+        .profile_bindings
+        .keys()
+        .chain(local.profile_names.keys())
+        .chain(local.profile_deletions.keys())
+        .cloned()
+        .collect()
+}
+
+fn sync_profiles(
+    state: &State,
+    local: &Workspace,
+    excluded: &BTreeSet<Key>,
+) -> Result<(Vec<ProfileId>, Vec<String>)> {
+    let winners = state.winners();
+    let mut missing = Vec::new();
+    let mut existing = Vec::new();
+    for (key, entry) in &winners {
+        if key.schema != 1
+            || key.kind != "profile_name"
+            || entry.operation.body.is_none()
+            || excluded.contains(key)
+        {
+            continue;
+        }
+        let deletion = Key::v1("profile_deletion", &key.id);
+        let id = ProfileId(wire::unhex(&key.id)?);
+        if winners.contains_key(&deletion)
+            || excluded.contains(&deletion)
+            || local.retired_profiles.contains(&id)
+        {
+            continue;
+        }
+        match local.bound_directory(id) {
+            None => missing.push(id),
+            Some(name)
+                if name.starts_with("Sync-") && !local.profile_deletions.contains_key(name) =>
+            {
+                existing.push(name.to_owned())
+            }
+            _ => {}
+        }
+    }
+    Ok((missing, existing))
+}
+
+fn bind_profiles(
+    tx: &Transaction<'_>,
+    staged: &Staged,
+    local: &mut Workspace,
+    excluded: &BTreeSet<Key>,
+) -> Result<()> {
+    if !staged
+        .directories
+        .keys()
+        .copied()
+        .eq(sync_profiles(&staged.state, local, excluded)?.0)
+    {
+        return Err(invalid("The profiles changed during sync. Try again."));
+    }
+    if staged.directories.is_empty() {
+        return Ok(());
+    }
+    let mut registered = registered_directories(local);
+    let mut ops = Vec::new();
+    for (&profile_id, directory) in &staged.directories {
+        if !directory.starts_with("Sync-")
+            || !Profile::regular_directory(directory)
+            || registered
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(directory))
+        {
+            return Err(invalid(
+                "The new profile directory is already in use or invalid.",
+            ));
+        }
+        registered.push(directory.clone());
+        let op = Op::Put(Record::ProfileBinding {
+            directory: directory.clone(),
+            profile_id,
+        });
+        local.apply(&op);
+        ops.push(op);
+    }
+    storage::write_ops(tx, &ops, false)
+}
+
+fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) -> Result<()> {
+    let state = &staged.state;
     let mut records = tx.prepare_cached("SELECT kind, id, body FROM records ORDER BY kind, id")?;
     let rows: Vec<(String, String, String)> = records
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -1546,7 +1663,7 @@ fn replace_local_cut(tx: &Transaction<'_>, state: &State, revision: Digest) -> R
             serde_json::to_vec(&intents)?
         ],
     )?;
-    let local = storage::load(tx)?;
+    let mut local = storage::load(tx)?;
     let excluded = initial_publish::local_keys(tx)?;
     let winners = state.winners();
     let mut ops = Vec::new();
@@ -1555,7 +1672,8 @@ fn replace_local_cut(tx: &Transaction<'_>, state: &State, revision: Digest) -> R
             ops.extend(records::deletion(&local, key));
         }
     }
-    ops.extend(state.materialization(&local, &excluded)?);
+    bind_profiles(tx, staged, &mut local, &excluded)?;
+    ops.extend(state.materialization(&local, &local, &excluded)?);
     storage::write_ops(tx, &ops, false)?;
     tx.execute_batch(
         "DELETE FROM sync_outbox; DELETE FROM sync_selected;

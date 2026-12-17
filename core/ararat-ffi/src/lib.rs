@@ -66,6 +66,7 @@ pub struct WorkspaceStore {
     live: Mutex<ararat_core::live::Live>,
     private: bool,
     sync_installs: AtomicU64,
+    sync_closed_pages: Mutex<Vec<String>>,
 }
 
 #[derive(uniffi::Record)]
@@ -112,6 +113,7 @@ pub struct ClearArchiveItem {
 
 #[uniffi::export(foreign)]
 pub trait SyncPlatform: Send + Sync {
+    fn allocate_profiles(&self, count: u64, registered: Vec<String>, existing: Vec<String>) -> Result<Vec<String>, CoreError>;
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError>;
     fn pin_advance(&self, expected: Option<Vec<u8>>, next: Vec<u8>) -> Result<(), CoreError>;
     fn clock(&self) -> Option<SyncClockReading>;
@@ -148,6 +150,20 @@ fn sync_fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], CoreError> {
 }
 
 impl WorkspaceStore {
+    fn install_received(&self, local: &mut Workspace, current: Workspace) {
+        let changed = local.items.iter().filter_map(|(id, item)| {
+            let next = current.items.get(id)?;
+            (!local.same_profile_directory(item.profile_id, &current, next.profile_id)).then(|| id.clone())
+        }).collect::<std::collections::HashSet<_>>();
+        if !changed.is_empty() {
+            let mut live = self.live.lock().unwrap();
+            self.sync_closed_pages.lock().unwrap().extend(live.pages_for_items(&changed));
+            live.forget_items(&changed);
+        }
+        *local = current;
+        self.sync_installs.fetch_add(1, Ordering::Release);
+    }
+
     fn cancel_live_command(&self, command_id: &str, reason: ararat_core::live::Cancellation<'_>) -> bool {
         let mut workspace = self.workspace.lock().unwrap();
         let (cancelled, ops) = self.live.lock().unwrap().cancel(&mut workspace, command_id, reason);
@@ -173,24 +189,24 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open(Path::new(&path))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0) }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0) }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0) }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_private(profile: Profile) -> Arc<Self> {
-        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0) })
+        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_closed_pages: Default::default() })
     }
 
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
@@ -1209,6 +1225,10 @@ impl WorkspaceStore {
         self.store.last_error()
     }
 
+    pub fn take_sync_closed_pages(&self) -> Vec<String> {
+        std::mem::take(&mut *self.sync_closed_pages.lock().unwrap())
+    }
+
     pub fn sync_pending(&self) -> Result<SyncPending, CoreError> {
         let pending = self.store.sync_pending()?;
         Ok(SyncPending { queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized, paused: pending.paused })
@@ -1291,6 +1311,17 @@ impl WorkspaceStore {
                 return Err(error.into());
             }
         };
+        let staged = self.store.prepare_sync_profiles(staged, reenrollment.is_some(), |count, registered, existing| {
+            adapter.0.allocate_profiles(count, registered, existing).map_err(|error| {
+                let reason = match error {
+                    CoreError::Store { message } => message,
+                    other => other.to_string(),
+                };
+                if count == 0 { return StoreError(reason); }
+                let noun = if count == 1 { "profile" } else { "profiles" };
+                StoreError(format!("Could not set up {count} synced {noun}. {reason}"))
+            })
+        })?;
         let relay_millis = relay_now()?;
         {
             let mut workspace = self.workspace.lock().unwrap();
@@ -1301,12 +1332,9 @@ impl WorkspaceStore {
             } else {
                 self.store.install_sync(epoch.clone(), staged, relay_millis)?
             };
-            let changed = *workspace != current;
-            *workspace = current;
-            if changed { self.sync_installs.fetch_add(1, Ordering::Release); }
-            if let Some(current) = self.store.sync_advance_clear()? {
-                if !changed && *workspace != current { self.sync_installs.fetch_add(1, Ordering::Release); }
-                *workspace = current;
+            if *workspace != current { self.install_received(&mut workspace, current); }
+            if let Some(current) = self.store.sync_advance_clear()? && *workspace != current {
+                self.install_received(&mut workspace, current);
             }
         }
         if self.store.writer_state()? != Some(WriterState::Accepted)

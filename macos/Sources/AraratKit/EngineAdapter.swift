@@ -1959,6 +1959,19 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         return true
     }
 
+    @MainActor
+    package func refreshAfterSync(closing: Set<String> = []) {
+        if let host, !closing.isEmpty {
+            let pages = (host.tabs() as? [any ARTabAPI] ?? []).filter { closing.contains($0.liveId) }
+            if let active = host.activeItemId(), pages.contains(where: { $0.itemId == active }) {
+                invalidateSelection()
+                host.setWorkspacePageHidden(true)
+            }
+            for live in closing { host.discardProfileTab(live) }
+        }
+        refresh()
+    }
+
     public func refresh() { publish() }
 
     public func checkInFlightSelection(item: String) -> (command: String?, resolved: Bool, activated: Bool)? {

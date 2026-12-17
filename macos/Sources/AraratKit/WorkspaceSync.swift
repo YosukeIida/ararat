@@ -101,6 +101,8 @@ public struct WorkspaceSyncStatus: Sendable {
     public var pinsPresent: Bool?
     public var error: String?
     public var invitationNotice: String?
+    public var canRetry: Bool { active && error != nil && restoredWriter == nil }
+    public var connectionStatus: String { canRetry ? "Sync interrupted" : progress }
 
     public init() {}
 }
@@ -329,6 +331,11 @@ public final class WorkspaceSync: @unchecked Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         return directory.appendingPathComponent(UUID().uuidString + ".sqlite").path
+    }
+
+    public func retry() {
+        nextSync = .now
+        tick()
     }
 
     private func tick() {

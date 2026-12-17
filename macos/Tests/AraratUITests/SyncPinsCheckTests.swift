@@ -2,13 +2,17 @@ import Foundation
 import Testing
 @testable import AraratKit
 
-private final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
+final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     static let lock = NSLock()
     nonisolated(unsafe) static var slots: [String: Data] = [:]
     let path: String
     var failAfterAdvance = false
 
     init(_ path: String) { self.path = path }
+
+    func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
+        try SyncProfileDirectory.allocate(count, in: URL(fileURLWithPath: path).deletingLastPathComponent(), registered: registered, existing: existing)
+    }
 
     func pinRead() throws -> Data? { Self.lock.withLock { Self.slots[path] } }
 

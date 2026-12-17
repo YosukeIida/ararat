@@ -67,7 +67,7 @@ impl WorkspaceStore {
         store.write_confirmed(ops.clone())?;
         for op in &ops { workspace.apply(op); }
         store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_closed_pages: Default::default() }))
     }
 
     pub fn sync_writer_state(&self) -> Result<Option<SyncWriterState>, CoreError> {
@@ -84,6 +84,7 @@ mod tests {
     struct Slot(Mutex<Option<Vec<u8>>>);
 
     impl SyncPlatform for Slot {
+        fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> { Ok(self.0.lock().unwrap().clone()) }
         fn pin_advance(&self, expected: Option<Vec<u8>>, next: Vec<u8>) -> Result<(), CoreError> {
             let mut slot = self.0.lock().unwrap();
@@ -93,6 +94,136 @@ mod tests {
         }
         fn clock(&self) -> Option<SyncClockReading> { None }
         fn request(&self, _: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> { unreachable!() }
+    }
+
+    #[test]
+    fn approval_keeps_paired_pages_and_closes_only_the_changed_directory() {
+        use crate::{LiveCause, LiveStrip, LiveTab, LiveTransaction};
+        let path = std::env::temp_dir().join(format!("ararat-owners-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_pinned_browser(path.to_string_lossy().into(), false, Arc::new(Slot::default())).unwrap();
+        store.import_arc_sidebar("w".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        let mut tabs: Vec<_> = ["tab-spec", "tab-a", "tab-mail"].into_iter().map(|item| LiveTab {
+            off_the_record: false, profile: store.item_profile(item.into()).unwrap(),
+            live_id: store.live_open("w".into(), item.into(), "https://example.test".into()).unwrap().id,
+            item: Some(item.into()), opener: None, navigated: false, url: None, title: None,
+        }).collect();
+        let apply = |rev, tabs| store.live_apply(LiveTransaction {
+            off_the_record: false, epoch: 1, rev, cause: LiveCause::Engine,
+            strips: vec![LiveStrip { window: "w".into(), tabs, active: None }],
+        }).unwrap().applied;
+        assert!(apply(0, tabs.clone()));
+        let mail = tabs.pop().unwrap();
+        let mut local = store.workspace.lock().unwrap();
+        let mut received = local.clone();
+        let shared = ProfileId([42; 16]);
+        let paired = received.profile_bindings.insert("Default".into(), shared).unwrap();
+        for item in received.items.values_mut() {
+            if item.profile_id == Some(paired) { item.profile_id = Some(shared); }
+        }
+        let home = received.logical_profile_id("Profile 1").unwrap();
+        let moved = received.items.get_mut("tab-mail").unwrap();
+        moved.membership.parent = Some("pin-home".into());
+        moved.profile_id = Some(home);
+        store.install_received(&mut local, received);
+        drop(local);
+        assert_eq!(store.take_sync_closed_pages(), [mail.live_id]);
+        assert!(store.take_sync_closed_pages().is_empty());
+        assert!(store.live_tab("tab-mail".into()).is_none());
+        assert_eq!(store.item_profile("tab-mail".into()), Some(crate::Profile::Named("Profile 1".into())));
+        for tab in &tabs {
+            assert_eq!(store.live_tab(tab.item.clone().unwrap()), Some(tab.live_id.clone()));
+        }
+        tabs.push(LiveTab {
+            off_the_record: false, profile: tabs[0].profile.clone(), live_id: "new".into(),
+            item: None, opener: None, navigated: false, url: Some("https://new.test".into()), title: None,
+        });
+        assert!(apply(1, tabs));
+        assert!(store.item_for_live("new".into()).is_some());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_page_closes_if_either_profile_binding_is_missing() {
+        for (before, after) in [(true, false), (false, true), (false, false)] {
+            let path = std::env::temp_dir().join(format!("ararat-unbound-{before}-{after}-{}.sqlite", std::process::id()));
+            let store = WorkspaceStore::open_pinned_browser(path.to_string_lossy().into(), false, Arc::new(Slot::default())).unwrap();
+            store.import_arc_sidebar("w".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+            let page = store.live_open("w".into(), "tab-mail".into(), "https://example.test".into()).unwrap();
+            let mut local = store.workspace.lock().unwrap();
+            let mut received = local.clone();
+            if !before { local.profile_bindings.remove("Default"); }
+            if !after { received.profile_bindings.remove("Default"); }
+            store.install_received(&mut local, received);
+            drop(local);
+            assert_eq!(store.take_sync_closed_pages(), [page.id]);
+            drop(store);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn profile_change_during_single_close() {
+        change_during_close(&["tab-mail"]);
+    }
+
+    #[test]
+    fn profile_change_during_bulk_close() {
+        change_during_close(&["tab-a", "tab-b"]);
+    }
+
+    fn change_during_close(items: &[&str]) {
+        use crate::{LiveCause, LiveStrip, LiveTab, LiveTransaction, Profile};
+        for answer in ["stay", "leave", "none"] {
+            let path = std::env::temp_dir().join(format!("ararat-close-{}-{answer}-{}.sqlite", items.len(), std::process::id()));
+            let store = WorkspaceStore::open_pinned_browser(path.to_string_lossy().into(), false, Arc::new(Slot::default())).unwrap();
+            store.import_arc_sidebar("w".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+            let tabs: Vec<_> = items.iter().chain([&"tab-spec"]).map(|&item| LiveTab {
+                off_the_record: false, profile: store.item_profile(item.into()).unwrap(),
+                live_id: store.live_open("w".into(), item.into(), "https://example.test".into()).unwrap().id,
+                item: Some(item.into()), opener: None, navigated: false, url: None, title: None,
+            }).collect();
+            let apply = |rev, tabs| store.live_apply(LiveTransaction {
+                off_the_record: false, epoch: 1, rev, cause: LiveCause::Engine,
+                strips: vec![LiveStrip { window: "w".into(), tabs, active: None }],
+            }).unwrap().applied;
+            let mut expected: Vec<_> = tabs.iter().map(|t| t.live_id.clone()).collect();
+            assert!(apply(0, tabs.clone()));
+            let commands = if items.len() == 1 {
+                vec![store.live_close(items[0].into()).unwrap()]
+            } else {
+                store.live_close_split("split-1".into()).unwrap().into_iter().map(|t| t.command).collect()
+            };
+            assert_eq!(commands.len(), items.len());
+            assert!(apply(1, tabs));
+            let mut local = store.workspace.lock().unwrap();
+            let mut received = local.clone();
+            let profile = received.logical_profile_id("Profile 1");
+            received.spaces.iter_mut().find(|s| s.id == "space-work").unwrap().profile = ararat_core::model::Profile::from_directory("Profile 1");
+            for row in received.items.values_mut() {
+                if local.space_of(&row.id).is_some_and(|space| space.id == "space-work") { row.profile_id = profile; }
+            }
+            store.install_received(&mut local, received);
+            drop(local);
+            let mut discard = store.take_sync_closed_pages();
+            discard.sort();
+            expected.sort();
+            assert_eq!(discard, expected);
+            for command in commands {
+                match answer {
+                    "stay" => assert!(!store.live_cancel_close(command.id).unwrap()),
+                    "leave" => assert!(!store.live_settle_close(command.id)),
+                    _ => (),
+                }
+            }
+            assert!(apply(2, vec![LiveTab {
+                off_the_record: false, profile: Profile::Named("Profile 1".into()), live_id: "new".into(),
+                item: None, opener: None, navigated: false, url: Some("https://new.test".into()), title: None,
+            }]));
+            assert!(store.item_for_live("new".into()).is_some());
+            drop(store);
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     fn generation(slot: &Slot) -> u64 {

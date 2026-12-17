@@ -65,6 +65,7 @@ pub(super) fn rebase_intents(
     for key in &touched {
         ops.extend(records::reflect(
             local,
+            local,
             key,
             rebase.current(key),
             &rebase.refs.retired,
@@ -114,7 +115,7 @@ impl<'a> Rebase<'a> {
         let mut view = local.clone();
         view.spaces.clear();
         view.items.clear();
-        for op in state.materialization(local, &BTreeSet::new())? {
+        for op in state.materialization(local, local, &BTreeSet::new())? {
             view.apply(&op);
         }
         view.repair_tree();
@@ -152,6 +153,7 @@ impl<'a> Rebase<'a> {
 
     fn show(&mut self, edit: &Edit) -> Result<()> {
         for op in records::reflect(
+            &self.view,
             &self.view,
             &edit.key,
             edit.after.as_deref(),

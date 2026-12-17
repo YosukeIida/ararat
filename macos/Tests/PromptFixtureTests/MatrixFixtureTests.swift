@@ -31,6 +31,8 @@ private final class MatrixFakeTab: NSObject {
         owner?.active = itemId
         owner?.activated.append(command)
     }
+    var playing = false
+    var didClose = false
     @objc(closeWithCommandId:) func close(_ command: String) { owner?.closed.append(command) }
     @objc(captureSnapshot:) func capture(_ completion: @escaping (NSImage?) -> Void) { owner?.captureCompletions.append(completion) }
     @objc(captureSwitcherThumbnailForReserve:retry:completion:)
@@ -82,6 +84,7 @@ private final class MatrixFakeHost: NSObject {
     var preparedProfiles: [String] = []
     var deferOpen = false
     var refuseOpen = false
+    var detached: MatrixFakeTab?
     var pendingOpens: [String: String] = [:]
     var presentationOverride: [String: Any]?
     @objc func isClosing() -> Bool { closing }
@@ -97,6 +100,14 @@ private final class MatrixFakeHost: NSObject {
     @objc func close() { closeRequests += 1 }
     @objc func activeItemId() -> String? { active }
     @objc func tabs() -> [Any] { entries }
+    @objc(discardProfileTab:) func discardProfileTab(_ live: String) {
+        guard let tab = entries.first(where: { $0.liveId == live }) ?? detached, tab.liveId == live else { return }
+        if detached === tab { detached = nil }
+        tab.didClose = true
+        tab.playing = false
+        entries.removeAll { $0 === tab }
+        if active == tab.itemId { active = nil }
+    }
     @objc(faviconForPageURL:profileDirectory:completion:)
     func favicon(_ url: String, profile: String, completion: @escaping (NSImage?) -> Void) -> Bool { false }
     @objc func checkCreateIncognito() { incognitoOpens += 1 }
@@ -3083,4 +3094,45 @@ func waitForDownloadsKeepsTheLiveOwnerAndRevealsItsSpace(otherWindow: Bool) asyn
     let records = try #require(checkRecords(path))
     #expect(!records.contains { $0[0] == "item" && $0[1] == quit })
     #expect(a.transferAttempts == 0 && b.transferAttempts == 0)
+}
+
+@Test @MainActor
+func changedProfileClosesSelectedSplitAndPlayingPageInAnotherWindow() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let path = dir.appendingPathComponent("db").path
+    let first = try EngineAdapter(path: path, windowID: "first", card: NSView(), seedProfiles: true, seedSplitCheck: true, session: session)
+    let second = try EngineAdapter(path: path, windowID: "second", card: NSView(), session: session)
+    defer { first.shutdown(); second.shutdown() }
+    let (a, aHost) = matrixFake()
+    let (b, bHost) = matrixFake()
+    first.attach(aHost)
+    second.attach(bHost)
+    let store = try #require(session.store)
+    try store.showSpace(windowId: "first", spaceId: "named")
+    _ = try store.selectItem(windowId: "first", id: "close-split-a")
+    a.entries = ["close-split-a", "close-split-b"].map { MatrixFakeTab(item: $0, live: $0, profile: "Default", owner: a) }
+    a.active = "close-split-a"
+    a.splitFrames = Dictionary(uniqueKeysWithValues: a.entries.map { ($0.liveId, NSValue(rect: .zero)) })
+    let playing = MatrixFakeTab(item: "music", live: "music", profile: "Default", owner: b)
+    playing.playing = true
+    b.entries = [playing, MatrixFakeTab(item: "other", live: "other", profile: "Default", owner: b)]
+    b.active = "other"
+    let split = a.entries
+    let moving = MatrixFakeTab(item: "moving", live: "moving", profile: "Default", owner: b)
+    b.detached = moving
+    b.pendingOpens["loading"] = "pending"
+    session.refreshAfterSync(closing: ["close-split-a", "close-split-b", "music", "loading", "moving"])
+    #expect(moving.didClose && b.detached == nil)
+    #expect(b.pendingOpens.isEmpty)
+    #expect(a.hidden)
+    #expect(a.entries.isEmpty && split.allSatisfy { $0.didClose })
+    #expect(playing.didClose && !playing.playing)
+    #expect(b.entries.map(\.liveId) == ["other"] && !b.hidden)
+    #expect(a.opened.isEmpty && b.opened.isEmpty)
+    first.select(id: "close-split-a", url: "about:blank")
+    try await matrixWait { a.opened.count == 1 }
+    #expect(a.entries.first?.profile == "Profile 1")
 }

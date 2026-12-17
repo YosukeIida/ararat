@@ -39,6 +39,70 @@ import Testing
     #expect(throws: (any Error).self) { try SyncProfileDirectory.verify(alias, in: root, registered: []) }
 }
 
+@Test func addedProfilesSkipTakenNamesAndAbandonedDirectories() throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let taken = SyncProfileDirectory.newName()
+    let registered = SyncProfileDirectory.newName()
+    try SyncProfileDirectory.create(taken, in: root, registered: [])
+    let fresh = SyncProfileDirectory.newName()
+    var names = [registered, taken, fresh]
+    let result = try SyncProfileDirectory.allocate(1, in: root, registered: [registered.lowercased()]) { names.removeFirst() }
+    #expect(result == [fresh])
+    try Data().write(to: root.appendingPathComponent(taken).appendingPathComponent("Preferences"))
+    #expect(try SyncProfileDirectory.allocate(0, in: root, registered: [taken], existing: [taken]).isEmpty)
+    #expect(throws: (any Error).self) {
+        try SyncProfileDirectory.allocate(0, in: root, registered: [registered], existing: [registered])
+    }
+    try SyncProfileDirectory.verify(fresh, in: root, registered: [])
+    try SyncProfileDirectory.create(registered, in: root, registered: [])
+    #expect(try SyncProfileDirectory.allocate(0, in: root, registered: [registered], existing: [registered]).isEmpty)
+    #expect(throws: (any Error).self) {
+        try SyncProfileDirectory.allocate(1, in: root, registered: []) { taken }
+    }
+    #expect(throws: (any Error).self) {
+        try SyncProfileDirectory.allocate(1, in: root.appendingPathComponent("missing"), registered: [])
+    }
+}
+
+@Test func thirdProfileFailureRemovesOnlyNewEmptyDirectories() throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let taken = SyncProfileDirectory.newName()
+    try SyncProfileDirectory.create(taken, in: root, registered: [])
+    var available = [SyncProfileDirectory.newName(), SyncProfileDirectory.newName()]
+    #expect(throws: CoreError.self) {
+        try SyncProfileDirectory.allocate(3, in: root, registered: []) {
+            available.popLast() ?? taken
+        }
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [taken])
+}
+
+@Test(arguments: [true, false]) func interruptedProfileBatchRetriesWithFreshNames(removed: Bool) throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = SyncProfileDirectory.newName()
+    let directory = root.appendingPathComponent(first)
+    var calls = 0
+    #expect(throws: (any Error).self) {
+        try SyncProfileDirectory.allocate(2, in: root, registered: []) {
+            calls += 1
+            if calls == 1 { return first }
+            if removed { try? FileManager.default.removeItem(at: directory) }
+            else { try? Data().write(to: directory.appendingPathComponent(".DS_Store")) }
+            return SyncProfileDirectory.newName()
+        }
+    }
+    #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent(".DS_Store").path) == !removed)
+    let retry = try SyncProfileDirectory.allocate(2, in: root, registered: [])
+    #expect(Set(retry).count == 2)
+    #expect(!retry.contains(first))
+    for name in retry { try SyncProfileDirectory.verify(name, in: root, registered: []) }
+    try Data().write(to: root.appendingPathComponent(retry[0]).appendingPathComponent(".DS_Store"))
+    #expect(try SyncProfileDirectory.allocate(0, in: root, registered: retry, existing: retry).isEmpty)
+}
+
 @Test func syncReviewGroupsPagesAndKeepsNamesSeparate() {
     let questions = ["kind.url", "title", "kind.url"].enumerated().map { index, field in
         SyncReview.Question(key: .init(kind: "item", schema: 1, id: String(index)),
@@ -245,4 +309,45 @@ import Testing
     let current = try SyncSettingsChoices.restored(preview, answers: JSONEncoder().encode(choices.answers))
     #expect(current.answers.map(\.text) == ["Pages: this Mac, 1 tab"])
     #expect(current.answers.first?.key.id == "b")
+}
+
+@Test func failedProfileSetupOffersRetryUntilSyncSucceeds() {
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.progress = "Independently verified"
+    status.error = "Could not create an empty profile."
+    #expect(status.canRetry)
+    #expect(status.connectionStatus != "Independently verified")
+    status.error = nil
+    #expect(!status.canRetry)
+    #expect(status.connectionStatus == "Independently verified")
+}
+
+@Test @MainActor func refreshingAddedSpaceKeepsSelectionAndKeyboardFocus() async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = WorkspaceSession()
+    let window = OffscreenKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                    styleMask: .borderless, backing: .buffered, defer: false)
+    let field = NSTextView()
+    window.contentView = field
+    let engine = try EngineAdapter(path: root.appendingPathComponent("workspace.sqlite").path,
+                                   windowID: "current", card: NSView(), seedSingleCheck: true, session: session)
+    defer { engine.shutdown() }
+    let store = try #require(session.store)
+    let before = try store.createTab(windowId: "current", url: "https://selected.test")
+    #expect(before.selectedId != nil)
+    #expect(window.makeFirstResponder(field))
+    let name = SyncProfileDirectory.newName()
+    try store.registerRegularProfiles(directories: [name])
+    _ = try store.createSpaceInProfile(windowId: "other", name: "New", spaceId: "new", directory: name)
+    var received: WorkspaceSnapshot?
+    engine.onSnapshot = { received = $0 }
+    engine.refreshAfterSync()
+    try await waitUntil { received != nil }
+    let after = try #require(received)
+    #expect(after.spaces.contains { $0.id == "new" })
+    #expect(after.shownSpaceId == before.shownSpaceId)
+    #expect(after.selectedId == before.selectedId)
+    #expect(window.firstResponder === field)
 }

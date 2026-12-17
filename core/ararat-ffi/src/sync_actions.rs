@@ -485,8 +485,7 @@ impl SyncGroupAction {
                 }
                 PublicationStep::AwaitingRenewal => SyncPublicationStep::NeedsLease,
                 PublicationStep::Installed(installed) => {
-                    *local = *installed;
-                    *workspace.live.lock().unwrap() = ararat_core::live::Live::new();
+                    workspace.install_received(&mut local, *installed);
                     drop(local);
                     let _ = client.release_initial(lease.id, now / 1000);
                     SyncPublicationStep::Installed {

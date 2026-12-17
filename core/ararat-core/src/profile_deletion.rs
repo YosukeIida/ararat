@@ -16,6 +16,12 @@ impl Workspace {
         self.profile_bindings.iter().find_map(|(directory, bound)| (*bound == id).then_some(directory.as_str()))
     }
 
+    pub fn same_profile_directory(&self, owner: Option<ProfileId>, next: &Self, next_owner: Option<ProfileId>) -> bool {
+        owner.and_then(|id| self.bound_directory(id)).is_some_and(|directory| {
+            next_owner.and_then(|id| next.bound_directory(id)) == Some(directory)
+        })
+    }
+
     pub fn bind_profile(&self, directory: &str, id: ProfileId) -> Result<Op, EditError> {
         if self.is_private() || !self.is_regular_profile(directory) || self.retired_profiles.contains(&id) {
             return Err(EditError("The profile binding is unavailable.".into()));

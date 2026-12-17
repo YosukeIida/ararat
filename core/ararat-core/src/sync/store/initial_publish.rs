@@ -722,7 +722,7 @@ fn install_initial(
             && (key != &placed || progress.preview.local_only.contains(&placed))
             && let Some(body) = records::parse(&placed, &owned)?
         {
-            ops.extend(records::materialize(&bindings, &placed, body, now)?);
+            ops.extend(records::materialize(&local, &bindings, &placed, body, now)?);
         }
     }
     for op in local.to_ops() {
@@ -768,7 +768,7 @@ fn install_initial(
     }
     storage::write_ops(tx, &ops, false)?;
     let base = storage::load(tx)?;
-    storage::write_ops(tx, &staged.state.materialization(&base, &pending)?, false)?;
+    storage::write_ops(tx, &staged.state.materialization(&local, &base, &pending)?, false)?;
     let view = storage::load(tx)?;
     rebase_intents(tx, &view, &staged.state, now)?;
     tx.execute(

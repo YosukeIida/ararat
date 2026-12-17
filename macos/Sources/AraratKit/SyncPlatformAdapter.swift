@@ -8,7 +8,15 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
     private let lock = NSLock()
     private let boot: String?
 
-    init(path: String) {
+    private let userData: URL?
+
+    func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
+        guard let userData else { throw CoreError.Store(message: "The profile directory is unavailable.") }
+        return try SyncProfileDirectory.allocate(count, in: userData, registered: registered, existing: existing)
+    }
+
+    init(path: String, userData: URL? = nil) {
+        self.userData = userData
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
         account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
         var length = 128
