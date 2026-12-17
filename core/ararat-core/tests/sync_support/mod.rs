@@ -48,6 +48,9 @@ pub struct MemoryPins {
 }
 
 impl PinStorage for MemoryPins {
+    fn remove_legacy_sync(&self) {
+        self.slot.lock().unwrap().take();
+    }
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.slot.lock().unwrap().clone())

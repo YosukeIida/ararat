@@ -110,6 +110,7 @@ impl SyncPlatform for Mac {
     ) -> Result<Vec<String>, CoreError> {
         Ok((0..n).map(|i| format!("Profile {}", i + 1)).collect())
     }
+    fn remove_legacy_sync(&self) {}
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
         if let Some(check) = self.on_read.lock().unwrap().as_ref() {
             check();
@@ -458,18 +459,6 @@ fn resume_append(accepted: bool) {
     );
     mac.before.lock().unwrap().take();
     drop(ws);
-    rusqlite::Connection::open(dir.join("a.sqlite"))
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE sync_download;
-             DROP TABLE sync_retired_checkpoint;
-             DROP TABLE sync_checkpoint_release;
-             DROP TABLE sync_checkpoint_retry;
-             DROP TABLE sync_checkpoint_upload;
-             DROP TABLE sync_checkpoint_progress;
-             PRAGMA user_version = 7;",
-        )
-        .unwrap();
     advance(2_400_000);
     let ws = open(&dir.join("a.sqlite"), mac.clone());
     let renewed = group

@@ -104,6 +104,7 @@ mod tests {
 
     impl SyncPlatform for Slot {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
+        fn remove_legacy_sync(&self) {}
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
             if self.1.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(CoreError::Store { message: "unreadable".into() });
@@ -450,6 +451,7 @@ mod tests {
 
     impl SyncPlatform for Cycling {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
+        fn remove_legacy_sync(&self) {}
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
             self.edit_once_received();
             self.pins.pin_read()
