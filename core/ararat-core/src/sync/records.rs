@@ -616,7 +616,9 @@ impl Edit {
         overlay(&previous, &desired, &mut result);
         if self.key.kind == "item"
             && result["state"] == "live"
-            && (result["membership"]["parent"].is_null() || !result["source_today"].is_null())
+            && (result["membership"]["parent"].is_null()
+                || !result["source_today"].is_null()
+                || !result["archived_at"].is_null())
         {
             let archived = if desired["state"] == "archived" {
                 &desired
@@ -841,3 +843,6 @@ pub(super) fn deletion(workspace: &Workspace, key: &Key) -> Option<Op> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod reapply_tests;
