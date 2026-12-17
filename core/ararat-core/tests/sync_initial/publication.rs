@@ -1646,3 +1646,278 @@ fn publication_keeps_the_held_value_off_the_wire() {
     assert_eq!(winners[&key].operation, op);
     assert!(!winners.contains_key(&Key::v1("key_binding", "new_tab")));
 }
+
+fn drop_held_target(w: &mut Workspace, id: &str) -> Vec<Op> {
+    match id {
+        "space-work" => w.delete_space(id).unwrap(),
+        "folder-docs" => w.delete_folder(id).unwrap(),
+        _ => {
+            let mut ops = w.archive_item(id).unwrap();
+            ops.extend(w.delete_archive_item(id).unwrap());
+            ops
+        }
+    }
+}
+
+fn local_hold(
+    db: &Store,
+    w: &mut Workspace,
+    path: &std::path::Path,
+    id: &str,
+    operation: &str,
+) -> Key {
+    let key = Key::v1(if id == "space-work" { "space" } else { "item" }, id);
+    let project = |w: &Workspace| ararat_core::sync::records::project(w).unwrap().remove(&key);
+    let before = project(w).unwrap();
+    let ops = match operation {
+        "delete" => drop_held_target(w, id),
+        "visit" => w.set_tab_url(id, "https://visited.test").unwrap(),
+        _ => match id {
+            "space-work" => w.rename_space(id, "Mine").unwrap(),
+            "folder-docs" => w.rename_folder(id, "Mine").unwrap(),
+            "split-1" => w
+                .set_split_factors(id, vec![("tab-a".into(), 0.6), ("tab-b".into(), 0.4)])
+                .unwrap(),
+            _ => w.rename_tab(id, "Mine").unwrap(),
+        },
+    };
+    db.write_confirmed(ops).unwrap();
+    let after = project(w);
+    assert_ne!(Some(&before), after.as_ref());
+    let fields = match operation {
+        "delete" => vec![],
+        "visit" => vec!["kind"],
+        _ if id == "split-1" => vec!["kind"],
+        _ => vec!["title"],
+    };
+    let mut row = serde_json::json!({"key":key,"before":before,"after":after,"fields":fields,"generation":null,"stamp":null,"newer":true});
+    if operation != "visit" {
+        row["owner_millis"] = serde_json::json!([1, 2]);
+    }
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "INSERT INTO sync_outbox(intent,status) VALUES (?1,'blocked')",
+            [serde_json::to_vec(&[row]).unwrap()],
+        )
+        .unwrap();
+    key
+}
+
+fn joining_with_hold(id: &str, operation: &str, remote: &str) {
+    let (net, a, mut wa, b, mut wb, backup) = two(
+        |d, w| {
+            if remote == "absent" {
+                d.write_confirmed(
+                    w.register_profile_bindings(vec!["Profile 1".to_owned()], false)
+                        .unwrap(),
+                )
+                .unwrap();
+                d.write_confirmed(w.create_space("owner", "Home", "home").unwrap())
+                    .unwrap();
+            } else {
+                arc_into(d, w)
+            }
+        },
+        arc_into,
+    );
+    let path = backup.with_extension("joining");
+    let key = local_hold(&b, &mut wb, &path, id, operation);
+    if remote == "deleted" {
+        a.write_confirmed(drop_held_target(&mut wa, id)).unwrap();
+        wa = drain(&net, &a, false).unwrap();
+        assert_eq!(
+            a.sync_state().unwrap().winners()[&key].operation.verb,
+            Verb::Delete
+        );
+    }
+    let fresh = temporary("holding");
+    b.sync_backup(fresh.clone()).unwrap();
+    let mut choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let preview = b
+        .sync_initial_preview(&net.joined, &staged, &fresh, &choices)
+        .unwrap();
+    for c in preview.conflicts {
+        choices.values.push(Resolution {
+            key: c.key,
+            field: c.field,
+            choice: Choice::Remote,
+        });
+    }
+    publish(&net, &b, fresh, true, choices, 9).unwrap();
+    let here = drain(&net, &b, true).unwrap();
+    let mut there = drain(&net, &a, false).unwrap();
+    let left = a.sync_state().unwrap().winners();
+    let right = b.sync_state().unwrap().winners();
+    assert_eq!(left.len(), right.len());
+    for (key, entry) in left {
+        assert_eq!(entry.operation, right[&key].operation);
+    }
+    if remote == "present" && operation == "delete" {
+        there.apply(&Op::Delete(
+            if key.kind == "space" {
+                ararat_core::model::Kind::Space
+            } else {
+                ararat_core::model::Kind::Item
+            },
+            id.into(),
+        ));
+        there.repair_tree();
+    }
+    let local = ararat_core::sync::records::project(&here).unwrap();
+    let peer = ararat_core::sync::records::project(&there).unwrap();
+    let retained = remote != "absent" && operation != "visit";
+    if remote == "absent" {
+        assert_eq!(local.contains_key(&key), operation != "delete");
+    }
+    if remote == "deleted" && operation == "edit" {
+        assert_eq!(
+            a.sync_state().unwrap().winners()[&key].operation.verb,
+            Verb::Delete
+        );
+        assert!(!peer.contains_key(&key));
+    }
+    assert_eq!(b.sync_pending().unwrap().blocked, u64::from(retained));
+    if retained {
+        assert_eq!(local.contains_key(&key), operation != "delete");
+    } else {
+        assert_eq!(local.get(&key), peer.get(&key));
+    }
+    assert_eq!(
+        a.sync_state().unwrap().heads(),
+        b.sync_state().unwrap().heads()
+    );
+    for (key, value) in &peer {
+        if key.kind == "item" && (!retained || key.id != id) {
+            assert_eq!(
+                local.get(key),
+                Some(value),
+                "{} {operation} {remote} {id}",
+                key.id
+            );
+        }
+    }
+}
+
+#[test]
+fn held_rows_can_join_without_a_shared_record() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for op in ["edit", "delete"] {
+            joining_with_hold(id, op, "absent");
+        }
+    }
+    joining_with_hold("tab-spec", "visit", "absent");
+}
+#[test]
+fn held_rows_can_join_a_group_with_the_record() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for op in ["edit", "delete"] {
+            joining_with_hold(id, op, "present");
+        }
+    }
+}
+#[test]
+fn held_rows_can_join_a_group_with_a_tombstone() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for op in ["edit", "delete"] {
+            joining_with_hold(id, op, "deleted");
+        }
+    }
+}
+
+#[test]
+fn creator_releases_missing_rows_only_after_confirmation() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for op in ["edit", "delete"] {
+            let path = temporary("held-creator");
+            let (mut db, mut w) =
+                Store::open_pinned(&path, Some(false), sync_support::pins(&path)).unwrap();
+            arc_into(&db, &mut w);
+            let key = local_hold(&db, &mut w, &path, id, op);
+            let net = fresh_network();
+            let keys = &net.genesis.keys;
+            let st = |db: &Store| stage(&net.relay, db, &net.epoch, &net.genesis.secrets, keys);
+            let lease = net.relay.lock().lease([7; 16]);
+            let backup = temporary("new-backup");
+            db.sync_backup(backup.clone()).unwrap();
+            for cancel in [true, false] {
+                let preview = db
+                    .sync_initial_preview(&net.epoch, &st(&db), &backup, &Choices::default())
+                    .unwrap();
+                db.sync_begin_initial(
+                    net.epoch.clone(),
+                    st(&db),
+                    Publication {
+                        role: InitialRole::Creator,
+                        lease: lease.clone(),
+                        approval: preview.approved_content,
+                        choices: Choices::default(),
+                        backup: backup.clone(),
+                        device: keys.candidate().unwrap().id,
+                    },
+                    NOW,
+                )
+                .unwrap();
+                if cancel {
+                    db.sync_cancel_initial().unwrap();
+                }
+                assert_eq!(db.sync_pending().unwrap().blocked, 1);
+            }
+            let mut logs = 0;
+            loop {
+                drop(db);
+                db = reopen(&path).0;
+                assert_eq!(db.sync_pending().unwrap().blocked, 1);
+                let step = db
+                    .sync_initial_step(
+                        net.epoch.clone(),
+                        st(&db),
+                        lease.clone(),
+                        keys.signing.clone(),
+                        NOW,
+                    )
+                    .unwrap();
+                match step {
+                    PublicationStep::Append(blob) => {
+                        append(&net.relay, &net.epoch, keys, &blob);
+                        logs += 1;
+                    }
+                    PublicationStep::Installed(_) => break,
+                    _ => panic!("unexpected publication state"),
+                }
+                assert!(logs < 10);
+            }
+            assert!(logs >= 2);
+            net.relay.lock().epoch = net.joined.clone();
+            let (peer, mut other) = open("peer-of-creator");
+            peer.write_confirmed(
+                other
+                    .register_profile_bindings(w.profile_bindings.keys().cloned().collect(), false)
+                    .unwrap(),
+            )
+            .unwrap();
+            let backup = temporary("join-creator");
+            peer.sync_backup(backup.clone()).unwrap();
+            let choices = Choices {
+                profiles: pairs(&other, &w),
+                ..Default::default()
+            };
+            publish(&net, &peer, backup, true, choices, 10).unwrap();
+            let here = drain(&net, &db, false).unwrap();
+            let there = drain(&net, &peer, true).unwrap();
+            assert_eq!(
+                ararat_core::sync::records::project(&here).unwrap(),
+                ararat_core::sync::records::project(&there).unwrap()
+            );
+            assert_eq!(db.sync_pending().unwrap().blocked, 0);
+            assert_eq!(
+                db.sync_state().unwrap().winners().contains_key(&key),
+                op != "delete"
+            );
+        }
+    }
+}
