@@ -222,7 +222,6 @@ impl Mapping {
 pub struct Preview {
     pub(super) choices: Choices,
     meet_removed: bool,
-    pub local_version: Digest,
     pub approved_content: Digest,
     pub heads: Vec<Head>,
     pub mapping: Mapping,
@@ -265,26 +264,32 @@ pub(super) fn publication_operations(
         .collect()
 }
 
-pub(super) fn local_version(records: &Projection) -> Result<Digest> {
+pub(super) fn review_version(records: &Projection, local: Option<&Workspace>) -> Result<Digest> {
     let mut encoded = Vec::new();
     for (key, raw) in records {
         if key.kind == "last_selected" {
             continue;
         }
-        encoded.push((key, stable(key, raw)?));
+        encoded.push((key, stable(key, raw, local)?));
     }
     Ok(digest(&serde_json::to_vec(&encoded)?))
 }
 
-fn stable(key: &Key, raw: &[u8]) -> Result<Value> {
+fn stable(key: &Key, raw: &[u8], local: Option<&Workspace>) -> Result<Value> {
     if key.schema != 1 || !records::known(&key.kind) {
         return Ok(Value::String(wire::hex(raw)));
     }
-    if key.kind == "item" && key.schema == 1 {
+    if key.kind == "item" {
         let Some(Body::Item(mut body)) = records::parse(key, raw)? else {
             return Err(invalid("Invalid shared item"));
         };
         body.membership.hlc = Default::default();
+        if let ItemBodyKind::Tab { url, saved_title } = &mut body.kind {
+            *saved_title = None;
+            if local.is_some_and(|w| w.is_in_today(&key.id)) {
+                url.clear();
+            }
+        }
         return Ok(serde_json::to_value(body)?);
     }
     Ok(serde_json::from_slice(raw)?)
@@ -327,14 +332,29 @@ pub(super) fn preview_with_mapping(
     local: &Workspace,
     remote: &State,
     choices: &Choices,
-    prior: Option<&Mapping>,
+    previous: Option<&Preview>,
 ) -> Result<Preview> {
     if local.is_private() {
         return Err(invalid("Private workspaces cannot contribute to sync"));
     }
     let shown = remote_records(remote);
     let remote_items = items(&shown)?;
-    let mut source = records::project(local)?;
+    let prior = previous.map(|p| &p.mapping);
+    let mut source = match previous {
+        Some(p) => p.source.iter().cloned().collect(),
+        None => records::project(local)?,
+    };
+    for id in local.profile_bindings.values() {
+        let key = Key::v1("profile_name", &wire::hex(&id.0));
+        if let std::collections::btree_map::Entry::Vacant(entry) = source.entry(key) {
+            entry.insert(serde_json::to_vec(&crate::model::ProfileName {
+                name: "Default".into(),
+                user_renamed: false,
+            })?);
+        }
+    }
+    let local_version = review_version(&source, Some(local))?;
+    let original = source.clone();
     let mut detached = source.clone();
     let remote_spaces = spaces(&shown)?;
     let remote_owners = owners(&remote_spaces, &remote_items);
@@ -358,15 +378,6 @@ pub(super) fn preview_with_mapping(
             *raw = detached[key].clone();
         }
     }
-    for id in local.profile_bindings.values() {
-        let key = Key::v1("profile_name", &wire::hex(&id.0));
-        if let std::collections::btree_map::Entry::Vacant(entry) = source.entry(key) {
-            entry.insert(serde_json::to_vec(&crate::model::ProfileName {
-                name: "Default".into(),
-                user_renamed: false,
-            })?);
-        }
-    }
     let local_items = items(&source)?;
     let mut choices = choices.clone();
     let live = |id: &String| {
@@ -383,16 +394,16 @@ pub(super) fn preview_with_mapping(
         choices.keep_local.clear();
     }
     let mut inputs = BTreeMap::new();
-    let mut unchanged = |key: &Key, field: &str| -> Result<bool> {
-        let name = serde_json::to_string(&(key, field))?;
-        let hash = answer_input(&source, &shown, &choices.profiles, key, field)?;
-        let same = choices.inputs.get(&name).is_none_or(|old| *old == hash);
-        inputs.insert(name, hash);
-        Ok(same)
+    let input = |key: &Key, field: &str| -> Result<(String, String)> {
+        Ok((
+            serde_json::to_string(&(key, field))?,
+            answer_input(&source, &shown, &choices.profiles, key, field)?,
+        ))
     };
     let mut values = Vec::new();
     for v in choices.values {
-        if !unchanged(&v.key, &v.field)? {
+        let (name, hash) = input(&v.key, &v.field)?;
+        if choices.inputs.get(&name).is_some_and(|old| *old != hash) {
             continue;
         }
         if v.choice == Choice::KeepBoth
@@ -406,6 +417,7 @@ pub(super) fn preview_with_mapping(
         {
             continue;
         }
+        inputs.insert(name, hash);
         values.push(v);
     }
     choices.values = values;
@@ -808,16 +820,17 @@ pub(super) fn preview_with_mapping(
         .filter(|key| key.kind == "profile_deletion")
         .cloned()
         .collect();
-    let stable_additions = additions
-        .iter()
-        .filter(|(key, _)| key.kind != "last_selected")
-        .map(|(key, raw)| Ok((key, stable(key, raw)?)))
-        .collect::<Result<Vec<_>>>()?;
-    let remote_version = local_version(&shown)?;
+    for conflict in &conflicts {
+        let (name, hash) = input(&conflict.key, &conflict.field)?;
+        inputs.insert(name, hash);
+    }
+    choices.inputs = inputs;
+    let remote_version = review_version(&shown, None)?;
     let approved_content = digest(&serde_json::to_vec(&(
         &mapping,
-        &choices.directories,
-        &stable_additions,
+        &choices,
+        local_version,
+        deleted.iter().filter(|key| key.kind != "last_selected").collect::<Vec<_>>(),
         &conflicts,
         &local_only,
         &markers,
@@ -829,10 +842,6 @@ pub(super) fn preview_with_mapping(
         .chain(changed_remote.keys())
         .cloned()
         .collect();
-    for conflict in &conflicts {
-        unchanged(&conflict.key, &conflict.field)?;
-    }
-    choices.inputs = inputs;
     Ok(Preview {
         empty_spaces: use_shared.into_iter().cloned().collect(),
         choices,
@@ -840,7 +849,6 @@ pub(super) fn preview_with_mapping(
             "routing_rule",
             crate::storage::INITIAL_MEET_RULE_ID,
         )),
-        local_version: local_version(&records::project(local)?)?,
         approved_content,
         heads: remote.heads(),
         mapping,
@@ -851,7 +859,7 @@ pub(super) fn preview_with_mapping(
         matched_spaces: matched.into_iter().collect(),
         markers: markers.into_iter().collect(),
         rebound,
-        source: source.into_iter().collect(),
+        source: original.into_iter().collect(),
         batches,
         remote: shown.into_iter().collect(),
         original_exclusions,
@@ -877,7 +885,7 @@ fn answer_input(
         let Some(raw) = rows.get(k) else {
             return Ok(Value::Null);
         };
-        let row = stable(k, raw)?;
+        let row = stable(k, raw, None)?;
         Ok(match field {
             "route" => serde_json::json!([row["profile"], row["destination"]]),
             "" => row,

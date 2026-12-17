@@ -601,10 +601,14 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
     let state = load_state(tx)?;
     let (edits, corrections) = capture_edits(tx, ops, Some(platform), &before, &mut after, &state)?;
     storage::write_ops(tx, &corrections, false)?;
-    if !edits.is_empty() && visits(&edits) && join_visits(tx, &edits)? {
+    enqueue_local(tx, &edits)
+}
+
+fn enqueue_local(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
+    if !edits.is_empty() && visits(edits) && join_visits(tx, edits)? {
         return Ok(true);
     }
-    enqueue(tx, &edits)
+    enqueue(tx, edits)
 }
 
 fn capture_edits(

@@ -196,14 +196,14 @@ impl Store {
             &read_backup(backup)?,
             &staged.state,
             choices,
-            pending.as_ref().map(|p| &p.preview.mapping),
+            pending.as_ref().map(|p| &p.preview),
         )
     }
 
     pub fn sync_initial_backup_matches(&self, backup: PathBuf) -> Result<bool> {
-        let baseline = initial::local_version(&records::project(&read_backup(&backup)?)?)?;
+        let baseline = initial::review_version(&records::project(&read_backup(&backup)?)?, None)?;
         self.sync_transaction(move |tx| {
-            Ok(initial::local_version(&records::project(&storage::load(tx)?)?)? == baseline)
+            Ok(initial::review_version(&records::project(&storage::load(tx)?)?, None)? == baseline)
         })
     }
 
@@ -256,17 +256,17 @@ impl Store {
             if lease.expires <= now / 1000 || !follows_lease(&lease, &staged) {
                 return Err(invalid("The frozen lease differs from the verified target"));
             }
-            let backup_original = read_backup(&backup)?;
-            let preview =
-                initial::preview(epoch.group(), &backup_original, &staged.state, &choices)?;
-            if !preview.ready()
-                || preview.approved_content != approval
-                || initial::local_version(&records::project(&storage::load(tx)?)?)?
-                    != preview.local_version
+            let original = read_backup(&backup)?;
+            let local = storage::load(tx)?;
+            let changed = || invalid("The local or remote inputs need a new preview approval");
+            if initial::review_version(&records::project(&original)?, Some(&original))?
+                != initial::review_version(&records::project(&local)?, Some(&local))?
             {
-                return Err(invalid(
-                    "The local or remote inputs need a new preview approval",
-                ));
+                return Err(changed());
+            }
+            let preview = initial::preview(epoch.group(), &local, &staged.state, &choices)?;
+            if !preview.ready() || preview.approved_content != approval {
+                return Err(changed());
             }
             let ready = staged
                 .state
@@ -418,13 +418,13 @@ impl Store {
             }
             let current = initial::remote_records(&staged.state);
             let expected = progress.expected.iter().cloned().collect();
-            if initial::local_version(&current)? != initial::local_version(&expected)? {
+            if initial::review_version(&current, None)? != initial::review_version(&expected, None)? {
                 let preview = initial::preview_with_mapping(
                     epoch.group(),
                     &read_backup(&progress.backup)?,
                     &staged.state,
                     &progress.preview.choices,
-                    Some(&progress.preview.mapping),
+                    Some(&progress.preview),
                 )?;
                 if reconciled {
                     pins.write(tx, platform.as_ref())?;
@@ -526,7 +526,7 @@ impl Store {
                 &read_backup(&progress.backup)?,
                 &staged.state,
                 &choices,
-                Some(&progress.preview.mapping),
+                Some(&progress.preview),
             )?;
             if !preview.ready() || preview.approved_content != approval {
                 return Err(invalid("Owner approval is for a different preview"));
@@ -660,12 +660,7 @@ fn install_initial(
                 mapped.push(edit);
             }
         }
-        if !mapped.is_empty() {
-            tx.execute(
-                "INSERT INTO sync_outbox (intent) VALUES (?1)",
-                [serde_json::to_vec(&mapped)?],
-            )?;
-        }
+        enqueue_local(tx, &mapped)?;
     }
     for key in &progress.preview.local_only {
         tx.execute(
