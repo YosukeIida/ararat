@@ -763,6 +763,29 @@ fn space_switch_reopens_a_split_with_only_unloaded_members() {
 }
 
 #[test]
+fn a_stored_folder_from_another_mac_reads_as_loaded_and_a_split_keeps_its_state() {
+    use ararat_core::model::{ItemKind, Lifecycle};
+    let path = fresh_db("received-folder");
+    let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
+    let received: Vec<_> = ws.items.values_mut()
+        .filter(|item| !matches!(item.kind, ItemKind::Container))
+        .map(|item| { item.lifecycle = Lifecycle::Unloaded; item.id.clone() }).collect();
+    assert!(received.contains(&"folder-docs".to_owned()) && received.contains(&"split-1".to_owned()));
+    let (disk, _) = Store::open(&path).unwrap();
+    disk.write(ws.to_ops()); disk.flush().unwrap(); drop(disk);
+
+    let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+    let snapshot = store.snapshot("test".into());
+    let rows: Vec<_> = snapshot.spaces.iter()
+        .flat_map(|space| space.favorites.iter().chain(&space.pinned).chain(&space.today))
+        .filter(|row| received.contains(&row.id)).collect();
+    for kind in [RowKind::Folder, RowKind::Split, RowKind::Tab] { assert!(rows.iter().any(|row| row.kind == kind)); }
+    for row in rows { assert_eq!(row.unloaded, row.kind != RowKind::Folder, "{}", row.id); }
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().1.items["folder-docs"].lifecycle, Lifecycle::Unloaded);
+}
+
+#[test]
 fn space_switch_reopens_unloaded_siblings_of_the_selected_member() {
     let path = fresh_db("unloaded-split-sibling");
     let mut ws = import::arc_sidebar(&split_today_fixture(), None, None, None, None, None).unwrap().0;
