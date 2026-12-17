@@ -36,6 +36,32 @@ fn golden_schema_one_bodies_match_strict_typed_projection() {
     for case in data.as_array().unwrap() {
         let key = Key::v1(case["kind"].as_str().unwrap(), case["id"].as_str().unwrap());
         let expected = case["json"].as_str().unwrap();
+        if let Some(fields) = case["fields"].as_object() {
+            let row = Operation {
+                key: key.clone(),
+                verb: if key.kind == "settings" {
+                    Verb::Put
+                } else {
+                    Verb::Create
+                },
+                body: Some(
+                    case["changed"]
+                        .as_str()
+                        .unwrap_or(expected)
+                        .as_bytes()
+                        .to_vec(),
+                ),
+            };
+            let expanded = records::expand(&row, None).unwrap();
+            assert_eq!(expanded.len(), fields.len());
+            for op in expanded {
+                assert_eq!(op.key.id, key.id);
+                assert_eq!(
+                    op.body.as_deref().unwrap(),
+                    fields[&op.key.kind].as_str().unwrap().as_bytes()
+                );
+            }
+        }
         let body = records::parse(&key, expected.as_bytes())
             .unwrap_or_else(|error| panic!("{key:?}: {error:?}"))
             .unwrap();
@@ -403,16 +429,52 @@ fn golden_nested_archive_and_restore_carry_the_root_and_one_root_stamp() {
         assert_eq!(encode(&log.value()), bytes);
         assert_eq!(log.operations.len(), if archived { 1 } else { 2 });
         let root = &log.operations[0];
-        assert_eq!(root.key, Key::v1("item", "outer"));
+        assert_eq!(root.key, Key::v1("item_place", "outer"));
         assert_eq!(root.verb, Verb::Put);
-        let Some(records::Body::Item(item)) =
-            records::parse(&root.key, root.body.as_deref().unwrap()).unwrap()
-        else {
-            panic!("Expected archived split root");
-        };
-        assert_eq!(item.state == records::ItemState::Archived, archived);
+        let place: Json = serde_json::from_slice(root.body.as_deref().unwrap()).unwrap();
+        assert_eq!(place["state"] == "archived", archived);
+        assert!(place.get("kind").is_none() && place.get("title").is_none());
         if !archived {
             assert_eq!(log.operations[1].key, Key::v1("last_selected", "outer"));
         }
+    }
+}
+
+#[test]
+fn a_put_only_sends_the_changed_field() {
+    let cases: Json = serde_json::from_str(include_str!("fixtures/sync-v1/records.json")).unwrap();
+    for (kind, field, value, expected) in [
+        ("space", "title", json!("Work"), "space_title"),
+        ("space", "icon", json!("W"), "space_icon"),
+        ("space", "order", json!("W"), "space_order"),
+        ("space", "profile", json!("05".repeat(16)), "space_profile"),
+        ("item", "title", json!("Mine"), "item_title"),
+        ("routing_rule", "order", json!("W"), "rule_order"),
+        (
+            "routing_rule",
+            "conditions",
+            json!([{"style":"Contains","text":"new.test"}]),
+            "rule_conditions",
+        ),
+    ] {
+        let case = cases
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["kind"] == kind)
+            .unwrap();
+        let before = case["json"].as_str().unwrap().as_bytes();
+        let mut row: Json = serde_json::from_slice(before).unwrap();
+        row[field] = value;
+        let id = case["id"].as_str().unwrap();
+        let op = Operation {
+            key: Key::v1(kind, id),
+            verb: Verb::Put,
+            body: Some(serde_json::to_vec(&row).unwrap()),
+        };
+        let fields = records::expand(&op, Some(before)).unwrap();
+        assert_eq!(fields.len(), 1, "{expected}");
+        assert_eq!(fields[0].key, Key::v1(expected, id));
+        assert_eq!(fields[0].verb, Verb::Put);
     }
 }

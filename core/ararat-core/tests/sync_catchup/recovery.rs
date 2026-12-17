@@ -2090,23 +2090,10 @@ fn retry_with_peer_edit(restart_after: usize, sent: bool, later: bool, change_ur
     world.settle(&mut macs).unwrap();
     for m in &macs {
         let body = item_body(m, &tab);
-        assert_eq!(
-            body["kind"]["url"],
-            if change_url {
-                "https://one.test"
-            } else {
-                "https://new.test"
-            }
-        );
+        assert_eq!(body["kind"]["url"], "https://new.test");
         assert_eq!(
             body["title"].as_str(),
-            if later {
-                Some("Later")
-            } else if change_url {
-                Some("New")
-            } else {
-                None
-            }
+            Some(if later { "Later" } else { "New" })
         );
         assert_eq!(m.ws.settings.theme, Theme::Dark);
         assert_eq!(m.store().sync_pending().unwrap(), Default::default());
@@ -2389,7 +2376,11 @@ fn concurrent_moves_into_reopened_ties_keep_the_winning_position() {
                 assert!(world.push(&mut macs[index]).unwrap());
             }
             world.settle(&mut macs).unwrap();
-            let winner = macs[0].store().sync_state().unwrap().winners()[&Key::v1("space", "z")]
+            let winner = macs[0].store().sync_state().unwrap().frontiers()
+                [&Key::v1("space_order", "z")]
+                .iter()
+                .max_by_key(|e| (e.clock, e.dot.seq))
+                .unwrap()
                 .dot
                 .device;
             let mut expected = vec!["a", "b", "c", "d", "e"];
@@ -2910,9 +2901,12 @@ fn oversized_restore_waits_intact_until_one_pane_is_shortened() {
     macs[0].reopen(true);
     world.settle(&mut macs).unwrap();
     let m = &mut macs[0];
-    let ops =
+    let mut ops =
         m.ws.restore_item_in_profile("w", &split, Some("Default"))
             .unwrap();
+    for id in [&left, &right] {
+        ops.extend(m.ws.rename_tab(id, &"y".repeat(550_000)).unwrap());
+    }
     m.write(ops);
     let ops = m.ws.set_theme(Theme::Dark);
     m.write(ops);

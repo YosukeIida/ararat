@@ -211,6 +211,24 @@ pub fn seal(
     operations: Vec<Operation>,
     millis: u64,
 ) -> Sealed {
+    let rows = state.winners();
+    let operations = operations
+        .into_iter()
+        .flat_map(|op| {
+            let current = rows.get(&op.key).and_then(|e| e.operation.body.as_deref());
+            ararat_core::sync::records::expand(&op, current).unwrap()
+        })
+        .collect();
+    seal_fields(state, epoch, seed, operations, millis)
+}
+
+pub fn seal_fields(
+    state: &State,
+    epoch: &Epoch,
+    seed: &[u8; 32],
+    operations: Vec<Operation>,
+    millis: u64,
+) -> Sealed {
     let device = device(seed);
     let previous = state.head(&device);
     let log = Log {

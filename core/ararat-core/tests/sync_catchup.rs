@@ -1262,8 +1262,8 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .collect();
     let initial = seal(&remote, &epoch, &B, foundation, NOW);
     apply(&mut remote, &epoch, &initial, NOW);
-    for group in 0..10 {
-        let tabs = (group * 2000..(group + 1) * 2000)
+    for group in 0..16 {
+        let tabs = (group * 1250..(group + 1) * 1250)
             .map(|number| {
                 let body = ItemBody {
                     profile: hex(&PROFILE.0),
@@ -1301,7 +1301,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
         .unwrap();
     let workspace = origin
-        .install_sync(epoch.clone(), staged, NOW + 11)
+        .install_sync(epoch.clone(), staged, NOW + 17)
         .unwrap();
     let frozen = origin
         .sync_clear_preview(workspace, Some(&ararat_core::model::Profile::Default))
@@ -1316,7 +1316,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
     assert!(origin.sync_advance_clear().unwrap().is_none());
     let first = seal_outbox(&origin, &epoch);
     origin
-        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW + 11)
+        .receive_sync(epoch.clone(), first.header.name, first.raw, NOW + 17)
         .unwrap();
     let after_first = origin.sync_state().unwrap();
     let replacement =
@@ -1326,7 +1326,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
         .unwrap();
     origin
-        .install_sync(epoch.clone(), staged, NOW + 12)
+        .install_sync(epoch.clone(), staged, NOW + 18)
         .unwrap();
     let second_page = origin.sync_advance_clear().unwrap().unwrap();
     assert_eq!(second_page.archive().len(), 19_872);
@@ -1353,7 +1353,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
             order: "b".into(),
             hlc: ararat_core::model::Hlc {
                 millis: NOW + 100,
-                counter: 0,
+                counter: (remaining.len() / 3500) as u32,
                 node: hex(&device(&B)),
             },
             previous_parent: None,
@@ -1366,39 +1366,55 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         verb: Verb::Create,
         body: Some(serde_json::to_vec(&unlisted).unwrap()),
     });
-    let head = state.head(&device(&B)).unwrap();
-    let batch = epoch
-        .seal(
-            Header {
-                group: GROUP,
-                epoch: 1,
-                device: device(&B),
-                coordinate: Coordinate::Log(head.dot.seq + 1),
-                previous: Some(head.digest),
-                revision: epoch.revision(),
-                name: [0; 32],
-                checkpoint: Some(digest(&replacement.manifest)),
-                guard: None,
-            },
-            &encode(
-                &Log {
-                    base: digest(&replacement.manifest),
-                    dependencies: state.heads(),
-                    clock: Clock {
-                        millis: NOW + 100,
-                        counter: 0,
-                        device: device(&B),
-                    },
-                    operations: remaining,
-                }
-                .value(),
-            ),
-            &B,
-        )
-        .unwrap();
-    let installed = origin
-        .receive_sync(epoch, batch.header.name, batch.raw, NOW + 100)
-        .unwrap();
+    let rows = state.winners();
+    for (i, chunk) in remaining.chunks(3500).enumerate() {
+        let state = origin.sync_state().unwrap();
+        let operations = chunk
+            .iter()
+            .flat_map(|op| {
+                records::expand(
+                    op,
+                    rows.get(&op.key)
+                        .and_then(|entry| entry.operation.body.as_deref()),
+                )
+                .unwrap()
+            })
+            .collect();
+        let head = state.head(&device(&B)).unwrap();
+        let batch = epoch
+            .seal(
+                Header {
+                    group: GROUP,
+                    epoch: 1,
+                    device: device(&B),
+                    coordinate: Coordinate::Log(head.dot.seq + 1),
+                    previous: Some(head.digest),
+                    revision: epoch.revision(),
+                    name: [0; 32],
+                    checkpoint: Some(digest(&replacement.manifest)),
+                    guard: None,
+                },
+                &encode(
+                    &Log {
+                        base: digest(&replacement.manifest),
+                        dependencies: state.heads(),
+                        clock: Clock {
+                            millis: NOW + 100,
+                            counter: i as u32,
+                            device: device(&B),
+                        },
+                        operations,
+                    }
+                    .value(),
+                ),
+                &B,
+            )
+            .unwrap();
+        origin
+            .receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW + 100)
+            .unwrap();
+    }
+    let installed = reopen(&path).1;
     assert_eq!(
         installed
             .archive()

@@ -241,7 +241,10 @@ fn restore_to_today_and_concurrent_reorder_converge_on_the_later_placement() {
         let merged = origin
             .receive_sync(epoch.clone(), reorder.header.name, reorder.raw, now + 3)
             .unwrap();
-        assert_eq!(origin.sync_state().unwrap().frontiers()[&key].len(), 2);
+        assert_eq!(
+            origin.sync_state().unwrap().frontiers()[&Key::v1("item_place", &id)].len(),
+            2
+        );
         let expected = if expected_index == 0 {
             &restored
         } else {

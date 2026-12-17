@@ -1155,3 +1155,48 @@ fn unsigned_visits_send_the_last_page_without_changing_a_signed_visit() {
     assert_eq!(item.title.as_deref(), Some("Mine"));
     assert!(matches!(&item.kind, ItemKind::Tab { url, .. } if url == "https://last.test"));
 }
+
+#[test]
+fn newer_required_field_holds_the_logical_row_across_restart() {
+    for kind in ["item_title", "item_page", "item_place"] {
+        let mut world = World::new(3);
+        let tab = world.macs[0].open_tab("https://old.test");
+        world.settle().unwrap();
+        world.macs[0].edit(|ws| ws.rename_tab(&tab, "Waiting").unwrap());
+        publish_newer_schema(&mut world, kind, &tab);
+        world.send(0);
+        world.reopen(0);
+        world.send(0);
+        world.receive(1).unwrap();
+        assert_eq!(
+            world.macs[0].workspace.items[&tab].title.as_deref(),
+            Some("Waiting")
+        );
+        assert!(
+            world.macs[1].workspace.items[&tab].title.is_none(),
+            "{kind}"
+        );
+        assert_eq!(world.macs[0].store().sync_pending().unwrap().blocked, 1);
+        let original = world.macs[0].store().sync_state().unwrap();
+        let key = Key {
+            kind: kind.into(),
+            schema: 2,
+            id: tab.clone(),
+        };
+        let snapshot = ararat_core::sync::snapshot::seal(
+            &world.relay.epoch,
+            &original,
+            ararat_core::sync::snapshot::Purpose::Periodic,
+            [77; 16],
+            &A,
+        )
+        .unwrap();
+        let verified =
+            ararat_core::sync::snapshot::verify(&world.relay.epoch, &snapshot, world.clock)
+                .unwrap();
+        assert_eq!(
+            verified.state().winners()[&key].operation.body.as_deref(),
+            Some(br#"{"future":1}"#.as_slice())
+        );
+    }
+}

@@ -1198,7 +1198,8 @@ fn approval_keeps_open_pages_for_close_commands() {
     assert_eq!(after, expected);
     drain(&net, &b, true).unwrap();
     let mut synced = net.relay.lock().state.frontiers();
-    assert_ne!(synced.remove(&key), published.remove(&key));
+    let place = Key::v1("item_place", &today);
+    assert_ne!(synced.remove(&place), published.remove(&place));
     let successor = Key::v1("last_selected", "tab-a");
     synced.remove(&successor);
     published.remove(&successor);

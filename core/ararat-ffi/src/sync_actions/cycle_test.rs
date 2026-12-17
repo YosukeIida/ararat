@@ -21,6 +21,7 @@ pub fn advance(ms: u64) {
 const ORIGIN: &str = "http://127.0.0.1:18759";
 const GENERATION: [u8; 16] = [43; 16];
 const OPERATOR: [u8; 32] = [66; 32];
+static MEASURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) -> (u16, Vec<u8>, Option<u64>) {
     use std::io::{Read, Write};
     REQS.fetch_add(1, SeqCst);
@@ -41,18 +42,49 @@ fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) ->
     s.read_to_end(&mut r).unwrap();
     let b = r.split_off(r.windows(4).position(|p| p == b"\r\n\r\n").unwrap() + 4);
     let headers = std::str::from_utf8(&r).unwrap();
-    (
-        headers
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse()
-            .unwrap(),
-        b,
-        headers.lines().filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.eq_ignore_ascii_case("Retry-After"))
-            .map(|(_, value)| value.trim().parse().unwrap()),
-    )
+    let status = headers
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    if MEASURE.load(SeqCst) {
+        let kind = if path.contains("blobs?names=") {
+            "chunks"
+        } else if path.contains("blobs?device=") {
+            "tail"
+        } else if path.contains("/blobs/") {
+            let raw = if method == "GET" { b.as_slice() } else { body };
+            let header = decode(raw, LOG_LIMIT + 1024)
+                .ok()
+                .and_then(|v| Header::parse(v.as_array()?.first()?).ok());
+            if matches!(header.map(|h| h.coordinate), Some(Coordinate::Chunk { .. })) {
+                "chunk"
+            } else {
+                "log"
+            }
+        } else if path.contains("/snapshot-stage/") {
+            "chunk"
+        } else if path.contains("/snapshots/") {
+            "manifest"
+        } else if path.ends_with("/snapshots") {
+            "checkpoint"
+        } else if path.ends_with("/time") {
+            "clock"
+        } else {
+            "other"
+        };
+        eprintln!(
+            "cost {} {method} {kind} {status} {} {}",
+            NOW.load(SeqCst),
+            body.len(),
+            b.len()
+        );
+    }
+    let retry = headers.lines().filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("Retry-After"))
+        .map(|(_, value)| value.trim().parse().unwrap());
+    (status, b, retry)
 }
 type Hook = Box<dyn FnMut(&str, &str, &[u8], u16) + Send>;
 #[derive(Default)]
@@ -223,7 +255,16 @@ impl Peer {
                 .high_water()
                 .advance(None, NOW.load(SeqCst) / 1000 * 1000, d)
                 .unwrap(),
-            operations: vec![operation],
+            operations: if operation.verb == Verb::Delete {
+                let rows = self.state.winners();
+                ararat_core::sync::records::expand(
+                    &operation,
+                    rows[&operation.key].operation.body.as_deref(),
+                )
+                .unwrap()
+            } else {
+                vec![operation]
+            },
         };
         self.epoch
             .seal(
@@ -307,10 +348,27 @@ fn begin(
         }
         let ops = w.create_space("w", "Home", "home").unwrap();
         ws.store.write_confirmed(ops).unwrap();
-        for i in 0..tabs {
+        for i in 0..tabs.min(3) {
             let ops = w
                 .create_tab("w", &format!("https://example.test/{i}"))
                 .unwrap();
+            ws.store.write(ops);
+        }
+        if tabs > 3 {
+            let mut item = w.items[w.selected("w").unwrap()].clone();
+            let mut ops = Vec::new();
+            for i in 3..tabs {
+                item.id = format!("{i:032x}");
+                item.membership.order = format!("V{i:08}z");
+                ops.push(Op::Put(Record::Item(item.clone())));
+                ops.push(Op::Put(Record::LastSelected {
+                    item: item.id.clone(),
+                    at: NOW.load(SeqCst),
+                }));
+            }
+            for op in &ops {
+                w.apply(op);
+            }
             ws.store.write(ops);
         }
         ws.store.flush().unwrap();
@@ -513,6 +571,9 @@ fn setup(
             SyncPublicationStep::Sent => advance(5000),
             _ => panic!(),
         }
+    }
+    if MEASURE.load(SeqCst) {
+        eprintln!("published");
     }
     let op = public_key(&OPERATOR);
     let keys = DeviceKeys::generate().unwrap();
@@ -1038,6 +1099,7 @@ fn browsing_during_receive() {
         peer.post(8).unwrap();
     }
     advance(61_000);
+    advance(60_000 - NOW.load(SeqCst) % 60_000);
     let start = NOW.load(SeqCst);
     let before = mac.log.lock().unwrap().len();
     let editor = ws.clone();
@@ -1162,4 +1224,99 @@ fn title_changes_on_every_request_allow_receive() {
     }));
     assert!(matches!(cycle(), Err(CoreError::Store { message }) if message == "Independent sync pins fence this incarnation"));
     mac.hook.lock().unwrap().take();
+}
+
+#[test]
+#[ignore]
+fn twenty_thousand_unnamed_tabs() {
+    MEASURE.store(true, SeqCst);
+    let start = std::time::Instant::now();
+    let (ws, mac, group, mut peer, _) = setup(20_000);
+    eprintln!("recovered {:?}", start.elapsed());
+    let state = ws.store.sync_state().unwrap();
+    let fields = state.frontiers();
+    let titles: Vec<_> = fields
+        .iter()
+        .filter(|(k, _)| k.kind == "item_title")
+        .collect();
+    assert_eq!(titles.len(), 20_000);
+    let mut title_size = 0;
+    for (_, entries) in titles {
+        assert_eq!(
+            entries[0].operation.body.as_deref(),
+            Some(b"null".as_slice())
+        );
+        title_size += encode(&entries[0].operation.value()).len();
+    }
+    assert!(peer.state.winners() == state.winners());
+    let draft = snapshot::seal(
+        &group.epoch,
+        &state,
+        Purpose::Periodic,
+        [73; 16],
+        &group.device.keys.signing,
+    )
+    .unwrap();
+    let size = draft.manifest.len() + draft.chunks.iter().map(Vec::len).sum::<usize>();
+    let log = mac.log.lock().unwrap();
+    let snapshots = log
+        .iter()
+        .filter(|r| r.2.ends_with("/snapshots") && r.3 == 200)
+        .count();
+    assert!(snapshots > 0);
+    assert!(log.iter().all(|r| r.3 != 429 && r.3 != 507));
+    eprintln!(
+        "first publication and recovery {:?}, {} fields, null titles {title_size} bytes, {} logs, {snapshots} checkpoints, {} chunks, {size} bytes, {} platform requests",
+        start.elapsed(),
+        fields.len(),
+        state
+            .head(&group.device.keys.candidate().unwrap().id)
+            .unwrap()
+            .dot
+            .seq,
+        draft.chunks.len(),
+        log.len()
+    );
+    drop(log);
+    let cycle = |send| run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), send).unwrap();
+    for n in 1..=3 {
+        advance(61_000);
+        eprintln!("phase send-{n}");
+        ws.rename_space("w".into(), "home".into(), format!("After {n}")).unwrap();
+        ws.store.flush().unwrap();
+        cycle(true);
+        assert_eq!(ws.sync_pending().unwrap().queued, 0);
+        eprintln!("phase fresh-peer-{n}");
+        peer.refresh();
+        eprintln!("phase confirm-{n}");
+        cycle(false);
+        let current = ws.store.sync_state().unwrap();
+        assert_eq!(current.heads(), peer.state.heads());
+        assert!(peer.state.winners() == current.winners());
+    }
+    for n in 1..=3 {
+        advance(61_000);
+        eprintln!("phase post-{n}");
+        peer.post(8).unwrap();
+        eprintln!("phase receive-{n}");
+        let before = mac.log.lock().unwrap().len();
+        cycle(false);
+        assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
+        assert!(!mac.log.lock().unwrap()[before..].iter().any(|r| r.2.contains("blobs?names=")));
+    }
+    eprintln!("phase unchanged");
+    advance(61_000);
+    let previous = mac.log.lock().unwrap().len();
+    run_credential_sync(
+        ws.clone(),
+        group.credential_bytes().unwrap(),
+        mac.clone(),
+        true,
+    )
+    .unwrap();
+    let log = mac.log.lock().unwrap();
+    assert!(log[previous..].iter().all(|r| !r.2.contains("/blobs/")
+        && !r.2.contains("blobs?names=")
+        && !r.2.contains("blobs?device=")));
+    MEASURE.store(false, SeqCst);
 }
