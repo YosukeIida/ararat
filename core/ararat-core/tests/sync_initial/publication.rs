@@ -1704,17 +1704,21 @@ fn local_hold(
     key
 }
 
+fn initial_home(d: &Store, w: &mut Workspace) {
+    d.write_confirmed(
+        w.register_profile_bindings(vec!["Profile 1".to_owned()], false)
+            .unwrap(),
+    )
+    .unwrap();
+    d.write_confirmed(w.create_space("owner", "Home", "home").unwrap())
+        .unwrap();
+}
+
 fn joining_with_hold(id: &str, operation: &str, remote: &str) {
     let (net, a, mut wa, b, mut wb, backup) = two(
         |d, w| {
             if remote == "absent" {
-                d.write_confirmed(
-                    w.register_profile_bindings(vec!["Profile 1".to_owned()], false)
-                        .unwrap(),
-                )
-                .unwrap();
-                d.write_confirmed(w.create_space("owner", "Home", "home").unwrap())
-                    .unwrap();
+                initial_home(d, w);
             } else {
                 arc_into(d, w)
             }
@@ -1920,4 +1924,206 @@ fn creator_releases_missing_rows_only_after_confirmation() {
             );
         }
     }
+}
+
+fn edit_published(w: &mut Workspace, id: &str, title: &str) -> Vec<Op> {
+    match id {
+        "space-work" => w.rename_space(id, title).unwrap(),
+        "folder-docs" => w.rename_folder(id, title).unwrap(),
+        "split-1" => {
+            let a = if title == "During" { 0.3 } else { 0.5 };
+            w.set_split_factors(id, vec![("tab-a".into(), a), ("tab-b".into(), 1.0 - a)])
+                .unwrap()
+        }
+        _ => w.rename_tab(id, title).unwrap(),
+    }
+}
+
+fn renewed_hold(id: &str, during: bool, other: Option<u32>, approvals: u8) {
+    let (net, a, mut wa, mut b, mut wb, original) = two(initial_home, arc_into);
+    let path = original.with_extension("joining");
+    let key = local_hold(&b, &mut wb, &path, id, "edit");
+    let backup = temporary("approved-hold");
+    b.sync_backup(backup.clone()).unwrap();
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let keys = &net.peer;
+    let st = |db: &Store| stage(&net.relay, db, &net.joined, &net.genesis.secrets, keys);
+    let mut lease = net.relay.lock().lease([9; 16]);
+    let approval = b
+        .sync_initial_preview(&net.joined, &st(&b), &backup, &choices)
+        .unwrap()
+        .approved_content;
+    b.sync_begin_initial(
+        net.joined.clone(),
+        st(&b),
+        Publication {
+            role: InitialRole::Joiner,
+            lease: lease.clone(),
+            approval,
+            choices,
+            backup: backup.clone(),
+            device: keys.candidate().unwrap().id,
+        },
+        NOW,
+    )
+    .unwrap();
+    let step = |db: &Store, lease: &Lease| {
+        db.sync_initial_step(
+            net.joined.clone(),
+            st(db),
+            lease.clone(),
+            keys.signing.clone(),
+            NOW,
+        )
+        .unwrap()
+    };
+    if let Some(schema) = other {
+        arc_into(&a, &mut wa);
+        wa = drain(&net, &a, false).unwrap();
+        if schema == 2 {
+            let op = Operation {
+                key: Key {
+                    schema: 2,
+                    ..Key::v1("item_title", id)
+                },
+                verb: Verb::Put,
+                body: Some(br#"{"title":"Newer"}"#.to_vec()),
+            };
+            let sealed = sync_support::seal_fields(
+                &net.relay.lock().state,
+                &net.joined,
+                &net.genesis.keys.signing,
+                vec![op],
+                NOW + 11,
+            );
+            append(&net.relay, &net.joined, &net.genesis.keys, &sealed);
+        }
+    } else {
+        let blob = take_append(step(&b, &lease));
+        append(&net.relay, &net.joined, keys, &blob);
+        if during {
+            b.write_confirmed(edit_published(&mut wb, id, "During"))
+                .unwrap();
+        }
+    }
+    for round in 2..=approvals {
+        if other.is_none() || round > 2 {
+            a.write_confirmed(
+                wa.create_space("owner", "Elsewhere", &format!("extra-{round}"))
+                    .unwrap(),
+            )
+            .unwrap();
+            wa = drain(&net, &a, false).unwrap();
+        }
+        drop(b);
+        b = reopen(&path).0;
+        let PublicationStep::NeedsApproval(n) = step(&b, &lease) else {
+            panic!("approval {round}")
+        };
+        let mut choices: Choices =
+            serde_json::from_value(n.review().unwrap()["choices"].clone()).unwrap();
+        for c in n.conflicts {
+            assert_ne!(c.field, "schema");
+            choices.values.push(Resolution {
+                key: c.key,
+                field: c.field,
+                choice: Choice::Local,
+            });
+        }
+        let p = b
+            .sync_initial_preview(&net.joined, &st(&b), &backup, &choices)
+            .unwrap();
+        assert!(p.ready(), "{:?}", p.conflicts);
+        lease = net.relay.lock().lease([8 + round; 16]);
+        b.sync_reapprove_initial(
+            net.joined.clone(),
+            st(&b),
+            lease.clone(),
+            p.approved_content,
+            choices,
+            NOW,
+        )
+        .unwrap();
+        drop(b);
+        b = reopen(&path).0;
+        assert_eq!(b.sync_pending().unwrap().blocked, 1);
+    }
+    loop {
+        match step(&b, &lease) {
+            PublicationStep::Append(blob) => append(&net.relay, &net.joined, keys, &blob),
+            PublicationStep::Installed(_) => break,
+            _ => panic!("approval not installed"),
+        }
+    }
+    let mut here = drain(&net, &b, true).unwrap();
+    let held = other == Some(2);
+    assert_eq!(
+        b.sync_pending().unwrap().blocked,
+        u64::from(held),
+        "{id} {during}"
+    );
+    let original = ararat_core::sync::records::project(&here).unwrap()[&key].clone();
+    let field = if id == "split-1" { "kind" } else { "title" };
+    let value =
+        |raw: &[u8]| serde_json::from_slice::<serde_json::Value>(raw).unwrap()[field].clone();
+    assert_eq!(
+        value(&original),
+        value(&ararat_core::sync::records::project(&wb).unwrap()[&key])
+    );
+    if !held {
+        let first = drain(&net, &a, false).unwrap();
+        assert_eq!(
+            original,
+            ararat_core::sync::records::project(&first).unwrap()[&key]
+        );
+    }
+    b.write_confirmed(edit_published(&mut here, id, "Later"))
+        .unwrap();
+    let here = drain(&net, &b, true).unwrap();
+    let now = ararat_core::sync::records::project(&here).unwrap();
+    assert_ne!(now[&key], original);
+    if held {
+        let remote = net.relay.lock().state.winners();
+        let title = Key {
+            schema: 2,
+            ..Key::v1("item_title", id)
+        };
+        assert_eq!(
+            remote[&title].operation.body.as_deref(),
+            Some(br#"{"title":"Newer"}"#.as_slice())
+        );
+        assert_ne!(remote[&key].operation.body.as_ref(), Some(&now[&key]));
+    } else {
+        let there = drain(&net, &a, false).unwrap();
+        assert_eq!(
+            now[&key],
+            ararat_core::sync::records::project(&there).unwrap()[&key]
+        );
+    }
+    assert_eq!(b.sync_pending().unwrap().blocked, u64::from(held));
+}
+
+#[test]
+fn a_second_approval_releases_our_own_publication() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for during in [false, true] {
+            renewed_hold(id, during, None, 2);
+        }
+    }
+}
+
+#[test]
+fn a_third_approval_does_not_restore_the_hold() {
+    renewed_hold("tab-spec", true, None, 3);
+}
+#[test]
+fn the_other_import_of_the_same_tab_is_compared_normally() {
+    renewed_hold("tab-spec", false, Some(1), 2);
+}
+#[test]
+fn a_newer_field_in_the_other_import_still_holds_the_tab() {
+    renewed_hold("tab-spec", false, Some(2), 2);
 }
