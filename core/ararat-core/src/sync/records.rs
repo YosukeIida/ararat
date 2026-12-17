@@ -476,6 +476,8 @@ pub struct Edit {
     pub(super) owner_millis: Option<[u64; 2]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) newer: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) reorder_only: bool,
     #[serde(flatten)]
     pub(super) extra: BTreeMap<String, serde_json::Value>,
 }
@@ -512,6 +514,7 @@ impl Edit {
             generation: None,
             stamp: None,
             newer: false,
+            reorder_only: false,
             owner_millis: None,
             extra: BTreeMap::new(),
         })
