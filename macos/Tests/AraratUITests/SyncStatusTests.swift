@@ -190,25 +190,32 @@ func syncStatusShortReceiveKeepsFocusAndQueuesTheClick() async throws {
 }
 
 @Test @MainActor
-func syncStatusLeftoverMarksPermitSetupOrReview() async throws {
+func syncStatusLeftoverMarksOfferRestoreOnlyWithGroupCredentials() async throws {
     for item in SyncCredentialItem.allCases {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
-        defer { try? FileManager.default.removeItem(atPath: path) }
+        let root = try testTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("local.sqlite").path
         let platform = MemorySlot(path)
-        let fixture = try WorkspaceStore.openSyncPinsFixture(path: path, platform: platform)
+        defer { try? platform.removePins() }
+        _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: platform)
+        let fixture = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: platform)
         let store = StatusStore(unsafeFromHandle: fixture.uniffiCloneHandle())
-        store.turnOff()
+        #expect(!store.syncActive())
         var credentials = try FixtureCredentials(store: store)
         credentials.marker = item
         let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: credentials, installed: {})
         let model = SyncSettingsModel(sync: sync)
+        #expect(model.status.connectionStatus == "Checking…")
         model.attach()
         await withCheckedContinuation { done in
             sync.perform({ $0.retry() }) { _ in done.resume() }
         }
         #expect(model.status.connectionStatus != "Checking…")
         if item == .group {
-            #expect(model.status.setupAvailable)
+            #expect(!model.status.setupAvailable)
+            #expect(model.status.restoredWriter?.pinsSurvived == true)
+            #expect(!model.status.canSetUp)
+            #expect(model.status.connectionStatus == "Restored writer fenced")
         } else {
             #expect(model.status.connectionStatus == "Sync is off")
             #expect(!model.status.rotating && !model.status.replacing && !model.status.resumingPairing)

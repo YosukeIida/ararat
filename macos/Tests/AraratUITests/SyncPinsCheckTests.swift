@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import AraratKit
+@testable import AraratUI
 
 final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
     static let lock = NSLock()
@@ -14,7 +15,7 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
         try SyncProfileDirectory.allocate(count, in: URL(fileURLWithPath: path).deletingLastPathComponent(), registered: registered, existing: existing)
     }
 
-    func removeLegacySync() {}
+    func removeLegacySync(backup: String?) -> Bool { true }
     func pinRead() throws -> Data? { Self.lock.withLock { Self.slots[path] } }
 
     func pinAdvance(expected: Data?, next: Data) throws {
@@ -85,5 +86,66 @@ func syncPinsCheckAcceptsOnlyOneScratchProfileAndDatabase() throws {
     #expect(throws: (any Error).self) {
         try SyncPinsCheck.scratch(arguments: valid.map { $0.replacingOccurrences(of: run.path, with: "/Users/me") },
                                   temporaryRoots: [temporary.path])
+    }
+}
+
+private final class GroupSlot: SyncCredentialSlot {
+    var data: Data?
+    func contains(_ item: SyncCredentialItem) -> Bool { item == .group && data != nil }
+    func read(_ item: SyncCredentialItem) throws -> Data? { contains(item) ? data : nil }
+    func save(_ data: Data, as item: SyncCredentialItem) throws { self.data = data }
+    func remove(_ item: SyncCredentialItem) throws { data = nil }
+}
+
+@Test(arguments: [8, 9])
+@MainActor func restoredBeforeSetupOffersWriterReplacement(version: Int) async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("local.sqlite").path
+    let pins = MemorySlot(path)
+    defer { try? pins.removePins() }
+    do {
+        let local = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+        _ = try local.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
+    }
+    try SyncPinsCheck.execute(path, "PRAGMA user_version = \(version)")
+    _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
+    let before = try #require(try pins.pinRead())
+    let slot = GroupSlot()
+    let saved = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: Data([1]), backup: "", creator: true))
+    try slot.save(saved)
+    let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(), operator: Data())
+    for _ in 0..<2 {
+        let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+        let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: slot, installed: {})
+        #expect(!store.syncActive())
+        #expect(try store.syncWriterState() == nil)
+        #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" })
+        func refusesOverwrite(_ attempt: () throws -> Void) throws {
+            do {
+                try attempt()
+                Issue.record("Existing credentials can be overwritten")
+            } catch CoreError.Store(let message) {
+                #expect(message.contains("already has sync credentials"))
+            }
+        }
+        try refusesOverwrite { _ = try sync.prepareCreate(deployment: deployment, choices: "{}") }
+        try refusesOverwrite { try sync.joinPair(deployment: deployment, link: "", code: "") }
+        do {
+            _ = try sync.recoveryPreview(phrase: "", deployment: deployment)
+            Issue.record("Invalid recovery phrase accepted")
+        } catch CoreError.Store(let message) {
+            #expect(!message.contains("already has sync credentials"))
+        }
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        await withCheckedContinuation { done in
+            sync.perform({ $0.retry() }) { _ in done.resume() }
+        }
+        #expect(model.status.restoredWriter?.pinsSurvived == true)
+        #expect(!model.status.setupAvailable)
+        #expect(try pins.pinRead() == before)
+        #expect(slot.data == saved)
     }
 }

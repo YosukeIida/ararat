@@ -2279,3 +2279,79 @@ fn archived_tab_in_an_existing_space_still_asks_about_a_move() {
     assert_eq!(preview.conflicts[0].key, Key::v1("item", "tab-spec"));
     assert_eq!(preview.conflicts[0].field, "membership");
 }
+
+#[test]
+fn restore_before_setup_replaces_only_the_pinned_writer() {
+    for interrupt in [true, false] {
+        replace_after_restore(interrupt);
+    }
+}
+
+fn replace_after_restore(interrupt: bool) {
+    let path = temporary("live");
+    let (live, _) = reopen(&path);
+    let net = network(&live);
+    let old = net.genesis.keys.candidate().unwrap().id;
+    let pinned = live.independent_pins().unwrap();
+    drop(live);
+    let local = temporary("before");
+    let open_local = || Store::open_pinned(&local, None, sync_support::pins(&path)).unwrap();
+    let (db, mut workspace) = open_local();
+    db.write_confirmed(workspace.create_space("w", "Kept", "kept").unwrap()).unwrap();
+    assert_eq!(db.independent_pins().unwrap(), pinned);
+    assert!(!db.sync_enabled());
+    assert!(db.sync_check_restored_group(&fresh_network().epoch).is_err());
+    assert_eq!(db.sync_check_restored_group(&net.epoch).unwrap(), old);
+    let new = net.peer.candidate().unwrap().id;
+    let head = net.relay.lock().state.head(&old);
+    let change = Proposal::replace(&net.epoch, &net.genesis.secrets, &net.genesis.keys, &net.peer, head).unwrap();
+    let epoch = Arc::new(Epoch::verify_roster(
+        &[net.genesis.roster.clone(), change.roster], net.epoch.group(), GENERATION,
+        AdmissionTarget::current(&net.epoch).genesis, &net.genesis.secrets.content,
+    ).unwrap());
+    net.relay.lock().epoch = epoch.clone();
+    let backup = temporary("review");
+    db.sync_backup(backup.clone()).unwrap();
+    drop(db);
+    let (db, _) = open_local();
+    let client = Client::new(&net.relay, ORIGIN, epoch.group(), GENERATION, net.peer.signing.clone()).unwrap();
+    let read = epoch_key(&net.genesis.secrets.content, epoch.group(), epoch.epoch(), "relay");
+    let fetch = || CatchUp {
+        epoch: &epoch, previous: None, read_seed: &read, relay_millis: NOW, recovery_approval: Some(epoch.roster_tip()),
+    }.fetch_reenrollment(&client, pinned.clone(), new).unwrap();
+    assert!(db.sync_reenrollment_cut(&epoch, fetch(), new, [0; 32]).is_err());
+    let staged = db.sync_reenrollment_cut(&epoch, fetch(), new, epoch.roster_tip()).unwrap();
+    let preview = db.sync_initial_preview(&epoch, &staged, &backup, &Choices::default()).unwrap();
+    let lease = net.relay.lock().lease([9; 16]);
+    sync_support::pins(&path).fail_after_write.store(interrupt, std::sync::atomic::Ordering::SeqCst);
+    let result = db.sync_begin_reenrollment(epoch.clone(), fetch(), Publication {
+        role: InitialRole::Joiner, lease: lease.clone(), approval: preview.approved_content,
+        choices: Choices::default(), backup, device: new,
+    }, epoch.roster_tip(), NOW);
+    drop(db);
+    if interrupt {
+        assert!(result.unwrap_err().0.contains("Interrupted after updating independent pins"));
+        let (db, recovered) = open_local();
+        assert!(!db.sync_enabled());
+        assert_eq!(db.sync_initial_lease().unwrap(), None);
+        assert_eq!(db.sync_replacement_device().unwrap(), Some(new));
+        assert!(recovered.spaces.iter().any(|space| space.title == "Kept"));
+        return;
+    }
+    result.unwrap();
+    loop {
+        let (db, _) = open_local();
+        assert_eq!(db.independent_pins().unwrap().unwrap().device, new);
+        assert!(db.sync_check_restored_group(&epoch).is_err());
+        let staged = stage(&net.relay, &db, &epoch, &net.genesis.secrets, &net.peer);
+        match db.sync_initial_step(epoch.clone(), staged, lease.clone(), net.peer.signing.clone(), NOW).unwrap() {
+            PublicationStep::Append(log) => append(&net.relay, &epoch, &net.peer, &log),
+            PublicationStep::Installed(w) => {
+                assert!(w.spaces.iter().any(|space| space.title == "Kept"));
+                assert!(db.sync_enabled());
+                break;
+            }
+            _ => panic!("unexpected publication step"),
+        }
+    }
+}

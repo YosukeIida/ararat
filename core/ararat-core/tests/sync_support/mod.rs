@@ -40,6 +40,7 @@ pub const PROFILE: ProfileId = ProfileId([4; 16]);
 
 #[derive(Default)]
 pub struct MemoryPins {
+    pub interrupt_cleanup: std::sync::atomic::AtomicBool,
     pub reads: std::sync::atomic::AtomicUsize,
     pub writes: std::sync::atomic::AtomicUsize,
     pub slot: Mutex<Option<Vec<u8>>>,
@@ -48,8 +49,9 @@ pub struct MemoryPins {
 }
 
 impl PinStorage for MemoryPins {
-    fn remove_legacy_sync(&self) {
+    fn remove_legacy_sync(&self, _backup: Option<String>) -> bool {
         self.slot.lock().unwrap().take();
+        !self.interrupt_cleanup.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

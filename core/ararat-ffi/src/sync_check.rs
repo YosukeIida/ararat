@@ -104,7 +104,7 @@ mod tests {
 
     impl SyncPlatform for Slot {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
-        fn remove_legacy_sync(&self) {}
+        fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
             if self.1.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(CoreError::Store { message: "unreadable".into() });
@@ -456,7 +456,7 @@ mod tests {
 
     impl SyncPlatform for Cycling {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
-        fn remove_legacy_sync(&self) {}
+        fn remove_legacy_sync(&self, _: Option<String>) -> bool { true }
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
             self.edit_once_received();
             self.pins.pin_read()
@@ -897,8 +897,56 @@ mod tests {
         }
     }
 
-    fn restored_import_after_removal(survived: bool) {
+    fn bootstrap_for_restore(slot: &Slot, removed: bool) -> Vec<u8> {
         use ararat_core::sync::{membership::{OperatorAction, OperatorStatement}, wire::*};
+        let (epoch, _) = fixture_epoch().unwrap();
+        let mut lineage = fixture_lineage(&fixture_data().unwrap()).unwrap();
+        if removed { lineage.push(epoch.roster().self_replacement(&DEVICE_SEED, &[70; 32], ararat_core::sync::roster::Replacement {
+            seal: [71; 32], final_head: None, handoff_hash: [72; 32],
+        }).unwrap()); }
+        let next = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT).unwrap();
+        let origin = "https://relay.test";
+        let operator = [66; 32];
+        let genesis = digest(&lineage[0]);
+        let signature = OperatorStatement {
+            kind: OperatorAction::Provision, origin: origin.into(), generation: GENERATION, group: GROUP, roster: Some(genesis),
+        }.sign(&operator);
+        let proof = array([text(origin), bytes(GENERATION), bytes(GROUP), bytes(genesis), bytes(signature)]);
+        *slot.2.lock().unwrap() = vec![
+            encode(&array([uint(next.epoch()), bytes(next.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
+            encode(&array([uint(1_796_000_000), bytes(GENERATION)])),
+        ].into_iter().map(|body| SyncHttpResponse { status: 200, retry_after: None, body }).collect();
+        serde_json::to_vec(&serde_json::json!({
+            "origin": origin, "generation": GENERATION, "group": GROUP, "genesis": public_key(&DEVICE_SEED),
+            "operator": public_key(&operator), "signing": DEVICE_SEED, "sealing": CONTENT,
+            "content": CONTENT, "recovery": CONTENT, "epoch": epoch.epoch(),
+        })).unwrap()
+    }
+
+    #[test]
+    fn restore_before_setup_reviews_the_current_key_without_reactivating_it() {
+        let dir = std::env::temp_dir().join(format!("before-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let slot = Arc::new(Slot::default());
+        drop(WorkspaceStore::open_sync_pins_fixture(dir.join("live.sqlite").display().to_string(), slot.clone()).unwrap());
+        let pins = slot.pin_read().unwrap();
+        let path = dir.join("local.sqlite").display().to_string();
+        let local = WorkspaceStore::open_pinned_browser(path.clone(), false, slot.clone()).unwrap();
+        let old = local.sync_restored_writer().unwrap().unwrap().device;
+        let credentials = bootstrap_for_restore(&slot, false);
+        let review = crate::sync_actions::prepare_sync_replacement(local.clone(), credentials, slot.clone()).unwrap();
+        assert_eq!(review.old_device, old);
+        assert_ne!(review.new_device, old);
+        drop(local);
+        let local = WorkspaceStore::open_pinned_browser(path, false, slot.clone()).unwrap();
+        assert!(!local.sync_active());
+        assert_eq!(local.sync_restored_writer().unwrap().unwrap().device, old);
+        assert_eq!(slot.pin_read().unwrap(), pins);
+        drop(local);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn restored_import_after_removal(survived: bool) {
         let dir = std::env::temp_dir().join(format!("arc-restore-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let copy = dir.join("copy.sqlite");
@@ -915,28 +963,7 @@ mod tests {
         let changed = ARC.replace("Profile 1", "Profile 8");
         assert!(arc(&restored, &changed).workspace_refusal.is_some());
 
-        let (epoch, _) = fixture_epoch().unwrap();
-        let mut lineage = fixture_lineage(&fixture_data().unwrap()).unwrap();
-        lineage.push(epoch.roster().self_replacement(&DEVICE_SEED, &[70; 32], ararat_core::sync::roster::Replacement {
-            seal: [71; 32], final_head: None, handoff_hash: [72; 32],
-        }).unwrap());
-        let next = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT).unwrap();
-        let origin = "https://relay.test";
-        let operator = [66; 32];
-        let genesis = digest(&lineage[0]);
-        let signature = OperatorStatement {
-            kind: OperatorAction::Provision, origin: origin.into(), generation: GENERATION, group: GROUP, roster: Some(genesis),
-        }.sign(&operator);
-        let proof = array([text(origin), bytes(GENERATION), bytes(GROUP), bytes(genesis), bytes(signature)]);
-        *slot.2.lock().unwrap() = vec![
-            encode(&array([uint(next.epoch()), bytes(next.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
-            encode(&array([uint(1_796_000_000), bytes(GENERATION)])),
-        ].into_iter().map(|body| SyncHttpResponse { status: 200, retry_after: None, body }).collect();
-        let credentials = serde_json::to_vec(&serde_json::json!({
-            "origin": origin, "generation": GENERATION, "group": GROUP, "genesis": public_key(&DEVICE_SEED),
-            "operator": public_key(&operator), "signing": DEVICE_SEED, "sealing": CONTENT,
-            "content": CONTENT, "recovery": CONTENT, "epoch": epoch.epoch(),
-        })).unwrap();
+        let credentials = bootstrap_for_restore(&slot, true);
         let result = crate::sync_actions::prepare_sync_replacement(restored.clone(), credentials, slot.clone());
         assert!(matches!(result, Err(CoreError::Store { message }) if message == "Signed roster no longer admits this device"));
         assert!(arc(&restored, &changed).workspace_refusal.is_none());

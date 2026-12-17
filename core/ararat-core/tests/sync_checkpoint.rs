@@ -263,3 +263,26 @@ fn version_nine_without_sync_preserves_the_workspace() {
     assert!(!db.sync_enabled());
     assert_eq!(before, records(&conn));
 }
+
+#[test]
+fn version_nine_retries_legacy_cleanup_after_reset_commit() {
+    let path = sync_support::temporary("interrupted-reset");
+    drop(sync_support::reopen(&path));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA user_version=8").unwrap();
+    conn.execute("INSERT INTO sync_initial_publish VALUES (1, ?1)", [br#"{"backup":"pending.sqlite"}"#.as_slice()]).unwrap();
+    let pins = sync_support::pins(&path);
+    *pins.slot.lock().unwrap() = Some(vec![8]);
+    drop(ararat_core::storage::Store::open(&path).unwrap());
+    assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 9);
+    assert!(pins.slot.lock().unwrap().is_some());
+    pins.interrupt_cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(sync_support::reopen(&path));
+    assert_eq!(conn.query_row("SELECT backup FROM legacy_sync_cleanup", [], |r| r.get::<_, String>(0)).unwrap(), "pending.sqlite");
+    *pins.slot.lock().unwrap() = Some(vec![8]);
+    drop(sync_support::reopen(&path));
+    assert!(pins.slot.lock().unwrap().is_none());
+    *pins.slot.lock().unwrap() = Some(vec![9]);
+    drop(sync_support::reopen(&path));
+    assert_eq!(*pins.slot.lock().unwrap(), Some(vec![9]));
+}
