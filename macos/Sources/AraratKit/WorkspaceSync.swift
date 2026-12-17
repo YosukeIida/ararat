@@ -189,7 +189,7 @@ public struct WorkspaceSyncStatus: Sendable {
     fileprivate var resetInterrupted = false
     public var canRetry: Bool { resetInterrupted || (active && (error != nil || stalled || waitingForLease) && restoredWriter == nil) }
     public var connectionStatus: String {
-        if reset != nil { return "Restored writer fenced" }
+        if reset != nil { return "Sync can’t continue on this Mac" }
         if storageFull { return "Sending stopped" }
         if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
         if authorizationRefused { return "Sending stopped" }
@@ -487,6 +487,8 @@ public final class WorkspaceSync: @unchecked Sendable {
         return (SyncReset(unfinished: unfinished, manifest: manifest, proof: proof), pins)
     }
 
+    private static let resetCheckInterval = Duration.seconds(300)
+
     func offerReset(unfinished: Bool) throws {
         status.receiveStarted = nil
         status.progress = "Checking…"
@@ -495,7 +497,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         defer { emit(.status(status)) }
         nextSync = .now
         status.reset = try verifiedReset(unfinished: unfinished).0
-        nextSync = .now + .seconds(15)
+        nextSync = .now + Self.resetCheckInterval
         status.error = nil
         pendingPreview = nil
     }
@@ -675,7 +677,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         if let reset = status.reset {
             guard pace.active, ContinuousClock.now >= nextSync else { return }
             if (try? verifiedReset(unfinished: reset.unfinished).0) == reset {
-                nextSync = .now + .seconds(15)
+                nextSync = .now + Self.resetCheckInterval
                 return
             }
             status.reset = nil
@@ -800,7 +802,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 }
             } else if status.restoredWriter != nil {
                 status.membershipAvailable = false
-                status.progress = "Restored writer fenced"
+                status.progress = "This Mac was restored and can’t send edits yet"
             }
             status.receiveStarted = nil
             status.error = nil

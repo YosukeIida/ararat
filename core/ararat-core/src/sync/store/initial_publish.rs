@@ -162,8 +162,9 @@ impl Store {
             return Ok(false);
         }
         let Some((new, staged)) = replacement else {
-            return Ok(latest.replacement.is_none()
-                && roster.revisions.iter().rev().nth(1).is_some_and(|r| r.members.contains_key(&old)));
+            return Ok(roster.revisions.windows(2).rev()
+                .find(|r| r[0].members.contains_key(&old))
+                .is_some_and(|r| r[1].replacement.is_none()));
         };
         Ok(old == crypto::digest(&roster.genesis_key)
             && roster.permits_reenrollment(old, new, tip)

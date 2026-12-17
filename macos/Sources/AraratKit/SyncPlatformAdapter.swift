@@ -244,12 +244,13 @@ struct SyncResetKeys {
         let keys = entries
         let changed = CoreError.Store(message: "The sync keys on this Mac changed.")
         guard expected.account == account, expected.hashes.count == keys.count else { throw changed }
-        func check(_ index: Int) throws {
-            if let found = try fingerprint(keys[index]), found != expected.hashes[index] { throw changed }
+        func matches(_ index: Int) throws -> Bool {
+            guard let found = try fingerprint(keys[index]) else { return true }
+            return found == expected.hashes[index]
         }
-        try keys.indices.forEach(check)
+        guard try keys.indices.allSatisfy(matches) else { return }
         for index in keys.indices {
-            try check(index)
+            guard try matches(index) else { return }
             try keys[index].remove()
         }
         for key in keys where try key.read() != nil { throw changed }
