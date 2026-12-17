@@ -327,7 +327,7 @@ pub struct Workspace {
     pub routing_default: crate::routing::Destination,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     ProfileDeletion,
     ProfileBinding,

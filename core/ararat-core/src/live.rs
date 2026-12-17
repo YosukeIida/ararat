@@ -617,16 +617,28 @@ impl Live {
     }
 
     fn close_inverse(before: &[Op], after: &[Op], ops: &[Op]) -> Vec<(Op, Op)> {
+        fn index(records: &[Op]) -> HashMap<(crate::model::Kind, Id), &Op> {
+            let mut rows = HashMap::with_capacity(records.len());
+            for op in records {
+                if let Op::Put(record) = op {
+                    rows.entry((record.kind(), record.id())).or_insert(op);
+                }
+            }
+            rows
+        }
+
+        let (before, after) = (index(before), index(after));
+        let mut seen = HashSet::new();
         let mut undo = Vec::new();
         for op in ops {
-            let (kind, id) = match op {
+            let key = match op {
                 Op::Put(record) => (record.kind(), record.id()),
                 Op::Delete(kind, id) => (*kind, id.clone()),
             };
-            let lookup = |records: &[Op]| records.iter().find(|op| matches!(op, Op::Put(record) if record.kind() == kind && record.id() == id)).cloned()
-                .unwrap_or_else(|| Op::Delete(kind, id.clone()));
-            let change = (lookup(after), lookup(before));
-            if !undo.contains(&change) { undo.push(change); }
+            if !seen.insert(key.clone()) { continue; }
+            let lookup = |rows: &HashMap<_, &Op>| rows.get(&key).copied().cloned()
+                .unwrap_or_else(|| Op::Delete(key.0, key.1.clone()));
+            undo.push((lookup(&after), lookup(&before)));
         }
         undo
     }
