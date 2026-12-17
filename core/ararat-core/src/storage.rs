@@ -223,7 +223,6 @@ impl Store {
                     DELETE FROM sync_clear;
                     DELETE FROM sync_clear_cursor;
                     DELETE FROM sync_selected;
-                    DELETE FROM sync_previous_local;
                     DELETE FROM sync_pair_anchor;
                     DELETE FROM sync_initial_publish;
                     DELETE FROM sync_initial_edit;
