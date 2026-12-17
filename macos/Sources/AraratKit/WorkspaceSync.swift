@@ -350,7 +350,6 @@ public final class WorkspaceSync: @unchecked Sendable {
     private var nextPair = ContinuousClock.now
     private var activity: SyncActivity?
     private var sendProgress = ""
-    private var failures = 0
     private var backup: String?
     private var creator = false
     private var lease: SyncLeaseAction?
@@ -543,9 +542,8 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.error = "Some sync data is missing, so this Mac can’t finish syncing yet. Ararat keeps trying."
         }
         status.membershipAvailable = false
-        failures = min(failures + 1, 6)
         let now = ContinuousClock.now
-        let deadline = pace.failed(status.error, failures: failures, at: now, jitter: Double.random(in: 0...3))
+        let deadline = pace.failed(status.error, at: now, jitter: Double.random(in: 0...3))
         nextSync = reason == "Relay request failed" ? now : deadline
         if pace.retryAfter > now {
             status.retryAt = Date().addingTimeInterval(TimeInterval(now.duration(to: pace.retryAfter).components.seconds + 1))
@@ -591,7 +589,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 if rotating { try continueRotation() }
                 else { try continueReplacement() }
                 status.error = nil
-                failures = 0
+                pace.failures = 0
                 emit(.status(status))
             } catch { failed(error, retrying: true) }
             return
@@ -630,7 +628,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         do {
             var send = false
             if status.active && !status.publishing && !force {
-                guard flush || due || failures > 0 else { return }
+                guard flush || due || pace.failures > 0 else { return }
                 let pending = try store.syncPending()
                 status.pending = pending
                 let work: SyncPace.Work
@@ -643,7 +641,7 @@ public final class WorkspaceSync: @unchecked Sendable {
                 }
                 send = pace.send(work, at: now, flush: flush)
                 pace.checked(at: now)
-                guard send || now >= pace.receive || failures > 0 else { return }
+                guard send || now >= pace.receive || pace.failures > 0 else { return }
                 if work == .idle { send = now >= pace.writesAfter && now >= pace.visits }
             } else {
                 send = now >= pace.writesAfter
@@ -698,7 +696,6 @@ public final class WorkspaceSync: @unchecked Sendable {
             }
             status.receiveStarted = nil
             status.error = nil
-            failures = 0
             pace.received(at: now, jitter: Double.random(in: 0...3))
             nextSync = status.active && !status.publishing ? now : .now + .seconds(status.publishing ? 5 : 15)
             emit(.status(status))

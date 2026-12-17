@@ -9,6 +9,9 @@ struct SyncPace {
     private var jitter: Duration = .zero
     private(set) var edit: ContinuousClock.Instant
     private(set) var visits: ContinuousClock.Instant
+    var failures = 0
+    private var recoveryUntil: ContinuousClock.Instant?
+    private var nextRecovery: ContinuousClock.Instant
     private var connectionRetry: ContinuousClock.Instant?
     private var nextActivation: ContinuousClock.Instant
     private var nextReconnect: ContinuousClock.Instant
@@ -17,6 +20,7 @@ struct SyncPace {
 
     init(now: ContinuousClock.Instant) {
         nextActivation = now
+        nextRecovery = now
         nextReconnect = now
         receive = now
         last = now
@@ -30,8 +34,15 @@ struct SyncPace {
         now >= retryAfter && now >= (connectionRetry ?? now)
     }
 
-    mutating func failed(_ error: String?, failures: Int, at now: ContinuousClock.Instant,
+    mutating func failed(_ error: String?, at now: ContinuousClock.Instant,
                          jitter: Double) -> ContinuousClock.Instant {
+        if error == "Relay request failed", active, let recoveryUntil, now < recoveryUntil {
+            let deadline = now + .seconds(2)
+            connectionRetry = deadline
+            edit = deadline
+            return deadline
+        }
+        failures = min(failures + 1, 6)
         connectionRetry = nil
         let delay: Double
         switch error {
@@ -83,6 +94,13 @@ struct SyncPace {
 
     mutating func reconnected(at now: ContinuousClock.Instant) {
         guard active else { return }
+        if now >= nextRecovery {
+            failures = 0
+            recoveryUntil = now + .seconds(10)
+            nextRecovery = now + .seconds(60)
+        } else if let recoveryUntil, now < recoveryUntil, let connectionRetry, connectionRetry > now {
+            return
+        }
         let due = max(now, nextReconnect)
         connectionRetry = due
         receive = due
@@ -92,6 +110,8 @@ struct SyncPace {
 
     mutating func received(at now: ContinuousClock.Instant, jitter: Double) {
         connectionRetry = nil
+        failures = 0
+        recoveryUntil = nil
         last = now
         self.jitter = .seconds(jitter)
         receive = now + .seconds(active ? 15 : 300) + self.jitter
