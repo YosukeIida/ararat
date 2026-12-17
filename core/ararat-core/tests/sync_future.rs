@@ -159,8 +159,19 @@ cases!(policy, delete_policy, "archive_after");
 cases!(binding, delete_binding, "key_binding");
 
 fn future_tab() -> (World, String, Key) {
+    future_page(false)
+}
+fn future_page(pane: bool) -> (World, String, Key) {
     let mut w = World::with_members(3, 2);
     let id = w.macs[0].open_tab("https://shared.test");
+    if pane {
+        let b = w.macs[0].open_tab("https://other.test");
+        w.macs[0].edit(|x| {
+            x.make_split(&b, &id, ararat_core::model::SplitSide::Right)
+                .unwrap()
+                .0
+        });
+    }
     w.macs[0].open_tab("https://keep.test");
     w.converge().unwrap();
     let key = Key {
@@ -553,25 +564,146 @@ fn split_recreated_in_two_receives() {
 }
 
 #[test]
-fn a_held_page_survives_recreation_without_reviving_the_old_visit() {
-    let (mut w, id, _) = future_tab();
-    w.macs[1].edit(|x| x.set_tab_url(&id, "https://held.test").unwrap());
-    let held = holds(&w.macs[1]);
-    assert_eq!(held.len(), 1);
-    w.send(1);
-    recreate_from_peer(&mut w, &id, |_| {});
-    w.receive(1).unwrap();
-    assert_eq!(holds(&w.macs[1]), held);
-    assert!(
-        matches!(&w.macs[1].workspace.items[&id].kind, ararat_core::model::ItemKind::Tab {url,..} if url == "https://held.test")
-    );
-    assert_no_visit(&w, &id);
-    w.reopen(1);
-    w.send(1);
+fn recreation_discards_a_held_page_without_reviving_the_old_visit() {
+    for pane in [false, true] {
+        let (mut w, id, _) = future_page(pane);
+        w.macs[1].edit(|x| x.set_tab_url(&id, "https://held.test").unwrap());
+        assert_eq!(holds(&w.macs[1]).len(), 1);
+        w.send(1);
+        recreate_from_peer(&mut w, &id, |_| {});
+        for _ in 0..2 {
+            w.receive(1).unwrap();
+            assert!(holds(&w.macs[1]).is_empty());
+            assert!(
+                matches!(&w.macs[1].workspace.items[&id].kind, ararat_core::model::ItemKind::Tab {url,..} if url == "https://shared.test")
+            );
+            assert_no_visit(&w, &id);
+            w.reopen(1);
+            w.send(1);
+            w.receive(0).unwrap();
+        }
+    }
+}
+
+fn change_from_peer(w: &mut World, id: &str, change: &str) {
+    use ararat_core::sync::records::{ItemBody, ItemBodyKind, ItemState};
+    let key = Key::v1("item", id);
+    let state = w.macs[0].store().sync_state().unwrap();
+    let mut item: ItemBody = serde_json::from_slice(&w.macs[0].shared()[&key]).unwrap();
+    w.clock += 10;
+    let verb = match change {
+        "delete" => Verb::Delete,
+        "address" => {
+            item.kind = ItemBodyKind::Tab {
+                url: "https://theirs.test".into(),
+                saved_title: None,
+            };
+            Verb::Put
+        }
+        "move" | "archive" => {
+            if change == "move" {
+                item.membership.hlc = ararat_core::model::Hlc {
+                    millis: w.clock,
+                    counter: 0,
+                    node: hex(&device(&C)),
+                };
+                item.membership.parent = Some("home:pinned".into());
+            } else {
+                item.state = ItemState::Archived;
+                item.archived_at = Some(w.clock);
+            }
+            Verb::Put
+        }
+        _ => unreachable!(),
+    };
+    let body = (verb != Verb::Delete).then(|| serde_json::to_vec(&item).unwrap());
+    w.relay.append(seal(
+        &state,
+        &w.relay.epoch,
+        &C,
+        vec![Operation { key, verb, body }],
+        w.clock,
+    ));
     w.receive(0).unwrap();
-    assert_eq!(holds(&w.macs[1]), held);
-    assert!(
-        matches!(&w.macs[1].workspace.items[&id].kind, ararat_core::model::ItemKind::Tab {url,..} if url == "https://held.test")
+    w.receive(1).unwrap();
+}
+
+#[test]
+fn visits_follow_the_shared_row_and_a_later_title_uses_the_new_baseline() {
+    for pane in [false, true] {
+        for change in ["move", "archive", "delete", "address"] {
+            let (mut w, id, _) = future_page(pane);
+            let key = Key::v1("item", &id);
+            w.macs[1].edit(|x| x.set_tab_url(&id, "https://held.test").unwrap());
+            assert_eq!(holds(&w.macs[1]).len(), 1);
+            w.send(1);
+            change_from_peer(&mut w, &id, change);
+            for _ in 0..2 {
+                assert!(holds(&w.macs[1]).is_empty(), "{pane} {change}");
+                assert_eq!(
+                    w.macs[1].local().get(&key),
+                    w.macs[0].local().get(&key),
+                    "{pane} {change}"
+                );
+                w.reopen(1);
+                w.receive(1).unwrap();
+            }
+            if change == "address" {
+                let latest = w.macs[1].shared()[&key].clone();
+                w.macs[1].edit(|x| x.rename_tab(&id, "Mine").unwrap());
+                assert_eq!(holds(&w.macs[1])[0]["before"], serde_json::json!(latest));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_owner_edit_and_visits_keep_the_local_row_while_the_shared_row_changes() {
+    let (mut w, id, _) = future_tab();
+    let key = Key::v1("item", &id);
+    w.macs[1].edit(|x| x.set_tab_url(&id, "https://held.test").unwrap());
+    w.macs[1].edit(|x| x.rename_tab(&id, "Mine").unwrap());
+    w.send(1);
+    let saved = w.macs[1].local()[&key].clone();
+    for change in ["move", "archive", "delete"] {
+        let previous = w.macs[1].shared();
+        change_from_peer(&mut w, &id, change);
+        w.reopen(1);
+        w.receive(1).unwrap();
+        let m = &w.macs[1];
+        assert_ne!(m.shared().get(&key), previous.get(&key));
+        assert_eq!(m.shared().get(&key), w.macs[0].shared().get(&key));
+        assert_eq!(m.local()[&key], saved);
+        let p = m.store().sync_pending().unwrap();
+        assert_eq!((p.blocked, p.examples.len()), (1, 1));
+    }
+}
+
+#[test]
+fn held_activity_yields_to_a_new_shared_time() {
+    let mut w = World::with_members(3, 2);
+    let id = w.macs[0].open_tab("https://first.test");
+    let keep = w.macs[0].open_tab("https://keep.test");
+    w.converge().unwrap();
+    let key = Key::v1("last_selected", &id);
+    future(
+        &mut w,
+        &Key {
+            schema: 2,
+            ..key.clone()
+        },
+        br#"{"at":1}"#,
     );
-    assert_no_visit(&w, &id);
+    w.clock += 3_600_000;
+    w.receive(0).unwrap();
+    w.macs[0].edit(|x| x.select_item("w", &id).unwrap());
+    assert_eq!(holds(&w.macs[0]).len(), 1);
+    assert_eq!(w.macs[0].store().sync_pending().unwrap().blocked, 0);
+    w.macs[0].edit(|x| x.select_item("w", &keep).unwrap());
+    let at = w.clock / 60_000 - 5;
+    future(&mut w, &key, &serde_json::to_vec(&at).unwrap());
+    w.reopen(0);
+    w.receive(0).unwrap();
+    assert!(holds(&w.macs[0]).is_empty());
+    assert_eq!(w.macs[0].workspace.last_selected[&id], at * 60_000);
 }

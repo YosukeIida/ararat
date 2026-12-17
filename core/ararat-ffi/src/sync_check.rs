@@ -272,6 +272,11 @@ mod tests {
         store.select_item("second".into(), id.clone()).unwrap();
         let mut local = store.workspace.lock().unwrap();
         let mut received = local.clone();
+        received.set_tab_url(&id, "https://other.test/").unwrap();
+        store.install_received(&mut local, received.clone());
+        let changes = store.take_sync_page_changes();
+        assert!(changes.closed.is_empty() && changes.selections.is_empty());
+        assert_eq!(store.live_tab(id.clone()), Some(page.clone()));
         received.archive_item(&id).unwrap();
         received.restore_item("w", &id).unwrap();
         store.install_received(&mut local, received.clone());
