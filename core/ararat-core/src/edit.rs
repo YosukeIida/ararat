@@ -1337,7 +1337,7 @@ impl Workspace {
         split
     }
 
-    fn focused_member(&self, window: &str, split: &str, eligible: impl Fn(&Item) -> bool) -> Option<Id> {
+    pub(crate) fn focused_member(&self, window: &str, split: &str, eligible: impl Fn(&Item) -> bool) -> Option<Id> {
         let members: Vec<_> = self.outline(split).into_iter().filter(|(_, item)|
             matches!(item.kind, ItemKind::Tab { .. }) && eligible(item)).map(|(_, item)| item.id.clone()).collect();
         self.windows.get(window).and_then(|state| state.history.iter().find(|id| members.contains(id)).cloned())

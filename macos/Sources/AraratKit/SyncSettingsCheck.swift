@@ -288,7 +288,7 @@ public enum SyncSettingsCheck {
         }
         let joined = try restoreSyncGroup(bytes: storedPair.credentials, platform: second.slot)
         try install(group: joined, profile: second, creator: false)
-        try expect(second.store.takeSyncClosedPages().isEmpty && second.store.liveTab(item: item) == page.id,
+        try expect(second.store.takeSyncPageChanges().closed.isEmpty && second.store.liveTab(item: item) == page.id,
                    "Initial approval closed a page in the paired profile.")
         let names = Set(second.store.snapshot(windowId: "window").spaces.map(\.title))
         guard names.isSuperset(of: ["Shared check", "Second check"]),

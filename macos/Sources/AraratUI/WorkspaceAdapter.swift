@@ -187,10 +187,12 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     public func autoArchive(now: UInt64, completion: @escaping Completion<WorkspaceSnapshot?>) {
         enqueue({
             let store = try self.opened()
-            return (try store.liveAutoArchive(windowId: self.windowID, now: now), store.takeSyncClosedPages())
+            return (try store.liveAutoArchive(windowId: self.windowID, now: now), store.takeSyncPageChanges())
         }) { result in
             completion(result.map { batch, pages in
-                if !pages.isEmpty { self.session.refreshAfterSync(closing: pages) }
+                if !pages.closed.isEmpty || !pages.selections.isEmpty {
+                    self.session.refreshAfterSync(closing: pages.closed, selections: pages.selections)
+                }
                 if let batch { self.session.closeLiveTargets(batch.targets, report: self.report) }
                 return batch?.snapshot
             })
@@ -259,10 +261,12 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     public func clearArchive(items: [ClearArchiveItem], completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({
             let store = try self.opened()
-            return (try store.confirmSyncClearArchive(windowId: self.windowID, items: items), store.takeSyncClosedPages())
+            return (try store.confirmSyncClearArchive(windowId: self.windowID, items: items), store.takeSyncPageChanges())
         }) { result in
             completion(result.map { snapshot, pages in
-                if !pages.isEmpty { self.session.refreshAfterSync(closing: pages) }
+                if !pages.closed.isEmpty || !pages.selections.isEmpty {
+                    self.session.refreshAfterSync(closing: pages.closed, selections: pages.selections)
+                }
                 return snapshot
             })
         }

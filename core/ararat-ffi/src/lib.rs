@@ -59,6 +59,21 @@ impl From<ararat_core::live::LiveError> for CoreError {
     }
 }
 
+#[derive(Default, uniffi::Record)]
+pub struct SyncPageChanges {
+    pub closed: Vec<String>,
+    pub selections: HashMap<String, String>,
+}
+
+impl SyncPageChanges {
+    fn discard(&mut self, live: &mut ararat_core::live::Live, changed: std::collections::HashSet<Id>) {
+        if !changed.is_empty() {
+            self.closed.extend(live.pages_for_items(&changed));
+            live.forget_items(&changed);
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct WorkspaceStore {
     store: Store,
@@ -67,7 +82,7 @@ pub struct WorkspaceStore {
     private: bool,
     sync_installs: AtomicU64,
     sync_attempts: AtomicU64,
-    sync_closed_pages: Mutex<Vec<String>>,
+    sync_page_changes: Mutex<SyncPageChanges>,
     receive: Mutex<sync_actions::Receive>,
 }
 
@@ -327,24 +342,32 @@ impl WorkspaceStore {
             waiting_for_lease, heads_changed })
     }
 
-    fn discard_sync_pages(&self, changed: std::collections::HashSet<Id>) {
-        if !changed.is_empty() {
-            let mut live = self.live.lock().unwrap();
-            self.sync_closed_pages.lock().unwrap().extend(live.pages_for_items(&changed));
-            live.forget_items(&changed);
-        }
-    }
-
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
         let removed_space = local.spaces.iter().any(|old| !current.spaces.iter().any(|space| space.id == old.id));
-        self.discard_sync_pages(local.items.iter().filter_map(|(id, item)| {
+        let changed: std::collections::HashSet<_> = local.items.iter().filter_map(|(id, item)| {
             let discard = current.items.get(id).is_none_or(|next| {
                 !local.same_profile_directory(item.profile_id, &current, next.profile_id)
                     || (current.is_archived(id) && !local.is_archived(id))
                     || (removed_space && current.stranded_tab(next))
             });
             discard.then(|| id.clone())
-        }).collect());
+        }).collect();
+        let mut live = self.live.lock().unwrap();
+        let mut pages = self.sync_page_changes.lock().unwrap();
+        let open = |id: &str| current.items.get(id).is_some_and(|item| item.lifecycle == Lifecycle::Open)
+            && !current.is_archived(id);
+        pages.selections.retain(|window, id| current.selected(window) == Some(id.as_str()) && open(id));
+        for (window, state) in &current.windows {
+            let Some(id) = state.selected.as_ref() else { continue };
+            let replaced = local.selected(window) != Some(id);
+            let discarded = changed.contains(id) && live.live_tab(id).is_some();
+            if (replaced || discarded) && open(id) {
+                pages.selections.insert(window.clone(), id.clone());
+            }
+        }
+        pages.discard(&mut live, changed);
+        drop(pages);
+        drop(live);
         *local = current;
         self.sync_installs.fetch_add(1, Ordering::Release);
     }
@@ -374,24 +397,24 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open(Path::new(&path))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_private(profile: Profile) -> Arc<Self> {
-        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_closed_pages: Default::default() })
+        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_page_changes: Default::default() })
     }
 
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
@@ -1461,8 +1484,8 @@ impl WorkspaceStore {
         self.store.last_error()
     }
 
-    pub fn take_sync_closed_pages(&self) -> Vec<String> {
-        std::mem::take(&mut *self.sync_closed_pages.lock().unwrap())
+    pub fn take_sync_page_changes(&self) -> SyncPageChanges {
+        std::mem::take(&mut *self.sync_page_changes.lock().unwrap())
     }
 
     pub fn sync_pending(&self) -> Result<SyncPending, CoreError> {
@@ -1586,8 +1609,11 @@ impl WorkspaceStore {
         let mut workspace = self.workspace.lock().unwrap();
         if self.store.sync_enabled() {
             let view = self.store.sync_archive_view(workspace.clone())?;
-            self.discard_sync_pages(workspace.items.keys()
-                .filter(|id| view.is_archived(id) && !workspace.is_archived(id)).cloned().collect());
+            let expired = workspace.items.keys()
+                .filter(|id| view.is_archived(id) && !workspace.is_archived(id)).cloned().collect();
+            let mut live = self.live.lock().unwrap();
+            self.sync_page_changes.lock().unwrap().discard(&mut live, expired);
+            drop(live);
             return Ok(Some(LiveBatch { snapshot: snapshot(view, &window_id), targets: Vec::new() }));
         }
         let (ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Item, ItemKind, Kind, Op, Profile, ProfileId, Record, SidebarTree, Workspace};
+use crate::model::{Item, ItemKind, Kind, Lifecycle, Op, Profile, ProfileId, Record, SidebarTree, Workspace};
 use crate::storage::{self, Store};
 
 use super::{
@@ -2037,36 +2037,30 @@ fn restore_selected(
         let Some(item) = record.selected.as_ref().and_then(|id| before.items.get(id)) else {
             continue;
         };
-        let pages = if matches!(item.kind, ItemKind::Split { .. }) {
-            before
-                .outline_entries(&item.id)
-                .into_iter()
-                .map(|(_, page, _)| page)
-                .collect()
-        } else {
-            vec![item]
-        };
-        let mut selected_one = false;
-        for item in pages
-            .into_iter()
-            .filter(|page| matches!(page.kind, ItemKind::Tab { .. }))
-        {
-            let key = Key::v1("item", &item.id);
-            if entries
-                .get(&key)
-                .is_some_and(|e| e.operation.verb == Verb::Delete)
-            {
-                let pending = selected
-                    .entry(item.id.clone())
-                    .or_insert_with(|| SelectedPage {
-                        item: item.clone(),
-                        windows: Vec::new(),
-                    });
-                if !selected_one {
-                    pending.windows.push(window.clone());
-                    selected_one = true;
-                }
+        if item.lifecycle != Lifecycle::Open || before.is_archived(&item.id) {
+            continue;
+        }
+        let item = match item.kind {
+            ItemKind::Tab { .. } => item,
+            ItemKind::Split { .. } => {
+                let Some(id) = before.focused_member(window, &item.id, |pane| pane.lifecycle == Lifecycle::Open) else {
+                    continue;
+                };
+                &before.items[&id]
             }
+            _ => continue,
+        };
+        if entries
+            .get(&Key::v1("item", &item.id))
+            .is_some_and(|e| e.operation.verb == Verb::Delete)
+        {
+            selected
+                .entry(item.id.clone())
+                .or_insert_with(|| SelectedPage {
+                    item: item.clone(),
+                    windows: Vec::new(),
+                })
+                .windows.push(window.clone());
         }
     }
     for (id, page) in selected {
@@ -2084,15 +2078,25 @@ fn restore_selected(
     for (id, raw) in pending {
         if !after.items.contains_key(&id) {
             let page: SelectedPage = serde_json::from_slice(&raw)?;
-            let Some(recreated) = after
-                .recreate_sync_page(page.item, &page.windows, relay_millis)
-                .map_err(|e| invalid(&e.0))?
-            else {
-                continue;
-            };
-            ops.extend(recreated);
+            if page.item.lifecycle == Lifecycle::Open && !page.windows.is_empty() {
+                let Some(recreated) = after
+                    .recreate_sync_page(page.item, &page.windows, relay_millis)
+                    .map_err(|e| invalid(&e.0))?
+                else {
+                    continue;
+                };
+                ops.extend(recreated);
+            }
         }
         tx.execute("DELETE FROM sync_selected WHERE former = ?1", [&id])?;
+    }
+    for window in after.windows.values() {
+        if window.selected.as_ref().is_some_and(|id| !after.items.contains_key(id) || after.is_archived(id)) {
+            let mut cleared = window.clone();
+            cleared.select(None);
+            cleared.changed_at = relay_millis;
+            ops.push(Op::Put(Record::Window(cleared)));
+        }
     }
     if !ops.is_empty() {
         capture(tx, &ops, platform)?;

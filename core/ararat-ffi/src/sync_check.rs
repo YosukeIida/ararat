@@ -77,7 +77,7 @@ impl WorkspaceStore {
         store.write_confirmed(ops.clone())?;
         for op in &ops { workspace.apply(op); }
         store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() }))
     }
 
     pub fn sync_writer_state(&self) -> Result<Option<SyncWriterState>, CoreError> {
@@ -186,12 +186,41 @@ mod tests {
         store.install_received(&mut local, received.clone());
         assert_eq!(*local, received);
         drop(local);
-        let mut closed = store.take_sync_closed_pages();
+        let mut closed = store.take_sync_page_changes().closed;
         closed.sort();
         pages.sort();
         assert_eq!(closed, pages);
         assert!(items.iter().all(|&id| store.live_tab(id.into()).is_none()));
         assert_ne!(store.snapshot("w".into()).selected_id.as_deref(), Some(items[0]));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn receive_only_requests_new_open_selections_once() {
+        let path = std::env::temp_dir().join(format!("ararat-selection-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_pinned_browser(path.to_string_lossy().into(), false, Arc::new(Slot::default())).unwrap();
+        store.create_space("w".into(), "Home".into(), "home".into()).unwrap();
+        let mut local = store.workspace.lock().unwrap();
+        local.create_tab("w", "https://one.test/").unwrap();
+        let first = local.selected("w").unwrap().to_owned();
+        let mut received = local.clone();
+        received.create_tab("w", "https://two.test/").unwrap();
+        let second = received.selected("w").unwrap().to_owned();
+        store.install_received(&mut local, received.clone());
+        received.rename_tab(&first, "Unrelated").unwrap();
+        store.install_received(&mut local, received.clone());
+        let changes = store.take_sync_page_changes();
+        assert!(changes.closed.is_empty());
+        assert_eq!(changes.selections, [("w".into(), second.clone())].into());
+        store.install_received(&mut local, received.clone());
+        assert!(store.take_sync_page_changes().selections.is_empty());
+        received.select_item("w", &first).unwrap();
+        store.install_received(&mut local, received.clone());
+        received.items.get_mut(&first).unwrap().lifecycle = ararat_core::model::Lifecycle::Unloaded;
+        store.install_received(&mut local, received);
+        assert!(store.take_sync_page_changes().selections.is_empty());
+        drop(local);
         drop(store);
         std::fs::remove_file(path).unwrap();
     }
@@ -243,11 +272,11 @@ mod tests {
         received.archive_item(&id).unwrap();
         received.restore_item("w", &id).unwrap();
         store.install_received(&mut local, received.clone());
-        assert!(store.take_sync_closed_pages().is_empty());
+        assert!(store.take_sync_page_changes().closed.is_empty());
         assert_eq!(store.live_tab(id.clone()), Some(page.clone()));
         received.archive_item(&id).unwrap();
         store.install_received(&mut local, received.clone());
-        assert_eq!(store.take_sync_closed_pages(), [page.clone()]);
+        assert_eq!(store.take_sync_page_changes().closed, [page.clone()]);
         for window in ["w", "second"] {
             assert!(local.windows.contains_key(window));
             assert_eq!(local.selected(window), None);
@@ -288,16 +317,16 @@ mod tests {
         sample(limit);
         store.store.write_confirmed(vec![Op::Put(Record::LastSelected { item: renewed.clone(), at: limit })]).unwrap();
         store.live_auto_archive("w".into(), 0).unwrap();
-        assert!(store.take_sync_closed_pages().is_empty());
+        assert!(store.take_sync_page_changes().closed.is_empty());
         sample(limit + 60_000);
         let pending = store.store.sync_pending().unwrap();
         let pins = store.store.independent_pins().unwrap();
         let before = store.workspace.lock().unwrap().clone();
         let batch = store.live_auto_archive("w".into(), 0).unwrap().unwrap();
         assert!(batch.snapshot.archive.iter().any(|entry| entry.id == idle));
-        assert_eq!(store.take_sync_closed_pages(), [page.clone()]);
+        assert_eq!(store.take_sync_page_changes().closed, [page.clone()]);
         store.live_auto_archive("second".into(), 0).unwrap();
-        assert!(store.take_sync_closed_pages().is_empty());
+        assert!(store.take_sync_page_changes().closed.is_empty());
         assert_eq!(*store.workspace.lock().unwrap(), before);
         assert_eq!(store.store.sync_pending().unwrap(), pending);
         assert_eq!(store.store.independent_pins().unwrap(), pins);
@@ -328,6 +357,7 @@ mod tests {
         }).unwrap().applied;
         assert!(apply(0, tabs.clone()));
         let mail = tabs.pop().unwrap();
+        store.select_item("w".into(), "tab-mail".into()).unwrap();
         let mut local = store.workspace.lock().unwrap();
         let mut received = local.clone();
         let shared = ProfileId([42; 16]);
@@ -341,8 +371,10 @@ mod tests {
         moved.profile_id = Some(home);
         store.install_received(&mut local, received);
         drop(local);
-        assert_eq!(store.take_sync_closed_pages(), [mail.live_id]);
-        assert!(store.take_sync_closed_pages().is_empty());
+        let changes = store.take_sync_page_changes();
+        assert_eq!(changes.closed, [mail.live_id]);
+        assert_eq!(changes.selections, [("w".into(), "tab-mail".into())].into());
+        assert!(store.take_sync_page_changes().closed.is_empty());
         assert!(store.live_tab("tab-mail".into()).is_none());
         assert_eq!(store.item_profile("tab-mail".into()), Some(crate::Profile::Named("Profile 1".into())));
         for tab in &tabs {
@@ -382,7 +414,7 @@ mod tests {
         assert_eq!(received.items["tab-spec"].membership.parent.as_ref(), Some(&received.spaces[0].today));
         store.install_received(&mut local, received);
         drop(local);
-        assert!(store.take_sync_closed_pages().is_empty());
+        assert!(store.take_sync_page_changes().closed.is_empty());
         let outcome = apply(1);
         assert!(outcome.applied && outcome.commands.is_empty());
         assert_eq!(store.live_tab("tab-spec".into()), Some(page));
@@ -582,7 +614,7 @@ mod tests {
             if !after { received.profile_bindings.remove("Default"); }
             store.install_received(&mut local, received);
             drop(local);
-            assert_eq!(store.take_sync_closed_pages(), [page.id]);
+            assert_eq!(store.take_sync_page_changes().closed, [page.id]);
             drop(store);
             std::fs::remove_file(path).unwrap();
         }
@@ -631,7 +663,7 @@ mod tests {
             }
             store.install_received(&mut local, received);
             drop(local);
-            let mut discard = store.take_sync_closed_pages();
+            let mut discard = store.take_sync_page_changes().closed;
             discard.sort();
             expected.sort();
             assert_eq!(discard, expected);
@@ -741,7 +773,7 @@ mod tests {
         let sealed = first.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap().unwrap();
         for label in ["before", "after"] {
             let (store, workspace) = Store::open_pinned(&path(label), None, Arc::new(Platform(Arc::new(Slot::default())))).unwrap();
-            let second = WorkspaceStore { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_closed_pages: Default::default() };
+            let second = WorkspaceStore { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), receive: Default::default(), sync_page_changes: Default::default() };
             let ops = ["Default", "Profile 9"].into_iter().zip([ProfileId([4; 16]), id]).flat_map(|(directory, profile_id)| [
                 Op::Put(Record::ProfileName { directory: directory.into(), value: ProfileName { name: directory.into(), user_renamed: true } }),
                 Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id }),
@@ -1011,7 +1043,7 @@ mod tests {
         assert!(items.iter().any(|item| item.id == idle));
         store.confirm_sync_clear_archive("w".into(), items).unwrap();
         assert!(!store.workspace.lock().unwrap().items.contains_key(&idle));
-        assert_eq!(store.take_sync_closed_pages(), [page]);
+        assert_eq!(store.take_sync_page_changes().closed, [page]);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -1022,7 +1054,7 @@ mod tests {
         review_tab(&store);
         review_sample(&store, 60_000_000 + 12 * 3_600_000 + 60_000);
         store.live_auto_archive("w".into(), 0).unwrap();
-        assert_eq!(store.take_sync_closed_pages(), [old]);
+        assert_eq!(store.take_sync_page_changes().closed, [old]);
         let items = store.sync_clear_archive_preview("w".into()).unwrap();
         store.show_space("second".into(), "one".into()).unwrap();
         store.restore_item("second".into(), idle.clone(), None).unwrap();
@@ -1030,7 +1062,7 @@ mod tests {
         let page = store.live_open("second".into(), idle.clone(), "https://example.test/".into()).unwrap().id;
         store.confirm_sync_clear_archive("w".into(), items).unwrap();
         assert!(store.workspace.lock().unwrap().items.contains_key(&idle));
-        assert!(store.take_sync_closed_pages().is_empty());
+        assert!(store.take_sync_page_changes().closed.is_empty());
         assert_eq!(store.live_tab(idle).unwrap(), page);
         std::fs::remove_file(path).unwrap();
     }
@@ -1046,7 +1078,7 @@ mod tests {
         for window in received.windows.values_mut() { window.selected = None; }
         store.install_received(&mut local, received);
         drop(local);
-        assert_eq!(store.take_sync_closed_pages(), [page]);
+        assert_eq!(store.take_sync_page_changes().closed, [page]);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -1067,7 +1099,7 @@ mod tests {
         assert!(after.archive.iter().any(|row| row.id == added));
         assert!(!store.workspace.lock().unwrap().items.contains_key(&expired));
         assert_eq!(store.live_tab(renewed), Some(page));
-        assert_eq!(store.take_sync_closed_pages(), [expired_page]);
+        assert_eq!(store.take_sync_page_changes().closed, [expired_page]);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -1097,7 +1129,7 @@ mod tests {
         assert_eq!(after.archive.len(), 1);
         assert_eq!(after.archive[0].title, "Later");
         assert_eq!(store.live_tab("tab-spec".into()), Some(page));
-        assert!(store.take_sync_closed_pages().is_empty());
+        assert!(store.take_sync_page_changes().closed.is_empty());
         let local = store.workspace.lock().unwrap();
         assert!(local.items.contains_key("tab-a") && !local.is_archived("tab-a"));
         assert!(!local.items.contains_key("tab-b") && !local.items.contains_key("split-1"));

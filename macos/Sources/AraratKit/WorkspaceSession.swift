@@ -51,14 +51,15 @@ public final class WorkspaceSession: @unchecked Sendable {
         syncPlatform = platform
         workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path), userData: userData) { [weak self] in
             DispatchQueue.main.async {
-                self?.refreshAfterSync(closing: store.takeSyncClosedPages())
+                let pages = store.takeSyncPageChanges()
+                self?.refreshAfterSync(closing: pages.closed, selections: pages.selections)
             }
         }
         return store
     }
 
     @MainActor
-    package func refreshAfterSync(closing pages: [String]) {
+    package func refreshAfterSync(closing pages: [String], selections: [String: String] = [:]) {
         for live in pages {
             invalidateSnapshot(live)
             _ = cancelPendingOpen(live)
@@ -66,10 +67,11 @@ public final class WorkspaceSession: @unchecked Sendable {
         let closing = Set(pages)
         let windows = attachedAdapters()
         windows.forEach { $0.refreshAfterSync(closing: closing) }
-        if !closing.isEmpty {
-            var claimed = Set<String>()
-            for adapter in windows.sorted(by: { $0.isKeyWindow && !$1.isKeyWindow }) {
-                adapter.loadSelectionAfterSync(claimed: &claimed)
+        guard !selections.isEmpty else { return }
+        var claimed = Set<String>()
+        for adapter in windows.sorted(by: { $0.isKeyWindow && !$1.isKeyWindow }) {
+            if let id = selections[adapter.windowID] {
+                adapter.loadSelectionAfterSync(id, claimed: &claimed)
             }
         }
     }

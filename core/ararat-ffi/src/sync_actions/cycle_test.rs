@@ -595,7 +595,7 @@ pub fn open(path: &std::path::Path, mac: Arc<Mac>) -> Arc<WorkspaceStore> {
         private: false,
         sync_attempts: Default::default(),
         sync_installs: Default::default(),
-        sync_closed_pages: Default::default(),
+        sync_page_changes: Default::default(),
         receive: Default::default(),
     })
 }

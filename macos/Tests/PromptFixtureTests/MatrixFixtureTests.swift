@@ -3126,7 +3126,7 @@ func changedProfileClosesSelectedSplitAndPlayingPageInAnotherWindow() async thro
     let moving = MatrixFakeTab(item: "moving", live: "moving", profile: "Default", owner: b)
     b.detached = moving
     b.pendingOpens["loading"] = "pending"
-    session.refreshAfterSync(closing: ["close-split-a", "close-split-b", "music", "loading", "moving"])
+    session.refreshAfterSync(closing: ["close-split-a", "close-split-b", "music", "loading", "moving"], selections: ["first": "close-split-a"])
     #expect(moving.didClose && b.detached == nil)
     #expect(b.pendingOpens.isEmpty)
     #expect(a.hidden)
@@ -3152,7 +3152,7 @@ private final class ExpiringStore: WorkspaceStore, @unchecked Sendable {
         LiveBatch(snapshot: snapshot(windowId: windowId), targets: [])
     }
 
-    override func takeSyncClosedPages() -> [String] { ["music"] }
+    override func takeSyncPageChanges() -> SyncPageChanges { SyncPageChanges(closed: ["music"], selections: [:]) }
 }
 
 @Test @MainActor
@@ -3210,7 +3210,7 @@ func reviewReplacedSelectedRowLoadsItsPage(_ closing: Bool) async throws {
     engine.onSnapshot = { front.updatePageVisibility($0) }
     second.onSnapshot = { back.updatePageVisibility($0) }
     if !closing { host.entries.removeFirst(); host.active = "neighbour" }
-    session.refreshAfterSync(closing: closing ? ["old"] : [])
+    session.refreshAfterSync(closing: closing ? ["old"] : [], selections: ["w": replacement, "other": replacement])
     try await matrixWait { host.active == replacement && other.hidden }
     #expect(old.didClose == closing)
     #expect(host.opened.count == 1 && other.opened.isEmpty)
@@ -3232,15 +3232,16 @@ func failedSyncOpenDoesNotRetryAndClosingWindowDoesNotOpen() async throws {
     host.fakeWindow.keyForTest = true
     let store = try #require(session.store)
     _ = try store.createSpace(windowId: "w", name: "Home", spaceId: "home-refuse")
-    _ = try store.createTab(windowId: "w", url: "https://example.test/")
+    let id = try #require(store.createTab(windowId: "w", url: "https://example.test/").selectedId)
     host.closing = true
-    session.refreshAfterSync(closing: ["gone"])
+    session.refreshAfterSync(closing: ["gone"], selections: ["w": id])
     host.closing = false
     #expect(!engine.hasPendingSelectionForCheck)
     host.refuseOpen = true
-    session.refreshAfterSync(closing: ["gone"])
+    session.refreshAfterSync(closing: ["gone"], selections: ["w": id])
     try await matrixWait { host.openAttempts > 0 && !engine.hasPendingSelectionForCheck }
     session.refreshAfterSync(closing: [])
+    session.refreshAfterSync(closing: ["gone"], selections: ["w": "superseded"])
     #expect(host.openAttempts == 1)
     #expect(!engine.hasPendingSelectionForCheck)
 }
@@ -3276,7 +3277,7 @@ func choosingALoadedTabWhileTheNewRowHasNoPage(_ scene: LoadedTabSelection) asyn
     host.active = "deleted"
     host.deferOpen = scene != .afterFailure
     host.refuseOpen = scene == .afterFailure
-    session.refreshAfterSync(closing: ["old"])
+    session.refreshAfterSync(closing: ["old"], selections: ["w": replacement])
     host.active = loaded
     try await matrixWait { host.openAttempts == 1 }
     if scene == .afterFailure { try await matrixWait { !engine.hasPendingSelectionForCheck } }

@@ -1980,12 +1980,12 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     }
 
     @MainActor
-    func loadSelectionAfterSync(claimed: inout Set<String>) {
-        guard !selectionClosed, let host, WindowCloseState(host) == .open else { return }
-        syncSelection = queue.sync { store?.selectedItem(windowId: windowID) }
-        guard let id = syncSelection, !restoringSelection, tabHandoffs == 0,
-              (selectionRequest?.item ?? id) == id,
-              claimed.insert(id).inserted else { return }
+    func loadSelectionAfterSync(_ id: String, claimed: inout Set<String>) {
+        guard !selectionClosed, let host, WindowCloseState(host) == .open,
+              !restoringSelection, tabHandoffs == 0, selectionRequest == nil,
+              queue.sync(execute: { store?.selectedItem(windowId: windowID) == id }) else { return }
+        syncSelection = id
+        guard claimed.insert(id).inserted else { return }
         loadCloseSuccessor(id, afterSync: true)
     }
 
