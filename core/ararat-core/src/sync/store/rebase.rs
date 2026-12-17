@@ -8,6 +8,7 @@ pub(super) struct Rebase<'a> {
     local: &'a Workspace,
     now: u64,
     settled: BTreeMap<Key, Option<Vec<u8>>>,
+    pub(super) generations: BTreeMap<Key, Dot>,
     refs: References,
     view: Workspace,
     moves: u32,
@@ -226,8 +227,12 @@ pub(super) fn shared_view(local: &Workspace, state: &State) -> Result<Workspace>
 
 impl<'a> Rebase<'a> {
     fn new(local: &'a Workspace, state: &State, now: u64, next: Clock) -> Result<Self> {
-        let settled: BTreeMap<_, _> = state
-            .winners()
+        let winners = state.winners();
+        let generations = winners
+            .iter()
+            .filter_map(|(key, e)| Some((key.clone(), e.generation?)))
+            .collect();
+        let settled: BTreeMap<_, _> = winners
             .into_iter()
             .map(|(key, entry)| (key, entry.operation.body))
             .collect();
@@ -240,6 +245,7 @@ impl<'a> Rebase<'a> {
             local,
             now,
             settled,
+            generations,
             refs,
             view: shared_view(local, state)?,
             moves: 0,
@@ -368,6 +374,10 @@ impl<'a> Rebase<'a> {
             }
         }
         for edit in original {
+            let generation = self.generations.get(&edit.entity_key()).copied();
+            if edit.generation.is_some() && edit.generation != generation {
+                continue;
+            }
             let parked = self.parked.remove(&edit.key);
             let current = parked.as_deref().or_else(|| self.current(&edit.key));
             if records::entity(&edit.key.kind)
@@ -378,7 +388,8 @@ impl<'a> Rebase<'a> {
                 continue;
             }
             let mut after = edit.reapply(current)?;
-            if let (Some(mut item), Some(former)) = (
+            if (edit.before.is_none() || edit.fields.iter().any(|field| field == "membership"))
+                && let (Some(mut item), Some(former)) = (
                 item_body(&edit.key, after.as_deref())?,
                 item_body(&edit.key, current)?,
             ) && (item.same_placement(&former)
@@ -390,6 +401,7 @@ impl<'a> Rebase<'a> {
             let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
             let mut rebased = Edit::between(edit.key, shared, after)?;
             rebased.stamp = edit.stamp;
+            rebased.generation = generation;
             self.held.remove(&rebased.key);
             self.large.remove(&rebased.key);
             self.waiting.remove(&rebased.key);
@@ -429,6 +441,7 @@ impl<'a> Rebase<'a> {
                 continue;
             }
             let mut bytes = 0;
+            let mut count = 0;
             for &i in &unit {
                 let edit = &edits[i];
                 let verb = if edit.after.is_none() {
@@ -443,9 +456,12 @@ impl<'a> Rebase<'a> {
                     Verb::Put
                 };
                 let op = edit.operation(verb, self.envelope.clock, edit.before.as_deref())?;
-                bytes += wire::encode(&op.value()).len();
+                for field in records::expand(&op, edit.before.as_deref())? {
+                    count += 1;
+                    bytes += wire::encode(&field.value()).len();
+                }
             }
-            if !batches::fits(overhead, bytes, unit.len()) {
+            if !batches::fits(overhead, bytes, count) {
                 let key = edits[unit[0]].key.clone();
                 for i in unit {
                     self.large.insert(edits[i].key.clone(), key.clone());
@@ -670,9 +686,12 @@ impl<'a> Rebase<'a> {
             sent = Some(serde_json::to_vec(&item)?);
         }
         self.refs.set(&edit.key, sent.as_deref())?;
-        let held = Edit::between(edit.key.clone(), sent.clone(), wanted)?;
+        let mut held = Edit::between(edit.key.clone(), sent.clone(), wanted)?;
+        held.generation = edit.generation;
         self.held.insert(edit.key.clone(), held);
+        let generation = edit.generation;
         *edit = Edit::between(edit.key.clone(), shared, sent)?;
+        edit.generation = generation;
         Ok(())
     }
 

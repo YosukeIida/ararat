@@ -1423,13 +1423,18 @@ fn prepare_batches(
     };
     let mut grouped = BTreeMap::<(u8, usize, String), Vec<Operation>>::new();
     for (key, raw) in records {
-        let group = if let Some(space) = rebinds.get(key) {
+        let rebind = if key.kind == "last_selected" {
+            rebinds.get(&Key::v1("item", &key.id))
+        } else {
+            rebinds.get(key)
+        };
+        let group = if let Some(space) = rebind {
             (1, 0, space.clone())
         } else {
             match key.kind.as_str() {
                 "profile_name" | "profile_deletion" => (0, 0, key.id.clone()),
                 "space" => (1, 0, key.id.clone()),
-                "item" => {
+                "item" | "last_selected" => {
                     let (_, root) = depth_and_group(&key.id);
                     let (depth, _) = depth_and_group(&root);
                     (2, depth, root)
@@ -1486,37 +1491,41 @@ fn prepare_batches(
     let mut oversized = BTreeSet::new();
     let mut batch: Vec<Operation> = Vec::new();
     let mut batch_size = 0;
-    for (_, mut group) in grouped {
-        for operation in &mut group {
-            if operation.key.kind == "item"
-                && let Some(raw) = &operation.body
-                && let Some(Body::Item(mut item)) = records::parse(&operation.key, raw)?
-            {
-                item.membership.hlc = crate::model::Hlc {
-                    millis: u64::MAX,
-                    counter: u32::MAX,
-                    node: wire::hex(&[255; 32]),
-                };
-                operation.body = Some(serde_json::to_vec(&item)?);
+    let mut count = 0;
+    let largest_clock = Clock {
+        millis: u64::MAX,
+        counter: u32::MAX,
+        device: [255; 32],
+    };
+    for (_, group) in grouped {
+        let mut group_size = 0;
+        let mut group_count = 0;
+        for op in publication_operations(group.clone(), previous, largest_clock)? {
+            for field in records::expand(&op, previous.get(&op.key).map(Vec::as_slice))? {
+                group_size += wire::encode(&field.value()).len();
+                group_count += 1;
             }
         }
-        let group_size = group.iter().map(|op| wire::encode(&op.value()).len()).sum();
-        if !padding_fits(group_size, group.len()) {
-            oversized.extend(group.into_iter().map(|op| op.key));
+        if !padding_fits(group_size, group_count) {
+            oversized.extend(
+                group
+                    .into_iter()
+                    .filter(|op| op.key.kind != "last_selected")
+                    .map(|op| op.key),
+            );
             continue;
         }
-        if !padding_fits(batch_size + group_size, batch.len() + group.len()) {
+        if !padding_fits(batch_size + group_size, count + group_count) {
             batches.push(std::mem::take(&mut batch));
             batch_size = 0;
+            count = 0;
         }
+        count += group_count;
         batch.extend(group);
         batch_size += group_size;
     }
     if !batch.is_empty() {
         batches.push(batch);
-    }
-    for operation in batches.iter_mut().flatten() {
-        operation.body = records.get(&operation.key).cloned();
     }
     Ok((batches, oversized))
 }

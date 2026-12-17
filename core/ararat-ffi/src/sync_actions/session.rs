@@ -145,6 +145,7 @@ impl SyncGroupAction {
         };
         Ok(Arc::new(SyncLeaseAction {
             lease: Mutex::new(lease),
+            started: Default::default(),
         }))
     }
 

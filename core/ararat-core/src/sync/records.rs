@@ -14,6 +14,9 @@ use super::{
     wire::{Clock, Key, Operation, Verb, hex, unhex},
 };
 
+pub(crate) mod fields;
+pub use fields::expand;
+
 pub type Projection = BTreeMap<Key, Vec<u8>>;
 
 pub type Minute = u64;
@@ -138,7 +141,7 @@ pub fn known(kind: &str) -> bool {
 }
 
 pub(super) fn entity(kind: &str) -> bool {
-    matches!(kind, "space" | "item")
+    matches!(kind, "space" | "item" | "routing_rule")
 }
 
 fn logical(s: &str) -> Result<ProfileId> {
@@ -462,6 +465,7 @@ pub struct Edit {
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
     pub fields: Vec<String>,
+    pub(super) generation: Option<super::wire::Dot>,
     pub(super) stamp: Option<super::clock::Stamp>,
 }
 
@@ -494,8 +498,17 @@ impl Edit {
             before,
             after,
             fields,
+            generation: None,
             stamp: None,
         })
+    }
+
+    pub(super) fn entity_key(&self) -> Key {
+        if self.key.kind == "last_selected" {
+            Key::v1("item", &self.key.id)
+        } else {
+            self.key.clone()
+        }
     }
 
     pub(super) fn operation(
@@ -530,6 +543,9 @@ impl Edit {
     }
 
     pub(super) fn reapply(&self, current: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+        if self.key.kind == "settings" {
+            return fields::reapply_settings(self, current);
+        }
         let (Some(old), Some(new), Some(current)) =
             (self.before.as_deref(), self.after.as_deref(), current)
         else {

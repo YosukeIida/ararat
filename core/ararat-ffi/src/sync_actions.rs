@@ -64,6 +64,7 @@ pub struct SyncDeviceAction {
 #[derive(uniffi::Object)]
 pub struct SyncLeaseAction {
     lease: Mutex<Lease>,
+    started: std::sync::atomic::AtomicBool,
 }
 
 #[uniffi::export]
@@ -366,6 +367,7 @@ impl SyncGroupAction {
         let lease = self.acquire_initial_lease(&platform, &client)?;
         Ok(Arc::new(SyncLeaseAction {
             lease: Mutex::new(lease),
+            started: Default::default(),
         }))
     }
 
@@ -480,7 +482,21 @@ impl SyncGroupAction {
         let client = self.client(&platform)?;
         let mut guard = lease.lease.lock().unwrap();
         let id = guard.id;
-        let clock = paced_clock(&platform, &client, 1200, |now| client.renew_initial(id, now).map(|_| ()));
+        let burst = if lease
+            .started
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            0
+        } else {
+            12
+        };
+        let clock = session::rotation::paced_clock_with_burst(
+            &platform,
+            &client,
+            1200,
+            |now| client.renew_initial(id, now).map(|_| ()),
+            burst,
+        );
         let client = self.client(&platform)?.with_relay_clock(&clock);
         if guard.expires <= client.time()?.saturating_add(1200) {
             match client.renew_initial(id, client.time()?) {

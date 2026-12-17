@@ -457,13 +457,37 @@ impl Store {
                 .map_or(Some(1), |head| head.dot.seq.checked_add(1))
                 .ok_or_else(|| invalid("Initial stream sequence exhausted"))?;
             let clock = state.high_water().advance(None, now, device)?;
-            let operations = initial::publication_operations(progress.operations(), &current, clock)?;
+            let mut operations = Vec::new();
+            for row in initial::publication_operations(progress.operations(), &current, clock)? {
+                operations.extend(records::expand(
+                    &row,
+                    current.get(&row.key).map(Vec::as_slice),
+                )?);
+            }
             let log = Log {
                 base: staged.checkpoint,
                 dependencies: state.heads(),
                 clock,
                 operations,
             };
+            if log.operations.iter().any(|op| op.verb == Verb::Delete) {
+                return Err(invalid("Guarded initial log contains a delete"));
+            }
+            let payload = wire::encode(&log.value());
+            state.validate(
+                &epoch,
+                &Batch {
+                    head: Head {
+                        dot: Dot {
+                            epoch: epoch.epoch(),
+                            device,
+                            seq: sequence,
+                        },
+                        digest: [0; 32],
+                    },
+                    log,
+                },
+            )?;
             let attempt = epoch.seal(
                 Header {
                     group: epoch.group(),
@@ -476,11 +500,10 @@ impl Store {
                     checkpoint: Some(staged.checkpoint),
                     guard: Some(lease.id),
                 },
-                &wire::encode(&log.value()),
+                &payload,
                 &signing,
             )?;
-            let mut checked = state.clone();
-            checked.admit(&epoch, epoch.open(&attempt.raw, &attempt.header.name)?, now)?;
+
             progress.lease = lease.id;
             progress.guard = Some(lease.id);
             progress.sealed = Some(attempt.raw.clone());

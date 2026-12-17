@@ -11,6 +11,7 @@ pub(super) fn units(edits: &[Edit], view: &Workspace) -> Result<Vec<Vec<usize>>>
     let mut targets = Vec::new();
     let mut items = BTreeMap::new();
     let mut splits = BTreeSet::new();
+    let mut changing_spaces = BTreeSet::new();
     let mut changing = BTreeMap::new();
     let mut parents = BTreeMap::new();
     let mut former = BTreeMap::new();
@@ -46,13 +47,19 @@ pub(super) fn units(edits: &[Edit], view: &Workspace) -> Result<Vec<Vec<usize>>>
                 if matches!(item.kind, ItemBodyKind::Split { .. }) {
                     splits.insert(id.clone());
                 }
-                if let Some(parent) = &item.membership.parent {
+                if let Some(parent) = item
+                    .membership
+                    .parent
+                    .as_ref()
+                    .or(item.source_today.as_ref())
+                {
                     map.insert(id.clone(), parent.clone());
                 }
             }
         }
         match (&before, &after) {
             (Some(Body::Space(a)), Some(Body::Space(b))) if a.profile != b.profile => {
+                changing_spaces.insert(id.clone());
                 for root in [
                     &a.today,
                     &a.pinned,
@@ -136,7 +143,12 @@ pub(super) fn units(edits: &[Edit], view: &Workspace) -> Result<Vec<Vec<usize>>>
     }
     for (i, target) in targets {
         match target {
-            records::Target::Space { id } => links[i].extend(spaces.get(&id)),
+            records::Target::Space { id } => {
+                links[i].extend(spaces.get(&id));
+                if changing_spaces.contains(&id) && edits[i].key.kind == "routing_rule" {
+                    links[spaces[&id]].push(i);
+                }
+            }
             records::Target::LittleWindow { profile } => owners.push((i, profile)),
             records::Target::MostRecent => {}
         }
@@ -215,10 +227,20 @@ pub(super) fn cut(
     tx: &Transaction<'_>,
     ordinal: i64,
     edits: &[Edit],
+    lengths: &[usize],
     log: &mut Log,
     state: &State,
 ) -> Result<bool> {
     let operations = std::mem::take(&mut log.operations);
+    let mut offset = 0;
+    let groups: Vec<_> = lengths
+        .iter()
+        .map(|len| {
+            let start = offset;
+            offset += len;
+            &operations[start..offset]
+        })
+        .collect();
     let overhead = wire::encode(&log.value()).len();
     let mut bytes = 0;
     let mut prefix = Vec::new();
@@ -226,16 +248,18 @@ pub(super) fn cut(
     for unit in units(edits, &rebase::shared_view(&storage::load(tx)?, state)?)? {
         let size = unit
             .iter()
-            .map(|&i| wire::encode(&operations[i].value()).len())
+            .flat_map(|&i| groups[i])
+            .map(|op| wire::encode(&op.value()).len())
             .sum::<usize>();
-        if !fits(overhead, size, unit.len()) {
+        let count = unit.iter().map(|&i| lengths[i]).sum();
+        if !fits(overhead, size, count) {
             return Ok(false);
         }
-        if rest.is_empty() && fits(overhead, bytes + size, prefix.len() + unit.len()) {
+        if rest.is_empty() && fits(overhead, bytes + size, log.operations.len() + count) {
             bytes += size;
             for i in unit {
                 prefix.push(&edits[i]);
-                log.operations.push(operations[i].clone());
+                log.operations.extend_from_slice(groups[i]);
             }
         } else {
             rest.extend(unit.into_iter().map(|i| &edits[i]));

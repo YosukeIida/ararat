@@ -368,6 +368,7 @@ pub(crate) fn import_conflict(
         let Some(root) = unit.iter().map(|&i| &edits[i].key)
             .find(|key| moved(key)) else { continue };
         let mut bytes = 0;
+        let mut count = 0;
         for &i in &unit {
             let edit = &edits[i];
             let verb = if edit.after.is_none() {
@@ -378,9 +379,12 @@ pub(crate) fn import_conflict(
                 Verb::Put
             };
             let op = edit.operation(verb, clock, edit.before.as_deref())?;
-            bytes += wire::encode(&op.value()).len();
+            for field in records::expand(&op, edit.before.as_deref())? {
+                count += 1;
+                bytes += wire::encode(&field.value()).len();
+            }
         }
-        if !batches::fits(overhead, bytes, unit.len()) {
+        if !batches::fits(overhead, bytes, count) {
             large.push(root.id.clone());
         }
     }
@@ -461,7 +465,8 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
     let state = load_state(tx)?;
     let mut excluded = initial_publish::local_keys(tx)?;
     excluded.extend(state.opaque_keys());
-    let before = replay(tx, &local, &state)?.visible_records()?;
+    let replay = replay(tx, &local, &state)?;
+    let before = replay.visible_records()?;
     let mut shared_roots = BTreeSet::new();
     for (key, raw) in before
         .iter()
@@ -562,6 +567,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
             }
         }
         let mut edit = Edit::between(key.clone(), old.cloned(), value)?;
+        edit.generation = replay.generations.get(&edit.entity_key()).copied();
         if key.kind == "last_selected" {
             if excluded.contains(&Key::v1("item", &key.id)) {
                 continue;
@@ -773,6 +779,7 @@ fn capture_edits(
             continue;
         }
         let mut edit = Edit::between(key, old, new)?;
+        edit.generation = winning.get(&edit.entity_key()).and_then(|e| e.generation);
         if corrected.is_none()
             && edit.key.kind == "last_selected"
             && let Some(raw) = &edit.after
@@ -1653,6 +1660,15 @@ impl Store {
             let mut operations = Vec::new();
             let opaque = state.opaque_keys();
             let edits = serde_json::from_slice::<Vec<Edit>>(&intent)?;
+            if edits.iter().any(|edit| {
+                edit.generation.is_some()
+                    && edit.generation != entries.get(&edit.entity_key()).and_then(|entry| entry.generation)
+            }) {
+                rebase_intents(tx, &storage::load(tx)?, &state, relay_millis, clock)?;
+                pins.write(tx, platform.as_ref())?;
+                return Ok(None);
+            }
+            let mut lengths = Vec::new();
             for mut edit in edits.iter().cloned() {
                 match edit.stamp.take() {
                     Some(Stamp::Captured(_)) => return Err(invalid("Waiting for a fresh relay clock sample")),
@@ -1688,7 +1704,9 @@ impl Store {
                     }
                     _ => Verb::Put,
                 };
-                operations.push(edit.operation(verb, clock, current)?);
+                let fields = records::expand(&edit.operation(verb, clock, current)?, current)?;
+                lengths.push(fields.len());
+                operations.extend(fields);
             }
             let mut log = Log {
                 base: state.basis(&epoch),
@@ -1698,7 +1716,7 @@ impl Store {
             };
             let mut payload = wire::encode(&log.value());
             if payload.len() > wire::LOG_LIMIT - 4 {
-                if !batches::cut(tx, ordinal, &edits, &mut log, &state)? {
+                if !batches::cut(tx, ordinal, &edits, &lengths, &mut log, &state)? {
                     rebase_intents(tx, &storage::load(tx)?, &state, relay_millis, clock)?;
                     repair_local(tx, &state)?;
                     pins.write(tx, platform.as_ref())?;

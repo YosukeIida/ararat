@@ -6,7 +6,7 @@ use super::{
     Result,
     crypto::{Epoch, Opened},
     invalid,
-    records::{self, Body, ItemBodyKind, ItemState, Target},
+    records::{self, Body, ItemBodyKind, ItemState, Target, fields},
     wire::{self, Clock, Coordinate, Device, Digest, Dot, Head, Key, Log, Operation, Value, Verb},
 };
 
@@ -19,6 +19,7 @@ pub struct Batch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub dot: Dot,
+    pub(super) generation: Option<Dot>,
     pub clock: Clock,
     pub operation: Operation,
     pub dependencies: Vec<Head>,
@@ -128,12 +129,41 @@ impl State {
             for op in &batch.log.operations {
                 entries.entry(op.key.clone()).or_default().push(Entry {
                     dot: *dot,
+                    generation: None,
                     clock: batch.log.clock,
                     operation: op.clone(),
                     dependencies: batch.log.dependencies.clone(),
                 });
             }
         }
+        let roots: BTreeMap<_, _> = entries
+            .iter()
+            .filter(|(k, _)| k.schema == 1 && records::entity(&k.kind))
+            .filter_map(|(k, v)| Some((k.clone(), winner(k, v)?.clone())))
+            .collect();
+        entries.retain(|key, values| {
+            if key.schema != 1 {
+                return true;
+            }
+            let kind = if key.kind == "last_selected" {
+                "item"
+            } else if let Some(owner) = fields::owner(&key.kind) {
+                owner
+            } else {
+                return true;
+            };
+            if kind == key.kind || kind == "settings" {
+                return true;
+            }
+            let Some(root) = roots.get(&Key::v1(kind, &key.id)) else {
+                return false;
+            };
+            if root.operation.verb == Verb::Delete {
+                return false;
+            }
+            values.retain(|v| v.dot == root.dot || root.observed_by(v));
+            !values.is_empty()
+        });
         entries
     }
 
@@ -163,7 +193,12 @@ impl State {
             .values()
             .flat_map(|batch| &batch.log.operations)
             .filter(|op| op.key.schema != 1)
-            .map(|op| Key::v1(&op.key.kind, &op.key.id))
+            .map(|op| {
+                Key::v1(
+                    fields::owner(&op.key.kind).unwrap_or(&op.key.kind),
+                    &op.key.id,
+                )
+            })
             .collect()
     }
 
@@ -171,14 +206,54 @@ impl State {
         self.batches
             .values()
             .flat_map(|batch| &batch.log.operations)
-            .any(|op| op.key.schema != 1 && op.key.kind == key.kind && op.key.id == key.id)
+            .any(|op| {
+                op.key.schema != 1
+                    && fields::owner(&op.key.kind).unwrap_or(&op.key.kind) == key.kind
+                    && op.key.id == key.id
+            })
+    }
+
+    fn selected(history: &BTreeMap<Key, Vec<Entry>>) -> Result<BTreeMap<Key, Entry>> {
+        let chosen: BTreeMap<_, _> = history
+            .iter()
+            .filter_map(|(k, v)| Some((k, winner(k, v)?)))
+            .collect();
+        let rows = fields::rows(
+            chosen.values().map(|e| &e.operation),
+            &BTreeMap::new(),
+            true,
+        )?;
+        let mut result = BTreeMap::new();
+        for op in rows {
+            let key = &op.key;
+            let entry = if key.schema == 1 && key.kind == "settings" {
+                chosen.values().find(|e| {
+                    e.operation.key.schema == 1
+                        && fields::owner(&e.operation.key.kind) == Some("settings")
+                })
+            } else if key.schema == 1 && key.kind == "item" && op.body.is_some() {
+                chosen.get(&Key::v1("item_place", &key.id))
+            } else {
+                chosen.get(key)
+            }
+            .ok_or_else(|| invalid("Missing row provenance"))?;
+            let mut entry = (*entry).clone();
+            if key.schema == 1 && records::entity(&key.kind) && op.body.is_some() {
+                entry.generation = Some(chosen[key].dot);
+            }
+            if key.schema == 1 && key.kind == "item" && op.body.is_none() {
+                let mut activity = entry.clone();
+                activity.operation.key = Key::v1("last_selected", &key.id);
+                result.insert(activity.operation.key.clone(), activity);
+            }
+            entry.operation = op;
+            result.insert(entry.operation.key.clone(), entry);
+        }
+        Ok(result)
     }
 
     pub fn winners(&self) -> BTreeMap<Key, Entry> {
-        self.frontiers()
-            .into_iter()
-            .filter_map(|(key, entries)| winner(&key, &entries).cloned().map(|entry| (key, entry)))
-            .collect()
+        Self::selected(&self.at(&self.heads())).expect("validated field groups")
     }
 
     pub fn admit(
@@ -290,16 +365,32 @@ impl State {
             }
         }
         let history = self.at(&log.dependencies);
-        let old: BTreeMap<_, _> = history
+        let selected = Self::selected(&history)?;
+        let old: BTreeMap<_, _> = selected
             .iter()
-            .filter_map(|(key, entries)| {
-                winner(key, entries)
-                    .and_then(|entry| entry.operation.body.as_deref())
-                    .map(|body| (key, body))
-            })
+            .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
             .collect();
+        let operations = fields::rows(&log.operations, &old, false)?;
+        let deletes: BTreeSet<_> = operations
+            .iter()
+            .filter(|op| op.key.schema == 1 && op.key.kind == "item" && op.verb == Verb::Delete)
+            .map(|op| &op.key.id)
+            .collect();
+        let mut activity = BTreeSet::new();
+        for op in &operations {
+            if op.key.schema == 1 && op.key.kind == "last_selected" {
+                if op.verb == Verb::Delete {
+                    activity.insert(&op.key.id);
+                } else if op.verb != Verb::Put {
+                    return Err(invalid("Invalid activity operation"));
+                }
+            }
+        }
+        if activity != deletes {
+            return Err(invalid("Incomplete activity deletion"));
+        }
         let mut resulting = old.clone();
-        for op in &log.operations {
+        for op in &operations {
             records::validate_key(&op.key)?;
             let before = old.contains_key(&op.key);
             let seen = history.contains_key(&op.key);
@@ -339,7 +430,7 @@ impl State {
                 }
             }
         }
-        References::new(&resulting)?.validate(&log.operations, &old, log.clock)
+        References::new(&resulting)?.validate(&operations, &old, log.clock)
     }
 
     pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
@@ -487,7 +578,11 @@ impl State {
             for op in &log.operations {
                 records::validate_key(&op.key)?;
                 if let Some(body) = &op.body {
-                    records::parse(&op.key, body)?;
+                    if op.key.schema == 1 && fields::owner(&op.key.kind).is_some() {
+                        serde_json::from_slice::<serde::de::IgnoredAny>(body)?;
+                    } else {
+                        records::parse(&op.key, body)?;
+                    }
                 }
             }
             state.batches.insert(
@@ -504,6 +599,55 @@ impl State {
                     log,
                 },
             );
+        }
+        let history = state.at(scope.heads);
+        let selected = Self::selected(&history)?;
+        for (key, values) in &history {
+            if key.schema != 1 {
+                continue;
+            }
+            let Some(kind) = fields::owner(&key.kind) else {
+                if key.kind == "last_selected"
+                    && values.iter().any(|e| e.operation.verb != Verb::Put)
+                {
+                    return Err(invalid("Invalid retained activity"));
+                }
+                continue;
+            };
+            let root = Key::v1(kind, &key.id);
+            let row = &selected[&root];
+            for entry in values {
+                let op = &entry.operation;
+                if key == &root {
+                    if op.verb == Verb::Put {
+                        return Err(invalid("Invalid retained existence operation"));
+                    }
+                    continue;
+                }
+                if kind != "settings" {
+                    let expected = if row.generation == Some(entry.dot) {
+                        row.operation.verb
+                    } else {
+                        Verb::Put
+                    };
+                    if op.verb != expected {
+                        return Err(invalid("Invalid retained field verb"));
+                    }
+                }
+                if values.len() > 1 {
+                    let old = row
+                        .operation
+                        .body
+                        .as_deref()
+                        .map(|b| BTreeMap::from([(&root, b)]))
+                        .unwrap_or_default();
+                    let mut field = op.clone();
+                    if kind != "settings" {
+                        field.verb = Verb::Put;
+                    }
+                    fields::rows([&field], &old, false)?;
+                }
+            }
         }
         if wire::encode(&state.snapshot_value_at(scope.base, high_water)) != wire::encode(value) {
             return Err(invalid("Snapshot contains non-frontier operations"));
