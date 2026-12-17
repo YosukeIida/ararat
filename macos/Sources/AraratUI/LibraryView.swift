@@ -758,3 +758,28 @@ private final class LibraryScrollView: NSScrollView {
         if onScroll?(event) != true { super.scrollWheel(with: event) }
     }
 }
+
+@MainActor
+public func clearArchiveList(_ labels: [String]) -> NSScrollView {
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 330, height: 180))
+    scroll.hasVerticalScroller = true
+    scroll.tile()
+    let list = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    list.setAccessibilityLabel("Items to clear from Archive")
+    list.isEditable = false
+    list.isHorizontallyResizable = false
+    list.isVerticallyResizable = true
+    list.autoresizingMask = [.width]
+    list.textContainerInset = NSSize(width: 6, height: 6)
+    list.textContainer?.widthTracksTextView = true
+    scroll.documentView = list
+    list.string = labels.joined(separator: "\n")
+    if let manager = list.layoutManager, let container = list.textContainer {
+        manager.ensureLayout(for: container)
+        let height = ceil(manager.usedRect(for: container).maxY) + 2 * list.textContainerInset.height
+        list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(height, scroll.contentSize.height)))
+    }
+    list.setSelectedRange(NSRange(location: 0, length: 0))
+    scroll.contentView.scroll(to: .zero)
+    return scroll
+}

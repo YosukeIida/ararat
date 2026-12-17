@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::Ordering;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -416,10 +416,23 @@ pub(crate) fn write(
     prune_clear(tx, storage, None)
 }
 
+fn queued_clear(db: &Connection) -> Result<Vec<String>> {
+    let mut query = db.prepare_cached("SELECT item FROM sync_clear WHERE ordinal > (SELECT staged FROM sync_clear_cursor)")?;
+    Ok(query.query_map([], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+pub(crate) fn waiting_clear(db: &Connection, platform: Option<&dyn PinStorage>) -> Result<HashSet<String>> {
+    let ids = queued_clear(db)?;
+    if ids.is_empty() || is_fenced(db)? || Scope::read(db)?.is_none() {
+        return Ok(HashSet::new());
+    }
+    Pins::check(db, platform)?;
+    Ok(ids.into_iter().collect())
+}
+
 fn prune_clear(tx: &Transaction<'_>, platform: Option<&dyn PinStorage>, workspace: Option<&Workspace>) -> Result<()> {
-    let mut query = tx.prepare_cached("SELECT item FROM sync_clear WHERE ordinal > (SELECT staged FROM sync_clear_cursor)")?;
-    let waiting = query.query_map([], |r| r.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let waiting = queued_clear(tx)?;
     if waiting.is_empty() { return Ok(()); }
     let view = clear_view(tx, platform, workspace)?;
     let mut remove = tx.prepare_cached("DELETE FROM sync_clear WHERE item = ?1")?;
@@ -1081,15 +1094,15 @@ impl Store {
         profile: Option<&Profile>,
     ) -> Result<Vec<String>> {
         let mut view = self.sync_archive_view(workspace)?;
-        Ok(Self::archive_ids(&mut view, |view, id| view.archive_visible_in(id, profile)).into_iter().collect())
+        Ok(Self::archive_ids(&mut view, &self.waiting_clear(), |view, id| view.archive_visible_in(id, profile)).into_iter().collect())
     }
 
-    fn archive_ids(view: &mut Workspace, include: impl Fn(&Workspace, &str) -> bool) -> BTreeSet<String> {
+    fn archive_ids(view: &mut Workspace, waiting: &HashSet<String>, include: impl Fn(&Workspace, &str) -> bool) -> BTreeSet<String> {
         view.repair_tree();
         let tree = SidebarTree::new(view);
         let mut ids = BTreeSet::new();
         for root in view
-            .archive()
+            .archive_except(waiting)
             .into_iter()
             .filter(|item| include(view, &item.id))
         {
@@ -1097,11 +1110,12 @@ impl Store {
             ids.extend(
                 tree.archived_members(&root.id)
                     .into_iter()
+                    .filter(|item| !waiting.contains(&item.id))
                     .map(|item| item.id.clone()),
             );
         }
         ids.extend(view.items.values().filter(|item| {
-            matches!(item.kind, ItemKind::Folder)
+            !waiting.contains(&item.id) && matches!(item.kind, ItemKind::Folder)
                 && view.is_archived(&item.id)
                 && (!view.item_profile_is_blocked(&item.id) || view.item_profile_is_retired(&item.id))
                 && include(view, &item.id)
@@ -1124,7 +1138,7 @@ impl Store {
             if let Some(mut items) = listed {
                 let synced = Scope::read(tx)?.is_some();
                 let mut view = if synced { clear_view(tx, platform.as_deref(), None)? } else { storage::load(tx)? };
-                let archived = Self::archive_ids(&mut view, |_, _| true);
+                let archived = Self::archive_ids(&mut view, &Default::default(), |_, _| true);
                 items.retain(|id| archived.contains(id));
                 if items.is_empty() {
                     return Ok(None);

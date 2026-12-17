@@ -1,6 +1,7 @@
 // Why not store local window state separately: lifecycle and selection must commit together,
 // while only synced records enter the journal (architecture 5.2).
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -130,8 +131,26 @@ pub enum ProfileDeletionStep {
     Finish,
 }
 
+#[derive(Default)]
+struct ClearQueue {
+    changes: Mutex<Option<u64>>,
+    ids: Mutex<Arc<HashSet<String>>>,
+}
+
+impl ClearQueue {
+    fn refresh(&self, conn: &Connection, pins: Option<&dyn PinStorage>) {
+        let now = Some(conn.total_changes());
+        let mut seen = self.changes.lock().unwrap();
+        if *seen == now { return; }
+        let ids = crate::sync::store::waiting_clear(conn, pins);
+        *seen = now.filter(|_| ids.is_ok());
+        *self.ids.lock().unwrap() = Arc::new(ids.unwrap_or_default());
+    }
+}
+
 pub struct Store {
     pub(crate) archive: Arc<Mutex<Option<crate::sync::archive::CachedView>>>,
+    clear_queue: Arc<ClearQueue>,
     tx: Option<Sender<Msg>>,
     error: Arc<Mutex<Option<String>>>,
     writer: Option<JoinHandle<()>>,
@@ -140,6 +159,10 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn waiting_clear(&self) -> Arc<HashSet<String>> {
+        self.clear_queue.ids.lock().unwrap().clone()
+    }
+
     pub fn open(path: &Path) -> Result<(Store, Workspace), OpenError> {
         Self::open_workspace(path, None, None)
     }
@@ -272,18 +295,21 @@ impl Store {
             }
         }
 
+        let clear_queue = Arc::new(ClearQueue::default());
+        clear_queue.refresh(&conn, pins.as_deref());
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let writer = {
+            let clear_queue = clear_queue.clone();
             let error = error.clone();
             let pins = pins.clone();
-            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired))?
+            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired, clear_queue))?
         };
-        Ok((Store { archive: Default::default(), tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
+        Ok((Store { archive: Default::default(), clear_queue, tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { archive: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
+        Store { archive: Default::default(), clear_queue: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.
@@ -323,11 +349,14 @@ impl Store {
         apply: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, StoreError> + Send + 'static) -> Result<T, StoreError> {
         if self.is_private() { return Err(StoreError("Sync is unavailable in private workspaces".into())); }
         let (reply, result) = mpsc::channel();
+        let clear_queue = self.clear_queue.clone();
+        let pins = self.pins.clone();
         self.send(Msg::Sync(Box::new(move |conn| {
             let result = conn.and_then(|conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let output = apply(&tx)?;
                 tx.commit()?;
+                clear_queue.refresh(conn, pins.as_deref());
                 Ok(output)
             });
             let _ = reply.send(result);
@@ -417,7 +446,7 @@ fn write_repair(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
 
 // The deadline counts from the first unflushed op and later writes do not move it, so steady
 // editing still commits every BATCH_WINDOW.
-fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>, mut unrepaired: bool) {
+fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>, mut unrepaired: bool, clear_queue: Arc<ClearQueue>) {
     let mut pending = Vec::new();
     let mut due = unrepaired.then(|| Instant::now() + BATCH_WINDOW);
     let mut backoff = BATCH_WINDOW;
@@ -447,6 +476,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     Ok(conflict)
                 });
                 *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
+                clear_queue.refresh(&conn, pins);
                 let _ = ack.send(result);
                 pending.is_empty()
             }
@@ -479,6 +509,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                     Ok(ops)
                 });
                 *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
+                clear_queue.refresh(&conn, pins);
                 let _ = reply.send(result);
                 pending.is_empty()
             }
@@ -494,6 +525,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                 // Why not retry everything: a failed confirmed write must stay unapplied.
                 if result.is_err() { pending.truncate(queued); }
                 let drained = pending.is_empty();
+                clear_queue.refresh(&conn, pins);
                 let _ = ack.send(result);
                 drained
             }
@@ -503,6 +535,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                 return;
             }
         };
+        clear_queue.refresh(&conn, pins);
         if result && !unrepaired {
             due = None;
             backoff = BATCH_WINDOW;

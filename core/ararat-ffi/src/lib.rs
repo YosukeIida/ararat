@@ -238,11 +238,15 @@ fn sync_fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], CoreError> {
 }
 
 impl WorkspaceStore {
+    fn displayed_snapshot(&self, view: Workspace, window_id: &str) -> WorkspaceSnapshot {
+        snapshot_with_clear(view, window_id, &self.store.waiting_clear())
+    }
+
     fn create_tab_locked(&self, workspace: &mut Workspace, window_id: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
         let ops = workspace.create_tab(&window_id, &url)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     fn receive_cycle(&self, cycle: SyncCycle, platform: Arc<dyn SyncPlatform>, send: bool) -> Result<sync_actions::Received, CoreError> {
@@ -529,13 +533,16 @@ impl WorkspaceStore {
         let ops = workspace.set_archive_after(profile, value.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn snapshot(&self, window_id: String) -> WorkspaceSnapshot {
-        let workspace = self.workspace.lock().unwrap().clone();
+        let (workspace, waiting) = {
+            let workspace = self.workspace.lock().unwrap();
+            (workspace.clone(), self.store.waiting_clear())
+        };
         let view = self.store.snapshot_archive_view(workspace.clone()).unwrap_or(workspace);
-        snapshot(view, &window_id)
+        snapshot_with_clear(view, &window_id, &waiting)
     }
 
     pub fn folder_drag_rows(&self, window_id: String, folder_id: String) -> Vec<Row> {
@@ -581,7 +588,7 @@ impl WorkspaceStore {
         let ops = workspace.move_pane(&item_id, forward)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn convert_split(&self, window_id: String, split_id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -591,7 +598,7 @@ impl WorkspaceStore {
         let ops = workspace.convert_split(&split_id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U25d: Add Left/Right Split. The new pane opens the New Tab page; the caller selects it
@@ -603,7 +610,7 @@ impl WorkspaceStore {
         let (ops, change) = workspace.add_split_pane(&item_id, side.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(SplitChange { snapshot: snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
+        Ok(SplitChange { snapshot: self.displayed_snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
     }
 
     // U25d: Separate Tab from Split. The pane becomes its own Today row right after the split
@@ -615,7 +622,7 @@ impl WorkspaceStore {
         let ops = workspace.separate_pane(&item_id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U25d: drag-to-split. The dragged row takes the dropped side of the shown row.
@@ -627,7 +634,7 @@ impl WorkspaceStore {
         let (ops, change) = workspace.make_split(&dragged_id, &target_id, side.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(SplitChange { snapshot: snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
+        Ok(SplitChange { snapshot: self.displayed_snapshot(workspace.clone(), &window_id), split: change.split, pane: change.pane })
     }
 
     #[uniffi::method(default(local_state_json = None))]
@@ -731,7 +738,7 @@ impl WorkspaceStore {
                 };
                 return Ok(ImportResult {
                     workspace_refusal: Some(format!("Workspace was not imported. It would {reason} while sync is on. If you already imported it on another Mac, you don't need to import it here. Otherwise, {action} in Arc and import again.")),
-                    snapshot: snapshot(workspace.clone(), &window_id),
+                    snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
                     report: import::ImportReport::default().into(),
                     favicon_profiles: Vec::new(),
                 });
@@ -743,7 +750,7 @@ impl WorkspaceStore {
             return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
         }
         **workspace = next;
-        Ok(ImportResult { workspace_refusal: None, snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
+        Ok(ImportResult { workspace_refusal: None, snapshot: self.displayed_snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
     }
 
     pub fn arc_favicon_backfill(&self, sidebar: String) -> Result<Vec<ArcFaviconProfile>, CoreError> {
@@ -763,7 +770,7 @@ impl WorkspaceStore {
         let op = workspace.rename_profile(directory, &name)?;
         self.store.write(vec![op]);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn register_regular_profiles(&self, directories: Vec<String>) -> Result<(), CoreError> {
@@ -895,7 +902,7 @@ impl WorkspaceStore {
         let ops = workspace.add_rule(rule.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn edit_rule(&self, window_id: String, rule: Rule) -> Result<WorkspaceSnapshot, CoreError> {
@@ -904,7 +911,7 @@ impl WorkspaceStore {
         let ops = workspace.edit_rule(rule.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn delete_rule(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -913,7 +920,7 @@ impl WorkspaceStore {
         let ops = workspace.delete_rule(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn move_rule(&self, window_id: String, id: String, index: u32) -> Result<WorkspaceSnapshot, CoreError> {
@@ -922,7 +929,7 @@ impl WorkspaceStore {
         let ops = workspace.move_rule(&id, index as usize)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_default_destination(&self, window_id: String, destination: Destination) -> Result<WorkspaceSnapshot, CoreError> {
@@ -931,7 +938,7 @@ impl WorkspaceStore {
         let ops = workspace.set_default_destination(destination.into())?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn select_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -940,7 +947,7 @@ impl WorkspaceStore {
         let ops = workspace.model.select_item(&window_id, &id)?;
         workspace.update_thumbnails(&ops);
         self.store.write(ops);
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn show_space(&self, window_id: String, space_id: String) -> Result<(), CoreError> {
@@ -981,7 +988,7 @@ impl WorkspaceStore {
         }
         self.store.write(ops);
         **workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn show_space_selecting_tab(&self, window_id: String, space_id: String, item_id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -997,7 +1004,7 @@ impl WorkspaceStore {
         ops.extend(next.select_item(&window_id, &item_id)?);
         self.store.write(ops);
         **workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn recent_space_for_profile(&self, window_id: String, profile: Profile) -> Option<String> {
@@ -1115,7 +1122,7 @@ impl WorkspaceStore {
         let ops = workspace.close_item(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1124,7 +1131,7 @@ impl WorkspaceStore {
         let mut next = workspace.clone();
         self.store.write_confirmed(next.archive_item(&id)?)?;
         **workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn sync_clear_archive_preview(&self, window_id: String) -> Result<Vec<ClearArchiveItem>, CoreError> {
@@ -1147,7 +1154,7 @@ impl WorkspaceStore {
         if let Some(current) = self.store.confirm_clear(items.into_iter().map(|item| item.id).collect())? {
             self.install_received(&mut workspace, current);
         }
-        Ok(snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
+        Ok(self.displayed_snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
     }
 
     pub fn archive_little_window(&self, window_id: String, profile: String, url: String, title: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1157,7 +1164,7 @@ impl WorkspaceStore {
         let ops = workspace.archive_little_window(&window_id, &profile, &url, &title)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     #[uniffi::method(default(profile = None))]
@@ -1170,11 +1177,11 @@ impl WorkspaceStore {
                 .unwrap_or_default().as_millis() as u64;
             next.renew_expired(&id, now)
         } else {
-            next.restore_item_in_profile(&window_id, &id, profile.as_deref())?
+            next.restore_listed_item(&window_id, &id, profile.as_deref(), &self.store.waiting_clear())?
         };
         self.store.write_confirmed(ops)?;
         **workspace = next;
-        Ok(snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
+        Ok(self.displayed_snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
     }
 
     pub fn initial_space_profile(&self) -> Option<String> {
@@ -1195,7 +1202,7 @@ impl WorkspaceStore {
         ops.extend(next.create_space(&window_id, &name, &space_id)?);
         self.store.write_confirmed(ops)?;
         **workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn create_space_in_profile(&self, window_id: String, name: String, space_id: String, directory: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1209,7 +1216,7 @@ impl WorkspaceStore {
         ops.extend(space_ops);
         self.store.write_confirmed(ops)?;
         **workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn rename_space(&self, window_id: String, space_id: String, name: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1218,7 +1225,7 @@ impl WorkspaceStore {
         let ops = workspace.rename_space(&space_id, &name)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_space_icon(&self, window_id: String, space_id: String, icon: Option<String>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1227,7 +1234,7 @@ impl WorkspaceStore {
         let ops = workspace.set_space_icon(&space_id, icon)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_space_look(&self, window_id: String, space_id: String, look: Option<Look>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1236,7 +1243,7 @@ impl WorkspaceStore {
         let ops = workspace.set_space_look(&space_id, look.map(Into::into))?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn move_space(&self, window_id: String, space_id: String, index: u32) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1245,14 +1252,14 @@ impl WorkspaceStore {
         let ops = workspace.move_space(&space_id, index as usize)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn delete_archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
         let mut view = self.store.sync_archive_view(workspace.clone())?;
-        let ops = view.delete_archive_item(&id)?;
+        let ops = view.delete_listed_archive_item(&id, &self.store.waiting_clear())?;
         self.store.write_confirmed(ops.clone())?;
         let mut live = self.live.lock().unwrap();
         self.sync_page_changes.lock().unwrap().discard(&mut live, ops.iter().filter_map(|op| match op {
@@ -1260,7 +1267,7 @@ impl WorkspaceStore {
             _ => None,
         }).collect());
         for op in &ops { workspace.apply(op); }
-        Ok(snapshot(view, &window_id))
+        Ok(self.displayed_snapshot(view, &window_id))
     }
 
     pub fn move_item(&self, window_id: String, id: String, container: String, index: u32, open_folder: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1270,7 +1277,7 @@ impl WorkspaceStore {
         let ops = workspace.move_item(&id, &container, index as usize, open_folder)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn duplicate_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1279,7 +1286,7 @@ impl WorkspaceStore {
         let ops = workspace.duplicate_item(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn create_folder(&self, window_id: String, id: String, name: String, container: String, index: u32, wrapping: Vec<String>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1288,7 +1295,7 @@ impl WorkspaceStore {
         let ops = workspace.create_folder(&id, &name, &container, index as usize, &wrapping)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn rename_folder(&self, window_id: String, id: String, name: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1297,7 +1304,7 @@ impl WorkspaceStore {
         let ops = workspace.rename_folder(&id, &name)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn delete_folder(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1306,7 +1313,7 @@ impl WorkspaceStore {
         let ops = workspace.delete_folder(&id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn rename_tab(&self, window_id: String, id: String, title: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1315,7 +1322,7 @@ impl WorkspaceStore {
         let ops = workspace.rename_tab(&id, &title)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_folder_collapsed(&self, window_id: String, id: String, collapsed: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1324,7 +1331,7 @@ impl WorkspaceStore {
         let ops = workspace.set_folder_collapsed(&id, collapsed)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_section_collapsed(&self, window_id: String, space_id: String, collapsed: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1333,7 +1340,7 @@ impl WorkspaceStore {
         let ops = workspace.set_section_collapsed(&space_id, collapsed)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // Read on its own rather than in SpaceSnapshot: the record is per space and the
@@ -1350,7 +1357,7 @@ impl WorkspaceStore {
         let (ops, batch) = workspace.clear_today(&space_id)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(ClearTodayResult { snapshot: snapshot(workspace.clone(), &window_id),
+        Ok(ClearTodayResult { snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
             batch: (!self.private).then(|| std::sync::Arc::new(ClearTodayUndo { batch, selected })) })
     }
 
@@ -1398,7 +1405,7 @@ impl WorkspaceStore {
         let ops = workspace.set_new_tab_row_shown(shown);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27c: the Spaces pane's scroll direction. The same synced record as the New Tab row
@@ -1409,7 +1416,7 @@ impl WorkspaceStore {
         let ops = workspace.set_space_scroll_direction(direction.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27d: the Appearance pane's Tooltips switch (D4). The same synced settings record as the
@@ -1420,7 +1427,7 @@ impl WorkspaceStore {
         let ops = workspace.set_tooltips_shown(shown);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn flush(&self) -> Result<(), CoreError> {
@@ -1449,7 +1456,7 @@ impl WorkspaceStore {
         let ops = workspace.set_little_window_open_in(open_in.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_little_window_close_after(&self, window_id: String, close_after: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1458,7 +1465,7 @@ impl WorkspaceStore {
         let ops = workspace.set_little_window_close_after(close_after);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27k: the Appearance pane's Theme (D5). The same synced settings record as the switches
@@ -1469,7 +1476,7 @@ impl WorkspaceStore {
         let ops = workspace.set_theme(theme.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27w W1: the Websites pane's eight defaults, the same synced settings record. The pane
@@ -1486,7 +1493,7 @@ impl WorkspaceStore {
         let ops = workspace.set_site_defaults(defaults);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // U27p P2/P3: the Privacy pane's cookies, GPC and history retention, the same synced
@@ -1498,7 +1505,7 @@ impl WorkspaceStore {
         let ops = workspace.set_privacy(privacy.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // P5b: the General pane's When Ararat opens, the same synced settings record. The app reads
@@ -1510,7 +1517,7 @@ impl WorkspaceStore {
         let ops = workspace.set_startup(startup.into());
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     pub fn set_warn_before_quitting(&self, window_id: String, warn: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1519,7 +1526,7 @@ impl WorkspaceStore {
         let ops = workspace.set_warn_before_quitting(warn);
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 
     // P5b: the General pane's download folder and ask-each-file switch, a device record (F3: the
@@ -1696,14 +1703,14 @@ impl WorkspaceStore {
             let mut live = self.live.lock().unwrap();
             self.sync_page_changes.lock().unwrap().discard(&mut live, expired);
             drop(live);
-            return Ok(Some(LiveBatch { snapshot: snapshot(view, &window_id), targets: Vec::new() }));
+            return Ok(Some(LiveBatch { snapshot: self.displayed_snapshot(view, &window_id), targets: Vec::new() }));
         }
         let (ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
         if ops.is_empty() { return Ok(None); }
         self.store.write(ops);
         self.store.flush()?;
         Ok(Some(LiveBatch {
-            snapshot: snapshot(workspace.clone(), &window_id),
+            snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
             targets: targets.into_iter().map(|(live_id, command)| LiveCloseTarget { live_id, command: command.into() }).collect(),
         }))
     }
@@ -1715,7 +1722,7 @@ impl WorkspaceStore {
         self.store.write(ops);
         self.store.flush()?;
         Ok(LiveBatch {
-            snapshot: snapshot(workspace.clone(), &window_id),
+            snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
             targets: targets.into_iter().map(|(live_id, command)| LiveCloseTarget { live_id, command: command.into() }).collect(),
         })
     }
@@ -1737,7 +1744,7 @@ impl WorkspaceStore {
             *live = next_live;
         }
         Ok(LiveClearToday {
-            snapshot: snapshot(workspace.clone(), &window_id),
+            snapshot: self.displayed_snapshot(workspace.clone(), &window_id),
             has_items,
             batch: (!self.private).then(|| std::sync::Arc::new(ClearTodayUndo { batch, selected })),
             targets: targets.into_iter()
@@ -1755,7 +1762,7 @@ impl WorkspaceStore {
                 if state.id == window_id && state.selected.as_ref() == Some(id)))).cloned();
         self.store.write_confirmed(ops)?;
         **workspace = next;
-        let mut result = snapshot(workspace.clone(), &window_id);
+        let mut result = self.displayed_snapshot(workspace.clone(), &window_id);
         if restored_selection.is_some() { result.selected_id = restored_selection; }
         Ok(result)
     }
@@ -2801,13 +2808,17 @@ thread_local! {
     static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
+fn snapshot(view: Workspace, window_id: &str) -> WorkspaceSnapshot {
+    snapshot_with_clear(view, window_id, &Default::default())
+}
+
+fn snapshot_with_clear(mut view: Workspace, window_id: &str, waiting: &std::collections::HashSet<String>) -> WorkspaceSnapshot {
     #[cfg(test)]
     SNAPSHOTS.set(SNAPSHOTS.get() + 1);
     view.repair_tree();
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
     let mut tree = None;
-    let archived = view.archive();
+    let archived = view.archive_except(waiting);
     let has_archived_items = !archived.is_empty();
     let suggested_profile = if view.spaces.is_empty() {
         archived.iter().find_map(|item| {
@@ -2832,6 +2843,7 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
         let members: Vec<_> = if matches!(item.kind, ItemKind::Split { .. }) {
             tree.get_or_insert_with(|| SidebarTree::new(&view)).archived_members(&item.id)
         } else { Vec::new() }.into_iter()
+            .filter(|member| !waiting.contains(&member.id))
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
         let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + members.len() as u32;
         if let Some(row) = summary {
@@ -3913,6 +3925,6 @@ impl WorkspaceStore {
         let ops = workspace.set_tab_url(&id, &url)?;
         self.store.write(ops);
         self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        Ok(self.displayed_snapshot(workspace.clone(), &window_id))
     }
 }

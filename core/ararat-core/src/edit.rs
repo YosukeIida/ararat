@@ -1065,11 +1065,15 @@ impl Workspace {
     }
 
     pub fn archive(&self) -> Vec<&crate::model::Item> {
+        self.archive_except(&HashSet::new())
+    }
+
+    pub fn archive_except(&self, waiting: &HashSet<Id>) -> Vec<&crate::model::Item> {
         let mut items: Vec<_> = self
             .items
             .values()
             .filter(|item| {
-                self.is_archived(&item.id)
+                !waiting.contains(&item.id) && self.is_archived(&item.id)
                     && (!self.item_profile_is_blocked(&item.id)
                         || self.item_profile_is_retired(&item.id))
                     && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. })
@@ -1077,9 +1081,9 @@ impl Workspace {
                         || self
                             .outline_entries(&item.id)
                             .iter()
-                            .any(|(_, child, _)| matches!(child.kind, ItemKind::Tab { .. })))
+                            .any(|(_, child, _)| !waiting.contains(&child.id) && matches!(child.kind, ItemKind::Tab { .. })))
                     && !self.ancestors(&item.id).skip(1).any(|ancestor| {
-                        ancestor.profile_id == item.profile_id
+                        !waiting.contains(&ancestor.id) && ancestor.profile_id == item.profile_id
                             && matches!(ancestor.kind, ItemKind::Split { .. })
                             && self.is_archived(&ancestor.id)
                     })
@@ -1199,7 +1203,11 @@ impl Workspace {
     }
 
     pub fn delete_archive_item(&mut self, id: &str) -> Result<Vec<Op>, EditError> {
-        if !self.archive_entry_exists(id) {
+        self.delete_listed_archive_item(id, &HashSet::new())
+    }
+
+    pub fn delete_listed_archive_item(&mut self, id: &str, waiting: &HashSet<Id>) -> Result<Vec<Op>, EditError> {
+        if !self.archive_entry_exists(id, waiting) {
             return Err(EditError(format!("item {id} is not an archive entry")));
         }
         let mut view = self.clone();
@@ -1236,7 +1244,8 @@ impl Workspace {
         ops
     }
 
-    fn archive_entry_exists(&self, id: &str) -> bool {
+    fn archive_entry_exists(&self, id: &str, waiting: &HashSet<Id>) -> bool {
+        if !waiting.is_empty() && self.archive_except(waiting).iter().any(|item| item.id == id) { return true; }
         if self.archive().iter().any(|item| item.id == id) { return true; }
         let mut view = self.clone();
         view.repair_tree();
@@ -1255,7 +1264,11 @@ impl Workspace {
     }
 
     pub fn restore_item_in_profile(&mut self, window: &str, id: &str, directory: Option<&str>) -> Result<Vec<Op>, EditError> {
-        if !self.archive_entry_exists(id) {
+        self.restore_listed_item(window, id, directory, &HashSet::new())
+    }
+
+    pub fn restore_listed_item(&mut self, window: &str, id: &str, directory: Option<&str>, waiting: &HashSet<Id>) -> Result<Vec<Op>, EditError> {
+        if !self.archive_entry_exists(id, waiting) {
             return Err(EditError(format!("item {id} is not an archived tab")));
         }
         let mut item = self.items[id].clone();
