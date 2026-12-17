@@ -293,3 +293,18 @@ pub fn note(id: &str) -> Operation {
         body: Some(NOTE.to_vec()),
     }
 }
+
+pub fn assert_snapshot_archive(db: &Store, ws: &Workspace) {
+    let expected = db.sync_archive_view(ws.clone()).unwrap();
+    for _ in 0..2 {
+        let mut actual = db.snapshot_archive_view(ws.clone()).unwrap();
+        let mut reference = expected.clone();
+        let purges = |view: &mut Workspace| {
+            let mut values: Vec<_> = view.history_purges.drain().map(|(_, value)| value).collect();
+            values.sort_by_key(|(_, item, at)| (item.clone(), *at));
+            values
+        };
+        assert_eq!(purges(&mut actual), purges(&mut reference));
+        assert_eq!(actual, reference);
+    }
+}
