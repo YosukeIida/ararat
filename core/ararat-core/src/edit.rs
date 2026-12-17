@@ -1148,23 +1148,26 @@ impl Workspace {
         Ok(self.delete_archive_ids(ids))
     }
 
+    pub(crate) fn archive_delete_ops(&self, ids: &[Id]) -> Vec<Op> {
+        let mut ops: Vec<_> = ids.iter().map(|id| Op::Delete(Kind::Item, id.clone())).collect();
+        ops.extend(self.history_purge_ops(&ops));
+        for id in ids {
+            ops.push(Op::Delete(Kind::HistoryProfile, id.clone()));
+            if self.last_selected.contains_key(id) { ops.push(Op::Delete(Kind::LastSelected, id.clone())); }
+        }
+        ops
+    }
+
     pub(crate) fn delete_archive_ids(&mut self, mut ids: Vec<Id>) -> Vec<Op> {
         ids.sort();
         let deleted: HashSet<_> = ids.iter().collect();
-        let mut ops: Vec<_> = ids.iter().map(|id| Op::Delete(Kind::Item, id.clone())).collect();
-        ops.extend(self.history_purge_ops(&ops));
+        let mut ops = self.archive_delete_ops(&ids);
         for child in self.items.values().filter(|item| !deleted.contains(&item.id)
             && item.membership.parent.as_ref().is_some_and(|parent| deleted.contains(parent))) {
             let mut child = child.clone();
             child.membership.previous_parent = child.membership.parent.clone();
             child.membership.parent = self.ancestors(&child.id).skip(1).find(|parent| !deleted.contains(&parent.id)).map(|parent| parent.id.clone());
             ops.push(Op::Put(Record::Item(child)));
-        }
-        for id in ids {
-            if self.history_profiles.contains_key(&id) || ops.iter().any(|op| matches!(op, Op::Put(Record::HistoryProfile { item, .. }) if item == &id)) {
-                ops.push(Op::Delete(Kind::HistoryProfile, id.clone()));
-            }
-            if self.last_selected.contains_key(&id) { ops.push(Op::Delete(Kind::LastSelected, id)); }
         }
         for op in &ops { self.apply(op); }
         ops
@@ -1615,14 +1618,16 @@ impl Workspace {
     fn history_purge_ops(&self, changes: &[Op]) -> Vec<Op> {
         if self.is_private() { return Vec::new(); }
         use std::hash::BuildHasher;
+        let mut deleted_at = None;
         changes.iter().filter_map(|op| {
             let (item, changed_at) = match op {
                 Op::Put(Record::Item(item)) if item.lifecycle != Lifecycle::Unloaded => (item, item.lifecycle_changed_at),
-                Op::Delete(crate::model::Kind::Item, id) => (self.items.get(id)?, self.lifecycle_time()),
+                Op::Delete(crate::model::Kind::Item, id) => (self.items.get(id)?, *deleted_at.get_or_insert_with(|| self.lifecycle_time())),
                 _ => return None,
             };
             if !matches!(item.kind, ItemKind::Tab { .. }) || self.item_profile_is_blocked(&item.id) { return None; }
-            let profile = self.item_profile(&item.id).or_else(|| self.history_profiles.get(&item.id))?.clone();
+            let profile = self.item_profile(&item.id).or_else(|| self.history_profiles.get(&item.id)).cloned()
+                .or_else(|| self.archive_display_profile(&item.id))?;
             let random = std::collections::hash_map::RandomState::new();
             let id = format!("{:016x}{:016x}", random.hash_one(0u8), random.hash_one(1u8));
             Some((id, profile, item.id.clone(), changed_at))

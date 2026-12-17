@@ -1032,16 +1032,13 @@ impl Store {
                     return Ok(None);
                 }
                 let local = storage::load(tx)?;
-                let mut ops = Vec::new();
-                for (_, id) in page.iter().filter(|(_, id)| !deleted(id)) {
-                    if local.items.contains_key(id) {
-                        ops.push(Op::Delete(Kind::Item, id.clone()));
-                    }
-                    if local.last_selected.contains_key(id) {
-                        ops.push(Op::Delete(Kind::LastSelected, id.clone()));
-                    }
-                    if local.folder_collapsed.contains_key(id) {
-                        ops.push(Op::Delete(Kind::FolderState, id.clone()));
+                let ids: Vec<_> = page.iter()
+                    .filter(|(_, id)| !deleted(id) && local.items.contains_key(id))
+                    .map(|(_, id)| id.clone()).collect();
+                let mut ops = local.archive_delete_ops(&ids);
+                for id in ids {
+                    if local.folder_collapsed.contains_key(&id) {
+                        ops.push(Op::Delete(Kind::FolderState, id));
                     }
                 }
                 if ops.is_empty() {
@@ -1437,12 +1434,12 @@ impl Store {
                     "The signed transition does not replace the confirmed writer",
                 ));
             }
-            replace_local_cut(tx, &staged, approval)?;
+            let local = replace_local_cut(tx, &staged, approval)?;
             repair_local(tx, &staged.state)?;
             tx.execute_batch("DELETE FROM sync_fence; DELETE FROM sync_time;")?;
             install_cut(tx, &staged, &epoch, device)?;
             save_clock(tx, staged.state.high_water())?;
-            let workspace = storage::load(tx)?;
+            let workspace = installed_workspace(tx, &local, &staged.state, storage::load(tx)?)?;
             pins.device = device;
             pins.epoch = epoch.epoch();
             pins.base = epoch.base();
@@ -1524,15 +1521,16 @@ impl Store {
             let state = &staged.state;
             let clock = if previous.epoch == epoch.epoch() { load_clock(tx)? } else { state.high_water() };
             let clock = clock.advance(Some(state.high_water()), relay_millis, previous.device)?;
-            let mut local = storage::load(tx)?;
-            if staged.confirmed_recovery {
-                replace_local_cut(tx, &staged, staged.roster)?;
+            let local = if staged.confirmed_recovery {
+                replace_local_cut(tx, &staged, staged.roster)?
             } else {
+                let mut local = storage::load(tx)?;
                 let pending = pending_keys(tx)?;
                 bind_profiles(tx, &staged, &mut local, &pending)?;
                 storage::write_ops(tx, &state.materialization(&local, &local, &pending, Some(previous.device))?, false)?;
                 rebase_intents(tx, &local, state, relay_millis, clock.advance(None, relay_millis, previous.device)?)?;
-            }
+                local
+            };
             repair_local(tx, state)?;
             install_cut(tx, &staged, &epoch, previous.device)?;
             save_clock(tx, clock)?;
@@ -1541,6 +1539,7 @@ impl Store {
             } else {
                 restore_selected(tx, &local, state, platform.as_ref(), relay_millis)?
             };
+            let workspace = installed_workspace(tx, &local, state, workspace)?;
             separate_visits_after_move(tx, &local, &workspace)?;
             pins.epoch = epoch.epoch();
             pins.base = epoch.base();
@@ -1796,7 +1795,7 @@ impl Store {
             save_clock(tx, clock)?;
             storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?, Some(scope.device))?, false)?;
             repair_local(tx, &state)?;
-            let workspace = storage::load(tx)?;
+            let workspace = installed_workspace(tx, &local, &state, storage::load(tx)?)?;
             separate_visits_after_move(tx, &local, &workspace)?;
             record_journal_position(tx)?;
             pins.heads = state.heads();
@@ -2002,7 +2001,35 @@ fn bind_profiles(
     storage::write_ops(tx, &ops, false)
 }
 
-fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) -> Result<()> {
+fn deleted_items(state: &State) -> BTreeSet<String> {
+    let opaque = state.opaque_keys();
+    state.winners().into_iter().filter_map(|(key, entry)| {
+        (key.schema == 1 && key.kind == "item" && entry.operation.verb == Verb::Delete
+            && !opaque.contains(&key)).then_some(key.id)
+    }).collect()
+}
+
+fn installed_workspace(tx: &Transaction<'_>, before: &Workspace, state: &State, mut after: Workspace) -> Result<Workspace> {
+    let mut removed: Vec<_> = before.items.values()
+        .filter(|item| matches!(item.kind, ItemKind::Tab { .. }) && !after.items.contains_key(&item.id))
+        .map(|item| item.id.clone()).collect();
+    if removed.is_empty() { return Ok(after); }
+    let deleted = deleted_items(state);
+    let pending = pending_keys(tx)?;
+    removed.retain(|id| deleted.contains(id) && !pending.contains(&Key::v1("item", id)));
+    let ops: Vec<_> = before.archive_delete_ops(&removed).into_iter().filter(|op| match op {
+        Op::Put(Record::HistoryPurge { .. }) => true,
+        Op::Delete(Kind::HistoryProfile, id) => after.history_profiles.contains_key(id),
+        _ => false,
+    }).collect();
+    if !ops.is_empty() {
+        storage::write_ops(tx, &ops, false)?;
+        for op in &ops { after.apply(op); }
+    }
+    Ok(after)
+}
+
+fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) -> Result<Workspace> {
     let state = &staged.state;
     let mut records = tx.prepare_cached("SELECT kind, id, body FROM records ORDER BY kind, id")?;
     let rows: Vec<(String, String, String)> = records
@@ -2036,7 +2063,7 @@ fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) ->
         "DELETE FROM sync_outbox; DELETE FROM sync_selected;
          DELETE FROM sync_clear; DELETE FROM sync_clear_cursor;",
     )?;
-    Ok(())
+    Ok(local)
 }
 
 #[derive(Serialize, Deserialize)]

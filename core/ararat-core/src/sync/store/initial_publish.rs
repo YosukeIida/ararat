@@ -795,7 +795,7 @@ fn install_initial(
     super::repair_local(tx, &staged.state)?;
     install_cut(tx, staged, epoch, device)?;
     tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit;")?;
-    storage::load(tx)
+    super::installed_workspace(tx, &base, &staged.state, storage::load(tx)?)
 }
 
 type MappedEdit = (Key, Option<Vec<u8>>, Option<Vec<u8>>);

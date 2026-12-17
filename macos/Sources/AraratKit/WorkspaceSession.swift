@@ -68,6 +68,7 @@ public final class WorkspaceSession: @unchecked Sendable {
         let closing = Set(pages)
         let windows = attachedAdapters()
         windows.forEach { $0.refreshAfterSync(closing: closing) }
+        retryHistoryPurges()
         guard !selections.isEmpty else { return }
         var claimed = Set<String>()
         for adapter in windows.sorted(by: { $0.isKeyWindow && !$1.isKeyWindow }) {
@@ -279,10 +280,18 @@ public final class WorkspaceSession: @unchecked Sendable {
         do {
             guard let store else { return }
             let pending = try store.pendingHistoryPurges().filter { inFlight.insert($0.id).inserted }
-            DispatchQueue.main.async { for purge in pending { self.submitHistoryPurge(purge) } }
+            if !pending.isEmpty { DispatchQueue.main.async { self.submitHistoryPurges(pending[...]) } }
         } catch {
             FileHandle.standardError.write(Data("ararat-history: purge-list-failed \(error)\n".utf8))
             scheduleHistoryRetry()
+        }
+    }
+
+    @MainActor
+    private func submitHistoryPurges(_ pending: ArraySlice<HistoryPurge>) {
+        for purge in pending.prefix(64) { submitHistoryPurge(purge) }
+        if pending.count > 64 {
+            DispatchQueue.main.async { self.submitHistoryPurges(pending.dropFirst(64)) }
         }
     }
 

@@ -187,9 +187,10 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     public func autoArchive(now: UInt64, completion: @escaping Completion<WorkspaceSnapshot?>) {
         enqueue({
             let store = try self.opened()
-            return (try store.liveAutoArchive(windowId: self.windowID, now: now), store.takeSyncPageChanges())
+            return (try store.liveAutoArchive(windowId: self.windowID, now: now), store)
         }) { result in
-            completion(result.map { batch, pages in
+            completion(result.map { batch, store in
+                let pages = store.takeSyncPageChanges()
                 if !pages.closed.isEmpty || !pages.selections.isEmpty {
                     self.session.refreshAfterSync(closing: pages.closed, selections: pages.selections)
                 }
@@ -251,7 +252,7 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     }
 
     public func deleteArchive(id: String, completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().deleteArchiveItem(windowId: self.windowID, id: id) }, completion: completion)
+        deleteArchiveRows({ try $0.deleteArchiveItem(windowId: self.windowID, id: id) }, completion: completion)
     }
 
     public func previewClearArchive(completion: @escaping Completion<[ClearArchiveItem]>) {
@@ -259,11 +260,16 @@ public final class WorkspaceAdapter: @unchecked Sendable {
     }
 
     public func clearArchive(items: [ClearArchiveItem], completion: @escaping Completion<WorkspaceSnapshot>) {
+        deleteArchiveRows({ try $0.confirmSyncClearArchive(windowId: self.windowID, items: items) }, completion: completion)
+    }
+
+    private func deleteArchiveRows(_ operation: @escaping @Sendable (WorkspaceStore) throws -> WorkspaceSnapshot, completion: @escaping Completion<WorkspaceSnapshot>) {
         enqueue({
             let store = try self.opened()
-            return (try store.confirmSyncClearArchive(windowId: self.windowID, items: items), store.takeSyncPageChanges())
+            return (try operation(store), store)
         }) { result in
-            completion(result.map { snapshot, pages in
+            completion(result.map { snapshot, store in
+                let pages = store.takeSyncPageChanges()
                 if !pages.closed.isEmpty || !pages.selections.isEmpty {
                     self.session.refreshAfterSync(closing: pages.closed, selections: pages.selections)
                 }

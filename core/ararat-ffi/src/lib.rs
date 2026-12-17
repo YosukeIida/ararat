@@ -982,7 +982,9 @@ impl WorkspaceStore {
 
     pub fn pending_history_purges(&self) -> Result<Vec<HistoryPurge>, CoreError> {
         let workspace = self.workspace.lock().unwrap();
-        if workspace.history_purges.is_empty() { return Ok(Vec::new()); }
+        if workspace.history_purges.is_empty() || !self.sync_page_changes.lock().unwrap().closed.is_empty() {
+            return Ok(Vec::new());
+        }
         self.store.flush()?;
         let live = self.live.lock().unwrap();
         let mut purges: Vec<_> = workspace.history_purges.iter().filter(|(id, (p, _, _))|
@@ -1175,10 +1177,16 @@ impl WorkspaceStore {
     pub fn delete_archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let mut next = workspace.clone();
-        self.store.write_confirmed(next.delete_archive_item(&id)?)?;
-        *workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        let mut view = self.store.sync_archive_view(workspace.clone())?;
+        let ops = view.delete_archive_item(&id)?;
+        self.store.write_confirmed(ops.clone())?;
+        let mut live = self.live.lock().unwrap();
+        self.sync_page_changes.lock().unwrap().discard(&mut live, ops.iter().filter_map(|op| match op {
+            Op::Delete(Kind::Item, id) if !workspace.is_archived(id) => Some(id.clone()),
+            _ => None,
+        }).collect());
+        for op in &ops { workspace.apply(op); }
+        Ok(snapshot(view, &window_id))
     }
 
     pub fn move_item(&self, window_id: String, id: String, container: String, index: u32, open_folder: bool) -> Result<WorkspaceSnapshot, CoreError> {
