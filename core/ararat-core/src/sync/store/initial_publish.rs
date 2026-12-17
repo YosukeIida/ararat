@@ -723,7 +723,7 @@ fn install_initial(
             profile_id: ProfileId(wire::unhex(id)?),
         }));
     }
-    let winners = staged.state.winners();
+    let winners = staged.state.winning();
     let remote_profiles = winners.keys().filter(|key| {
         key.kind == "profile_name" && !winners.contains_key(&Key::v1("profile_deletion", &key.id))
     });

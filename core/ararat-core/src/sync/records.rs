@@ -15,6 +15,7 @@ use super::{
 };
 
 pub(crate) mod fields;
+pub(crate) mod json;
 pub use fields::expand;
 
 pub type Projection = BTreeMap<Key, Vec<u8>>;
@@ -109,7 +110,7 @@ pub enum Body {
 
 fn exact<T: DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
     let decoded: T = serde_json::from_slice(raw)?;
-    if serde_json::from_slice::<serde_json::Value>(raw)? != serde_json::to_value(&decoded)? {
+    if json::value(raw)? != serde_json::to_value(&decoded)? {
         return Err(invalid("Unknown or missing schema-1 JSON fields"));
     }
     Ok(decoded)
@@ -186,7 +187,7 @@ pub fn validate_key(key: &Key) -> Result<()> {
 pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
     validate_key(key)?;
     if key.schema != 1 || !known(&key.kind) {
-        serde_json::from_slice::<serde::de::IgnoredAny>(raw)?;
+        json::value(raw)?;
         return Ok(None);
     }
     let body = match key.kind.as_str() {
@@ -501,6 +502,10 @@ impl Edit {
             generation: None,
             stamp: None,
         })
+    }
+
+    pub(super) fn starts_generation(&self) -> bool {
+        entity(&self.key.kind) && self.before.is_none() && self.after.is_some()
     }
 
     pub(super) fn entity_key(&self) -> Key {

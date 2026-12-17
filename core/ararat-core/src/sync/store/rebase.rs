@@ -56,6 +56,7 @@ pub(super) fn rebase_intents(
                 params![serde_json::to_vec(&edits)?, ordinal],
             )?;
         }
+        rebase.note_creations(&edits);
         rebase
             .settled
             .extend(edits.into_iter().map(|edit| (edit.key, edit.after)));
@@ -307,7 +308,14 @@ impl<'a> Rebase<'a> {
         Ok(visible)
     }
 
+    fn note_creations(&mut self, edits: &[Edit]) {
+        for edit in edits.iter().filter(|e| e.starts_generation()) {
+            self.generations.remove(&edit.key);
+        }
+    }
+
     fn settle(&mut self, edits: Vec<Edit>) -> Result<()> {
+        self.note_creations(&edits);
         for edit in edits {
             self.refs.set(&edit.key, edit.after.as_deref())?;
             self.show(&edit)?;
@@ -373,6 +381,7 @@ impl<'a> Rebase<'a> {
                 self.held.remove(&edit.key);
             }
         }
+        self.note_creations(&original);
         for edit in original {
             let generation = self.generations.get(&edit.entity_key()).copied();
             if edit.generation.is_some() && edit.generation != generation {

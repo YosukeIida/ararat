@@ -688,7 +688,11 @@ fn capture_edits(
         after.apply(op);
     }
     let mut reopened = BTreeMap::new();
+    let mut creating = BTreeSet::new();
     let prior_pending = scan_pending(tx, |edit| {
+        if edit.starts_generation() {
+            creating.insert(edit.key.clone());
+        }
         let key = &edit.key;
         if key.kind != "item"
             || !before.is_archived(&key.id)
@@ -725,7 +729,6 @@ fn capture_edits(
     let mut after = super::initial::project_archive(after, Some(&before), &BTreeSet::new())?;
     before.retain(|key, _| !local.contains(key));
     after.retain(|key, _| !local.contains(key));
-    let winning = state.winners();
     let mut changed = BTreeSet::new();
     changed.extend(
         stamp
@@ -751,6 +754,7 @@ fn capture_edits(
     if changed.is_empty() {
         return Ok((Vec::new(), corrections));
     }
+    let winning = state.affected_rows(&changed)?;
     for key in after.keys().filter(|key| key.kind == "profile_name") {
         if !winning.contains_key(key) && !prior_pending.contains(key) {
             changed.insert(key.clone());
@@ -779,7 +783,13 @@ fn capture_edits(
             continue;
         }
         let mut edit = Edit::between(key, old, new)?;
-        edit.generation = winning.get(&edit.entity_key()).and_then(|e| e.generation);
+        if edit.starts_generation() {
+            creating.insert(edit.key.clone());
+        }
+        let entity = edit.entity_key();
+        if !creating.contains(&entity) {
+            edit.generation = winning.get(&entity).and_then(|e| e.generation);
+        }
         if corrected.is_none()
             && edit.key.kind == "last_selected"
             && let Some(raw) = &edit.after
@@ -846,6 +856,36 @@ fn join_visits(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+fn confirm_intent(tx: &Transaction<'_>, ordinal: i64, dot: Dot) -> Result<()> {
+    let raw: Vec<u8> = tx.query_row("DELETE FROM sync_outbox WHERE ordinal = ?1 RETURNING intent",
+        [ordinal], |row| row.get(0))?;
+    let mut created: BTreeSet<_> = serde_json::from_slice::<Vec<Edit>>(&raw)?
+        .into_iter().filter(Edit::starts_generation).map(|edit| edit.key).collect();
+    if created.is_empty() { return Ok(()); }
+    let mut query = tx.prepare_cached("SELECT ordinal, intent FROM sync_outbox WHERE ordinal > ?1 ORDER BY ordinal")?;
+    let mut rows = query.query([ordinal])?;
+    while let Some(row) = rows.next()? {
+        let raw: Vec<u8> = row.get(1)?;
+        let mut edits: Vec<Edit> = serde_json::from_slice(&raw)?;
+        for edit in edits.iter().filter(|edit| edit.starts_generation()) {
+            created.remove(&edit.key);
+        }
+        if created.is_empty() { break; }
+        let mut changed = false;
+        for edit in &mut edits {
+            if created.contains(&edit.entity_key()) {
+                edit.generation = Some(dot);
+                changed = true;
+            }
+        }
+        if changed {
+            tx.execute("UPDATE sync_outbox SET intent = ?1 WHERE ordinal = ?2",
+                params![serde_json::to_vec(&edits)?, row.get::<_, i64>(0)?])?;
+        }
+    }
+    Ok(())
 }
 
 fn enqueue(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
@@ -1504,7 +1544,7 @@ impl Store {
                         fence(tx, pins, platform.as_ref(), "Verified stream contradicts sealed bytes")?;
                         return Ok(Err(invalid("Verified stream contradicts sealed bytes")));
                     }
-                    confirmed = Some(ordinal);
+                    confirmed = Some((ordinal, dot));
                     known_own = seq;
                 } else if end.is_some_and(|h| h.dot.seq >= seq) {
                     return Err(invalid("Missing signed evidence for the uncertain append"));
@@ -1522,8 +1562,8 @@ impl Store {
             if !staged.confirmed_recovery {
                 recover_edits(tx, Some(relay_millis))?;
             }
-            if let Some(ordinal) = confirmed {
-                tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
+            if let Some((ordinal, dot)) = confirmed {
+                confirm_intent(tx, ordinal, dot)?;
             }
             let state = &staged.state;
             let clock = if previous.epoch == epoch.epoch() { load_clock(tx)? } else { state.high_water() };
@@ -1656,7 +1696,7 @@ impl Store {
             if clock.millis > relay_millis.saturating_add(5 * 60_000) {
                 return Err(invalid("Local sync clock is ahead of relay time"));
             }
-            let entries = state.winners();
+            let entries = state.winning();
             let mut operations = Vec::new();
             let opaque = state.opaque_keys();
             let edits = serde_json::from_slice::<Vec<Edit>>(&intent)?;
@@ -1802,7 +1842,7 @@ impl Store {
                     "SELECT ordinal, blob FROM sync_outbox WHERE status IN ('sealed', 'uncertain', 'accepted') ORDER BY ordinal LIMIT 1", [],
                     |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
                 if let Some((ordinal, _)) = expected.filter(|(_, blob)| *blob == raw) {
-                    tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
+                    confirm_intent(tx, ordinal, batch.head.dot)?;
                 } else {
                     return Err(invalid("Own verified log differs from the sealed outbox"));
                 }
@@ -1946,10 +1986,10 @@ fn sync_profiles(
     local: &Workspace,
     excluded: &BTreeSet<Key>,
 ) -> Result<(Vec<ProfileId>, Vec<String>)> {
-    let winners = state.winners();
+    let winners = state.winning();
     let mut missing = Vec::new();
     let mut existing = Vec::new();
-    for (key, entry) in &winners {
+    for (key, entry) in winners {
         if key.schema != 1
             || key.kind != "profile_name"
             || entry.operation.body.is_none()
@@ -2021,9 +2061,9 @@ fn bind_profiles(
 
 fn deleted_items(state: &State) -> BTreeSet<String> {
     let opaque = state.opaque_keys();
-    state.winners().into_iter().filter_map(|(key, entry)| {
+    state.winning().iter().filter_map(|(key, entry)| {
         (key.schema == 1 && key.kind == "item" && entry.operation.verb == Verb::Delete
-            && !opaque.contains(&key)).then_some(key.id)
+            && !opaque.contains(key)).then(|| key.id.clone())
     }).collect()
 }
 
@@ -2067,7 +2107,7 @@ fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) ->
     )?;
     let mut local = storage::load(tx)?;
     let excluded = initial_publish::local_keys(tx)?;
-    let winners = state.winners();
+    let winners = state.winning();
     let mut ops = Vec::new();
     for key in records::project(&local)?.keys() {
         if !winners.contains_key(key) && !excluded.contains(key) {

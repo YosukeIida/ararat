@@ -257,6 +257,9 @@ pub(super) fn publication_operations(
     batch
         .into_iter()
         .map(|op| {
+            if let Some(raw) = &op.body {
+                records::parse(&op.key, raw)?;
+            }
             let prior = current.get(&op.key);
             let edit = records::Edit::between(op.key, prior.cloned(), op.body)?;
             edit.operation(op.verb, clock, prior.map(Vec::as_slice))

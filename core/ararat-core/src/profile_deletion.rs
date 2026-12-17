@@ -253,7 +253,7 @@ pub(crate) fn purge(tx: &Transaction<'_>, ws: &Workspace, target: &str) -> Resul
         }
     }
     if ownership.owns_destination(&ws.routing_default, now, target) {
-        ops.push(Op::Put(Record::RoutingDefault { destination: Destination::LittleWindow(Profile::from_directory(fallback)) }));
+        ops.push(Workspace::routing_default_op(Destination::LittleWindow(Profile::from_directory(fallback))));
     }
     for p in ws.archive_after.keys().filter(|p| p.directory() == target) {
         ops.push(Op::Delete(Kind::ArchiveAfter, profile_id(p)));

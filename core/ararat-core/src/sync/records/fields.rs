@@ -56,7 +56,7 @@ pub(crate) fn owner(kind: &str) -> Option<&'static str> {
 type Parts<'a> = BTreeMap<&'a str, Value>;
 
 fn parts(kind: &str, raw: &[u8]) -> Result<Parts<'static>> {
-    let mut row: Value = serde_json::from_slice(raw)?;
+    let mut row = json::value(raw)?;
     Ok(match kind {
         "item" => {
             let mut content = row
@@ -315,7 +315,7 @@ pub(crate) fn rows<'a>(
             }
 
             if let Some(b) = &op.body {
-                p.insert(k, serde_json::from_slice(b)?);
+                p.insert(k, json::value(b)?);
             } else {
                 p.remove(k);
             }

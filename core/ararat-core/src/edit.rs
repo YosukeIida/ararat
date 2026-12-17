@@ -2045,15 +2045,19 @@ impl Workspace {
         self.check_routing_destination(&destination, None)?;
         // An edit that changes nothing writes nothing.
         if self.routing_default == destination { return Ok(Vec::new()); }
+        let op = Self::routing_default_op(destination);
+        Ok(self.commit_edit(vec![op]))
+    }
+
+    pub(crate) fn routing_default_op(destination: crate::routing::Destination) -> Op {
         // The built-in default is derived, never stored (like to_ops emits no record for it):
         // a reset deletes the stored record, so the journal replays it as a delete instead of
         // holding a row that only restates the built-in value.
         let id = "workspace".to_string();
-        let op = if destination == crate::routing::Destination::default() {
+        if destination == crate::routing::Destination::default() {
             Op::Delete(Kind::RoutingDefault, id)
         } else {
             Op::Put(Record::RoutingDefault { destination })
-        };
-        Ok(self.commit_edit(vec![op]))
+        }
     }
 }

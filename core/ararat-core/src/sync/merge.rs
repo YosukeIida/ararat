@@ -45,8 +45,9 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct State {
+    rows: std::sync::OnceLock<std::sync::Arc<BTreeMap<Key, Entry>>>,
     pub(super) batches: BTreeMap<Dot, Batch>,
     heads: BTreeMap<Device, Head>,
     pub(super) epoch: u64,
@@ -63,6 +64,16 @@ pub(super) struct SnapshotCut<'a> {
     pub hash: Digest,
     pub relay_millis: u64,
 }
+
+impl PartialEq for State {
+    fn eq(&self, other: &Self) -> bool {
+        self.batches == other.batches && self.heads == other.heads && self.epoch == other.epoch
+            && self.checkpoint == other.checkpoint && self.checkpoint_clock == other.checkpoint_clock
+            && self.checkpoint_heads == other.checkpoint_heads
+    }
+}
+
+impl Eq for State {}
 
 impl State {
     pub fn head(&self, device: &Device) -> Option<Head> {
@@ -82,6 +93,7 @@ impl State {
     }
 
     pub(super) fn load_batch(&mut self, batch: Batch) {
+        self.rows.take();
         let head = batch.head;
         self.epoch = self.epoch.max(head.dot.epoch);
         if head.dot.epoch == self.epoch
@@ -105,6 +117,7 @@ impl State {
         clock: Clock,
         heads: Vec<Head>,
     ) {
+        self.rows.take();
         self.epoch = epoch;
         self.checkpoint = Some(hash);
         self.checkpoint_clock = clock;
@@ -113,6 +126,17 @@ impl State {
     }
 
     fn at(&self, heads: &[Head]) -> BTreeMap<Key, Vec<Entry>> {
+        self.filtered_history(heads, |_| true)
+    }
+
+    pub(super) fn affected_rows(&self, keys: &BTreeSet<Key>) -> Result<BTreeMap<Key, Entry>> {
+        let ids: BTreeSet<_> = keys.iter().map(|k| k.id.as_str()).collect();
+        Self::selected(&self.filtered_history(&self.heads(), |key| {
+            key.kind == "profile_name" || ids.contains(key.id.as_str())
+        }))
+    }
+
+    fn filtered_history(&self, heads: &[Head], include: impl Fn(&Key) -> bool) -> BTreeMap<Key, Vec<Entry>> {
         let mut entries: BTreeMap<_, Vec<Entry>> = BTreeMap::new();
         let limits: BTreeMap<_, _> = heads
             .iter()
@@ -127,6 +151,7 @@ impl State {
                 continue;
             }
             for op in &batch.log.operations {
+                if !include(&op.key) { continue; }
                 entries.entry(op.key.clone()).or_default().push(Entry {
                     dot: *dot,
                     generation: None,
@@ -253,7 +278,13 @@ impl State {
     }
 
     pub fn winners(&self) -> BTreeMap<Key, Entry> {
-        Self::selected(&self.at(&self.heads())).expect("validated field groups")
+        self.winning().clone()
+    }
+
+    pub(super) fn winning(&self) -> &BTreeMap<Key, Entry> {
+        self.rows.get_or_init(|| {
+            Self::selected(&self.at(&self.heads())).expect("validated field groups").into()
+        })
     }
 
     pub fn admit(
@@ -365,7 +396,13 @@ impl State {
             }
         }
         let history = self.at(&log.dependencies);
-        let selected = Self::selected(&history)?;
+        let computed;
+        let selected = if let Some(rows) = self.rows.get().filter(|_| log.dependencies == self.heads()) {
+            rows.as_ref()
+        } else {
+            computed = Self::selected(&history)?;
+            &computed
+        };
         let old: BTreeMap<_, _> = selected
             .iter()
             .filter_map(|(k, e)| Some((k, e.operation.body.as_deref()?)))
@@ -451,14 +488,14 @@ impl State {
         pending: &BTreeSet<Key>,
         device: Option<Device>,
     ) -> Result<Vec<Op>> {
-        let winning = self.winners();
+        let winning = self.winning();
         let retired: BTreeSet<_> = winning
             .keys()
             .filter(|key| key.schema == 1 && key.kind == "profile_deletion")
             .map(|key| key.id.clone())
             .collect();
         let mut ops = Vec::new();
-        for (key, entry) in &winning {
+        for (key, entry) in winning {
             if pending.contains(key) || key.schema != 1 {
                 continue;
             }
@@ -579,7 +616,7 @@ impl State {
                 records::validate_key(&op.key)?;
                 if let Some(body) = &op.body {
                     if op.key.schema == 1 && fields::owner(&op.key.kind).is_some() {
-                        serde_json::from_slice::<serde::de::IgnoredAny>(body)?;
+                        records::json::value(body)?;
                     } else {
                         records::parse(&op.key, body)?;
                     }
@@ -655,6 +692,7 @@ impl State {
         if scope.rotation {
             state.set_checkpoint(scope.epoch.epoch(), scope.hash, high_water, Vec::new());
         }
+        state.rows.set(selected.into()).unwrap();
         Ok(state)
     }
 }
