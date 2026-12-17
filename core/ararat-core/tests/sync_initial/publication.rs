@@ -2418,16 +2418,37 @@ fn reset_before_setup(join: bool) {
         lease: [65; 16], snapshot_id: [66; 16], selection: RecoverySelection { lost: &[old], keep: &[] },
         cut: &State::default(), frozen: &[], floor: None,
     }).unwrap();
-    let removed = Epoch::verify_roster(
-        &[net.genesis.roster.clone(), rotation.roster], net.epoch.group(), GENERATION,
-        genesis, &rotation.rotation.unwrap().secrets.content,
-    ).unwrap();
+    let mut history = vec![net.genesis.roster.clone(), rotation.roster];
+    let secrets = rotation.rotation.unwrap().secrets;
+    let verify = |history: &[Vec<u8>], secrets: &EpochSecrets| {
+        Epoch::verify_roster(history, net.epoch.group(), GENERATION, genesis, &secrets.content).unwrap()
+    };
+    let removed = verify(&history, &secrets);
     let allowed = |db: &Store, e: &Epoch, tip, device| db.sync_reset_allowed(e.roster(), tip, e.epoch(), device, None).unwrap();
     assert!(!allowed(&db, &net.epoch, net.epoch.roster_tip(), old));
     assert_eq!(allowed(&live, &removed, removed.roster_tip(), old), join);
     assert!(!allowed(&db, &removed, removed.roster_tip(), new));
     assert!(!allowed(&db, &removed, net.epoch.roster_tip(), old));
     assert!(allowed(&db, &removed, removed.roster_tip(), old));
+    let extra = DeviceKeys::generate().unwrap();
+    let id = extra.candidate().unwrap().id;
+    let admission = extra.admit(&AdmissionTarget::current(&removed), None).unwrap();
+    history.push(Proposal::add(&removed, &secrets, admission, None).unwrap().roster);
+    let added = verify(&history, &secrets);
+    assert!(allowed(&db, &added, added.roster_tip(), old));
+    assert!(!allowed(&db, &added, removed.roster_tip(), old));
+    for lost in [vec![], vec![id]] {
+        let keep = if lost.is_empty() { vec![id] } else { vec![] };
+        let rotation = Proposal::rotate(ararat_core::sync::membership::DeviceRotation {
+            epoch: &added, author: &net.peer, selection: RecoverySelection { lost: &lost, keep: &keep },
+            lease: [67; 16], snapshot_id: [68; 16], cut: &State::default(),
+        }).unwrap();
+        history.push(rotation.roster);
+        let later = verify(&history, &rotation.rotation.unwrap().secrets);
+        assert_eq!(later.roster().active_devices().iter().any(|(device, _)| *device == id), lost.is_empty());
+        assert!(allowed(&db, &later, later.roster_tip(), old));
+        history.pop();
+    }
     use ararat_core::sync::pins::PinStorage;
     let pins = sync_support::pins(&path).read().unwrap().unwrap();
     assert!(db.begin_sync_reset(vec![], vec![1]).is_err());

@@ -86,7 +86,7 @@ func syncResetResumesWithoutRemovingChangedKeys() throws {
         #expect(throws: CocoaError.self) { try keys.remove(manifest) }
         legacy.interrupt = nil
         try current.save(Data([3]))
-        #expect(throws: (any Error).self) { try keys.remove(manifest) }
+        try keys.remove(manifest)
         #expect(try current.read() == Data([3]))
         try current.save(Data())
         try keys.remove(manifest)
@@ -165,6 +165,7 @@ func syncResetChecksProofAndKeysAgainBeforeDeletion() async throws {
         return try #require(model.status.reset)
     }
     let first = try await offer()
+    #expect(model.status.connectionStatus == "Sync can’t continue on this Mac")
     store.proof = Data([2])
     #expect(throws: (any Error).self) { try sync.resetSync(first) }
     #expect(try current.read() == saved)
@@ -179,4 +180,45 @@ func syncResetChecksProofAndKeysAgainBeforeDeletion() async throws {
     #expect(try current.read() == nil)
     #expect(try pins.pinRead() == nil)
     #expect(try db.pendingSyncReset() == nil)
+}
+
+@Test @MainActor
+func syncResetLeavesChangedCredentialsAndResumesNormalReview() async throws {
+    for all in [false, true] {
+        let root = try testTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("local.sqlite").path
+        let pins = MemorySlot(path)
+        let old = MemorySlot(path + "-old")
+        let current = LegacyItems()
+        let legacy = LegacyItems()
+        current.items.removeAll()
+        let live = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
+        let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: legacy, oldPins: old)
+        try old.pinAdvance(expected: nil, next: Data([1]))
+        try current.save(Data([2]))
+        do {
+            let db = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+            try db.beginSyncReset(pins: #require(try pins.pinRead()), manifest: keys.manifest())
+        }
+        try current.save(JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: Data([3]), backup: "", creator: false)))
+        if all {
+            let previous = try pins.pinRead()
+            _ = try live.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
+            try #require(try pins.pinRead() != previous)
+            try old.pinAdvance(expected: Data([1]), next: Data([4]))
+            for item in SyncCredentialItem.allCases { try legacy.save(Data([5]), as: item) }
+        }
+        let changed = try keys.manifest()
+        let db = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+        let sync = WorkspaceSync(store: db, path: path, platform: pins, slot: current, resetKeys: keys, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+        #expect(try db.pendingSyncReset() == nil)
+        #expect(try keys.manifest() == changed)
+        #expect(model.status.error == nil)
+        #expect(model.status.restoredWriter?.pinsSurvived == true)
+    }
 }

@@ -215,7 +215,7 @@ func syncStatusLeftoverMarksOfferRestoreOnlyWithGroupCredentials() async throws 
             #expect(!model.status.setupAvailable)
             #expect(model.status.restoredWriter?.pinsSurvived == true)
             #expect(!model.status.canSetUp)
-            #expect(model.status.connectionStatus == "Restored writer fenced")
+            #expect(model.status.connectionStatus == "This Mac was restored and can’t send edits yet")
         } else {
             #expect(model.status.connectionStatus == "Sync is off")
             #expect(!model.status.rotating && !model.status.replacing && !model.status.resumingPairing)
