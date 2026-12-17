@@ -366,6 +366,9 @@ func syncStatusAnErrorStaysWhenTheUnfinishedStepIsGone() async throws {
     await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
     await Task.yield()
     let first = model.status.error
+    try slot.save(Data(), as: .pairing)
+    await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
+    #expect(model.status.error == first)
     try slot.remove(.rotation)
     await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
     await Task.yield()

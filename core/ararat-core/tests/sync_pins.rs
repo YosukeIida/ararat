@@ -510,3 +510,36 @@ fn snapshot_archive_matches_fresh_derivation_after_each_edit_and_clock_jump() {
         assert_snapshot_archive(&db, &ws);
     }
 }
+
+#[test]
+fn snapshot_archive_protects_selection_and_offline_navigation_in_the_same_minute() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("snapshot-navigation");
+    let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+    let mut reading = Reading {
+        boot: "fixture".into(),
+        monotonic_millis: 0,
+    };
+    db.sync_record_sample(Sample {
+        reading: reading.clone(),
+        relay_millis: 1_796_000_000_000,
+    })
+    .unwrap();
+    let mut ops = ws.create_space("w", "Home", "home").unwrap();
+    ops.extend(ws.create_tab("w", "https://idle.test").unwrap());
+    let tab = ws.selected("w").unwrap().to_owned();
+    ops.extend(ws.create_tab("w", "https://visible.test").unwrap());
+    db.write_confirmed(ops).unwrap();
+    reading.monotonic_millis = 721 * 60_000;
+    *pins(&path).reading.lock().unwrap() = Some(reading);
+    let archived = |ws| db.snapshot_archive_view(ws).unwrap().is_archived(&tab);
+    assert!(archived(ws.clone()));
+    let mut selected = ws.clone();
+    selected.select_item("w", &tab).unwrap();
+    assert!(!archived(selected));
+    assert!(archived(ws.clone()));
+    for url in ["https://redirect.test", "https://idle.test"] {
+        db.write_confirmed(ws.set_tab_url(&tab, url).unwrap()).unwrap();
+    }
+    assert!(!archived(ws));
+}

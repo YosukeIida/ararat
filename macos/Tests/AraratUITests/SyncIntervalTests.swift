@@ -288,3 +288,25 @@ import Testing
     #expect(!pace.send(.edit, at: deadline))
     #expect(pace.send(.edit, at: start + .seconds(300)))
 }
+
+@Test func reconnectStopsFastRetriesWhenTheAppBecomesInactive() {
+    let start = ContinuousClock.now
+    var pace = SyncPace(now: start)
+    pace.activity(true, at: start)
+    pace.reconnected(at: start)
+    let now = start + .seconds(1)
+    pace.activity(false, at: now)
+    #expect(pace.failed("Relay request failed", at: now, jitter: 0) == now + .seconds(300))
+}
+
+@Test func receivingEndsFastRetriesAndRestartsBackoff() {
+    let start = ContinuousClock.now
+    var pace = SyncPace(now: start)
+    pace.activity(true, at: start)
+    pace.reconnected(at: start)
+    _ = pace.failed("Relay returned HTTP 503", at: start, jitter: 0)
+    let now = start + .seconds(6)
+    pace.received(at: now, jitter: 0)
+    #expect(pace.failed("Relay returned HTTP 503", at: now, jitter: 0) == now + .seconds(6))
+    #expect(pace.failed("Relay request failed", at: now, jitter: 0) == now + .seconds(15))
+}

@@ -194,6 +194,37 @@ fn idle_heads_do_not_hide_a_new_checkpoint_roster_or_clear_cursor() {
 }
 
 #[test]
+fn the_next_edit_uses_the_new_checkpoint_even_when_no_heads_moved() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("idle-checkpoint");
+    let (db, mut local) = store(&path, &A, &epoch, &genesis, "Default");
+    let receive = |snapshot| {
+        let relay = Relay::fixture(&epoch, &[], snapshot, &[]);
+        let staged = relay
+            .stage(&epoch, db.independent_pins().unwrap().unwrap(), false)
+            .unwrap();
+        db.install_sync_if_changed(epoch.clone(), staged, NOW)
+            .unwrap();
+    };
+    receive(&snapshot);
+    let next = snapshot::seal(
+        &epoch,
+        &db.sync_state().unwrap(),
+        Purpose::Periodic,
+        [41; 16],
+        &B,
+    )
+    .unwrap();
+    receive(&next);
+    db.write_confirmed(local.create_space("w", "Home", "home").unwrap())
+        .unwrap();
+    assert_eq!(
+        seal_outbox(&db, &epoch).header.checkpoint,
+        Some(digest(&next.manifest))
+    );
+}
+
+#[test]
 fn idle_archive_follows_the_sample_and_a_damaged_tree_is_reinstalled() {
     use ararat_core::sync::clock::{Reading, Sample};
     let (epoch, genesis, snapshot, _) = fixture();
@@ -280,4 +311,64 @@ fn idle_profile_creation_and_deletion_cannot_be_hidden_by_the_old_cut() {
     .unwrap();
     db.delete_profile("Profile 1".into(), Finish).unwrap();
     assert!(round().unwrap().retired_profiles.contains(&id));
+}
+
+#[test]
+fn a_retired_authors_checkpoint_need_not_be_downloaded_again() {
+    use ararat_core::sync::roster::Replacement;
+    let (epoch, genesis, base, mut lineage) = fixture();
+    let path = temporary("idle-retired");
+    let (db, _) = store(&path, &A, &epoch, &genesis, "Default");
+    let old = snapshot::seal(
+        &epoch,
+        &db.sync_state().unwrap(),
+        Purpose::Periodic,
+        [41; 16],
+        &B,
+    )
+    .unwrap();
+    lineage.push(
+        epoch
+            .roster()
+            .self_replacement(
+                &B,
+                &[70; 32],
+                Replacement {
+                    seal: [71; 32],
+                    final_head: None,
+                    handoff_hash: [72; 32],
+                },
+            )
+            .unwrap(),
+    );
+    let next = Arc::new(
+        Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&A), &CONTENT).unwrap(),
+    );
+    let mut relay = Relay::fixture(&next, &[], &base, &[]);
+    ordinary(&db, &relay, &next, NOW);
+    assert!(ordinary(&db, &relay, &next, NOW).is_none());
+    relay
+        .responses
+        .extend(Relay::fixture(&next, &[], &old, &[]).responses);
+    let client = Client::new(&relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
+    let staged = CatchUp {
+        epoch: &next,
+        previous: None,
+        read_seed: &epoch_key(&CONTENT, GROUP, next.epoch(), "relay"),
+        relay_millis: NOW,
+        recovery_approval: None,
+    }
+    .receive(
+        &client,
+        db.independent_pins().unwrap().unwrap(),
+        false,
+        None,
+    )
+    .unwrap();
+    db.install_sync_if_changed(next.clone(), staged, NOW)
+        .unwrap();
+    relay
+        .responses
+        .retain(|url, _| !url.contains("/snapshots/"));
+    ordinary(&db, &relay, &next, NOW);
 }
