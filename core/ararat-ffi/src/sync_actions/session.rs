@@ -59,11 +59,13 @@ impl WorkspaceStore {
     pub fn sync_writer_progress(&self) -> Result<String, CoreError> {
         use ararat_core::sync::WriterState::*;
         Ok(match self.store.writer_state()? {
-            Some(Sealed | Uncertain) => "Awaiting storage receipt",
-            Some(Accepted) => "Storage accepted",
+            Some(Sealed | Uncertain) => "Waiting for confirmation",
+            Some(Accepted) => "Sent",
             Some(Fenced) => "Writer fenced",
             Some(Paused) => "Sync paused",
-            _ => "Independently verified",
+            Some(Unsealed) => "Waiting to send",
+            Some(Oversized) => "Some edits not sent",
+            None => "Up to date",
         }
         .into())
     }
@@ -298,6 +300,14 @@ pub fn restore_sync_group(
     bytes: Vec<u8>,
     platform: Arc<dyn SyncPlatform>,
 ) -> Result<Arc<SyncGroupAction>, CoreError> {
+    restore_group(bytes, platform, None)
+}
+
+fn restore_group(
+    bytes: Vec<u8>,
+    platform: Arc<dyn SyncPlatform>,
+    restored: Option<&WorkspaceStore>,
+) -> Result<Arc<SyncGroupAction>, CoreError> {
     let credentials = Credentials::read(bytes)?;
     let adapter = Platform(platform);
     let client = Client::new(
@@ -321,6 +331,11 @@ pub fn restore_sync_group(
         &credentials.signing,
     ));
     if !roster.active_devices().iter().any(|(id, _)| *id == device) {
+        if let Some(workspace) = restored
+            && workspace.store.sync_restored_device()? == Some(device)
+        {
+            workspace.store.fence_removed_sync(&roster, bootstrap.tip, bootstrap.epoch)?;
+        }
         return Err(invalid("Signed roster no longer admits this device"));
     }
     let secrets = if bootstrap.epoch == credentials.epoch {

@@ -50,7 +50,10 @@ public final class SidebarView: NSView {
     private var spaceRenameField: SidebarRenameField?
     private let dockLookPopover = NSPopover()
     private var dockLookEditor: LookEditorModel?
-    public var onCreateSpace: ((String) -> Void)?
+    public var onCreateSpace: ((String, String?) -> Void)?
+    var noSpaceArchive: Bool? {
+        snapshot.spaces.isEmpty && !snapshot.profiles.isEmpty ? snapshot.hasArchivedItems : nil
+    }
     public var onCreatePageChanged: (() -> Void)?
     private(set) public var createSpaceOpen = false
     private var tabForNewSpace: String?
@@ -585,10 +588,13 @@ public final class SidebarView: NSView {
         if !open && !scrolling { creation.removeFromSuperview() }
         creation.isHidden = !open
         creation.active = open
-        mainColumn.isHidden = open || libraryOpen
+        mainColumn.isHidden = open || libraryOpen || noSpaceArchive != nil
         if open {
             renameGeneration += 1
             creation.begin(profileName: snapshot.profileDisplayName(snapshotSpace?.profileName ?? "Default"))
+            if snapshot.spaces.isEmpty {
+                creation.choose(from: snapshot.profiles, preferred: snapshot.suggestedProfile)
+            }
             let wasKey = window?.isKeyWindow == true
             deferredFocus.request(from: self) { [weak self] window in
                 guard let self, self.createSpaceOpen,
@@ -801,7 +807,7 @@ public final class SidebarView: NSView {
         library.isHidden = !open
         library.update(archive: snapshot.archive)
         tooltip.capture(in: library)
-        mainColumn.isHidden = open || createSpaceOpen
+        mainColumn.isHidden = open || createSpaceOpen || noSpaceArchive != nil
         libraryButton.libraryOpen = open
         updateDockSelection()
         if open { window?.makeFirstResponder(self) }
@@ -1046,7 +1052,16 @@ public final class SidebarView: NSView {
         }
         spaceIndex = nextIndex
         if createSpaceOpen {
-            creation.prepare(profileName: snapshot.profileDisplayName(nextSpace?.profileName ?? "Default"))
+            if creation.directory != nil || snapshot.spaces.isEmpty {
+                let chosen = creation.directory
+                let available = snapshot.profiles.contains { $0.directory == chosen }
+                creation.choose(from: snapshot.profiles, preferred: available ? chosen : snapshot.suggestedProfile)
+                if chosen != nil, !available, !creation.submitting {
+                    creation.finish(error: "Profile deleted. Check the new profile.")
+                }
+            } else {
+                creation.prepare(profileName: snapshot.profileDisplayName(nextSpace?.profileName ?? "Default"))
+            }
         }
         if previous.snapshot != snapshot { selectedID = Self.sidebarSelection(snapshot) }
         renderSidebar(previous: previous)
@@ -1621,10 +1636,11 @@ public final class SidebarView: NSView {
             libraryButton.heightAnchor.constraint(equalToConstant: SidebarMetrics.libraryButtonSize),
         ])
         creation.autoresizingMask = [.width, .height]
-        creation.onCreate = { [weak self] name in self?.onCreateSpace?(name) }
+        creation.onCreate = { [weak self] name in self?.onCreateSpace?(name, self?.creation.directory) }
         creation.onCancel = { [weak self] in self?.setCreateSpaceOpen(false) }
         creation.active = false
         newSpaceMenu.delegate = self
+        newSpaceMenu.autoenablesItems = false
         let newFolder = newSpaceMenu.addItem(withTitle: "New Folder", action: #selector(newFolder(_:)), keyEquivalent: "")
         newFolder.target = self
         let newSpace = newSpaceMenu.addItem(withTitle: "New Space", action: #selector(showCreateSpace(_:)), keyEquivalent: "")
@@ -1963,6 +1979,8 @@ public final class SidebarView: NSView {
         let work = SpaceWheelWork()
         defer { work?.end("sidebar-render") }
         let space = snapshotSpace
+        mainColumn.isHidden = libraryOpen || createSpaceOpen || noSpaceArchive != nil
+        newSpaceMenu.item(withTitle: "New Folder")?.isEnabled = space != nil
         let oldSpace = previous?.space
         let spaceChanged = previous == nil || oldSpace?.id != space?.id
         if let row = wheelDrawnRow {
@@ -2980,7 +2998,7 @@ public final class SidebarView: NSView {
             library.update(archive: snapshot.archive)
             tooltip.capture(in: library)
         }
-        if (libraryOpen && offset < 0) || (createSpaceOpen && offset > 0) { mainColumn.isHidden = false }
+        if (libraryOpen && offset < 0) || (createSpaceOpen && offset > 0) { mainColumn.isHidden = noSpaceArchive != nil }
         showingScrollPages = true
         let position = Double(scrollPageIndex) - offset / spacePagePitch
         let visible = Int(floor(position))...Int(ceil(position))
@@ -3271,7 +3289,7 @@ public final class SidebarView: NSView {
         creation.isHidden = !createSpaceOpen
         if !createSpaceOpen { creation.removeFromSuperview() }
         creation.layer?.transform = CATransform3DIdentity
-        mainColumn.isHidden = libraryOpen || createSpaceOpen
+        mainColumn.isHidden = libraryOpen || createSpaceOpen || noSpaceArchive != nil
         library.layer?.transform = CATransform3DIdentity
         sampleWheelMotion(source: "after-clear")
         if drainSnapshots {

@@ -66,6 +66,7 @@ pub struct WorkspaceStore {
     live: Mutex<ararat_core::live::Live>,
     private: bool,
     sync_installs: AtomicU64,
+    sync_attempts: AtomicU64,
     sync_closed_pages: Mutex<Vec<String>>,
 }
 
@@ -150,6 +151,13 @@ fn sync_fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], CoreError> {
 }
 
 impl WorkspaceStore {
+    fn create_tab_locked(&self, workspace: &mut Workspace, window_id: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
+        let ops = workspace.create_tab(&window_id, &url)?;
+        self.store.write(ops);
+        self.store.flush()?;
+        Ok(snapshot(workspace.clone(), &window_id))
+    }
+
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
         let changed = local.items.iter().filter_map(|(id, item)| {
             let next = current.items.get(id)?;
@@ -189,24 +197,24 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open(Path::new(&path))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_private(profile: Profile) -> Arc<Self> {
-        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_closed_pages: Default::default() })
+        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), sync_closed_pages: Default::default() })
     }
 
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
@@ -382,12 +390,10 @@ impl WorkspaceStore {
         ops.retain(|op| !matches!(op, Op::Put(Record::ProfileName { directory, .. }) if imported.profile_names.contains_key(directory)));
         let rebound = import::bind_imported_items(&next, &mut imported);
         let live = self.live.lock().unwrap();
-        if imported.items.values().chain(rebound.iter().filter_map(|op| match op {
+        let changes_loaded_tab = imported.items.values().chain(rebound.iter().filter_map(|op| match op {
             Op::Put(Record::Item(item)) => Some(item), _ => None,
         })).any(|item| live.live_tab(&item.id).is_some() && workspace.items.get(&item.id)
-            .is_some_and(|before| before.profile_id != item.profile_id)) {
-            return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
-        }
+            .is_some_and(|before| before.profile_id != item.profile_id));
         for item in imported.items.values_mut().filter(|item| matches!(item.kind, ItemKind::Tab { .. })) {
             imported.last_selected.entry(item.id.clone()).or_insert(now);
             if let Some(current) = workspace.items.get(&item.id).filter(|current| current.lifecycle == Lifecycle::Open)
@@ -409,9 +415,62 @@ impl WorkspaceStore {
             ops.push(Op::Delete(Kind::RoutingRule, initial_rule_id.into()));
         }
         for op in &ops { next.apply(op); }
-        self.store.write_confirmed(ops)?;
+        let mut changed = imported.spaces.iter().filter_map(|space| {
+            let old = workspace.spaces.iter().find(|old| old.id == space.id)?;
+            (next.logical_profile_id(old.profile.directory()) != next.logical_profile_id(space.profile.directory()))
+                .then_some(&old.title)
+        });
+        let first = changed.next();
+        let moves_item = imported.items.values().any(|item| workspace.items.get(&item.id)
+            .is_some_and(|old| old.profile_id != item.profile_id));
+        if first.is_some() || moves_item {
+            use ararat_core::storage::ImportConflict;
+            if let Some(conflict) = self.store.write_import(ops, first.is_some(), changes_loaded_tab, now)? {
+                let (reason, action) = match conflict {
+                    ImportConflict::Space => {
+                        let first = first.unwrap();
+                        let spaces = match changed.count() {
+                            0 => first.clone(),
+                            1 => format!("{first} and 1 other space"),
+                            n => format!("{first} and {n} other spaces"),
+                        };
+                        (format!("change the profile of {spaces}, and that isn't possible"), "change the profile back")
+                    }
+                    ImportConflict::Items(ids) => {
+                        let item = &next.items[&ids[0]];
+                        let (label, subject, action) = match item.kind {
+                            ItemKind::Split { .. } => {
+                                let panes = next.children(&item.id).iter().map(|pane| pane.display_title()).collect::<Vec<_>>().join(", ");
+                                (format!("the split view {panes}"), "it", "move the split view back")
+                            }
+                            ItemKind::Folder if item.display_title().trim().is_empty() => ("a folder".into(), "it", "move the folder back"),
+                            ItemKind::Folder => (format!("the folder {}", item.display_title()), item.display_title(), "move the folder back"),
+                            _ => (format!("the tab {}", item.display_title()), "it", "move the tab back"),
+                        };
+                        match ids.len() - 1 {
+                            0 => (format!("move {label} to another profile, and {subject} is too large to move"), action),
+                            n => {
+                                let others = if n == 1 { "item" } else { "items" };
+                                (format!("move {label} and {n} other {others} to another profile, and they are too large to move"), "move them back")
+                            }
+                        }
+                    }
+                };
+                return Ok(ImportResult {
+                    workspace_refusal: Some(format!("Workspace was not imported. It would {reason} while sync is on. If you already imported it on another Mac, you don't need to import it here. Otherwise, {action} in Arc and import again.")),
+                    snapshot: snapshot(workspace.clone(), &window_id),
+                    report: import::ImportReport::default().into(),
+                    favicon_profiles: Vec::new(),
+                });
+            }
+        } else if !changes_loaded_tab {
+            self.store.write_confirmed(ops)?;
+        }
+        if changes_loaded_tab {
+            return Err(CoreError::Import { message: "Close the loaded tabs before reassigning their profile.".into() });
+        }
         *workspace = next;
-        Ok(ImportResult { snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
+        Ok(ImportResult { workspace_refusal: None, snapshot: snapshot(workspace.clone(), &window_id), report: report.into(), favicon_profiles })
     }
 
     pub fn arc_favicon_backfill(&self, sidebar: String) -> Result<Vec<ArcFaviconProfile>, CoreError> {
@@ -533,13 +592,17 @@ impl WorkspaceStore {
     pub fn route(&self, url: String) -> RoutingDecision {
         let workspace = self.workspace.lock().unwrap();
         let routing = workspace.routing();
-        // rule_for and route share the matcher, so the two answers cannot disagree. The
-        // space view the workspace has now rides along: a destination naming a space the
-        // rule's profile no longer has is answered the way Routing::route spells out (the
-        // profile's own spaces first), and the stale id never reaches a window.
         let spaces = workspace.routing_spaces();
-        let rule_id = routing.rule_for(&url).map(|rule| rule.id.clone());
-        RoutingDecision { rule_id, destination: routing.route(&url, &spaces).into() }
+        let rule = routing.rule_for(&url);
+        let rule_id = rule.map(|rule| rule.id.clone());
+        let destination = match rule {
+            Some(rule) if rule.destination.little_window_profile().is_none()
+                && workspace.is_regular_profile(rule.profile.directory())
+                && !spaces.entries.iter().any(|(_, profile)| profile == &rule.profile) =>
+                ararat_core::routing::Destination::LittleWindow(rule.profile.clone()),
+            _ => routing.route(&url, &spaces),
+        };
+        RoutingDecision { rule_id, destination: destination.into() }
     }
 
     pub fn most_recent_space(&self) -> Option<String> {
@@ -848,6 +911,14 @@ impl WorkspaceStore {
         self.store.write_confirmed(ops)?;
         *workspace = next;
         Ok(snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
+    }
+
+    pub fn initial_space_profile(&self) -> Option<String> {
+        let workspace = self.workspace.lock().unwrap();
+        if self.private || !workspace.spaces.is_empty() || !workspace.items.is_empty() || self.store.sync_enabled() {
+            return None;
+        }
+        workspace.profile_directories().first().map(|directory| directory.to_string())
     }
 
     pub fn create_space(&self, window_id: String, name: String, space_id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1231,7 +1302,15 @@ impl WorkspaceStore {
 
     pub fn sync_pending(&self) -> Result<SyncPending, CoreError> {
         let pending = self.store.sync_pending()?;
-        Ok(SyncPending { queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized, paused: pending.paused })
+        Ok(SyncPending {
+            queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized,
+            paused: pending.paused, blocked: pending.blocked, dependent: pending.dependent,
+            examples: pending.examples, first: pending.first,
+        })
+    }
+
+    pub fn sync_attempts(&self) -> u64 {
+        self.sync_attempts.load(Ordering::Acquire)
     }
 
     pub fn run_sync_cycle(&self, window_id: String, cycle: SyncCycle, platform: Arc<dyn SyncPlatform>) -> Result<WorkspaceSnapshot, CoreError> {
@@ -1337,6 +1416,7 @@ impl WorkspaceStore {
                 self.install_received(&mut workspace, current);
             }
         }
+        self.sync_attempts.fetch_add(1, Ordering::Release);
         if self.store.writer_state()? != Some(WriterState::Accepted)
             && let Some(sealed) = self.store.seal_sync(epoch, signing, relay_millis)? {
             self.store.sync_mark_sent(sealed.header.name)?;
@@ -2006,6 +2086,10 @@ pub struct SyncPending {
     pub queued: u64,
     pub sealed: u64,
     pub oversized: u64,
+    pub blocked: u64,
+    pub dependent: u64,
+    pub examples: Vec<String>,
+    pub first: Option<i64>,
     pub paused: bool,
 }
 
@@ -2028,6 +2112,10 @@ pub struct WorkspaceSnapshot {
     pub spaces: Vec<SpaceSnapshot>,
     #[uniffi(default = [])]
     pub profiles: Vec<WorkspaceProfile>,
+    #[uniffi(default = false)]
+    pub has_archived_items: bool,
+    #[uniffi(default = None)]
+    pub suggested_profile: Option<String>,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]
@@ -2110,6 +2198,7 @@ impl From<import::ImportReport> for ImportReport {
 
 #[derive(Debug, PartialEq, uniffi::Record)]
 pub struct ImportResult {
+    pub workspace_refusal: Option<String>,
     pub snapshot: WorkspaceSnapshot,
     pub report: ImportReport,
     pub favicon_profiles: Vec<ArcFaviconProfile>,
@@ -2479,7 +2568,7 @@ impl From<ararat_core::live::ApplyOutcome> for LiveApplyOutcome {
 pub fn import_arc_sidebar(json: String, windows_json: Option<String>, key_bindings_json: Option<String>, link_routing_json: Option<String>, owner_profile: Option<Profile>, local_state_json: Option<String>) -> Result<ImportResult, CoreError> {
     let (ws, report) = import::arc_sidebar(&json, windows_json.as_deref(), key_bindings_json.as_deref(), link_routing_json.as_deref(), owner_profile.map(Into::into), local_state_json.as_deref()).map_err(|e| CoreError::Import { message: e.0 })?;
     let favicon_profiles = arc_favicon_profiles(&ws, ws.profile_names.keys().map(String::as_str));
-    Ok(ImportResult { snapshot: snapshot(ws, ""), report: report.into(), favicon_profiles })
+    Ok(ImportResult { workspace_refusal: None, snapshot: snapshot(ws, ""), report: report.into(), favicon_profiles })
 }
 
 // Arc's StorableLinkRouting.json on its own, for the pane and tests; the sibling import
@@ -2539,7 +2628,16 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     view.repair_tree();
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
     let mut tree = None;
-    let archive = view.archive().into_iter().filter(|item| view.archive_visible_in(&item.id, profile)).map(|item| {
+    let archived = view.archive();
+    let has_archived_items = !archived.is_empty();
+    let suggested_profile = if view.spaces.is_empty() {
+        archived.iter().find_map(|item| {
+            let profile = view.archive_display_profile(&item.id)?;
+            (!view.item_profile_is_retired(&item.id) && view.is_regular_profile(profile.directory()))
+                .then(|| profile.directory().to_owned())
+        })
+    } else { None };
+    let archive = archived.into_iter().filter(|item| view.archive_visible_in(&item.id, profile)).map(|item| {
         let members: Vec<_> = if matches!(item.kind, ItemKind::Split { .. }) {
             tree.get_or_insert_with(|| SidebarTree::new(&view)).archived_members(&item.id)
         } else { Vec::new() }.into_iter()
@@ -2561,7 +2659,7 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     let profiles = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
         directory: directory.into(), name: view.profile_display_name(directory).into(),
     }).collect();
-    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
 fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {
@@ -3563,13 +3661,19 @@ impl WorkspaceStore {
         }).collect()
     }
 
+    pub fn create_external_tab(&self, window_id: String, space: String, profile: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        if workspace.shown_space(&window_id) != Some(space.as_str()) || !workspace.is_regular_profile(&profile)
+            || !workspace.spaces.iter().any(|s| s.id == space && s.profile.directory() == profile) {
+            return Err(CoreError::Edit { message: "The link destination changed.".into() });
+        }
+        self.create_tab_locked(&mut workspace, window_id, url)
+    }
+
     pub fn create_tab(&self, window_id: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(false)?;
-        let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.create_tab(&window_id, &url)?;
-        self.store.write(ops);
-        self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        self.create_tab_locked(&mut self.workspace.lock().unwrap(), window_id, url)
     }
 
     pub fn set_tab_url(&self, window_id: String, id: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {

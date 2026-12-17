@@ -475,3 +475,21 @@ func spacesMenuTracksTheKeyWindowAndKeepsTheNumberedBindings() async throws {
     #expect(privateItem.state == .on)
     #expect(!runtime.validateMenuItem(privateItem))
 }
+
+@Test @MainActor
+func noSpacesDisablesTabAndSpaceCommandsButKeepsWindowActions() {
+    _ = NSApplication.shared
+    let runtime = Runtime(windowID: "empty")
+    runtime.snapshot.profiles = [WorkspaceProfile(directory: "Work", name: "Work")]
+    class_addProtocol(AddSplitViewHost.self, objc_getProtocol("ARWindowHostAPI")!)
+    let host = AddSplitViewHost()
+    runtime.host = host as? any ARWindowHostAPI
+    let item = NSMenuItem(title: "", action: #selector(Runtime.coreMenuCommand(_:)), keyEquivalent: "")
+    let enabled = ["settings", "import_from_arc", "quit", "toggle_library", "toggle_sidebar", "reset_sidebar_width", "new_space"]
+    for command in defaultKeyBindings().map(\.command) + ["import_from_arc"] {
+        item.representedObject = command
+        #expect(runtime.validateMenuItem(item) == enabled.contains(command))
+        if !enabled.contains(command) { runtime.performWorkspaceCommand(command) }
+    }
+    #expect(runtime.commandPresenter == nil)
+}

@@ -216,10 +216,58 @@ final class SyncSettingsModel: ObservableObject {
         let choices = choices
         run({ try $0.approvePreview(preview, choices: choices.json()) }) { self.preview = nil }
     }
+}
 
+struct SyncConnectionStatus: View {
+    let status: WorkspaceSyncStatus
+
+    var body: some View {
+        Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
+            .font(.headline)
+        if let pending = status.pending {
+            let held = pending.blocked + pending.oversized + pending.dependent
+            if pending.queued > 0 {
+                Text(pending.queued == 1 ? "1 edit waiting" : "\(pending.queued) edits waiting")
+            }
+            if pending.sealed > 0 {
+                Text(pending.sealed == 1 ? "1 edit waiting for confirmation" : "\(pending.sealed) edits waiting for confirmation")
+            }
+            if (status.stalled || status.rejected) && pending.first != nil && !status.authorizationRefused {
+                Text("Ararat tried several times. Your edits stay on this Mac. Choose Retry, and update Ararat on all your Macs if it happens again.")
+            }
+            if held > 0 {
+                Text(held == 1 ? "1 edit held on this Mac" : "\(held) edits held on this Mac")
+                    .fontWeight(.medium)
+                if pending.blocked > 0 && !pending.paused {
+                    Text("Some edits need a newer version of Ararat. Other edits are still sent.")
+                } else if !pending.paused {
+                    Text("Other edits are still sent.")
+                }
+                ForEach(pending.examples.indices, id: \.self) { index in
+                    Text(verbatim: pending.examples[index]).textSelection(.enabled)
+                }
+                if held > UInt64(pending.examples.count) {
+                    Text("And \(held - UInt64(pending.examples.count)) more")
+                }
+            }
+        }
+        if let error = status.error {
+            let waiting = status.connectionStatus == "Waiting to send" ||
+                status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
+            let reason = status.active && error == "Relay request failed"
+                ? "Can’t reach the sync server. Ararat will retry automatically."
+                : SyncSettingsPane.statusMessage(error)
+            Text(verbatim: reason).foregroundStyle(waiting || status.rejected || status.stalled ? Color.primary : Color.red).textSelection(.enabled)
+                .background { SettingsMarker(id: "sync-error", text: reason) }
+        }
+        if let last = status.lastVerified {
+            Text("Last checked \(last.formatted())").foregroundStyle(.secondary)
+        }
+    }
 }
 
 struct SyncSettingsPane: View {
+
 
     @StateObject private var model: SyncSettingsModel
     @State private var origin = "https://ararat-sync.iodine2.net"
@@ -253,7 +301,7 @@ struct SyncSettingsPane: View {
                 deviceCard
                 if let deployment = model.status.deployment {
                     card("Deployment details") {
-                        LabeledContent("Relay origin", value: deployment.origin)
+                        LabeledContent("Sync server origin", value: deployment.origin)
                         LabeledContent("Deployment generation", value: WorkspaceSync.base64url(deployment.generation))
                         LabeledContent("Operator public key", value: WorkspaceSync.base64url(deployment.operator))
                     }.textSelection(.enabled)
@@ -292,16 +340,7 @@ struct SyncSettingsPane: View {
 
     private var statusCard: some View {
         card("Connection") {
-            Label(model.status.connectionStatus, systemImage: model.status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
-                .font(.headline)
-            if let last = model.status.lastVerified {
-                Text("Last verified \(last.formatted())").foregroundStyle(.secondary)
-            }
-            if let pending = model.status.pending {
-                Text("\(pending.queued) queued · \(pending.sealed) awaiting independent verification")
-                if pending.oversized > 0 { Text("\(pending.oversized) oversized edits are local only.") }
-                if pending.paused { Text("Sync is paused. Local edits are retained.") }
-            }
+            SyncConnectionStatus(status: model.status)
             if model.status.pinsPresent == false {
                 Label("Independent rollback pins are missing. Verify the recovery choices before proceeding.",
                       systemImage: "exclamationmark.triangle")
@@ -310,16 +349,16 @@ struct SyncSettingsPane: View {
             if let folder = model.status.blockedFolder {
                 Button("Show Profile Folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
             }
-            if let error = model.error ?? model.status.error {
-                Text(Self.statusMessage(error)).foregroundStyle(.red).textSelection(.enabled)
+            if let error = model.error, error != model.status.error {
+                Text(Self.statusMessage(error)).foregroundStyle(.primary).textSelection(.enabled)
                     .background { SettingsMarker(id: "sync-error", text: Self.statusMessage(error)) }
             }
             if model.status.canRetry {
                 Button("Retry") { model.run { $0.retry() } }.disabled(model.busy)
             }
             if let notice = model.status.invitationNotice {
-                Text(notice).foregroundStyle(.red).textSelection(.enabled)
-                    .background { SettingsMarker(id: "sync-invitation-notice", text: notice) }
+                Text(Self.statusMessage(notice)).foregroundStyle(.red).textSelection(.enabled)
+                    .background { SettingsMarker(id: "sync-invitation-notice", text: Self.statusMessage(notice)) }
             }
         }
     }
@@ -583,7 +622,7 @@ struct SyncSettingsPane: View {
                     model.recoveryCut = nil
                 }), format: .number.grouping(.never))
         }
-        Toggle("Reset the send clock to the verified relay time", isOn: $model.resetClock)
+        Toggle("Reset the send clock to the verified sync server time", isOn: $model.resetClock)
             .onChange(of: model.resetClock) { model.recoveryCut = nil }
         Button("Verify Recovery Cut") {
             let streams = model.recoveryStreams
@@ -680,7 +719,7 @@ struct SyncSettingsPane: View {
     }
 
     @ViewBuilder private var deploymentFields: some View {
-        TextField("Relay origin", text: $origin)
+        TextField("Sync server origin", text: $origin)
         TextField("Deployment generation", text: $generation)
         TextField("Operator public key", text: $operatorKey)
         Text("Use unpadded base64url for the generation (22 characters) and public key (43 characters).")
@@ -693,10 +732,11 @@ struct SyncSettingsPane: View {
 
     nonisolated static func statusMessage(_ error: String) -> String {
         switch error {
-        case "Relay returned HTTP 507": "Relay storage or write quota reached. Edits remain on this Mac."
-        case "Relay returned HTTP 429": "The relay is rate limiting sync. Edits are queued for retry."
+        case "Unsupported sync envelope version": "Sync is paused. Update Ararat to continue."
+        case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
+        case "Relay returned HTTP 429": "The sync server is busy. Ararat will retry automatically."
         case "Relay returned HTTP 401", "Relay returned HTTP 403":
-            "The relay denied authorization. Edits remain on this Mac."
+            "The sync server refused this Mac. It may have been removed from the group. Check Devices on another Mac. Your edits stay on this Mac."
         case "Signed roster no longer admits this device":
             "The signed roster confirms that this Mac was removed. Its local workspace is retained."
         case "Owner approval is for a different preview", "The local or remote inputs need a new preview approval":
@@ -706,7 +746,7 @@ struct SyncSettingsPane: View {
         case "Expected fixed-width lowercase hex":
             "Ararat could not read a sync record. Update Ararat on both Macs and try again."
         case "Relay request failed":
-            "Check your internet connection and try syncing again."
+            "Can’t reach the sync server. Check your internet connection and try syncing again."
         case "Invalid invitation or eight-digit code":
             "Enter the eight-digit code shown on the other Mac."
         case "Pairing authentication failed",
@@ -716,7 +756,7 @@ struct SyncSettingsPane: View {
             "Check all 24 words of your recovery phrase and enter them in order."
         case "Local sync clock is ahead of relay time", "Snapshot clock is ahead of relay time":
             "Check the date and time on both Macs and try syncing again."
-        default: error
+        default: error.replacingOccurrences(of: "Relay", with: "Sync server").replacingOccurrences(of: "relay", with: "sync server")
         }
     }
 

@@ -291,7 +291,7 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         actions.onRestore = { [weak self] id in self?.restore(id: id) { _ in } }
         actions.onClearArchive = { [weak self] in self?.confirmClearArchive() }
         actions.onArchiveDelete = { [weak self] id in self?.deleteArchive(id: id) { _ in } }
-        actions.onCreateSpace = { [weak self] name in self?.createSpace(name: name) { _ in } }
+        actions.onCreateSpace = { [weak self] name, directory in self?.createSpace(name: name, directory: directory) { _ in } }
         actions.onCreatePageChanged = { [weak self] in self?.showSelection() }
         actions.bind(to: sidebar)
     }
@@ -552,8 +552,8 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
     }
 
-    private func createSpace(name: String, reply: @escaping @MainActor (String) -> Void) {
-        adapter.createSpace(name: name) { [weak self] result in
+    private func createSpace(name: String, directory: String? = nil, reply: @escaping @MainActor (String) -> Void) {
+        adapter.createSpace(name: name, selectingProfile: directory) { [weak self] result in
             switch result {
             case .success(let snapshot):
                 self?.snapshot = snapshot

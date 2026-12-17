@@ -167,7 +167,7 @@ func moveTodayTabToNewSpaceUsesTheCreatedTodayList() throws {
     let initial = try f.store.createTab(windowId: "menus", url: "https://move.example/")
     let id = try #require(initial.selectedId)
     f.sidebar.update(snapshot: initial)
-    f.sidebar.onCreateSpace = { _ in }
+    f.sidebar.onCreateSpace = { _, _ in }
     let menu = try #require(f.sidebar.todayMenu(row: f.row(id)).item(withTitle: "Move to")?.submenu)
     try invoke(menu, "New Space…")
     #expect(f.sidebar.createSpaceOpen && f.moves.isEmpty)

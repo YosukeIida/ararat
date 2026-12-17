@@ -11,6 +11,9 @@ struct Rebase<'a> {
     opaque: BTreeSet<Key>,
     held: BTreeMap<Key, Edit>,
     parked: BTreeMap<Key, Vec<u8>>,
+    large: BTreeMap<Key, Key>,
+    waiting: BTreeSet<Key>,
+    envelope: Log,
 }
 
 pub(super) fn rebase_intents(
@@ -18,6 +21,7 @@ pub(super) fn rebase_intents(
     local: &Workspace,
     state: &State,
     now: u64,
+    next: Clock,
 ) -> Result<()> {
     let mut query =
         tx.prepare_cached("SELECT ordinal, intent, status FROM sync_outbox ORDER BY ordinal")?;
@@ -27,7 +31,7 @@ pub(super) fn rebase_intents(
     if rows.is_empty() {
         return Ok(());
     }
-    let mut rebase = Rebase::new(local, state, now)?;
+    let mut rebase = Rebase::new(local, state, now, next)?;
     let mut touched = BTreeSet::new();
     for (ordinal, raw, status) in rows {
         let original: Vec<Edit> = serde_json::from_slice(&raw)?;
@@ -50,15 +54,26 @@ pub(super) fn rebase_intents(
             .settled
             .extend(edits.into_iter().map(|edit| (edit.key, edit.after)));
     }
-    let held: Vec<_> = rebase
-        .held
-        .values()
-        .filter(|edit| changes_something(edit))
-        .collect();
-    if !held.is_empty() {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for edit in rebase.held.values().filter(|edit| changes_something(edit)) {
+        let unit = rebase.large.get(&edit.key);
+        let status = if unit.is_some() {
+            "large"
+        } else if rebase.waiting.contains(&edit.key) {
+            "dependent"
+        } else {
+            "blocked"
+        };
+        groups
+            .entry((status == "dependent", status, unit))
+            .or_default()
+            .push(edit);
+    }
+    for ((_, status, unit), mut edits) in groups {
+        edits.sort_by_key(|edit| Some(&edit.key) != unit);
         tx.execute(
-            "INSERT INTO sync_outbox (intent, status) VALUES (?1, 'blocked')",
-            [serde_json::to_vec(&held)?],
+            "INSERT INTO sync_outbox (intent, status) VALUES (?1, ?2)",
+            params![serde_json::to_vec(&edits)?, status],
         )?;
     }
     let mut ops = Vec::new();
@@ -70,6 +85,7 @@ pub(super) fn rebase_intents(
             rebase.current(key),
             &rebase.refs.retired,
             now,
+            records::ArchiveSource::Pending,
         )?);
     }
     storage::write_ops(tx, &ops, false)
@@ -101,8 +117,19 @@ fn item_body(key: &Key, raw: Option<&[u8]>) -> Result<Option<records::ItemBody>>
     )
 }
 
+pub(super) fn shared_view(local: &Workspace, state: &State) -> Result<Workspace> {
+    let mut view = local.clone();
+    view.spaces.clear();
+    view.items.clear();
+    for op in state.materialization(local, local, &BTreeSet::new(), None)? {
+        view.apply(&op);
+    }
+    view.repair_tree();
+    Ok(view)
+}
+
 impl<'a> Rebase<'a> {
-    fn new(local: &'a Workspace, state: &State, now: u64) -> Result<Self> {
+    fn new(local: &'a Workspace, state: &State, now: u64, next: Clock) -> Result<Self> {
         let settled: BTreeMap<_, _> = state
             .winners()
             .into_iter()
@@ -112,23 +139,25 @@ impl<'a> Rebase<'a> {
         for (key, raw) in &settled {
             refs.set(key, raw.as_deref())?;
         }
-        let mut view = local.clone();
-        view.spaces.clear();
-        view.items.clear();
-        for op in state.materialization(local, local, &BTreeSet::new())? {
-            view.apply(&op);
-        }
-        view.repair_tree();
+
         Ok(Self {
             local,
             now,
             settled,
             refs,
-            view,
+            view: shared_view(local, state)?,
             moves: 0,
             opaque: state.opaque_keys(),
             held: BTreeMap::new(),
             parked: BTreeMap::new(),
+            large: BTreeMap::new(),
+            waiting: BTreeSet::new(),
+            envelope: Log {
+                base: [0; 32],
+                dependencies: state.heads(),
+                clock: next,
+                operations: Vec::new(),
+            },
         })
     }
 
@@ -159,6 +188,7 @@ impl<'a> Rebase<'a> {
             edit.after.as_deref(),
             &self.refs.retired,
             self.now,
+            records::ArchiveSource::Pending,
         )? {
             self.view.apply(&op);
         }
@@ -178,8 +208,24 @@ impl<'a> Rebase<'a> {
     }
 
     fn row(&mut self, original: Vec<Edit>) -> Result<Vec<Edit>> {
+        let affected: BTreeSet<_> = original
+            .iter()
+            .filter_map(|edit| self.large.get(&edit.key))
+            .collect();
         let mut edits = Vec::new();
         let makes_space = original.iter().any(|edit| edit.key.kind == "space");
+        if !affected.is_empty() {
+            let changed: BTreeSet<_> = original.iter().map(|e| &e.key).collect();
+            for (key, unit) in &self.large {
+                if affected.contains(unit) && !changed.contains(key) {
+                    edits.push(self.held[key].clone());
+                }
+            }
+            for edit in &edits {
+                self.large.remove(&edit.key);
+                self.held.remove(&edit.key);
+            }
+        }
         for edit in original {
             let parked = self.parked.remove(&edit.key);
             let current = parked.as_deref().or_else(|| self.current(&edit.key));
@@ -203,10 +249,11 @@ impl<'a> Rebase<'a> {
             let mut rebased = Edit::between(edit.key, shared, after)?;
             rebased.stamp = edit.stamp;
             self.held.remove(&rebased.key);
+            self.large.remove(&rebased.key);
+            self.waiting.remove(&rebased.key);
             if self.opaque.contains(&rebased.key) {
                 self.held.insert(rebased.key.clone(), rebased);
             } else {
-                self.refs.set(&rebased.key, rebased.after.as_deref())?;
                 edits.push(rebased);
             }
         }
@@ -217,6 +264,10 @@ impl<'a> Rebase<'a> {
                 edits.push(Edit::between(key, shared, Some(wanted))?);
             }
         }
+        self.hold_large(&mut edits)?;
+        for edit in &edits {
+            self.refs.set(&edit.key, edit.after.as_deref())?;
+        }
         self.hold_dependents(&mut edits)?;
         self.drop_orphans(&mut edits)?;
         self.place(&mut edits)?;
@@ -224,26 +275,84 @@ impl<'a> Rebase<'a> {
         Ok(edits)
     }
 
+    fn hold_large(&mut self, edits: &mut Vec<Edit>) -> Result<()> {
+        let estimate =
+            |edit: &Edit| edit.after.as_ref().map_or(0, Vec::len) + edit.key.id.len() + 512;
+        if edits.iter().map(estimate).sum::<usize>() < wire::LOG_LIMIT / 2 {
+            return Ok(());
+        }
+        let overhead = wire::encode(&self.envelope.value()).len();
+        for unit in batches::units(edits, &self.view)? {
+            if unit.iter().map(|&i| estimate(&edits[i])).sum::<usize>() < wire::LOG_LIMIT / 2 {
+                continue;
+            }
+            let mut bytes = 0;
+            for &i in &unit {
+                let edit = &edits[i];
+                let verb = if edit.after.is_none() {
+                    Verb::Delete
+                } else if edit.before.is_none() && records::entity(&edit.key.kind) {
+                    if self.settled.contains_key(&edit.key) {
+                        Verb::Restore
+                    } else {
+                        Verb::Create
+                    }
+                } else {
+                    Verb::Put
+                };
+                let op = edit.operation(verb, self.envelope.clock, edit.before.as_deref())?;
+                bytes += wire::encode(&op.value()).len();
+            }
+            if !batches::fits(overhead, bytes, unit.len()) {
+                let key = edits[unit[0]].key.clone();
+                for i in unit {
+                    self.large.insert(edits[i].key.clone(), key.clone());
+                }
+            }
+        }
+        let mut kept = Vec::new();
+        for edit in std::mem::take(edits) {
+            if self.large.contains_key(&edit.key) {
+                self.held.insert(edit.key.clone(), edit);
+            } else {
+                kept.push(edit);
+            }
+        }
+        *edits = kept;
+        Ok(())
+    }
+
     fn hold_dependents(&mut self, edits: &mut Vec<Edit>) -> Result<()> {
-        while !self.held.is_empty() {
-            let mut waiting = BTreeSet::new();
+        while !self.held.is_empty() && !edits.is_empty() {
+            let mut waiting = BTreeMap::new();
+            let mut retained = BTreeMap::new();
             for edit in self.held.values() {
-                waiting.insert((edit.key.kind.clone(), edit.key.id.clone()));
-                if let Some(raw) = edit.after.as_deref()
+                let large = self.large.contains_key(&edit.key) || self.waiting.contains(&edit.key);
+                if let Some(before) = item_body(&edit.key, edit.before.as_deref())?
+                    && let Some(parent) = before.membership.parent
+                {
+                    retained.insert(parent, large);
+                }
+                waiting.insert((edit.key.kind.clone(), edit.key.id.clone()), large);
+                if edit.key.kind == "space"
+                    && let Some(raw) = edit.after.as_deref()
                     && let Some(Body::Space(space)) = records::parse(&edit.key, raw)?
                 {
                     for root in [space.pinned, space.today, space.favorites] {
-                        waiting.insert(("item".into(), root));
+                        waiting.insert(("item".into(), root), large);
                     }
                 }
             }
-            let waits = |kind: &str, id: &str| waiting.contains(&(kind.into(), id.into()));
-            let mut dependent = None;
-            for (index, edit) in edits.iter().enumerate() {
-                let Some(raw) = edit.after.as_deref() else {
-                    continue;
-                };
-                let body = records::parse(&edit.key, raw)?;
+            let waits = |kind: &str, id: &str| waiting.get(&(kind.into(), id.into())).copied();
+            let mut kept = Vec::new();
+            let count = edits.len();
+            for edit in std::mem::take(edits) {
+                let body = edit
+                    .after
+                    .as_deref()
+                    .map(|raw| records::parse(&edit.key, raw))
+                    .transpose()?
+                    .flatten();
                 let owner = match &body {
                     Some(Body::Space(space)) => Some(&space.profile),
                     Some(Body::Item(item)) => Some(&item.profile),
@@ -255,21 +364,63 @@ impl<'a> Rebase<'a> {
                     Some(Body::LastSelected(_)) => Some(&edit.key.id),
                     _ => None,
                 };
-                if owner.is_some_and(|id| {
-                    !self.refs.profiles.contains(id)
-                        && !self.refs.retired.contains(id)
-                        && waits("profile_name", id)
-                }) || parent.is_some_and(|id| !self.refs.has_parent(id) && waits("item", id))
-                {
-                    dependent = Some(index);
-                    break;
+                let profile = match &body {
+                    Some(Body::RoutingDefault(records::Target::LittleWindow { profile }))
+                    | Some(Body::RoutingRule(records::RuleBody {
+                        destination: records::Target::LittleWindow { profile },
+                        ..
+                    })) => Some(profile),
+                    _ => None,
+                };
+                let missing = owner
+                    .into_iter()
+                    .chain(profile)
+                    .filter(|id| {
+                        !self.refs.profiles.contains(*id) && !self.refs.retired.contains(*id)
+                    })
+                    .find_map(|id| waits("profile_name", id))
+                    .or_else(|| {
+                        parent.and_then(|id| {
+                            waits("item", id).filter(|large| {
+                                !self.refs.has_parent(id)
+                                    || *large && body.as_ref().is_some_and(|value| {
+                                        !self.refs.accepts(&edit.key.id, value, None)
+                                    })
+                            })
+                        })
+                    });
+                let missing = if edit.after.is_none() {
+                    match edit
+                        .before
+                        .as_deref()
+                        .map(|raw| records::parse(&edit.key, raw))
+                        .transpose()?
+                        .flatten()
+                    {
+                        Some(Body::Space(space)) => [space.today, space.pinned, space.favorites]
+                            .iter()
+                            .find_map(|root| retained.get(root).copied()),
+                        Some(Body::Item(_)) => retained.get(&edit.key.id).copied(),
+                        _ => None,
+                    }
+                } else {
+                    missing
+                };
+                let Some(large) = missing else {
+                    kept.push(edit);
+                    continue;
+                };
+                if large {
+                    self.waiting.insert(edit.key.clone());
                 }
+                let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
+                self.refs.set(&edit.key, shared.as_deref())?;
+                self.held.insert(edit.key.clone(), edit);
             }
-            let Some(index) = dependent else { break };
-            let edit = edits.remove(index);
-            let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
-            self.refs.set(&edit.key, shared.as_deref())?;
-            self.held.insert(edit.key.clone(), edit);
+            *edits = kept;
+            if edits.len() == count {
+                break;
+            }
         }
         Ok(())
     }

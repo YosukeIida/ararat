@@ -509,7 +509,15 @@ fn a_record_of_a_newer_schema_holds_only_the_edits_that_need_it() {
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].0, "blocked");
     assert!(held[0].1.contains("newer") && held[0].1.contains("inside"));
-    assert!(mac.store().sync_pending().unwrap().paused);
+    let pending = mac.store().sync_pending().unwrap();
+    assert!(!pending.paused);
+    assert_eq!(pending.blocked, 2);
+    assert!(
+        pending
+            .examples
+            .iter()
+            .any(|label| label.contains("Held too") && label.contains("Update Ararat"))
+    );
     assert_eq!(
         mac.store().writer_state().unwrap(),
         Some(WriterState::Paused)
@@ -794,6 +802,11 @@ fn a_move_under_a_newer_folder_without_a_place_waits_alone() {
 
     world.macs[1].edit(|workspace| workspace.rename_tab(&tab, "Mine").unwrap());
     world.send(1);
+    let pending = world.macs[1].store().sync_pending().unwrap();
+    assert_eq!(pending.blocked, 1);
+    assert!(pending.examples.iter().any(|label| {
+        label.contains("Mine") && label.contains("Update Ararat to send this edit.")
+    }));
     world.macs[0].edit(|workspace| workspace.rename_tab(&tab, "Theirs").unwrap());
     world.send(0);
     world.receive(0).unwrap();
@@ -1066,5 +1079,54 @@ fn a_tab_archived_after_its_space_was_deleted_stays_archived() {
     for mac in &world.macs {
         assert!(mac.workspace.is_archived(&tab));
         assert!(!mac.workspace.is_archived("f"));
+    }
+}
+
+#[test]
+fn replacing_the_only_space_sends_all_unsent_tabs_across_rows() {
+    for total in [2500, 3000] {
+        let mut world = World::new(2);
+        let create = |w: &mut ararat_core::model::Workspace, id: &str| {
+            let ops = w.create_space_in_profile_ops(id, id, SECOND).unwrap();
+            for op in &ops {
+                w.apply(op);
+            }
+            ops
+        };
+        world.macs[0].edit(|w| create(w, "work"));
+        world.settle().unwrap();
+        world.macs[1].edit(|w| w.show_space("w", "work").unwrap());
+        let seed = world.macs[1].open_tab("https://seed.test");
+        for start in (0..total).step_by(500) {
+            world.macs[1].edit(|w| {
+                let mut item = w.items[&seed].clone();
+                let mut ops = Vec::new();
+                for n in start..start + 500 {
+                    item.id = format!("{n:032x}");
+                    item.title = Some(format!("Tab {n}"));
+                    item.membership.order = format!("V{n:08}z");
+                    ops.push(Op::Put(Record::Item(item.clone())));
+                }
+                for op in &ops {
+                    w.apply(op);
+                }
+                ops
+            });
+        }
+        world.macs[0].edit(|w| w.delete_space("work").unwrap());
+        world.send(0);
+        world.macs[1].edit(|w| create(w, "next"));
+        world.macs[1].edit(|w| w.set_theme(Theme::Dark));
+        world.converge().unwrap();
+        for mac in &world.macs {
+            assert_eq!(mac.workspace.settings.theme, Theme::Dark);
+            assert!(mac.workspace.spaces.iter().any(|space| space.id == "next"));
+            assert_eq!(parent(mac, &seed).as_deref(), Some("next:today"));
+            for n in 0..total {
+                let id = format!("{n:032x}");
+                assert_eq!(parent(mac, &id).as_deref(), Some("next:today"));
+                assert_eq!(mac.workspace.items[&id].title, Some(format!("Tab {n}")));
+            }
+        }
     }
 }

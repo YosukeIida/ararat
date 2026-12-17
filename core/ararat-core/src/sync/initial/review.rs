@@ -70,6 +70,23 @@ fn chord(value: &Value) -> String {
     label
 }
 
+pub(in crate::sync) fn pending_label(
+    workspace: &Workspace,
+    edit: &records::Edit,
+    status: &str,
+) -> Result<String> {
+    let key = &edit.key;
+    let mut rows = BTreeMap::new();
+    if let Some(raw) = edit.after.as_ref().or(edit.before.as_ref()) {
+        rows.insert(key.clone(), serde_json::from_slice(raw)?);
+    }
+    let catalog = Catalog {
+        rows,
+        owner: BTreeMap::new(),
+    };
+    Ok(catalog.pending_label(workspace, key, status))
+}
+
 struct Catalog {
     rows: BTreeMap<Key, Value>,
     owner: BTreeMap<String, String>,
@@ -134,6 +151,62 @@ impl Catalog {
             _ => "Workspace change",
         };
         short(text)
+    }
+
+    fn pending_label(&self, workspace: &Workspace, key: &Key, status: &str) -> String {
+        let mut name = self.label(key);
+        if key.kind == "last_selected"
+            && let Some(item) = workspace.items.get(&key.id)
+        {
+            name = format!("Activity for {}", short(item.display_title()));
+        }
+        let status = if status == "split" && self.get("item", &key.id)["kind"]["type"] == "folder" {
+            "folder"
+        } else {
+            status
+        };
+        if status == "split" {
+            let panes: Vec<_> = workspace
+                .items
+                .values()
+                .filter(|item| item.membership.parent.as_ref() == Some(&key.id))
+                .take(2)
+                .map(|item| short(item.display_title()))
+                .collect();
+            if !panes.is_empty() {
+                name = panes.join(" / ");
+            }
+        }
+        if matches!(key.kind.as_str(), "item" | "last_selected") {
+            if workspace.is_archived(&key.id) {
+                name = format!("Archive › {name}");
+            } else if let Some(space) = workspace.space_of(&key.id) {
+                name = format!("{} › {name}", short(&space.title));
+            }
+        }
+        let reason = match status {
+            "blocked" => "Update Ararat to send this edit.",
+            "dependent" => "Waiting for an item that is too large.",
+            "folder" => "Folder too large to change profiles.",
+            "rebind" => "Space too large to change profiles.",
+            "split" => "Split too large. Shorten a tab name or address, or remove panes.",
+            _ => match key.kind.as_str() {
+                "space" => "Space name too long. Rename the space in the sidebar.",
+                "profile_name" => "Profile name too long. Shorten it in Settings › Profiles.",
+                "routing_rule" => {
+                    "Rule too large. Shorten its conditions in Settings › Air Traffic Control."
+                }
+                "item" if self.get("item", &key.id)["kind"]["type"] == "folder" => {
+                    "Folder name too long. Rename the folder in the sidebar."
+                }
+                "item" if self.get("item", &key.id)["kind"]["type"] == "split" => {
+                    "Split too large. Remove panes from the split."
+                }
+                "item" => "Tab too large. Shorten its name or saved address.",
+                _ => "Edit too large. Shorten its value.",
+            },
+        };
+        format!("{name} · {reason}")
     }
 
     fn addition(&self, key: &Key) -> String {

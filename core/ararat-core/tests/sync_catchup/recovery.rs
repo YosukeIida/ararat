@@ -2886,3 +2886,49 @@ fn unchanged_heads_repair_all_old_unbound_profiles_without_reusing_a_directory()
     assert_eq!(b.ws.space_of(&tab).unwrap().id, "work");
     assert_eq!(b.store().sync_pending().unwrap().queued, 1);
 }
+
+#[test]
+fn oversized_restore_waits_intact_until_one_pane_is_shortened() {
+    let (mut world, mut macs) = World::new(2);
+    shared_work_tab(&mut world, &mut macs);
+    let m = &mut macs[0];
+    let ops = m.ws.show_space("w", "work").unwrap();
+    m.write(ops);
+    let (left, right, split) = make_pair(m, SplitSide::Left);
+    world.settle(&mut macs).unwrap();
+    for id in [&left, &right] {
+        let m = &mut macs[0];
+        let ops = m.ws.rename_tab(id, &"x".repeat(550_000)).unwrap();
+        m.write(ops);
+        world.settle(&mut macs).unwrap();
+    }
+    remove_profile(&mut macs[0]);
+    macs[0].reopen(true);
+    world.settle(&mut macs).unwrap();
+    let m = &mut macs[0];
+    let ops =
+        m.ws.restore_item_in_profile("w", &split, Some("Default"))
+            .unwrap();
+    m.write(ops);
+    let ops = m.ws.set_theme(Theme::Dark);
+    m.write(ops);
+    world.settle(&mut macs).unwrap();
+    assert_eq!(macs[1].ws.settings.theme, Theme::Dark);
+    assert!(macs[1].ws.is_archived(&left));
+    assert!(macs[1].ws.is_archived(&right));
+    let pending = macs[0].store().sync_pending().unwrap();
+    assert_eq!(pending.oversized, 1);
+    assert!(pending.examples[0].contains("Split too large"));
+    let m = &mut macs[0];
+    m.reopen(true);
+    let ops = m.ws.rename_tab(&left, "Short").unwrap();
+    m.write(ops);
+    world.settle(&mut macs).unwrap();
+    assert_eq!(macs[0].store().sync_pending().unwrap().oversized, 0);
+    for m in &macs {
+        for id in [&left, &right] {
+            assert_eq!(m.ws.items[id].membership.parent.as_ref(), Some(&split));
+            assert!(!m.ws.is_archived(id));
+        }
+    }
+}

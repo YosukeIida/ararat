@@ -34,21 +34,28 @@ impl From<WriterState> for SyncWriterState {
     }
 }
 
-fn fixture_epoch() -> Result<(Epoch, snapshot::Verified), CoreError> {
-    let data: serde_json::Value = serde_json::from_str(FIXTURE)
-        .map_err(|error| CoreError::Store { message: error.to_string() })?;
-    let hex = |value: &serde_json::Value| -> Result<Vec<u8>, CoreError> {
-        let text = value.as_str().filter(|text| text.len() % 2 == 0)
-            .ok_or_else(|| CoreError::Store { message: "Invalid sync fixture".into() })?;
-        (0..text.len()).step_by(2)
-            .map(|i| u8::from_str_radix(&text[i..i + 2], 16)
-                .map_err(|_| CoreError::Store { message: "Invalid sync fixture".into() }))
-            .collect()
-    };
-    let lineage = data["roster"].as_array()
+fn hex(value: &serde_json::Value) -> Result<Vec<u8>, CoreError> {
+    let text = value.as_str().filter(|text| text.len() % 2 == 0)
+        .ok_or_else(|| CoreError::Store { message: "Invalid sync fixture".into() })?;
+    (0..text.len()).step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16)
+            .map_err(|_| CoreError::Store { message: "Invalid sync fixture".into() }))
+        .collect()
+}
+
+fn fixture_data() -> Result<serde_json::Value, CoreError> {
+    serde_json::from_str(FIXTURE).map_err(|error| CoreError::Store { message: error.to_string() })
+}
+
+fn fixture_lineage(data: &serde_json::Value) -> Result<Vec<Vec<u8>>, CoreError> {
+    data["roster"].as_array()
         .ok_or_else(|| CoreError::Store { message: "Invalid sync fixture".into() })?
-        .iter().map(hex).collect::<Result<Vec<_>, _>>()?;
-    let epoch = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT)?;
+        .iter().map(hex).collect()
+}
+
+fn fixture_epoch() -> Result<(Epoch, snapshot::Verified), CoreError> {
+    let data = fixture_data()?;
+    let epoch = Epoch::verify_roster(&fixture_lineage(&data)?, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT)?;
     let genesis = Snapshot { manifest: hex(&data["genesis_manifest"])?, chunks: vec![hex(&data["genesis_chunk"])?] };
     let verified = snapshot::verify(&epoch, &genesis, 0)?;
     Ok((epoch, verified))
@@ -67,7 +74,7 @@ impl WorkspaceStore {
         store.write_confirmed(ops.clone())?;
         for op in &ops { workspace.apply(op); }
         store.enable_sync(&epoch, digest(&public_key(&DEVICE_SEED)), &genesis)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), sync_closed_pages: Default::default() }))
     }
 
     pub fn sync_writer_state(&self) -> Result<Option<SyncWriterState>, CoreError> {
@@ -81,11 +88,16 @@ mod tests {
     use crate::{SyncClockReading, SyncHttpRequest, SyncHttpResponse};
 
     #[derive(Default)]
-    struct Slot(Mutex<Option<Vec<u8>>>);
+    struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<Vec<u8>>>);
 
     impl SyncPlatform for Slot {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
-        fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> { Ok(self.0.lock().unwrap().clone()) }
+        fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
+            if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(CoreError::Store { message: "unreadable".into() });
+            }
+            Ok(self.0.lock().unwrap().clone())
+        }
         fn pin_advance(&self, expected: Option<Vec<u8>>, next: Vec<u8>) -> Result<(), CoreError> {
             let mut slot = self.0.lock().unwrap();
             if *slot != expected { return Err(CoreError::Store { message: "changed".into() }); }
@@ -93,7 +105,7 @@ mod tests {
             Ok(())
         }
         fn clock(&self) -> Option<SyncClockReading> { None }
-        fn request(&self, _: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> { unreachable!() }
+        fn request(&self, _: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> { Ok(SyncHttpResponse { status: 200, body: self.2.lock().unwrap().pop().unwrap() }) }
     }
 
     #[test]
@@ -226,6 +238,325 @@ mod tests {
         }
     }
 
+    const ARC: &str = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
+
+    fn arc(store: &WorkspaceStore, sidebar: &str) -> crate::ImportResult {
+        store.import_arc_sidebar("w".into(), sidebar.into(), None, None, None, None, None).unwrap()
+    }
+
+    #[test]
+    fn arc_profile_change_respects_membership_and_preserves_queued_edits() {
+        for mode in ["offline", "paused", "unreadable", "publishing", "off"] {
+            let path = std::env::temp_dir().join(format!("arc-{mode}-{}.sqlite", std::process::id()));
+            let slot = Arc::new(Slot::default());
+            let store = if matches!(mode, "publishing" | "off") {
+                WorkspaceStore::open(path.display().to_string()).unwrap()
+            } else {
+                WorkspaceStore::open_sync_pins_fixture(path.display().to_string(), slot.clone()).unwrap()
+            };
+            arc(&store, ARC);
+            arc(&store, &ARC.replace("tab-mail", "new-mail"));
+            assert!(store.workspace.lock().unwrap().items.contains_key("new-mail"));
+            let db = rusqlite::Connection::open(&path).unwrap();
+            match mode {
+                "paused" => store.store.pause_sync("stopped".into()).unwrap(),
+                "unreadable" => slot.1.store(true, std::sync::atomic::Ordering::SeqCst),
+                "publishing" => { db.execute("INSERT INTO sync_initial_publish VALUES (1, X'00')", []).unwrap(); }
+                _ => {}
+            }
+            if mode == "offline" {
+                let ops = store.workspace.lock().unwrap().rename_space("space-work", "Queued").unwrap();
+                store.store.write(ops);
+            }
+            let before = store.workspace.lock().unwrap().clone();
+            let sidebar = ARC.replace("Profile 1", "Profile 8").replace("tab-mail", "forbidden");
+            let result = store.import_arc_sidebar("w".into(), sidebar,
+                Some(include_str!("../../ararat-core/tests/fixtures/StorableWindows.json").into()),
+                Some(r#"{"version":1,"userOverrides":[{"opaque":true}]}"#.into()),
+                Some(r#"{"version":1,"rules":[{"id":"meet","sourceComponents":[{"id":"m","componentType":{"urlMatch":{"_0":{"contains":{}},"_1":"meet.google.com"}}}],"destination":{"space":{"_0":{"mostRecent":{}}}}}]}"#.into()),
+                None, None).unwrap();
+            if mode == "off" {
+                assert!(result.workspace_refusal.is_none());
+                assert!(store.is_regular_profile_registered("Profile 8".into()));
+                assert!(store.workspace.lock().unwrap().items.contains_key("forbidden"));
+                store.live_open("w".into(), "tab-spec".into(), "https://example.test".into()).unwrap();
+                let loaded = store.workspace.lock().unwrap().clone();
+                let both = ARC.replace(r#""default": true"#, r#""custom": { "_0": { "directoryBasename": "Profile 8" } }"#);
+                assert!(matches!(store.import_arc_sidebar("w".into(), both, None, None, None, None, None), Err(CoreError::Import { .. })));
+                assert_eq!(Store::open(&path).unwrap().1, loaded);
+            } else {
+                assert_eq!(*store.workspace.lock().unwrap(), before, "{mode}");
+                assert!(result.workspace_refusal.unwrap().contains("profile of Home,"));
+                assert!(result.favicon_profiles.is_empty());
+                assert_eq!(store.last_error(), None);
+                store.store.flush().unwrap();
+                assert_eq!(Store::open(&path).unwrap().1, before, "{mode}");
+                if mode == "offline" {
+                    let both = ARC.replace("Profile 1", "Profile 8").replace(r#""default": true"#,
+                        r#""custom": { "_0": { "directoryBasename": "Profile 8" } }"#);
+                    assert!(arc(&store, &both).workspace_refusal.unwrap().contains("Queued and 1 other space,"));
+                    assert_eq!(*store.workspace.lock().unwrap(), before);
+                    store.live_open("w".into(), "tab-spec".into(), "https://example.test".into()).unwrap();
+                    assert!(arc(&store, &both).workspace_refusal.is_some());
+                }
+            }
+            drop(db);
+            drop(store);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn arc_second_mac_import_before_and_after_receiving_shared_spaces() {
+        let (epoch, genesis) = fixture_epoch().unwrap();
+        let epoch = Arc::new(epoch);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let path = |label: &str| std::env::temp_dir().join(format!("arc-{label}-{}.sqlite", std::process::id()));
+        let first = WorkspaceStore::open_sync_pins_fixture(path("first").display().to_string(), Arc::new(Slot::default())).unwrap();
+        arc(&first, ARC);
+        let id = first.workspace.lock().unwrap().logical_profile_id("Profile 1").unwrap();
+        let sealed = first.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap().unwrap();
+        for label in ["before", "after"] {
+            let (store, workspace) = Store::open_pinned(&path(label), None, Arc::new(Platform(Arc::new(Slot::default())))).unwrap();
+            let second = WorkspaceStore { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: Default::default(), sync_attempts: Default::default(), sync_closed_pages: Default::default() };
+            let ops = ["Default", "Profile 9"].into_iter().zip([ProfileId([4; 16]), id]).flat_map(|(directory, profile_id)| [
+                Op::Put(Record::ProfileName { directory: directory.into(), value: ProfileName { name: directory.into(), user_renamed: true } }),
+                Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id }),
+            ]).collect::<Vec<_>>();
+            second.store.write_confirmed(ops.clone()).unwrap();
+            for op in ops { second.workspace.lock().unwrap().apply(&op); }
+            second.store.enable_sync(&epoch, digest(&public_key(&[46; 32])), &genesis).unwrap();
+            if label == "before" {
+                assert_eq!(arc(&second, ARC).snapshot.spaces.len(), 2);
+            }
+            let received = second.store.receive_sync(epoch.clone(), sealed.header.name, sealed.raw.clone(), now + 1000).unwrap();
+            *second.workspace.lock().unwrap() = received.clone();
+            if label == "after" {
+                assert_eq!(received.spaces.iter().find(|s| s.id == "space-home").unwrap().profile.directory(), "Profile 9");
+                arc(&second, ARC);
+                assert_eq!(*second.workspace.lock().unwrap(), received);
+                let local = ARC.replace("Profile 1", "Profile 9").replace("tab-mail", "accepted");
+                arc(&second, &local);
+                assert!(second.workspace.lock().unwrap().items.contains_key("accepted"));
+            }
+            drop(second);
+            std::fs::remove_file(path(label)).unwrap();
+        }
+        drop(first);
+        std::fs::remove_file(path("first")).unwrap();
+    }
+
+    fn folder_sidebar(count: usize, moved: bool) -> String {
+        let mut data: serde_json::Value = serde_json::from_str(ARC).unwrap();
+        let items = data["sidebar"]["containers"][1]["items"].as_array_mut().unwrap();
+        let index = |id| items.iter().position(|v| v["id"] == id).unwrap();
+        let folder = index("folder-docs");
+        let spec = index("tab-spec");
+        let work = index("pin-work");
+        let home = index("pin-home");
+        for i in 1..count {
+            let id = format!("spec-{i}");
+            let mut tab = items[spec].clone();
+            tab["id"] = id.clone().into();
+            items[folder]["childrenIds"].as_array_mut().unwrap().push(id.clone().into());
+            items.extend([id.into(), tab]);
+        }
+        if moved {
+            items[folder]["parentID"] = "pin-home".into();
+            items[work]["childrenIds"] = serde_json::json!(["split-1"]);
+            items[home]["childrenIds"] = serde_json::json!(["folder-docs"]);
+        }
+        data.to_string()
+    }
+
+    #[test]
+    fn arc_large_folder_move_refuses_the_whole_workspace() {
+        let path = std::env::temp_dir().join(format!("arc-large-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_sync_pins_fixture(path.display().to_string(), Arc::new(Slot::default())).unwrap();
+        let same = folder_sidebar(3000, false);
+        assert!(arc(&store, &same).workspace_refusal.is_none());
+        assert!(arc(&store, &same.replace("Docs", "Manual")).workspace_refusal.is_none());
+        let moved = folder_sidebar(3000, true).replace("Mail", "Inbox");
+        let epoch = Arc::new(fixture_epoch().unwrap().0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        while let Some(log) = store.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap() {
+            store.store.receive_sync(epoch.clone(), log.header.name, log.raw, now + 1000).unwrap();
+        }
+        let before = Store::open(&path).unwrap().1;
+        let pending = store.store.sync_pending().unwrap();
+        assert_eq!(pending.queued + pending.oversized + pending.dependent, 0);
+        let both = moved.replace("Profile 1", "Profile 8");
+        assert!(arc(&store, &both).workspace_refusal.unwrap().contains("profile of Home,"));
+        let result = arc(&store, &moved);
+        assert_eq!(result.workspace_refusal.as_deref(), Some("Workspace was not imported. It would move the folder Docs to another profile, and Docs is too large to move while sync is on. If you already imported it on another Mac, you don't need to import it here. Otherwise, move the folder back in Arc and import again."));
+        assert!(result.favicon_profiles.is_empty());
+        assert_eq!(store.store.sync_pending().unwrap(), pending);
+        assert_eq!(Store::open(&path).unwrap().1, before);
+        assert_eq!(store.workspace.lock().unwrap().items["folder-docs"].display_title(), "Manual");
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arc_small_folder_move_reaches_peer() {
+        let (epoch, genesis) = fixture_epoch().unwrap();
+        let epoch = Arc::new(epoch);
+        let path = |label: &str| std::env::temp_dir().join(format!("arc-small-{label}-{}.sqlite", std::process::id()));
+        let first = WorkspaceStore::open_sync_pins_fixture(path("a").display().to_string(), Arc::new(Slot::default())).unwrap();
+        let (peer, _) = Store::open_pinned(&path("b"), None, Arc::new(Platform(Arc::new(Slot::default())))).unwrap();
+        arc(&first, &folder_sidebar(20, false));
+        let id = first.workspace.lock().unwrap().logical_profile_id("Profile 1").unwrap();
+        peer.write_confirmed(["Default", "Profile 9"].into_iter().zip([ProfileId([4; 16]), id]).flat_map(|(directory, profile_id)| [
+            Op::Put(Record::ProfileName { directory: directory.into(), value: ProfileName { name: directory.into(), user_renamed: true } }),
+            Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id }),
+        ]).collect()).unwrap();
+        peer.enable_sync(&epoch, digest(&public_key(&[46; 32])), &genesis).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        for moved in [false, true] {
+            if moved { assert!(arc(&first, &folder_sidebar(20, true)).workspace_refusal.is_none()); }
+            let sealed = first.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap().unwrap();
+            let received = peer.receive_sync(epoch.clone(), sealed.header.name, sealed.raw.clone(), now + 1000).unwrap();
+            first.store.receive_sync(epoch.clone(), sealed.header.name, sealed.raw, now + 1000).unwrap();
+            assert_eq!(received.children("folder-docs").len(), 20);
+            assert_eq!(received.space_of("spec-19").unwrap().id, if moved { "space-home" } else { "space-work" });
+        }
+        drop((first, peer));
+        for label in ["a", "b"] { std::fs::remove_file(path(label)).unwrap(); }
+    }
+
+    #[test]
+    fn re_enrollment_confirms_removal_before_importing_into_a_restored_copy() {
+        for survived in [true, false] {
+            restored_import_after_removal(survived);
+        }
+    }
+
+    fn restored_import_after_removal(survived: bool) {
+        use ararat_core::sync::{membership::{OperatorAction, OperatorStatement}, wire::*};
+        let dir = std::env::temp_dir().join(format!("arc-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("copy.sqlite");
+        let slot = Arc::new(Slot::default());
+        let store = WorkspaceStore::open_sync_pins_fixture(dir.join("live.sqlite").display().to_string(), slot.clone()).unwrap();
+        arc(&store, ARC);
+        store.store.sync_backup(copy.clone()).unwrap();
+        store.rename_space("w".into(), "space-work".into(), "Later".into()).unwrap();
+        drop(store);
+        if !survived { *slot.0.lock().unwrap() = None; }
+        let restored = WorkspaceStore::open_pinned_browser(copy.display().to_string(), false, slot.clone()).unwrap();
+        assert_eq!(restored.sync_restored_writer().unwrap().unwrap().pins_survived, survived);
+        let pins = slot.0.lock().unwrap().clone();
+        let changed = ARC.replace("Profile 1", "Profile 8");
+        assert!(arc(&restored, &changed).workspace_refusal.is_some());
+
+        let (epoch, _) = fixture_epoch().unwrap();
+        let mut lineage = fixture_lineage(&fixture_data().unwrap()).unwrap();
+        lineage.push(epoch.roster().self_replacement(&DEVICE_SEED, &[70; 32], ararat_core::sync::roster::Replacement {
+            seal: [71; 32], final_head: None, handoff_hash: [72; 32],
+        }).unwrap());
+        let next = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT).unwrap();
+        let origin = "https://relay.test";
+        let operator = [66; 32];
+        let genesis = digest(&lineage[0]);
+        let signature = OperatorStatement {
+            kind: OperatorAction::Provision, origin: origin.into(), generation: GENERATION, group: GROUP, roster: Some(genesis),
+        }.sign(&operator);
+        let proof = array([text(origin), bytes(GENERATION), bytes(GROUP), bytes(genesis), bytes(signature)]);
+        *slot.2.lock().unwrap() = vec![
+            encode(&array([uint(next.epoch()), bytes(next.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
+            encode(&array([uint(1_796_000_000), bytes(GENERATION)])),
+        ];
+        let credentials = serde_json::to_vec(&serde_json::json!({
+            "origin": origin, "generation": GENERATION, "group": GROUP, "genesis": public_key(&DEVICE_SEED),
+            "operator": public_key(&operator), "signing": DEVICE_SEED, "sealing": CONTENT,
+            "content": CONTENT, "recovery": CONTENT, "epoch": epoch.epoch(),
+        })).unwrap();
+        let result = crate::sync_actions::prepare_sync_replacement(restored.clone(), credentials, slot.clone());
+        assert!(matches!(result, Err(CoreError::Store { message }) if message == "Signed roster no longer admits this device"));
+        assert!(arc(&restored, &changed).workspace_refusal.is_none());
+        assert!(restored.is_regular_profile_registered("Profile 8".into()));
+        assert_eq!(restored.sync_writer_state().unwrap(), Some(SyncWriterState::Fenced));
+        assert_eq!(*slot.0.lock().unwrap(), pins);
+        drop(restored);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn arc_only_verified_removal_lifts_the_profile_restriction() {
+        let (epoch, _) = fixture_epoch().unwrap();
+        let mut lineage = fixture_lineage(&fixture_data().unwrap()).unwrap();
+        lineage.push(epoch.roster().self_replacement(&DEVICE_SEED, &[70; 32], ararat_core::sync::roster::Replacement {
+            seal: [71; 32], final_head: None, handoff_hash: [72; 32],
+        }).unwrap());
+        let next = Epoch::verify_roster(&lineage, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT).unwrap();
+        for restored in [true, false] {
+            let path = std::env::temp_dir().join(format!("arc-remove-{restored}-{}.sqlite", std::process::id()));
+            let store = WorkspaceStore::open_sync_pins_fixture(path.display().to_string(), Arc::new(Slot::default())).unwrap();
+            arc(&store, ARC);
+            let changed = ARC.replace("Profile 1", "Profile 8");
+            if restored {
+                store.store.fence_restored_sync().unwrap();
+                assert!(arc(&store, &changed).workspace_refusal.is_some());
+            }
+            assert!(store.store.fence_removed_sync(next.roster(), next.roster_tip(), next.epoch()).unwrap());
+            assert!(arc(&store, &changed).workspace_refusal.is_none(), "restored={restored}");
+            assert!(store.is_regular_profile_registered("Profile 8".into()));
+            drop(store);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn arc_large_split_and_folder_are_named_once_each() {
+        let path = std::env::temp_dir().join(format!("arc-split-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_sync_pins_fixture(path.display().to_string(), Arc::new(Slot::default())).unwrap();
+        arc(&store, ARC);
+        let split = ARC.replace(r#"["folder-docs", "split-1"]"#, r#"["folder-docs"]"#)
+            .replace(r#""id": "split-1", "parentID": "pin-work""#, r#""id": "split-1", "parentID": "pin-home""#)
+            .replace(r#""id": "pin-home", "parentID": null, "childrenIds": []"#, r#""id": "pin-home", "parentID": null, "childrenIds": ["split-1"]"#)
+            .replace(".example.com\"", &format!(".example.com/{}\"", "a".repeat(530_000)));
+        let reason = arc(&store, &split).workspace_refusal.unwrap();
+        assert!(reason.contains("move the split view A, B to another profile, and it is too large"));
+        let both = split.replace(r#"["folder-docs"]"#, "[]").replace(r#"["split-1"]"#, r#"["folder-docs", "split-1"]"#)
+            .replace(r#""id": "folder-docs", "parentID": "pin-work""#, r#""id": "folder-docs", "parentID": "pin-home""#)
+            .replace("docs.example.com/spec", &format!("docs.example.com/{}", "b".repeat(1_050_000)));
+        let reason = arc(&store, &both).workspace_refusal.unwrap();
+        assert!(reason.contains("the folder Docs and 1 other item to another profile, and they are too large"), "{reason}");
+        assert!(reason.contains("move them back in Arc"));
+        let same = ARC.replace("docs.example.com/spec", &format!("docs.example.com/{}", "b".repeat(1_050_000)));
+        assert!(arc(&store, &same).workspace_refusal.is_none());
+        let small_move = folder_sidebar(2, true).replace("mail.example.com/", &format!("mail.example.com/{}", "x".repeat(1_050_000)));
+        assert!(arc(&store, &small_move).workspace_refusal.is_none());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn only_an_empty_unpaired_workspace_can_seed_a_space() {
+        let path = std::env::temp_dir().join(format!("ararat-empty-{}.sqlite", std::process::id()));
+        let slot = Arc::new(Slot::default());
+        let store = WorkspaceStore::open_pinned_browser(path.to_str().unwrap().into(), false, slot.clone()).unwrap();
+        assert_eq!(store.initial_space_profile().as_deref(), Some("Default"));
+        *slot.0.lock().unwrap() = Some(vec![1]);
+        assert_eq!(store.initial_space_profile().as_deref(), Some("Default"));
+        *slot.0.lock().unwrap() = None;
+        slot.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(store.initial_space_profile().as_deref(), Some("Default"));
+        store.register_regular_profiles(vec!["Work".into()]).unwrap();
+        store.create_space_in_profile("w".into(), "One".into(), "one".into(), "Work".into()).unwrap();
+        assert!(store.create_external_tab("w".into(), "one".into(), "Default".into(), "https://wrong.test".into()).is_err());
+        let tab = store.create_external_tab("w".into(), "one".into(), "Work".into(), "https://work.test".into()).unwrap();
+        store.archive_item("w".into(), tab.selected_id.unwrap()).unwrap();
+        store.workspace.lock().unwrap().spaces.clear();
+        let snapshot = store.snapshot("w".into());
+        assert!(snapshot.archive.is_empty());
+        assert!(snapshot.has_archived_items);
+        assert_eq!(snapshot.suggested_profile.as_deref(), Some("Work"));
+        assert_eq!(store.initial_space_profile(), None);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn generation(slot: &Slot) -> u64 {
         let raw = slot.0.lock().unwrap().clone().unwrap();
         serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["generation"].as_u64().unwrap()
@@ -240,6 +571,12 @@ mod tests {
         let slot = Arc::new(Slot::default());
         let store = WorkspaceStore::open_sync_pins_fixture(path.clone(), slot.clone()).unwrap();
         assert_eq!(generation(&slot), 1);
+        let pins = slot.0.lock().unwrap().take();
+        assert_eq!(store.initial_space_profile(), None);
+        slot.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(store.initial_space_profile(), None);
+        slot.1.store(false, std::sync::atomic::Ordering::Relaxed);
+        *slot.0.lock().unwrap() = pins;
         assert_eq!(store.sync_writer_state().unwrap(), None);
         store.create_space_in_profile("w".into(), "One".into(), "one".into(), "Default".into()).unwrap();
         assert_eq!(generation(&slot), 2);
@@ -251,5 +588,24 @@ mod tests {
         reopened.create_space_in_profile("w".into(), "Two".into(), "two".into(), "Default".into()).unwrap();
         assert!(slot.0.lock().unwrap().is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rule_without_a_space_opens_in_its_own_profile() {
+        use crate::{Destination, MatchStyle, Profile, Rule, SpaceTarget, UrlCondition};
+        let path = std::env::temp_dir().join(format!("ararat-route-empty-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.to_str().unwrap().into()).unwrap();
+        store.register_regular_profiles(vec!["Work".into()]).unwrap();
+        let work = Profile::Named("Work".into());
+        store.add_rule("w".into(), Rule {
+            id: "work".into(),
+            conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "work.test".into() }],
+            destination: Destination::Space(SpaceTarget::MostRecent),
+            profile: work.clone(),
+        }).unwrap();
+        assert_eq!(store.route("https://work.test".into()).destination, Destination::LittleWindow(work));
+        assert_eq!(store.route("https://home.test".into()).destination, Destination::LittleWindow(Profile::Default));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 }
