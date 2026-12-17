@@ -29,7 +29,7 @@ export type Route =
   | (Group & { kind: "membership" | "stage" | "checkpoint" | "lease" })
   | (Group & { kind: "chunk"; stage: Bytes; index: number })
   | (Epoch & { kind: "append" | "blob" | "manifest"; name: Bytes })
-  | (Epoch & { kind: "heads" | "ack" })
+  | (Epoch & { kind: "heads" | "ack" | "limits" })
   | (Epoch & { kind: "bulk"; names: Bytes[] })
   | (Epoch & { kind: "stream" | "proofs"; device: Bytes; after: bigint; limit: bigint });
 
@@ -92,7 +92,7 @@ export function route(request: Request, origin: string): Route {
     return { ...scope, kind: "chunk", stage: id(staged[1], 16, 404), index: Number(index) };
   }
 
-  const path = /^epochs\/([^/]+)\/(blobs|snapshots|proofs|ack)(?:\/([A-Za-z0-9_-]+))?$/.exec(rest);
+  const path = /^epochs\/([^/]+)\/(blobs|snapshots|proofs|ack|limits)(?:\/([A-Za-z0-9_-]+))?$/.exec(rest);
   requireThat(path, 404);
   const epoch = { ...scope, epoch: decimal(path[1], 1n) };
   if (path[3]) {
@@ -102,6 +102,7 @@ export function route(request: Request, origin: string): Route {
     requireThat(method === "PUT" && path[2] === "blobs", 404);
     return { ...epoch, kind: "append", name };
   }
+  if (path[2] === "limits" && method === "GET" && !url.search) return { ...epoch, kind: "limits" };
   if (path[2] === "ack" && method === "POST" && !url.search) return { ...epoch, kind: "ack" };
   requireThat(method === "GET" && (path[2] === "blobs" || path[2] === "proofs"), 404);
   if (path[2] === "blobs" && !url.search) return { ...epoch, kind: "heads" };
@@ -147,7 +148,7 @@ export function recoveryReadProof(request: Request) {
 }
 
 export function epochRead(target: Route): boolean {
-  return ["blob", "bulk", "heads", "manifest", "stream", "proofs"].includes(target.kind);
+  return ["blob", "bulk", "heads", "limits", "manifest", "stream", "proofs"].includes(target.kind);
 }
 
 export function proof(request: Request, target: Route): Proof {

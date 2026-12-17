@@ -143,19 +143,16 @@ export class Relay extends DurableObject<Env> {
       requireThat("epoch" in target, 500);
       if (target.kind !== "proofs") requireThat(target.epoch === BigInt(current.epoch), 409);
       switch (target.kind) {
+        case "limits": return cbor(db.limits(current));
         case "heads": return cbor(streams.currentHeads(db, current));
         case "stream": return streams.stream(db, current, target);
         case "proofs": return streams.proofs(db, current, target);
         case "blob": return streams.readBlob(db, current, target.name);
         case "bulk": return streams.bulk(db, current, target.names, report);
         case "manifest": {
-          requireThat(matches(current.base_hash, target.name) || matches(current.checkpoint, target.name), 404);
-          const record = db.get<{ body: ArrayBuffer; author: ArrayBuffer }>(
-            "SELECT body, author FROM manifest WHERE digest = ? AND epoch = ?", bind(target.name), current.epoch);
+          const record = db.get<{ body: ArrayBuffer }>(
+            "SELECT body FROM manifest WHERE digest = ? AND epoch = ?", bind(target.name), current.epoch);
           requireThat(record, 404);
-          if (!matches(current.base_hash, target.name)) {
-            requireThat(db.device(bytes(record.author))?.removed === null, 409);
-          }
           return raw(bytes(record.body));
         }
       }
