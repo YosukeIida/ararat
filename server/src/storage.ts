@@ -250,6 +250,13 @@ export class RelayStorage {
     requireThat(this.storage.sql.databaseSize + growth + 65536 + reserve <= 1_000_000_000, 507);
   }
 
+  limits(group: GroupRow) {
+    const budget = this.budget();
+    const available = 1_000_000_000 - this.storage.sql.databaseSize - 65536 - rotationMetadata;
+    return [group.tail_count, group.tail_bytes, group.log_count, group.log_bytes, group.metadata,
+      Math.max(0, available), budget.ordinary, budget.protection, (budget.day + 1) * 86400].map(BigInt);
+  }
+
   budget(): Budget {
     const day = utcDay();
     const budget = this.get<Budget>("SELECT day, ordinary, protection, remaining, replacements FROM day_budget WHERE slot = 1");
