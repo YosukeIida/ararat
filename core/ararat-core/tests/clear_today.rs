@@ -188,3 +188,49 @@ fn archive_below_accepts_the_pane_shown_in_place_of_its_split() {
     assert!(!ws.is_archived("tab-b"));
     assert!(ws.is_archived("tab-a"));
 }
+
+#[test]
+fn clearing_private_today_removes_open_split_children_and_leaves_nothing_to_undo() {
+    use ararat_core::model::Profile;
+    let mut ws = Workspace::private(Profile::Default);
+    let root = ws.spaces[0].today.clone();
+    let source = workspace();
+    for id in ["split-1", "tab-a", "tab-b", "a"] {
+        let mut item = source.items[id].clone();
+        if id == "split-1" || id == "a" { item.membership.parent = Some(root.clone()); }
+        ws.items.insert(item.id.clone(), item);
+    }
+    ws.select_item("one", "tab-b").unwrap();
+    ws.select_item("two", "a").unwrap();
+    let mut replay = ws.clone();
+    let (ops, batch) = ws.clear_today("private").unwrap();
+    for op in &ops { replay.apply(op); }
+    assert_eq!(ws, replay);
+    assert!(ws.children(&root).is_empty());
+    assert!(!ws.items.contains_key("tab-a") && !ws.items.contains_key("tab-b"));
+    assert!(ws.selected("one").is_none() && ws.selected("two").is_none());
+    assert!(ws.history_purges.is_empty() && batch.items.is_empty());
+    assert!(ws.undo_clear_today("one", &batch, Some("tab-b")).unwrap().is_empty());
+    ws.check_tree().unwrap();
+}
+
+#[test]
+#[cfg(feature = "test-counts")]
+fn clearing_and_expiring_today_list_the_tree_once_per_batch() {
+    use ararat_core::model::CHILDREN_SCANS;
+    let mut ws = workspace();
+    for n in 0..100 {
+        let mut tab = ws.items["a"].clone();
+        tab.id = format!("tab-{n}");
+        ws.last_selected.insert(tab.id.clone(), 1);
+        ws.items.insert(tab.id.clone(), tab);
+    }
+    let mut clear = ws.clone();
+    CHILDREN_SCANS.with(|counter| counter.set(0));
+    assert_eq!(clear.clear_today("space-work").unwrap().1.items.len(), 102);
+    assert!(CHILDREN_SCANS.with(|counter| counter.get()) < 2 * ws.items.len());
+    CHILDREN_SCANS.with(|counter| counter.set(0));
+    ws.auto_archive(4_000_000_000_000).unwrap();
+    assert_eq!(ws.history_purges.len(), 100);
+    assert!(CHILDREN_SCANS.with(|counter| counter.get()) < 2 * ws.items.len());
+}
