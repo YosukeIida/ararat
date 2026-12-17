@@ -22,7 +22,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
@@ -155,8 +155,43 @@ impl Store {
                     write_ops(&tx, &ops, true)?;
                 }
             }
+            let reset = (2..9).contains(&current_version);
+            if reset {
+                tx.execute_batch(
+                    "
+                    DELETE FROM uncaptured_edits;
+                    DELETE FROM sync_configuration;
+                    DELETE FROM sync_outbox;
+                    DELETE FROM sync_log;
+                    DELETE FROM sync_anchor;
+                    DELETE FROM sync_download;
+                    DELETE FROM sync_retired_checkpoint;
+                    DELETE FROM sync_checkpoint_release;
+                    DELETE FROM sync_checkpoint_retry;
+                    DELETE FROM sync_checkpoint_upload;
+                    DELETE FROM sync_checkpoint_progress;
+                    DELETE FROM sync_checkpoint;
+                    DELETE FROM sync_fence;
+                    DELETE FROM sync_removed;
+                    DELETE FROM sync_time;
+                    DELETE FROM sync_clear;
+                    DELETE FROM sync_clear_cursor;
+                    DELETE FROM sync_selected;
+                    DELETE FROM sync_previous_local;
+                    DELETE FROM sync_pair_anchor;
+                    DELETE FROM sync_initial_publish;
+                    DELETE FROM sync_initial_edit;
+                    DELETE FROM sync_local_key;
+                    DELETE FROM sync_visit_boundary;
+                    DROP TABLE IF EXISTS sync_journal_cursor;
+                ",
+                )?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
+            if reset && let Some(storage) = &pins {
+                storage.remove_legacy_sync();
+            }
         } else {
             conn.execute_batch(SCHEMA)?;
         }

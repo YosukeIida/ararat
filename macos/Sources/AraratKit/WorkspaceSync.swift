@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import Security
 
-enum SyncCredentialItem: String {
+enum SyncCredentialItem: String, CaseIterable {
     case group, pairing, rotation, replacement
 }
 
@@ -28,7 +28,11 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
 
     init(path: String) {
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined() + "-v9"
+    }
+
+    init(legacyAccount: String) {
+        account = legacyAccount
     }
 
     func contains(_ item: SyncCredentialItem) -> Bool { UserDefaults.standard.bool(forKey: marker(item)) }

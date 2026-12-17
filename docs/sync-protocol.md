@@ -59,6 +59,8 @@ A roster entry is `CBOR([statement, signer, signature])`. The signer is `["devic
 
 The `pair-2` context and the `capsule-2` AAD keep builds that use the earlier `pair` and `capsule` labels out of a group when every inviting member has this change and the capsule was made by a build with it. Pairing stops at the joining Mac when it checks KE2. Recovery stops when it decrypts the capsule, before provisional registration. Neither side falls back to an earlier label. A Mac that has approved or joined must not be moved back to a build from before this change. The relay treats both values as opaque bytes.
 
+Only upgrades from database versions 2 through 8 to version 9 discard the old group, signed logs, pending sync operations, anchors, fences and incomplete publication in the version transaction. Local edits, pending history purges and the entire workspace including Archive remain. After commit, remove the old Keychain entries. New accounts have distinct names even if removal fails. To resume sync, create or join a new group.
+
 An add-only revision leaves all existing keys, epoch filters and epoch base intact. The prospective device verifies the handoff before enabling sync. For a stale admission proposal, refresh and obtain a new revision-bound proof. The roster and handoff are available to an active device via device authentication even if the device's epoch key is stale. Bootstrap returns the public chain and the active recipient's own latest box. A known former key can authenticate to this route to receive the chain only through its first removing revision, including that revision and no handoff. A provisional candidate receives the chain and no handoff until admission.
 
 ## 4. Logs, checkpoints and restore
