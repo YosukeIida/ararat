@@ -133,12 +133,13 @@ final class SyncSettingsModel: ObservableObject {
     enum RootMode: Hashable { case create, phrase, pairing }
     private var auth: LAContext?
     private var authID: UUID?
+    private let observerID = UUID()
     let sync: WorkspaceSync
 
     init(sync: WorkspaceSync) { self.sync = sync }
 
     func attach() {
-        sync.observe { [weak self] event in
+        sync.observe(id: observerID) { [weak self] event in
             guard let self else { return }
             switch event {
             case .status(let status): self.status = status
@@ -162,7 +163,7 @@ final class SyncSettingsModel: ObservableObject {
         auth = nil
         authID = nil
         phrase = nil
-        sync.observe(nil)
+        sync.observe(id: observerID, nil)
     }
 
     func run<T: Sendable>(_ action: @escaping @Sendable (WorkspaceSync) throws -> T,
@@ -294,20 +295,23 @@ struct SyncSettingsPane: View {
             else if let preview = model.preview { previewCard(preview) }
             else if let devices = model.recoveryDevices { recoveryCard(devices) }
             else if model.status.setupAvailable && (!model.status.publishing || model.status.reviewingPublication) {
-                card("First sync") { Button("Review Workspace Merge") { model.run({ try $0.resumePreview() }) } }
+                card("First sync") {
+                    Button("Review Workspace Merge") { model.run({ try $0.resumePreview() }) }
+                        .disabled(model.status.receiving)
+                }
             }
             else if let restored = model.status.restoredWriter { restoredCard(restored) }
             else if model.status.active {
                 deviceCard
                 if let deployment = model.status.deployment {
-                    card("Deployment details") {
+                    card("Deployment details", disableWhenBusy: false) {
                         LabeledContent("Sync server origin", value: deployment.origin)
                         LabeledContent("Deployment generation", value: WorkspaceSync.base64url(deployment.generation))
                         LabeledContent("Operator public key", value: WorkspaceSync.base64url(deployment.operator))
                     }.textSelection(.enabled)
                 }
             }
-            else if !model.status.publishing { setupCard }
+            else if model.status.canSetUp && !model.status.receiving { setupCard }
             if model.pairing || model.status.resumingPairing { pairingCard }
         }
         .background { SettingsMarker(id: "sync-settings") }
@@ -319,6 +323,7 @@ struct SyncSettingsPane: View {
         }
         .confirmationDialog("Treat this workspace as a restored copy?", isPresented: $restoreConfirmation) {
             Button("Fence Restored Writer") { model.run({ try $0.fenceRestoredCopy() }) }
+                .disabled(model.status.receiving)
         } message: {
             Text("The current writer will stop uploading. Review and approve a replacement before it can sync again.")
         }
@@ -339,7 +344,7 @@ struct SyncSettingsPane: View {
     }
 
     private var statusCard: some View {
-        card("Connection") {
+        card("Connection", disableWhenBusy: false) {
             SyncConnectionStatus(status: model.status)
             if let reason = model.status.dailyLimitMessage {
                 Text(verbatim: reason).textSelection(.enabled)
@@ -363,7 +368,7 @@ struct SyncSettingsPane: View {
                     .background { SettingsMarker(id: "sync-error", text: Self.statusMessage(error)) }
             }
             if model.status.canRetry {
-                Button("Retry") { model.run { $0.retry() } }.disabled(model.busy)
+                Button("Retry") { model.run { $0.retry() } }.disabled(model.busy || model.status.receiving)
             }
             if let notice = model.status.invitationNotice {
                 Text(Self.statusMessage(notice)).foregroundStyle(.red).textSelection(.enabled)
@@ -477,7 +482,7 @@ struct SyncSettingsPane: View {
                 model.choices = SyncSettingsChoices()
             }
         }, approve: model.approvePreview)
-        .disabled(model.busy)
+        .disabled(model.busy || model.status.receiving)
     }
 
     private var deviceCard: some View {
@@ -488,7 +493,8 @@ struct SyncSettingsPane: View {
                     Spacer()
                     if device.own { Text("This Mac").foregroundStyle(.secondary) }
                     else {
-                        Button("Remove…") { startRemoval([device.id]) }.disabled(!model.status.membershipAvailable)
+                        Button("Remove…") { startRemoval([device.id]) }
+                            .disabled(model.status.receiving || !model.status.membershipAvailable)
                     }
                 }
             }
@@ -509,7 +515,9 @@ struct SyncSettingsPane: View {
                 Button("Change Recovery Phrase…") { startRemoval([]) }
                     .disabled(!model.status.membershipAvailable)
             }
+            .disabled(model.status.receiving)
             Button("Re-enroll Restored Copy…") { restoreConfirmation = true }
+                .disabled(model.status.receiving)
             if let candidates = model.candidates, !model.recoveryMode {
                 removalReview(model.status.devices, candidates: candidates)
                 Button("Confirm Rotation") {
@@ -519,6 +527,7 @@ struct SyncSettingsPane: View {
                         model.candidates = nil
                     }
                 }
+                .disabled(model.status.receiving)
             }
         }
     }
@@ -555,13 +564,14 @@ struct SyncSettingsPane: View {
                         model.preview = $0
                     }
                 }
-                .disabled((!model.lost.isEmpty && model.reviewCut && model.recoveryCut == nil)
+                .disabled(model.status.receiving || (!model.lost.isEmpty && model.reviewCut && model.recoveryCut == nil)
                     || (model.recoveryReplacement?.replaced.map { !model.lost.contains($0) } ?? false))
             } else {
                 Button("Review Devices") {
                     let lost = Array(model.lost)
                     model.run({ try $0.recoveryCandidates(lost: lost) }) { model.candidates = $0 }
                 }
+                .disabled(model.status.receiving)
             }
         }
     }
@@ -624,6 +634,7 @@ struct SyncSettingsPane: View {
                 model.recoveryCut = nil
             }
         }
+        .disabled(model.status.receiving)
         ForEach(Array(model.recoveryStreams.enumerated()), id: \.element.device) { index, stream in
             TextField("\(deviceName(stream.device)) keep through (0–\(stream.head))",
                 value: Binding(get: { model.recoveryStreams[index].keepThrough }, set: {
@@ -638,6 +649,7 @@ struct SyncSettingsPane: View {
             let reset = model.resetClock
             model.run({ try $0.verifyRecoveryCut(streams: streams, reset: reset) }) { model.recoveryCut = $0 }
         }
+        .disabled(model.status.receiving)
         if let cut = model.recoveryCut {
             ForEach(cut.streams.filter { $0.keepThrough < $0.head }, id: \.device) { stream in
                 Text("\(deviceName(stream.device)) excludes entries \(stream.keepThrough + 1) through \(stream.head).")
@@ -668,13 +680,14 @@ struct SyncSettingsPane: View {
                 Text(identity).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 Button("Approve Pairing") {
                     model.run({ try $0.approvePairing() }) { model.pairApproval = nil }
-                }.accessibilityIdentifier("sync-approve-pairing")
+                }.disabled(model.status.receiving).accessibilityIdentifier("sync-approve-pairing")
             } else {
                 Text("Waiting for the other Mac.")
             }
             Button("Cancel Pairing") {
                 model.run({ try $0.cancelPairing() }) { model.closePairing() }
             }
+            .disabled(model.status.receiving)
         }
     }
 
@@ -709,12 +722,13 @@ struct SyncSettingsPane: View {
         model.run({ try $0.removalCandidates(lost: lost) }) { model.candidates = $0 }
     }
 
-    private func card<Content: View>(_ heading: String, marker: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+    private func card<Content: View>(_ heading: String, marker: String? = nil, disableWhenBusy: Bool = true,
+                                     @ViewBuilder content: () -> Content) -> some View {
         SettingsGroupCard(heading: heading, marker: marker) {
             VStack(alignment: .leading, spacing: 10, content: content)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .disabled(model.busy)
+                .disabled(model.busy && disableWhenBusy)
         }
     }
 
