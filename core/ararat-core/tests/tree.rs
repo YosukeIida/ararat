@@ -1,5 +1,5 @@
 use ararat_core::import::arc_sidebar;
-use ararat_core::model::{Hlc, Item, ItemKind, Membership, Op, Record, Workspace};
+use ararat_core::model::{Hlc, Item, ItemKind, Lifecycle, Membership, Op, Orientation, ProfileId, Record, Workspace};
 
 const FIXTURE: &str = include_str!("fixtures/arc-sidebar-synthetic.json");
 
@@ -182,4 +182,32 @@ fn an_invalid_cycle_origin_cannot_move_an_item_to_another_profile() {
     assert_eq!(parent(&ws, "split-1").as_deref(), Some("folder-docs"));
     assert!(ws.is_archived("tab-a"));
     assert_eq!(ws.items["tab-a"].profile_id, Some(owner));
+}
+
+#[test]
+fn an_item_below_a_moved_one_is_repaired_too() {
+    let mut ws = imported();
+    let (first, second) = (ProfileId([1; 16]), ProfileId([2; 16]));
+    let today = ws.spaces[0].today.clone();
+    let directory = ws.spaces[0].profile.directory().to_owned();
+    ws.profile_bindings.insert(directory, first);
+    let folder = |id: &str, owner, parent: &str| Item {
+        id: id.into(), profile_id: Some(owner), kind: ItemKind::Folder, title: None,
+        membership: Membership { parent: Some(parent.into()), previous_parent: None, order: "V".into(), hlc: hlc(1) },
+        lifecycle: Lifecycle::Unloaded, lifecycle_changed_at: 0, archive: None,
+    };
+    let split = ItemKind::Split { orientation: Orientation::Horizontal, width_factors: Vec::new() };
+    for item in [
+        folder("outer", first, "pin-work"),
+        Item { kind: split, ..folder("split", second, "outer") },
+        Item { profile_id: Some(first), ..folder("below", first, "split") },
+        folder("inside", first, "below"),
+    ] {
+        ws.apply(&Op::Put(Record::Item(item)));
+    }
+
+    repair_and_check(&mut ws);
+    assert!(ws.is_archived("split"));
+    assert_eq!(parent(&ws, "below"), Some(today));
+    assert_eq!(parent(&ws, "inside").as_deref(), Some("below"));
 }

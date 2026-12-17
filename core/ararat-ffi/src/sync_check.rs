@@ -53,11 +53,14 @@ fn fixture_lineage(data: &serde_json::Value) -> Result<Vec<Vec<u8>>, CoreError> 
         .iter().map(hex).collect()
 }
 
+fn fixture_genesis(data: &serde_json::Value) -> Result<Snapshot, CoreError> {
+    Ok(Snapshot { manifest: hex(&data["genesis_manifest"])?, chunks: vec![hex(&data["genesis_chunk"])?] })
+}
+
 fn fixture_epoch() -> Result<(Epoch, snapshot::Verified), CoreError> {
     let data = fixture_data()?;
     let epoch = Epoch::verify_roster(&fixture_lineage(&data)?, GROUP, GENERATION, public_key(&DEVICE_SEED), &CONTENT)?;
-    let genesis = Snapshot { manifest: hex(&data["genesis_manifest"])?, chunks: vec![hex(&data["genesis_chunk"])?] };
-    let verified = snapshot::verify(&epoch, &genesis, 0)?;
+    let verified = snapshot::verify(&epoch, &fixture_genesis(&data)?, 0)?;
     Ok((epoch, verified))
 }
 
@@ -83,9 +86,14 @@ impl WorkspaceStore {
 }
 
 #[cfg(test)]
+#[path = "../../ararat-core/tests/sync_world/relay.rs"]
+mod relay;
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{relay::Relay, *};
     use crate::{SyncClockReading, SyncHttpRequest, SyncHttpResponse};
+    use ararat_core::model::Workspace;
 
     #[derive(Default)]
     struct Slot(Mutex<Option<Vec<u8>>>, std::sync::atomic::AtomicBool, Mutex<Vec<Vec<u8>>>);
@@ -153,6 +161,214 @@ mod tests {
         assert!(store.item_for_live("new".into()).is_some());
         drop(store);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_tab_that_a_receipt_repairs_keeps_its_page() {
+        use crate::{LiveCause, LiveStrip, LiveTab, LiveTransaction};
+        let path = std::env::temp_dir().join(format!("ararat-repaired-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_pinned_browser(path.to_string_lossy().into(), false, Arc::new(Slot::default())).unwrap();
+        store.import_arc_sidebar("w".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        let page = store.live_open("w".into(), "tab-spec".into(), "https://example.test".into()).unwrap().id;
+        let tabs = vec![LiveTab {
+            off_the_record: false, profile: store.item_profile("tab-spec".into()).unwrap(), live_id: page.clone(),
+            item: Some("tab-spec".into()), opener: None, navigated: false, url: None, title: None,
+        }];
+        let apply = |rev| store.live_apply(LiveTransaction {
+            off_the_record: false, epoch: 1, rev, cause: LiveCause::Engine,
+            strips: vec![LiveStrip { window: "w".into(), tabs: tabs.clone(), active: None }],
+        }).unwrap();
+        assert!(apply(0).applied);
+        let mut local = store.workspace.lock().unwrap();
+        let mut received = local.clone();
+        let folder = received.items["tab-spec"].membership.parent.clone().unwrap();
+        assert!(received.items.remove(&folder).is_some());
+        assert!(!received.repair_tree().is_empty());
+        assert_eq!(received.items["tab-spec"].membership.parent.as_ref(), Some(&received.spaces[0].today));
+        store.install_received(&mut local, received);
+        drop(local);
+        assert!(store.take_sync_closed_pages().is_empty());
+        let outcome = apply(1);
+        assert!(outcome.applied && outcome.commands.is_empty());
+        assert_eq!(store.live_tab("tab-spec".into()), Some(page));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    type Change = fn(&mut Workspace) -> Vec<Op>;
+
+    struct Cycling {
+        pins: Slot,
+        relay: Mutex<Relay>,
+        bootstrap: Vec<u8>,
+        seconds: u64,
+        waiting: Mutex<Option<(std::sync::Weak<WorkspaceStore>, u64, Change)>>,
+    }
+
+    impl Cycling {
+        fn edit_once_received(&self) {
+            let mut waiting = self.waiting.lock().unwrap();
+            let Some((store, installs, change)) = waiting.as_ref() else { return };
+            let store = store.upgrade().unwrap();
+            if store.sync_installs.load(std::sync::atomic::Ordering::Acquire) == *installs { return; }
+            let Ok(mut workspace) = store.workspace.try_lock() else { return };
+            store.store.write(change(&mut workspace));
+            drop(workspace);
+            *waiting = None;
+        }
+    }
+
+    impl SyncPlatform for Cycling {
+        fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
+        fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
+            self.edit_once_received();
+            self.pins.pin_read()
+        }
+        fn pin_advance(&self, expected: Option<Vec<u8>>, next: Vec<u8>) -> Result<(), CoreError> { self.pins.pin_advance(expected, next) }
+        fn clock(&self) -> Option<SyncClockReading> { Some(SyncClockReading { boot: "fixture".into(), monotonic_millis: 0 }) }
+        fn request(&self, request: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> {
+            use ararat_core::sync::{crypto::Sealed, transport::{Method, Request, Transport}, wire::*};
+            let mut relay = self.relay.lock().unwrap();
+            let body = if request.url.ends_with("/v1/time") {
+                encode(&array([uint(self.seconds), bytes(GENERATION)]))
+            } else if request.url.contains("/bootstrap?") {
+                self.bootstrap.clone()
+            } else if request.method == "PUT" {
+                let mut link = decode(&request.body, LOG_LIMIT + 512).unwrap().as_array().unwrap().clone();
+                link[2] = bytes(digest(link[2].as_bytes().unwrap()));
+                let header = Header::parse(&link[0]).unwrap();
+                let Coordinate::Log(seq) = header.coordinate else { unreachable!() };
+                let chain = digest(&encode(&array(link)));
+                let receipt = encode(&array([uint(header.epoch), bytes(header.device), uint(seq), bytes(chain)]));
+                relay.append(Sealed { header, chain, raw: request.body });
+                receipt
+            } else {
+                relay.execute(Request {
+                    method: Method::Get, url: request.url, headers: Default::default(), body: Vec::new(), response_limit: LOG_LIMIT,
+                })?.body
+            };
+            Ok(SyncHttpResponse { status: 200, body })
+        }
+    }
+
+    const EDITED: &str = "tab";
+
+    fn edited_while_receiving(prepare: Change, here: Change, there: Change, next: Change) -> [Option<String>; 2] {
+        use ararat_core::sync::{membership::{OperatorAction, OperatorStatement}, wire::*};
+        let data = fixture_data().unwrap();
+        let (epoch, genesis) = fixture_epoch().unwrap();
+        let epoch = Arc::new(epoch);
+        let lineage = fixture_lineage(&data).unwrap();
+        let (origin, operator, seconds) = ("https://relay.test", [66; 32], 1_796_000_000);
+        let root = digest(&lineage[0]);
+        let signature = OperatorStatement {
+            kind: OperatorAction::Provision, origin: origin.into(), generation: GENERATION, group: GROUP, roster: Some(root),
+        }.sign(&operator);
+        let proof = array([text(origin), bytes(GENERATION), bytes(GROUP), bytes(root), bytes(signature)]);
+        let platform = Arc::new(Cycling {
+            pins: Slot::default(),
+            relay: Mutex::new(Relay {
+                epoch: epoch.clone(),
+                snapshot: fixture_genesis(&data).unwrap(),
+                logs: Vec::new(),
+            }),
+            bootstrap: encode(&array([uint(epoch.epoch()), bytes(epoch.roster_tip()), array(lineage.iter().map(bytes)), Value::Null, proof])),
+            seconds,
+            waiting: Mutex::new(None),
+        });
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = |label: &str| std::env::temp_dir().join(format!("ararat-cycle-{label}-{count}-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_sync_pins_fixture(path("here").display().to_string(), platform.clone()).unwrap();
+        let (peer, mut workspace) = Store::open_pinned(&path("there"), None, Arc::new(Platform(Arc::new(Slot::default())))).unwrap();
+        let names = vec![
+            Op::Put(Record::ProfileName { directory: "Default".into(), value: ProfileName { name: "Personal".into(), user_renamed: true } }),
+            Op::Put(Record::ProfileBinding { directory: "Default".into(), profile_id: ProfileId([4; 16]) }),
+        ];
+        for op in &names { workspace.apply(op); }
+        peer.write_confirmed(names).unwrap();
+        peer.enable_sync(&epoch, digest(&public_key(&[46; 32])), &genesis).unwrap();
+        let edit = |change: Change| {
+            let ops = change(&mut store.workspace.lock().unwrap());
+            store.store.write_confirmed(ops).unwrap();
+        };
+        let cycle = || store.run_sync_cycle("w".into(), crate::SyncCycle {
+            origin: origin.into(), group: GROUP.into(), generation: GENERATION.into(), genesis_key: public_key(&DEVICE_SEED).into(),
+            operator: public_key(&operator).into(), device_seed: DEVICE_SEED.into(), epoch_secret: CONTENT.into(),
+            sealing_secret: None, prior_secret: None, recovery_approval: None, reenrollment_approval: None,
+        }, platform.clone()).map(|_| ()).unwrap();
+        let send = || while store.store.writer_state().unwrap().is_some() { cycle(); };
+        let received = std::cell::Cell::new(0);
+        let receive = || {
+            let mut current = None;
+            for log in platform.relay.lock().unwrap().logs.iter().skip(received.get()) {
+                current = Some(peer.receive_sync(epoch.clone(), log.header.name, log.raw.clone(), seconds * 1000).unwrap());
+                received.set(received.get() + 1);
+            }
+            current.unwrap()
+        };
+        edit(prepare);
+        send();
+        let mut workspace = receive();
+        edit(here);
+        send();
+        peer.write_confirmed(there(&mut workspace)).unwrap();
+        let log = peer.seal_sync(epoch.clone(), zeroize::Zeroizing::new([46; 32]), seconds * 1000).unwrap().unwrap();
+        platform.relay.lock().unwrap().append(log);
+        let installs = store.sync_installs.load(std::sync::atomic::Ordering::Acquire);
+        *platform.waiting.lock().unwrap() = Some((Arc::downgrade(&store), installs, next));
+        cycle();
+        platform.edit_once_received();
+        assert!(platform.waiting.lock().unwrap().is_none());
+        store.store.flush().unwrap();
+        send();
+        let place = |workspace: &Workspace| workspace.items[EDITED].membership.parent.clone();
+        let places = [place(&store.workspace.lock().unwrap()), place(&receive())];
+        drop((store, peer));
+        for label in ["here", "there"] { std::fs::remove_file(path(label)).unwrap(); }
+        places
+    }
+
+    fn two_spaces_and_a_tab(workspace: &mut Workspace) -> Vec<Op> {
+        let mut ops = workspace.create_space("w", "Home", "home").unwrap();
+        ops.extend(workspace.create_space("w", "Trip", "trip").unwrap());
+        ops.extend(workspace.show_space("w", "home").unwrap());
+        let mut draft = workspace.clone();
+        let Some(Op::Put(Record::Item(mut tab))) = draft.create_tab("w", "https://shared.test").unwrap().into_iter()
+            .find(|op| matches!(op, Op::Put(Record::Item(_)))) else { unreachable!() };
+        tab.id = EDITED.into();
+        let op = Op::Put(Record::Item(tab));
+        workspace.apply(&op);
+        ops.push(op);
+        ops
+    }
+
+    #[test]
+    fn a_tab_moved_into_a_folder_whose_space_the_cycle_removed_is_sent() {
+        let places = edited_while_receiving(
+            two_spaces_and_a_tab,
+            |workspace| workspace.create_folder("outer", "Outer", "trip:pinned", 0, &[]).unwrap(),
+            |workspace| workspace.delete_space("trip").unwrap(),
+            |workspace| workspace.move_item(EDITED, "outer", 0, false).unwrap(),
+        );
+        assert_eq!(places, [Some("outer".into()), Some("outer".into())]);
+    }
+
+    #[test]
+    fn a_tab_restored_while_its_folder_is_removed_stays_where_it_was_restored() {
+        let places = edited_while_receiving(
+            |workspace| {
+                let mut ops = two_spaces_and_a_tab(workspace);
+                ops.extend(workspace.create_folder("folder", "Folder", "trip:pinned", 0, &[]).unwrap());
+                ops.extend(workspace.move_item(EDITED, "folder", 0, false).unwrap());
+                ops.extend(workspace.archive_item(EDITED).unwrap());
+                ops
+            },
+            |workspace| workspace.rename_tab(EDITED, "Mine").unwrap(),
+            |workspace| workspace.delete_folder("folder").unwrap(),
+            |workspace| workspace.restore_item("w", EDITED).unwrap(),
+        );
+        assert_eq!(places, [Some("trip:today".into()), Some("trip:today".into())]);
     }
 
     #[test]
