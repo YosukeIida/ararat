@@ -324,6 +324,57 @@ fn a_tab_shown_outside_its_deleted_folder_stays_where_the_other_mac_moved_it() {
 }
 
 #[test]
+fn a_reorder_outside_a_deleted_folder_still_yields_to_a_move_after_sync_and_restart() {
+    reorder_then_receive_move(shown_outside_its_deleted_folder);
+}
+
+#[test]
+fn a_reorder_outside_a_dissolved_split_yields_to_a_move_after_sync_and_restart() {
+    reorder_then_receive_move(|| {
+        let mut world = World::with_shared_spaces(&["work"]);
+        let a = world.macs[0].open_tab("https://a.test");
+        let b = world.macs[0].open_tab("https://b.test");
+        let tab = world.macs[0].open_tab("https://c.test");
+        world.macs[0].edit(|x| x.make_split(&a, &b, SplitSide::Right).unwrap().0);
+        world.settle().unwrap();
+        let split = world.macs[0].workspace.outermost_split(&a).unwrap();
+        world.macs[0].edit(|x| x.separate_pane(&a).unwrap());
+        world.macs[1].edit(|x| x.make_split(&tab, &b, SplitSide::Right).unwrap().0);
+        world.sign_without_seeing_each_other([0, 1]);
+        world.converge().unwrap();
+        for mac in &world.macs {
+            assert_eq!(shared_place(mac, &tab).0, split);
+            assert_eq!(parent(&mac.workspace, &tab), "home:today");
+        }
+        (world, tab)
+    });
+}
+
+fn reorder_then_receive_move(setup: impl Fn() -> (World, Id)) {
+    for first in [0, 1] {
+        let (mut world, tab) = setup();
+        world.macs[0].edit(|workspace| {
+            let other = workspace
+                .children("home:today")
+                .into_iter()
+                .find(|item| item.id != tab)
+                .unwrap()
+                .id
+                .clone();
+            workspace.rename_tab(&other, "Renamed").unwrap()
+        });
+        world.macs[0].edit(|workspace| reorder(workspace, &tab));
+        assert!(world.sync(0).unwrap());
+        assert_eq!(world.macs[0].store().sync_pending().unwrap().queued, 1);
+        world.reopen(0);
+        world.macs[1].edit(|workspace| workspace.move_item(&tab, "work:pinned", 0, false).unwrap());
+        let wanted = place(&world.macs[1].workspace, &tab);
+        send_in_turn(&mut world, first);
+        both_show(&mut world, &tab, &wanted).unwrap();
+    }
+}
+
+#[test]
 fn restoring_and_reordering_a_tab_without_a_shared_place_does_not_stop_sync() {
     let mut world = World::new(3);
     world.macs[0].edit(|workspace| {
