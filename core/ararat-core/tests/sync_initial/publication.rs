@@ -2320,6 +2320,7 @@ fn replace_after_restore(interrupt: bool) {
         epoch: &epoch, previous: None, read_seed: &read, relay_millis: NOW, recovery_approval: Some(epoch.roster_tip()),
     }.fetch_reenrollment(&client, pinned.clone(), new).unwrap();
     assert!(db.sync_reenrollment_cut(&epoch, fetch(), new, [0; 32]).is_err());
+    assert!(!db.sync_reset_allowed(epoch.roster(), epoch.roster_tip(), epoch.epoch(), old, Some((new, &fetch()))).unwrap());
     let staged = db.sync_reenrollment_cut(&epoch, fetch(), new, epoch.roster_tip()).unwrap();
     let preview = db.sync_initial_preview(&epoch, &staged, &backup, &Choices::default()).unwrap();
     let lease = net.relay.lock().lease([9; 16]);
@@ -2353,5 +2354,110 @@ fn replace_after_restore(interrupt: bool) {
             }
             _ => panic!("unexpected publication step"),
         }
+    }
+}
+
+#[test]
+fn sync_reset_requires_signed_removal_or_unfinished_creator_replacement() {
+    for join in [true, false] {
+        reset_before_setup(join);
+    }
+}
+
+fn reset_before_setup(join: bool) {
+    use ararat_core::model::ItemKind;
+    let path = temporary("creator");
+    let (live, _) = reopen(&path);
+    let net = fresh_network();
+    let old = net.genesis.keys.candidate().unwrap().id;
+    let backup = temporary("creator-backup");
+    live.sync_backup(backup.clone()).unwrap();
+    let first = stage(&net.relay, &live, &net.epoch, &net.genesis.secrets, &net.genesis.keys);
+    let preview = live.sync_initial_preview(&net.epoch, &first, &backup, &Choices::default()).unwrap();
+    sync_support::pins(&path).fail_after_write.store(join, std::sync::atomic::Ordering::SeqCst);
+    let result = live.sync_begin_initial(net.epoch.clone(), first, Publication {
+        role: InitialRole::Creator, lease: net.relay.lock().lease([7; 16]),
+        approval: preview.approved_content, choices: Choices::default(), backup, device: old,
+    }, NOW);
+    assert_eq!(result.is_err(), join);
+    assert_eq!(live.sync_initial_lease().unwrap().is_none(), join);
+    let local = temporary("local");
+    let open = || Store::open_pinned(&local, Some(false), sync_support::pins(&path)).unwrap();
+    let (db, mut workspace) = open();
+    db.write_confirmed(workspace.create_space("w", "Kept", "kept").unwrap()).unwrap();
+    db.write_confirmed(workspace.create_tab("w", "https://kept.test/").unwrap()).unwrap();
+    let genesis = AdmissionTarget::current(&net.epoch).genesis;
+    let change = Proposal::replace(&net.epoch, &net.genesis.secrets, &net.genesis.keys, &net.peer, None).unwrap();
+    let epoch = Arc::new(Epoch::verify_roster(
+        &[net.genesis.roster.clone(), change.roster], net.epoch.group(), GENERATION,
+        genesis, &net.genesis.secrets.content,
+    ).unwrap());
+    net.relay.lock().epoch = epoch.clone();
+    let new = net.peer.candidate().unwrap().id;
+    let client = Client::new(&net.relay, ORIGIN, epoch.group(), GENERATION, net.peer.signing.clone()).unwrap();
+    let read = epoch_key(&net.genesis.secrets.content, epoch.group(), epoch.epoch(), "relay");
+    let staged = CatchUp {
+        epoch: &epoch, previous: None, read_seed: &read, relay_millis: NOW, recovery_approval: Some(epoch.roster_tip()),
+    }.fetch_reenrollment(&client, db.independent_pins().unwrap(), new).unwrap();
+    assert!(!db.sync_reset_allowed(epoch.roster(), epoch.roster_tip(), 1, old, None).unwrap());
+    assert!(db.sync_reset_allowed(epoch.roster(), epoch.roster_tip(), 1, old, Some((new, &staged))).unwrap());
+    let backup = temporary("restored-backup");
+    db.sync_backup(backup.clone()).unwrap();
+    let reviewed = CatchUp {
+        epoch: &epoch, previous: None, read_seed: &read, relay_millis: NOW, recovery_approval: Some(epoch.roster_tip()),
+    }.fetch_reenrollment(&client, db.independent_pins().unwrap(), new).unwrap();
+    let cut = db.sync_reenrollment_cut(&epoch, reviewed, new, epoch.roster_tip()).unwrap();
+    let preview = db.sync_initial_preview(&epoch, &cut, &backup, &Choices::default()).unwrap();
+    let error = db.sync_begin_reenrollment(epoch.clone(), staged, Publication {
+        role: InitialRole::Joiner, lease: net.relay.lock().lease([8; 16]),
+        approval: preview.approved_content, choices: Choices::default(), backup, device: new,
+    }, epoch.roster_tip(), NOW).unwrap_err();
+    assert_eq!(error.0, "The verified group is not ready for this initial publication role");
+    let rotation = Proposal::recover_rotate(RecoveryRotation {
+        epoch: &net.epoch, secrets: &net.genesis.secrets, candidate: &net.peer,
+        lease: [65; 16], snapshot_id: [66; 16], selection: RecoverySelection { lost: &[old], keep: &[] },
+        cut: &State::default(), frozen: &[], floor: None,
+    }).unwrap();
+    let removed = Epoch::verify_roster(
+        &[net.genesis.roster.clone(), rotation.roster], net.epoch.group(), GENERATION,
+        genesis, &rotation.rotation.unwrap().secrets.content,
+    ).unwrap();
+    let allowed = |db: &Store, e: &Epoch, tip, device| db.sync_reset_allowed(e.roster(), tip, e.epoch(), device, None).unwrap();
+    assert!(!allowed(&db, &net.epoch, net.epoch.roster_tip(), old));
+    assert_eq!(allowed(&live, &removed, removed.roster_tip(), old), join);
+    assert!(!allowed(&db, &removed, removed.roster_tip(), new));
+    assert!(!allowed(&db, &removed, net.epoch.roster_tip(), old));
+    assert!(allowed(&db, &removed, removed.roster_tip(), old));
+    use ararat_core::sync::pins::PinStorage;
+    let pins = sync_support::pins(&path).read().unwrap().unwrap();
+    assert!(db.begin_sync_reset(vec![], vec![1]).is_err());
+    assert!(db.pending_sync_reset().unwrap().is_none());
+    db.begin_sync_reset(pins, vec![1]).unwrap();
+    drop(db);
+    let (db, workspace) = open();
+    assert!(workspace.spaces.iter().any(|s| s.title == "Kept"));
+    assert_eq!(db.pending_sync_reset().unwrap(), Some(vec![1]));
+    assert!(db.finish_sync_reset(vec![2]).is_err());
+    sync_support::pins(&path).slot.lock().unwrap().take();
+    db.finish_sync_reset(vec![1]).unwrap();
+    assert_eq!(db.pending_sync_reset().unwrap(), None);
+    drop(db);
+    let (db, local) = open();
+    let kept = |w: &Workspace| w.items.values().any(|i| matches!(&i.kind, ItemKind::Tab { url, .. } if url == "https://kept.test/"));
+    assert!(kept(&local));
+    let (peer, mut peer_workspace) = self::open("reset-peer");
+    peer.write_confirmed(peer_workspace.create_space("w", "Peer", "peer").unwrap()).unwrap();
+    let (writer, reader) = if join { (&peer, &db) } else { (&db, &peer) };
+    let fresh = network(writer);
+    let remote = drain(&fresh, writer, false).unwrap();
+    let backup = temporary("new-join");
+    reader.sync_backup(backup.clone()).unwrap();
+    let reader_workspace = if join { &local } else { &peer_workspace };
+    let choices = Choices { profiles: pairs(reader_workspace, &remote), ..Default::default() };
+    let joined = publish(&fresh, reader, backup, true, choices, 9).unwrap();
+    let other = drain(&fresh, writer, false).unwrap();
+    for w in [&joined, &other] {
+        assert!(w.spaces.iter().any(|s| s.title == "Kept"));
+        assert!(kept(w));
     }
 }

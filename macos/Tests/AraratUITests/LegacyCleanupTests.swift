@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import AraratKit
+@testable import AraratUI
 
 private final class LegacyItems: SyncCredentialSlot {
     var items = Dictionary(uniqueKeysWithValues: SyncCredentialItem.allCases.map { ($0, Data()) })
@@ -65,4 +66,117 @@ func legacyCleanupKeepsCompletedOrUnrelatedBackups() throws {
         }
         #expect(items.items.isEmpty)
     }
+}
+
+@Test
+func syncResetResumesWithoutRemovingChangedKeys() throws {
+    for item in SyncCredentialItem.allCases {
+        let current = LegacyItems()
+        let legacy = LegacyItems()
+        let pins = MemorySlot(UUID().uuidString)
+        let old = MemorySlot(UUID().uuidString)
+        try pins.pinAdvance(expected: nil, next: Data([1]))
+        try old.pinAdvance(expected: nil, next: Data([2]))
+        let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: legacy, oldPins: old)
+        let manifest = try keys.manifest()
+        let other = SyncResetKeys(account: old.path, current: current, pins: pins, legacy: legacy, oldPins: old)
+        #expect(throws: (any Error).self) { try other.remove(manifest) }
+        #expect(try old.pinRead() == Data([2]))
+        legacy.interrupt = item
+        #expect(throws: CocoaError.self) { try keys.remove(manifest) }
+        legacy.interrupt = nil
+        try current.save(Data([3]))
+        #expect(throws: (any Error).self) { try keys.remove(manifest) }
+        #expect(try current.read() == Data([3]))
+        try current.save(Data())
+        try keys.remove(manifest)
+        try keys.remove(manifest)
+        #expect(current.items.isEmpty && legacy.items.isEmpty)
+        #expect(try pins.pinRead() == nil)
+        #expect(try old.pinRead() == nil)
+    }
+}
+
+@Test @MainActor
+func syncResetRestartsBeforeNetworkOrSetup() async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("local.sqlite").path
+    let pins = MemorySlot(path)
+    pins.onRequest = { Issue.record("Unexpected relay request") }
+    let current = LegacyItems()
+    let legacy = LegacyItems()
+    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: legacy, oldPins: MemorySlot(path + "-old"))
+    let backups = root.appendingPathComponent("Sync Backups")
+    let outside = root.appendingPathComponent("kept")
+    try Data([7]).write(to: outside)
+    try FileManager.default.createSymbolicLink(at: backups, withDestinationURL: outside)
+    do {
+        _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
+        let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+        _ = try store.createSpaceInProfile(windowId: "w", name: "Kept", spaceId: "kept", directory: "Default")
+        try store.beginSyncReset(pins: #require(try pins.pinRead()), manifest: keys.manifest())
+    }
+    for stop in [true, false] {
+        let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+        legacy.interrupt = stop ? .group : nil
+        let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: current, resetKeys: keys, installed: {})
+        let model = SyncSettingsModel(sync: sync)
+        model.attach()
+        defer { model.detach() }
+        await withCheckedContinuation { done in
+            sync.perform({ $0.retry() }) { _ in done.resume() }
+        }
+        #expect((try store.pendingSyncReset() != nil) == stop)
+        #expect(model.status.canSetUp == !stop)
+        #expect(store.snapshot(windowId: "w").spaces.contains { $0.id == "kept" })
+        #expect(try Data(contentsOf: backups) == Data([7]))
+    }
+}
+
+private final class ResetStore: WorkspaceStore, @unchecked Sendable {
+    var proof: Data? = Data([1])
+    override func syncResetProof(credentials: Data, prior: Data?, platform: SyncPlatform) throws -> Data? { proof }
+}
+
+@Test @MainActor
+func syncResetChecksProofAndKeysAgainBeforeDeletion() async throws {
+    let root = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("local.sqlite").path
+    let pins = MemorySlot(path)
+    let current = LegacyItems()
+    current.items.removeAll()
+    let saved = try JSONEncoder().encode(WorkspaceSync.SavedGroup(credentials: Data([1]), backup: "", creator: true))
+    try current.save(saved)
+    let legacy = LegacyItems()
+    let keys = SyncResetKeys(account: path, current: current, pins: pins, legacy: legacy, oldPins: MemorySlot(path + "-old"))
+    _ = try WorkspaceStore.openSyncPinsFixture(path: root.appendingPathComponent("live.sqlite").path, platform: pins)
+    let db = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: pins)
+    let store = ResetStore(unsafeFromHandle: db.uniffiCloneHandle())
+    let sync = WorkspaceSync(store: store, path: path, platform: pins, slot: current, resetKeys: keys, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    func offer() async throws -> SyncReset {
+        await withCheckedContinuation { done in
+            sync.perform({ try $0.offerReset(unfinished: false) }) { _ in done.resume() }
+        }
+        return try #require(model.status.reset)
+    }
+    let first = try await offer()
+    store.proof = Data([2])
+    #expect(throws: (any Error).self) { try sync.resetSync(first) }
+    #expect(try current.read() == saved)
+    let second = try await offer()
+    try current.save(Data([3]))
+    #expect(throws: (any Error).self) { try sync.resetSync(second) }
+    #expect(try current.read() == Data([3]))
+    #expect(try db.pendingSyncReset() == nil)
+    try current.save(saved)
+    let last = try await offer()
+    try sync.resetSync(last)
+    #expect(try current.read() == nil)
+    #expect(try pins.pinRead() == nil)
+    #expect(try db.pendingSyncReset() == nil)
 }

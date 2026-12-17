@@ -934,6 +934,15 @@ mod tests {
         let local = WorkspaceStore::open_pinned_browser(path.clone(), false, slot.clone()).unwrap();
         let old = local.sync_restored_writer().unwrap().unwrap().device;
         let credentials = bootstrap_for_restore(&slot, false);
+        assert!(local.sync_reset_proof(credentials, None, slot.clone()).unwrap().is_none());
+        let credentials = bootstrap_for_restore(&slot, true);
+        assert!(local.sync_reset_proof(credentials.clone(), None, slot.clone()).unwrap().is_none());
+        let credentials = bootstrap_for_restore(&slot, false);
+        *slot.2.lock().unwrap()[0].body.last_mut().unwrap() ^= 1;
+        assert!(local.sync_reset_proof(credentials.clone(), None, slot.clone()).is_err());
+        slot.2.lock().unwrap().push(SyncHttpResponse { status: 503, retry_after: None, body: vec![] });
+        assert!(local.sync_reset_proof(credentials, None, slot.clone()).is_err());
+        let credentials = bootstrap_for_restore(&slot, false);
         let review = crate::sync_actions::prepare_sync_replacement(local.clone(), credentials, slot.clone()).unwrap();
         assert_eq!(review.old_device, old);
         assert_ne!(review.new_device, old);
