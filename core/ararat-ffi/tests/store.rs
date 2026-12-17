@@ -8,6 +8,61 @@ use rusqlite::Connection;
 const FIXTURE: &str = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
 
 #[test]
+fn clearing_the_visible_archive_keeps_each_spaceless_profiles_tabs() {
+    let store = WorkspaceStore::open(fresh_db("archive-counts").display().to_string()).unwrap();
+    store.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
+    store.show_space("w".into(), "space-work".into()).unwrap();
+    store.register_regular_profiles(vec!["First".into(), "Second".into(), "Empty".into()]).unwrap();
+    for directory in ["First", "Second"] {
+        store.create_space_in_profile("w".into(), directory.into(), directory.into(), directory.into()).unwrap();
+    }
+    for directory in ["First", "Second", "First", "Default"] {
+        store.archive_little_window("w".into(), directory.into(), "https://archive.test".into(), "Tab".into()).unwrap();
+    }
+    for directory in ["First", "Second"] {
+        store.live_delete_space("w".into(), directory.into()).unwrap();
+    }
+    store.show_space("w".into(), "space-work".into()).unwrap();
+    let preview = store.sync_clear_archive_preview("w".into()).unwrap();
+    assert_eq!(preview.len(), 1);
+    let cleared = store.confirm_sync_clear_archive("w".into(), preview).unwrap();
+    assert!(cleared.archive.is_empty());
+    assert_eq!(cleared.spaceless_archives.iter().map(|row| (row.profile.directory.as_str(), row.tab_count))
+        .collect::<Vec<_>>(), [("First", 2), ("Second", 1)]);
+}
+
+#[test]
+fn a_new_space_shows_its_profiles_archive_again_without_sync() {
+    for (space, directory) in [("space-home", "Profile 1"), ("space-work", "Default")] {
+        let store = WorkspaceStore::open(fresh_db(&format!("archive-{space}")).display().to_string()).unwrap();
+        store.import_arc_sidebar("w".into(), FIXTURE.into(), None, None, None, None, None).unwrap();
+        store.show_space("w".into(), space.into()).unwrap();
+        let id = store.create_tab("w".into(), "https://archive.test".into()).unwrap().selected_id.unwrap();
+        store.archive_item("w".into(), id.clone()).unwrap();
+        store.live_delete_space("w".into(), space.into()).unwrap();
+        let elsewhere = store.snapshot("w".into());
+        assert!(!elsewhere.archive.iter().any(|row| row.id == id));
+        assert_eq!(elsewhere.spaceless_archives.len(), 1);
+        let summary = &elsewhere.spaceless_archives[0];
+        assert_eq!(summary.profile.directory, directory);
+        assert!(!store.sync_clear_archive_preview("w".into()).unwrap().iter().any(|row| row.id == id));
+        assert!(store.restore_item("w".into(), id.clone(), None).is_err());
+        store.create_space_in_profile("w".into(), "New".into(), "new".into(), directory.into()).unwrap();
+        let shown = store.show_space_selecting("w".into(), "new".into()).unwrap();
+        assert!(shown.spaceless_archives.is_empty());
+        assert_eq!(summary.tab_count, shown.archive.iter().map(|row| row.tab_count).sum::<u32>());
+        if directory == "Default" {
+            assert!(shown.archive.iter().any(|row| row.id == "split-1" && row.tab_count == 2));
+            assert!(shown.archive.iter().any(|row| row.id == "tab-spec"));
+        }
+        assert_eq!(shown.archive.iter().filter(|row| row.id == id).count(), 1);
+        let restored = store.restore_item("w".into(), id.clone(), None).unwrap();
+        assert_eq!(restored.shown_space_id.as_deref(), Some("new"));
+        assert_eq!(restored.selected_id, Some(id));
+    }
+}
+
+#[test]
 fn logical_profile_ids_survive_registration_and_reopen_but_change_on_directory_reuse() {
     use ararat_core::model::ProfileId;
     let path = fresh_db("logical-profile-reuse");
@@ -52,6 +107,7 @@ fn logical_profile_ids_survive_registration_and_reopen_but_change_on_directory_r
     first.show_space("w".into(), space.id.clone()).unwrap();
     let snapshot = first.snapshot("w".into());
     let entry = snapshot.archive.iter().find(|entry| entry.id == "split-1").unwrap();
+    assert!(snapshot.spaceless_archives.is_empty());
     assert_eq!(entry.tab_count, 2);
     let candidates = entry.restore_profiles.as_ref().unwrap();
     assert!(candidates.iter().any(|profile| profile.directory == shown_profile.directory()));
