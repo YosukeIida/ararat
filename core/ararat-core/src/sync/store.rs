@@ -485,12 +485,14 @@ fn detached_archive(mut item: records::ItemBody, stamp: u64) -> Result<Vec<u8>> 
     Ok(serde_json::to_vec(&item)?)
 }
 
+const CHECKED: &str = "CREATE TEMP TABLE IF NOT EXISTS sync_checked (
+    id INTEGER PRIMARY KEY, version INTEGER, installed INTEGER, checkpoint BLOB, frontier BLOB
+)";
+
 fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool> {
-    tx.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS sync_checked (id INTEGER PRIMARY KEY, version INTEGER)",
-    )?;
+    tx.execute_batch(CHECKED)?;
     if tx.execute(
-        "INSERT INTO temp.sync_checked VALUES (1, (SELECT data_version FROM pragma_data_version))
+        "INSERT INTO temp.sync_checked (id, version) VALUES (1, (SELECT data_version FROM pragma_data_version))
          ON CONFLICT(id) DO UPDATE SET version = excluded.version WHERE version <> excluded.version",
         [],
     )? == 0 {
@@ -1044,6 +1046,8 @@ impl Store {
                 "INSERT OR REPLACE INTO sync_time VALUES (1, ?1)",
                 [serde_json::to_vec(&sample)?],
             )?;
+            tx.execute("UPDATE temp.sync_checked SET installed = total_changes() + 1
+                        WHERE installed = total_changes() - 1", [])?;
             let renewed = refresh_selected(tx, &sample, platform.as_ref())?;
             if corrected || renewed || recovered {
                 pins.write(tx, platform.as_ref())?;
@@ -1645,6 +1649,26 @@ impl Store {
         staged: Staged,
         relay_millis: u64,
     ) -> Result<Workspace> {
+        self.install(epoch, staged, relay_millis, false)?
+            .ok_or_else(|| invalid("Missing installed workspace"))
+    }
+
+    pub fn install_sync_if_changed(
+        &self,
+        epoch: std::sync::Arc<Epoch>,
+        staged: Staged,
+        relay_millis: u64,
+    ) -> Result<Option<Workspace>> {
+        self.install(epoch, staged, relay_millis, true)
+    }
+
+    fn install(
+        &self,
+        epoch: std::sync::Arc<Epoch>,
+        staged: Staged,
+        relay_millis: u64,
+        skip_idle: bool,
+    ) -> Result<Option<Workspace>> {
         let platform = self
             .pins
             .clone()
@@ -1661,6 +1685,22 @@ impl Store {
             if epoch.latest_key(&previous.device).is_err() {
                 fence(tx, pins, platform.as_ref(), "Signed roster no longer admits this device")?;
                 return Ok(Err(invalid("Signed roster no longer admits this device")));
+            }
+            tx.execute_batch(CHECKED)?;
+            if skip_idle && !staged.confirmed_recovery && !staged.retired && staged.directories.is_empty()
+                && previous.epoch == epoch.epoch() && pins.roster_hash == staged.roster
+                && pins.heads == staged.checkpoint_cutoff && pins.heads == staged.state.heads()
+                && tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.sync_checked
+                    WHERE version = (SELECT data_version FROM pragma_data_version)
+                    AND installed = total_changes() AND checkpoint = ?1 AND frontier = ?2)",
+                    params![staged.checkpoint, staged.checkpoint_frontier], |r| r.get::<_, bool>(0))?
+            {
+                let clock = load_clock(tx)?.advance(Some(staged.state.high_water()), relay_millis, previous.device)?;
+                clock.advance(None, relay_millis, previous.device)?;
+                save_clock(tx, clock)?;
+                pins.write(tx, platform.as_ref())?;
+                tx.execute("UPDATE temp.sync_checked SET installed = total_changes() + 1", [])?;
+                return Ok(Ok(None));
             }
             if pins.heads == staged.checkpoint_cutoff &&
                 load_state(tx)?.frontier_digest() != staged.checkpoint_frontier {
@@ -1709,11 +1749,13 @@ impl Store {
             let state = &staged.state;
             let clock = if previous.epoch == epoch.epoch() { load_clock(tx)? } else { state.high_water() };
             let clock = clock.advance(Some(state.high_water()), relay_millis, previous.device)?;
+            let mut stable = false;
             let local = if staged.confirmed_recovery {
                 replace_local_cut(tx, &staged, staged.roster)?
             } else {
                 let mut local = storage::load(tx)?;
                 let pending = pending_keys(tx)?;
+                stable = pending.is_empty() && staged.directories.is_empty() && !staged.retired;
                 bind_profiles(tx, &staged, &mut local, &pending)?;
                 storage::write_ops(tx, &state.materialization(&local, &local, &pending)?, false)?;
                 rebase_intents(tx, &local, state, relay_millis, clock.advance(None, relay_millis, previous.device)?)?;
@@ -1736,7 +1778,15 @@ impl Store {
             pins.roster_revision = epoch.revision();
             pins.heads = state.heads();
             pins.write(tx, platform.as_ref())?;
-            Ok(Ok(workspace))
+            if stable && local == workspace && tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sync_outbox)
+                    AND NOT EXISTS(SELECT 1 FROM sync_clear_cursor)
+                    AND NOT EXISTS(SELECT 1 FROM sync_selected)", [], |r| r.get::<_, bool>(0))?
+            {
+                tx.execute("UPDATE temp.sync_checked SET installed = total_changes() + 1,
+                            checkpoint = ?1, frontier = ?2", params![staged.checkpoint, state.frontier_digest()])?;
+            }
+            Ok(Ok(Some(workspace)))
         })?
     }
 

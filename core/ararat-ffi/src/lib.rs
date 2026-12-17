@@ -354,11 +354,11 @@ impl WorkspaceStore {
             let current = if let Some(approval) = reenrollment {
                 let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
                 self.store.sync_record_sample(sample.clone())?;
-                current
+                Some(current)
             } else {
-                self.store.install_sync(epoch.clone(), staged, relay_millis)?
+                self.store.install_sync_if_changed(epoch.clone(), staged, relay_millis)?
             };
-            if **workspace != current { self.install_received(&mut workspace, current); }
+            if let Some(current) = current && **workspace != current { self.install_received(&mut workspace, current); }
             if let Some(current) = self.store.sync_advance_clear()? && **workspace != current {
                 self.install_received(&mut workspace, current);
             }
