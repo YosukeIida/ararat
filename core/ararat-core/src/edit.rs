@@ -1081,7 +1081,7 @@ impl Workspace {
             .or_else(|| self.item_profile(id)).or_else(|| self.history_profiles.get(id))
     }
 
-    fn item_profile_is_retired(&self, id: &str) -> bool {
+    pub fn item_profile_is_retired(&self, id: &str) -> bool {
         match self.items.get(id).and_then(|item| item.profile_id) {
             Some(owner) => self.retired_profiles.contains(&owner),
             None => self.archive_profile(id).is_some_and(|profile|

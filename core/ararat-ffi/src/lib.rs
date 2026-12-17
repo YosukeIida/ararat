@@ -151,6 +151,13 @@ fn sync_fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], CoreError> {
 }
 
 impl WorkspaceStore {
+    fn create_tab_locked(&self, workspace: &mut Workspace, window_id: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
+        let ops = workspace.create_tab(&window_id, &url)?;
+        self.store.write(ops);
+        self.store.flush()?;
+        Ok(snapshot(workspace.clone(), &window_id))
+    }
+
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
         let changed = local.items.iter().filter_map(|(id, item)| {
             let next = current.items.get(id)?;
@@ -585,13 +592,17 @@ impl WorkspaceStore {
     pub fn route(&self, url: String) -> RoutingDecision {
         let workspace = self.workspace.lock().unwrap();
         let routing = workspace.routing();
-        // rule_for and route share the matcher, so the two answers cannot disagree. The
-        // space view the workspace has now rides along: a destination naming a space the
-        // rule's profile no longer has is answered the way Routing::route spells out (the
-        // profile's own spaces first), and the stale id never reaches a window.
         let spaces = workspace.routing_spaces();
-        let rule_id = routing.rule_for(&url).map(|rule| rule.id.clone());
-        RoutingDecision { rule_id, destination: routing.route(&url, &spaces).into() }
+        let rule = routing.rule_for(&url);
+        let rule_id = rule.map(|rule| rule.id.clone());
+        let destination = match rule {
+            Some(rule) if rule.destination.little_window_profile().is_none()
+                && workspace.is_regular_profile(rule.profile.directory())
+                && !spaces.entries.iter().any(|(_, profile)| profile == &rule.profile) =>
+                ararat_core::routing::Destination::LittleWindow(rule.profile.clone()),
+            _ => routing.route(&url, &spaces),
+        };
+        RoutingDecision { rule_id, destination: destination.into() }
     }
 
     pub fn most_recent_space(&self) -> Option<String> {
@@ -900,6 +911,14 @@ impl WorkspaceStore {
         self.store.write_confirmed(ops)?;
         *workspace = next;
         Ok(snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
+    }
+
+    pub fn initial_space_profile(&self) -> Option<String> {
+        let workspace = self.workspace.lock().unwrap();
+        if self.private || !workspace.spaces.is_empty() || !workspace.items.is_empty() || self.store.sync_enabled() {
+            return None;
+        }
+        workspace.profile_directories().first().map(|directory| directory.to_string())
     }
 
     pub fn create_space(&self, window_id: String, name: String, space_id: String) -> Result<WorkspaceSnapshot, CoreError> {
@@ -2093,6 +2112,10 @@ pub struct WorkspaceSnapshot {
     pub spaces: Vec<SpaceSnapshot>,
     #[uniffi(default = [])]
     pub profiles: Vec<WorkspaceProfile>,
+    #[uniffi(default = false)]
+    pub has_archived_items: bool,
+    #[uniffi(default = None)]
+    pub suggested_profile: Option<String>,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]
@@ -2605,7 +2628,16 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     view.repair_tree();
     let profile = view.shown_space(window_id).and_then(|id| view.spaces.iter().find(|space| space.id == id)).map(|space| &space.profile);
     let mut tree = None;
-    let archive = view.archive().into_iter().filter(|item| view.archive_visible_in(&item.id, profile)).map(|item| {
+    let archived = view.archive();
+    let has_archived_items = !archived.is_empty();
+    let suggested_profile = if view.spaces.is_empty() {
+        archived.iter().find_map(|item| {
+            let profile = view.archive_display_profile(&item.id)?;
+            (!view.item_profile_is_retired(&item.id) && view.is_regular_profile(profile.directory()))
+                .then(|| profile.directory().to_owned())
+        })
+    } else { None };
+    let archive = archived.into_iter().filter(|item| view.archive_visible_in(&item.id, profile)).map(|item| {
         let members: Vec<_> = if matches!(item.kind, ItemKind::Split { .. }) {
             tree.get_or_insert_with(|| SidebarTree::new(&view)).archived_members(&item.id)
         } else { Vec::new() }.into_iter()
@@ -2627,7 +2659,7 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
     let profiles = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
         directory: directory.into(), name: view.profile_display_name(directory).into(),
     }).collect();
-    WorkspaceSnapshot { archive, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
 fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {
@@ -3629,13 +3661,19 @@ impl WorkspaceStore {
         }).collect()
     }
 
+    pub fn create_external_tab(&self, window_id: String, space: String, profile: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
+        self.admit(true)?;
+        let mut workspace = self.workspace.lock().unwrap();
+        if workspace.shown_space(&window_id) != Some(space.as_str()) || !workspace.is_regular_profile(&profile)
+            || !workspace.spaces.iter().any(|s| s.id == space && s.profile.directory() == profile) {
+            return Err(CoreError::Edit { message: "The link destination changed.".into() });
+        }
+        self.create_tab_locked(&mut workspace, window_id, url)
+    }
+
     pub fn create_tab(&self, window_id: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(false)?;
-        let mut workspace = self.workspace.lock().unwrap();
-        let ops = workspace.create_tab(&window_id, &url)?;
-        self.store.write(ops);
-        self.store.flush()?;
-        Ok(snapshot(workspace.clone(), &window_id))
+        self.create_tab_locked(&mut self.workspace.lock().unwrap(), window_id, url)
     }
 
     pub fn set_tab_url(&self, window_id: String, id: String, url: String) -> Result<WorkspaceSnapshot, CoreError> {

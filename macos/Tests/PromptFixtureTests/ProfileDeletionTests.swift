@@ -1,10 +1,11 @@
+import SQLite3
 import AraratEngineAPI
 @testable import AraratKit
-import Foundation
+import AppKit
 import Testing
 @testable import Ararat
 
-private final class StartupProfiles: NSObject, ARProfileDeletionAPI {
+final class StartupProfiles: NSObject, ARProfileDeletionAPI {
     var blocked: [String] = []
     var fallback: String?
     var directories: [String] = []
@@ -257,4 +258,35 @@ func newWorkspaceStartsSyncAfterReconciliationAndUsesChannelShortcut(bundleIdent
     #expect(!sync.isStarted)
     startup.reconcileAtStartup { Issue.record("Unexpected registration error: \($0)") }
     #expect(sync.isStarted)
+}
+
+@Test(arguments: ["Default", "Work"]) @MainActor
+func profileDeletionStartupWithoutSpaces(deleted: String) throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let survivor = deleted == "Default" ? "Work" : "Default"
+    do {
+        let store = try WorkspaceStore.open(path: path)
+        try store.registerRegularProfiles(directories: ["Default", "Work"])
+        _ = try store.createSpaceInProfile(windowId: "w", name: "Last", spaceId: "last", directory: survivor)
+        let tab = try store.createTab(windowId: "w", url: "https://kept.test")
+        _ = try store.closeItem(windowId: "w", id: #require(tab.selectedId))
+        try store.beginProfileDeletion(preview: store.previewProfileDeletion(directory: deleted))
+        try store.finishProfileDeletion(directory: deleted)
+    }
+    var db: OpaquePointer?
+    try #require(sqlite3_open(path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    try #require(sqlite3_exec(db, "DELETE FROM records WHERE kind = 'space'", nil, nil, nil) == SQLITE_OK)
+    let engine = StartupProfiles()
+    let startup = try ProfileDeletion(engine: engine, userData: directory.path, arguments: ["--ararat-db=" + path], checkScenario: nil)
+    let adapter = try EngineAdapter(path: path, windowID: "launch", card: NSView(), session: startup.session)
+    defer { adapter.shutdown() }
+    let snapshot = try #require(startup.session.store?.snapshot(windowId: "launch"))
+    #expect(snapshot.spaces.isEmpty)
+    #expect(snapshot.hasArchivedItems)
+    #expect(engine.blocked == [deleted])
+    #expect(engine.fallback == survivor)
 }

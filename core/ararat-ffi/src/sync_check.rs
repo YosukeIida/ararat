@@ -531,6 +531,32 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn only_an_empty_unpaired_workspace_can_seed_a_space() {
+        let path = std::env::temp_dir().join(format!("ararat-empty-{}.sqlite", std::process::id()));
+        let slot = Arc::new(Slot::default());
+        let store = WorkspaceStore::open_pinned_browser(path.to_str().unwrap().into(), false, slot.clone()).unwrap();
+        assert_eq!(store.initial_space_profile().as_deref(), Some("Default"));
+        *slot.0.lock().unwrap() = Some(vec![1]);
+        assert_eq!(store.initial_space_profile().as_deref(), Some("Default"));
+        *slot.0.lock().unwrap() = None;
+        slot.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(store.initial_space_profile().as_deref(), Some("Default"));
+        store.register_regular_profiles(vec!["Work".into()]).unwrap();
+        store.create_space_in_profile("w".into(), "One".into(), "one".into(), "Work".into()).unwrap();
+        assert!(store.create_external_tab("w".into(), "one".into(), "Default".into(), "https://wrong.test".into()).is_err());
+        let tab = store.create_external_tab("w".into(), "one".into(), "Work".into(), "https://work.test".into()).unwrap();
+        store.archive_item("w".into(), tab.selected_id.unwrap()).unwrap();
+        store.workspace.lock().unwrap().spaces.clear();
+        let snapshot = store.snapshot("w".into());
+        assert!(snapshot.archive.is_empty());
+        assert!(snapshot.has_archived_items);
+        assert_eq!(snapshot.suggested_profile.as_deref(), Some("Work"));
+        assert_eq!(store.initial_space_profile(), None);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn generation(slot: &Slot) -> u64 {
         let raw = slot.0.lock().unwrap().clone().unwrap();
         serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["generation"].as_u64().unwrap()
@@ -545,6 +571,12 @@ mod tests {
         let slot = Arc::new(Slot::default());
         let store = WorkspaceStore::open_sync_pins_fixture(path.clone(), slot.clone()).unwrap();
         assert_eq!(generation(&slot), 1);
+        let pins = slot.0.lock().unwrap().take();
+        assert_eq!(store.initial_space_profile(), None);
+        slot.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(store.initial_space_profile(), None);
+        slot.1.store(false, std::sync::atomic::Ordering::Relaxed);
+        *slot.0.lock().unwrap() = pins;
         assert_eq!(store.sync_writer_state().unwrap(), None);
         store.create_space_in_profile("w".into(), "One".into(), "one".into(), "Default".into()).unwrap();
         assert_eq!(generation(&slot), 2);
@@ -556,5 +588,24 @@ mod tests {
         reopened.create_space_in_profile("w".into(), "Two".into(), "two".into(), "Default".into()).unwrap();
         assert!(slot.0.lock().unwrap().is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rule_without_a_space_opens_in_its_own_profile() {
+        use crate::{Destination, MatchStyle, Profile, Rule, SpaceTarget, UrlCondition};
+        let path = std::env::temp_dir().join(format!("ararat-route-empty-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.to_str().unwrap().into()).unwrap();
+        store.register_regular_profiles(vec!["Work".into()]).unwrap();
+        let work = Profile::Named("Work".into());
+        store.add_rule("w".into(), Rule {
+            id: "work".into(),
+            conditions: vec![UrlCondition { style: MatchStyle::Contains, text: "work.test".into() }],
+            destination: Destination::Space(SpaceTarget::MostRecent),
+            profile: work.clone(),
+        }).unwrap();
+        assert_eq!(store.route("https://work.test".into()).destination, Destination::LittleWindow(work));
+        assert_eq!(store.route("https://home.test".into()).destination, Destination::LittleWindow(Profile::Default));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 }

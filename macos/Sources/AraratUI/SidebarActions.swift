@@ -20,7 +20,7 @@ public final class SidebarActions {
     public var onRestore: ((String) -> Void)?
     public var onClearArchive: (() -> Void)?
     public var onArchiveDelete: ((String) -> Void)?
-    public var onCreateSpace: ((String) -> Void)?
+    public var onCreateSpace: ((String, String?) -> Void)?
     public var onRenameSpace: ((String, String, @escaping (Bool) -> Void) -> Void)?
     public var onDeleteSpace: ((String) -> Void)?
     public var onSpaceSettings: ((String) -> Void)?

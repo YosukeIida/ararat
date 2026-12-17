@@ -83,12 +83,13 @@ extension SettingsModel {
 
     func canDeleteProfile(_ directory: String) -> Bool {
         requestProfileDeletion != nil && !profileDeletionState.blocksDeletion
-            && snapshot.profiles.count > 1 && snapshot.profiles.contains { $0.directory == directory }
+            && !snapshot.spaces.isEmpty && snapshot.profiles.count > 1 && snapshot.profiles.contains { $0.directory == directory }
             && spacesInProfile(directory).isEmpty
     }
 
-    func otherProfilesForNewSpace(_ directory: String) -> [WorkspaceProfile] {
-        guard !snapshot.spaces.isEmpty, snapshot.spaces.allSatisfy({ $0.profileName == directory }) else { return [] }
+    func profilesForNewSpace(_ directory: String) -> [WorkspaceProfile] {
+        if spacesInProfile(directory).isEmpty { return snapshot.profiles.filter { $0.directory == directory } }
+        guard snapshot.spaces.allSatisfy({ $0.profileName == directory }) else { return [] }
         return snapshot.profiles.filter { $0.directory != directory }
     }
 
@@ -240,7 +241,7 @@ private struct SettingsProfileCard: View {
         .onAppear { model.readSearchEngines(profile.directory) }
         .onChange(of: profile.name) { _, updated in name = updated }
         .sheet(isPresented: $newSpaceShown) {
-            SettingsCreateSpaceInProfile(model: model, excluding: profile.directory)
+            SettingsCreateSpaceInProfile(model: model, source: profile.directory)
         }
     }
 
@@ -260,10 +261,10 @@ private struct SettingsProfileCard: View {
                         .background(SettingsMarker(id: "profile-delete-spaces-" + profile.directory, text: reason))
                     Button("Manage Spaces") { model.navigate(.spaces) }.buttonStyle(.link)
                         .background(SettingsMarker(id: "profile-manage-spaces-" + profile.directory))
-                    if !model.otherProfilesForNewSpace(profile.directory).isEmpty {
-                        Button("New Space in profile…") { newSpaceShown = true }.buttonStyle(.link)
-                            .background(SettingsMarker(id: "profile-new-space-" + profile.directory))
-                    }
+                }
+                if !model.profilesForNewSpace(profile.directory).isEmpty {
+                    Button(spaces.isEmpty ? "New Space…" : "New Space in profile…") { newSpaceShown = true }.buttonStyle(.link)
+                        .background(SettingsMarker(id: "profile-new-space-" + profile.directory))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Button("Delete Profile…", role: .destructive) { model.requestProfileDeletion?(profile) }
@@ -299,14 +300,14 @@ private struct SettingsProfileCard: View {
 
 private struct SettingsCreateSpaceInProfile: View {
     @ObservedObject var model: SettingsModel
-    let excluding: String
+    let source: String
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var directory: String?
     @State private var saving = false
     @State private var error: String?
 
-    private var choices: [WorkspaceProfile] { model.otherProfilesForNewSpace(excluding) }
+    private var choices: [WorkspaceProfile] { model.profilesForNewSpace(source) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

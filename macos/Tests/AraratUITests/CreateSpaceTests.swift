@@ -76,7 +76,7 @@ func newSpaceMenuCancelEscapeAndReturnUseTheCreationPage() throws {
     page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
     #expect(create.isEnabled)
     var names: [String] = []
-    sidebar.onCreateSpace = { names.append($0) }
+    sidebar.onCreateSpace = { name, _ in names.append(name) }
     #expect(NSApp.sendAction(try #require(field.action), to: field.target, from: field))
     create.performClick(nil)
     #expect(names == ["Project Notes"])
@@ -151,4 +151,99 @@ func trackpadCreationUsesTheAbsoluteLastPageAndWheelReturnsInward() async throws
         #expect(!sidebar.createSpaceOpen && sidebar.spaceShown == 2)
         #expect(!window.isVisible)
     }
+}
+
+@Test @MainActor
+func noSpacesFollowsBothWindowsAndKeepsTheDraftAcrossReceive() throws {
+    _ = NSApplication.shared
+    var empty = WorkspaceSnapshot(archive: [], shownSpaceId: nil, selectedId: nil, spaces: [], profiles: [
+        WorkspaceProfile(directory: "Default", name: "Personal"),
+        WorkspaceProfile(directory: "Work", name: "Research")
+    ], suggestedProfile: "Work")
+    var one = creationSnapshot()
+    one.spaces = [one.spaces[1]]
+    one.profiles = empty.profiles
+    let windows = (0..<2).map { _ in
+        let sidebar = SidebarView(snapshot: empty)
+        let container = SidebarContainerView(sidebar: sidebar, page: NSView())
+        container.frame = NSRect(x: 0, y: 0, width: 960, height: 580)
+        sidebar.onCreatePageChanged = { [weak container] in container?.selectionChanged() }
+        return (sidebar, container)
+    }
+    for (sidebar, container) in windows {
+        let hints = try #require(creationDescendants(container).compactMap { $0 as? EmptyPageHints }.first)
+        func words() -> [String] { creationDescendants(hints).compactMap { ($0 as? NSTextField)?.stringValue } }
+        #expect(words() == ["No spaces", "Create a space to open tabs."])
+        #expect(creationDescendants(hints).compactMap { ($0 as? NSTextField)?.accessibilityLabel() } == words())
+        #expect(sidebar.newSpaceMenu.item(withTitle: "New Folder")?.isEnabled == false)
+        let button = try #require(creationDescendants(hints).compactMap { $0 as? NSButton }.first)
+        #expect(button.accessibilityLabel() == "New Space…")
+        #expect(button.keyEquivalent == "\r")
+        container.restorePresentation(WindowPresentation(frame: nil, sidebarWidth: nil, sidebarHidden: true))
+        container.finishMotion()
+        #expect(container.sidebarState == "hidden")
+        button.performClick(nil)
+        container.finishMotion()
+        #expect(container.sidebarState == "docked")
+        #expect(sidebar.createSpaceOpen)
+        #expect(!sidebar.isHiddenOrHasHiddenAncestor)
+        let picker = try #require(creationDescendants(sidebar).compactMap { $0 as? NSPopUpButton }.first { $0.accessibilityLabel() == "Profile" })
+        #expect(picker.titleOfSelectedItem == "Research")
+        picker.selectItem(at: 0)
+        sidebar.checkTypeSpaceName("Draft")
+        sidebar.update(snapshot: one)
+        container.selectionChanged()
+        #expect(!words().contains("No spaces"))
+        #expect(sidebar.checkCreateSpace.name == "Draft")
+        #expect(picker.titleOfSelectedItem == "Personal")
+        var changed = empty
+        changed.profiles.removeFirst()
+        changed.profiles.insert(WorkspaceProfile(directory: "Other", name: "Other"), at: 0)
+        sidebar.update(snapshot: changed)
+        #expect(picker.titleOfSelectedItem == "Research")
+        #expect(sidebar.checkCreateSpace.errorShown)
+        #expect(sidebar.checkCreateSpace.name == "Draft")
+        sidebar.setCreateSpaceOpen(false)
+        var archived = empty
+        archived.hasArchivedItems = true
+        sidebar.update(snapshot: archived)
+        container.selectionChanged()
+        #expect(words().last == "Your tabs are kept. After you create a space, restore them from Library › Archive.")
+        #expect(!hints.isHidden)
+    }
+    empty.profiles.removeFirst()
+    let sidebar = windows[0].0
+    sidebar.update(snapshot: empty)
+    sidebar.showCreateSpace()
+    var submitted: String?
+    sidebar.onCreateSpace = { _, directory in submitted = directory }
+    sidebar.checkTypeSpaceName("Next")
+    #expect(sidebar.checkSubmitSpaceName())
+    #expect(submitted == "Work")
+}
+
+@Test @MainActor
+func pairedWindowsWaitForExplicitCreationAndSelectTheChosenProfileAfterReceive() async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    let slot = MemorySlot(path)
+    defer { try? slot.removePins() }
+    let session = WorkspaceSession()
+    let store = try WorkspaceStore.openSyncPinsFixture(path: path, platform: slot)
+    session.store = store
+    let first = try EngineAdapter(path: path, windowID: "first", card: NSView(), session: session)
+    defer { first.shutdown() }
+    let second = try EngineAdapter(path: path, windowID: "second", card: NSView(), session: session)
+    defer { second.shutdown() }
+    #expect(store.snapshot(windowId: "first").spaces.isEmpty)
+    try store.registerRegularProfiles(directories: ["Work"])
+    _ = try store.createSpaceInProfile(windowId: "second", name: "Received", spaceId: "received", directory: "Default")
+    let adapter = WorkspaceAdapter(windowID: "first", session: session)
+    let next: WorkspaceSnapshot = try await withCheckedThrowingContinuation { continuation in
+        adapter.createSpace(name: "Draft", selectingProfile: "Work") { continuation.resume(with: $0) }
+    }
+    let shown = try #require(next.spaces.first { $0.id == next.shownSpaceId })
+    #expect(shown.title == "Draft" && shown.profileName == "Work")
+    #expect(store.snapshot(windowId: "second").spaces.count == 2)
 }

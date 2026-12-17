@@ -228,8 +228,14 @@ public final class WorkspaceAdapter: @unchecked Sendable {
         enqueueEdit({ try self.opened().selectItem(windowId: self.windowID, id: id) }, completion: completion)
     }
 
-    public func createSpace(name: String, completion: @escaping Completion<WorkspaceSnapshot>) {
-        enqueue({ try self.opened().createSpace(windowId: self.windowID, name: name, spaceId: UUID().uuidString) }, completion: completion)
+    public func createSpace(name: String, selectingProfile directory: String? = nil, completion: @escaping Completion<WorkspaceSnapshot>) {
+        enqueue({
+            let store = try self.opened()
+            let id = UUID().uuidString
+            guard let directory else { return try store.createSpace(windowId: self.windowID, name: name, spaceId: id) }
+            _ = try store.createSpaceInProfile(windowId: self.windowID, name: name, spaceId: id, directory: directory)
+            return try store.showSpaceSelecting(windowId: self.windowID, spaceId: id)
+        }, completion: completion)
     }
 
     func createSpace(name: String, inProfile directory: String, completion: @escaping Completion<WorkspaceSnapshot>) {
