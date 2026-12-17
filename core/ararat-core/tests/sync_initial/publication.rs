@@ -1421,3 +1421,76 @@ fn title_updates_during_publication_survive_restart() {
     assert_eq!(other.items[&id].title.as_deref(), Some("Timer"));
     assert_eq!(other.items[&id].kind, wb.items[&id].kind);
 }
+
+#[test]
+fn local_writes_during_publication_stay_local_and_survive_install() {
+    let (net, _a, wa, b, mut wb, backup) = two(
+        |d, w| {
+            d.write_confirmed(w.create_space("owner", "Home", "home").unwrap())
+                .unwrap();
+            d.write_confirmed(w.create_tab("owner", "https://home.test/").unwrap())
+                .unwrap();
+        },
+        |d, w| {
+            d.write_confirmed(w.create_space("owner", "Space", "mine").unwrap())
+                .unwrap()
+        },
+    );
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let st = || stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let p = b
+        .sync_initial_preview(&net.joined, &st(), &backup, &choices)
+        .unwrap();
+    let lease = net.relay.lock().lease([9; 16]);
+    let path = backup.with_extension("joining");
+    b.sync_begin_initial(
+        net.joined.clone(),
+        st(),
+        Publication {
+            role: InitialRole::Joiner,
+            lease: lease.clone(),
+            approval: p.approved_content,
+            choices,
+            backup,
+            device: net.peer.candidate().unwrap().id,
+        },
+        NOW,
+    )
+    .unwrap();
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let count = || connection.query_row("SELECT count(*) FROM sync_initial_edit", [], |row| row.get::<_, i64>(0)).unwrap();
+    let purge = |id: &str| Op::Put(Record::HistoryPurge {
+        id: id.into(), profile: Profile::Default, item: "gone".into(), changed_at: 3,
+    });
+    b.write_confirmed(vec![purge("keep"), purge("done")]).unwrap();
+    b.write_confirmed(vec![Op::Delete(ararat_core::model::Kind::HistoryPurge, "done".into())]).unwrap();
+    assert_eq!(count(), 0);
+    let mut mixed = wb.rename_space("mine", "Renamed").unwrap();
+    mixed.push(purge("mixed"));
+    b.write_confirmed(mixed).unwrap();
+    assert_eq!(count(), 1);
+    loop {
+        match b
+            .sync_initial_step(
+                net.joined.clone(),
+                st(),
+                lease.clone(),
+                net.peer.signing.clone(),
+                NOW,
+            )
+            .unwrap()
+        {
+            PublicationStep::Append(x) => append(&net.relay, &net.joined, &net.peer, &x),
+            PublicationStep::Installed(w) => {
+                assert_eq!(w.history_purges.len(), 2);
+                assert!(w.history_purges.contains_key("keep"));
+                assert!(w.history_purges.contains_key("mixed"));
+                break;
+            }
+            _ => panic!(),
+        }
+    }
+}
