@@ -90,7 +90,14 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
     }
 }
 
+public struct SyncReset: Sendable, Equatable {
+    public let unfinished: Bool
+    fileprivate let manifest: Data
+    fileprivate let proof: Data
+}
+
 public struct WorkspaceSyncStatus: Sendable {
+    public fileprivate(set) var reset: SyncReset?
     public var active = false
     public var publishing = false
     public var reviewingPublication = false
@@ -178,8 +185,10 @@ public struct WorkspaceSyncStatus: Sendable {
         return code == 507 || (400..<500).contains(code) && ![408, 409, 425, 429].contains(code)
     }
 
-    public var canRetry: Bool { active && (error != nil || stalled || waitingForLease) && restoredWriter == nil }
+    fileprivate var resetInterrupted = false
+    public var canRetry: Bool { resetInterrupted || (active && (error != nil || stalled || waitingForLease) && restoredWriter == nil) }
     public var connectionStatus: String {
+        if reset != nil { return "Restored writer fenced" }
         if storageFull { return "Sending stopped" }
         if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
         if authorizationRefused { return "Sending stopped" }
@@ -344,6 +353,8 @@ public final class WorkspaceSync: @unchecked Sendable {
     @MainActor private var displayed = WorkspaceSyncStatus()
     @MainActor private var pendingRead: Task<Void, Never>?
     @MainActor private var pendingChanged = false
+    private var resetChecked = false
+    private let resetKeys: SyncResetKeys?
     private var status = WorkspaceSyncStatus()
     private var timer: DispatchSourceTimer?
     private var nextSync = ContinuousClock.now
@@ -367,7 +378,8 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     init(store: WorkspaceStore, path: String, platform: any SyncPlatform,
          slot: any SyncCredentialSlot, userData: URL? = nil, invitationLifetime: Duration = .seconds(299),
-         installed: @escaping () -> Void) {
+         resetKeys: SyncResetKeys? = nil, installed: @escaping () -> Void) {
+        self.resetKeys = resetKeys ?? (platform as? SyncPlatformAdapter)?.resetKeys(path: path, current: slot)
         self.store = store
         self.userData = userData
         self.path = path
@@ -438,7 +450,81 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
     }
 
+    private func resumeReset() throws {
+        guard !resetChecked else { return }
+        do {
+            if let manifest = try store.pendingSyncReset() {
+                guard let resetKeys else { throw invalid("The sync keys are unavailable.") }
+                try resetKeys.remove(manifest)
+                try store.finishSyncReset(manifest: manifest)
+                status = WorkspaceSyncStatus()
+            }
+            resetChecked = true
+        } catch {
+            status = WorkspaceSyncStatus()
+            status.error = message(error)
+            status.resetInterrupted = true
+            emit(.status(status))
+            throw error
+        }
+    }
+
+    private func verifiedReset(unfinished: Bool) throws -> (SyncReset, Data) {
+        let changed = invalid("Sync changed. Review this workspace again.")
+        guard let resetKeys, !store.syncActive(), !status.publishing, !status.waitingForLease,
+              !status.rotating, !status.replacing, !status.resumingPairing,
+              status.retryAt == nil, lease == nil, recovery == nil, rotation == nil,
+              replacement == nil, pair == nil, try store.syncInitialLease() == nil,
+              try slot.read(.pairing) == nil, try slot.read(.replacement) == nil, try slot.read(.rotation) == nil,
+              let pins = try platform.pinRead() else { throw changed }
+        let manifest = try resetKeys.manifest()
+        let saved = try savedGroup
+        guard saved.pendingRelease == nil, (saved.reenrollment == true) == unfinished,
+              (saved.prior != nil) == unfinished, !unfinished || !saved.creator,
+              let proof = try store.syncResetProof(credentials: saved.credentials, prior: saved.prior, platform: platform),
+              try resetKeys.manifest() == manifest, try platform.pinRead() == pins else { throw changed }
+        return (SyncReset(unfinished: unfinished, manifest: manifest, proof: proof), pins)
+    }
+
+    func offerReset(unfinished: Bool) throws {
+        status.receiveStarted = nil
+        status.progress = "Checking…"
+        status.setupAvailable = false
+        emit(.status(status))
+        defer { emit(.status(status)) }
+        nextSync = .now
+        status.reset = try verifiedReset(unfinished: unfinished).0
+        nextSync = .now + .seconds(15)
+        status.error = nil
+        pendingPreview = nil
+    }
+
+    public func resetSync(_ expected: SyncReset) throws {
+        guard status.reset == expected else { throw invalid("Review sync on this Mac again.") }
+        status.reset = nil
+        defer { nextSync = .now; emit(.status(status)) }
+        status.progress = "Checking…"
+        emit(.status(status))
+        guard try resetKeys?.manifest() == expected.manifest else { throw invalid("The sync keys changed.") }
+        let (current, pins) = try verifiedReset(unfinished: expected.unfinished)
+        guard current == expected else { throw invalid("The sync keys or group changed.") }
+        try store.beginSyncReset(pins: pins, manifest: current.manifest)
+        resetChecked = false
+        group = nil
+        genesis = nil
+        backup = nil
+        creator = false
+        recoveryRestored = nil
+        pendingPreview = nil
+        visiblePairApproval = nil
+        pairDeadline = nil
+        status = WorkspaceSyncStatus()
+        try resumeReset()
+        checkDisabled()
+    }
+
     private func checkDisabled() {
+        guard (try? resumeReset()) != nil, status.reset == nil else { return }
         guard !store.syncActive(), !SyncCredentialItem.allCases.contains(where: slot.hasSaved) else { return }
         guard !status.canSetUp else { return }
         let error = status.error
@@ -452,7 +538,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func perform<T: Sendable>(_ action: @escaping @Sendable (WorkspaceSync) throws -> T,
                                      complete: @escaping @MainActor @Sendable (Result<T, Error>) -> Void) {
         queue.async {
-            let result = Result { try action(self) }
+            let result = Result { try self.resumeReset(); return try action(self) }
             DispatchQueue.main.async { complete(result) }
         }
     }
@@ -582,6 +668,17 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     private func tick(flush: Bool = false, force: Bool = false) {
+        guard !status.resetInterrupted || force, (try? resumeReset()) != nil else { return }
+        if let reset = status.reset {
+            guard pace.active, ContinuousClock.now >= nextSync else { return }
+            if (try? verifiedReset(unfinished: reset.unfinished).0) == reset {
+                nextSync = .now + .seconds(15)
+                return
+            }
+            status.reset = nil
+            emit(.status(status))
+            nextSync = .now
+        }
         let now = ContinuousClock.now
         if status.expireWait(at: Date()) { emit(.status(status)) }
         guard pace.ready(at: now) else { return }
@@ -839,6 +936,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func preflight() throws -> String { try store.initialSyncPreflight() }
 
     public func prepareCreate(deployment: SyncDeployment, choices: String) throws -> Data {
+        try resumeReset()
         _ = try slot.read()
         guard !slot.activated && !slot.hasSaved(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
         let path = try nextBackup()
@@ -987,8 +1085,10 @@ public final class WorkspaceSync: @unchecked Sendable {
         try checkProfiles(names, existing: existing)
         let lease = try group.initialAcquire(platform: platform)
         saved.pendingRelease = lease.leaseId()
+        let pending: Data
         do {
-            try slot.save(JSONEncoder().encode(saved))
+            pending = try JSONEncoder().encode(saved)
+            try slot.save(pending)
         } catch {
             try? group.initialRelease(lease: lease, platform: platform)
             throw error
@@ -996,9 +1096,17 @@ public final class WorkspaceSync: @unchecked Sendable {
         if status.reviewingPublication {
             try group.initialReapprove(workspace: store, lease: lease, approval: preview.approval, choices: choices, platform: platform)
         } else if saved.reenrollment == true, try store.syncRestoredWriter() != nil {
-            try group.beginReenrollment(workspace: store, lease: lease,
-                review: SyncEnrollmentPreview(backup: backup, choices: choices, priorCredentials: saved.prior),
-                approval: preview.approval, platform: platform)
+            do {
+                try group.beginReenrollment(workspace: store, lease: lease,
+                    review: SyncEnrollmentPreview(backup: backup, choices: choices, priorCredentials: saved.prior),
+                    approval: preview.approval, platform: platform)
+            } catch CoreError.Store(let message) where message == "The verified group is not ready for this initial publication role" {
+                guard try slot.read() == pending else { throw invalid(message) }
+                saved.pendingRelease = nil
+                try slot.save(JSONEncoder().encode(saved))
+                try offerReset(unfinished: true)
+                return
+            }
         } else {
             try group.initialBegin(workspace: store, lease: lease,
                 approved: SyncInitialApproval(backup: backup, approval: preview.approval, choices: choices, creator: creator),
@@ -1025,6 +1133,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func showPhrase() throws -> String { try requireGroup().recoveryPhrase() }
 
     public func recoveryPreview(phrase: String, deployment: SyncDeployment) throws -> WorkspaceRecoveryReview {
+        try resumeReset()
         _ = try slot.read()
         let restored = try store.syncRestoredWriter()
         guard (!slot.activated || restored != nil) && !slot.hasSaved(.pairing) && !slot.hasSaved(.replacement)
@@ -1109,12 +1218,18 @@ public final class WorkspaceSync: @unchecked Sendable {
         emit(.status(status))
     }
 
-    public func reviewRestoredReplacement() throws -> WorkspaceReplacementReview {
+    public func reviewRestoredReplacement() throws -> WorkspaceReplacementReview? {
         guard !slot.hasSaved(.replacement) && !slot.hasSaved(.rotation) else { throw invalid("A membership change is already pending.") }
         let saved = try savedGroup
         let backup = try nextBackup()
         try store.initialSyncBackup(path: backup)
-        let review = try prepareSyncReplacement(workspace: store, credentials: saved.credentials, platform: platform)
+        let review: SyncReplacementReview
+        do {
+            review = try prepareSyncReplacement(workspace: store, credentials: saved.credentials, platform: platform)
+        } catch CoreError.Store(let message) where message == "Signed roster no longer admits this device" {
+            try offerReset(unfinished: false)
+            return nil
+        }
         replacement = SavedReplacement(prior: saved.credentials, backup: backup, old: review.oldDevice,
                                        new: review.newDevice, candidate: review.candidate, predecessor: review.predecessor)
         return WorkspaceReplacementReview(old: review.oldDevice, new: review.newDevice)
@@ -1220,6 +1335,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     }
 
     public func joinPair(deployment: SyncDeployment, link: String, code: String) throws {
+        try resumeReset()
         _ = try slot.read()
         guard !slot.activated && !slot.hasSaved(.pairing) else { throw invalid("This workspace already has sync credentials or an approved pairing.") }
         let id = link.hasPrefix("ararat-sync:") ? String(link.dropFirst("ararat-sync:".count)) : link

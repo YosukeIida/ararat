@@ -310,6 +310,18 @@ pub fn restore_sync_group(
     restore_group(bytes, platform, None)
 }
 
+impl Credentials {
+    fn verified_bootstrap(&self, adapter: &Platform) -> Result<(ararat_core::sync::transport::Bootstrap, Arc<Roster>), CoreError> {
+        let client = Client::new(adapter, &self.origin, self.group, self.generation, Zeroizing::new(self.signing))?;
+        let bootstrap = client.bootstrap(client.time()?, &self.operator)?;
+        let roster = Roster::verify(&bootstrap.revisions, self.group, self.generation, self.genesis)?;
+        if bootstrap.epoch < self.epoch {
+            return Err(invalid("The relay returned an older epoch."));
+        }
+        Ok((bootstrap, Arc::new(roster)))
+    }
+}
+
 fn restore_group(
     bytes: Vec<u8>,
     platform: Arc<dyn SyncPlatform>,
@@ -317,23 +329,7 @@ fn restore_group(
 ) -> Result<Arc<SyncGroupAction>, CoreError> {
     let credentials = Credentials::read(bytes)?;
     let adapter = Platform(platform);
-    let client = Client::new(
-        &adapter,
-        &credentials.origin,
-        credentials.group,
-        credentials.generation,
-        Zeroizing::new(credentials.signing),
-    )?;
-    let bootstrap = client.bootstrap(client.time()?, &credentials.operator)?;
-    let roster = Arc::new(Roster::verify(
-        &bootstrap.revisions,
-        credentials.group,
-        credentials.generation,
-        credentials.genesis,
-    )?);
-    if bootstrap.epoch < credentials.epoch {
-        return Err(invalid("The relay returned an older epoch."));
-    }
+    let (bootstrap, roster) = credentials.verified_bootstrap(&adapter)?;
     let device = ararat_core::sync::crypto::digest(&ararat_core::sync::crypto::public_key(
         &credentials.signing,
     ));

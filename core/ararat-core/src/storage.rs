@@ -24,8 +24,36 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
 pub const SCHEMA_VERSION: i64 = 9;
+pub(crate) const CLEAR_SYNC: &str = "
+    DELETE FROM uncaptured_edits;
+    DELETE FROM sync_configuration;
+    DELETE FROM sync_outbox;
+    DELETE FROM sync_log;
+    DELETE FROM sync_anchor;
+    DELETE FROM sync_download;
+    DELETE FROM sync_retired_checkpoint;
+    DELETE FROM sync_checkpoint_release;
+    DELETE FROM sync_checkpoint_retry;
+    DELETE FROM sync_checkpoint_upload;
+    DELETE FROM sync_checkpoint_progress;
+    DELETE FROM sync_checkpoint;
+    DELETE FROM sync_fence;
+    DELETE FROM sync_removed;
+    DELETE FROM sync_time;
+    DELETE FROM sync_clear;
+    DELETE FROM sync_clear_cursor;
+    DELETE FROM sync_selected;
+    DELETE FROM sync_pair_anchor;
+    DELETE FROM sync_initial_publish;
+    DELETE FROM sync_initial_edit;
+    DELETE FROM sync_local_key;
+    DELETE FROM sync_visit_boundary;
+    DROP TABLE IF EXISTS sync_journal_cursor;
+";
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
+CREATE TABLE IF NOT EXISTS sync_reset (id INTEGER PRIMARY KEY CHECK(id = 1), manifest BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS legacy_sync_cleanup (id INTEGER PRIMARY KEY CHECK(id = 1), backup TEXT);
 CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
@@ -235,34 +263,7 @@ impl Store {
                     Ok(serde_json::from_slice::<Publication>(&body).ok().map(|p| p.backup))
                 }).optional()?.flatten();
                 tx.execute("INSERT OR REPLACE INTO legacy_sync_cleanup VALUES (1, ?1)", [backup])?;
-                tx.execute_batch(
-                    "
-                    DELETE FROM uncaptured_edits;
-                    DELETE FROM sync_configuration;
-                    DELETE FROM sync_outbox;
-                    DELETE FROM sync_log;
-                    DELETE FROM sync_anchor;
-                    DELETE FROM sync_download;
-                    DELETE FROM sync_retired_checkpoint;
-                    DELETE FROM sync_checkpoint_release;
-                    DELETE FROM sync_checkpoint_retry;
-                    DELETE FROM sync_checkpoint_upload;
-                    DELETE FROM sync_checkpoint_progress;
-                    DELETE FROM sync_checkpoint;
-                    DELETE FROM sync_fence;
-                    DELETE FROM sync_removed;
-                    DELETE FROM sync_time;
-                    DELETE FROM sync_clear;
-                    DELETE FROM sync_clear_cursor;
-                    DELETE FROM sync_selected;
-                    DELETE FROM sync_pair_anchor;
-                    DELETE FROM sync_initial_publish;
-                    DELETE FROM sync_initial_edit;
-                    DELETE FROM sync_local_key;
-                    DELETE FROM sync_visit_boundary;
-                    DROP TABLE IF EXISTS sync_journal_cursor;
-                ",
-                )?;
+                tx.execute_batch(CLEAR_SYNC)?;
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;

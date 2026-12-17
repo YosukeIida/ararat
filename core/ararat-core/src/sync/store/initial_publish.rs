@@ -140,6 +140,65 @@ impl Store {
         })
     }
 
+    fn can_reset(tx: &Connection) -> Result<bool> {
+        Ok(Scope::read(tx)?.is_none() && Publish::read(tx)?.is_none() && Pins::mirror(tx)?.is_none()
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_outbox) OR EXISTS(SELECT 1 FROM sync_initial_edit)
+                    OR EXISTS(SELECT 1 FROM sync_checkpoint_release) OR EXISTS(SELECT 1 FROM sync_reset)",
+                [], |r| r.get::<_, bool>(0))?)
+    }
+
+    pub fn sync_reset_allowed(
+        &self, roster: &Roster, tip: Digest, epoch: u64, old: Device, replacement: Option<(Device, &Staged)>,
+    ) -> Result<bool> {
+        if !self.sync_transaction(|tx| Self::can_reset(tx))? { return Ok(false); }
+        let Some(pins) = self.independent_pins()? else { return Ok(false); };
+        let pinned = roster.revision(pins.roster_revision)?;
+        let latest = roster.tip();
+        if pins.group != roster.group || pins.device != old || pinned.hash != pins.roster_hash
+            || pinned.epoch != pins.epoch || pinned.base != pins.base || !pinned.members.contains_key(&old)
+            || latest.hash != tip || latest.epoch != epoch || latest.members.contains_key(&old)
+        {
+            return Ok(false);
+        }
+        let Some((new, staged)) = replacement else {
+            return Ok(latest.replacement.is_none()
+                && roster.revisions.iter().rev().nth(1).is_some_and(|r| r.members.contains_key(&old)));
+        };
+        Ok(old == crypto::digest(&roster.genesis_key)
+            && roster.permits_reenrollment(old, new, tip)
+            && latest.replacement == Some((old, staged.state.head(&old)))
+            && !roster.revisions.iter().any(|r| r.recovery.is_some())
+            && staged.roster == tip && staged.pins == pins
+            && !staged.state.winners().contains_key(&Key::v1("initial_ready", "workspace")))
+    }
+
+    pub fn begin_sync_reset(&self, pins: Vec<u8>, manifest: Vec<u8>) -> Result<()> {
+        let platform = self.pins.clone().ok_or_else(|| invalid("Missing independent pins"))?;
+        self.sync_transaction(move |tx| {
+            if !Self::can_reset(tx)? || platform.read()? != Some(pins) || manifest.is_empty() {
+                return Err(invalid("The restored workspace changed."));
+            }
+            tx.execute("INSERT INTO sync_reset VALUES (1, ?1)", [manifest])?;
+            tx.execute_batch(storage::CLEAR_SYNC)?;
+            tx.execute("DELETE FROM legacy_sync_cleanup", [])?;
+            Ok(())
+        })
+    }
+
+    pub fn pending_sync_reset(&self) -> Result<Option<Vec<u8>>> {
+        self.sync_transaction(|tx| Ok(tx.query_row("SELECT manifest FROM sync_reset", [], |r| r.get(0)).optional()?))
+    }
+
+    pub fn finish_sync_reset(&self, manifest: Vec<u8>) -> Result<()> {
+        self.sync_transaction(move |tx| {
+            if tx.execute("DELETE FROM sync_reset WHERE manifest = ?1", [manifest])? != 1 {
+                return Err(invalid("The pending sync reset changed."));
+            }
+            Ok(())
+        })
+    }
+
     fn pins_without_installation(&self) -> Result<Option<Pins>> {
         let platform = self.pins.clone();
         self.sync_transaction(move |tx| {

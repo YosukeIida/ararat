@@ -5,6 +5,7 @@ import Security
 
 final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
     private let legacyAccount: String
+    private let legacy: Bool
     private let backupDirectory: URL
     private let lock = NSLock()
     private let boot: String?
@@ -16,7 +17,8 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         return try SyncProfileDirectory.allocate(count, in: userData, registered: registered, existing: existing)
     }
 
-    init(path: String, userData: URL? = nil) {
+    init(path: String, userData: URL? = nil, legacy: Bool = false) {
+        self.legacy = legacy
         self.userData = userData
         backupDirectory = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("Sync Backups")
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
@@ -28,11 +30,16 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
             : nil
     }
 
+    func resetKeys(path: String, current: any SyncCredentialSlot) -> SyncResetKeys {
+        SyncResetKeys(account: legacyAccount, current: current, pins: self, legacy: KeychainSyncCredentials(legacyAccount: legacyAccount),
+                      oldPins: SyncPlatformAdapter(path: path, legacy: true))
+    }
+
     private var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "net.iodine2.ararat.sync-pins",
-            kSecAttrAccount as String: legacyAccount + "-v9",
+            kSecAttrAccount as String: legacy ? legacyAccount : legacyAccount + "-v9",
             kSecAttrSynchronizable as String: false,
             kSecUseDataProtectionKeychain as String: true,
         ]
@@ -195,5 +202,56 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
             }
             return SyncHttpResponse(retryAfter: retryAfter, status: status, body: body)
         }
+    }
+}
+
+struct SyncResetKeys {
+    let account: String
+    let current: any SyncCredentialSlot
+    let pins: any SyncPinsSlot
+    let legacy: any SyncCredentialSlot
+    let oldPins: any SyncPinsSlot
+
+    private struct Manifest: Codable {
+        let account: String
+        let hashes: [Data?]
+    }
+
+    private typealias Entry = (read: () throws -> Data?, remove: () throws -> Void)
+
+    private var entries: [Entry] {
+        func credentials(_ slot: any SyncCredentialSlot) -> [Entry] {
+            SyncCredentialItem.allCases.reversed().map { item in
+                ({ try slot.read(item) }, { try slot.remove(item) })
+            }
+        }
+        return [(oldPins.pinRead, oldPins.removePins)] + credentials(legacy)
+            + [(pins.pinRead, pins.removePins)] + credentials(current)
+    }
+
+    private func fingerprint(_ entry: Entry) throws -> Data? {
+        try entry.read().map { Data(SHA256.hash(data: $0)) }
+    }
+
+    func manifest() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(Manifest(account: account, hashes: entries.map(fingerprint)))
+    }
+
+    func remove(_ manifest: Data) throws {
+        let expected = try JSONDecoder().decode(Manifest.self, from: manifest)
+        let keys = entries
+        let changed = CoreError.Store(message: "The sync keys on this Mac changed.")
+        guard expected.account == account, expected.hashes.count == keys.count else { throw changed }
+        func check(_ index: Int) throws {
+            if let found = try fingerprint(keys[index]), found != expected.hashes[index] { throw changed }
+        }
+        try keys.indices.forEach(check)
+        for index in keys.indices {
+            try check(index)
+            try keys[index].remove()
+        }
+        for key in keys where try key.read() != nil { throw changed }
     }
 }
