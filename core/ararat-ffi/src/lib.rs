@@ -534,7 +534,7 @@ impl WorkspaceStore {
 
     pub fn snapshot(&self, window_id: String) -> WorkspaceSnapshot {
         let workspace = self.workspace.lock().unwrap().clone();
-        let view = self.store.sync_archive_view(workspace.clone()).unwrap_or(workspace);
+        let view = self.store.snapshot_archive_view(workspace.clone()).unwrap_or(workspace);
         snapshot(view, &window_id)
     }
 

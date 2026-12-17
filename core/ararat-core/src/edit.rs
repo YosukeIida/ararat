@@ -1900,32 +1900,45 @@ impl Workspace {
     }
 
     pub(crate) fn derive_sync_archive(&self, now: u64, pending: &std::collections::BTreeSet<Id>) -> Result<Self, EditError> {
+        Ok(self.sync_archive_expiry(now, pending)?.0)
+    }
+
+    pub(crate) fn sync_archive_expiry(&self, now: u64, pending: &std::collections::BTreeSet<Id>) -> Result<(Self, u64, u64), EditError> {
         let mut view = self.clone();
+        let mut first = u64::MAX;
+        let mut next_expiry = u64::MAX;
         view.repair_tree();
         let protected = view.archive_selection_protection();
         let mut expired = std::collections::HashMap::new();
         let mut outlines = Vec::new();
         for space in &view.spaces {
             let threshold = view.archive_after.get(&space.profile).copied().unwrap_or_default().millis() / 60_000;
+            first = first.min(now / 60_000 + threshold + 1);
             let outline = view.outline_entries(&space.today);
             for (_, item, _) in &outline {
-                if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) ||
-                    protected.contains(&item.id) || view.ancestors(&item.id).any(|p| pending.contains(&p.id)) {
+                if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) {
                     continue;
                 }
                 let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).max()
                     .copied().unwrap_or(item.lifecycle_changed_at) / 60_000;
-                if (now / 60_000).saturating_sub(last) > threshold {
-                    expired.insert(item.id.as_str(), (last + threshold + 1).saturating_mul(60_000));
+                let expiry = last + threshold + 1;
+                first = first.min(expiry);
+                if protected.contains(&item.id) || view.ancestors(&item.id).any(|p| pending.contains(&p.id)) {
+                    continue;
+                }
+                if now / 60_000 >= expiry {
+                    expired.insert(item.id.as_str(), expiry * 60_000);
+                } else {
+                    next_expiry = next_expiry.min(expiry);
                 }
             }
             outlines.push(outline);
         }
-        if expired.is_empty() { return Ok(view); }
+        if expired.is_empty() { return Ok((view, first, next_expiry)); }
         view.check_tree().map_err(EditError)?;
         let mut next = view.clone();
         next.archive_expired(outlines, expired)?;
-        Ok(next)
+        Ok((next, first, next_expiry))
     }
 
     pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {

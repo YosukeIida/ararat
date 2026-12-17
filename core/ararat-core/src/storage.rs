@@ -130,6 +130,7 @@ pub enum ProfileDeletionStep {
 }
 
 pub struct Store {
+    pub(crate) archive: Arc<Mutex<Option<crate::sync::archive::CachedView>>>,
     tx: Option<Sender<Msg>>,
     error: Arc<Mutex<Option<String>>>,
     writer: Option<JoinHandle<()>>,
@@ -267,11 +268,11 @@ impl Store {
             let pins = pins.clone();
             thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired))?
         };
-        Ok((Store { tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
+        Ok((Store { archive: Default::default(), tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
 
     pub fn private() -> Store {
-        Store { tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
+        Store { archive: Default::default(), tx: None, error: Arc::new(Mutex::new(None)), writer: None, pins: None, sync_active: AtomicBool::new(false) }
     }
 
     // Returns at once; the ops are committed within BATCH_WINDOW, or retried until they are.
