@@ -1059,6 +1059,160 @@ mod tests {
         (store, path)
     }
 
+    fn queued_clear(name: &str, count: usize) -> (Arc<WorkspaceStore>, std::path::PathBuf, Arc<Slot>) {
+        let path = std::env::temp_dir().join(format!("ararat-clear-{name}-{}.sqlite", std::process::id()));
+        let slot = Arc::new(Slot::default());
+        let store = WorkspaceStore::open_sync_pins_fixture(path.to_string_lossy().into(), slot.clone()).unwrap();
+        review_sample(&store, 60_000_000);
+        store.create_space("w".into(), "One".into(), "one".into()).unwrap();
+        let id = store.create_tab("w".into(), "https://example.test/".into()).unwrap().selected_id.unwrap();
+        let open = store.workspace.lock().unwrap().items[&id].clone();
+        store.archive_item("w".into(), id.clone()).unwrap();
+        let mut workspace = store.workspace.lock().unwrap();
+        let archived = workspace.items[&id].clone();
+        let mut ops = Vec::new();
+        for i in 1..count {
+            let mut tab = if i < 3064 { archived.clone() } else { open.clone() };
+            tab.id = format!("queued-{i:05}");
+            tab.membership.order = format!("V{i:08}z");
+            let op = Op::Put(Record::Item(tab));
+            workspace.apply(&op);
+            ops.push(op);
+        }
+        store.store.write_confirmed(ops).unwrap();
+        drop(workspace);
+        (store, path, slot)
+    }
+
+    #[test]
+    fn a_pane_shown_alone_can_be_restored_and_deleted() {
+        for delete in [false, true] {
+            let (store,path,_) = queued_clear(if delete { "delete-pane" } else { "restore-pane" },70);
+            let a = store.create_tab("w".into(), "https://a.test".into()).unwrap().selected_id.unwrap();
+            let b = store.create_tab("w".into(), "https://b.test".into()).unwrap().selected_id.unwrap();
+            let split = store.make_split("w".into(), a.clone(), b.clone(), crate::SplitSide::Left).unwrap().split;
+            store.archive_item("w".into(), split.clone()).unwrap();
+            let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+            let (last, mut first): (Vec<_>, Vec<_>) = listed.into_iter().filter(|i| i.id != b).partition(|i| i.id == split || i.id == a);
+            first.extend(last);
+            let shown = store.confirm_sync_clear_archive("w".into(), first).unwrap();
+            assert_eq!(shown.archive.len(),1);
+            assert_eq!(shown.archive[0].id,b);
+            if delete {
+                store.delete_archive_item("w".into(), b.clone()).unwrap();
+                assert!(!store.workspace.lock().unwrap().items.contains_key(&b));
+            } else {
+                let restored = store.restore_item("w".into(), b.clone(), None).unwrap();
+                assert_eq!(restored.selected_id.as_ref(),Some(&b));
+                assert!(!store.workspace.lock().unwrap().is_archived(&b));
+            }
+            drop(store);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_waiting_members_disappear_from_folders_and_splits() {
+        let path = std::env::temp_dir().join(format!("ararat-partial-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+        store.import_arc_sidebar("w".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        for id in ["tab-spec", "split-1"] {
+            store.archive_item("w".into(), id.into()).unwrap();
+        }
+        let mut view = store.workspace.lock().unwrap().clone();
+        let mut other = view.items["tab-spec"].clone();
+        other.id = "another".into();
+        other.membership.order = "Z".into();
+        view.items.insert(other.id.clone(), other);
+        let waiting = ["tab-spec".to_string(), "tab-a".to_string()].into_iter().collect();
+        let shown = crate::snapshot_with_clear(view.clone(), "w", &waiting);
+        assert_eq!(shown.archive.len(), 2);
+        assert!(shown.archive.iter().any(|row| row.id == "another"));
+        let split = shown.archive.iter().find(|row| row.id == "split-1").unwrap();
+        assert_eq!(split.tab_count, 1);
+        assert_eq!(split.title, view.items["tab-b"].display_title());
+        let mut waiting = waiting;
+        waiting.insert("split-1".into());
+        let shown = crate::snapshot_with_clear(view, "w", &waiting);
+        assert!(shown.archive.iter().any(|row| row.id == "tab-b"));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_restored_waiting_tab_can_be_selected_and_archived_again() {
+        let (store, path, _) = queued_clear("restore", 70);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        let id = listed.last().unwrap().id.clone();
+        store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        let restored = store.restore_item("w".into(), id.clone(), None).unwrap();
+        assert_eq!(restored.selected_id.as_ref(), Some(&id));
+        let shown = store.archive_item("w".into(), id.clone()).unwrap();
+        assert_eq!(shown.archive.len(), 1);
+        assert_eq!(shown.archive[0].id, id);
+        let again = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].id, id);
+        assert!(store.confirm_sync_clear_archive("w".into(), again).unwrap().archive.is_empty());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn waiting_archive_retries_after_an_unreadable_pin() {
+        let (store, path, slot) = queued_clear("retry", 70);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        drop(store);
+        slot.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot.clone()).unwrap();
+        assert_eq!(store.snapshot("w".into()).archive.len(), 6);
+        slot.1.store(false, std::sync::atomic::Ordering::SeqCst);
+        store.store.flush().unwrap();
+        assert!(store.snapshot("w".into()).archive.is_empty());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn confirmed_archive_is_hidden_across_restart_and_returns_on_fence() {
+        let (store, path, slot) = queued_clear("restart", 70);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(listed.len(), 70);
+        let after = store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        assert!(after.archive.is_empty() && !after.has_archived_items);
+        assert!(store.sync_clear_archive_preview("w".into()).unwrap().is_empty());
+        let edited = store.create_tab("w".into(), "https://example.test/new".into()).unwrap();
+        assert!(edited.archive.is_empty());
+        drop(store);
+        let store = WorkspaceStore::open_pinned_browser(path.display().to_string(), false, slot).unwrap();
+        assert!(store.snapshot("w".into()).archive.is_empty());
+        store.store.fence_restored_sync().unwrap();
+        assert_eq!(store.snapshot("w".into()).archive.len(), 6);
+        assert_eq!(store.sync_clear_archive_preview("w".into()).unwrap().len(), 6);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn snapshot_with_three_thousand_waiting() {
+        let (store, path, _) = queued_clear("cost", 4064);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(listed.len(), 3064);
+        store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        let current = store.workspace.lock().unwrap().clone();
+        assert_eq!(current.items.values().filter(|item| matches!(item.kind, ararat_core::model::ItemKind::Tab { .. })).count(), 4000);
+        assert_eq!(current.archive().len(), 3000);
+        for _ in 0..12 {
+            let start = std::time::Instant::now();
+            let snap = store.snapshot("w".into());
+            eprintln!("clear snapshot rows={} us={}", snap.archive.len(), start.elapsed().as_micros());
+        }
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn review_sample(store: &WorkspaceStore, relay_millis: u64) {
         use ararat_core::sync::clock::{Reading, Sample};
         store.store.sync_record_sample(Sample { reading: Reading { boot: "test".into(), monotonic_millis: 0 }, relay_millis }).unwrap();

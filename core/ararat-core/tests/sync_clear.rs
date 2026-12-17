@@ -75,6 +75,11 @@ fn finish(w: &mut World) {
     assert_eq!(clear_rows(w, 0), (0, 0));
 }
 
+fn preview(w: &World) -> Vec<Id> {
+    let m = &w.macs[0];
+    m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap()
+}
+
 #[test]
 fn a_waiting_tab_can_return_locally_or_on_another_mac() {
     for second in [false, true] {
@@ -96,6 +101,7 @@ fn a_waiting_tab_can_return_locally_or_on_another_mac() {
             if second {
                 assert!(!clear(&mut w, vec![back.clone()]));
             }
+            assert!(!preview(&w).contains(back));
             w.macs[mac].edit(|x| x.restore_item("w", back).unwrap());
             w.reopen(mac);
             finish(&mut w);
@@ -181,6 +187,7 @@ fn waiting_expiry_is_rechecked_at_relay_time() {
         );
         assert!(clear(&mut w, first));
         assert!(!clear(&mut w, vec![tab.clone()]));
+        assert!(!preview(&w).contains(&tab));
         match action {
             "extend" => {
                 w.macs[0].edit(|x| x.set_archive_after(Profile::Default, ArchiveAfter::Days7))
@@ -253,6 +260,7 @@ fn a_second_confirmation_includes_a_recreated_archive_row() {
     w.send(1);
     w.receive(0).unwrap();
     assert!(w.macs[0].workspace.is_archived(back));
+    assert!(preview(&w).contains(back));
     clear(&mut w, vec![back.clone()]);
     finish(&mut w);
     for m in &w.macs {
@@ -431,6 +439,7 @@ fn reset_ends_an_unfinished_clear_and_keeps_the_recovery_copy() {
     let ids = archive_many(&mut w, "old", 65);
     w.converge().unwrap();
     assert!(clear(&mut w, ids.clone()));
+    assert!(preview(&w).is_empty());
     w.macs[0].store = None;
     let db = rusqlite::Connection::open(&w.macs[0].path).unwrap();
     db.execute_batch(
@@ -441,6 +450,7 @@ fn reset_ends_an_unfinished_clear_and_keeps_the_recovery_copy() {
     w.reopen(0);
     assert_eq!(clear_rows(&w, 0), (0, 0));
     assert!(w.macs[0].workspace.is_archived(&ids[64]));
+    assert_eq!(preview(&w), vec![ids[64].clone()]);
     assert!(
         ids[..64]
             .iter()
@@ -564,4 +574,43 @@ fn clearing_without_sync_removes_only_the_archived_folders_in_this_profile() {
     let (_, ws) = ararat_core::storage::Store::open(&path).unwrap();
     assert!(!ws.items.contains_key("empty"));
     assert!(!ws.folder_collapsed.contains_key("empty"));
+}
+
+#[test]
+fn final_page_no_longer_expired_does_not_hide_a_later_archive() {
+    let mut w = World::new(2);
+    let first = archive_many(&mut w, "a", 1);
+    w.macs[0].edit(|x| x.set_archive_after(Profile::Default, ArchiveAfter::Hours12));
+    let tab = w.macs[0].open_tab("https://expire.test");
+    w.macs[0].open_tab("https://selected.test");
+    w.converge().unwrap();
+    w.clock += 13 * 3_600_000;
+    w.receive(0).unwrap();
+    assert!(clear(&mut w, first));
+    assert!(!clear(&mut w, vec![tab.clone()]));
+    w.send(0);
+    assert!(w.macs[0].store().waiting_clear().contains(&tab));
+    *sync_support::pins(&w.macs[0].path).reading.lock().unwrap() = None;
+    assert!(w.macs[0].store().sync_advance_clear().unwrap().is_none());
+    assert_eq!(clear_rows(&w, 0), (0, 0));
+    w.set_clocks();
+    w.macs[0].edit(|x| x.archive_item(&tab).unwrap());
+    assert!(preview(&w).contains(&tab));
+}
+
+#[test]
+fn the_next_confirmation_omits_waiting_folders() {
+    let mut w = World::new(2);
+    let first = archive_many(&mut w, "a", 1);
+    w.macs[0].edit(|x| x.create_space("w", "Trip", "trip").unwrap());
+    w.macs[0].edit(|x| x.create_folder("empty", "Empty", "trip:pinned", 0, &[]).unwrap());
+    w.macs[0].edit(|x| x.delete_space("trip").unwrap());
+    w.converge().unwrap();
+    assert!(clear(&mut w, first));
+    assert_eq!(preview(&w), ["empty"]);
+    assert!(!clear(&mut w, vec!["empty".into()]));
+    assert!(preview(&w).is_empty());
+    w.reopen(0);
+    assert!(preview(&w).is_empty());
+    finish(&mut w);
 }

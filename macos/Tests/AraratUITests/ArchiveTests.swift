@@ -445,3 +445,30 @@ func archiveRowAnnouncesProfileSelectionAndDispatchesTheSameRestoreID() throws {
     #expect(row.accessibilityPerformPress())
     #expect(restored == entry.id)
 }
+
+@Test @MainActor
+func clearArchiveConfirmationStartsAtTheFirstUnclippedLabel() throws {
+    for count in [1, 3000] {
+        let labels = (0..<count).map { "First letter \($0)" }
+        let scroll = clearArchiveList(labels)
+        scroll.layoutSubtreeIfNeeded()
+        let list = try #require(scroll.documentView as? NSTextView)
+        #expect(list.accessibilityLabel() == "Items to clear from Archive")
+        let manager = try #require(list.layoutManager)
+        let container = try #require(list.textContainer)
+        manager.ensureLayout(for: container)
+        let first = manager.boundingRect(forGlyphRange: NSRange(location: 0, length: 1), in: container)
+            .offsetBy(dx: list.textContainerOrigin.x, dy: list.textContainerOrigin.y)
+        let visible = scroll.documentVisibleRect
+        #expect(first.minX >= visible.minX + 8)
+        #expect(visible.contains(first))
+        #expect(list.string == labels.joined(separator: "\n"))
+        #expect(list.frame.width <= scroll.contentSize.width)
+        #expect(list.selectedRange().location == 0)
+        if count > 1 {
+            #expect(list.frame.height > visible.height)
+            let last = manager.boundingRect(forGlyphRange: NSRange(location: manager.numberOfGlyphs - 1, length: 1), in: container)
+            #expect(last.maxY + list.textContainerOrigin.y <= list.frame.height)
+        }
+    }
+}
