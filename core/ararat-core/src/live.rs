@@ -157,6 +157,16 @@ impl Live {
         self.open_selections.retain(|command, _| self.pending.contains_key(command));
     }
 
+    pub fn pages_for_items(&self, items: &HashSet<Id>) -> Vec<Id> {
+        let mut pages: Vec<_> = items.iter().filter_map(|id| self.live_tab(id)).collect();
+        for (command, close) in &self.close_undo {
+            if self.pending.get(command).is_some_and(|(_, item)| items.contains(item)) {
+                pages.push(close.live.clone());
+            }
+        }
+        pages
+    }
+
     pub fn forget_items(&mut self, items: &HashSet<Id>) {
         self.release_items(items);
         for selection in self.open_selections.values_mut() {

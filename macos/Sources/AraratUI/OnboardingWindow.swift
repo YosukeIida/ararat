@@ -216,12 +216,6 @@ final class OnboardingContentView: NSView {
                  width: width, y: &y)
             y += 16
             let column = (contentWidth - OnboardingMetrics.columnGap) / 2
-            let leftHeading = label("Spaces, with their profiles", size: 11, weight: .semibold, color: OnboardingColor.secondary)
-            leftHeading.frame = NSRect(x: OnboardingMetrics.margin, y: y, width: column, height: 16)
-            addSubview(leftHeading)
-            y += 20
-            let spaceCard = card(rows: spaceRows(), x: OnboardingMetrics.margin, y: y, width: column)
-            addSubview(fitCard(spaceCard, height: footerY - y - 12))
             var choices: [NSView] = OnboardingImportChoice.allCases.map { choice in
                 let button = NSButton(checkboxWithTitle: choice.rawValue, target: self,
                                       action: #selector(toggleImportChoice(_:)))
@@ -236,6 +230,28 @@ final class OnboardingContentView: NSView {
                                  weight: .regular, color: OnboardingColor.secondary)
                 choices.insert(hint, at: 1)
             }
+            if model.syncActive {
+                let workspace = choices.removeFirst()
+                workspace.frame = NSRect(x: OnboardingMetrics.margin, y: y, width: 100, height: 24)
+                addSubview(workspace)
+                let notice = label("Sync is on. Import your workspace on one Mac only. It appears on your other Macs.",
+                                   size: 11, weight: .regular, color: OnboardingColor.foreground)
+                notice.frame = NSRect(x: workspace.frame.maxX + 4, y: y + 5, width: contentWidth - 104, height: 16)
+                addSubview(notice)
+                y += 32
+                if model.hasEarlierArcImport {
+                    let hint = choices.removeFirst()
+                    hint.frame = NSRect(x: OnboardingMetrics.margin + 20, y: y - 6, width: contentWidth - 20, height: 18)
+                    addSubview(hint)
+                    y += 16
+                }
+            }
+            let leftHeading = label("Spaces, with their profiles", size: 11, weight: .semibold, color: OnboardingColor.secondary)
+            leftHeading.frame = NSRect(x: OnboardingMetrics.margin, y: y, width: column, height: 16)
+            addSubview(leftHeading)
+            y += 20
+            let spaceCard = card(rows: spaceRows(), x: OnboardingMetrics.margin, y: y, width: column)
+            addSubview(fitCard(spaceCard, height: footerY - y - 12))
             let choicesX = OnboardingMetrics.margin + column + OnboardingMetrics.columnGap
             let choicesCard = card(rows: choices, x: choicesX, y: y, width: column)
             addSubview(choicesCard)

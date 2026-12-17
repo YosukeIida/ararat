@@ -44,17 +44,27 @@ public final class WorkspaceSession: @unchecked Sendable {
 
     public func openRegularStore(path: String, bundleIdentifier: String? = Bundle.main.bundleIdentifier) throws -> WorkspaceStore {
         if let store { return store }
-        let platform = SyncPlatformAdapter(path: path)
+        let platform = SyncPlatformAdapter(path: path, userData: userData)
         let enableInitialShortcut = bundleIdentifier != "net.iodine2.ararat.preview"
         let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: enableInitialShortcut, platform: platform)
         self.store = store
         syncPlatform = platform
         workspaceSync = WorkspaceSync(store: store, path: path, platform: platform, slot: KeychainSyncCredentials(path: path), userData: userData) { [weak self] in
             DispatchQueue.main.async {
-                self?.attachedAdapters().forEach { $0.refresh() }
+                self?.refreshAfterSync(closing: store.takeSyncClosedPages())
             }
         }
         return store
+    }
+
+    @MainActor
+    func refreshAfterSync(closing pages: [String]) {
+        for live in pages {
+            invalidateSnapshot(live)
+            _ = cancelPendingOpen(live)
+        }
+        let closing = Set(pages)
+        attachedAdapters().forEach { $0.refreshAfterSync(closing: closing) }
     }
 
     public func sync(_ cycle: SyncCycle, window: String, completion: @escaping (Result<WorkspaceSnapshot, Error>) -> Void) {

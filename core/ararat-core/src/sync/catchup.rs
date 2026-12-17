@@ -31,6 +31,7 @@ pub struct Staged {
     pub(super) checkpoint: Digest,
     pub(super) checkpoint_cutoff: Vec<Head>,
     pub(super) checkpoint_frontier: Digest,
+    pub(super) directories: BTreeMap<crate::model::ProfileId, String>,
     pub(super) confirmed_recovery: bool,
 }
 
@@ -187,6 +188,7 @@ impl CatchUp<'_> {
             checkpoint,
             checkpoint_cutoff: checkpoint_heads,
             checkpoint_frontier: verified.state().frontier_digest(),
+            directories: BTreeMap::new(),
             confirmed_recovery: recovery.is_some(),
         })
     }

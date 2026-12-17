@@ -292,7 +292,7 @@ struct SyncSettingsPane: View {
 
     private var statusCard: some View {
         card("Connection") {
-            Label(model.status.progress, systemImage: model.status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
+            Label(model.status.connectionStatus, systemImage: model.status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
                 .font(.headline)
             if let last = model.status.lastVerified {
                 Text("Last verified \(last.formatted())").foregroundStyle(.secondary)
@@ -313,6 +313,9 @@ struct SyncSettingsPane: View {
             if let error = model.error ?? model.status.error {
                 Text(Self.statusMessage(error)).foregroundStyle(.red).textSelection(.enabled)
                     .background { SettingsMarker(id: "sync-error", text: Self.statusMessage(error)) }
+            }
+            if model.status.canRetry {
+                Button("Retry") { model.run { $0.retry() } }.disabled(model.busy)
             }
             if let notice = model.status.invitationNotice {
                 Text(notice).foregroundStyle(.red).textSelection(.enabled)

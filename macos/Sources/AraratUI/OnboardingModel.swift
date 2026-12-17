@@ -213,6 +213,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
     ) async -> [OnboardingReportLine]
 
     public private(set) var importChoices = Set(OnboardingImportChoice.allCases)
+    var syncActive = false
     var hasEarlierArcImport = false
     var canChooseImport: Bool { stage == .whatToImport && !checkingExistingSpaces }
     public var canImport: Bool { canChooseImport && !importChoices.isEmpty }
@@ -318,6 +319,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         lines = []
         report = nil
         importChoices = Set(OnboardingImportChoice.allCases)
+        syncActive = false
         hasEarlierArcImport = false
         guard detector.isArcInstalled() else {
             stage = .importUnavailable(Self.arcNotFoundMessage)
@@ -364,7 +366,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
             checked(Result {
                 let files = ArcImportFiles(data: data)
                 let preview = try files.preview()
-                return PreparedArcImport(files: files, preview: preview, existingProfiles: [], snapshot: preview.snapshot)
+                return PreparedArcImport(syncActive: false, files: files, preview: preview, existingProfiles: [], snapshot: preview.snapshot)
             })
         }
     }
@@ -377,6 +379,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
             guard let self, self.stage == .whatToImport, self.importCheckGeneration == generation else { return }
             self.checkingExistingSpaces = false
             if case .success(let prepared) = result {
+                self.syncActive = prepared.syncActive
                 self.hasEarlierArcImport = !prepared.existingProfiles.isEmpty
                 if self.hasEarlierArcImport { self.importChoices.remove(.workspace) }
                 let snapshot = prepared.preview.snapshot
