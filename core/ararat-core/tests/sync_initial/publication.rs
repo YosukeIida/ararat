@@ -117,6 +117,10 @@ fn network(a: &Store) -> Net {
 }
 
 fn arc_into(db: &Store, w: &mut Workspace) {
+    import_sidebar(db, w, true);
+}
+
+fn import_sidebar(db: &Store, w: &mut Workspace, split: bool) {
     let (mut inc, _) = arc_sidebar(
         include_str!("../fixtures/arc-sidebar-synthetic.json"),
         None,
@@ -126,6 +130,12 @@ fn arc_into(db: &Store, w: &mut Workspace) {
         None,
     )
     .unwrap();
+    if !split {
+        inc.items.remove("split-1");
+        for id in ["tab-a", "tab-b"] {
+            inc.items.get_mut(id).unwrap().membership.parent = Some("pin-work".into());
+        }
+    }
     let ops = w
         .register_profile_bindings(
             inc.profile_directories()
@@ -284,15 +294,41 @@ fn answer_after_first_append_uses_saved_ids() {
 }
 
 fn reapprove(partial: bool) {
-    let (net, a, mut wa, b, wb, backup) = two(arc_into, |d, w| {
+    let (net, a, wa, b, wb, backup) = two(arc_into, |d, w| {
         arc_into(d, w);
         d.write_confirmed(w.archive_item("tab-spec").unwrap())
             .unwrap();
         let o = w.rename_space("space-work", "Studio").unwrap();
         d.write_confirmed(o).unwrap();
     });
+    let installed = approve_again(&net, &a, wa, b, &wb, backup, partial);
+    for w in [installed, drain(&net, &a, false).unwrap()] {
+        assert!(w.spaces.iter().any(|s| s.title == "Studio"));
+        let copies = w.items.values().filter(|i| {
+            matches!(&i.kind,
+            ararat_core::model::ItemKind::Tab { url, .. } if url == "https://docs.example.com/spec")
+        });
+        assert_eq!(copies.count(), 2);
+        if partial {
+            assert!(w.spaces.iter().any(|s| s.title == "Home"));
+        } else {
+            assert!(w.items.values().any(|i| matches!(&i.kind,
+                ararat_core::model::ItemKind::Tab { url, .. } if url == "https://example.test/meanwhile")));
+        }
+    }
+}
+
+fn approve_again(
+    net: &Net,
+    a: &Store,
+    mut wa: Workspace,
+    b: Store,
+    wb: &Workspace,
+    backup: std::path::PathBuf,
+    partial: bool,
+) -> Workspace {
     let mut choices = Choices {
-        profiles: pairs(&wb, &wa),
+        profiles: pairs(wb, &wa),
         ..Default::default()
     };
     let keys = &net.peer;
@@ -348,7 +384,7 @@ fn reapprove(partial: bool) {
         wa.rename_space("space-home", "Changed meanwhile").unwrap()
     };
     a.write_confirmed(o).unwrap();
-    drain(&net, &a, false).unwrap();
+    drain(net, a, false).unwrap();
     drop(b);
     let (b, _) = reopen(&backup.with_extension("joining"));
     let st = || stage(&net.relay, &b, &net.joined, &net.genesis.secrets, keys);
@@ -367,6 +403,11 @@ fn reapprove(partial: bool) {
     assert_eq!(n.ready(), !partial);
     let mut restored: Choices =
         serde_json::from_value(n.review().unwrap()["choices"].clone()).unwrap();
+    if partial {
+        assert_eq!(n.conflicts.len(), 1);
+        assert_eq!(n.conflicts[0].key, Key::v1("space", "space-home"));
+        assert_eq!(n.conflicts[0].field, "title");
+    }
     fill(&mut restored, &n);
     let q = b
         .sync_initial_preview(&net.joined, &st(), &backup, &restored)
@@ -382,7 +423,7 @@ fn reapprove(partial: bool) {
         NOW,
     )
     .unwrap();
-    let installed = loop {
+    loop {
         match b
             .sync_initial_step(
                 net.joined.clone(),
@@ -396,20 +437,6 @@ fn reapprove(partial: bool) {
             PublicationStep::Append(x) => append(&net.relay, &net.joined, keys, &x),
             PublicationStep::Installed(w) => break *w,
             _ => panic!("expected installation"),
-        }
-    };
-    for w in [installed, drain(&net, &a, false).unwrap()] {
-        assert!(w.spaces.iter().any(|s| s.title == "Studio"));
-        let copies = w.items.values().filter(|i| {
-            matches!(&i.kind,
-            ararat_core::model::ItemKind::Tab { url, .. } if url == "https://docs.example.com/spec")
-        });
-        assert_eq!(copies.count(), 2);
-        if partial {
-            assert!(w.spaces.iter().any(|s| s.title == "Home"));
-        } else {
-            assert!(w.items.values().any(|i| matches!(&i.kind,
-                ararat_core::model::ItemKind::Tab { url, .. } if url == "https://example.test/meanwhile")));
         }
     }
 }
@@ -708,7 +735,12 @@ fn kept_copy_edit(edit: &str, restart: bool) {
         )
         .unwrap()
     };
-    append(&net.relay, &net.joined, keys, &take_append(step(&b, &lease)));
+    append(
+        &net.relay,
+        &net.joined,
+        keys,
+        &take_append(step(&b, &lease)),
+    );
     let mut wa = drain(&net, &a, false).unwrap();
     let copy = wa
         .items
@@ -801,6 +833,282 @@ fn kept_copy_edit(edit: &str, restart: bool) {
                 );
             }
             _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn first_sync_after_both_macs_delete_the_same_space() {
+    use ararat_core::model::ItemKind;
+    for (split, nested, changed) in [
+        (false, false, "tab-a"),
+        (false, false, "tab-spec"),
+        (true, false, "tab-spec"),
+        (true, false, "tab-a"),
+        (true, true, "tab-a"),
+    ] {
+        for other in [false, true] {
+            let setup = |db: &Store, w: &mut Workspace| {
+                import_sidebar(db, w, split);
+                if nested {
+                    db.write_confirmed(w.move_item("split-1", "folder-docs", 0, false).unwrap())
+                        .unwrap();
+                }
+                if other {
+                    let ops = w
+                        .create_space_in_profile_ops("Other", "other", "Default")
+                        .unwrap();
+                    for op in &ops {
+                        w.apply(op);
+                    }
+                    db.write_confirmed(ops).unwrap();
+                }
+            };
+            for choice in [Choice::Local, Choice::Remote, Choice::KeepBoth] {
+                let (net, a, mut wa, b, wb, backup) = two(setup, |db, w| {
+                    setup(db, w);
+                    db.write_confirmed(w.set_tab_url(changed, "https://local.test/").unwrap())
+                        .unwrap();
+                    db.write_confirmed(w.delete_space("space-work").unwrap())
+                        .unwrap();
+                });
+                a.write_confirmed(wa.delete_space("space-work").unwrap())
+                    .unwrap();
+                let wa = drain(&net, &a, false).unwrap();
+                assert_ne!(pid(&wa, "Default"), pid(&wb, "Default"));
+                let mut choices = Choices {
+                    profiles: pairs(&wb, &wa),
+                    ..Default::default()
+                };
+                let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+                let preview = b
+                    .sync_initial_preview(&net.joined, &staged, &backup, &choices)
+                    .unwrap();
+                let key = Key::v1("item", changed);
+                let asked: Vec<_> = preview
+                    .conflicts
+                    .iter()
+                    .map(|c| (&c.key, c.field.as_str()))
+                    .collect();
+                assert_eq!(asked, [(&key, "kind.url")], "{split} {other} {choice:?}");
+                choices.values.push(Resolution {
+                    key,
+                    field: "kind.url".into(),
+                    choice,
+                });
+                publish(&net, &b, backup, true, choices, 9)
+                    .unwrap_or_else(|e| panic!("{split} {changed} {other} {choice:?} {e}"));
+                let archive = |w: &Workspace| {
+                    w.archive()
+                        .into_iter()
+                        .map(|i| (i.id.clone(), i.lifecycle_changed_at))
+                        .collect::<Vec<_>>()
+                };
+                let left = drain(&net, &a, false).unwrap();
+                let right = drain(&net, &b, true).unwrap();
+                assert_eq!(archive(&left), archive(&right));
+                let urls = |w: &Workspace| {
+                    let mut urls: Vec<_> = w
+                        .items
+                        .values()
+                        .filter_map(|i| match &i.kind {
+                            ItemKind::Tab { url, .. } if w.is_archived(&i.id) => Some(url.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    urls.sort();
+                    urls
+                };
+                let mut expected = urls(if choice == Choice::Local { &wb } else { &wa });
+                if choice == Choice::KeepBoth {
+                    expected.push("https://local.test/".into());
+                    expected.sort();
+                }
+                assert_eq!(urls(&left), expected);
+                assert_eq!(urls(&right), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn local_split_survives_first_sync_after_both_macs_delete_its_space() {
+    use ararat_core::model::{ItemKind, SplitSide};
+    for again in [false, true] {
+        for parent in ["pin-work", "folder-docs", "outer"] {
+            let setup = |db: &Store, w: &mut Workspace| {
+                import_sidebar(db, w, false);
+                let ops = w
+                    .create_space_in_profile_ops("Other", "other", "Default")
+                    .unwrap();
+                for op in &ops {
+                    w.apply(op);
+                }
+                db.write_confirmed(ops).unwrap();
+            };
+            let (net, a, mut wa, b, wb, backup) = two(setup, |db, w| {
+                setup(db, w);
+                let (ops, change) = w.make_split("tab-a", "tab-b", SplitSide::Right).unwrap();
+                db.write_confirmed(ops).unwrap();
+                let split = change.split;
+                if parent == "outer" {
+                    let mut outer = w.items[&split].clone();
+                    outer.id = parent.into();
+                    if let ItemKind::Split { width_factors, .. } = &mut outer.kind {
+                        width_factors.clear();
+                    }
+                    let mut ops = vec![Op::Put(Record::Item(outer))];
+                    for id in [&*split, "tab-spec"] {
+                        let mut item = w.items[id].clone();
+                        item.membership.parent = Some(parent.into());
+                        ops.push(Op::Put(Record::Item(item)));
+                    }
+                    for op in &ops {
+                        w.apply(op);
+                    }
+                    db.write_confirmed(ops).unwrap();
+                } else if parent == "folder-docs" {
+                    db.write_confirmed(w.move_item(&split, parent, 0, false).unwrap())
+                        .unwrap();
+                }
+                db.write_confirmed(w.delete_space("space-work").unwrap())
+                    .unwrap();
+            });
+            let split = wb.items["tab-a"].membership.parent.clone().unwrap();
+            a.write_confirmed(wa.delete_space("space-work").unwrap())
+                .unwrap();
+            let wa = drain(&net, &a, false).unwrap();
+            let right = if again {
+                approve_again(&net, &a, wa, b, &wb, backup, true)
+            } else {
+                let choices = Choices {
+                    profiles: pairs(&wb, &wa),
+                    ..Default::default()
+                };
+                publish(&net, &b, backup, true, choices, 9).unwrap()
+            };
+            let left = drain(&net, &a, false).unwrap();
+            let archive =
+                |w: &Workspace| w.archive().iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+            assert_eq!(archive(&left), archive(&right));
+            for mut w in [left, right] {
+                assert_eq!(
+                    w.items
+                        .values()
+                        .filter(|i| matches!(i.kind, ItemKind::Split { .. }))
+                        .count(),
+                    if parent == "outer" { 2 } else { 1 }
+                );
+                w.restore_item("owner", if parent == "outer" { parent } else { &split })
+                    .unwrap();
+                assert!(!w.is_archived(&split));
+                let urls: Vec<_> = w
+                    .children(&split)
+                    .into_iter()
+                    .map(|i| match &i.kind {
+                        ItemKind::Tab { url, .. } => url.as_str(),
+                        _ => panic!("expected a tab"),
+                    })
+                    .collect();
+                assert_eq!(
+                    urls,
+                    ["https://b.example.com", "https://a.example.com"],
+                    "{parent}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn archived_rows_moved_on_one_mac_stay_single_after_both_delete_the_space() {
+    use ararat_core::model::{ItemKind, SplitSide};
+    for (row, here, again) in [
+        ("split", false, false),
+        ("split", true, false),
+        ("split", false, true),
+        ("split", true, true),
+        ("tab-spec", false, false),
+        ("tab-spec", true, false),
+        ("tab-spec", false, true),
+        ("tab-spec", true, true),
+    ] {
+        let setup = |db: &Store, w: &mut Workspace| {
+            import_sidebar(db, w, false);
+            let ops = w
+                .create_space_in_profile_ops("Other", "other", "Default")
+                .unwrap();
+            for op in &ops {
+                w.apply(op);
+            }
+            db.write_confirmed(ops).unwrap();
+            db.write_confirmed(w.move_item("tab-spec", "folder-docs", 0, false).unwrap())
+                .unwrap();
+            let mut made = w.clone();
+            let (_, change) = made.make_split("tab-a", "tab-b", SplitSide::Right).unwrap();
+            let mut split = made.items[&change.split].clone();
+            split.id = "split".into();
+            split.membership.parent = Some("folder-docs".into());
+            if let ItemKind::Split { width_factors, .. } = &mut split.kind {
+                width_factors.clear();
+            }
+            let mut ops = vec![Op::Put(Record::Item(split))];
+            for id in ["tab-a", "tab-b"] {
+                let mut item = w.items[id].clone();
+                item.membership.parent = Some("split".into());
+                ops.push(Op::Put(Record::Item(item)));
+            }
+            for op in &ops {
+                w.apply(op);
+            }
+            db.write_confirmed(ops).unwrap();
+        };
+        let remove = |db: &Store, w: &mut Workspace, moved: bool| {
+            if moved {
+                let order = w.items[row].membership.order.clone();
+                db.write_confirmed(w.move_item(row, "pin-work", 0, false).unwrap())
+                    .unwrap();
+                let at = if row == "split" { 0 } else { w.children("folder-docs").len() };
+                db.write_confirmed(w.move_item(row, "folder-docs", at, false).unwrap())
+                    .unwrap();
+                assert_ne!(w.items[row].membership.order, order);
+            }
+            db.write_confirmed(w.delete_space("space-work").unwrap())
+                .unwrap();
+        };
+        let (net, a, mut wa, b, wb, backup) = two(setup, |db, w| {
+            setup(db, w);
+            remove(db, w, here);
+        });
+        remove(&a, &mut wa, !here);
+        let wa = drain(&net, &a, false).unwrap();
+        let right = if again {
+            approve_again(&net, &a, wa.clone(), b, &wb, backup, true)
+        } else {
+            let choices = Choices {
+                profiles: pairs(&wb, &wa),
+                ..Default::default()
+            };
+            publish(&net, &b, backup, true, choices, 9).unwrap()
+        };
+        let left = drain(&net, &a, false).unwrap();
+        for w in [&left, &right] {
+            let splits = w
+                .items
+                .values()
+                .filter(|i| matches!(i.kind, ItemKind::Split { .. }))
+                .count();
+            assert_eq!(splits, 1, "{row} {here} {again}");
+            for page in ["https://a.example.com", "https://b.example.com", "https://docs.example.com/spec"] {
+                let copies = w
+                    .items
+                    .values()
+                    .filter(|i| matches!(&i.kind, ItemKind::Tab { url, .. } if url == page))
+                    .count();
+                assert_eq!(copies, 1, "{row} {here} {again} {page}");
+            }
+            assert_eq!(w.items[row].membership.parent, wa.items[row].membership.parent);
+            assert_eq!(w.items[row].membership.order, wa.items[row].membership.order);
         }
     }
 }

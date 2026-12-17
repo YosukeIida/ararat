@@ -1602,27 +1602,14 @@ fn deleting_the_space_of_a_new_split_keeps_both_tabs_and_later_writes() {
             .into_iter()
             .filter(|row| view.archive_visible_in(&row.id, Some(&Profile::Default)))
             .collect();
-        assert_eq!(
-            SidebarTree::new(&view).archived_members(&split).len(),
-            if shared { 2 } else { 0 }
-        );
+        assert_eq!(SidebarTree::new(&view).archived_members(&split).len(), 2);
         assert!(rows.iter().any(|i| i.id == split));
         for id in [&left, &right] {
-            assert_eq!(rows.iter().any(|i| &i.id == id), !shared);
+            assert!(!rows.iter().any(|i| &i.id == id));
         }
         let ops = peer.ws.restore_item("w", &split).unwrap();
         peer.write(ops);
-        assert_eq!(peer.ws.children(&split).len(), if shared { 2 } else { 0 });
-        if !shared {
-            let mut view = peer.ws.clone();
-            view.repair_tree();
-            view.collapse_splits();
-            assert!(!view.items.contains_key(&split));
-            for id in [&left, &right] {
-                let ops = peer.ws.restore_item("w", id).unwrap();
-                peer.write(ops);
-            }
-        }
+        assert_eq!(peer.ws.children(&split).len(), 2);
         world.settle(&mut macs).unwrap();
         for mac in &macs {
             for (id, url) in [(&left, "https://left.test"), (&right, "https://right.test")] {
@@ -1873,7 +1860,11 @@ fn rename_between_recovery_and_restore_only_edits_the_title_once() {
     assert_eq!(last_item_edit(m, &left).fields, ["title"]);
     let ops = m.ws.restore_item("w", &split).unwrap();
     m.write(ops);
-    assert_eq!(last_item_edit(m, &left).fields, ["membership", "state"]);
+    assert!(
+        !last_edits(m)
+            .iter()
+            .any(|edit| edit.key == Key::v1("item", &left))
+    );
     let ops = m.ws.archive_item(&split).unwrap();
     m.write(ops);
     let ops = m.ws.restore_item("w", &split).unwrap();
@@ -2124,6 +2115,197 @@ fn restart_after_retry_preserves_the_peers_url_until_confirmation() {
 }
 
 #[test]
+fn nested_archive_keeps_queued_splits_and_detaches_unqueued_panes() {
+    for outage in [false, true] {
+        for retired in [false, true] {
+            let (mut world, mut macs) = World::new(2);
+            home(&mut world, &mut macs);
+            second_profile(&mut macs[0]);
+            let (a, b) = macs.split_at_mut(1);
+            bind(&mut b[0], &a[0]);
+            world.settle(&mut macs).unwrap();
+            let m = &mut macs[0];
+            if outage {
+                m.reopen(false);
+            }
+            work_space(m);
+            let pinned =
+                m.ws.spaces
+                    .iter()
+                    .find(|s| s.id == "work")
+                    .unwrap()
+                    .pinned
+                    .clone();
+            let ops =
+                m.ws.create_folder("parent", "Parent", &pinned, 0, &[])
+                    .unwrap();
+            m.write(ops);
+            let (left, right, outer) = make_pair(m, SplitSide::Right);
+            let (first, last, inner) = make_pair(m, SplitSide::Left);
+            let mut nested = m.ws.items[&inner].clone();
+            nested.membership.parent = Some(outer.clone());
+            let op = Op::Put(Record::Item(nested));
+            m.ws.apply(&op);
+            let mut ops = vec![op];
+            ops.extend(m.ws.rename_tab(&first, "Custom").unwrap());
+            ops.extend(m.ws.move_item(&outer, "parent", 0, false).unwrap());
+            ops.extend(m.ws.archive_item(&outer).unwrap());
+            m.write(ops);
+            if retired {
+                remove_profile(m);
+            } else {
+                let ops = m.ws.delete_space("work").unwrap();
+                m.write(ops);
+            }
+            m.reopen(true);
+            let original = m.ws.clone();
+            assert_eq!(
+                original.items[&first].membership.parent.as_ref(),
+                Some(&inner)
+            );
+            world.settle(&mut macs).unwrap();
+            let archive = |ws: &Workspace| {
+                ws.archive()
+                    .into_iter()
+                    .map(|i| (i.id.clone(), i.lifecycle_changed_at))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(archive(&macs[0].ws), archive(&macs[1].ws));
+            if !outage {
+                for mac in &macs {
+                    assert!(mac.ws.archive().iter().any(|row| row.id == outer));
+                    for id in [&first, &last, &left, &right, &inner] {
+                        let item = &mac.ws.items[id];
+                        assert!(mac.ws.is_archived(id));
+                        assert_eq!(item.membership.parent, original.items[id].membership.parent);
+                        assert_eq!(item.membership.order, original.items[id].membership.order);
+                        assert_eq!(item.title, original.items[id].title);
+                        assert_eq!(item.kind, original.items[id].kind);
+                    }
+                }
+                continue;
+            }
+            for mac in &macs {
+                for id in [&first, &last, &left, &right] {
+                    let item = &mac.ws.items[id];
+                    assert!(mac.ws.archive().iter().any(|row| &row.id == id));
+                    assert_eq!(item.membership.parent, None);
+                    assert_eq!(item.membership.order, original.items[id].membership.order);
+                    assert_eq!(item.title, original.items[id].title);
+                    assert_eq!(item.kind, original.items[id].kind);
+                    assert_eq!(
+                        item.lifecycle_changed_at,
+                        mac.store().sync_state().unwrap().winners()[&Key::v1("item", id)]
+                            .clock
+                            .millis
+                    );
+                }
+                for split in [&outer, &inner] {
+                    assert!(mac.ws.archive().iter().any(|row| &row.id == split));
+                    assert!(mac.ws.children(split).is_empty());
+                }
+            }
+            if !retired {
+                let ops = macs[0]
+                    .ws
+                    .create_space_in_profile_ops("Return", "return", "Profile 1")
+                    .unwrap();
+                for op in &ops {
+                    macs[0].ws.apply(op);
+                }
+                macs[0].write(ops);
+                world.settle(&mut macs).unwrap();
+            }
+            let mut view = macs[0].ws.clone();
+            view.restore_item_in_profile("w", &outer, retired.then_some("Default"))
+                .unwrap();
+            view.collapse_splits();
+            assert!(!view.items.contains_key(&outer));
+            for id in [&first, &last, &left, &right] {
+                assert!(view.is_archived(id));
+            }
+            for (index, id) in [&first, &right].into_iter().enumerate() {
+                let m = &mut macs[index];
+                let ops =
+                    m.ws.restore_item_in_profile("w", id, retired.then_some("Default"))
+                        .unwrap();
+                m.write(ops);
+                world.settle(&mut macs).unwrap();
+                for mac in &macs {
+                    assert!(!mac.ws.is_archived(id));
+                    assert!(mac.ws.is_archived(&last));
+                    assert!(mac.ws.is_archived(&left));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unbound_peer_keeps_the_owners_archived_split() {
+    let (mut world, mut macs) = World::new(2);
+    home(&mut world, &mut macs);
+    let m = &mut macs[0];
+    second_profile(m);
+    work_space(m);
+    let (left, right, split) = make_pair(m, SplitSide::Right);
+    let ops = m.ws.archive_item(&split).unwrap();
+    m.write(ops);
+    world.settle(&mut macs).unwrap();
+    macs[1].reopen(true);
+    let ops = macs[1].ws.set_theme(Theme::Light);
+    macs[1].write(ops);
+    world.settle(&mut macs).unwrap();
+    for mac in macs {
+        for pane in [&left, &right] {
+            assert_eq!(item_body(&mac, pane)["membership"]["parent"], split);
+        }
+    }
+}
+
+#[test]
+fn a_split_created_inside_a_folder_can_be_sent_after_retirement() {
+    let (mut world, mut macs) = World::new(2);
+    home(&mut world, &mut macs);
+    let m = &mut macs[0];
+    second_profile(m);
+    work_space(m);
+    let pinned =
+        m.ws.spaces
+            .iter()
+            .find(|s| s.id == "work")
+            .unwrap()
+            .pinned
+            .clone();
+    let ops =
+        m.ws.create_folder("parent", "Parent", &pinned, 0, &[])
+            .unwrap();
+    m.write(ops);
+    let mut tabs = Vec::new();
+    for url in ["https://one.test", "https://two.test"] {
+        let mut ops = m.ws.create_tab("w", url).unwrap();
+        let id = m.ws.selected("w").unwrap().to_owned();
+        ops.extend(m.ws.move_item(&id, "parent", 0, false).unwrap());
+        m.write(ops);
+        tabs.push(id);
+    }
+    let (ops, change) =
+        m.ws.make_split(&tabs[0], &tabs[1], SplitSide::Right)
+            .unwrap();
+    m.write(ops);
+    remove_profile(m);
+    m.reopen(true);
+    world.settle(&mut macs).unwrap();
+    assert_archive(&macs, &tabs[0]);
+    for mac in &macs {
+        for id in &tabs {
+            assert!(mac.ws.is_archived(id));
+            assert_eq!(mac.ws.items[id].membership.parent.as_ref(), Some(&change.split));
+        }
+    }
+}
+
+#[test]
 fn moving_between_tied_spaces_converges_on_both_macs() {
     for reverse in [false, true] {
         let (mut world, mut macs) = World::new(2);
@@ -2224,4 +2406,162 @@ fn concurrent_moves_into_reopened_ties_keep_the_winning_position() {
             }
         }
     }
+}
+
+fn archive_content(m: &mut Mac, split: bool) -> String {
+    if split {
+        return make_pair(m, SplitSide::Right).0;
+    }
+    let pinned =
+        m.ws.spaces
+            .iter()
+            .find(|s| s.id == "work")
+            .unwrap()
+            .pinned
+            .clone();
+    let mut ops = m.ws.create_tab("w", "https://folder.test").unwrap();
+    let tab = m.ws.selected("w").unwrap().to_owned();
+    ops.extend(
+        m.ws.create_folder("folder", "Folder", &pinned, 0, std::slice::from_ref(&tab))
+            .unwrap(),
+    );
+    m.write(ops);
+    tab
+}
+
+fn assert_archive(macs: &[Mac], tab: &str) {
+    let archive = |m: &Mac| {
+        m.ws.archive()
+            .into_iter()
+            .map(|i| (i.id.clone(), i.lifecycle_changed_at))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(archive(&macs[0]), archive(&macs[1]));
+    for m in macs {
+        assert!(m.ws.is_archived(tab));
+    }
+}
+
+fn archive_pair(split: bool) -> (World, Vec<Mac>, String) {
+    let (mut world, mut macs) = World::new(2);
+    second_profile(&mut macs[0]);
+    home(&mut world, &mut macs);
+    let (a, b) = macs.split_at_mut(1);
+    bind(&mut b[0], &a[0]);
+    world.settle(&mut macs).unwrap();
+    work_space(&mut macs[0]);
+    let tab = archive_content(&mut macs[0], split);
+    world.settle(&mut macs).unwrap();
+    (world, macs, tab)
+}
+
+fn other_space(m: &mut Mac) {
+    let ops =
+        m.ws.create_space_in_profile_ops("Other", "other", "Profile 7")
+            .unwrap();
+    for op in &ops {
+        m.ws.apply(op);
+    }
+    m.write(ops);
+}
+
+#[test]
+fn concurrent_space_deletions_keep_sending() {
+    for split in [false, true] {
+        for first in [1, 0] {
+            for restart in [false, true] {
+                let (mut world, mut macs, tab) = archive_pair(split);
+                other_space(&mut macs[1]);
+                world.settle(&mut macs).unwrap();
+                for (m, id) in macs.iter_mut().zip(["work", "other"]) {
+                    let ops = m.ws.delete_space(id).unwrap();
+                    m.write(ops);
+                }
+                assert!(world.push(&mut macs[first]).unwrap());
+                if restart {
+                    macs[1 - first].reopen(true);
+                }
+                world.settle(&mut macs).unwrap();
+                assert_archive(&macs, &tab);
+            }
+        }
+    }
+}
+
+#[test]
+fn relaunch_before_receiving_the_other_spaces_deletion_adds_no_edit() {
+    for split in [false, true] {
+        let (mut world, mut macs, tab) = archive_pair(split);
+        let ops = macs[0].ws.delete_space("work").unwrap();
+        macs[0].write(ops);
+        other_space(&mut macs[1]);
+        world.settle(&mut macs).unwrap();
+        let ops = macs[0].ws.delete_space("other").unwrap();
+        macs[0].write(ops);
+        assert!(world.push(&mut macs[0]).unwrap());
+        macs[1].reopen(true);
+        assert_eq!(macs[1].store().sync_pending().unwrap().queued, 0);
+        world.settle(&mut macs).unwrap();
+        assert_archive(&macs, &tab);
+    }
+}
+
+#[test]
+fn rejoining_after_deletion_does_not_question_an_unchanged_tab() {
+    use ararat_core::sync::initial::{self, Choices};
+    let (mut world, mut macs) = World::new(2);
+    let tab = home(&mut world, &mut macs);
+    let ops = macs[0].ws.create_space("w", "Other", "other").unwrap();
+    macs[0].write(ops);
+    let ops = macs[0].ws.delete_space("home").unwrap();
+    macs[0].write(ops);
+    world.settle(&mut macs).unwrap();
+    macs[0].reopen(true);
+    let remote = macs[1].store().sync_state().unwrap();
+    let preview = initial::preview(GROUP, &macs[0].ws, &remote, &Choices::default()).unwrap();
+    assert!(preview.conflicts.is_empty(), "{:?}", preview.conflicts);
+    assert_archive(&macs, &tab);
+}
+
+#[test]
+fn a_new_space_and_restart_leave_archived_items_alone() {
+    for split in [false, true] {
+        let (mut world, mut macs, tab) = archive_pair(split);
+        let ops = macs[0].ws.delete_space("work").unwrap();
+        macs[0].write(ops);
+        world.settle(&mut macs).unwrap();
+        other_space(&mut macs[1]);
+        assert!(
+            last_edits(&macs[1])
+                .iter()
+                .all(|edit| edit.key.kind != "item")
+        );
+        world.settle(&mut macs).unwrap();
+        for m in &mut macs {
+            m.reopen(true);
+            assert_eq!(m.store().sync_pending().unwrap().queued, 0);
+        }
+        assert_archive(&macs, &tab);
+    }
+}
+
+#[test]
+fn moving_a_split_before_deleting_its_destination_updates_its_place() {
+    let (mut world, mut macs, tab) = archive_pair(true);
+    other_space(&mut macs[1]);
+    world.settle(&mut macs).unwrap();
+    let m = &mut macs[0];
+    let split = m.ws.items[&tab].membership.parent.clone().unwrap();
+    let mut ops = m.ws.move_item(&split, "other:pinned", 0, false).unwrap();
+    ops.extend(m.ws.delete_space("other").unwrap());
+    m.write(ops);
+    m.reopen(true);
+    world.settle(&mut macs).unwrap();
+    for m in &macs {
+        assert_eq!(
+            item_body(m, &split)["membership"]["previous_parent"],
+            "other:pinned"
+        );
+    }
+    assert_archive(&macs, &tab);
 }
