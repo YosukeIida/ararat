@@ -1514,6 +1514,31 @@ fn profile_added_after_pairing_appears_with_its_space_and_tabs() {
 }
 
 #[test]
+fn a_second_clear_waits_for_the_first_partial_page() {
+    let (epoch, genesis, _, _) = fixture();
+    let path = temporary("clear-again");
+    let (db, mut ws) = store(&path, &A, &epoch, &genesis, "Default");
+    let mut ops = ws.create_space("owner", "One", "one").unwrap();
+    let mut ids = Vec::new();
+    for n in 0..2 {
+        ops.extend(ws.create_tab("owner", &format!("https://example.test/{n}")).unwrap());
+        let id = ws.selected("owner").unwrap().to_owned();
+        ops.extend(ws.archive_item(&id).unwrap());
+        ids.push(id);
+    }
+    db.write_confirmed(ops).unwrap();
+    while let Some(batch) = db.seal_sync(epoch.clone(), Zeroizing::new(A), NOW).unwrap() {
+        db.receive_sync(epoch.clone(), batch.header.name, batch.raw, NOW).unwrap();
+    }
+    db.confirm_clear(vec![ids[0].clone()]).unwrap().unwrap();
+    assert!(db.confirm_clear(ids.clone()).unwrap().is_none());
+    let first = seal_outbox(&db, &epoch);
+    db.receive_sync(epoch, first.header.name, first.raw, NOW).unwrap();
+    let second = db.sync_advance_clear().unwrap().unwrap();
+    assert!(ids.iter().all(|id| !second.items.contains_key(id)));
+}
+
+#[test]
 fn checkpoint_deletions_survive_restart_and_one_acknowledgement_stops_replay() {
     use ararat_core::model::{Kind, Op, Profile};
     let (epoch, genesis, _, _) = fixture();
