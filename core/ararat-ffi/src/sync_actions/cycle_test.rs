@@ -93,6 +93,7 @@ pub struct Mac {
     pins: Mutex<Option<Vec<u8>>>,
     lose_reply: Mutex<Option<String>>,
     forget: std::sync::atomic::AtomicBool,
+    refusal: Mutex<Option<Value>>,
     quota: std::sync::atomic::AtomicBool,
     roster: Mutex<Option<Vec<u8>>>,
     replay: std::sync::atomic::AtomicBool,
@@ -143,6 +144,13 @@ impl SyncPlatform for Mac {
                 status: 429,
                 retry_after: Some(137),
                 body: vec![],
+            });
+        }
+        if q.method == "PUT" && q.url.contains("/blobs/") && let Some(delay) = self.refusal.lock().unwrap().take() {
+            return Ok(SyncHttpResponse {
+                status: 507,
+                retry_after: None,
+                body: encode(&array([uint(507), delay])),
             });
         }
         if q.method == "PUT" && self.quota.swap(false, SeqCst) {
@@ -675,7 +683,9 @@ fn receive_cost_and_interruption() {
         (elapsed, requests)
     };
     advance(61_000);
-    cycle(&ws, false).unwrap();
+    let first = cycle(&ws, false).unwrap().capacity.unwrap();
+    assert!(first.logs > 0 && first.available > 0);
+    assert!(cycle(&ws, false).unwrap().capacity.is_none());
     let mut tail = peer.state.heads().iter().map(|h| h.dot.seq).sum::<u64>();
     for count in [10, 50, 200, 500] {
         for _ in tail..count {
@@ -911,6 +921,21 @@ fn receive_cost_and_interruption() {
     .unwrap();
     assert!(error.to_string().contains("137 seconds"));
     advance(138_000);
+    ws.rename_space("w".into(), "home".into(), "Capacity".into()).unwrap();
+    ws.store.flush().unwrap();
+    *mac.refusal.lock().unwrap() = Some(uint(300));
+    let tail = cycle(&ws, true).unwrap();
+    assert_eq!(tail.wait, Some(300));
+    assert_eq!(tail.storage_full, None);
+    advance(301_000);
+    *mac.refusal.lock().unwrap() = Some(Value::Null);
+    let stopped = cycle(&ws, true).unwrap();
+    assert_eq!(stopped.storage_full, Some(true));
+    assert!(stopped.daily_limit.is_none());
+    assert_eq!(cycle(&ws, false).unwrap().storage_full, None);
+    assert_eq!(cycle(&ws, true).unwrap().storage_full, Some(false));
+    advance(61_000);
+    let probes = mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/limits")).count();
     mac.quota.store(true, SeqCst);
     ws.rename_space("w".into(), "home".into(), "Quota".into())
         .unwrap();
@@ -924,6 +949,7 @@ fn receive_cost_and_interruption() {
     *mac.before.lock().unwrap() = None;
     assert_eq!(ws.sync_pending().unwrap().sealed, 1);
     let pending = sync();
+    assert_eq!(pending.storage_full, None);
     assert!(pending.wait.is_some_and(|s| s <= 86400 && s > 0));
     assert_eq!(pending.daily_limit.unwrap().reset.unwrap() % 86400, 0);
     ws.rename_space("w".into(), "home".into(), "Waiting".into())
@@ -947,7 +973,7 @@ fn receive_cost_and_interruption() {
             .iter()
             .filter(|r| r.2.ends_with("/limits"))
             .count(),
-        1
+        probes + 1
     );
     assert_eq!(ws.sync_pending().unwrap().queued, 1);
     assert_eq!(ws.sync_pending().unwrap().sealed, 1);
@@ -1144,7 +1170,16 @@ fn lease_blocks_writes_but_not_receive() {
     let lease = peer.client().acquire_initial(peer.epoch.roster_tip(), 0).unwrap();
     ws.rename_space("w".into(), "home".into(), "Local".into()).unwrap();
     ws.store.flush().unwrap();
+    {
+        let mut receive = ws.receive.lock().unwrap();
+        let (mut scope, until) = receive.next_limits.unwrap();
+        scope.1[0] ^= 1;
+        receive.next_limits = Some((scope, until));
+    }
     let blocked = cycle(true).unwrap();
+    assert!(blocked.capacity.is_some());
+    assert_eq!(blocked.storage_full, None);
+    assert!(blocked.daily_limit.is_none());
     assert!(blocked.waiting_for_lease && blocked.heads_changed);
     assert!(matches!(blocked.wait, Some(1..=1800)));
     assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());

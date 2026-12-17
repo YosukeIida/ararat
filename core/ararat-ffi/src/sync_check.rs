@@ -463,6 +463,8 @@ mod tests {
             let mut relay = self.relay.lock().unwrap();
             let body = if request.url.ends_with("/v1/time") {
                 encode(&array([uint(self.seconds), bytes(GENERATION)]))
+            } else if request.url.ends_with("/limits") {
+                encode(&array([0, 0, 0, 0, 0, 0].map(uint)))
             } else if let Some((_, after)) = request.url.split_once("/bootstrap?after=") {
                 let entries = &self.lineage[after.parse::<usize>().unwrap()..];
                 encode(&array([uint(relay.epoch.epoch()), bytes(relay.epoch.roster_tip()), array(entries.iter().map(bytes)), Value::Null, self.proof.clone()]))
