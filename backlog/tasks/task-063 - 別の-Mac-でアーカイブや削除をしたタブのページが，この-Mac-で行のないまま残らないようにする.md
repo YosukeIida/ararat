@@ -4,7 +4,7 @@ title: 別の Mac でアーカイブや削除をしたタブのページが，�
 status: To Do
 assignee: []
 created_date: '2026-12-17T04:08:12Z'
-updated_date: '2026-12-17T07:26:57Z'
+updated_date: '2026-12-17T17:07:18Z'
 labels: []
 dependencies: []
 priority: high
@@ -47,4 +47,22 @@ design の決定: 完全に削除された選択中のタブは，元のペー�
 design の決定（pageleak-design-3.md）: Clear Archive は，確定した時点でも Archive にあるものだけを削除する．このタスクで直す．
 
 要修正 2 件と design の決定を t1t4 が直した（pageleak-1.md の Round 2，snapshot b4c188ce）．試験と 2 回目の審査を待っている．
+
+2 回目の審査で承認された（必須なし）．勧められた小さい修正（読み込み中にキーボードで選んだタブが無視される）は，t1t4 がまとめの branch に入れる．
+
+まとめの branch（syncstack-1.md，snapshot 8c6461f7）に入り，席の全試験が通った（Rust 919，Swift 1,337，サーバー）．TASK-043 と 065 の最新版（b6963285）の上へ載せ替え，タスクごとの差分に分ける作業を t1t4 に渡した（stackmove）．
+
+載せ替えた版も承認された（stackmove-review-1.md）．fix/sync-pages に commit を作り，全試験を実行中．
+
+origin/fix/sync-pages に push した（91d35844）．この木だけの全試験が通った．design の merge と VM の確認を待つ．
+
+VM で必須の不具合（syncpages-design-1.md）: 別の Mac がアーカイブし，続けて完全に削除したタブが，選択の残っていた Mac で作り直されて両方に戻り，選択した行と見えるページも食い違う．design は統合を止めている．直しは fix/sync-receive-pace の上に足し，063・059・066 を 1 回で統合する（pacepush-implementation-1.md）．
+
+直しができた（pacepush-1.md，snapshot edbf20a3）．審査中（pacepush-review-1.md）．席の全試験は core と FFI 926 件，Swift 1,330 件と XCTest 8 件が成功．
+
+直しの審査が承認で終わった（pacepush-review-1.md，d3564251，必須の指摘なし）．fix/sync-receive-pace の上の 2 commit（1c2c365c，76d31339）にした．私の側の全試験を実行中で，通ったら push する．起動時の小さい 2 点は別タスクにした．
+
+fix/sync-receive-pace の 76d31339 を push した（063・059・066 の全部）．core と FFI 927 件，Swift 1,331 件と XCTest 8 件が成功，失敗 0．design の統合と VM の確認を待つ．
+
+VM で合格（design）．develop との統合は手元で済み，HTTP の試験の後に push される．
 <!-- SECTION:NOTES:END -->

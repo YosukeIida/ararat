@@ -4,7 +4,7 @@ title: ページのタイトルが変わり続けていても Enable Sync が成
 status: To Do
 assignee: []
 created_date: '2026-12-17T04:45:16Z'
-updated_date: '2026-12-17T05:36:16Z'
+updated_date: '2026-12-17T17:07:18Z'
 labels: []
 dependencies: []
 priority: high
@@ -31,4 +31,20 @@ ordinal: 72000
 t1t4 が f55abf61 の上で実装を始めた（titlechange-implementation-2-1.md）．
 
 t1t4 が実装した（titlechange-1.md，snapshot c0296738）．試験と審査を待っている．
+
+まとめの branch（syncstack-1.md，snapshot 8c6461f7）に入り，席の全試験が通った（Rust 919，Swift 1,337，サーバー）．TASK-043 と 065 の最新版（b6963285）の上へ載せ替え，タスクごとの差分に分ける作業を t1t4 に渡した（stackmove）．
+
+載せ替えた版が承認された（stackmove-review-1.md）．公開中の題名の変更を 1 件ずつ送る点を，t1t2 が一緒に直す．
+
+審査の指摘を t1t2 が直した（stackmove-2.md，snapshot cc8e780f）．2 回目の審査は TASK-057 の部分 A の次．
+
+2 回目の審査が終わった（stackmove-review-1.md の Round 2）．066 は承認．059 はリースの待ちを最長 60 秒にする 1 行で承認（審査の案のとおり入れた）．fix/sync-receive-pace の 5d6be59f にまとめ，全試験を実行中．通ったら push する．
+
+fix/sync-receive-pace の 5d6be59f を push した．core と FFI 924 件，Swift 1,330 件と XCTest 8 件が成功，失敗 0．design の統合と VM の確認を待つ．
+
+TASK-063 の VM の不具合の直しを待って，3 つを 1 回で統合する．
+
+fix/sync-receive-pace の 76d31339 を push した（063・059・066 の全部）．core と FFI 927 件，Swift 1,331 件と XCTest 8 件が成功，失敗 0．design の統合と VM の確認を待つ．
+
+VM で合格（design）．develop との統合は手元で済み，HTTP の試験の後に push される．
 <!-- SECTION:NOTES:END -->

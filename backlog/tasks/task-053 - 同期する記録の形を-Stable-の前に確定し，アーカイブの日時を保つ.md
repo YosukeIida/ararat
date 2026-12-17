@@ -4,7 +4,7 @@ title: 同期する記録の形を Stable の前に確定し，アーカイブ�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T18:27:14Z'
-updated_date: '2026-12-17T05:42:46Z'
+updated_date: '2026-12-17T17:20:07Z'
 labels: []
 dependencies:
   - TASK-041
@@ -32,6 +32,7 @@ ordinal: 59000
 - [ ] #7 space を失ったアーカイブの分割が，分割のまま同期され，まとめて復元できる．検証が新しく認めるのは，同じプロファイルの，親のないアーカイブ済みの項目で終わる経路だけである
 - [ ] #8 欄を足して同期を忘れると失敗する比較の試験が repo にある
 - [ ] #9 後から欄を足すときは別の種類の記録を使うという規則と，その限界が sync-protocol.md に書かれている
+- [ ] #10 前の版のデータベースは，版 9 への更新と同じトランザクションで同期の設定だけが消え，タブ，アーカイブ，名前などは全部残り，新しくグループを作るか参加できる．Stable の後の更新は同期を消さない
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -60,4 +61,42 @@ design の条件（syncstall-design-7.md）: 編集の時刻は記録に加え�
 データベースの版を変えるなら 9 を使い，Preview を出した後に 8 の意味を変えない（checkpoint-design-3.md）．
 
 design の決定（freeze-design-1.md）: 既知の記録は厳しく検査し，後から足す欄は ext_item_，ext_space_，ext_rule_ のキーにする．未知の欄を保つという前の条件は取り下げ．固定の条件: ext_ を知らない Mac が，そのキーを 1 バイトも変えずに保つこと（編集，移動，アーカイブ，復元，checkpoint，初回同期，復旧，再登録，再起動，大きな変更の分割の後）．エラーに見せず，送受信を止めず，大きさに数え，削除された項目を戻さない．土台は t1t4 がまとめている syncstack．
+
+design の決定（receive-design-9.md）: 形が変わるので，前の版の同期の状態は更新で消す．条件と試験は synckeys-implementation-2-1.md に入れた．
+
+t1t4 が始めた（synckeys，まとめの branch の snapshot 3414b48f の上）．先に鍵を分ける部分 A だけを行い，報告してから部分 B（記録の形，ラベル，前の版の同期の消去）に進む．
+
+部分 B を t1t4 が始めた（synckeys-implementation-2-2.md，b758f952 の上）．
+
+部分 B が終わった（synckeys-1.md の Part B，snapshot 2724604f）．席の全試験が通った．TASK-070〜073 と合わせる作業（finalstack）を t1t4 に渡した．審査は部分 A の次．
+
+design の決定（synckeys-design-2.md）: 検証の規則の変化を了承．約 2,800 件を超える持ち主の変更は，承認の前に知らせる．本番の中継にグループがないことを design が確かめた（2026-12-17，公開の直前にもう一度確かめる）．
+
+審査の必須 2 件を直し，070〜073，057，053，リセット，ラベルを 5d6be59f の上の 18 commit にした（finalstack-1.md，966d875a）．2 回目の審査は finalstack-review-1.md．受信中のロックの時間（2 万件で約 0.65 秒）を前の版と比べている．
+
+積み重ね 966d875a で私の側の全試験が成功: core と FFI 981 件，Swift 1,334 件と XCTest 8 件，失敗 0．063・072・073 の直しを加えた最終版でもう一度実行する．
+
+積み重ね fa919921（76d31339 の上の 22 commit）で私の側の全試験が成功: core と FFI 993 件，Swift 1,335 件と XCTest 8 件，失敗 0．
+
+積み重ねの審査（finalstack-review-1.md）: 記録の形は可．固定の前に決める 2 件: 後の版の新しい command のショートカットで古い Mac の同期が止まる．schema 2 の記録を古い Mac で編集すると，後の編集も保存されない．design の判断を待つ（orch-to-design-final-22.md）．
+
+design の決定（final-design-1.md）: 2 件とも Stable の条件．A: 知らない command のショートカットは形だけを検査し，保って無視する．B: 新しい版の記録への編集は送らずに保留し，手元に保存する．保留の行の形も固定する．更新後の選択の画面は後の版で作る．t1t4 が積み重ねに足す（finalstack-implementation-2-7.md）．
+
+A（知らない command のショートカット）の直しができた（finalstack-1 の 29 と 30）．同じキーが 2 つの command に当たったときは，command 名の ASCII 辞書順で先の方が，どの Mac でも勝つ．古い版では，知らない勝者は表示せず，負けた方に競合を表示する．
+
+design がショートカットの重なりの規則を変えた（final-design-2.md）: オーナーが割り当てたキーは既定より優先する．知らない command は判定に入れず，知っている command を動かす．名前の ASCII 順は，割り当て同士か既定同士だけに使う．
+
+審査で見つけた小さい誤り: 削除と作り直しを 1 回で受け取り，作り直しに利用時刻が無いと，受信した Mac の手元にだけ古い last_selected が残る．共有の記録は同じで，形は変えずに直せる．画面に違いは出ないと審査が判断した．t1t4 が積み重ねに足す（finalstack-implementation-2-9.md）．
+
+B（新しい版の記録への編集は手元に残して送らない）と last_selected の直しができた（finalstack-1 の 33〜36，802bbc9e）．審査は finalstack-review-3.md．
+
+再審査の必須 1 件（finalstack-review-3.md）: 訪問だけの保留があるタブが，ほかの Mac の移動，アーカイブ，削除に追従しない．共有側が変わったら訪問だけの保留を外す形で t1t4 が直す（finalstack-implementation-2-10.md）．
+
+design の決定: オーナーの編集で保留になったタブは，更新するまで手元の値のまま固定し，ほかの Mac の移動，アーカイブ，削除に追従しない．文書に明記し，試験で固定する．
+
+再審査の必須 2: 保留がある Mac は，その記録が無い新しいグループの初回公開に入れない．直し方は design の判断待ち（orch-to-design-held-24.md）．
+
+必須 2 の決定（design）: 案 3．グループに記録も削除の印も無ければ，今の手元の値を公開し，公開の確認の後に保留を終える．判断は検証済みの先頭まで受け取った後．削除の印があれば保留を残し，中のタブは親が消えた規則で公開する．
+
+再審査の必須 2 件の直しができた（finalstack-1 の 37〜40，c69c62ef）．審査は finalstack-review-3.md の 7〜9．
 <!-- SECTION:NOTES:END -->

@@ -1,0 +1,31 @@
+---
+id: TASK-085
+title: ネットワークが戻ったら，同期を数秒で再開する
+status: In Progress
+assignee: []
+created_date: '2026-12-17T16:47:04Z'
+updated_date: '2026-12-17T17:15:58Z'
+labels: []
+dependencies:
+  - TASK-059
+priority: low
+ordinal: 91000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+ネットワークの復帰の通知から約 1 秒後に中継へ届くと，最初の試行が失敗し，次の試行まで約 30 秒待つ（design の VM での TASK-059 の確認，2026-12-18）．WorkspaceSync.networkRestored が失敗の回数（failures）を戻さないので，長い切断の後は最大約 3 分になり得る（コードの読解）．切断中の編集は失われず，アプリを前面に出すと 1〜2 秒で復帰する．直し方（design）: 復帰で failures を 0 に戻し，直後の 10 秒は 2〜3 秒ごとに試す．中継が 429 で求めた待ちと日次枠の待ちは短くしない．Stable の条件ではなく，固定の積み重ねには混ぜない．
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 長い切断の後でも，ネットワークが戻って中継に届くようになってから数秒で同期が再開する
+- [ ] #2 中継が求めた待ちと要求数の上限は，復帰の後も守られる
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+t1t2 が開始（netreturn，802bbc9e の上の別の差分）．
+<!-- SECTION:NOTES:END -->
