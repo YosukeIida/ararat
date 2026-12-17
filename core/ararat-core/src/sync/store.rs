@@ -22,7 +22,9 @@ use super::{
 };
 
 mod initial_publish;
+mod rebase;
 pub use initial_publish::{InitialRole, Publication, PublicationStep};
+use rebase::rebase_intents;
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sync_configuration (
@@ -311,13 +313,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
     let local = storage::load(tx)?;
     let state = load_state(tx)?;
     let mut excluded = initial_publish::local_keys(tx)?;
-    for batch in state.batches.values() {
-        for op in &batch.log.operations {
-            if op.key.schema != 1 {
-                excluded.insert(Key::v1(&op.key.kind, &op.key.id));
-            }
-        }
-    }
+    excluded.extend(state.opaque_keys());
     let mut before = super::initial::remote_records(&state);
     let mut scan = tx.prepare_cached("SELECT intent, status FROM sync_outbox ORDER BY ordinal")?;
     let mut rows = scan.query([])?;
@@ -949,7 +945,7 @@ impl Store {
             }
             let status: Option<String> = tx
                 .query_row(
-                    "SELECT status FROM sync_outbox ORDER BY ordinal LIMIT 1",
+                    "SELECT status FROM sync_outbox ORDER BY status = 'blocked', ordinal LIMIT 1",
                     [],
                     |row| row.get(0),
                 )
@@ -1206,7 +1202,7 @@ impl Store {
             let pins = Pins::check(tx, Some(platform.as_ref()))?;
             let changed = tx.execute(
                 "UPDATE sync_outbox SET status = ?1 WHERE name = ?2 AND
-                 ordinal = (SELECT MIN(ordinal) FROM sync_outbox) AND
+                 ordinal = (SELECT MIN(ordinal) FROM sync_outbox WHERE status <> 'blocked') AND
                  (status = 'uncertain' OR (?1 = 'uncertain' AND status = 'sealed'))
                  AND NOT EXISTS (SELECT 1 FROM sync_configuration WHERE paused IS NOT NULL)
                  AND NOT EXISTS (SELECT 1 FROM sync_fence)",
@@ -1240,7 +1236,7 @@ impl Store {
             }
             let pending = tx
                 .query_row(
-                    "SELECT ordinal, intent, name, blob, status FROM sync_outbox ORDER BY ordinal LIMIT 1",
+                    "SELECT ordinal, intent, name, blob FROM sync_outbox WHERE status <> 'blocked' ORDER BY ordinal LIMIT 1",
                     [],
                     |row| {
                         Ok((
@@ -1248,15 +1244,13 @@ impl Store {
                             row.get::<_, Vec<u8>>(1)?,
                             row.get::<_, Option<Vec<u8>>>(2)?,
                             row.get::<_, Option<Vec<u8>>>(3)?,
-                            row.get::<_, String>(4)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((ordinal, intent, name, blob, status)) = pending else {
+            let Some((ordinal, intent, name, blob)) = pending else {
                 return Ok(None);
             };
-            if status == "blocked" { return Err(invalid("A pending edit or its prerequisite needs resolution")); }
             if let (Some(name), Some(raw)) = (name, blob) {
                 let opened = epoch.open(
                     &raw,
@@ -1650,179 +1644,6 @@ fn restore_selected(
         capture(tx, &ops, platform)?;
     }
     storage::load(tx)
-}
-
-fn rebase_intents(tx: &Transaction<'_>, local: &Workspace, state: &State, now: u64) -> Result<()> {
-    let mut query =
-        tx.prepare_cached("SELECT ordinal, intent, status FROM sync_outbox ORDER BY ordinal")?;
-    let rows: Vec<(i64, Vec<u8>, String)> = query
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<std::result::Result<_, _>>()?;
-    let mut view = state.workspace(local)?;
-    let winning = state.winners();
-    let mut settled: BTreeMap<_, _> = winning
-        .iter()
-        .map(|(key, entry)| (key.clone(), entry.operation.body.clone()))
-        .collect();
-    let mut blocked = false;
-    for (ordinal, raw, status) in rows {
-        let original: Vec<Edit> = serde_json::from_slice(&raw)?;
-        if matches!(status.as_str(), "sealed" | "accepted" | "uncertain") {
-            for edit in original {
-                settled.insert(edit.key, edit.after);
-            }
-            continue;
-        }
-        let batch_keys: BTreeSet<_> = original
-            .iter()
-            .filter(|edit| edit.after.is_some())
-            .map(|edit| edit.key.clone())
-            .collect();
-        let mut new_roots = BTreeSet::new();
-        for edit in &original {
-            if edit.key.kind == "space"
-                && edit.before.is_none()
-                && let Some(raw) = edit.after.as_deref()
-                && let Some(Body::Space(space)) = records::parse(&edit.key, raw)?
-            {
-                new_roots.extend([space.pinned, space.today, space.favorites]);
-            }
-        }
-        let mut edits = Vec::new();
-        let mut ops = Vec::new();
-        for edit in original {
-            if blocked || state.opaque_key(&edit.key) {
-                blocked = true;
-                break;
-            }
-            let current = settled.get(&edit.key).and_then(|raw| raw.as_deref());
-            if current == edit.after.as_deref() && edit.stamp.is_none() {
-                continue;
-            }
-            if records::entity(&edit.key.kind)
-                && (edit.before.is_some() && edit.after.is_some() && current.is_none()
-                    || edit.before.is_none() && edit.after.is_some() && current.is_some())
-            {
-                blocked = true;
-                break;
-            }
-            let after = edit.reapply(current)?;
-            let mut rebased = Edit::between(edit.key, current.map(<[u8]>::to_vec), after)?;
-            rebased.stamp = edit.stamp;
-            repair_rebased_create(&mut rebased, &view, &batch_keys, &new_roots, &settled, now)?;
-            let body = rebased
-                .after
-                .as_deref()
-                .map(|body| records::parse(&rebased.key, body))
-                .transpose()?
-                .flatten();
-            if let Some(body) = body {
-                ops.extend(records::materialize(&view, &rebased.key, body, now)?);
-            } else if rebased.after.is_none() {
-                ops.extend(records::deletion(&view, &rebased.key));
-            }
-            edits.push(rebased);
-        }
-        if blocked {
-            tx.execute(
-                "UPDATE sync_outbox SET status = 'blocked' WHERE ordinal = ?1",
-                [ordinal],
-            )?;
-            continue;
-        }
-        if edits.is_empty() {
-            tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
-            continue;
-        }
-        tx.execute(
-            "UPDATE sync_outbox SET intent = ?1, status = 'queued' WHERE ordinal = ?2",
-            params![serde_json::to_vec(&edits)?, ordinal],
-        )?;
-        for edit in edits {
-            settled.insert(edit.key, edit.after);
-        }
-        for op in &ops {
-            view.apply(op);
-        }
-        storage::write_ops(tx, &ops, false)?;
-    }
-    Ok(())
-}
-
-fn repair_rebased_create(
-    edit: &mut Edit,
-    view: &Workspace,
-    batch: &BTreeSet<Key>,
-    new_roots: &BTreeSet<String>,
-    settled: &BTreeMap<Key, Option<Vec<u8>>>,
-    now: u64,
-) -> Result<()> {
-    let Some(raw) = edit
-        .after
-        .as_deref()
-        .filter(|_| edit.before.is_none() && edit.key.kind == "item")
-    else {
-        return Ok(());
-    };
-    let Some(Body::Item(mut item)) = records::parse(&edit.key, raw)? else {
-        return Ok(());
-    };
-    let Some(parent) = item.membership.parent.as_deref() else {
-        return Ok(());
-    };
-    if batch.contains(&Key::v1("item", parent)) || new_roots.contains(parent) {
-        return Ok(());
-    }
-    if view.retired_profiles.contains(&crate::model::ProfileId(wire::unhex(&item.profile)?)) {
-        let mut root = parent.to_owned();
-        let mut seen = BTreeSet::new();
-        while seen.insert(root.clone()) {
-            let key = Key::v1("item", &root);
-            let Some(Some(raw)) = settled.get(&key) else { break };
-            let Some(Body::Item(ancestor)) = records::parse(&key, raw)? else { break };
-            let Some(next) = ancestor.membership.parent.filter(|_| ancestor.profile == item.profile) else { break };
-            root = next;
-        }
-        for (key, body) in settled {
-            if key.kind == "space" && let Some(raw) = body
-                && let Some(Body::Space(space)) = records::parse(key, raw)?
-                && space.profile == item.profile
-                && [space.today, space.pinned, space.favorites].contains(&root)
-            {
-                return Ok(());
-            }
-        }
-    }
-    let material = records::materialize(view, &edit.key, Body::Item(item.clone()), now)?;
-    let Some(page) = material.iter().find_map(|op| {
-        if let Op::Put(Record::Item(page)) = op {
-            Some(page)
-        } else {
-            None
-        }
-    }) else {
-        return Ok(());
-    };
-    let profile = view.placement_profile(page);
-    if view
-        .destination_space(page, parent, page.profile_id, profile.as_ref(), true)
-        .is_some()
-    {
-        return Ok(());
-    }
-    item.membership.previous_parent = item.membership.parent.take();
-    if let Some(space) = view.fallback_today(
-        page,
-        page.profile_id,
-        profile.as_ref(),
-        item.source_today.as_deref(),
-    ) {
-        item.membership.parent = Some(space.today.clone());
-    } else {
-        item.state = ItemState::Archived;
-    }
-    edit.after = Some(serde_json::to_vec(&item)?);
-    Ok(())
 }
 
 fn install_cut(tx: &Transaction<'_>, staged: &Staged, epoch: &Epoch, device: Device) -> Result<()> {

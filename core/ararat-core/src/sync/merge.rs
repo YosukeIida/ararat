@@ -158,6 +158,15 @@ impl State {
             .collect()
     }
 
+    pub(super) fn opaque_keys(&self) -> BTreeSet<Key> {
+        self.batches
+            .values()
+            .flat_map(|batch| &batch.log.operations)
+            .filter(|op| op.key.schema != 1)
+            .map(|op| Key::v1(&op.key.kind, &op.key.id))
+            .collect()
+    }
+
     pub(super) fn opaque_key(&self, key: &Key) -> bool {
         self.batches
             .values()
@@ -353,35 +362,20 @@ impl State {
         let retired: BTreeSet<_> = winning
             .keys()
             .filter(|key| key.schema == 1 && key.kind == "profile_deletion")
-            .map(|key| key.id.as_str())
+            .map(|key| key.id.clone())
             .collect();
         let mut ops = Vec::new();
         for (key, entry) in &winning {
             if pending.contains(key) || key.schema != 1 {
                 continue;
             }
-            match &entry.operation.body {
-                Some(body) => {
-                    if let Some(record) = records::parse(key, body)? {
-                        let deleted_profile = match &record {
-                            Body::Space(space) => retired.contains(space.profile.as_str()),
-                            Body::ProfileName(_) => retired.contains(key.id.as_str()),
-                            _ => false,
-                        };
-                        if deleted_profile {
-                            ops.extend(records::deletion(local, key));
-                        } else {
-                            ops.extend(records::materialize(
-                                local,
-                                key,
-                                record,
-                                entry.clock.millis,
-                            )?);
-                        }
-                    }
-                }
-                None => ops.extend(records::deletion(local, key)),
-            }
+            ops.extend(records::reflect(
+                local,
+                key,
+                entry.operation.body.as_deref(),
+                &retired,
+                entry.clock.millis,
+            )?);
         }
         Ok(ops)
     }
@@ -544,12 +538,13 @@ fn winner<'a>(key: &Key, entries: &'a [Entry]) -> Option<&'a Entry> {
         })
 }
 
-struct References {
+#[derive(Default)]
+pub(super) struct References {
     spaces: BTreeMap<String, records::SpaceBody>,
-    items: BTreeMap<String, records::ItemBody>,
+    pub(super) items: BTreeMap<String, records::ItemBody>,
     roots: BTreeMap<String, String>,
-    profiles: BTreeSet<String>,
-    retired: BTreeSet<String>,
+    pub(super) profiles: BTreeSet<String>,
+    pub(super) retired: BTreeSet<String>,
 }
 
 pub(super) fn validate_initial(
@@ -586,34 +581,12 @@ pub(super) fn validate_initial(
 
 impl References {
     fn new(resulting: &BTreeMap<&Key, &[u8]>) -> Result<Self> {
-        let mut refs = Self {
-            spaces: BTreeMap::new(),
-            items: BTreeMap::new(),
-            roots: BTreeMap::new(),
-            profiles: BTreeSet::new(),
-            retired: BTreeSet::new(),
-        };
+        let mut refs = Self::default();
         for (key, raw) in resulting {
-            match records::parse(key, raw)? {
-                Some(Body::Space(space)) => {
-                    for root in [&space.pinned, &space.today, &space.favorites] {
-                        if refs.roots.insert(root.clone(), key.id.clone()).is_some() {
-                            return Err(invalid("Two spaces claim the same root"));
-                        }
-                    }
-                    refs.spaces.insert(key.id.clone(), space);
-                }
-                Some(Body::Item(item)) => {
-                    refs.items.insert(key.id.clone(), item);
-                }
-                Some(Body::ProfileName(_)) => {
-                    refs.profiles.insert(key.id.clone());
-                }
-                Some(Body::ProfileDeletion(_)) => {
-                    refs.retired.insert(key.id.clone());
-                }
-                _ => {}
-            }
+            refs.set(key, Some(raw))?;
+        }
+        if refs.roots.len() != refs.spaces.len() * 3 {
+            return Err(invalid("Two spaces claim the same root"));
         }
         if refs.roots.keys().any(|root| refs.items.contains_key(root)) {
             return Err(invalid("Item ID collides with a space root"));
@@ -621,7 +594,56 @@ impl References {
         Ok(refs)
     }
 
-    fn target(&self, target: &Target, profile: Option<&str>) -> bool {
+    pub(super) fn set(&mut self, key: &Key, raw: Option<&[u8]>) -> Result<()> {
+        if key.schema != 1 {
+            return Ok(());
+        }
+        match key.kind.as_str() {
+            "space" => {
+                self.spaces.remove(&key.id);
+            }
+            "item" => {
+                self.items.remove(&key.id);
+            }
+            "profile_name" => {
+                self.profiles.remove(&key.id);
+            }
+            _ => {}
+        }
+        match raw
+            .map(|raw| records::parse(key, raw))
+            .transpose()?
+            .flatten()
+        {
+            Some(Body::Space(space)) => {
+                for root in [&space.pinned, &space.today, &space.favorites] {
+                    self.roots.insert(root.clone(), key.id.clone());
+                }
+                self.spaces.insert(key.id.clone(), space);
+            }
+            Some(Body::Item(item)) => {
+                self.items.insert(key.id.clone(), item);
+            }
+            Some(Body::ProfileName(_)) => {
+                self.profiles.insert(key.id.clone());
+            }
+            Some(Body::ProfileDeletion(_)) => {
+                self.retired.insert(key.id.clone());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_parent(&self, id: &str) -> bool {
+        self.items.contains_key(id)
+            || self
+                .roots
+                .get(id)
+                .is_some_and(|space| self.spaces.contains_key(space))
+    }
+
+    pub(super) fn target(&self, target: &Target, profile: Option<&str>) -> bool {
         match target {
             Target::MostRecent => true,
             Target::Space { id } => self
@@ -669,6 +691,37 @@ impl References {
         child == &item.kind && item.state == ItemState::Archived
     }
 
+    pub(super) fn accepts(&self, id: &str, body: &Body, former: Option<&Body>) -> bool {
+        match body {
+            Body::Space(space) => {
+                self.profiles.contains(&space.profile) && !self.retired.contains(&space.profile)
+            }
+            Body::Item(item) => {
+                let former = match former {
+                    Some(Body::Item(former)) => Some(former),
+                    _ => None,
+                };
+                let ownership_changed = former.is_none_or(|before| before.profile != item.profile);
+                let placement_changed =
+                    ownership_changed || former.is_none_or(|before| !item.same_placement(before));
+                (!ownership_changed
+                    || self.profiles.contains(&item.profile)
+                        && !self.retired.contains(&item.profile)
+                    || item.state == ItemState::Archived
+                        && item.membership.parent.is_none()
+                        && self.retired.contains(&item.profile))
+                    && (!placement_changed || self.placement(id, item))
+            }
+            Body::RoutingRule(rule) => {
+                self.profiles.contains(&rule.profile)
+                    && self.target(&rule.destination, Some(&rule.profile))
+            }
+            Body::RoutingDefault(target) => self.target(target, None),
+            Body::LastSelected(_) => self.items.contains_key(id),
+            _ => true,
+        }
+    }
+
     fn validate(
         &self,
         edits: &[Operation],
@@ -677,54 +730,26 @@ impl References {
     ) -> Result<()> {
         for op in edits {
             let Some(raw) = &op.body else { continue };
-            let prior = old
+            let Some(body) = records::parse(&op.key, raw)? else {
+                continue;
+            };
+            let former = old
                 .get(&op.key)
                 .map(|body| records::parse(&op.key, body))
                 .transpose()?
                 .flatten();
-            let ok = match records::parse(&op.key, raw)? {
-                Some(Body::Space(space)) => {
-                    self.profiles.contains(&space.profile) && !self.retired.contains(&space.profile)
+            let clock_ok = match (&body, &former) {
+                (Body::Item(item), Some(Body::Item(before))) if item.same_placement(before) => {
+                    before.membership.hlc == item.membership.hlc
                 }
-                Some(Body::Item(item)) => {
-                    let former = match prior {
-                        Some(Body::Item(former)) => Some(former),
-                        _ => None,
-                    };
-                    let moved = former
-                        .as_ref()
-                        .is_none_or(|before| !item.same_placement(before));
-                    let ownership_changed = former
-                        .as_ref()
-                        .is_none_or(|before| before.profile != item.profile);
-                    let placement_changed = moved || ownership_changed;
-                    let clock_ok = if moved {
-                        item.membership.hlc.millis == clock.millis
-                            && item.membership.hlc.counter == clock.counter
-                            && item.membership.hlc.node == wire::hex(&clock.device)
-                    } else {
-                        former
-                            .as_ref()
-                            .is_some_and(|before| before.membership.hlc == item.membership.hlc)
-                    };
-                    clock_ok
-                        && (!ownership_changed
-                            || self.profiles.contains(&item.profile)
-                                && !self.retired.contains(&item.profile)
-                            || item.state == ItemState::Archived
-                                && item.membership.parent.is_none()
-                                && self.retired.contains(&item.profile))
-                        && (!placement_changed || self.placement(&op.key.id, &item))
+                (Body::Item(item), _) => {
+                    item.membership.hlc.millis == clock.millis
+                        && item.membership.hlc.counter == clock.counter
+                        && item.membership.hlc.node == wire::hex(&clock.device)
                 }
-                Some(Body::RoutingRule(rule)) => {
-                    self.profiles.contains(&rule.profile)
-                        && self.target(&rule.destination, Some(&rule.profile))
-                }
-                Some(Body::RoutingDefault(target)) => self.target(&target, None),
-                Some(Body::LastSelected(_)) => self.items.contains_key(&op.key.id),
                 _ => true,
             };
-            if !ok {
+            if !clock_ok || !self.accepts(&op.key.id, &body, former.as_ref()) {
                 return Err(invalid(
                     "Invalid record reference or membership clock at author's cut",
                 ));

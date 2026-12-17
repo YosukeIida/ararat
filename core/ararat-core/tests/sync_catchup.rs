@@ -1035,7 +1035,7 @@ fn a_selected_page_without_a_space_stays_pending_until_a_compatible_space_arrive
 }
 
 #[test]
-fn an_edit_and_its_dependent_remain_local_after_their_shared_entity_is_deleted() {
+fn edits_of_a_deleted_page_are_complete_and_the_selected_page_is_made_again() {
     let (epoch, genesis, snapshot, _) = fixture();
     let (origin, mut local) = store(&temporary("dependent"), &A, &epoch, &genesis, "Default");
     origin
@@ -1090,12 +1090,17 @@ fn an_edit_and_its_dependent_remain_local_after_their_shared_entity_is_deleted()
         .stage(&epoch, origin.independent_pins().unwrap().unwrap(), false)
         .unwrap();
     let workspace = origin.install_sync(epoch.clone(), staged, NOW + 1).unwrap();
-    assert_eq!(workspace.items[&id].title.as_deref(), Some("Local title"));
-    assert_eq!(
-        origin.writer_state().unwrap(),
-        Some(ararat_core::sync::WriterState::Paused)
+    assert!(!workspace.items.contains_key(&id));
+    let again = &workspace.items[workspace.selected("owner").unwrap()];
+    assert_eq!(again.title.as_deref(), Some("Local title"));
+    let pending = origin.sync_pending().unwrap();
+    assert_eq!((pending.queued, pending.paused), (1, false));
+    assert!(
+        origin
+            .seal_sync(epoch, Zeroizing::new(A), NOW + 1)
+            .unwrap()
+            .is_some()
     );
-    assert!(origin.seal_sync(epoch, Zeroizing::new(A), NOW + 1).is_err());
 }
 
 #[test]
