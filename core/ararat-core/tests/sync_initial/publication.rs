@@ -15,6 +15,7 @@ struct Net {
     joined: Arc<Epoch>,
     genesis: Genesis,
     peer: DeviceKeys,
+    rosters: Vec<Vec<u8>>,
 }
 
 fn publish(
@@ -83,6 +84,11 @@ fn fresh_network() -> Net {
         state: State::default(),
         logs: Vec::new(),
     }));
+    let rosters = vec![genesis.roster.clone()];
+    admit_peer(relay, epoch, genesis, rosters)
+}
+
+fn admit_peer(relay: LocalRelay, epoch: Arc<Epoch>, genesis: Genesis, mut rosters: Vec<Vec<u8>>) -> Net {
     let peer = DeviceKeys::generate().unwrap();
     let target = AdmissionTarget::current(&epoch);
     let proposal = Proposal::add(
@@ -92,9 +98,10 @@ fn fresh_network() -> Net {
         None,
     )
     .unwrap();
+    rosters.push(proposal.roster);
     let joined = Arc::new(
         Epoch::verify_roster(
-            &[genesis.roster.clone(), proposal.roster],
+            &rosters,
             target.group,
             GENERATION,
             target.genesis,
@@ -108,6 +115,7 @@ fn fresh_network() -> Net {
         joined,
         genesis,
         peer,
+        rosters,
     }
 }
 
@@ -2126,4 +2134,148 @@ fn the_other_import_of_the_same_tab_is_compared_normally() {
 #[test]
 fn a_newer_field_in_the_other_import_still_holds_the_tab() {
     renewed_hold("tab-spec", false, Some(2), 2);
+}
+
+#[test]
+fn fresh_imports_share_one_archive_after_deleting_work() {
+    for nested in [false, true] {
+        for again in [false, true] {
+            let setup = |first| {
+                move |db: &Store, w: &mut Workspace| {
+                    db.write_confirmed(w.create_space("owner", "Space", first).unwrap())
+                        .unwrap();
+                    arc_into(db, w);
+                    if nested {
+                        db.write_confirmed(
+                            w.move_item("split-1", "folder-docs", 0, false).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                    db.write_confirmed(w.delete_space("space-work").unwrap()).unwrap();
+                    let item = w.items.get_mut("folder-docs").unwrap();
+                    item.lifecycle_changed_at = if first == "first-b" { NOW } else { NOW - 1000 };
+                    db.write_confirmed(vec![Op::Put(Record::Item(item.clone()))]).unwrap();
+                }
+            };
+            let (net, a, wa, b, wb, backup) = two(setup("first-a"), setup("first-b"));
+            let right = if again {
+                approve_again(&net, &a, wa.clone(), b, &wb, backup, true)
+            } else {
+                let choices = Choices {
+                    profiles: pairs(&wb, &wa),
+                    ..Default::default()
+                };
+                publish(&net, &b, backup, true, choices, 9).unwrap()
+            };
+            let left = drain(&net, &a, false).unwrap();
+            let archived = |w: &Workspace| {
+                w.items
+                    .iter()
+                    .filter(|(id, _)| w.is_archived(id))
+                    .map(|(id, item)| (id.clone(), item.membership.parent.clone()))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            let net = admit_peer(net.relay, net.joined, net.genesis, net.rosters);
+            net.relay.lock().epoch = net.joined.clone();
+            let (c, mut wc) = open("third-mac");
+            setup("first-c")(&c, &mut wc);
+            let backup = temporary("third-backup");
+            c.sync_backup(backup.clone()).unwrap();
+            let choices = Choices {
+                profiles: pairs(&wc, &left),
+                ..Default::default()
+            };
+            let third = publish(&net, &c, backup, true, choices, 11).unwrap();
+            let after = drain(&net, &a, false).unwrap();
+            for w in [&left, &right, &third, &after] {
+                for id in ["folder-docs", "tab-spec", "split-1", "tab-a", "tab-b"] {
+                    assert!(w.is_archived(id));
+                }
+                assert_eq!(w.items["folder-docs"].lifecycle_changed_at, NOW);
+                assert_eq!(archived(w), archived(&wa), "{nested} {again}");
+            }
+        }
+    }
+}
+
+#[test]
+fn fresh_imports_review_archive_edits_after_deleting_work() {
+    use ararat_core::model::ItemKind;
+    let setup = |first| {
+        move |db: &Store, w: &mut Workspace| {
+            db.write_confirmed(w.create_space("owner", "Space", first).unwrap())
+                .unwrap();
+            arc_into(db, w);
+            if first == "first-b" {
+                db.write_confirmed(w.rename_folder("folder-docs", "Local").unwrap())
+                    .unwrap();
+                db.write_confirmed(w.set_tab_url("tab-spec", "https://local.test/").unwrap())
+                    .unwrap();
+            }
+            db.write_confirmed(w.delete_space("space-work").unwrap())
+                .unwrap();
+        }
+    };
+    let (net, a, wa, b, wb, backup) = two(setup("first-a"), setup("first-b"));
+    let mut choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let preview = b
+        .sync_initial_preview(&net.joined, &staged, &backup, &choices)
+        .unwrap();
+    let asked: Vec<_> = preview
+        .conflicts
+        .iter()
+        .map(|c| (c.key.id.as_str(), c.field.as_str()))
+        .collect();
+    assert_eq!(asked, [("folder-docs", "title"), ("tab-spec", "kind.url")]);
+    for c in preview.conflicts {
+        choices.values.push(Resolution {
+            key: c.key,
+            field: c.field,
+            choice: if c.keep_both {
+                Choice::KeepBoth
+            } else {
+                Choice::Local
+            },
+        });
+    }
+    let right = publish(&net, &b, backup, true, choices, 9).unwrap();
+    let left = drain(&net, &a, false).unwrap();
+    for w in [&left, &right] {
+        assert_eq!(w.items["folder-docs"].title.as_deref(), Some("Local"));
+        for page in ["https://docs.example.com/spec", "https://local.test/"] {
+            assert!(w.items.values().any(|i| w.is_archived(&i.id)
+                && matches!(&i.kind, ItemKind::Tab { url, .. } if url == page)));
+        }
+    }
+}
+
+#[test]
+fn archived_tab_in_an_existing_space_still_asks_about_a_move() {
+    let setup = |moved| {
+        move |db: &Store, w: &mut Workspace| {
+            arc_into(db, w);
+            if moved {
+                db.write_confirmed(w.move_item("tab-spec", "pin-work", 0, false).unwrap())
+                    .unwrap();
+            }
+            db.write_confirmed(w.archive_item("tab-spec").unwrap())
+                .unwrap();
+        }
+    };
+    let (net, _a, wa, b, wb, backup) = two(setup(false), setup(true));
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let preview = b
+        .sync_initial_preview(&net.joined, &staged, &backup, &choices)
+        .unwrap();
+    assert_eq!(preview.conflicts.len(), 1);
+    assert_eq!(preview.conflicts[0].key, Key::v1("item", "tab-spec"));
+    assert_eq!(preview.conflicts[0].field, "membership");
 }
