@@ -112,8 +112,148 @@ mod tests {
             *slot = Some(next);
             Ok(())
         }
-        fn clock(&self) -> Option<SyncClockReading> { None }
+        fn clock(&self) -> Option<SyncClockReading> { Some(SyncClockReading { boot: "test".into(), monotonic_millis: 0 }) }
         fn request(&self, _: SyncHttpRequest) -> Result<SyncHttpResponse, CoreError> { Ok(SyncHttpResponse { status: 200, body: self.2.lock().unwrap().pop().unwrap() }) }
+    }
+
+    fn receive_change(name: &str, items: &[&str], edit: impl FnOnce(&mut ararat_core::model::Workspace)) {
+        let path = std::env::temp_dir().join(format!("ararat-receive-{name}-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_pinned_browser(path.to_string_lossy().into(), false, Arc::new(Slot::default())).unwrap();
+        store.import_arc_sidebar("w".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        let mut pages = Vec::new();
+        for &item in items {
+            pages.push(store.live_open("w".into(), item.into(), "https://example.test".into()).unwrap().id);
+        }
+        store.select_item("w".into(), items[0].into()).unwrap();
+        let mut local = store.workspace.lock().unwrap();
+        let mut received = local.clone();
+        edit(&mut received);
+        store.install_received(&mut local, received.clone());
+        assert_eq!(*local, received);
+        drop(local);
+        let mut closed = store.take_sync_closed_pages();
+        closed.sort();
+        pages.sort();
+        assert_eq!(closed, pages);
+        assert!(items.iter().all(|&id| store.live_tab(id.into()).is_none()));
+        assert_ne!(store.snapshot("w".into()).selected_id.as_deref(), Some(items[0]));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn receive_deleted_tab() {
+        receive_change("tab", &["tab-spec"], |w| {
+            w.archive_item("tab-spec").unwrap();
+            w.delete_archive_item("tab-spec").unwrap();
+        });
+    }
+
+    #[test]
+    fn receive_archived_split() {
+        receive_change("split", &["tab-a", "tab-b"], |w| { w.archive_item("split-1").unwrap(); });
+    }
+
+    #[test]
+    fn receive_deleted_folder() {
+        receive_change("folder", &["tab-spec"], |w| { w.delete_folder("folder-docs").unwrap(); });
+    }
+
+    #[test]
+    fn receive_deleted_space() {
+        receive_change("space", &["tab-spec", "tab-a", "tab-b"], |w| { w.delete_space("space-work").unwrap(); });
+    }
+
+    #[test]
+    fn receive_archive_of_last_page_in_two_windows_and_restore() {
+        use crate::{LiveCause, LiveStrip, LiveTab, LiveTransaction};
+        let path = std::env::temp_dir().join(format!("ararat-last-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_pinned_browser(path.to_string_lossy().into(), false, Arc::new(Slot::default())).unwrap();
+        store.create_space("w".into(), "One".into(), "one".into()).unwrap();
+        let id = store.create_tab("w".into(), "https://music.test/".into()).unwrap().selected_id.unwrap();
+        let open = || store.live_open("w".into(), id.clone(), "https://music.test/".into()).unwrap().id;
+        let page = open();
+        let tab = LiveTab {
+            off_the_record: false, profile: crate::Profile::Default, live_id: page.clone(),
+            item: Some(id.clone()), opener: None, navigated: false, url: None, title: None,
+        };
+        assert!(store.live_apply(LiveTransaction {
+            off_the_record: false, epoch: 1, rev: 0, cause: LiveCause::Engine,
+            strips: vec![LiveStrip { window: "w".into(), tabs: vec![tab], active: Some(page.clone()) }],
+        }).unwrap().applied);
+        store.show_space("second".into(), "one".into()).unwrap();
+        store.select_item("second".into(), id.clone()).unwrap();
+        let mut local = store.workspace.lock().unwrap();
+        let mut received = local.clone();
+        received.archive_item(&id).unwrap();
+        received.restore_item("w", &id).unwrap();
+        store.install_received(&mut local, received.clone());
+        assert!(store.take_sync_closed_pages().is_empty());
+        assert_eq!(store.live_tab(id.clone()), Some(page.clone()));
+        received.archive_item(&id).unwrap();
+        store.install_received(&mut local, received.clone());
+        assert_eq!(store.take_sync_closed_pages(), [page.clone()]);
+        for window in ["w", "second"] {
+            assert!(local.windows.contains_key(window));
+            assert_eq!(local.selected(window), None);
+        }
+        received.restore_item("w", &id).unwrap();
+        store.install_received(&mut local, received);
+        drop(local);
+        assert_ne!(open(), page);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn receive_sync_expiry_only_discards_idle_pages() {
+        use ararat_core::sync::clock::{Reading, Sample};
+        let path = std::env::temp_dir().join(format!("ararat-expiry-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open_sync_pins_fixture(path.to_string_lossy().into(), Arc::new(Slot::default())).unwrap();
+        let sample = |relay_millis| store.store.sync_record_sample(Sample {
+            reading: Reading { boot: "test".into(), monotonic_millis: 0 }, relay_millis,
+        }).unwrap();
+        let start = 60_000_000;
+        sample(start);
+        store.create_space("w".into(), "One".into(), "one".into()).unwrap();
+        let tab = || {
+            let id = store.create_tab("w".into(), "https://example.test/".into()).unwrap().selected_id.unwrap();
+            let page = store.live_open("w".into(), id.clone(), "https://example.test/".into()).unwrap().id;
+            (id, page)
+        };
+        let (a, pa) = tab();
+        let (b, pb) = tab();
+        store.make_split("w".into(), a.clone(), b.clone(), crate::SplitSide::Right).unwrap();
+        let (idle, page) = tab();
+        let (renewed, pr) = tab();
+        let (selected, ps) = tab();
+        store.show_space("second".into(), "one".into()).unwrap();
+        store.select_item("second".into(), a.clone()).unwrap();
+        let limit = start + 12 * 3_600_000;
+        sample(limit);
+        store.store.write_confirmed(vec![Op::Put(Record::LastSelected { item: renewed.clone(), at: limit })]).unwrap();
+        store.live_auto_archive("w".into(), 0).unwrap();
+        assert!(store.take_sync_closed_pages().is_empty());
+        sample(limit + 60_000);
+        let pending = store.store.sync_pending().unwrap();
+        let pins = store.store.independent_pins().unwrap();
+        let before = store.workspace.lock().unwrap().clone();
+        let batch = store.live_auto_archive("w".into(), 0).unwrap().unwrap();
+        assert!(batch.snapshot.archive.iter().any(|entry| entry.id == idle));
+        assert_eq!(store.take_sync_closed_pages(), [page.clone()]);
+        store.live_auto_archive("second".into(), 0).unwrap();
+        assert!(store.take_sync_closed_pages().is_empty());
+        assert_eq!(*store.workspace.lock().unwrap(), before);
+        assert_eq!(store.store.sync_pending().unwrap(), pending);
+        assert_eq!(store.store.independent_pins().unwrap(), pins);
+        for (id, live) in [(a, pa), (b, pb), (selected, ps), (renewed, pr)] {
+            assert_eq!(store.live_tab(id), Some(live));
+        }
+        let restored = store.restore_item("w".into(), idle.clone(), None).unwrap();
+        assert!(!restored.archive.iter().any(|entry| entry.id == idle));
+        assert_ne!(store.live_open("w".into(), idle, "https://example.test/".into()).unwrap().id, page);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -456,6 +596,15 @@ mod tests {
 
     const ARC: &str = include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json");
 
+    fn relay_sample(store: &WorkspaceStore) -> u64 {
+        use ararat_core::sync::clock::{Reading, Sample};
+        let relay_millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        store.store.sync_record_sample(Sample {
+            reading: Reading { boot: "test".into(), monotonic_millis: 0 }, relay_millis,
+        }).unwrap();
+        relay_millis
+    }
+
     fn arc(store: &WorkspaceStore, sidebar: &str) -> crate::ImportResult {
         store.import_arc_sidebar("w".into(), sidebar.into(), None, None, None, None, None).unwrap()
     }
@@ -526,10 +675,10 @@ mod tests {
     fn arc_second_mac_import_before_and_after_receiving_shared_spaces() {
         let (epoch, genesis) = fixture_epoch().unwrap();
         let epoch = Arc::new(epoch);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let path = |label: &str| std::env::temp_dir().join(format!("arc-{label}-{}.sqlite", std::process::id()));
         let first = WorkspaceStore::open_sync_pins_fixture(path("first").display().to_string(), Arc::new(Slot::default())).unwrap();
         arc(&first, ARC);
+        let now = relay_sample(&first);
         let id = first.workspace.lock().unwrap().logical_profile_id("Profile 1").unwrap();
         let sealed = first.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap().unwrap();
         for label in ["before", "after"] {
@@ -594,7 +743,7 @@ mod tests {
         assert!(arc(&store, &same.replace("Docs", "Manual")).workspace_refusal.is_none());
         let moved = folder_sidebar(3000, true).replace("Mail", "Inbox");
         let epoch = Arc::new(fixture_epoch().unwrap().0);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let now = relay_sample(&store);
         while let Some(log) = store.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap() {
             store.store.receive_sync(epoch.clone(), log.header.name, log.raw, now + 1000).unwrap();
         }
@@ -627,7 +776,7 @@ mod tests {
             Op::Put(Record::ProfileBinding { directory: directory.into(), profile_id }),
         ]).collect()).unwrap();
         peer.enable_sync(&epoch, digest(&public_key(&[46; 32])), &genesis).unwrap();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let now = relay_sample(&first);
         for moved in [false, true] {
             if moved { assert!(arc(&first, &folder_sidebar(20, true)).workspace_refusal.is_none()); }
             let sealed = first.store.seal_sync(epoch.clone(), zeroize::Zeroizing::new(DEVICE_SEED), now).unwrap().unwrap();
@@ -770,6 +919,148 @@ mod tests {
         assert_eq!(snapshot.suggested_profile.as_deref(), Some("Work"));
         assert_eq!(store.initial_space_profile(), None);
         drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    fn review_store(name: &str) -> (Arc<WorkspaceStore>, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("ararat-review-{name}-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = WorkspaceStore::open_sync_pins_fixture(path.to_string_lossy().into(), Arc::new(Slot::default())).unwrap();
+        review_sample(&store, 60_000_000);
+        store.create_space("w".into(), "One".into(), "one".into()).unwrap();
+        (store, path)
+    }
+
+    fn review_sample(store: &WorkspaceStore, relay_millis: u64) {
+        use ararat_core::sync::clock::{Reading, Sample};
+        store.store.sync_record_sample(Sample { reading: Reading { boot: "test".into(), monotonic_millis: 0 }, relay_millis }).unwrap();
+    }
+
+    fn review_tab(store: &WorkspaceStore) -> (String, String) {
+        let id = store.create_tab("w".into(), "https://example.test/".into()).unwrap().selected_id.unwrap();
+        let page = store.live_open("w".into(), id.clone(), "https://example.test/".into()).unwrap().id;
+        (id, page)
+    }
+
+    #[test]
+    fn review_clear_archive_between_expiry_and_the_tick() {
+        let (store, path) = review_store("clear");
+        let (idle, page) = review_tab(&store);
+        let (_selected, _) = review_tab(&store);
+        review_sample(&store, 60_000_000 + 12 * 3_600_000 + 60_000);
+        assert!(store.snapshot("w".into()).archive.iter().any(|entry| entry.id == idle));
+        let items = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert!(items.iter().any(|item| item.id == idle));
+        store.confirm_sync_clear_archive("w".into(), items).unwrap();
+        assert!(!store.workspace.lock().unwrap().items.contains_key(&idle));
+        assert_eq!(store.take_sync_closed_pages(), [page]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn review_clear_archive_of_a_row_opened_while_the_sheet_waits() {
+        let (store, path) = review_store("sheet");
+        let (idle, old) = review_tab(&store);
+        review_tab(&store);
+        review_sample(&store, 60_000_000 + 12 * 3_600_000 + 60_000);
+        store.live_auto_archive("w".into(), 0).unwrap();
+        assert_eq!(store.take_sync_closed_pages(), [old]);
+        let items = store.sync_clear_archive_preview("w".into()).unwrap();
+        store.show_space("second".into(), "one".into()).unwrap();
+        store.restore_item("second".into(), idle.clone(), None).unwrap();
+        store.select_item("second".into(), idle.clone()).unwrap();
+        let page = store.live_open("second".into(), idle.clone(), "https://example.test/".into()).unwrap().id;
+        store.confirm_sync_clear_archive("w".into(), items).unwrap();
+        assert!(store.workspace.lock().unwrap().items.contains_key(&idle));
+        assert!(store.take_sync_closed_pages().is_empty());
+        assert_eq!(store.live_tab(idle).unwrap(), page);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn review_orphan_of_a_deleted_space() {
+        let (store, path) = review_store("orphan");
+        let (tab, page) = review_tab(&store);
+        let mut local = store.workspace.lock().unwrap();
+        let mut received = local.clone();
+        received.spaces.clear();
+        received.items.retain(|id, _| *id == tab);
+        for window in received.windows.values_mut() { window.selected = None; }
+        store.install_received(&mut local, received);
+        drop(local);
+        assert_eq!(store.take_sync_closed_pages(), [page]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn clear_skips_renewed_tabs_and_new_arrivals() {
+        let (store, path) = review_store("renewed");
+        let (renewed, page) = review_tab(&store);
+        let (expired, expired_page) = review_tab(&store);
+        review_tab(&store);
+        let now = 60_000_000 + 12 * 3_600_000 + 60_000;
+        review_sample(&store, now);
+        let items = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(items.len(), 2);
+        store.store.write_confirmed(vec![Op::Put(Record::LastSelected { item: renewed.clone(), at: now })]).unwrap();
+        let (added, _) = review_tab(&store);
+        store.archive_item("w".into(), added.clone()).unwrap();
+        let after = store.confirm_sync_clear_archive("w".into(), items).unwrap();
+        assert!(after.archive.iter().any(|row| row.id == added));
+        assert!(!store.workspace.lock().unwrap().items.contains_key(&expired));
+        assert_eq!(store.live_tab(renewed), Some(page));
+        assert_eq!(store.take_sync_closed_pages(), [expired_page]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn clear_without_sync_keeps_a_restored_folder_tab_and_a_detached_split_pane() {
+        let path = std::env::temp_dir().join(format!("ararat-list-{}.sqlite", std::process::id()));
+        let store = WorkspaceStore::open(path.display().to_string()).unwrap();
+        store.import_arc_sidebar("w".into(), include_str!("../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(), None, None, None, None, None).unwrap();
+        for id in ["tab-spec", "split-1"] {
+            store.archive_item("w".into(), id.into()).unwrap();
+        }
+        let items = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(items.len(), 4);
+        store.restore_item("w".into(), "tab-spec".into(), None).unwrap();
+        let page = store.live_open("w".into(), "tab-spec".into(), "https://example.test/".into()).unwrap().id;
+        {
+            let mut local = store.workspace.lock().unwrap();
+            let mut received = local.clone();
+            let tab = received.items.get_mut("tab-a").unwrap();
+            tab.membership.parent = Some("today-work".into());
+            tab.lifecycle = ararat_core::model::Lifecycle::Open;
+            store.store.write_confirmed(vec![Op::Put(Record::Item(tab.clone()))]).unwrap();
+            store.install_received(&mut local, received);
+        }
+        store.archive_little_window("w".into(), "Default".into(), "https://later.test/".into(), "Later".into()).unwrap();
+        let after = store.confirm_sync_clear_archive("w".into(), items).unwrap();
+        assert_eq!(after.archive.len(), 1);
+        assert_eq!(after.archive[0].title, "Later");
+        assert_eq!(store.live_tab("tab-spec".into()), Some(page));
+        assert!(store.take_sync_closed_pages().is_empty());
+        let local = store.workspace.lock().unwrap();
+        assert!(local.items.contains_key("tab-a") && !local.is_archived("tab-a"));
+        assert!(!local.items.contains_key("tab-b") && !local.items.contains_key("split-1"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn restoring_an_expired_tab_renews_even_at_the_cached_millisecond() {
+        let (store, path) = review_store("same-time");
+        let (id, _) = review_tab(&store);
+        review_tab(&store);
+        review_sample(&store, 60_000_000 + 12 * 3_600_000 + 60_000);
+        let listed = store.sync_clear_archive_preview("w".into()).unwrap();
+        assert_eq!(listed.len(), 1);
+        let mut local = store.workspace.lock().unwrap();
+        let cached = local.last_selected[&id];
+        store.store.write_confirmed(local.renew_expired(&id, cached)).unwrap();
+        drop(local);
+        let after = store.confirm_sync_clear_archive("w".into(), listed).unwrap();
+        assert!(after.archive.is_empty());
+        assert!(store.workspace.lock().unwrap().items.contains_key(&id));
         std::fs::remove_file(path).unwrap();
     }
 

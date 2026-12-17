@@ -84,6 +84,7 @@ private final class MatrixFakeHost: NSObject {
     var preparedProfiles: [String] = []
     var deferOpen = false
     var refuseOpen = false
+    var openAttempts = 0
     var detached: MatrixFakeTab?
     var pendingOpens: [String: String] = [:]
     var presentationOverride: [String: Any]?
@@ -125,6 +126,7 @@ private final class MatrixFakeHost: NSObject {
     }
     @objc(openURL:commandId:itemId:profile:external:untrusted:historyStamp:)
     func open(_ url: String, command: String, item: String, profile: String, external: Bool, untrusted: Bool, historyStamp: UInt64) -> Bool {
+        openAttempts += 1
         if refuseOpen { return false }
         if deferOpen {
             pendingOpens[command] = item
@@ -3132,7 +3134,164 @@ func changedProfileClosesSelectedSplitAndPlayingPageInAnotherWindow() async thro
     #expect(playing.didClose && !playing.playing)
     #expect(b.entries.map(\.liveId) == ["other"] && !b.hidden)
     #expect(a.opened.isEmpty && b.opened.isEmpty)
-    first.select(id: "close-split-a", url: "about:blank")
+    let selected = store.snapshot(windowId: "first")
+    let runtime = Runtime(windowID: "first")
+    runtime.adapter = first
+    runtime.host = aHost
+    a.active = "other"
+    runtime.updatePageVisibility(selected)
+    #expect(a.hidden)
     try await matrixWait { a.opened.count == 1 }
+    runtime.updatePageVisibility(selected)
+    #expect(!a.hidden)
     #expect(a.entries.first?.profile == "Profile 1")
+}
+
+private final class ExpiringStore: WorkspaceStore, @unchecked Sendable {
+    override func liveAutoArchive(windowId: String, now: UInt64) throws -> LiveBatch? {
+        LiveBatch(snapshot: snapshot(windowId: windowId), targets: [])
+    }
+
+    override func takeSyncClosedPages() -> [String] { ["music"] }
+}
+
+@Test @MainActor
+func syncExpiryStopsPlaybackInAnotherWindowWithoutAnEngineNotice() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("db").path
+    let session = WorkspaceSession()
+    session.store = ExpiringStore(unsafeFromHandle: try WorkspaceStore.open(path: path).uniffiCloneHandle())
+    let engine = try EngineAdapter(path: path, windowID: "second", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    engine.attach(api)
+    let page = MatrixFakeTab(item: "idle", live: "music", profile: "Default", owner: host)
+    page.playing = true
+    host.entries = [page]
+    let adapter = WorkspaceAdapter(windowID: "first", session: session)
+    let _: WorkspaceSnapshot? = try await withCheckedThrowingContinuation { reply in
+        adapter.autoArchive(now: 0) { reply.resume(with: $0) }
+    }
+    #expect(page.didClose && !page.playing)
+    #expect(host.entries.isEmpty && host.closeRequests == 0)
+}
+@Test @MainActor
+func reviewReplacedSelectedRowLoadsItsPage() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    engine.attach(api)
+    host.fakeWindow.keyForTest = true
+    let store = try #require(session.store)
+    _ = try store.createSpace(windowId: "w", name: "Home", spaceId: "home-review")
+    let replacement = try #require(store.createTab(windowId: "w", url: "https://example.test/").selectedId)
+    let second = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "other", card: NSView(), session: session)
+    defer { second.shutdown() }
+    let (other, otherAPI) = matrixFake()
+    second.attach(otherAPI)
+    try store.showSpace(windowId: "other", spaceId: "home-review")
+    _ = try store.selectItem(windowId: "other", id: replacement)
+    let old = MatrixFakeTab(item: "deleted", live: "old", profile: "Default", owner: host)
+    host.entries = [old, MatrixFakeTab(item: "neighbour", live: "neighbour", profile: "Default", owner: host)]
+    host.active = "deleted"
+    other.entries = [MatrixFakeTab(item: "other", live: "other", profile: "Default", owner: other)]
+    other.active = "other"
+    let front = Runtime(windowID: "w"), back = Runtime(windowID: "other")
+    front.adapter = engine
+    front.host = api
+    back.adapter = second
+    back.host = otherAPI
+    engine.onSnapshot = { front.updatePageVisibility($0) }
+    second.onSnapshot = { back.updatePageVisibility($0) }
+    session.refreshAfterSync(closing: ["old"])
+    try await matrixWait { host.active == replacement && other.hidden }
+    #expect(old.didClose)
+    #expect(host.opened.count == 1 && other.opened.isEmpty)
+    #expect(other.presentation("other")["visible"] as? Bool == false)
+    front.updatePageVisibility(store.snapshot(windowId: "w"))
+    #expect(!host.hidden)
+}
+
+@Test @MainActor
+func failedSyncOpenDoesNotRetryAndClosingWindowDoesNotOpen() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    engine.attach(api)
+    host.fakeWindow.keyForTest = true
+    let store = try #require(session.store)
+    _ = try store.createSpace(windowId: "w", name: "Home", spaceId: "home-refuse")
+    _ = try store.createTab(windowId: "w", url: "https://example.test/")
+    host.closing = true
+    session.refreshAfterSync(closing: ["gone"])
+    host.closing = false
+    #expect(!engine.hasPendingSelectionForCheck)
+    host.refuseOpen = true
+    session.refreshAfterSync(closing: ["gone"])
+    try await matrixWait { host.openAttempts > 0 && !engine.hasPendingSelectionForCheck }
+    session.refreshAfterSync(closing: [])
+    #expect(host.openAttempts == 1)
+    #expect(!engine.hasPendingSelectionForCheck)
+}
+
+enum LoadedTabSelection: CaseIterable { case whileLoading, afterFailure, clickThenPublish }
+
+@Test(arguments: LoadedTabSelection.allCases) @MainActor
+func choosingALoadedTabWhileTheNewRowHasNoPage(_ scene: LoadedTabSelection) async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let session = WorkspaceSession()
+    let engine = try EngineAdapter(path: dir.appendingPathComponent("db").path, windowID: "w", card: NSView(), session: session)
+    defer { engine.shutdown() }
+    let (host, api) = matrixFake()
+    engine.attach(api)
+    host.fakeWindow.keyForTest = true
+    let store = try #require(session.store)
+    _ = try store.createSpace(windowId: "w", name: "Home", spaceId: "home-r2")
+    let loaded = try #require(store.createTab(windowId: "w", url: "https://loaded.test/").selectedId)
+    let runtime = Runtime(windowID: "w")
+    runtime.adapter = engine
+    runtime.host = api
+    engine.onSnapshot = { runtime.updatePageVisibility($0) }
+    host.entries = [MatrixFakeTab(item: loaded, live: "loaded-live", profile: "Default", owner: host)]
+    host.active = nil
+    engine.windowHost(api, didReceiveTransaction: matrixTransaction(host, window: "w", epoch: 1, rev: 0, command: nil))
+    try await matrixWait { session.queue.sync { store.liveTab(item: loaded) == "loaded-live" } }
+    let replacement = try #require(store.createTab(windowId: "w", url: "https://example.test/").selectedId)
+    #expect(store.selectedItem(windowId: "w") == replacement)
+    let old = MatrixFakeTab(item: "deleted", live: "old", profile: "Default", owner: host)
+    host.entries.append(old)
+    host.active = "deleted"
+    host.deferOpen = scene != .afterFailure
+    host.refuseOpen = scene == .afterFailure
+    session.refreshAfterSync(closing: ["old"])
+    host.active = loaded
+    try await matrixWait { host.openAttempts == 1 }
+    if scene == .afterFailure { try await matrixWait { !engine.hasPendingSelectionForCheck } }
+    engine.refresh()
+    if scene != .afterFailure { try await matrixWait { host.hidden } }
+    if scene == .clickThenPublish { host.hidden = false }
+    engine.select(id: loaded, url: "https://loaded.test/")
+    if scene == .clickThenPublish { engine.refresh() }
+    try await matrixWait { !host.activated.isEmpty }
+    var notice = matrixTransaction(host, window: "w", epoch: 1, rev: 1, command: try #require(host.activated.last))
+    if host.hidden {
+        var strip = (notice["strips"] as! [[String: Any]])[0]
+        strip["active"] = NSNull()
+        notice["strips"] = [strip]
+    }
+    engine.windowHost(api, didReceiveTransaction: notice)
+    try await matrixWait { store.selectedItem(windowId: "w") == loaded && !host.hidden }
+    #expect(host.active == loaded)
 }

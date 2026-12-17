@@ -1056,12 +1056,12 @@ fn archive_deletes_that_fail_to_commit_preserve_the_list_and_are_not_retried() {
     let blocker = Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert!(matches!(store.delete_archive_item("test".into(), "tab-a".into()), Err(CoreError::Store { .. })));
-    assert!(matches!(store.clear_archive("test".into()), Err(CoreError::Store { .. })));
+    assert!(matches!(store.confirm_sync_clear_archive("test".into(), store.sync_clear_archive_preview("test".into()).unwrap()), Err(CoreError::Store { .. })));
     assert_eq!(store.snapshot("test".into()), before);
     blocker.execute_batch("ROLLBACK").unwrap();
     store.flush().unwrap();
     assert_eq!(records(&path), records_before);
-    assert!(store.clear_archive("test".into()).unwrap().archive.is_empty());
+    assert!(store.confirm_sync_clear_archive("test".into(), store.sync_clear_archive_preview("test".into()).unwrap()).unwrap().archive.is_empty());
 }
 
 #[test]
@@ -2161,7 +2161,7 @@ fn archive_groups_and_clear_are_profile_scoped_and_persist_in_one_edit() {
     let conn = Connection::open(&path).unwrap();
     let count = || conn.query_row("SELECT count(*) FROM journal", [], |row| row.get::<_, i64>(0)).unwrap();
     let before = count();
-    assert!(store.clear_archive("one".into()).unwrap().archive.is_empty());
+    assert!(store.confirm_sync_clear_archive("one".into(), store.sync_clear_archive_preview("one".into()).unwrap()).unwrap().archive.is_empty());
     assert_eq!(count(), before + 3);
     drop(store);
     let store = WorkspaceStore::open(path.display().to_string()).unwrap();

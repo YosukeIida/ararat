@@ -1027,8 +1027,7 @@ fn clearing_an_archived_split_leaves_the_pane_added_on_the_other_mac_usable() {
     frozen.retain(|item| item.id != added);
     let mut frozen: Vec<_> = frozen.iter().map(|item| item.id.clone()).collect();
     frozen.push(split);
-    world.macs[0].store().sync_freeze_clear(frozen).unwrap();
-    let cleared = world.macs[0].store().sync_advance_clear().unwrap().unwrap();
+    let cleared = world.macs[0].store().confirm_clear(frozen).unwrap().unwrap();
     cleared.check_tree().unwrap();
     world.macs[0].workspace = cleared;
     world.settle().unwrap();

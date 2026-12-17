@@ -2126,3 +2126,49 @@ fn archive_split_groups_live_members_and_restores_after_a_partial_refusal() {
         ws.check_tree().unwrap();
     }
 }
+
+#[test]
+fn discarding_two_expired_pages_does_not_archive_the_second_on_the_next_strip() {
+    let mut ws = workspace();
+    let mut live = Live::new();
+    for item in ["a", "b", "pinned"] {
+        let (_, command) = live.open(&mut ws, item, "u").unwrap();
+        live.command_sent(&command);
+    }
+    live.apply(&mut ws, snapshot_tx(vec![strip(&live, &["a", "b", "pinned"], Some("pinned"))]));
+    let first = strip(&live, &["b", "pinned"], Some("pinned"));
+    let last = strip(&live, &["pinned"], Some("pinned"));
+    live.forget_items(&["a".into(), "b".into()].into());
+    for (rev, report) in [(1, first), (2, last)] {
+        let (ops, result) = live.apply(&mut ws, Transaction {
+            off_the_record: false, epoch: 1, rev, cause: Cause::Chrome, strips: vec![report],
+        });
+        assert!(result.applied && result.commands.is_empty());
+        assert!(ops.is_empty(), "{ops:?}");
+    }
+    assert!(!ws.is_archived("b"));
+    assert!(live.live_tab("pinned").is_some());
+}
+
+fn review_open(items: &[&str]) -> (Workspace, Live) {
+    let mut ws = workspace();
+    let mut live = Live::new();
+    for item in items {
+        let (_, command) = live.open(&mut ws, item, "u").unwrap();
+        live.command_sent(&command);
+    }
+    let first = strip(&live, items, None);
+    assert!(live.apply(&mut ws, snapshot_tx(vec![first])).1.applied);
+    (ws, live)
+}
+#[test]
+fn review_page_with_a_close_in_flight_when_the_row_is_discarded() {
+    let (mut ws, mut live) = review_open(&["a", "pinned", "b"]);
+    let full = strip(&live, &["a", "pinned", "b"], None);
+    let (_, command) = live.close(&mut ws, "pinned").unwrap();
+    live.command_sent(&command);
+    assert_eq!(live.pages_for_items(&["pinned".into()].into()).len(), 1);
+    live.forget_items(&["pinned".into()].into());
+    live.apply(&mut ws, Transaction { off_the_record: false, epoch: 1, rev: 1, cause: Cause::Chrome, strips: vec![full] });
+    assert!(live.live_tab("pinned").is_none());
+}
