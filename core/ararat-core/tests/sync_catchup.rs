@@ -495,7 +495,13 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
         .unwrap()
         .query_row("SELECT intent FROM sync_outbox", [], |row| row.get(0))
         .unwrap();
-    let future = seal(&cut, &epoch, &B, vec![added_profile(), deletion], NOW + 300_001);
+    let future = seal(
+        &cut,
+        &epoch,
+        &B,
+        vec![added_profile(), deletion, note(&kept)],
+        NOW + 300_001,
+    );
     apply(&mut cut, &epoch, &future, NOW + 300_001);
     let candidate = [73; 32];
     let floor = Clock {
@@ -599,6 +605,13 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
         ),
         "Shared"
     );
+    assert_eq!(
+        origin.sync_state().unwrap().winners()[&note(&kept).key]
+            .operation
+            .body
+            .as_deref(),
+        Some(NOTE)
+    );
     assert_eq!(installed.spaces.len(), 1);
     assert_eq!(installed.spaces[0].id, "kept");
     assert_eq!(installed.history_purges.len(), 1);
@@ -700,7 +713,13 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
                 .unwrap(),
         )
         .unwrap();
-    let remote = seal(&state, &epoch, &A, vec![added_profile(), deletion], NOW + 1);
+    let remote = seal(
+        &state,
+        &epoch,
+        &A,
+        vec![added_profile(), deletion, note(&kept)],
+        NOW + 1,
+    );
     let mut heads = [end(&remote), end(&final_log)];
     heads.sort_by_key(|head| head.dot.device);
     let relay = Relay::fixture(&next, &heads, &snapshot, &[&final_log, &remote]);
@@ -737,6 +756,13 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
             next.roster_tip(),
         )
         .unwrap();
+    assert_eq!(
+        local.sync_state().unwrap().winners()[&note(&kept).key]
+            .operation
+            .body
+            .as_deref(),
+        Some(NOTE)
+    );
     assert_eq!(installed.spaces.len(), 1);
     assert_eq!(installed.spaces[0].title, "Shared first");
     assert_eq!(installed.history_purges.len(), 1);
@@ -1284,6 +1310,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
                     },
                     state: records::ItemState::Archived,
                     source_today: Some(root.clone()),
+                    archived_at: Some(number / 2),
                 };
                 Operation {
                     key: Key::v1("item", &format!("archived-{number:05}")),
@@ -1308,7 +1335,11 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .unwrap();
     assert_eq!(frozen.len(), 20_000);
     let first_page = origin.confirm_clear(frozen.clone()).unwrap().unwrap();
-    assert_eq!(first_page.archive().len(), 19_936);
+    let remaining = first_page.archive();
+    assert_eq!(remaining.len(), 19_936);
+    assert_eq!(remaining[0].id, "archived-19998");
+    assert_eq!(remaining[1].id, "archived-19999");
+    assert_eq!(remaining.last().unwrap().lifecycle_changed_at, 32);
     assert_eq!(first_page.history_purges.len(), 64);
     drop(origin);
 
@@ -1329,7 +1360,11 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         .install_sync(epoch.clone(), staged, NOW + 18)
         .unwrap();
     let second_page = origin.sync_advance_clear().unwrap().unwrap();
-    assert_eq!(second_page.archive().len(), 19_872);
+    let remaining = second_page.archive();
+    assert_eq!(remaining.len(), 19_872);
+    assert_eq!(remaining[0].id, "archived-19998");
+    assert_eq!(remaining[1].id, "archived-19999");
+    assert_eq!(remaining.last().unwrap().lifecycle_changed_at, 64);
     assert_eq!(second_page.history_purges.len(), 128);
     let state = origin.sync_state().unwrap();
     let mut remaining: Vec<_> = frozen
@@ -1360,6 +1395,7 @@ fn clear_keeps_twenty_thousand_frozen_ids_across_restart_and_checkpoint_replacem
         },
         state: records::ItemState::Archived,
         source_today: Some(root),
+        archived_at: Some(0),
     };
     remaining.push(Operation {
         key: Key::v1("item", "unlisted"),
@@ -1640,4 +1676,36 @@ fn unreadable_deletion_does_not_purge_a_local_tab() {
     let received = db.receive_sync(epoch, log.header.name, log.raw, NOW + 1).unwrap();
     assert!(received.items.contains_key(id));
     assert!(received.history_purges.is_empty());
+}
+
+#[test]
+fn only_the_final_generation_of_a_receipt_can_request_history_removal() {
+    let (epoch, genesis, snapshot, _) = fixture();
+    let (db, mut ws) = store(&temporary("restore-generation"), &A, &epoch, &genesis, "Default");
+    let mut ops = ws.create_space("w", "Home", "home").unwrap();
+    ops.extend(ws.create_tab("w", "https://example.test/").unwrap());
+    let id = ws.selected("w").unwrap().to_owned();
+    ops.extend(ws.create_tab("w", "https://example.test/selected").unwrap());
+    db.write_confirmed(ops).unwrap();
+    let first = seal_outbox(&db, &epoch);
+    db.receive_sync(epoch.clone(), first.header.name, first.raw.clone(), NOW).unwrap();
+    let mut state = db.sync_state().unwrap();
+    let key = Key::v1("item", &id);
+    let mut item: records::ItemBody = serde_json::from_slice(state.winners()[&key].operation.body.as_ref().unwrap()).unwrap();
+    let delete = Operation { key: key.clone(), verb: Verb::Delete, body: None };
+    item.membership.hlc = ararat_core::model::Hlc { millis: NOW + 2, counter: 0, node: hex(&device(&B)) };
+    let restore = Operation { key: key.clone(), verb: Verb::Restore, body: Some(serde_json::to_vec(&item).unwrap()) };
+    let mut logs = vec![first];
+    for (n, ops) in [vec![note(&id), delete.clone()], vec![restore], vec![delete]].into_iter().enumerate() {
+        let now = NOW + n as u64 + 1;
+        let log = seal(&state, &epoch, &B, ops, now);
+        apply(&mut state, &epoch, &log, now);
+        logs.push(log);
+        if n == 0 { continue; }
+        let relay = Relay::fixture(&epoch, &state.heads(), &snapshot, &logs.iter().collect::<Vec<_>>());
+        let staged = relay.stage(&epoch, db.independent_pins().unwrap().unwrap(), false).unwrap();
+        let installed = db.install_sync(epoch.clone(), staged, now).unwrap();
+        assert_eq!(installed.items.contains_key(&id), n == 1);
+        assert_eq!(installed.history_purges.values().filter(|(_, tab, _)| tab == &id).count(), n - 1);
+    }
 }

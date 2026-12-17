@@ -338,7 +338,12 @@ fn profile_deletion_preserves_other_profiles_archived_under_a_reassigned_space()
         let mut item = ws.items["tab-spec"].clone();
         item.id = id.into();
         item.lifecycle = Lifecycle::Archived;
-        item.archive = Some(ArchiveInfo { local_changed_at: None, profile: CoreProfile::from_directory(directory), source: "tabs".into(), group: None, source_today: None });
+        item.archive = Some(ArchiveInfo {
+            profile: CoreProfile::from_directory(directory),
+            source: "tabs".into(),
+            group: None,
+            source_today: None,
+        });
         ws.items.insert(item.id.clone(), item);
     }
     disk.write_confirmed(ws.to_ops()).unwrap();

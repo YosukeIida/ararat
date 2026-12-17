@@ -416,7 +416,7 @@ impl Ledger {
                                 usable(parent, found["kind"]["type"] == "tab")
                             })
                     }
-                    "state" | "source_today" => found.get(field) == Some(value) || homeless,
+                    "state" | "source_today" | "archived_at" => found.get(field) == Some(value) || homeless,
                     _ => {
                         found.get(field) == Some(value)
                             || matches!(key.kind.as_str(), "space" | "routing_rule")

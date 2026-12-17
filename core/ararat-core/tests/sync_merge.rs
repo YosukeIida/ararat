@@ -45,6 +45,7 @@ fn item(seed: &[u8; 32], time: u64, parent: &str, kind: ItemBodyKind) -> ItemBod
         },
         state: ItemState::Live,
         source_today: None,
+        archived_at: None,
     }
 }
 
@@ -440,6 +441,7 @@ fn concurrent_root_archive_and_restore_keep_independently_archived_nested_panes(
     let root = item(&A, 11, "place:today", split());
     let mut independent = item(&A, 11, "inner", tab());
     independent.state = ItemState::Archived;
+    independent.archived_at = Some(0);
     independent.source_today = Some("place:today".into());
     let initial = seal(
         &base,
@@ -469,6 +471,7 @@ fn concurrent_root_archive_and_restore_keep_independently_archived_nested_panes(
     apply(&mut base, &epoch, &initial, 100);
     let mut archived = root.clone();
     archived.state = ItemState::Archived;
+    archived.archived_at = Some(0);
     archived.source_today = Some("place:today".into());
     let root_key = Key::v1("item", "outer");
     let left = seal(
@@ -787,6 +790,7 @@ fn changing_the_space_profile_converges_with_old_owner_edits_and_deletions() {
     extra.push(rule("route"));
     let mut archived = item(&A, 20, "place:today", tab());
     archived.state = ItemState::Archived;
+    archived.archived_at = Some(0);
     archived.source_today = Some("place:today".into());
     extra.push(put(Key::v1("item", "archived"), Verb::Create, archived));
     let seed = seal(&base, &epoch, &A, extra, 20);
@@ -1033,7 +1037,7 @@ fn signed_group_matrix() {
         field(
             "item_place",
             id,
-            json!({"profile":moved.profile,"membership":moved.membership,"state":"live","source_today":null}),
+            json!({"profile":moved.profile,"membership":moved.membership,"state":"live","source_today":null,"archived_at":null}),
         )
     };
     let groups = [

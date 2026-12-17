@@ -159,6 +159,26 @@ fn rejects_noncanonical_and_oversized_encodings_before_allocating() {
 }
 
 #[test]
+fn later_fields_count_towards_the_padded_log_limit() {
+    let (epoch, _, _, _) = fixture();
+    let header = seal(&Default::default(), &epoch, &A, Vec::new(), 10).header;
+    let payload = |size| {
+        let mut field = note("tab");
+        field.body.as_mut().unwrap().resize(size, b' ');
+        encode(&Log {
+            base: epoch.base(),
+            dependencies: vec![],
+            clock: Clock { device: device(&A), ..Default::default() },
+            operations: vec![field],
+        }.value())
+    };
+    let overhead = payload(LOG_LIMIT).len() - LOG_LIMIT;
+    let fits = LOG_LIMIT - 4 - overhead;
+    assert!(epoch.seal(header.clone(), &payload(fits), &A).is_ok());
+    assert!(epoch.seal(header, &payload(fits + 1), &A).is_err());
+}
+
+#[test]
 fn signed_genesis_and_ciphertext_are_bound_to_scope() {
     let (epoch, _, mut genesis, mut lineage) = fixture();
     genesis.chunks[0][300] ^= 1;

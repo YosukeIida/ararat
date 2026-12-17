@@ -25,32 +25,32 @@
   {
     "kind": "item",
     "id": "page",
-    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"tab\",\"url\":\"https://example.test/\",\"saved_title\":null},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"live\",\"source_today\":null}",
+    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"tab\",\"url\":\"https://example.test/\",\"saved_title\":null},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"live\",\"source_today\":null,\"archived_at\":null}",
     "fields": {
       "item": "\"tab\"",
       "item_page": "{\"saved_title\":null,\"url\":\"https://example.test/\"}",
-      "item_place": "{\"membership\":{\"hlc\":{\"counter\":0,\"millis\":1000,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"order\":\"V\",\"parent\":\"space:today\",\"previous_parent\":null},\"profile\":\"04040404040404040404040404040404\",\"source_today\":null,\"state\":\"live\"}",
+      "item_place": "{\"archived_at\":null,\"membership\":{\"hlc\":{\"counter\":0,\"millis\":1000,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"order\":\"V\",\"parent\":\"space:today\",\"previous_parent\":null},\"profile\":\"04040404040404040404040404040404\",\"source_today\":null,\"state\":\"live\"}",
       "item_title": "null"
     }
   },
   {
     "kind": "item",
     "id": "split",
-    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"split\",\"orientation\":\"Horizontal\",\"width_factors\":[[\"page\",1.0]]},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"archived\",\"source_today\":\"space:today\"}",
+    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"split\",\"orientation\":\"Horizontal\",\"width_factors\":[[\"page\",1.0]]},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"archived\",\"source_today\":\"space:today\",\"archived_at\":123}",
     "fields": {
       "item": "\"split\"",
       "item_layout": "{\"orientation\":\"Horizontal\",\"width_factors\":[[\"page\",1.0]]}",
-      "item_place": "{\"membership\":{\"hlc\":{\"counter\":0,\"millis\":1000,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"order\":\"V\",\"parent\":\"space:today\",\"previous_parent\":null},\"profile\":\"04040404040404040404040404040404\",\"source_today\":\"space:today\",\"state\":\"archived\"}",
+      "item_place": "{\"archived_at\":123,\"membership\":{\"hlc\":{\"counter\":0,\"millis\":1000,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"order\":\"V\",\"parent\":\"space:today\",\"previous_parent\":null},\"profile\":\"04040404040404040404040404040404\",\"source_today\":\"space:today\",\"state\":\"archived\"}",
       "item_title": "null"
     }
   },
   {
     "kind": "item",
     "id": "folder",
-    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"folder\"},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"live\",\"source_today\":null}",
+    "json": "{\"profile\":\"04040404040404040404040404040404\",\"title\":null,\"kind\":{\"type\":\"folder\"},\"membership\":{\"parent\":\"space:today\",\"order\":\"V\",\"hlc\":{\"millis\":1000,\"counter\":0,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"previous_parent\":null},\"state\":\"live\",\"source_today\":null,\"archived_at\":null}",
     "fields": {
       "item": "\"folder\"",
-      "item_place": "{\"membership\":{\"hlc\":{\"counter\":0,\"millis\":1000,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"order\":\"V\",\"parent\":\"space:today\",\"previous_parent\":null},\"profile\":\"04040404040404040404040404040404\",\"source_today\":null,\"state\":\"live\"}",
+      "item_place": "{\"archived_at\":null,\"membership\":{\"hlc\":{\"counter\":0,\"millis\":1000,\"node\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"order\":\"V\",\"parent\":\"space:today\",\"previous_parent\":null},\"profile\":\"04040404040404040404040404040404\",\"source_today\":null,\"state\":\"live\"}",
       "item_title": "null"
     }
   },

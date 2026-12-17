@@ -1500,6 +1500,84 @@ fn local_writes_during_publication_stay_local_and_survive_install() {
 }
 
 #[test]
+fn initial_join_preserves_a_later_field() {
+    let (net, _, wa, b, wb, backup) = two(
+        |db, w| {
+            let mut ops = w.create_space("w", "Home", "home").unwrap();
+            ops.extend(w.create_tab("w", "https://later.test").unwrap());
+            db.write_confirmed(ops).unwrap();
+        },
+        |_, _| {},
+    );
+    let id = wa
+        .items
+        .values()
+        .find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. }))
+        .unwrap()
+        .id
+        .clone();
+    let note = sync_support::note(&id);
+    let sealed = sync_support::seal_fields(
+        &net.relay.lock().state,
+        &net.joined,
+        &net.genesis.keys.signing,
+        vec![note.clone()],
+        NOW + 1,
+    );
+    append(&net.relay, &net.joined, &net.genesis.keys, &sealed);
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let installed = publish(&net, &b, backup, true, choices, 9).unwrap();
+    assert!(installed.items.contains_key(&id));
+    assert_eq!(b.sync_state().unwrap().winners()[&note.key].operation, note);
+}
+
+#[test]
+fn oversized_profile_change_can_be_replaced_before_approval() {
+    let (net, _, wa, b, _wb, backup) = two(
+        |db, w| {
+            let mut ops = w.create_space("w", "Home", "home").unwrap();
+            ops.extend(w.create_tab("w", "https://example.test/ordinary-address-for-a-page-in-the-workspace").unwrap());
+            let mut item = w.items[w.selected("w").unwrap()].clone();
+            for i in 1..3000 {
+                item.id = format!("{i:032x}");
+                item.membership.order = format!("V{i:08}z");
+                ops.push(Op::Put(Record::Item(item.clone())));
+            }
+            db.write_confirmed(ops).unwrap();
+        },
+        |db, w| db.write_confirmed(w.create_space("w", "Home", "home").unwrap()).unwrap(),
+    );
+    let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let mut choices = Choices {
+        directories: BTreeMap::from([(pid(&wa, "Default"), "Recovered Profile".into())]),
+        ..Default::default()
+    };
+    let preview = |c: &Choices| b.sync_initial_preview(&net.joined, &staged, &backup, c).unwrap();
+    let question = preview(&choices).conflicts.remove(0);
+    assert_eq!(question.field, "profile");
+    choices.values.push(Resolution { key: question.key, field: question.field, choice: Choice::Local });
+    let blocked = preview(&choices);
+    assert!(!blocked.ready());
+    let review = blocked.review().unwrap();
+    assert_eq!(review["oversized"].as_array().unwrap().len(), 1);
+    assert_eq!(review["oversized"][0]["advice"], "This profile change is too large to send. Choose the shared profile to continue.");
+    choices.values[0].choice = Choice::Remote;
+    let shared = preview(&choices);
+    assert!(shared.too_large.is_empty());
+    for question in shared.conflicts {
+        assert_ne!(question.key.kind, "space");
+        choices.values.push(Resolution { key: question.key, field: question.field, choice: Choice::Remote });
+    }
+    assert!(preview(&choices).ready());
+    let installed = publish(&net, &b, backup, true, choices, 9).unwrap();
+    assert_eq!(installed.children("home:today").len(), 3000);
+    assert_eq!(installed.spaces[0].profile.directory(), "Recovered Profile");
+}
+
+#[test]
 fn recreation_during_publication_survives_restart() {
     let (net, a, wa, b, mut wb, backup) = two(arc_into, |db, w| {
         arc_into(db, w);

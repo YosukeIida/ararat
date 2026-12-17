@@ -269,3 +269,13 @@ pub fn apply(state: &mut State, epoch: &Epoch, sealed: &Sealed, now: u64) {
         )
         .unwrap();
 }
+
+pub const NOTE: &[u8] = br#"{ "note" : "later", "order": 1.00 }"#;
+
+pub fn note(id: &str) -> Operation {
+    Operation {
+        key: Key::v1("ext_item_note", id),
+        verb: Verb::Put,
+        body: Some(NOTE.to_vec()),
+    }
+}

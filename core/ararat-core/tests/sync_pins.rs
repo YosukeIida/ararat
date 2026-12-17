@@ -201,6 +201,7 @@ fn derived_archive_respects_the_strict_minute_boundary_and_never_writes() {
     let counts = origin.sync_pending().unwrap();
     let view = origin.sync_archive_view(workspace.clone()).unwrap();
     assert!(view.is_archived(&idle));
+    assert_eq!(view.items[&idle].lifecycle_changed_at, threshold + 60_000);
     assert!(!view.is_archived(&one) && !view.is_archived(&two));
     assert!(!reopen(&path).1.is_archived(&idle));
     assert_eq!(origin.independent_pins().unwrap(), before);
@@ -378,4 +379,25 @@ fn archive_deletions_leave_the_same_history_purges_with_and_without_sync() {
     let expected = run(&off, local);
     assert_eq!(expected.len(), 6);
     assert_eq!(run(&on, ws), expected);
+}
+
+#[test]
+fn restored_history_is_newer_than_the_pending_purge_after_restart() {
+    use ararat_core::model::{Op, Record};
+    let path = temporary("future-purge");
+    let (db, mut ws) = reopen(&path);
+    let mut ops = ws.create_space("w", "Today", "home").unwrap();
+    ops.extend(ws.create_tab("w", "https://example.test/").unwrap());
+    let id = ws.selected("w").unwrap().to_owned();
+    let live = 4_000_000_000_000;
+    ws.items.get_mut(&id).unwrap().lifecycle_changed_at = live;
+    ops.push(Op::Put(Record::Item(ws.items[&id].clone())));
+    ops.extend(ws.archive_item(&id).unwrap());
+    db.write_confirmed(ops).unwrap();
+    drop(db);
+    let (_db, mut ws) = reopen(&path);
+    let purge = ws.history_purges.values().find(|(_, item, _)| item == &id).unwrap().2;
+    assert!(purge > live);
+    ws.restore_item("w", &id).unwrap();
+    assert!(ws.items[&id].lifecycle_changed_at > purge);
 }

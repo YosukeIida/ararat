@@ -1200,3 +1200,121 @@ fn newer_required_field_holds_the_logical_row_across_restart() {
         );
     }
 }
+
+#[test]
+fn later_fields_follow_the_generation_through_a_checkpoint() {
+    let mut world = World::new(3);
+    let id = world.macs[0].open_tab("https://later.test");
+    world.macs[0].open_tab("https://selected.test");
+    world.macs[0].edit(|w| {
+        w.add_rule(rule(
+            w,
+            "r".into(),
+            &Destination::Space(SpaceTarget::MostRecent),
+        ))
+        .unwrap()
+    });
+    world.settle().unwrap();
+    let keys = [
+        Key::v1("ext_item_note", &id),
+        Key {
+            schema: 2,
+            ..Key::v1("ext_space_note", "home")
+        },
+        Key::v1("ext_rule_note", "r"),
+        Key::v1("ext_item_note", "absent"),
+    ];
+    let bytes = br#"{ "note" : "later", "order": 1.00 }"#;
+    world.clock += 1;
+    world.relay.append(sync_support::seal_fields(
+        &world.macs[2].store().sync_state().unwrap(),
+        &world.relay.epoch,
+        &world.macs[2].seed,
+        keys.iter()
+            .map(|key| Operation {
+                key: key.clone(),
+                verb: Verb::Put,
+                body: Some(bytes.to_vec()),
+            })
+            .collect(),
+        world.clock,
+    ));
+    world.macs.pop();
+    world.settle().unwrap();
+    world.macs[0].edit(|w| {
+        let ops = w
+            .create_space_in_profile_ops("Other", "other", SECOND)
+            .unwrap();
+        for op in &ops {
+            w.apply(op);
+        }
+        ops
+    });
+    let transfer = |mac: &mut Mac, profile: &str, root: &str| {
+        mac.edit(|w| {
+            let mut item = w.items[&id].clone();
+            item.profile_id = Some(w.profile_bindings[profile]);
+            item.membership.previous_parent = item.membership.parent.replace(root.into());
+            let op = Op::Put(Record::Item(item));
+            w.apply(&op);
+            vec![op]
+        });
+    };
+    transfer(&mut world.macs[0], SECOND, "other:today");
+    world.settle().unwrap();
+    assert_eq!(
+        world.macs[1].workspace.items[&id].profile_id,
+        Some(SECOND_ID)
+    );
+    assert_eq!(world.macs[1].shared()[&keys[0]], bytes);
+    transfer(&mut world.macs[0], "Default", "home:today");
+    world.settle().unwrap();
+    let original = world.macs[0].workspace.items[&id].clone();
+    for step in 0..5 {
+        world.macs[0].edit(|w| {
+            match step {
+                0 => w.rename_tab(&id, "after"),
+                1 => w.move_item(&id, "home:pinned", 0, false),
+                2 | 4 => w.archive_item(&id),
+                _ => w.restore_item("w", &id),
+            }
+            .unwrap()
+        });
+        world.settle().unwrap();
+        checkpoint(&mut world);
+        world.reopen(1);
+        world.settle().unwrap();
+        for mac in &world.macs {
+            let shared = mac.shared();
+            for key in &keys[..3] {
+                assert_eq!(shared[key], bytes);
+            }
+            assert!(!shared.contains_key(&keys[3]));
+        }
+    }
+    world.macs[0].edit(|w| w.delete_archive_item(&id).unwrap());
+    world.settle().unwrap();
+    checkpoint(&mut world);
+    for mac in &world.macs {
+        assert!(!mac.shared().contains_key(&keys[0]));
+        assert!(!mac.workspace.items.contains_key(&id));
+    }
+    world.macs[0].edit(|w| {
+        let ops = vec![
+            Op::Put(Record::Item(original)),
+            Op::Put(Record::LastSelected {
+                item: id.clone(),
+                at: START,
+            }),
+        ];
+        for op in &ops {
+            w.apply(op);
+        }
+        ops
+    });
+    world.settle().unwrap();
+    for mac in &world.macs {
+        assert!(mac.workspace.items.contains_key(&id));
+        assert!(!mac.shared().contains_key(&keys[0]));
+    }
+}

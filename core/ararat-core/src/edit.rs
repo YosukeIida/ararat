@@ -2061,3 +2061,29 @@ impl Workspace {
         }
     }
 }
+
+#[test]
+fn timer_archive_uses_the_last_pane_and_the_current_limit() {
+    let mut ws = Workspace::default();
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_tab("w", "https://a.test").unwrap();
+    let a = ws.selected("w").unwrap().to_owned();
+    ws.create_tab("w", "https://b.test").unwrap();
+    let b = ws.selected("w").unwrap().to_owned();
+    let (_, pair) = ws.make_split(&a, &b, crate::model::SplitSide::Right).unwrap();
+    ws.windows.clear();
+    ws.last_selected.clear();
+    ws.last_selected.insert(a, 60_000);
+    ws.last_selected.insert(b, 180_000);
+    ws.last_selected.insert(pair.split.clone(), 120_000);
+    for limit in [crate::model::ArchiveAfter::Hours12, crate::model::ArchiveAfter::Hours24] {
+        ws.archive_after.insert(crate::model::Profile::Default, limit);
+        let expiry = limit.millis() + 240_000;
+        for now in [expiry, expiry + 60_000_000] {
+            let view = ws.derive_sync_archive(now, &Default::default()).unwrap();
+            assert!(view.is_archived(&pair.split));
+            assert_eq!(view.items[&pair.split].lifecycle_changed_at, expiry);
+        }
+    }
+    assert!(!ws.is_archived(&pair.split));
+}

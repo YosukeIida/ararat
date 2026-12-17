@@ -41,6 +41,15 @@ private func archiveEntry(_ id: String, _ title: String, _ url: String, _ time: 
 }
 
 @Test @MainActor
+func archiveBreaksEqualTimesByUTF8Bytes() {
+    _ = NSApplication.shared
+    let library = LibraryView(frame: NSRect(x: 0, y: 0, width: 417, height: 720))
+    let ids = ["z", "e\u{301}"]
+    library.update(archive: ids.map { archiveEntry($0, "Title", "https://example.test", "2026-11-02T00:01:00+09:00") })
+    #expect(library.filteredEntries.map(\.id) == ["e\u{301}", "z"])
+}
+
+@Test @MainActor
 func archiveFiltersTitleAndURLAndGroupsByTheInjectedLocalCalendarAcrossMidnight() throws {
     _ = NSApplication.shared
     var calendar = Calendar(identifier: .gregorian)

@@ -598,7 +598,7 @@ fn placeless(records: &Projection) -> Projection {
     let mut records = records.clone();
     for (_, raw) in records.iter_mut().filter(|(key, _)| key.kind == "item") {
         let mut body: serde_json::Value = serde_json::from_slice(raw).unwrap();
-        for field in ["membership", "state", "source_today"] {
+        for field in ["membership", "state", "source_today", "archived_at"] {
             body[field].take();
         }
         *raw = serde_json::to_vec(&body).unwrap();
