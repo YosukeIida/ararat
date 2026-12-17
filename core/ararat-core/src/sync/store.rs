@@ -985,8 +985,8 @@ impl Store {
                     write(tx, &ops, platform.as_deref())?;
                     return Ok(Some(storage::load(tx)?));
                 }
-                tx.execute("INSERT INTO sync_clear_cursor VALUES (1, 0, 0)", [])?;
-                let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1)")?;
+                tx.execute("INSERT INTO sync_clear_cursor VALUES (1, 0, 0) ON CONFLICT(only_row) DO NOTHING", [])?;
+                let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1) ON CONFLICT(item) DO NOTHING")?;
                 for item in items {
                     insert.execute([item])?;
                 }
@@ -1012,11 +1012,11 @@ impl Store {
                     .is_some_and(|entry| entry.operation.verb == Verb::Delete)
             };
             let mut select = tx.prepare_cached(
-                "SELECT ordinal, item FROM sync_clear WHERE ordinal > ?1 ORDER BY ordinal LIMIT 64",
+                "SELECT ordinal, item FROM sync_clear WHERE ordinal > ?1 AND (?2 <= ?1 OR ordinal <= ?2) ORDER BY ordinal LIMIT 64",
             )?;
             loop {
                 let page: Vec<(i64, String)> = select
-                    .query_map([verified], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .query_map([verified, staged], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<std::result::Result<_, _>>()?;
                 let Some((last, _)) = page.last() else {
                     tx.execute("DELETE FROM sync_clear", [])?;
