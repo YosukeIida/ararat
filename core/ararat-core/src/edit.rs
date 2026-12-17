@@ -783,21 +783,25 @@ impl Workspace {
         let (root, _) = self.list_for(id).ok_or_else(|| EditError("folder has no space".into()))?;
         let source_today = self.spaces.iter().find(|space| space.owns_root(root))
             .ok_or_else(|| EditError("folder has no space".into()))?.today.clone();
-        let descendants: Vec<_> = self.outline_entries(id).into_iter().map(|(_, item, _)| item.id.clone()).collect();
+        let outline = self.outline_entries(root);
+        let start = outline.iter().position(|(_, item, _)| item.id == id).unwrap() + 1;
+        let depth = outline[start - 1].0;
+        let descendants: Vec<_> = outline[start..].iter().take_while(|(d, _, _)| *d > depth)
+            .map(|(_, item, _)| item.id.clone()).collect();
         let folders: HashSet<_> = std::iter::once(id.to_string()).chain(descendants.iter()
             .filter(|id| matches!(self.items[*id].kind, ItemKind::Folder)).cloned()).collect();
         let mut next = self.clone();
         let changed_at = self.lifecycle_time();
         let mut ops = Vec::new();
-        for id in &descendants {
-            if matches!(next.items[id].kind, ItemKind::Tab { .. } | ItemKind::Split { .. })
+        for (offset, id) in descendants.iter().enumerate() {
+            if next.items.get(id).is_some_and(|item| matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))
                 && !next.is_archived(id) {
-                ops.extend(next.finish_item(id, true, changed_at)?);
+                ops.extend(next.finish_listed_item(id, true, changed_at, Some((&outline, start + offset)))?);
             }
         }
         let mut cleanup = Vec::new();
         for id in &descendants {
-            let mut item = next.items[id].clone();
+            let Some(mut item) = next.items.get(id).cloned() else { continue };
             if !folders.contains(id) && item.membership.parent.as_ref().is_some_and(|parent| folders.contains(parent)) {
                 item.membership.previous_parent = item.membership.parent.take();
                 if let Some(info) = &mut item.archive { info.source_today = Some(source_today.clone()); }
@@ -1431,27 +1435,23 @@ impl Workspace {
                 && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))
                 .ok_or_else(|| EditError(format!("item {anchor} is not a row in Today for {space}")))? + 1
         } else { 0 };
-        let mut ids: Vec<Id> = outline.into_iter().skip(start)
-            .filter(|(depth, _, visible)| below.is_none() || (*depth == 0 && *visible))
-            .map(|(_, item, _)| item)
-            .filter(|item| !self.is_archived(&item.id))
-            .filter(|item| !item.membership.parent.as_ref().and_then(|id| self.items.get(id)).is_some_and(|parent| matches!(parent.kind, ItemKind::Split { .. })))
-            .filter(|item| match item.kind {
-                ItemKind::Tab { .. } => true,
-                // A split with no open member is not a row the sidebar shows; leave it be.
-                ItemKind::Split { .. } => self.has_open_tab(&item.id),
-                _ => false,
-            })
-            .map(|item| item.id.clone()).collect();
-        if below.is_some() { ids.reverse(); }
-        if ids.is_empty() { return Ok((Vec::new(), ClearTodayBatch { space: space.into(), items: Vec::new(), changed_at: 0 })); }
+        let mut positions: Vec<_> = (start..outline.len()).filter(|&position| {
+            let (depth, item, visible) = outline[position];
+            (below.is_none() || (depth == 0 && visible)) && !self.is_archived(&item.id)
+                && !item.membership.parent.as_ref().and_then(|id| self.items.get(id)).is_some_and(|parent| matches!(parent.kind, ItemKind::Split { .. }))
+                && match item.kind {
+                    ItemKind::Tab { .. } => true,
+                    ItemKind::Split { .. } => self.has_open_tab(&item.id),
+                    _ => false,
+                }
+        }).collect();
+        if below.is_some() { positions.reverse(); }
+        if positions.is_empty() { return Ok((Vec::new(), ClearTodayBatch { space: space.into(), items: Vec::new(), changed_at: 0 })); }
         let now = self.lifecycle_time();
         let mut next = self.clone();
         let mut ops = Vec::new();
-        // Each row takes the ordinary close rule for its successor. The intermediate
-        // selections are Window and LastSelected puts, which stay on the device.
-        for id in &ids {
-            ops.extend(next.finish_item(id, true, now)?);
+        for position in positions {
+            ops.extend(next.finish_listed_item(&outline[position].1.id, true, now, Some((&outline, position)))?);
         }
         let items = ops.iter().filter_map(|op| match op {
             Op::Put(Record::Item(item)) if item.lifecycle == Lifecycle::Archived && item.lifecycle_changed_at == now => Some(item.clone()),
@@ -1510,6 +1510,11 @@ impl Workspace {
 
     fn finish_item(&mut self, id: &str, archive: bool, changed_at: u64) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
+        self.finish_listed_item(id, archive, changed_at, None)
+    }
+
+    fn finish_listed_item(&mut self, id: &str, archive: bool, changed_at: u64,
+        listed: Option<(&[(usize, &Item, bool)], usize)>) -> Result<Vec<Op>, EditError> {
         let item = self.items.get(id).ok_or_else(|| EditError(format!("unknown item {id}")))?;
         if !matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }) || self.is_archived(id) {
             return Err(EditError(format!("item {id} is not an open tab or split")));
@@ -1522,8 +1527,12 @@ impl Workspace {
         }
         if !today && !archive && item.lifecycle == Lifecycle::Unloaded { return Err(EditError(format!("item {id} is already unloaded"))); }
         let today = today || archive;
-        let outline = self.outline_entries(root);
-        let position = outline.iter().position(|(_, item, _)| item.id == id).unwrap();
+        let rows;
+        let (outline, position) = if let Some(listed) = listed { listed } else {
+            rows = self.outline_entries(root);
+            let position = rows.iter().position(|(_, item, _)| item.id == id).unwrap();
+            (rows.as_slice(), position)
+        };
         let mut changing = HashSet::from([id.to_string()]);
         if matches!(item.kind, ItemKind::Split { .. }) {
             let depth = outline[position].0;
@@ -1543,11 +1552,15 @@ impl Workspace {
                 parent = ancestor.membership.parent.as_ref();
             }
         }
-        let mut ops: Vec<_> = outline.iter().filter(|(_, item, _)| changing.contains(&item.id) && !self.is_archived(&item.id)
+        let affected = if changing.len() == 1 || (today && !self.is_private()) {
+            &outline[position..position + changing.len()]
+        } else { outline };
+        let mut ops: Vec<_> = affected.iter().filter_map(|(_, item, _)| self.items.get(&item.id))
+            .filter(|item| changing.contains(&item.id) && !self.is_archived(&item.id)
             && (item.lifecycle == Lifecycle::Open || (today && item.lifecycle == Lifecycle::Unloaded)))
-            .map(|(_, item, _)| {
+            .map(|item| {
                 if self.is_private() { return Op::Delete(crate::model::Kind::Item, item.id.clone()); }
-                let mut changed = (*item).clone();
+                let mut changed = item.clone();
                 changed.lifecycle = if archive { Lifecycle::Archived } else if today { Lifecycle::Closed } else { Lifecycle::Unloaded };
                 changed.lifecycle_changed_at = changed_at;
                 if today {
@@ -1587,7 +1600,10 @@ impl Workspace {
                 let candidate = |id: &str| {
                     let item = self.items.get(id)?;
                     (matches!(item.kind, ItemKind::Tab { .. }) && eligible(item)
-                        && in_space(id) && self.is_selectable(id)).then(|| item.id.clone())
+                        && in_space(id) && self.ancestors(id).take_while(|row| !matches!(row.kind, ItemKind::Container))
+                            .all(|row| matches!(row.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
+                                && (row.id == id || !self.folder_collapsed.get(&row.id).copied().unwrap_or(false))))
+                        .then(|| item.id.clone())
                 };
                 let successor = split.or_else(|| state.history.iter().find_map(|id| candidate(id)))
                     .or_else(|| outline[position + 1..].iter().chain(outline[..position].iter().rev())
@@ -1830,10 +1846,12 @@ impl Workspace {
         let mut view = self.clone();
         view.repair_tree();
         let protected = view.archive_selection_protection();
-        let mut expired = Vec::new();
+        let mut expired = HashSet::new();
+        let mut outlines = Vec::new();
         for space in &view.spaces {
             let threshold = view.archive_after.get(&space.profile).copied().unwrap_or_default().millis() / 60_000;
-            for (_, item, _) in view.outline_entries(&space.today) {
+            let outline = view.outline_entries(&space.today);
+            for (_, item, _) in &outline {
                 if !matches!(item.kind, ItemKind::Tab { .. }) || view.is_archived(&item.id) ||
                     protected.contains(&item.id) || view.ancestors(&item.id).any(|p| pending.contains(&p.id)) {
                     continue;
@@ -1841,51 +1859,63 @@ impl Workspace {
                 let last = view.ancestors(&item.id).filter_map(|p| view.last_selected.get(&p.id)).max()
                     .copied().unwrap_or(item.lifecycle_changed_at) / 60_000;
                 if (now / 60_000).saturating_sub(last) > threshold {
-                    expired.push(item.id.clone());
+                    expired.insert(item.id.as_str());
                 }
             }
+            outlines.push(outline);
         }
-        view.archive_expired(expired, now)?;
-        Ok(view)
+        if expired.is_empty() { return Ok(view); }
+        view.check_tree().map_err(EditError)?;
+        let mut next = view.clone();
+        next.archive_expired(outlines, expired, now)?;
+        Ok(next)
     }
 
     pub fn auto_archive(&mut self, now: u64) -> Result<Vec<Op>, EditError> {
         self.check_tree().map_err(EditError)?;
         let protected = self.archive_selection_protection();
-        let mut expired = Vec::new();
+        let mut expired = HashSet::new();
+        let mut outlines = Vec::new();
         let mut ops = Vec::new();
         for space in &self.spaces {
             let threshold = self.archive_after.get(&space.profile).copied().unwrap_or_default().millis();
-            for (_, item, _) in self.outline_entries(&space.today) {
+            let outline = self.outline_entries(&space.today);
+            for (_, item, _) in &outline {
                 if matches!(item.kind, ItemKind::Tab { .. }) && matches!(item.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
                 {
                     if self.is_archived(&item.id) { continue; }
                     match self.ancestors(&item.id).filter_map(|item| self.last_selected.get(&item.id)).max() {
                         None => ops.push(Op::Put(Record::LastSelected { item: item.id.clone(), at: now })),
-                        Some(at) if !protected.contains(&item.id) && now.saturating_sub(*at) > threshold => expired.push(item.id.clone()),
+                        Some(at) if !protected.contains(&item.id) && now.saturating_sub(*at) > threshold => { expired.insert(item.id.as_str()); }
                         _ => {},
                     }
                 }
             }
+            outlines.push(outline);
         }
         if ops.is_empty() && expired.is_empty() { return Ok(ops); }
         let mut next = self.clone();
         for op in &ops { next.apply(op); }
-        ops.extend(next.archive_expired(expired, self.lifecycle_time())?);
+        if !expired.is_empty() { ops.extend(next.archive_expired(outlines, expired, self.lifecycle_time())?); }
         *self = next;
         Ok(ops)
     }
 
-    fn archive_expired(&mut self, expired: Vec<Id>, now: u64) -> Result<Vec<Op>, EditError> {
+    fn archive_expired(&mut self, outlines: Vec<Vec<(usize, &Item, bool)>>, expired: HashSet<&str>, now: u64) -> Result<Vec<Op>, EditError> {
         let mut ops = Vec::new();
-        let expired_set: HashSet<_> = expired.iter().cloned().collect();
-        let mut done = HashSet::new();
-        for id in expired {
-            let group = self.outermost_split(&id).filter(|split| self.outline_entries(split).iter()
-                .filter(|(_, item, _)| matches!(item.kind, ItemKind::Tab { .. }) && !self.is_archived(&item.id))
-                .all(|(_, item, _)| expired_set.contains(&item.id)));
-            let target = group.unwrap_or(id);
-            if done.insert(target.clone()) { ops.extend(self.finish_item(&target, true, now)?); }
+        for outline in outlines {
+            let mut skip = 0;
+            for (position, &(depth, item, _)) in outline.iter().enumerate() {
+                if position < skip { continue; }
+                if matches!(item.kind, ItemKind::Split { .. }) && self.outermost_split(&item.id).as_ref() == Some(&item.id) {
+                    let members = outline[position + 1..].iter().take_while(|(d, _, _)| *d > depth);
+                    let mut tabs = members.clone().filter(|(_, child, _)|
+                        matches!(child.kind, ItemKind::Tab { .. }) && !self.is_archived(&child.id)).peekable();
+                    if tabs.peek().is_none() || !tabs.all(|(_, child, _)| expired.contains(child.id.as_str())) { continue; }
+                    skip = position + 1 + members.count();
+                } else if !expired.contains(item.id.as_str()) { continue; }
+                ops.extend(self.finish_listed_item(&item.id, true, now, Some((&outline, position)))?);
+            }
         }
         Ok(ops)
     }
