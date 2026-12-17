@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-mod review;
+pub(super) mod review;
 
 use crate::model::{ItemKind, LittleWindowOpenIn, ProfileId, Record, Settings, Space, Workspace};
 

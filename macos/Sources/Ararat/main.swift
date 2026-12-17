@@ -801,6 +801,7 @@ final class Runtime: NSObject, NSMenuItemValidation {
   }
 
   func refreshOtherWindows() {
+    adapter?.session.workspaceSync?.workspaceChanged()
     let owner = root ?? self
     for window in [owner] + owner.children where window !== self { window.adapter?.refresh() }
   }

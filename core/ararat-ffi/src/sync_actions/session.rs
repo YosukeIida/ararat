@@ -59,11 +59,13 @@ impl WorkspaceStore {
     pub fn sync_writer_progress(&self) -> Result<String, CoreError> {
         use ararat_core::sync::WriterState::*;
         Ok(match self.store.writer_state()? {
-            Some(Sealed | Uncertain) => "Awaiting storage receipt",
-            Some(Accepted) => "Storage accepted",
+            Some(Sealed | Uncertain) => "Waiting for confirmation",
+            Some(Accepted) => "Sent",
             Some(Fenced) => "Writer fenced",
             Some(Paused) => "Sync paused",
-            _ => "Independently verified",
+            Some(Unsealed) => "Waiting to send",
+            Some(Oversized) => "Some edits not sent",
+            None => "Up to date",
         }
         .into())
     }

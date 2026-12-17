@@ -101,8 +101,53 @@ public struct WorkspaceSyncStatus: Sendable {
     public var pinsPresent: Bool?
     public var error: String?
     public var invitationNotice: String?
-    public var canRetry: Bool { active && error != nil && restoredWriter == nil }
-    public var connectionStatus: String { canRetry ? "Sync interrupted" : progress }
+    private var attempts: (first: Int64, since: ContinuousClock.Instant, count: Int)?
+    public private(set) var stalled = false
+
+    mutating func recordAttempt(first: Int64?, now: ContinuousClock.Instant = .now) {
+        guard let first, first == pending?.first else {
+            attempts = nil
+            stalled = false
+            return
+        }
+        guard let previous = attempts, previous.first == first else {
+            attempts = (first, now, 1)
+            stalled = false
+            return
+        }
+        let count = previous.count + 1
+        attempts = (first, previous.since, count)
+        stalled = count >= 3 && previous.since.duration(to: now) >= .seconds(30)
+    }
+
+    public var authorizationRefused: Bool {
+        error == "Relay returned HTTP 401" || error == "Relay returned HTTP 403" ||
+            error == "Signed roster no longer admits this device"
+    }
+
+    public var rejected: Bool {
+        guard let error else { return false }
+        if authorizationRefused { return true }
+        guard error.hasPrefix("Relay returned HTTP "), let code = Int(error.suffix(3)) else { return false }
+        return code == 507 || (400..<500).contains(code) && ![408, 409, 425, 429].contains(code)
+    }
+
+    public var canRetry: Bool { active && (error != nil || stalled) && restoredWriter == nil }
+    public var connectionStatus: String {
+        if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
+        if let pending, restoredWriter == nil {
+            if pending.queued + pending.sealed > 0 {
+                if rejected || stalled { return "Sending stopped" }
+                if error != nil || pending.queued > 0 { return "Waiting to send" }
+                return progress == "Sent" ? progress : "Waiting for confirmation"
+            }
+            if pending.blocked + pending.oversized + pending.dependent > 0 { return "Some edits not sent" }
+        }
+        if progress == "Up to date" && (pending == nil || lastVerified == nil || error != nil || restoredWriter != nil) {
+            return error == nil ? "Checking sync" : "Sync interrupted"
+        }
+        return canRetry ? "Sync interrupted" : progress
+    }
 
     public init() {}
 }
@@ -279,6 +324,7 @@ public final class WorkspaceSync: @unchecked Sendable {
     public func observe(_ receive: (@MainActor @Sendable (WorkspaceSyncEvent) -> Void)?) {
         queue.async {
             self.observer = receive
+            self.refreshPending()
             self.emit(.status(self.status))
             if let preview = self.pendingPreview { self.emit(preview) }
             if let approval = self.visiblePairApproval { self.emit(approval) }
@@ -312,7 +358,23 @@ public final class WorkspaceSync: @unchecked Sendable {
         return error.localizedDescription
     }
 
+    public func workspaceChanged() {
+        queue.async {
+            guard self.observer != nil, self.status.active else { return }
+            self.refreshPending()
+            self.emit(.status(self.status))
+        }
+    }
+
+    private func refreshPending() {
+        if status.active, let pending = try? store.syncPending() {
+            if pending.first != status.pending?.first { status.recordAttempt(first: nil) }
+            status.pending = pending
+        }
+    }
+
     private func failed(_ error: Error) {
+        refreshPending()
         status.error = message(error)
         status.membershipAvailable = false
         failures = min(failures + 1, 6)
@@ -370,7 +432,14 @@ public final class WorkspaceSync: @unchecked Sendable {
                 failed(error)
             }
         }
-        guard slot.activated || store.syncActive(), ContinuousClock.now >= nextSync else { return }
+        guard slot.activated || store.syncActive() else { return }
+        guard ContinuousClock.now >= nextSync else {
+            if observer != nil && status.pending?.first == nil && status.pending?.examples.isEmpty != false {
+                refreshPending()
+                emit(.status(status))
+            }
+            return
+        }
         do {
             status.active = store.syncActive()
             status.publishing = try store.syncInitialLease() != nil
@@ -413,15 +482,27 @@ public final class WorkspaceSync: @unchecked Sendable {
         var saved = try savedGroup
         let data = saved.credentials
         status.pinsPresent = try store.syncPinsAvailable()
-        status.pending = try store.syncPending()
+        let pending = try store.syncPending()
+        if status.pending?.first != pending.first { status.recordAttempt(first: nil) }
+        status.pending = pending
         let before = store.syncInstallCount()
         defer {
             if before != store.syncInstallCount() { installed() }
         }
-        _ = try runCredentialSync(workspace: store, window: "", bytes: data, platform: platform)
+        let first = status.pending?.first
+        let attempts = store.syncAttempts()
+        do {
+            _ = try runCredentialSync(workspace: store, window: "", bytes: data, platform: platform)
+        } catch {
+            refreshPending()
+            let transient = ["Relay request failed", "Relay returned HTTP 429", "Relay is reclaiming snapshot storage"]
+            status.recordAttempt(first: attempts != store.syncAttempts() && !transient.contains(message(error)) ? first : nil)
+            throw error
+        }
         status.lastVerified = Date()
         status.progress = try store.syncWriterProgress()
         status.pending = try store.syncPending()
+        status.recordAttempt(first: first)
         let updated = try restoreSyncGroup(bytes: data, platform: platform)
         let epoch = updated.epochNumber()
         var devices = try updated.deviceStatus(platform: platform)
@@ -464,7 +545,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         guard let lease else { throw invalid("The initial publication lease is unavailable.") }
         switch try group.initialStep(workspace: store, lease: lease, window: "", platform: platform) {
         case .sent:
-            status.progress = "Storage accepted"
+            status.progress = "Sent"
         case .needsLease:
             self.lease = nil
         case .needsApproval:
@@ -476,7 +557,8 @@ public final class WorkspaceSync: @unchecked Sendable {
             self.lease = nil
             status.publishing = false
             status.active = true
-            status.progress = "Independently verified"
+            status.pending = try store.syncPending()
+            status.progress = try store.syncWriterProgress()
             status.lastVerified = Date()
             installed()
             var saved = try savedGroup
@@ -632,7 +714,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         pendingPreview = nil
         status.reviewingPublication = false
         status.publishing = true
-        status.progress = "Queued for publication"
+        status.progress = "Waiting to send"
         emit(.status(status))
         nextSync = .now
     }

@@ -152,6 +152,9 @@ impl Store {
         } else {
             conn.execute_batch(SCHEMA)?;
         }
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'oversized')", [], |row| row.get::<_, bool>(0))? {
+            conn.execute("UPDATE sync_outbox SET status = 'queued' WHERE status = 'oversized'", [])?;
+        }
         let read = conn.transaction()?;
         let workspace = load(&read)?;
         let deletion_revision = deletion_revision(&read)?;

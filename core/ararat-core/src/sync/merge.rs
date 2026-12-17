@@ -344,7 +344,7 @@ impl State {
 
     pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
         let mut projected = bindings_and_local_state.clone();
-        let ops = self.materialization(bindings_and_local_state, &projected, &BTreeSet::new())?;
+        let ops = self.materialization(bindings_and_local_state, &projected, &BTreeSet::new(), None)?;
         for op in &ops {
             projected.apply(op);
         }
@@ -358,6 +358,7 @@ impl State {
         before: &Workspace,
         local: &Workspace,
         pending: &BTreeSet<Key>,
+        device: Option<Device>,
     ) -> Result<Vec<Op>> {
         let winning = self.winners();
         let retired: BTreeSet<_> = winning
@@ -377,6 +378,11 @@ impl State {
                 entry.operation.body.as_deref(),
                 &retired,
                 entry.clock.millis,
+                if device == Some(entry.dot.device) {
+                    records::ArchiveSource::Confirmed
+                } else {
+                    records::ArchiveSource::Remote
+                },
             )?);
         }
         Ok(ops)

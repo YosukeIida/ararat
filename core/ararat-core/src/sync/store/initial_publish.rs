@@ -722,7 +722,7 @@ fn install_initial(
             && (key != &placed || progress.preview.local_only.contains(&placed))
             && let Some(body) = records::parse(&placed, &owned)?
         {
-            ops.extend(records::materialize(&local, &bindings, &placed, body, now)?);
+            ops.extend(records::materialize(&local, &bindings, &placed, body, now, records::ArchiveSource::Pending)?);
         }
     }
     for op in local.to_ops() {
@@ -768,9 +768,10 @@ fn install_initial(
     }
     storage::write_ops(tx, &ops, false)?;
     let base = storage::load(tx)?;
-    storage::write_ops(tx, &staged.state.materialization(&local, &base, &pending)?, false)?;
+    storage::write_ops(tx, &staged.state.materialization(&local, &base, &pending, None)?, false)?;
     let view = storage::load(tx)?;
-    rebase_intents(tx, &view, &staged.state, now)?;
+    let next = staged.state.high_water().advance(None, now, device)?;
+    rebase_intents(tx, &view, &staged.state, now, next)?;
     tx.execute(
         "INSERT INTO sync_configuration VALUES (1, ?1, ?2, NULL)",
         params![

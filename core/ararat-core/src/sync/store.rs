@@ -21,6 +21,7 @@ use super::{
     wire::{self, Clock, Coordinate, Device, Digest, Dot, Group, Head, Header, Key, Log, Verb},
 };
 
+mod batches;
 mod initial_publish;
 mod rebase;
 pub use initial_publish::{InitialRole, Publication, PublicationStep};
@@ -173,6 +174,10 @@ pub struct Pending {
     pub queued: u64,
     pub sealed: u64,
     pub oversized: u64,
+    pub blocked: u64,
+    pub dependent: u64,
+    pub examples: Vec<String>,
+    pub first: Option<i64>,
     pub paused: bool,
 }
 
@@ -392,7 +397,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
                         row.get::<_, bool>(0)
                     })
                     .optional()?;
-                if cursor.is_none() && records::materialize(&local, &local, key, body, 0)?.is_empty() {
+                if cursor.is_none() && records::materialize(&local, &local, key, body, 0, records::ArchiveSource::Pending)?.is_empty() {
                     if evidence.is_some() {
                         tx.execute(
                             "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
@@ -602,8 +607,9 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         }
     }
     let mut edits = Vec::new();
+    let opaque = state.opaque_keys();
     for key in changed {
-        if state.opaque_key(&key) {
+        if opaque.contains(&key) {
             return Err(invalid("A newer schema blocks this record's local edit"));
         }
         let mut old = before.get(&key).cloned();
@@ -896,27 +902,61 @@ impl Store {
             return Ok(Pending::default());
         }
         self.sync_transaction(move |tx| {
-            let (queued, sealed, oversized): (i64, i64, i64) = tx.query_row(
-                "SELECT
-                COUNT(CASE WHEN status = 'queued' THEN 1 END),
-                    COUNT(CASE WHEN status IN ('sealed', 'uncertain', 'accepted') THEN 1 END),
-                COUNT(CASE WHEN status = 'oversized' THEN 1 END)
-                FROM sync_outbox",
+            let mut pending = tx.query_row(
+                "SELECT COUNT(CASE WHEN status = 'queued' THEN 1 END),
+                    COUNT(blob), MIN(CASE WHEN status = 'queued' OR blob IS NOT NULL THEN ordinal END),
+                    EXISTS(SELECT 1 FROM sync_configuration WHERE paused IS NOT NULL)
+                 FROM sync_outbox",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok(Pending {
+                    queued: row.get::<_, i64>(0)? as u64, sealed: row.get::<_, i64>(1)? as u64, first: row.get(2)?,
+                    paused: row.get(3)?, ..Default::default()
+                }),
             )?;
-            let paused = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_configuration WHERE paused IS NOT NULL)
-                    OR EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'blocked')",
-                [],
-                |row| row.get(0),
+            let mut query = tx.prepare_cached(
+                "SELECT status, intent FROM sync_outbox
+                 WHERE status IN ('blocked', 'large', 'dependent')
+                 ORDER BY status = 'dependent', ordinal",
             )?;
-            Ok(Pending {
-                queued: queued as u64,
-                sealed: sealed as u64,
-                oversized: oversized as u64,
-                paused,
-            })
+            let mut rows = query.query([])?;
+            let mut examples = Vec::new();
+            while let Some(row) = rows.next()? {
+                let status: String = row.get(0)?;
+                let edits: Vec<Edit> = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+                let count = edits.len() as u64;
+                match status.as_str() {
+                    "blocked" => pending.blocked += count,
+                    "dependent" => pending.dependent += count,
+                    "large" => {
+                        pending.oversized += 1;
+                        pending.dependent += edits.iter().filter(|e| e.key.kind == "last_selected").count() as u64;
+                    }
+                    _ => return Err(invalid("Unexpected hold status")),
+                }
+                let grouped = status == "large" && edits.iter().filter(|edit| edit.key.kind == "item").count() > 1;
+                let mut named = false;
+                for edit in edits {
+                    if examples.len() == 4 { break; }
+                    let reason = if status == "large" && edit.key.kind == "last_selected" && named {
+                        "dependent"
+                    } else if status == "large" && named {
+                        continue;
+                    } else if grouped {
+                        if edit.key.kind == "space" { "rebind" } else { "split" }
+                    } else {
+                        &status
+                    };
+                    named = true;
+                    examples.push((edit, reason.to_owned()));
+                }
+            }
+            if !examples.is_empty() {
+                let workspace = storage::load(tx)?;
+                for (edit, status) in examples {
+                    pending.examples.push(super::initial::review::pending_label(&workspace, &edit, &status)?);
+                }
+            }
+            Ok(pending)
         })
     }
 
@@ -945,7 +985,7 @@ impl Store {
             }
             let status: Option<String> = tx
                 .query_row(
-                    "SELECT status FROM sync_outbox ORDER BY status = 'blocked', ordinal LIMIT 1",
+                    "SELECT status FROM sync_outbox ORDER BY status IN ('blocked', 'large', 'dependent'), ordinal LIMIT 1",
                     [],
                     |row| row.get(0),
                 )
@@ -956,7 +996,7 @@ impl Store {
                 Some("sealed") => Ok(Some(WriterState::Sealed)),
                 Some("uncertain") => Ok(Some(WriterState::Uncertain)),
                 Some("accepted") => Ok(Some(WriterState::Accepted)),
-                Some("oversized") => Ok(Some(WriterState::Oversized)),
+                Some("large" | "dependent") => Ok(Some(WriterState::Oversized)),
                 Some("blocked") => Ok(Some(WriterState::Paused)),
                 _ => Err(invalid("Invalid durable writer state")),
             }
@@ -974,6 +1014,11 @@ impl Store {
     }
 
     pub fn pause_sync(&self, reason: String) -> Result<()> {
+        if reason == "Relay request failed" || reason.starts_with("Relay returned HTTP ")
+            || reason == super::transport::SNAPSHOT_CLEANUP
+        {
+            return Ok(());
+        }
         let platform = self
             .pins
             .clone()
@@ -1186,18 +1231,19 @@ impl Store {
                 tx.execute("DELETE FROM sync_outbox WHERE ordinal = ?1", [ordinal])?;
             }
             let state = &staged.state;
+            let clock = if previous.epoch == epoch.epoch() { load_clock(tx)? } else { state.high_water() };
+            let clock = clock.advance(Some(state.high_water()), relay_millis, previous.device)?;
             let mut local = storage::load(tx)?;
             if staged.confirmed_recovery {
                 replace_local_cut(tx, &staged, staged.roster)?;
             } else {
                 let pending = pending_keys(tx)?;
                 bind_profiles(tx, &staged, &mut local, &pending)?;
-                storage::write_ops(tx, &state.materialization(&local, &local, &pending)?, false)?;
-                rebase_intents(tx, &local, state, relay_millis)?;
+                storage::write_ops(tx, &state.materialization(&local, &local, &pending, Some(previous.device))?, false)?;
+                rebase_intents(tx, &local, state, relay_millis, clock.advance(None, relay_millis, previous.device)?)?;
             }
             install_cut(tx, &staged, &epoch, previous.device)?;
-            let clock = if previous.epoch == epoch.epoch() { load_clock(tx)? } else { state.high_water() };
-            save_clock(tx, clock.advance(Some(state.high_water()), relay_millis, previous.device)?)?;
+            save_clock(tx, clock)?;
             let workspace = if staged.confirmed_recovery {
                 storage::load(tx)?
             } else {
@@ -1230,7 +1276,7 @@ impl Store {
             let pins = Pins::check(tx, Some(platform.as_ref()))?;
             let changed = tx.execute(
                 "UPDATE sync_outbox SET status = ?1 WHERE name = ?2 AND
-                 ordinal = (SELECT MIN(ordinal) FROM sync_outbox WHERE status <> 'blocked') AND
+                 ordinal = (SELECT MIN(ordinal) FROM sync_outbox WHERE status NOT IN ('blocked', 'large', 'dependent')) AND
                  (status = 'uncertain' OR (?1 = 'uncertain' AND status = 'sealed'))
                  AND NOT EXISTS (SELECT 1 FROM sync_configuration WHERE paused IS NOT NULL)
                  AND NOT EXISTS (SELECT 1 FROM sync_fence)",
@@ -1262,9 +1308,20 @@ impl Store {
             if crypto::digest(&crypto::public_key(&seed)) != scope.device {
                 return Err(invalid("Sync writer key mismatch"));
             }
+            let edited_hold: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'queued' AND ordinal >
+                 (SELECT MIN(ordinal) FROM sync_outbox WHERE status IN ('large', 'dependent')))
+                 AND NOT EXISTS(SELECT 1 FROM sync_outbox WHERE blob IS NOT NULL)",
+                [], |row| row.get(0),
+            )?;
+            if edited_hold {
+                let state = load_state(tx)?;
+                let clock = load_clock(tx)?.advance(Some(state.high_water()), relay_millis, scope.device)?;
+                rebase_intents(tx, &storage::load(tx)?, &state, relay_millis, clock)?;
+            }
             let pending = tx
                 .query_row(
-                    "SELECT ordinal, intent, name, blob FROM sync_outbox WHERE status <> 'blocked' ORDER BY ordinal LIMIT 1",
+                    "SELECT ordinal, intent, name, blob FROM sync_outbox WHERE status NOT IN ('blocked', 'large', 'dependent') ORDER BY ordinal LIMIT 1",
                     [],
                     |row| {
                         Ok((
@@ -1277,6 +1334,7 @@ impl Store {
                 )
                 .optional()?;
             let Some((ordinal, intent, name, blob)) = pending else {
+                if edited_hold { pins.write(tx, platform.as_ref())?; }
                 return Ok(None);
             };
             if let (Some(name), Some(raw)) = (name, blob) {
@@ -1300,7 +1358,9 @@ impl Store {
             }
             let entries = state.winners();
             let mut operations = Vec::new();
-            for mut edit in serde_json::from_slice::<Vec<Edit>>(&intent)? {
+            let opaque = state.opaque_keys();
+            let edits = serde_json::from_slice::<Vec<Edit>>(&intent)?;
+            for mut edit in edits.iter().cloned() {
                 match edit.stamp.take() {
                     Some(Stamp::Captured(_)) => return Err(invalid("Waiting for a fresh relay clock sample")),
                     Some(Stamp::Recovered(local)) => {
@@ -1308,7 +1368,7 @@ impl Store {
                     }
                     None => {}
                 }
-                if state.opaque_key(&edit.key) {
+                if opaque.contains(&edit.key) {
                     return Err(invalid("A newer schema blocks this pending edit"));
                 }
                 let current = entries
@@ -1337,20 +1397,20 @@ impl Store {
                 };
                 operations.push(edit.operation(verb, clock, current)?);
             }
-            let log = Log {
+            let mut log = Log {
                 base: state.basis(&epoch),
                 dependencies: state.heads(),
                 clock,
                 operations,
             };
-            let payload = wire::encode(&log.value());
+            let mut payload = wire::encode(&log.value());
             if payload.len() > wire::LOG_LIMIT - 4 {
-                tx.execute(
-                    "UPDATE sync_outbox SET status = 'oversized' WHERE ordinal = ?1",
-                    [ordinal],
-                )?;
-                pins.write(tx, platform.as_ref())?;
-                return Ok(None);
+                if !batches::cut(tx, ordinal, &edits, &mut log, &state)? {
+                    rebase_intents(tx, &storage::load(tx)?, &state, relay_millis, clock)?;
+                    pins.write(tx, platform.as_ref())?;
+                    return Ok(None);
+                }
+                payload = wire::encode(&log.value());
             }
             let previous = state.head(&scope.device);
             let seq = previous
@@ -1439,7 +1499,7 @@ impl Store {
                 params![coordinate(batch.head.dot), batch.head.digest, wire::encode(&batch.log.value()), raw])?;
             let clock = load_clock(tx)?.advance(Some(batch.log.clock), relay_millis, scope.device)?;
             save_clock(tx, clock)?;
-            storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?)?, false)?;
+            storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?, Some(scope.device))?, false)?;
             let workspace = storage::load(tx)?;
             record_journal_position(tx)?;
             pins.heads = state.heads();
@@ -1453,7 +1513,7 @@ impl Store {
 
 fn pending_stamps(db: &Connection) -> Result<BTreeSet<String>> {
     let mut query = db.prepare_cached(
-        "SELECT intent FROM sync_outbox WHERE status = 'queued' ORDER BY ordinal",
+        "SELECT intent FROM sync_outbox WHERE blob IS NULL ORDER BY ordinal",
     )?;
     let mut rows = query.query([])?;
     let mut pending = BTreeSet::new();
@@ -1470,7 +1530,7 @@ fn pending_stamps(db: &Connection) -> Result<BTreeSet<String>> {
 
 fn settle_stamps(tx: &Transaction<'_>, sample: &Sample) -> Result<bool> {
     let mut scan = tx.prepare_cached(
-        "SELECT ordinal, intent FROM sync_outbox WHERE status = 'queued' ORDER BY ordinal",
+        "SELECT ordinal, intent FROM sync_outbox WHERE blob IS NULL ORDER BY ordinal",
     )?;
     let mut rows = scan.query([])?;
     let mut updates = Vec::new();
@@ -1673,7 +1733,7 @@ fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) ->
         }
     }
     bind_profiles(tx, staged, &mut local, &excluded)?;
-    ops.extend(state.materialization(&local, &local, &excluded)?);
+    ops.extend(state.materialization(&local, &local, &excluded, None)?);
     storage::write_ops(tx, &ops, false)?;
     tx.execute_batch(
         "DELETE FROM sync_outbox; DELETE FROM sync_selected;

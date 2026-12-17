@@ -875,6 +875,7 @@ impl Workspace {
             item.lifecycle = Lifecycle::Archived;
             item.lifecycle_changed_at = changed_at;
             item.archive = Some(crate::model::ArchiveInfo {
+                local_changed_at: None,
                 profile: space.profile.clone(), source: "tabs".into(), group: None, source_today: Some(space.today.clone()),
             });
             Op::Put(Record::Item(item))
@@ -1068,7 +1069,7 @@ impl Workspace {
                 order: crate::order::key_between(None, self.children(&space.today).first().map(|item| item.membership.order.as_str())), hlc: Default::default() },
             kind: ItemKind::Tab { url: url.into(), saved_title: (!title.is_empty()).then(|| title.into()) },
             lifecycle: Lifecycle::Archived, lifecycle_changed_at: self.lifecycle_time(),
-            archive: Some(crate::model::ArchiveInfo { profile: profile.clone(), source: "littleArc".into(), group: None, source_today: Some(space.today.clone()) }),
+            archive: Some(crate::model::ArchiveInfo { local_changed_at: None, profile: profile.clone(), source: "littleArc".into(), group: None, source_today: Some(space.today.clone()) }),
         };
         Ok(self.commit_edit(vec![Op::Put(Record::Item(item))]))
     }
@@ -1468,10 +1469,13 @@ impl Workspace {
         let mut ops = Vec::new();
         for original in &batch.items {
             let Some(item) = self.items.get(&original.id) else { continue };
-            if item != original || item.lifecycle != Lifecycle::Archived || item.lifecycle_changed_at != batch.changed_at { continue; }
-            let profile = self.placement_profile(item);
-            let Some(space) = self.restore_space(item, item.profile_id, profile.as_ref(), false) else { continue };
             let mut item = item.clone();
+            if let Some(stamp) = item.archive.as_mut().and_then(|info| info.local_changed_at.take()) {
+                item.lifecycle_changed_at = stamp;
+            }
+            if &item != original || item.lifecycle != Lifecycle::Archived || item.lifecycle_changed_at != batch.changed_at { continue; }
+            let profile = self.placement_profile(&item);
+            let Some(space) = self.restore_space(&item, item.profile_id, profile.as_ref(), false) else { continue };
             self.place_restored_item(&mut item, space, false);
             item.lifecycle = Lifecycle::Unloaded;
             item.archive = None;
@@ -1550,6 +1554,7 @@ impl Workspace {
                 changed.lifecycle_changed_at = changed_at;
                 if today {
                     changed.archive = Some(crate::model::ArchiveInfo {
+                        local_changed_at: None,
                         profile: self.item_profile(id).cloned().unwrap_or_default(), source: "tabs".into(),
                         group: None, source_today: Some(space.today.clone()),
                     });
