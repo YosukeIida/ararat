@@ -1,3 +1,4 @@
+import { reap, removeStage } from "./snapshots";
 import { blob, vector } from "./objects";
 import type { Proof, Route } from "./routes";
 import { bind, bytes, matches, maxLog, type GroupRow, type HeadRow, type RelayStorage } from "./storage";
@@ -59,8 +60,18 @@ export function append(
   const name = bind(target.name);
   requireThat(!db.get("SELECT 1 FROM blob WHERE epoch = ? AND name = ?", epoch, name) &&
     !db.get("SELECT 1 FROM snapshot_chunk WHERE epoch = ? AND name = ?", epoch, name), 409);
-  db.capacity(group, 0, charged + info.proof.length);
-  db.mutation(target, auth, 4);
+  const growth = charged + info.proof.length;
+  if (!db.fits(growth)) {
+    const cleaning = reap(db, target, auth, false, 2);
+    if (cleaning) return cleaning;
+    if (!lease && !db.stage(group) && db.get("SELECT slot FROM stage WHERE slot = 1")) {
+      db.mutation(target, auth, 2);
+      removeStage(db);
+      return cbor([409n, 0n], 409);
+    }
+  }
+  db.capacity(group, 0, growth);
+  db.mutation(target, auth, 5);
   db.query("INSERT INTO log VALUES (?, ?, ?, ?, ?, ?)", epoch, bind(auth.device), sequence,
     name, bind(chain), bind(info.proof));
   db.query("INSERT INTO blob VALUES (?, ?, ?, ?)", epoch, name, body.length, bind(body));
@@ -203,7 +214,7 @@ export function acknowledge(db: RelayStorage, group: GroupRow, target: Scope, au
     db.mutation(target, auth, 0);
     return cbor([]);
   }
-  db.capacity(group, body.length + 96);
+  db.capacity(group, body.length + 96, 0, true);
   db.mutation(target, auth, 2);
   db.query("INSERT INTO ack VALUES (?, ?, ?)", group.epoch, bind(auth.device), bind(body));
   db.adjustMetadata(body.length + 96);

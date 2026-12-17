@@ -62,6 +62,10 @@ Only `--mode ararat-production` selects the public Worker. Vite’s default buil
 
 3. Before deployment, enforce the raw path check below for this hostname. After the owner authorizes deployment, supply the scoped Cloudflare credentials for the account that owns `iodine2.net` and run in the same shell with the same public key.
 
+   For the first rollout of the new table layout, count production Durable Objects immediately before deployment, immediately afterwards and ten minutes later. While the new version spreads, the old version can still handle requests and create an old table even without a group.
+
+   Use read-only access. Call `GET /accounts/{account_id}/workers/durable_objects/namespaces` and select the production Worker's `Relay` namespace. [List its objects](https://developers.cloudflare.com/api/durable-objects/namespaces/objects/methods/list/) with `GET /accounts/{account_id}/workers/durable_objects/namespaces/{namespace_id}/objects`. Follow the cursor through all pages and sum the lengths of the `result` arrays. Finish the check only after three zero counts. If any count is positive, stop and verify that no group exists. If the check fails or finds any objects, leave group creation on hold until resolved.
+
    ```sh
    npm exec -- cf deploy --mode ararat-production
    ```

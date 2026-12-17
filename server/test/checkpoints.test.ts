@@ -234,6 +234,11 @@ test("ordinary writes stop at their durable quota, then a maximum rotation uses 
     expect(ordinary).toBeLessThanOrEqual(50000);
 
     advance(60);
+    const startBytes = await sql(db => {
+      db.exec("UPDATE sync_group SET log_count = 100000, log_bytes = ?, metadata = ?",
+        224 * 1024 * 1024, 13 * 1024 * 1024 - 256 * 1024);
+      return db.databaseSize;
+    });
     const id = fill(16, 79);
     const [rawLease, , checkpointHash, frozen] = tuple(await result(await rootLease("rotation", a.author, a.tip, id)), 4);
     const lease = binary(rawLease);
@@ -276,6 +281,7 @@ test("ordinary writes stop at their durable quota, then a maximum rotation uses 
     expect(counters.chunks).toBe(900);
     expect(counters.bytes).toBeGreaterThan(225 * 1000 * 1000);
     expect(counters.bytes).toBeLessThan(1_000_000_000);
+    expect(counters.bytes - startBytes).toBeLessThan(240 * 1024 * 1024);
     console.info("relay load", { logs: count, ...counters });
     const epoch2 = groupPath + "/epochs/2";
     const read = { epoch: 2n, read: epochSeed2 };

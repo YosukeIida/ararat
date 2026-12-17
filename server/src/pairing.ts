@@ -1,3 +1,4 @@
+import { reap } from "./snapshots";
 import { same, values } from "./objects";
 import { authenticate, proof, type Proof, type Route } from "./routes";
 import { bind, bytes, matches, randomId, type GroupRow, type PairRow, type RelayStorage } from "./storage";
@@ -16,6 +17,10 @@ export function newInvite(db: RelayStorage, group: GroupRow, target: PairTarget,
   const expired = db.query<{ id: ArrayBuffer }>("SELECT id FROM pairing WHERE expires <= ? ORDER BY expires LIMIT 4",
     Number(current));
   requireThat(db.query("SELECT id FROM pairing ORDER BY id LIMIT 64").length - expired.length < 64, 507);
+  if (!db.fits(512)) {
+    const cleaning = reap(db, target, auth, false);
+    if (cleaning) return cleaning;
+  }
   db.capacity(group, 512);
   db.mutation(target, auth, 4 + expired.length * 2);
   for (const row of expired) db.query("DELETE FROM pairing WHERE id = ?", row.id);

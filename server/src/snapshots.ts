@@ -18,16 +18,16 @@ export function reclaimManifest(db: RelayStorage, digest: ArrayBuffer) {
   db.query("INSERT OR IGNORE INTO snapshot_cleanup SELECT snapshot FROM manifest WHERE digest = ?", digest);
 }
 
-function reap(
-  db: RelayStorage, route: Route, auth: Proof, protection: boolean,
+export function reap(
+  db: RelayStorage, route: Route, auth: Proof, protection: boolean, limit = 32,
 ): Response | undefined {
   const unused = db.get<{ snapshot: ArrayBuffer }>("SELECT snapshot FROM snapshot_cleanup ORDER BY snapshot LIMIT 1");
   if (!unused) return;
-  requireThat(!db.snapshotReaders.has(base64url(bytes(unused.snapshot))), 409);
-  const rows = db.query<{ idx: number }>("SELECT idx FROM snapshot_chunk WHERE snapshot_id = ? ORDER BY idx LIMIT 33", unused.snapshot);
-  const last = rows.length <= 32;
-  db.mutation(route, auth, Math.min(rows.length, 32) * 2 + Number(last), protection ? "protection" : "ordinary");
-  for (const row of rows.slice(0, 32)) db.query("DELETE FROM snapshot_chunk WHERE snapshot_id = ? AND idx = ?", unused.snapshot, row.idx);
+  if (db.snapshotReaders.has(base64url(bytes(unused.snapshot)))) return cbor([409n, 0n], 409);
+  const rows = db.query<{ idx: number }>("SELECT idx FROM snapshot_chunk WHERE snapshot_id = ? ORDER BY idx LIMIT ?", unused.snapshot, limit + 1);
+  const last = rows.length <= limit;
+  db.mutation(route, auth, Math.min(rows.length, limit) * 2 + Number(last), protection ? "protection" : "ordinary");
+  for (const row of rows.slice(0, limit)) db.query("DELETE FROM snapshot_chunk WHERE snapshot_id = ? AND idx = ?", unused.snapshot, row.idx);
   if (last) db.query("DELETE FROM snapshot_cleanup WHERE snapshot = ?", unused.snapshot);
   return cbor([409n, 0n], 409);
 }
@@ -78,12 +78,12 @@ export function exclusive(db: RelayStorage, group: GroupRow, target: Route, auth
   }
   if (snapshot) freeSnapshotId(db, snapshot);
 
-  db.capacity(group, 0, 0, rotation);
   const obsolete = db.get("SELECT slot FROM stage WHERE slot = 1");
   if (!rotation && !obsolete) {
     const cleaning = reap(db, target, auth, false);
     if (cleaning) return cleaning;
   }
+  db.capacity(group, 0, 0, rotation);
   db.mutation(target, auth, 4, rotation ? "reserve" : "ordinary");
   removeStage(db);
   const id = randomId();
