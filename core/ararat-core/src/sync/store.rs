@@ -1145,12 +1145,32 @@ impl Store {
                     Some(view) => view,
                     None => confirmed.insert(clear_view(tx, Some(platform.as_ref()), None)?),
                 };
-                let ids: Vec<_> = page.iter()
+                let mut ids: Vec<_> = page.iter()
                     .filter(|(_, id)| local.is_archived(id))
                     .map(|(_, id)| id.clone()).collect();
                 if ids.is_empty() {
                     verified = *last;
                     continue;
+                }
+                let roots: BTreeSet<_> = ids.iter().filter_map(|id| {
+                    local.ancestors(id)
+                        .filter(|item| matches!(item.kind, ItemKind::Folder | ItemKind::Split { .. }) && local.is_archived(&item.id))
+                        .last()
+                }).map(|item| &item.id).collect();
+                if !roots.is_empty() {
+                    tx.execute("DELETE FROM sync_clear WHERE ordinal <= ?1", [verified])?;
+                    let tree = SidebarTree::new(local);
+                    let mut claim = tx.prepare_cached(
+                        "UPDATE sync_clear SET ordinal = ?1 WHERE item = ?2 AND ordinal > ?3",
+                    )?;
+                    for root in roots {
+                        for item in std::iter::once(&local.items[root]).chain(tree.archived_members(root)) {
+                            if local.is_archived(&item.id) && claim.execute(params![verified, item.id, last])? > 0 {
+                                ids.push(item.id.clone());
+                                verified -= 1;
+                            }
+                        }
+                    }
                 }
                 let mut ops = local.archive_delete_ops(&ids);
                 for id in ids {
