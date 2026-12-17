@@ -32,10 +32,10 @@ pub const GENERATION: Group = [43; 16];
 pub const CONTENT: [u8; 32] = [44; 32];
 pub const A: [u8; 32] = [45; 32];
 pub const B: [u8; 32] = [46; 32];
-pub const OLD_PAIR: &str = "ararat-sync/v1/pair";
-pub const OLD_CAPSULE: &str = "ararat-sync/v1/capsule";
-pub const PAIR: &str = "ararat-sync/v1/pair-2";
-pub const CAPSULE: &str = "ararat-sync/v1/capsule-2";
+pub const OLD_PAIR: &str = "ararat-sync/v1/pair-2";
+pub const OLD_CAPSULE: &str = "ararat-sync/v1/capsule-2";
+pub const PAIR: &str = "ararat-sync/v1/pair-3";
+pub const CAPSULE: &str = "ararat-sync/v1/capsule-3";
 pub const PROFILE: ProfileId = ProfileId([4; 16]);
 
 #[derive(Default)]
