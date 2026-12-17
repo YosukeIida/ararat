@@ -721,7 +721,11 @@ fn two_occupied_stores_publish_with_exact_replay_and_rebase_edits_made_during_th
         NOW,
     )
     .unwrap();
+    let review = b_backup.with_added_extension("review");
+    std::fs::write(&review, b"answers").unwrap();
     b.sync_cancel_initial().unwrap();
+    assert!(!review.exists() && b_backup.exists());
+    std::fs::write(&review, b"answers").unwrap();
     assert!(!b.sync_enabled());
     let deleted = sync_support::seal(
         &relay.lock().state,
@@ -781,6 +785,7 @@ fn two_occupied_stores_publish_with_exact_replay_and_rebase_edits_made_during_th
         match step {
             PublicationStep::Append(blob) => append(&relay, &joined, &peer, &blob),
             PublicationStep::Installed(workspace) => {
+                assert!(!review.exists() && b_backup.exists());
                 assert_eq!(workspace.spaces.len(), 1);
                 assert!(!workspace.items.contains_key(&removed));
                 assert!(workspace.items.contains_key(&kept));
@@ -1262,16 +1267,418 @@ fn preflight_excludes_an_entire_split_when_individually_small_panes_cannot_fit_t
             Op::Put(Record::Item(item))
         })
         .collect();
+    for op in &updates { workspace.apply(op); }
     db.write_confirmed(updates).unwrap();
-    let needs_exclusion = db.sync_initial_preflight().unwrap();
-    assert_eq!(
-        needs_exclusion,
-        BTreeSet::from([
-            Key::v1("item", &first),
-            Key::v1("item", &second),
-            Key::v1("item", &split.split),
-            Key::v1("last_selected", &first),
-            Key::v1("last_selected", &second),
-        ])
+    let oversized = initial::preview([0; 16], &workspace, &State::default(), &Choices::default())
+        .unwrap().too_large;
+    assert_eq!(oversized, BTreeSet::from([
+        Key::v1("item", &first),
+        Key::v1("item", &second),
+        Key::v1("item", &split.split),
+    ]));
+    let excluded = initial::preview([0; 16], &workspace, &State::default(), &Choices {
+        keep_local: oversized, ..Default::default()
+    }).unwrap();
+    for id in [&first, &second] {
+        assert!(excluded.local_only.contains(&Key::v1("last_selected", &excluded.mapping.id(id))));
+    }
+}
+
+#[test]
+fn joining_windows_and_routes_follow_the_shared_space_on_three_macs() {
+    use ararat_core::routing::{Destination, SpaceTarget};
+    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
+    let mut epoch = Arc::new(genesis.epoch().unwrap());
+    let mut roster = vec![genesis.roster];
+    let relay = LocalRelay(Mutex::new(Relay {
+        epoch: epoch.clone(),
+        checkpoint: genesis.snapshot,
+        state: State::default(),
+        logs: vec![],
+    }));
+    let mut keys = genesis.keys;
+    for (index, id) in ["shared", "second", "third"].into_iter().enumerate() {
+        let path = temporary(id);
+        let (db, mut w) =
+            Store::open_pinned(&path, Some(false), sync_support::pins(&path)).unwrap();
+        db.write_confirmed(w.create_space("owner", "Space", id).unwrap())
+            .unwrap();
+        let mut choices = Choices::default();
+        if index > 0 {
+            keys = DeviceKeys::generate().unwrap();
+            let target = AdmissionTarget::current(&epoch);
+            let proposal = Proposal::add(
+                &epoch,
+                &genesis.secrets,
+                keys.admit(&target, None).unwrap(),
+                None,
+            )
+            .unwrap();
+            roster.push(proposal.roster);
+            epoch = Arc::new(
+                Epoch::verify_roster(
+                    &roster,
+                    target.group,
+                    GENERATION,
+                    target.genesis,
+                    &genesis.secrets.content,
+                )
+                .unwrap(),
+            );
+            relay.lock().epoch = epoch.clone();
+        }
+        let route = |id: &str| Destination::Space(SpaceTarget::Space(id.into()));
+        if index == 2 {
+            let mut rule = w.routing_rules.values().next().unwrap().rule.clone();
+            rule.id = "local-rule".into();
+            rule.destination = route(id);
+            db.write_confirmed(w.add_rule(rule).unwrap()).unwrap();
+            db.write_confirmed(w.set_default_destination(route(id)).unwrap())
+                .unwrap();
+            let first = initial::preview(epoch.group(), &w, &relay.lock().state, &choices).unwrap();
+            assert!(!first.ready());
+            let shared = first.review().unwrap()["missing"][0]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            choices
+                .profiles
+                .insert(hex(&w.profile_bindings["Default"].0), shared);
+        }
+        let backup = temporary("backup");
+        db.sync_backup(backup.clone()).unwrap();
+        let staged = || stage(&relay, &db, &epoch, &genesis.secrets, &keys);
+        let preview = db
+            .sync_initial_preview(&epoch, &staged(), &backup, &choices)
+            .unwrap();
+        assert!(preview.ready(), "{:?}", preview.conflicts);
+        let lease = relay.lock().lease([index as u8 + 1; 16]);
+        db.sync_begin_initial(
+            epoch.clone(),
+            staged(),
+            Publication {
+                role: if index == 0 {
+                    InitialRole::Creator
+                } else {
+                    InitialRole::Joiner
+                },
+                lease: lease.clone(),
+                approval: preview.approved_content,
+                choices,
+                backup,
+                device: keys.candidate().unwrap().id,
+            },
+            NOW,
+        )
+        .unwrap();
+        loop {
+            match db
+                .sync_initial_step(
+                    epoch.clone(),
+                    staged(),
+                    lease.clone(),
+                    keys.signing.clone(),
+                    NOW,
+                )
+                .unwrap()
+            {
+                PublicationStep::Append(blob) => append(&relay, &epoch, &keys, &blob),
+                PublicationStep::Installed(installed) => {
+                    assert_eq!(installed.spaces.len(), 1);
+                    assert_eq!(installed.shown_space("owner"), Some("shared"));
+                    assert_eq!(
+                        installed.windows["owner"].shown_space.as_deref(),
+                        Some("shared")
+                    );
+                    if index == 2 {
+                        assert_eq!(installed.routing_default, route("shared"));
+                        assert_eq!(
+                            installed.routing_rules["local-rule"].rule.destination,
+                            route("shared")
+                        );
+                    }
+                    break;
+                }
+                _ => panic!("initial publication stopped"),
+            }
+        }
+        assert_eq!(
+            relay
+                .lock()
+                .state
+                .winners()
+                .keys()
+                .filter(|k| k.kind == "space")
+                .count(),
+            1
+        );
+    }
+}
+
+#[path = "sync_initial/publication.rs"]
+mod publication;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Deletion {
+    Folder,
+    Space,
+    LastSpace,
+    Profile,
+    OlderCopy,
+}
+
+fn publish_archive(join: bool, deletion: Deletion) {
+    use Deletion::*;
+    use ararat_core::model::SplitSide;
+    use ararat_core::storage::ProfileDeletionStep;
+    let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();
+    let first = Arc::new(genesis.epoch().unwrap());
+    let relay = LocalRelay(Mutex::new(Relay {
+        epoch: first.clone(),
+        checkpoint: Snapshot {
+            manifest: genesis.snapshot.manifest.clone(),
+            chunks: genesis.snapshot.chunks.clone(),
+        },
+        state: State::default(),
+        logs: Vec::new(),
+    }));
+    let peer = DeviceKeys::generate().unwrap();
+    let target = AdmissionTarget::current(&first);
+    let proposal = Proposal::add(
+        &first,
+        &genesis.secrets,
+        peer.admit(&target, None).unwrap(),
+        None,
+    )
+    .unwrap();
+    let joined = Arc::new(
+        Epoch::verify_roster(
+            &[genesis.roster.clone(), proposal.roster],
+            target.group,
+            GENERATION,
+            target.genesis,
+            &genesis.secrets.content,
+        )
+        .unwrap(),
     );
+    let publish = |db: &Store, epoch: &Arc<Epoch>, keys: &DeviceKeys, role, nonce| {
+        relay.lock().epoch = epoch.clone();
+        let backup = temporary("split-backup");
+        db.sync_backup(backup.clone()).unwrap();
+        let fetch = || stage(&relay, db, epoch, &genesis.secrets, keys);
+        let staged = fetch();
+        let choices = Choices::default();
+        let preview = db
+            .sync_initial_preview(epoch, &staged, &backup, &choices)
+            .unwrap();
+        assert!(preview.ready(), "{:?}", preview.conflicts);
+        let lease = relay.lock().lease([nonce; 16]);
+        db.sync_begin_initial(
+            epoch.clone(),
+            staged,
+            Publication {
+                role,
+                lease: lease.clone(),
+                approval: preview.approved_content,
+                choices,
+                backup,
+                device: keys.candidate().unwrap().id,
+            },
+            NOW,
+        )
+        .unwrap();
+        loop {
+            match db
+                .sync_initial_step(
+                    epoch.clone(),
+                    fetch(),
+                    lease.clone(),
+                    keys.signing.clone(),
+                    NOW,
+                )
+                .unwrap()
+            {
+                PublicationStep::Append(blob) => append(&relay, epoch, keys, &blob),
+                PublicationStep::Installed(ws) => break *ws,
+                _ => panic!("unexpected transition"),
+            }
+        }
+    };
+    let path = temporary("archived-split");
+    let (db, mut ws) = occupied(&path, "Home", "https://example.test/a");
+    if deletion == OlderCopy {
+        let backup = temporary("older-copy");
+        db.sync_backup(backup.clone()).unwrap();
+        publish(&db, &first, &genesis.keys, InitialRole::Creator, 7);
+        let (copy, mut old) = reopen(&backup);
+        copy.write_confirmed(old.create_space("owner", "New", "new").unwrap())
+            .unwrap();
+        copy.write_confirmed(old.create_tab("owner", "https://copy.test").unwrap())
+            .unwrap();
+        let id = old.selected("owner").unwrap().to_owned();
+        copy.write_confirmed(old.delete_space("new").unwrap())
+            .unwrap();
+        let installed = publish(&copy, &joined, &peer, InitialRole::Joiner, 8);
+        assert!(installed.is_archived(&id));
+        assert_eq!(installed.items[&id].kind, old.items[&id].kind);
+        return;
+    }
+    let a = ws.selected("owner").unwrap().to_owned();
+    db.write_confirmed(ws.rename_tab(&a, "Custom").unwrap())
+        .unwrap();
+    db.write_confirmed(ws.create_tab("owner", "https://example.test/b").unwrap())
+        .unwrap();
+    let b = ws.selected("owner").unwrap().to_owned();
+    let (ops, change) = ws.make_split(&a, &b, SplitSide::Right).unwrap();
+    db.write_confirmed(ops).unwrap();
+    let split = change.split;
+    let pinned = ws.spaces[0].pinned.clone();
+    db.write_confirmed(
+        ws.create_folder("folder", "Folder", &pinned, 0, &[])
+            .unwrap(),
+    )
+    .unwrap();
+    db.write_confirmed(ws.move_item(&split, "folder", 0, false).unwrap())
+        .unwrap();
+    db.write_confirmed(ws.create_tab("owner", "https://example.test/c").unwrap())
+        .unwrap();
+    let c = ws.selected("owner").unwrap().to_owned();
+    db.write_confirmed(ws.move_item(&c, "folder", 0, false).unwrap())
+        .unwrap();
+    db.write_confirmed(
+        ws.create_tab("owner", "https://example.test/plain")
+            .unwrap(),
+    )
+    .unwrap();
+    let plain = ws.selected("owner").unwrap().to_owned();
+    let restored = if deletion == Profile {
+        db.write_confirmed(ws.create_tab("owner", "https://restored.test").unwrap())
+            .unwrap();
+        Some(ws.selected("owner").unwrap().to_owned())
+    } else {
+        None
+    };
+    if deletion == Folder {
+        db.write_confirmed(ws.delete_folder("folder").unwrap())
+            .unwrap();
+        assert_eq!(ws.items[&split].membership.parent, None);
+    } else {
+        if deletion == Space {
+            db.write_confirmed(ws.create_space("owner", "Other", "other").unwrap())
+                .unwrap();
+        } else {
+            db.write_confirmed(
+                ws.register_profile_bindings(vec!["Profile 1".into()], false)
+                    .unwrap(),
+            )
+            .unwrap();
+            let ops = ws
+                .create_space_in_profile_ops("Other", "other", "Profile 1")
+                .unwrap();
+            for op in &ops {
+                ws.apply(op);
+            }
+            db.write_confirmed(ops).unwrap();
+        }
+        db.write_confirmed(ws.delete_space("shared-space").unwrap())
+            .unwrap();
+        if deletion == Profile {
+            db.delete_profile(
+                "Default".into(),
+                ProfileDeletionStep::Begin {
+                    fallback: "Profile 1".into(),
+                    rule_count: 0,
+                },
+            )
+            .unwrap();
+            db.delete_profile("Default".into(), ProfileDeletionStep::Finish)
+                .unwrap();
+        }
+    }
+    drop(db);
+    let (db, mut local) = reopen(&path);
+    if let Some(id) = &restored {
+        db.write_confirmed(
+            local
+                .restore_item_in_profile("owner", id, Some("Profile 1"))
+                .unwrap(),
+        )
+        .unwrap();
+    }
+    assert_eq!(local.items[&a].membership.parent.as_ref(), Some(&split));
+    let mut installed = if join {
+        let (creator, _) = reopen(&temporary("empty-creator"));
+        publish(&creator, &first, &genesis.keys, InitialRole::Creator, 7);
+        publish(&db, &joined, &peer, InitialRole::Joiner, 8)
+    } else {
+        publish(&db, &first, &genesis.keys, InitialRole::Creator, 7)
+    };
+    if let Some(id) = restored {
+        assert!(!installed.is_archived(&id));
+        assert_eq!(installed.items[&id].kind, local.items[&id].kind);
+    }
+    assert!(installed.is_archived(&split));
+    assert!(installed.is_archived(&c));
+    assert_eq!(installed.is_archived(&plain), deletion != Folder);
+    if deletion != Folder {
+        assert!(installed.is_archived("folder"));
+        assert_eq!(installed.items[&plain].kind, local.items[&plain].kind);
+    }
+    if matches!(deletion, LastSpace | Profile) {
+        for id in [&a, &b, &c, &plain] {
+            let row = &installed.items[id];
+            assert!(installed.archive().iter().any(|item| &item.id == id));
+            assert_eq!(row.membership.parent, None);
+            assert_eq!(row.membership.order, local.items[id].membership.order);
+            assert_eq!(row.kind, local.items[id].kind);
+            assert_eq!(row.title, local.items[id].title);
+            assert_eq!(
+                row.lifecycle_changed_at,
+                installed.items[&plain].lifecycle_changed_at
+            );
+        }
+        assert!(installed.children(&split).is_empty());
+        return;
+    }
+    installed.restore_item("owner", &split).unwrap();
+    for pane in [a, b] {
+        assert!(!installed.is_archived(&pane));
+        assert_eq!(
+            installed.items[&pane].membership.parent.as_ref(),
+            Some(&split)
+        );
+    }
+}
+
+#[test]
+fn archived_split_from_deleted_folder() {
+    for join in [false, true] {
+        publish_archive(join, Deletion::Folder);
+    }
+}
+
+#[test]
+fn archived_rows_from_deleted_space() {
+    for join in [false, true] {
+        publish_archive(join, Deletion::Space);
+    }
+}
+
+#[test]
+fn archived_rows_from_last_space() {
+    for join in [false, true] {
+        publish_archive(join, Deletion::LastSpace);
+    }
+}
+
+#[test]
+fn archived_rows_from_deleted_profile() {
+    for join in [false, true] {
+        publish_archive(join, Deletion::Profile);
+    }
+}
+
+#[test]
+fn archived_rows_on_an_older_copy() {
+    publish_archive(true, Deletion::OlderCopy);
 }

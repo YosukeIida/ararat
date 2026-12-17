@@ -15,12 +15,13 @@ final class ProfileDeletion: ObservableObject {
     let path: String
     let usesDefaultPath: Bool
     private let checkScenario: ProfileDeleteFixture.Scenario?
-    let session = WorkspaceSession()
+    let session: WorkspaceSession
     var pending: PendingProfileDeletion? { session.queue.sync { session.store?.pendingProfileDeletion() } }
 
     init(engine: any ARProfileDeletionAPI, userData: String, arguments: [String],
          checkScenario: ProfileDeleteFixture.Scenario?) throws {
         self.engine = engine
+        session = WorkspaceSession(userData: URL(fileURLWithPath: userData, isDirectory: true))
         self.checkScenario = checkScenario
         let options = PasswordsStoreCheck.guardOptions(arguments)
         let guarded = options.contains("--ararat-screen=password-prompt")
