@@ -374,10 +374,10 @@ fn clear_includes_a_nested_split_and_tabs_under_an_archived_folder() {
         .store()
         .sync_clear_preview(m.workspace.clone(), Some(&Profile::Default))
         .unwrap();
-    assert_eq!(ids.len(), 135);
+    assert_eq!(ids.len(), 136);
     restart_and_check(&mut w, ids);
     for mac in &w.macs {
-        assert!(mac.workspace.items.contains_key("f"));
+        assert!(!mac.workspace.items.contains_key("f"));
         assert!(mac.workspace.items.contains_key(&keep));
     }
 }
@@ -450,4 +450,118 @@ fn reset_ends_an_unfinished_clear_and_keeps_the_recovery_copy() {
         "SELECT EXISTS(SELECT 1 FROM sync_previous_local WHERE revision=x'01' AND records=x'0203' AND intents=x'0405')",
         [], |row| row.get::<_, bool>(0)
     ).unwrap());
+}
+
+#[test]
+fn clearing_a_deleted_space_includes_its_empty_and_nested_folders() {
+    for first in [0, 1] {
+        let mut w = World::new(2);
+        w.macs[0].edit(|x| x.create_space("w", "Trip", "trip").unwrap());
+        for (id, parent) in [("outer", "trip:pinned"), ("inner", "outer"), ("empty", "outer")] {
+            w.macs[0].edit(|x| x.create_folder(id, id, parent, 0, &[]).unwrap());
+        }
+        let tab = w.macs[0].open_tab("https://old.test");
+        w.macs[0].edit(|x| x.move_item(&tab, "inner", 0, false).unwrap());
+        w.macs[0].edit(|x| x.show_space("w", "home").unwrap());
+        let keep = w.macs[0].open_tab("https://keep.test");
+        w.converge().unwrap();
+        for mac in &mut w.macs { mac.edit(|x| x.set_folder_collapsed("inner", true).unwrap()); }
+        w.macs[0].edit(|x| x.delete_space("trip").unwrap());
+        w.converge().unwrap();
+        let m = &w.macs[0];
+        let ids = m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap();
+        let mut expected = vec![tab, "empty".into(), "inner".into(), "outer".into()];
+        expected.sort();
+        let before = m.workspace.items.len();
+        assert!(clear(&mut w, ids.clone()));
+        w.reopen(0);
+        w.macs[1].edit(|x| x.rename_tab(&keep, "Kept").unwrap());
+        w.send(first);
+        w.send(1 - first);
+        finish(&mut w);
+        for mac in &w.macs {
+            let left: Vec<_> = expected.iter().filter(|id| mac.workspace.items.contains_key(*id)).collect();
+            assert!(left.is_empty(), "listed {ids:?}, left {left:?}");
+            assert!(!mac.workspace.folder_collapsed.contains_key("inner"));
+            assert_eq!(ids, expected);
+            assert_eq!(before - mac.workspace.items.len(), ids.len());
+            assert!(mac.workspace.items.contains_key(&keep));
+        }
+    }
+}
+
+#[test]
+fn clearing_an_archived_tab_leaves_its_live_folder_and_a_concurrent_arrival() {
+    for first in [0, 1] {
+        let mut w = World::new(2);
+        w.macs[0].edit(|x| x.create_folder("f", "Live", "home:pinned", 0, &[]).unwrap());
+        let old = w.macs[0].open_tab("https://old.test");
+        let arriving = w.macs[0].open_tab("https://new.test");
+        w.macs[0].edit(|x| x.move_item(&old, "f", 0, false).unwrap());
+        w.macs[0].edit(|x| x.archive_item(&old).unwrap());
+        w.converge().unwrap();
+        let m = &w.macs[0];
+        let ids = m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap();
+        assert_eq!(ids, [old.clone()]);
+        w.macs[1].edit(|x| x.move_item(&arriving, "f", 0, false).unwrap());
+        assert!(clear(&mut w, ids));
+        w.reopen(0);
+        w.send(first);
+        w.send(1 - first);
+        finish(&mut w);
+        for mac in &w.macs {
+            assert!(!mac.workspace.items.contains_key(&old));
+            assert!(mac.workspace.items.contains_key("f"));
+            assert_eq!(mac.workspace.items[&arriving].membership.parent.as_deref(), Some("f"));
+            assert!(!mac.workspace.is_archived(&arriving));
+        }
+    }
+}
+
+#[test]
+fn a_tab_moved_into_the_deleted_space_during_clear_survives() {
+    for first in [0, 1] {
+        let mut w = World::new(2);
+        w.macs[0].edit(|x| x.create_space("w", "Trip", "trip").unwrap());
+        w.macs[0].edit(|x| x.create_folder("f", "Old", "trip:pinned", 0, &[]).unwrap());
+        let old = w.macs[0].open_tab("https://old.test");
+        w.macs[0].edit(|x| x.move_item(&old, "f", 0, false).unwrap());
+        w.macs[0].edit(|x| x.show_space("w", "home").unwrap());
+        let arriving = w.macs[0].open_tab("https://new.test");
+        w.converge().unwrap();
+        w.macs[1].edit(|x| x.move_item(&arriving, "f", 0, false).unwrap());
+        w.macs[0].edit(|x| x.delete_space("trip").unwrap());
+        w.send(0);
+        let m = &w.macs[0];
+        let ids = m.store().sync_clear_preview(m.workspace.clone(), Some(&Profile::Default)).unwrap();
+        assert!(clear(&mut w, ids));
+        w.reopen(0);
+        w.sign_without_seeing_each_other([first, 1 - first]);
+        finish(&mut w);
+        for mac in &w.macs {
+            assert!(!mac.workspace.items.contains_key(&old));
+            assert!(mac.workspace.items.contains_key(&arriving));
+            assert!(!mac.workspace.is_archived(&arriving));
+        }
+    }
+}
+
+#[test]
+fn clearing_without_sync_removes_only_the_archived_folders_in_this_profile() {
+    let path = sync_support::temporary("local-clear");
+    let (store, mut ws) = ararat_core::storage::Store::open(&path).unwrap();
+    ws.create_space("w", "Home", "home").unwrap();
+    ws.create_space("w", "Trip", "trip").unwrap();
+    ws.create_folder("empty", "Old", "trip:pinned", 0, &[]).unwrap();
+    ws.set_folder_collapsed("empty", true).unwrap();
+    ws.delete_space("trip").unwrap();
+    store.write_confirmed(ws.to_ops()).unwrap();
+    assert!(store.sync_clear_preview(ws.clone(), Some(&Profile::Named("Other".into()))).unwrap().is_empty());
+    let ids = store.sync_clear_preview(ws, Some(&Profile::Default)).unwrap();
+    assert_eq!(ids, ["empty"]);
+    store.confirm_clear(ids).unwrap().unwrap();
+    drop(store);
+    let (_, ws) = ararat_core::storage::Store::open(&path).unwrap();
+    assert!(!ws.items.contains_key("empty"));
+    assert!(!ws.folder_collapsed.contains_key("empty"));
 }
