@@ -2287,9 +2287,17 @@ pub struct WorkspaceSnapshot {
     pub has_archived_items: bool,
     #[uniffi(default = None)]
     pub suggested_profile: Option<String>,
+    #[uniffi(default = [])]
+    pub spaceless_archives: Vec<SpacelessArchive>,
 }
 
 #[derive(Debug, PartialEq, uniffi::Record)]
+pub struct SpacelessArchive {
+    pub profile: WorkspaceProfile,
+    pub tab_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct WorkspaceProfile {
     pub directory: String,
     pub name: String,
@@ -2808,29 +2816,43 @@ fn snapshot(mut view: Workspace, window_id: &str) -> WorkspaceSnapshot {
                 .then(|| profile.directory().to_owned())
         })
     } else { None };
-    let archive = archived.into_iter().filter(|item| view.archive_visible_in(&item.id, profile)).map(|item| {
+    let profiles: Vec<_> = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
+        directory: directory.into(), name: view.profile_display_name(directory).into(),
+    }).collect();
+    let mut spaceless_archives: Vec<_> = profiles.iter()
+        .filter(|p| !view.is_private() && !view.spaces.iter().any(|space| space.profile.directory() == p.directory))
+        .map(|p| SpacelessArchive { profile: p.clone(), tab_count: 0 }).collect();
+    let archive = archived.into_iter().filter_map(|item| {
+        let visible = view.archive_visible_in(&item.id, profile);
+        let summary = if visible { None } else {
+            if spaceless_archives.is_empty() || view.item_profile_is_retired(&item.id) { return None; }
+            let owner = view.archive_display_profile(&item.id)?;
+            Some(spaceless_archives.iter_mut().find(|row| row.profile.directory == owner.directory())?)
+        };
         let members: Vec<_> = if matches!(item.kind, ItemKind::Split { .. }) {
             tree.get_or_insert_with(|| SidebarTree::new(&view)).archived_members(&item.id)
         } else { Vec::new() }.into_iter()
             .filter_map(|member| match &member.kind { ItemKind::Tab { url, .. } => Some((member.display_title(), url.as_str())), _ => None }).collect();
+        let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + members.len() as u32;
+        if let Some(row) = summary {
+            row.tab_count += tab_count;
+            return None;
+        }
         let (title, url) = match &item.kind {
             ItemKind::Tab { url, .. } => (item.display_title().to_string(), url.clone()),
             _ => (members.iter().map(|(title, _)| *title).collect::<Vec<_>>().join(" / "), members.first().map(|(_, url)| url.to_string()).unwrap_or_default()),
         };
-        let tab_count = u32::from(matches!(item.kind, ItemKind::Tab { .. })) + members.len() as u32;
         let restore_profiles = view.restore_profiles(&item.id).map(|directories| directories.into_iter().map(|directory|
             WorkspaceProfile { directory: directory.into(), name: view.profile_display_name(directory).into() }).collect());
-        ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at, tab_count, restore_profiles }
+        Some(ArchiveEntry { id: item.id.clone(), title, url, lifecycle_changed_at: item.lifecycle_changed_at, tab_count, restore_profiles })
     }).collect();
+    spaceless_archives.retain(|row| row.tab_count > 0);
     view.collapse_splits();
     let tree = SidebarTree::new(&view);
     // The window's current row, so a collapsed holder (folder or pinned section) keeps it
     // visible in this window's rows.
     let current = view.selected(window_id);
-    let profiles = view.profile_directories().into_iter().map(|directory| WorkspaceProfile {
-        directory: directory.into(), name: view.profile_display_name(directory).into(),
-    }).collect();
-    WorkspaceSnapshot { archive, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
+    WorkspaceSnapshot { archive, spaceless_archives, has_archived_items, suggested_profile, shown_space_id: view.shown_space(window_id).map(str::to_string), selected_id: view.selected(window_id).filter(|id| !view.is_archived(id) && view.items.get(*id).is_some_and(|item| item.lifecycle == Lifecycle::Open && matches!(item.kind, ItemKind::Tab { .. } | ItemKind::Split { .. }))).map(str::to_string), spaces: view.spaces.iter().map(|s| space(&view, &tree, s, current)).collect(), profiles }
 }
 
 fn space(ws: &Workspace, tree: &SidebarTree, s: &Space, current: Option<&str>) -> SpaceSnapshot {

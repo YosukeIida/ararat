@@ -1737,7 +1737,8 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
             if latest == snapshot { return true }
             return allowUnloadedSelection && latest.selectedId == nil &&
                 store.selectedItem(windowId: windowID) == snapshot.selectedId &&
-                latest.shownSpaceId == snapshot.shownSpaceId && latest.spaces == snapshot.spaces && latest.archive == snapshot.archive
+                latest.shownSpaceId == snapshot.shownSpaceId && latest.spaces == snapshot.spaces &&
+                latest.archive == snapshot.archive && latest.spacelessArchives == snapshot.spacelessArchives
         }
         tracePrivate("snapshot selected=\(snapshot.selectedId ?? "nil") shownSpace=\(snapshot.shownSpaceId ?? "nil") active=\(host?.activeItemId() ?? "nil") current=\(current) generation=\(selectionGeneration) rows=\(snapshot.spaces.flatMap { $0.today + $0.pinned + $0.favorites }.map(\.id))")
         guard current else { tracePrivate("snapshot dropped reason=stale"); return }
