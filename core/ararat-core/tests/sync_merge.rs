@@ -662,6 +662,28 @@ fn incomplete_groups_are_atomic() {
         assert_eq!(result.is_ok(), ok, "{:?}", result.err());
     };
     check(fields.clone(), true);
+    for (kind, name) in [("item_page", "url"), ("item_place", "millis"), ("profile_name", "name")] {
+        let mut malformed = fields.clone();
+        let op = malformed.iter_mut().find(|op| op.key.kind == kind).unwrap();
+        let raw = String::from_utf8(op.body.take().unwrap()).unwrap();
+        let field = format!("\"{name}\":");
+        let twice = raw.replacen(&field, &format!("{field}null,{field}"), 1);
+        assert_ne!(twice, raw);
+        op.body = Some(twice.into_bytes());
+        check(malformed, false);
+    }
+    let tab = &fields.iter().find(|op| op.key.kind == "item_page").unwrap().key.id;
+    for (body, valid) in [
+        (r#"{ "a": [ {"x": 1.0, "y": 1e0} ] }"#, true),
+        (r#"{"a":[{"x":1,"\u0078":2}]}"#, false),
+        (r#"{"a":1,"a":2}"#, false),
+        ("null true", false),
+        (r#""\ud800""#, false),
+    ] {
+        let mut all = fields.clone();
+        all.push(Operation { key: Key::v1("ext_item_note", tab), verb: Verb::Put, body: Some(body.as_bytes().to_vec()) });
+        check(all, valid);
+    }
     for i in 1..fields.len() {
         let mut missing = fields.clone();
         missing.remove(i);

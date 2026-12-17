@@ -1529,3 +1529,14 @@ fn prepare_batches(
     }
     Ok((batches, oversized))
 }
+
+#[test]
+fn initial_publication_rejects_duplicate_names_before_rewriting() {
+    for (kind, raw) in [
+        ("profile_name", r#"{"name":"first","name":"last","user_renamed":false}"#),
+        ("ext_item_note", r#"{"list":[{"a":1,"a":2}]}"#),
+    ] {
+        let op = Operation { key: Key::v1(kind, &"04".repeat(16)), verb: Verb::Put, body: Some(raw.as_bytes().to_vec()) };
+        assert!(publication_operations(vec![op], &Projection::new(), Clock::default()).is_err());
+    }
+}

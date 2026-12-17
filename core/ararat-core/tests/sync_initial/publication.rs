@@ -1498,3 +1498,49 @@ fn local_writes_during_publication_stay_local_and_survive_install() {
         }
     }
 }
+
+#[test]
+fn recreation_during_publication_survives_restart() {
+    let (net, a, wa, b, mut wb, backup) = two(arc_into, |db, w| {
+        arc_into(db, w);
+        db.write_confirmed(w.select_item("w", "tab-spec").unwrap()).unwrap();
+        db.write_confirmed(w.create_tab("w", "https://timer.test/").unwrap()).unwrap();
+    });
+    let id = wb.selected("w").unwrap().to_owned();
+    let keys = &net.peer;
+    let st = |db: &Store| stage(&net.relay, db, &net.joined, &net.genesis.secrets, keys);
+    let choices = Choices { profiles: pairs(&wb, &wa), ..Default::default() };
+    let p = b.sync_initial_preview(&net.joined, &st(&b), &backup, &choices).unwrap();
+    let lease = net.relay.lock().lease([9; 16]);
+    b.sync_begin_initial(net.joined.clone(), st(&b), Publication {
+        role: InitialRole::Joiner,
+        lease: lease.clone(),
+        approval: p.approved_content,
+        choices,
+        backup: backup.clone(),
+        device: keys.candidate().unwrap().id,
+    }, NOW).unwrap();
+    let tab = wb.items[&id].clone();
+    b.write_confirmed(wb.archive_item(&id).unwrap()).unwrap();
+    b.write_confirmed(wb.delete_archive_item(&id).unwrap()).unwrap();
+    let op = Op::Put(Record::Item(tab));
+    wb.apply(&op);
+    b.write_confirmed(vec![op]).unwrap();
+    b.write_confirmed(wb.rename_tab(&id, "Restored").unwrap()).unwrap();
+    drop(b);
+    let (b, _) = reopen(&backup.with_extension("joining"));
+    let lease = net.relay.lock().lease([10; 16]);
+    loop {
+        match b.sync_initial_step(net.joined.clone(), st(&b), lease.clone(), keys.signing.clone(), NOW).unwrap() {
+            PublicationStep::Append(batch) => append(&net.relay, &net.joined, keys, &batch),
+            PublicationStep::Installed(w) => {
+                assert_eq!(w.items[&id].title.as_deref(), Some("Restored"));
+                break;
+            }
+            _ => panic!("a title update interrupted publication"),
+        }
+    }
+    drain(&net, &b, true).unwrap();
+    let other = drain(&net, &a, false).unwrap();
+    assert_eq!(other.items[&id].title.as_deref(), Some("Restored"));
+}

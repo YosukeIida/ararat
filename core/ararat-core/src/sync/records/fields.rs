@@ -354,3 +354,74 @@ pub(super) fn reapply_settings(edit: &Edit, current: Option<&[u8]>) -> Result<Op
         .then(|| serde_json::to_vec(&settings))
         .transpose()?)
 }
+
+#[test]
+fn field_groups_match_typed_rows_on_mutated_json() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../../tests/fixtures/sync-v1/records.json")).unwrap();
+    for case in cases {
+        let kind = case["kind"].as_str().unwrap();
+        let id = case["id"].as_str().unwrap();
+        let key = Key::v1(kind, id);
+        let raw = case["json"].as_str().unwrap();
+        let verb = if entity(kind) { Verb::Create } else { Verb::Put };
+        let op = Operation { key: key.clone(), body: Some(raw.as_bytes().to_vec()), verb };
+        let ops = expand(&op, None).unwrap();
+        let accepts = |ops: &[Operation]| -> Result<()> {
+            for row in rows(ops, &BTreeMap::new(), false)? {
+                if let Some(body) = row.body {
+                    parse(&row.key, &body)?;
+                }
+            }
+            Ok(())
+        };
+        accepts(&ops).unwrap();
+        for (i, part) in ops.iter().enumerate() {
+            let body = part.body.as_ref().unwrap();
+            if let Value::Object(object) = serde_json::from_slice(body).unwrap() {
+                let reversed = object.iter().rev()
+                    .map(|(k, v)| format!("{k:?}:{v}"))
+                    .collect::<Vec<_>>().join(",");
+                let mut reordered = ops.clone();
+                reordered[i].body = Some(format!("{{{reversed}}}").into_bytes());
+                accepts(&reordered).unwrap();
+                for (field, value) in object {
+                    let mut bad = ops.clone();
+                    let duplicate = format!("{{{field:?}:{value},{reversed}}}");
+                    bad[i].body = Some(duplicate.into_bytes());
+                    assert!(accepts(&bad).is_err(), "{:?} {field}", part.key);
+                    if value.is_null() {
+                        let mut missing: Value = serde_json::from_slice(body).unwrap();
+                        missing.as_object_mut().unwrap().remove(&field);
+                        bad[i].body = Some(serde_json::to_vec(&missing).unwrap());
+                        assert!(accepts(&bad).is_err(), "{:?} {field}", part.key);
+                    }
+                }
+            }
+            let mut mutations = vec![
+                [body.as_slice(), b" null"].concat(),
+                br#""\ud800""#.to_vec(),
+                vec![b'"', 255, b'"'],
+                br#"{"x":[{"a":0,"\u0061":1}]}"#.to_vec(),
+            ];
+            if body.starts_with(b"{") {
+                mutations.push([br#"{"unknown":null,"#.as_slice(), &body[1..]].concat());
+            }
+            for bad in mutations {
+                let mut changed = ops.clone();
+                changed[i].body = Some(bad);
+                assert!(accepts(&changed).is_err(), "{:?}", part.key);
+            }
+            if part.key.kind == "item_place" {
+                for n in ["1.0", "1e0", "18446744073709551616", "-1", "null", "1e999", "1"] {
+                    let replace = |s: &str| s.replace("\"millis\":1000", &format!("\"millis\":{n}"));
+                    let typed = replace(raw);
+                    assert_ne!(typed, raw);
+                    let mut changed = ops.clone();
+                    changed[i].body = Some(replace(std::str::from_utf8(body).unwrap()).into_bytes());
+                    assert_eq!(accepts(&changed).is_ok(), parse(&key, typed.as_bytes()).is_ok(), "{n}");
+                }
+            }
+        }
+    }
+}

@@ -988,3 +988,20 @@ fn former_split_pane_across_an_unchanged_folder_after_pin_loss() {
 fn changed_profile_across_an_unchanged_folder() {
     invert_folders(false, true);
 }
+
+#[test]
+fn edits_follow_their_creations_across_outbox_parts() {
+    let mut world = World::new(2);
+    populate_long_ids(&mut world);
+    let id = long_id(RECORDS - 1);
+    world.macs[0].edit(|w| w.rename_tab(&id, "last").unwrap());
+    world.receive(0).unwrap();
+    assert!(world.upload(0, Delivery::LostReceipt).unwrap());
+    world.reopen(0);
+    world.receive(1).unwrap();
+    assert!(!world.macs[1].workspace.items.contains_key(&id));
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.items[&id].title.as_deref(), Some("last"));
+    }
+}

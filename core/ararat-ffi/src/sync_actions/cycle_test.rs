@@ -1320,3 +1320,72 @@ fn twenty_thousand_unnamed_tabs() {
         && !r.2.contains("blobs?device=")));
     MEASURE.store(false, SeqCst);
 }
+
+#[test]
+#[ignore]
+fn arc_reimport_before_sending_deletions() {
+    let (ws, mac, group, mut peer, dir) = setup(1);
+    let import = |ws: &WorkspaceStore| {
+        ws.import_arc_sidebar(
+            "w".into(),
+            include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(),
+            None, None,
+            Some(include_str!("../../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()),
+            None, None,
+        ).unwrap();
+        ws.store.flush().unwrap();
+    };
+    let send = |ws: &Arc<WorkspaceStore>| {
+        advance(5000);
+        run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), true).unwrap();
+    };
+    let drain = |ws: &Arc<WorkspaceStore>| {
+        for _ in 0..30 {
+            let pending = ws.sync_pending().unwrap();
+            if pending.queued + pending.sealed == 0 { return; }
+            send(ws);
+        }
+        panic!("did not drain");
+    };
+    import(&ws);
+    drain(&ws);
+    peer.refresh();
+    ws.delete_rule("w".into(), "meet".into()).unwrap();
+    ws.delete_folder("w".into(), "folder-docs".into()).unwrap();
+    ws.live_delete_space("w".into(), "space-work".into()).unwrap();
+    import(&ws);
+    ws.rename_space("w".into(), "space-work".into(), "Again".into()).unwrap();
+    ws.rename_folder("w".into(), "folder-docs".into(), "Restored folder".into()).unwrap();
+    ws.move_rule("w".into(), "meet".into(), 1).unwrap();
+    let order = ws.workspace.lock().unwrap().routing_rules["meet"].order.clone();
+    for (kind, id, value) in [
+        ("space_title", "space-work", "Old space"),
+        ("item_title", "folder-docs", "Old folder"),
+        ("rule_order", "meet", "K"),
+    ] {
+        advance(5000);
+        let sealed = peer.seal(Operation {
+            key: Key::v1(kind, id),
+            verb: Verb::Put,
+            body: Some(serde_json::to_vec(value).unwrap()),
+        });
+        peer.client().append(&sealed, 0).unwrap();
+        peer.refresh();
+    }
+    send(&ws);
+    drop(ws);
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    drain(&ws);
+    peer.refresh();
+    let rows = peer.state.winners();
+    assert!(rows == ws.store.sync_state().unwrap().winners());
+    for (kind, id, field, expected) in [
+        ("space", "space-work", "title", "Again"),
+        ("item", "folder-docs", "title", "Restored folder"),
+        ("routing_rule", "meet", "order", order.as_str()),
+    ] {
+        let raw = rows[&Key::v1(kind, id)].operation.body.as_ref().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        assert_eq!(value[field], expected);
+    }
+}

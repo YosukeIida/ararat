@@ -10,6 +10,7 @@ const staging = argument === "--staging";
 const scenario = checkpoint ? "checkpoint" : staging ? "staging" : "local";
 const tests = cycle ? [
   "browsing_during_receive",
+  "arc_reimport_before_sending_deletions",
   "title_changes_on_every_request_allow_receive",
   "lease_blocks_writes_but_not_receive",
   "receiving_a_folder_deletion_excludes_tab_moves_until_signing",
