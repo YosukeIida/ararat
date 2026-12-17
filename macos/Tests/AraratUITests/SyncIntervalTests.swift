@@ -10,7 +10,7 @@ import Testing
     for active in [true, false] {
         var pace = SyncPace(now: start)
         pace.activity(active, at: start)
-        let deadline = pace.failed(error, failures: 1, at: start, jitter: 2)
+        let deadline = pace.failed(error, at: start, jitter: 2)
         #expect(deadline == start + .seconds(active ? 17 : 302))
         pace.activity(true, at: start + .seconds(1))
         #expect(pace.ready(at: start + .seconds(7)) == !active)
@@ -91,7 +91,7 @@ import Testing
     let start = ContinuousClock.now
     var pace = SyncPace(now: start)
     pace.activity(false, at: start, wake: true)
-    _ = pace.failed("Relay request failed", failures: 1, at: start, jitter: 0)
+    _ = pace.failed("Relay request failed", at: start, jitter: 0)
     #expect(pace.retryAfter <= start + .seconds(1))
     pace.activity(true, at: start + .seconds(2))
     #expect(pace.ready(at: start + .seconds(2)))
@@ -99,7 +99,7 @@ import Testing
     var attempts = 0
     for n in 1...20 {
         let now = start + .seconds(2) + .milliseconds(n * 100)
-        _ = pace.failed("Relay request failed", failures: 2, at: now, jitter: 0)
+        _ = pace.failed("Relay request failed", at: now, jitter: 0)
         pace.activity(false, at: now)
         pace.activity(true, at: now)
         if pace.ready(at: now) { attempts += 1 }
@@ -124,10 +124,10 @@ import Testing
     let start = ContinuousClock.now
     var pace = SyncPace(now: start)
     pace.activity(true, at: start)
-    _ = pace.failed("Relay request failed", failures: 1, at: start, jitter: 0)
+    _ = pace.failed("Relay request failed", at: start, jitter: 0)
     pace.retry(at: start + .seconds(1))
     #expect(pace.ready(at: start + .seconds(1)))
-    _ = pace.failed("Relay request failed", failures: 2, at: start, jitter: 0)
+    _ = pace.failed("Relay request failed", at: start, jitter: 0)
     pace.reconnected(at: start + .seconds(2))
     #expect(pace.ready(at: start + .seconds(2)))
     #expect(pace.send(.edit, at: start + .seconds(2)))
@@ -138,7 +138,7 @@ import Testing
     }
     #expect(pace.ready(at: start + .seconds(7)))
     for error in ["Sync is busy. Retry in 137 seconds.", "Waiting for the exclusive sync lease. It expires in 137 seconds unless renewed."] {
-        let deadline = pace.failed(error, failures: 1, at: start, jitter: 2)
+        let deadline = pace.failed(error, at: start, jitter: 2)
         #expect(deadline == start + .seconds(139))
         pace.activity(true, at: start + .seconds(5), wake: true)
         pace.reconnected(at: start + .seconds(6))
@@ -244,4 +244,47 @@ import Testing
     #expect(SyncPace.writeDelay(59, lease: true, jitter: 2) == 60)
     #expect(SyncPace.writeDelay(10, lease: true, jitter: 2) == 12)
     #expect(SyncPace.writeDelay(300, lease: false, jitter: 2) == 302)
+}
+
+@Test func reconnectRetriesEditsWithoutExtendingTheWindow() {
+    let start = ContinuousClock.now
+    var pace = SyncPace(now: start)
+    pace.activity(true, at: start)
+    let error = "Relay request failed"
+    for _ in 1...6 {
+        _ = pace.failed(error, at: start, jitter: 0)
+    }
+    pace.reconnected(at: start)
+    #expect(pace.failures == 0)
+    for second in stride(from: 0, to: 10, by: 2) {
+        let now = start + .seconds(second)
+        #expect(pace.send(.edit, at: now))
+        pace.checked(at: now)
+        let deadline = pace.failed(error, at: now, jitter: 3)
+        #expect(deadline == now + .seconds(2))
+        pace.reconnected(at: now + .seconds(1))
+        #expect(!pace.ready(at: now + .seconds(1)))
+    }
+    let end = start + .seconds(10)
+    let deadline = pace.failed(error, at: end, jitter: 1)
+    #expect(deadline == end + .seconds(16))
+    #expect(pace.failures == 1)
+    pace.reconnected(at: start + .seconds(60))
+    #expect(pace.ready(at: start + .seconds(60)))
+    #expect(pace.failures == 0)
+}
+
+@Test func reconnectHonorsRateAndWriteLimits() {
+    let start = ContinuousClock.now
+    var pace = SyncPace(now: start)
+    pace.activity(true, at: start)
+    pace.writesAfter = start + .seconds(300)
+    pace.reconnected(at: start)
+    let deadline = pace.failed("Relay returned HTTP 429", at: start, jitter: 2)
+    pace.reconnected(at: start + .seconds(60))
+    #expect(deadline == start + .seconds(62))
+    #expect(!pace.ready(at: start + .seconds(61)))
+    #expect(pace.ready(at: deadline))
+    #expect(!pace.send(.edit, at: deadline))
+    #expect(pace.send(.edit, at: start + .seconds(300)))
 }
