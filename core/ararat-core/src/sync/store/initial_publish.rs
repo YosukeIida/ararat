@@ -140,10 +140,35 @@ impl Store {
         })
     }
 
+    fn pins_without_installation(&self) -> Result<Option<Pins>> {
+        let platform = self.pins.clone();
+        self.sync_transaction(move |tx| {
+            if Scope::read(tx)?.is_some() || Publish::read(tx)?.is_some() || Pins::mirror(tx)?.is_some() {
+                return Ok(None);
+            }
+            let Some(platform) = platform else { return Ok(None); };
+            platform.read()?.as_deref().map(Pins::decode).transpose()
+        })
+    }
+
+    pub fn sync_replacement_device(&self) -> Result<Option<Device>> {
+        if self.sync_enabled() {
+            return self.sync_restored_device();
+        }
+        Ok(self.pins_without_installation()?.map(|pins| pins.device))
+    }
+
     pub fn sync_check_restored_group(&self, epoch: &Epoch) -> Result<Device> {
         let group = epoch.group();
         let generation = epoch.generation();
         let genesis = epoch.genesis_hash();
+        if !self.sync_enabled() {
+            let pins = self.pins_without_installation()?.ok_or_else(|| invalid("Missing restored writer"))?;
+            if pins.group != group || epoch.roster_revision(&pins.roster_hash) != Some(pins.roster_revision) {
+                return Err(invalid("Recovery belongs to a different restored workspace"));
+            }
+            return Ok(pins.device);
+        }
         let device = self.sync_restored_device()?.ok_or_else(|| invalid("Re-enrollment requires a fenced writer"))?;
         self.sync_transaction(move |tx| {
             let old = Scope::read(tx)?.ok_or_else(|| invalid("Missing restored writer"))?;
@@ -261,7 +286,7 @@ impl Store {
                 device,
             } = request;
             let existing = Scope::read(tx)?;
-            if existing.is_some() != reenrollment.is_some() || Publish::read(tx)?.is_some() {
+            if (existing.is_some() && !replacing) || Publish::read(tx)?.is_some() {
                 return Err(invalid(
                     "The workspace already has a sync installation or publication",
                 ));
@@ -297,14 +322,17 @@ impl Store {
             }
             let prior = platform.read()?;
             let mut pins = if let Some((proof, expected)) = reenrollment {
-                let old = existing.ok_or_else(|| invalid("Missing restored writer"))?;
                 let pinned = prior.as_deref().map(Pins::decode).transpose()?;
-                let replaced = pinned.as_ref().map_or(old.device, |pins| pins.device);
+                let mirror = Pins::mirror(tx)?;
+                let replaced = match &existing {
+                    Some(old) if old.group == epoch.group() && old.generation == epoch.generation()
+                        && old.genesis == epoch.genesis_hash() => pinned.as_ref().map_or(old.device, |pins| pins.device),
+                    None if mirror.is_none() => pinned.as_ref().ok_or_else(|| invalid("Missing restored writer"))?.device,
+                    _ => return Err(invalid("Restored workspace changed")),
+                };
                 if pinned != expected
-                    || pinned.as_ref().is_some_and(|pins| pins.group != old.group)
-                    || (!is_fenced(tx)? && prior.is_some() && prior == Pins::mirror(tx)?)
-                    || old.group != epoch.group() || old.generation != epoch.generation()
-                    || old.genesis != epoch.genesis_hash()
+                    || pinned.as_ref().is_some_and(|pins| pins.group != epoch.group())
+                    || (!is_fenced(tx)? && prior.is_some() && prior == mirror)
                     || !epoch.roster().permits_reenrollment(replaced, device, proof)
                 {
                     return Err(invalid("Restored writer or independent anchor changed"));

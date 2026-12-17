@@ -667,7 +667,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             let sameWriter = if let restored = status.restoredWriter, let saved, reenrolling {
                 try syncCredentialDevice(bytes: saved.credentials) == restored.device
             } else { false }
-            status.setupAvailable = !status.active || (reenrolling && !sameWriter)
+            status.setupAvailable = (!status.active && status.restoredWriter == nil) || (reenrolling && !sameWriter)
             let publishing = status.publishing && !status.reviewingPublication
             let syncing = status.active && !status.publishing && status.restoredWriter == nil && !reenrolling
             if publishing || syncing {
@@ -905,7 +905,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             backup = refreshed
         }
         let backup = saved.backup
-        let preview = if saved.reenrollment == true, store.syncActive() {
+        let preview = if saved.reenrollment == true, try store.syncRestoredWriter() != nil {
             try group.reenrollmentPreview(workspace: store,
                 review: SyncEnrollmentPreview(backup: backup, choices: choices, priorCredentials: saved.prior), platform: platform)
         } else {
@@ -986,7 +986,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         }
         if status.reviewingPublication {
             try group.initialReapprove(workspace: store, lease: lease, approval: preview.approval, choices: choices, platform: platform)
-        } else if saved.reenrollment == true, store.syncActive() {
+        } else if saved.reenrollment == true, try store.syncRestoredWriter() != nil {
             try group.beginReenrollment(workspace: store, lease: lease,
                 review: SyncEnrollmentPreview(backup: backup, choices: choices, priorCredentials: saved.prior),
                 approval: preview.approval, platform: platform)

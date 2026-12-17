@@ -34,7 +34,7 @@ pub fn sync_credential_device(bytes: Vec<u8>) -> Result<Vec<u8>, CoreError> {
 #[uniffi::export]
 impl WorkspaceStore {
     pub fn sync_restored_writer(&self) -> Result<Option<SyncRestoredWriter>, CoreError> {
-        let Some(device) = self.store.sync_restored_device()? else {
+        let Some(device) = self.store.sync_replacement_device()? else {
             return Ok(None);
         };
         Ok(Some(SyncRestoredWriter {
@@ -79,7 +79,7 @@ pub fn replace_sync_writer(
     let replacement = SyncDeviceAction::restore_pairing_credential(review.candidate)?;
     let new = replacement.keys.candidate()?.id;
     let old_device = digest(&public_key(&old.signing));
-    if Some(old_device) != workspace.store.sync_restored_device()?
+    if Some(old_device) != workspace.store.sync_replacement_device()?
         || review.old_device != old_device
         || review.new_device != new
     {

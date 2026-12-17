@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::model::{Kind, LittleWindowDevice, Op, Profile, ProfileDeletionState, Record, Workspace};
 use crate::routing::{Destination, MatchStyle, Rule, SpaceTarget, UrlCondition};
@@ -25,6 +25,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 pub const SCHEMA_VERSION: i64 = 9;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
+CREATE TABLE IF NOT EXISTS legacy_sync_cleanup (id INTEGER PRIMARY KEY CHECK(id = 1), backup TEXT);
 CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
@@ -204,6 +205,13 @@ impl Store {
             }
             let reset = (2..9).contains(&current_version);
             if reset {
+                #[derive(serde::Deserialize)]
+                struct Publication { backup: String }
+                let backup = tx.query_row("SELECT body FROM sync_initial_publish", [], |row| {
+                    let body: Vec<u8> = row.get(0)?;
+                    Ok(serde_json::from_slice::<Publication>(&body).ok().map(|p| p.backup))
+                }).optional()?.flatten();
+                tx.execute("INSERT OR REPLACE INTO legacy_sync_cleanup VALUES (1, ?1)", [backup])?;
                 tx.execute_batch(
                     "
                     DELETE FROM uncaptured_edits;
@@ -235,11 +243,14 @@ impl Store {
             }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
-            if reset && let Some(storage) = &pins {
-                storage.remove_legacy_sync();
-            }
         } else {
             conn.execute_batch(SCHEMA)?;
+        }
+        if let Some(storage) = &pins
+            && let Some(backup) = conn.query_row("SELECT backup FROM legacy_sync_cleanup", [], |row| row.get(0)).optional()?
+            && storage.remove_legacy_sync(backup)
+        {
+            conn.execute("DELETE FROM legacy_sync_cleanup", [])?;
         }
         if conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE status = 'oversized')", [], |row| row.get::<_, bool>(0))? {
             conn.execute("UPDATE sync_outbox SET status = 'queued' WHERE status = 'oversized'", [])?;

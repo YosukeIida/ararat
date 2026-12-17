@@ -5,6 +5,7 @@ import Security
 
 final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
     private let legacyAccount: String
+    private let backupDirectory: URL
     private let lock = NSLock()
     private let boot: String?
 
@@ -17,6 +18,7 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
 
     init(path: String, userData: URL? = nil) {
         self.userData = userData
+        backupDirectory = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("Sync Backups")
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
         legacyAccount = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
         var length = 128
@@ -49,12 +51,44 @@ final class SyncPlatformAdapter: SyncPlatform, @unchecked Sendable {
         return value
     }
 
-    func removeLegacySync() {
+    func removeLegacySync(backup: String?) -> Bool {
         var old = query
         old[kSecAttrAccount as String] = legacyAccount
-        SecItemDelete(old as CFDictionary)
+        let status = SecItemDelete(old as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
         let credentials = KeychainSyncCredentials(legacyAccount: legacyAccount)
-        for item in SyncCredentialItem.allCases { try? credentials.remove(item) }
+        do {
+            try Self.cleanLegacyPublication(directory: backupDirectory, backup: backup, credentials: credentials) { path in
+                try Self.removeLegacyFile(in: backupDirectory, path: path)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    static func removeLegacyFile(in directory: URL, path: String) throws {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        if fd < 0 && errno == ENOENT { return }
+        guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
+        defer { close(fd) }
+        if unlinkat(fd, URL(fileURLWithPath: path).lastPathComponent, 0) != 0 && errno != ENOENT {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    static func cleanLegacyPublication(directory: URL, backup: String?, credentials: any SyncCredentialSlot,
+                                       removeFile: (String) throws -> Void) throws {
+        if let backup,
+           let id = UUID(uuidString: URL(fileURLWithPath: backup).deletingPathExtension().lastPathComponent),
+           directory.appendingPathComponent(id.uuidString + ".sqlite").path == backup,
+           let data = try credentials.read(),
+           let saved = try? JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data),
+           saved.backup == backup {
+            try removeFile(backup + ".review")
+            try removeFile(backup)
+        }
+        for item in SyncCredentialItem.allCases { try credentials.remove(item) }
     }
 
     func pinRead() throws -> Data? {

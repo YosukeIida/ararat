@@ -184,7 +184,7 @@ pub struct ClearArchiveItem {
 #[uniffi::export(foreign)]
 pub trait SyncPlatform: Send + Sync {
     fn allocate_profiles(&self, count: u64, registered: Vec<String>, existing: Vec<String>) -> Result<Vec<String>, CoreError>;
-    fn remove_legacy_sync(&self);
+    fn remove_legacy_sync(&self, backup: Option<String>) -> bool;
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError>;
     fn pin_advance(&self, expected: Option<Vec<u8>>, next: Vec<u8>) -> Result<(), CoreError>;
     fn clock(&self) -> Option<SyncClockReading>;
@@ -194,8 +194,8 @@ pub trait SyncPlatform: Send + Sync {
 struct Platform(Arc<dyn SyncPlatform>);
 
 impl ararat_core::sync::pins::PinStorage for Platform {
-    fn remove_legacy_sync(&self) {
-        self.0.remove_legacy_sync();
+    fn remove_legacy_sync(&self, backup: Option<String>) -> bool {
+        self.0.remove_legacy_sync(backup)
     }
     fn read(&self) -> Result<Option<Vec<u8>>, ararat_core::storage::StoreError> {
         self.0.pin_read().map_err(|_| ararat_core::storage::StoreError("Independent pins unavailable".into()))
