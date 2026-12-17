@@ -2733,8 +2733,8 @@ fn row(ws: &Workspace, tree: &SidebarTree, depth: usize, sibling_index: usize, i
         title: item.display_title().to_string(),
         url,
         depth: depth as u32,
+        unloaded: kind != RowKind::Folder && item.lifecycle == Lifecycle::Unloaded,
         kind,
-        unloaded: item.lifecycle == Lifecycle::Unloaded,
         last_selected_at: ws.last_selected.get(&item.id).copied(),
     })
 }
