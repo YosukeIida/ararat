@@ -3,7 +3,7 @@
 
 use ararat_core::import;
 use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, ProfileDeletionState, Record, SidebarTree, Space, Workspace};
-use ararat_core::storage::{ProfileDeletionStep, Store, StoreError};
+use ararat_core::storage::{OpenError, ProfileDeletionStep, Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,13 @@ pub mod sync_actions;
 uniffi::setup_scaffolding!();
 
 mod sync_check;
+
+const NEWER_DATA_MESSAGE: &str = "This data was saved by a newer version of Ararat.";
+
+#[uniffi::export]
+pub fn newer_workspace_message(path: String) -> Option<String> {
+    ararat_core::storage::has_newer_data(Path::new(&path)).then(|| NEWER_DATA_MESSAGE.into())
+}
 
 #[uniffi::export]
 pub fn command_bar_pasted_text(text: String) -> String {
@@ -26,6 +33,7 @@ pub enum CoreError {
     Store { message: String },
     Edit { message: String },
     Live { message: String },
+    NewerData { message: String },
 }
 
 impl std::fmt::Display for CoreError {
@@ -34,12 +42,22 @@ impl std::fmt::Display for CoreError {
             CoreError::Import { message } => write!(f, "import failed: {message}"),
             CoreError::Store { message } => write!(f, "store failed: {message}"),
             CoreError::Edit { message } => write!(f, "edit failed: {message}"),
+            CoreError::NewerData { message } => f.write_str(message),
             CoreError::Live { message } => write!(f, "live failed: {message}"),
         }
     }
 }
 
 impl std::error::Error for CoreError {}
+
+impl From<OpenError> for CoreError {
+    fn from(error: OpenError) -> Self {
+        match error {
+            OpenError::NewerData => Self::NewerData { message: NEWER_DATA_MESSAGE.into() },
+            OpenError::Store(error) => error.into(),
+        }
+    }
+}
 
 impl From<StoreError> for CoreError {
     fn from(error: StoreError) -> Self {

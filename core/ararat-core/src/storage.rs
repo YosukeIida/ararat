@@ -22,7 +22,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 9;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS uncaptured_edits (id INTEGER PRIMARY KEY CHECK(id = 1));
 CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
@@ -63,6 +63,51 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenError {
+    NewerData,
+    Store(StoreError),
+}
+
+impl<T: Into<StoreError>> From<T> for OpenError {
+    fn from(error: T) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+fn check_version(conn: &Connection) -> Result<i64, OpenError> {
+    let version = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version > SCHEMA_VERSION { return Err(OpenError::NewerData); }
+    Ok(version)
+}
+
+pub fn has_newer_data(path: &Path) -> bool {
+    matches!(probe_version(path), Err(OpenError::NewerData))
+}
+
+fn probe_version(path: &Path) -> Result<(), OpenError> {
+    use std::fs;
+    use rusqlite::OpenFlags;
+
+    if !path.try_exists()? { return Ok(()); }
+    let path = path.canonicalize()?;
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    if Path::new(&wal).try_exists()? && fs::metadata(&wal)?.len() > 0 {
+        let dir = tempfile::tempdir()?;
+        let copy = dir.path().join("workspace.sqlite");
+        fs::copy(path, &copy)?;
+        fs::copy(wal, dir.path().join("workspace.sqlite-wal"))?;
+        check_version(&Connection::open(copy)?)?;
+    } else {
+        let mut uri = url::Url::from_file_path(path).map_err(|_| StoreError("Invalid workspace path".into()))?;
+        uri.set_query(Some("immutable=1"));
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        check_version(&Connection::open_with_flags(uri.as_str(), flags)?)?;
+    }
+    Ok(())
+}
+
 type SyncJob = Box<dyn FnOnce(Result<&mut Connection, StoreError>) + Send>;
 
 pub enum ImportConflict {
@@ -93,35 +138,36 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(path: &Path) -> Result<(Store, Workspace), StoreError> {
+    pub fn open(path: &Path) -> Result<(Store, Workspace), OpenError> {
         Self::open_workspace(path, None, None)
     }
 
-    pub fn open_browser(path: &Path, enable_initial_shortcut: bool) -> Result<(Store, Workspace), StoreError> {
+    pub fn open_browser(path: &Path, enable_initial_shortcut: bool) -> Result<(Store, Workspace), OpenError> {
         Self::open_workspace(path, Some(enable_initial_shortcut), None)
     }
 
-    pub fn open_pinned(path: &Path, browser_shortcut: Option<bool>, pins: Arc<dyn PinStorage>) -> Result<(Store, Workspace), StoreError> {
+    pub fn open_pinned(path: &Path, browser_shortcut: Option<bool>, pins: Arc<dyn PinStorage>) -> Result<(Store, Workspace), OpenError> {
         Self::open_workspace(path, browser_shortcut, Some(pins))
     }
 
-    fn open_workspace(path: &Path, browser_shortcut: Option<bool>, pins: Option<Arc<dyn PinStorage>>) -> Result<(Store, Workspace), StoreError> {
+    fn open_workspace(path: &Path, browser_shortcut: Option<bool>, pins: Option<Arc<dyn PinStorage>>) -> Result<(Store, Workspace), OpenError> {
+        if has_newer_data(path) { return Err(OpenError::NewerData); }
         let mut conn = Connection::open(path)?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let version = check_version(&conn)?;
         let existing: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'records')", [], |row| row.get(0))?;
-        if !matches!(version, 2..=SCHEMA_VERSION) && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into())); }
+        if version < 2 && (version != 0 || existing) { return Err(StoreError("unsupported database version; use a new database".into()).into()); }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if mode != "wal" {
-            return Err(StoreError(format!("journal_mode is {mode}, not wal")));
+            return Err(StoreError(format!("journal_mode is {mode}, not wal")).into());
         }
         // FULL rather than NORMAL: it also survives power loss, at one fsync per batch.
         conn.execute_batch("PRAGMA synchronous = FULL;")?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         if version < SCHEMA_VERSION {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current_version = check_version(&tx)?;
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(crate::sync::store::SCHEMA)?;
-            let current_version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
             if current_version == 0 && let Some(enable_initial_shortcut) = browser_shortcut {
                 write_ops(&tx, &[Op::Put(Record::RoutingRule {
                     order: crate::order::key_between(None, None),

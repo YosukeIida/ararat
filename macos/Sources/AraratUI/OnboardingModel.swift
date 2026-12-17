@@ -607,7 +607,7 @@ public final class OnboardingModel: NSObject, ObservableObject {
         switch error as? CoreError {
         case .Store(let message):
             return .error(message, mayHaveImported: true)
-        case .Edit(let message), .Import(let message), .Live(let message):
+        case .Edit(let message), .Import(let message), .Live(let message), .NewerData(let message):
             return .error(message, mayHaveImported: false)
         case nil:
             return .error(error.localizedDescription, mayHaveImported: false)
