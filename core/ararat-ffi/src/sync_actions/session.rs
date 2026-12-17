@@ -384,6 +384,15 @@ pub struct SyncDailyLimit {
 }
 
 #[derive(uniffi::Record)]
+pub struct SyncCapacity {
+    pub seconds: u64,
+    pub logs: u64,
+    pub bytes: u64,
+    pub metadata: u64,
+    pub available: u64,
+}
+
+#[derive(uniffi::Record)]
 pub struct SyncReceipt {
     pub group: Arc<SyncGroupAction>,
     pub devices: Vec<SyncDeviceStatus>,
@@ -392,6 +401,8 @@ pub struct SyncReceipt {
     pub waiting_for_lease: bool,
     pub heads_changed: bool,
     pub daily_limit: Option<SyncDailyLimit>,
+    pub capacity: Option<SyncCapacity>,
+    pub storage_full: Option<bool>,
 }
 
 #[uniffi::export]
@@ -435,6 +446,7 @@ pub fn run_credential_sync(
     Ok(SyncReceipt {
         group, devices, wait: result.wait, daily_limit: result.daily_limit,
         waiting_for_lease: result.waiting_for_lease, heads_changed: result.heads_changed,
+        capacity: result.capacity, storage_full: result.storage_full,
         progress: result.notice.unwrap_or(workspace.sync_writer_progress()?),
     })
 }

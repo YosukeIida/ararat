@@ -34,6 +34,21 @@ pub struct DailyLimit {
     pub reset: Option<u64>,
 }
 
+pub struct Limits {
+    pub logs: u64,
+    pub bytes: u64,
+    pub metadata: u64,
+    pub available: u64,
+    used: u64,
+    reset: Option<u64>,
+}
+
+impl Limits {
+    pub fn daily_reset(&self, charge: u64) -> Option<DailyLimit> {
+        (50_000 - self.used < charge).then_some(DailyLimit { reset: self.reset })
+    }
+}
+
 pub struct Request {
     pub method: Method,
     pub url: String,
@@ -1025,13 +1040,7 @@ impl<'a> Client<'a> {
         Ok(links.iter().map(encode).collect())
     }
 
-    pub fn daily_reset(
-        &self,
-        epoch: u64,
-        seconds: u64,
-        key: &[u8; 32],
-        charge: u64,
-    ) -> Result<Option<DailyLimit>> {
+    pub fn limits(&self, epoch: u64, seconds: u64, key: &[u8; 32]) -> Result<Limits> {
         let raw = self.read(
             &format!("{}/limits", self.epoch_route(epoch)),
             epoch,
@@ -1040,7 +1049,17 @@ impl<'a> Client<'a> {
             256,
         )?;
         let value = decode(&raw, 256)?;
-        let [_, _, _, _, _, _, used, _, reset] = tuple(&value)?;
+        let [tail, size, logs, bytes, metadata, available, used, protection, reset] = tuple(&value)?;
+        let logs = number(logs)?;
+        let bytes = number(bytes)?;
+        let metadata = number(metadata)?;
+        let available = number(available)?;
+        if number(tail)? > logs.min(1024) || number(size)? > bytes.min(8 * 1024 * 1024)
+            || logs > 100_000 || bytes > 224 * 1024 * 1024 || metadata > 16 * 1024 * 1024
+            || available > 1_000_000_000 || number(protection)? > 30_000
+        {
+            return Err(invalid("Invalid relay capacity"));
+        }
         let used = number(used)?;
         let reset = match reset {
             Value::Null => None,
@@ -1049,7 +1068,7 @@ impl<'a> Client<'a> {
         if used > 50_000 || reset.is_some_and(|at| at != (seconds / 86400 + 1).saturating_mul(86400)) {
             return Err(invalid("Invalid daily write limits"));
         }
-        Ok((50_000 - used < charge).then_some(DailyLimit { reset }))
+        Ok(Limits { logs, bytes, metadata, available, used, reset })
     }
 
     pub fn append(&self, sealed: &Sealed, seconds: u64) -> Result<()> {

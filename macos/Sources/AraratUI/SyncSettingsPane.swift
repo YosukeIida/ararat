@@ -344,6 +344,9 @@ struct SyncSettingsPane: View {
             if let reason = model.status.dailyLimitMessage {
                 Text(verbatim: reason).textSelection(.enabled)
             }
+            if let capacity = model.status.capacityMessage, !model.status.authorizationRefused {
+                Text(verbatim: capacity).textSelection(.enabled)
+            }
             if let retry = model.status.retryAt, !model.status.authorizationRefused {
                 Text("Ararat will try again at \(retry.formatted(date: .omitted, time: .standard)).")
             }

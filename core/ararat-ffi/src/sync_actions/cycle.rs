@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 #[derive(Default)]
 pub(crate) struct Receive {
     pub revisions: Vec<Vec<u8>>,
+    pub next_limits: Option<((wire::Group, wire::Group, Device), u64)>,
     minute: Cell<u64>,
     requests: Cell<u32>,
 }
@@ -26,6 +27,8 @@ pub(crate) struct Received {
     pub waiting_for_lease: bool,
     pub heads_changed: bool,
     pub daily_limit: Option<SyncDailyLimit>,
+    pub capacity: Option<SyncCapacity>,
+    pub storage_full: Option<bool>,
 }
 
 pub(crate) struct CycleTransport<'a> {
@@ -61,7 +64,7 @@ impl CycleTransport<'_> {
     pub fn seconds(&self, client: &Client<'_>) -> SyncResult<u64> {
         let mut now = self.now(client)?;
         let budget = self.receive;
-        if budget.minute.get() == now / 60_000 && budget.requests.get() >= 60 {
+        if budget.minute.get() == now / 60_000 && budget.requests.get() >= 48 {
             let delay = 61_000 - now % 60_000;
             #[cfg(test)]
             if super::cycle_test::advance_clock(delay) {
@@ -88,7 +91,7 @@ impl Transport for CycleTransport<'_> {
             || request.url.ends_with("/exclusive-lease")
         {
             70
-        } else if request.url.ends_with("/snapshots") {
+        } else if request.url.ends_with("/snapshots") || request.url.contains("/blobs/") {
             10
         } else if request.url.contains("/snapshot-stage/") {
             8

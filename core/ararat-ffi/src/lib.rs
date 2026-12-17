@@ -315,6 +315,8 @@ impl WorkspaceStore {
                 self.store.seal_sync(epoch.clone(), signing, relay_millis)?
             } else { None }
         };
+        let attempted = sealed.is_some() && !needs_author;
+        let mut storage_full = None;
         if let Some(sealed) = sealed {
             self.sync_attempts.fetch_add(1, Ordering::Release);
             if needs_author {
@@ -322,7 +324,10 @@ impl WorkspaceStore {
             } else {
                 self.store.sync_mark_sent(sealed.header.name)?;
                 match client.append(&sealed, relay_millis / 1000) {
-                    Ok(()) => self.store.sync_mark_acknowledged(sealed.header.name)?,
+                    Ok(()) => {
+                        self.store.sync_mark_acknowledged(sealed.header.name)?;
+                        storage_full = Some(false);
+                    }
                     Err(e) if e.0.starts_with("Sending is waiting") || e.0.starts_with("Waiting for the exclusive sync lease.") => notice = Some(e.0),
                     Err(e) => return Err(e.into()),
                 }
@@ -330,20 +335,32 @@ impl WorkspaceStore {
         }
         let mut wait = network.delay.get();
         let mut daily_limit = None;
-        if let Some(charge) = network.quota.get() {
-            let now = relay_now()? / 1000;
-            if let Ok(Some(limit)) = client.daily_reset(epoch.epoch(), now, &read_seed, charge) {
+        let now = relay_now()? / 1000;
+        let charge = network.quota.get();
+        let scope = (generation, group, device);
+        let probe = charge.is_some() || receive.next_limits.is_none_or(|(previous, at)| previous != scope || now >= at);
+        let now = if probe { relay_seconds()? } else { now };
+        let mut capacity = None;
+        if probe && let Ok(limits) = client.limits(epoch.epoch(), now, &read_seed) {
+            if let Some(limit) = charge.and_then(|n| limits.daily_reset(n)) {
                 wait = Some(limit.reset.map_or(300, |at| at - now));
                 daily_limit = Some(sync_actions::SyncDailyLimit { reset: limit.reset });
+            } else if attempted && charge.is_some() {
+                storage_full = Some(true);
             }
+            capacity = Some(sync_actions::SyncCapacity {
+                seconds: now, logs: limits.logs, bytes: limits.bytes, metadata: limits.metadata,
+                available: limits.available,
+            });
         }
         if let Some(reason) = network.failure.take() {
             return Err(StoreError(reason).into());
         }
         let waiting_for_lease = network.waiting_for_lease.get();
+        if probe { receive.next_limits = Some((scope, now.saturating_add(3600))); }
         receive.revisions = bootstrap.revisions;
         Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, acknowledgments, notice, wait, daily_limit,
-            waiting_for_lease, heads_changed })
+            waiting_for_lease, heads_changed, capacity, storage_full })
     }
 
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
