@@ -14,6 +14,10 @@ use super::{
     wire::{Clock, Key, Operation, Verb, hex, unhex},
 };
 
+pub(crate) mod fields;
+pub(crate) mod json;
+pub use fields::expand;
+
 pub type Projection = BTreeMap<Key, Vec<u8>>;
 
 pub type Minute = u64;
@@ -61,6 +65,7 @@ pub struct ItemBody {
     pub membership: Membership,
     pub state: ItemState,
     pub source_today: Option<String>,
+    pub archived_at: Option<u64>,
 }
 
 impl ItemBody {
@@ -106,7 +111,7 @@ pub enum Body {
 
 fn exact<T: DeserializeOwned + Serialize>(raw: &[u8]) -> Result<T> {
     let decoded: T = serde_json::from_slice(raw)?;
-    if serde_json::from_slice::<serde_json::Value>(raw)? != serde_json::to_value(&decoded)? {
+    if json::value(raw)? != serde_json::to_value(&decoded)? {
         return Err(invalid("Unknown or missing schema-1 JSON fields"));
     }
     Ok(decoded)
@@ -138,7 +143,7 @@ pub fn known(kind: &str) -> bool {
 }
 
 pub(super) fn entity(kind: &str) -> bool {
-    matches!(kind, "space" | "item")
+    matches!(kind, "space" | "item" | "routing_rule")
 }
 
 fn logical(s: &str) -> Result<ProfileId> {
@@ -166,6 +171,7 @@ pub fn validate_key(key: &Key) -> Result<()> {
         return Ok(());
     }
     match key.kind.as_str() {
+        "key_binding" => crate::key_bindings::validate_sync_command(&key.id)?,
         "profile_name" | "profile_deletion" | "archive_after" => {
             logical(&key.id)?;
         }
@@ -183,7 +189,7 @@ pub fn validate_key(key: &Key) -> Result<()> {
 pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
     validate_key(key)?;
     if key.schema != 1 || !known(&key.kind) {
-        serde_json::from_slice::<serde::de::IgnoredAny>(raw)?;
+        json::value(raw)?;
         return Ok(None);
     }
     let body = match key.kind.as_str() {
@@ -230,6 +236,7 @@ pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
             if !order(&m.order)
                 || (value.state == ItemState::Live
                     && (m.parent.is_none() || value.source_today.is_some()))
+                || (value.state == ItemState::Archived) != value.archived_at.is_some()
                 || value.source_today.as_ref().is_some_and(String::is_empty)
                 || m.parent
                     .as_deref()
@@ -275,7 +282,7 @@ pub fn parse(key: &Key, raw: &[u8]) -> Result<Option<Body>> {
         }
         "key_binding" => {
             let value: Option<KeyCombination> = exact(raw)?;
-            crate::key_bindings::validate_sync_binding(&key.id, value.as_ref())?;
+            if let Some(key) = &value { crate::key_bindings::validate_sync_binding(key)?; }
             Body::KeyBinding(value)
         }
         "settings" => Body::Settings(exact(raw)?),
@@ -361,6 +368,7 @@ fn project_item(item: Item, workspace: &Workspace) -> Option<ItemBody> {
         title: item.title,
         kind,
         membership,
+        archived_at: (state == ItemState::Archived).then_some(item.lifecycle_changed_at),
         state,
         source_today,
     })
@@ -462,7 +470,14 @@ pub struct Edit {
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
     pub fields: Vec<String>,
+    pub(super) generation: Option<super::wire::Dot>,
     pub(super) stamp: Option<super::clock::Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) owner_millis: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) newer: bool,
+    #[serde(flatten)]
+    pub(super) extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl Edit {
@@ -494,8 +509,24 @@ impl Edit {
             before,
             after,
             fields,
+            generation: None,
             stamp: None,
+            newer: false,
+            owner_millis: None,
+            extra: BTreeMap::new(),
         })
+    }
+
+    pub(super) fn starts_generation(&self) -> bool {
+        entity(&self.key.kind) && self.before.is_none() && self.after.is_some()
+    }
+
+    pub(super) fn entity_key(&self) -> Key {
+        if self.key.kind == "last_selected" {
+            Key::v1("item", &self.key.id)
+        } else {
+            self.key.clone()
+        }
     }
 
     pub(super) fn operation(
@@ -530,6 +561,9 @@ impl Edit {
     }
 
     pub(super) fn reapply(&self, current: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+        if self.key.kind == "settings" {
+            return fields::reapply_settings(self, current);
+        }
         let (Some(old), Some(new), Some(current)) =
             (self.before.as_deref(), self.after.as_deref(), current)
         else {
@@ -589,6 +623,7 @@ impl Edit {
             } else {
                 &shared
             };
+            result["archived_at"] = archived["archived_at"].clone();
             result["source_today"] = archived["source_today"].clone();
             result["state"] = "archived".into();
         }
@@ -616,11 +651,6 @@ fn local_target(workspace: &Workspace, target: Target) -> Option<Destination> {
     })
 }
 
-pub(super) enum ArchiveSource {
-    Pending,
-    Confirmed,
-    Remote,
-}
 
 pub(super) fn materialize(
     before: &Workspace,
@@ -628,7 +658,6 @@ pub(super) fn materialize(
     key: &Key,
     body: Body,
     changed: u64,
-    source: ArchiveSource,
 ) -> Result<Vec<Op>> {
     let id = &key.id;
     let record = match body {
@@ -646,7 +675,6 @@ pub(super) fn materialize(
                 },
             };
             let archive = (body.state == ItemState::Archived).then(|| ArchiveInfo {
-                local_changed_at: None,
                 profile: local_profile(workspace, &body.profile).unwrap_or_default(),
                 source: "tabs".into(),
                 group: None,
@@ -663,34 +691,16 @@ pub(super) fn materialize(
             } else {
                 Lifecycle::Unloaded
             };
-            let mut item = Item {
+            let item = Item {
                 id: id.clone(),
                 profile_id: Some(profile_id),
                 kind,
                 title: body.title,
                 membership: body.membership,
                 lifecycle,
-                lifecycle_changed_at: changed,
+                lifecycle_changed_at: body.archived_at.unwrap_or(changed),
                 archive,
             };
-            if let Some(info) = &mut item.archive
-                && let Some(local) = workspace.items.get(id)
-                && let Some(previous) = &local.archive
-            {
-                match source {
-                    ArchiveSource::Remote => {}
-                    ArchiveSource::Confirmed => {
-                        info.local_changed_at = Some(previous.local_changed_at.unwrap_or(local.lifecycle_changed_at));
-                    }
-                    ArchiveSource::Pending => {
-                        info.local_changed_at = previous.local_changed_at;
-                        item.lifecycle_changed_at = local.lifecycle_changed_at;
-                        if &item != local {
-                            item.lifecycle_changed_at = changed;
-                        }
-                    }
-                }
-            }
             Record::Item(item)
         }
         Body::Space(body) => {
@@ -791,7 +801,6 @@ pub(super) fn reflect(
     raw: Option<&[u8]>,
     retired: &BTreeSet<String>,
     changed: u64,
-    source: ArchiveSource,
 ) -> Result<Vec<Op>> {
     let Some(raw) = raw else {
         return Ok(deletion(workspace, key).into_iter().collect());
@@ -807,7 +816,7 @@ pub(super) fn reflect(
     if hidden {
         Ok(deletion(workspace, key).into_iter().collect())
     } else {
-        materialize(before, workspace, key, body, changed, source)
+        materialize(before, workspace, key, body, changed)
     }
 }
 

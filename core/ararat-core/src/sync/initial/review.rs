@@ -185,7 +185,7 @@ impl Catalog {
             }
         }
         let reason = match status {
-            "blocked" => "Update Ararat to send this edit.",
+            "blocked" => "This edit stays on this Mac. Update Ararat on this Mac to choose whether to send it.",
             "dependent" => "Waiting for an item that is too large.",
             "folder" => "Folder too large to change profiles.",
             "rebind" => "Space too large to change profiles.",
@@ -688,6 +688,7 @@ impl Preview {
         }
         for (from, to, local_source) in [(&local, &shared, true), (&shared, &local, false)] {
             for (key, v) in &from.rows {
+                if key.kind == "key_binding" && !crate::key_bindings::known_command(&key.id) { continue; }
                 if !matches!(
                     key.kind.as_str(),
                     "key_binding" | "routing_default" | "archive_after"
@@ -736,7 +737,14 @@ impl Preview {
         let oversized: Vec<_> = self
             .too_large
             .iter()
-            .map(|key| local.oversized(key))
+            .map(|key| {
+                if key.kind == "space" && self.rebound.contains(key) {
+                    json!({"key":key,"name":shared.label(key),"allowed":false,
+                        "advice":"This profile change is too large to send. Choose the shared profile to continue."})
+                } else {
+                    local.oversized(key)
+                }
+            })
             .collect();
         Ok(
             json!({"choices":self.choices,"mapping_options":{"local":local.options(),"shared":shared.options()},"profiles":self.mapping.profiles,"missing":missing,"questions":questions,"summary":summary,"oversized":oversized,"blockers":blockers}),

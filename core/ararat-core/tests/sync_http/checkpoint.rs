@@ -107,21 +107,28 @@ fn edit(
     now: u64,
     size: usize,
 ) -> Sealed {
+    signed_edit(epoch, state, basis, keys, now, Operation {
+        key: Key { kind: "test".into(), schema: 2, id: "page".into() },
+        verb: Verb::Put,
+        body: Some(format!("\"{}\"", "x".repeat(size)).into_bytes()),
+    })
+}
+
+fn signed_edit(
+    epoch: &Epoch,
+    state: &State,
+    basis: Digest,
+    keys: &DeviceKeys,
+    now: u64,
+    operation: Operation,
+) -> Sealed {
     let device = keys.candidate().unwrap().id;
     let prior = state.head(&device);
     let log = Log {
         base: basis,
         dependencies: state.heads(),
         clock: state.high_water().advance(None, now, device).unwrap(),
-        operations: vec![Operation {
-            key: Key {
-                kind: "test".into(),
-                schema: 2,
-                id: "page".into(),
-            },
-            verb: Verb::Put,
-            body: Some(format!("\"{}\"", "x".repeat(size)).into_bytes()),
-        }],
+        operations: vec![operation],
     };
     epoch
         .seal(
@@ -335,6 +342,14 @@ fn checkpoint_continuity() {
         .unwrap()
         .with_relay_clock(&tick);
     let mut state = staged.state().clone();
+    let preference = Operation {
+        key: Key { schema: 2, ..Key::v1("setting_theme", "workspace") },
+        verb: Verb::Put,
+        body: Some(br#"{"theme":"future"}"#.to_vec()),
+    };
+    let update = signed_edit(&joined, &state, previous, &b, now(), preference.clone());
+    other.append(&update, 0).unwrap();
+    apply(&mut state, &joined, &update, now());
     for _ in 0..5 {
         let sealed = edit(&joined, &state, previous, &b, now(), 900000);
         other.append(&sealed, 0).unwrap();
@@ -353,6 +368,7 @@ fn checkpoint_continuity() {
         .maintain_checkpoint(&catchup, &client, received, None)
         .unwrap();
     assert_eq!(received.state().heads(), state.heads());
+    assert_eq!(received.state().winners()[&preference.key].operation, preference);
     db.install_sync(joined.clone(), received, now()).unwrap();
     db.write_confirmed(installed.rename_space("home", "During sleep").unwrap())
         .unwrap();

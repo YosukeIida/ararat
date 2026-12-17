@@ -134,6 +134,7 @@ public struct SyncPinsCheck {
         func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
             try inner.allocateProfiles(count: count, registered: registered, existing: existing)
         }
+        func removeLegacySync() {}
         func pinRead() throws -> Data? { try inner.pinRead() }
         func pinAdvance(expected: Data?, next: Data) throws {
             try inner.pinAdvance(expected: expected, next: next)
@@ -216,13 +217,18 @@ public struct SyncPinsCheck {
             return try migrated && kept && disabled && slot.pinRead() == nil
         }
 
-        condition("migration_synced_schema5_fenced") {
+        condition("migration_synced_schema5_reset") {
             let path = try database("migration-synced")
             let slot = platform(path)
-            try fixture(path, slot)
+            do {
+                let member = try WorkspaceStore.openSyncPinsFixture(path: path, platform: slot)
+                _ = try member.createSpaceInProfile(windowId: "w", name: "Local", spaceId: "local", directory: "Default")
+            }
             let currentVersion = try Self.downgradeToSchema5(path)
             try slot.removePins()
-            return try verifyFenced(path, slot, lost: nil, pins: nil)
+            let store = try WorkspaceStore.openPinnedBrowser(path: path, enableInitialShortcut: false, platform: slot)
+            return try store.syncWriterState() == nil && slot.pinRead() == nil
+                && store.snapshot(windowId: "w").spaces.contains { $0.id == "local" }
                 && Self.userVersion(path) == currentVersion && Self.syncTablesPresent(path)
         }
 

@@ -70,6 +70,11 @@ struct SyncPace {
         receive = now
     }
 
+    static func writeDelay(_ wait: UInt64, lease: Bool, jitter: Double) -> Double {
+        let delay = Double(wait) + jitter
+        return lease ? min(delay, 60) : delay
+    }
+
     mutating func retryLease(at now: ContinuousClock.Instant) {
         writesAfter = now
         edit = now
@@ -123,5 +128,41 @@ extension SyncDailyLimit {
         calendar.timeZone = zone
         let suffix = calendar.isDate(date, inSameDayAs: now) ? "." : " tomorrow."
         return prefix + "after " + formatter.string(from: date) + suffix
+    }
+}
+
+extension SyncCapacity {
+    func message(key: String, defaults: UserDefaults = .standard) -> String? {
+        let physical: UInt64 = 1_000_000_000 - 240 * 1024 * 1024 - 256 * 1024 - 65536
+        let amounts = [logs, bytes, metadata, physical - min(available, physical)]
+        let limits: [UInt64] = [100_000, 224 * 1024 * 1024, 13 * 1024 * 1024 - 256 * 1024, physical]
+        var samples = (defaults.array(forKey: key) as? [[UInt64]] ?? []).filter {
+            $0.count == 5 && $0[0] <= seconds && $0[1] <= logs && $0[2] <= bytes
+        }
+        let baseline = samples.last { seconds - $0[0] >= 86400 }
+        if let baseline { samples.removeAll { $0[0] < baseline[0] } }
+        if samples.last.map({ seconds - $0[0] >= 3600 }) ?? true {
+            samples.append([seconds] + amounts)
+            defaults.set(samples, forKey: key)
+        }
+        let ratios = zip(amounts, limits).map { min($0, $1) * 100 / $1 }
+        guard let percent = ratios.max(), percent >= 75 else { return nil }
+        if percent == 100 { return "Sync storage is full (100% used). Edits stay on this Mac when syncing stops." }
+        let heading = percent >= 90 ? "Sync storage is almost full" : "Sync storage is filling up"
+        let days = baseline.flatMap { start in
+            amounts.indices.dropLast().compactMap { i -> Double? in
+                guard amounts[i] > start[i + 1] else { return nil }
+                return Double(limits[i] - min(amounts[i], limits[i])) / Double(amounts[i] - start[i + 1])
+                    * Double(seconds - start[0]) / 86400
+            }.min()
+        }
+        var usage = "\(percent)% used"
+        if let days {
+            let remaining = days < 1 ? "less than a day" : days < 2 ? "about 1 day" : "about \(Int(days)) days"
+            usage += ", \(remaining) left at this rate"
+        } else if baseline == nil {
+            usage += ", no estimate yet"
+        }
+        return "\(heading) (\(usage)). Edits stay on this Mac when syncing stops."
     }
 }

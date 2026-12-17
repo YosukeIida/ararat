@@ -241,7 +241,10 @@ fn restore_to_today_and_concurrent_reorder_converge_on_the_later_placement() {
         let merged = origin
             .receive_sync(epoch.clone(), reorder.header.name, reorder.raw, now + 3)
             .unwrap();
-        assert_eq!(origin.sync_state().unwrap().frontiers()[&key].len(), 2);
+        assert_eq!(
+            origin.sync_state().unwrap().frontiers()[&Key::v1("item_place", &id)].len(),
+            2
+        );
         let expected = if expected_index == 0 {
             &restored
         } else {
@@ -360,7 +363,7 @@ fn now_millis() -> u64 {
 }
 
 #[test]
-fn an_unfamiliar_version_blocks_the_logical_keys_local_edit_after_restart() {
+fn an_unfamiliar_version_holds_the_logical_keys_local_edit_after_restart() {
     use ararat_core::sync::wire::{Operation, Verb};
     let (epoch, genesis, _, _) = fixture();
     let path = temporary("opaque-write");
@@ -387,25 +390,13 @@ fn an_unfamiliar_version_blocks_the_logical_keys_local_edit_after_restart() {
     drop(store);
     let (store, mut workspace) = reopen(&path);
     let ops = workspace.set_key_binding("new_tab", None).unwrap();
-    assert!(
-        store
-            .write_confirmed(ops)
-            .unwrap_err()
-            .0
-            .contains("newer schema")
-    );
-    assert!(
-        Store::open(&path)
-            .unwrap()
-            .1
-            .key_binding_overrides
-            .is_empty()
-    );
+    store.write_confirmed(ops).unwrap();
+    assert_eq!(Store::open(&path).unwrap().1.key_binding_overrides["new_tab"], None);
     assert_eq!(
         store.sync_state().unwrap().winners()[&key].operation.verb,
         Verb::Delete
     );
-    assert_eq!(store.sync_pending().unwrap(), Default::default());
+    assert_eq!(store.sync_pending().unwrap().blocked, 1);
 }
 
 #[test]

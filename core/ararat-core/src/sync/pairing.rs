@@ -74,7 +74,7 @@ impl Binding {
         Self {
             joiner: encode(&array([uint(1), bytes(id), text("joiner")])),
             sponsor: encode(&array([uint(1), bytes(id), text("sponsor")])),
-            context: encode(&array([text("ararat-sync/v1/pair-2"), bytes(id)])),
+            context: encode(&array([text("ararat-sync/v1/pair-3"), bytes(id)])),
         }
     }
 

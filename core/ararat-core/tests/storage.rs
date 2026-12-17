@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ararat_core::import::arc_sidebar;
 use ararat_core::model::{Kind, LittleWindowFrame, LittleWindowHotKey, Op, Profile, ProfileId, Record, Workspace};
-use ararat_core::storage::Store;
+use ararat_core::storage::{OpenError, Store, StoreError};
 use rusqlite::Connection;
 
 const FIXTURE: &str = include_str!("fixtures/arc-sidebar-synthetic.json");
@@ -423,7 +423,7 @@ fn old_item_errors_name_the_record_and_explain_the_lifecycle_format() {
     item.as_object_mut().unwrap().remove("lifecycle");
     item.as_object_mut().unwrap().remove("collapsed");
     Connection::open(&path).unwrap().execute("INSERT INTO records (kind, id, body) VALUES ('item', 'tab-spec', ?1)", [item.to_string()]).unwrap();
-    let error = Store::open(&path).err().unwrap().0;
+    let OpenError::Store(StoreError(error)) = Store::open(&path).err().unwrap() else { panic!() };
     assert!(error.contains("record item/tab-spec"), "{error}");
     assert!(error.contains("this database predates lifecycle; delete it or re-import"), "{error}");
 }
@@ -434,4 +434,67 @@ fn a_window_record_without_departure_selections_has_no_remembered_departures() {
     ).unwrap();
     assert!(window.departure_selections.is_empty());
     assert_eq!(window.selected.as_deref(), Some("tab"));
+}
+
+fn stored_workspace(name: &str) -> (PathBuf, Store) {
+    let path = fresh_db(name);
+    let (store, _) = Store::open(&path).unwrap();
+    store.write(imported().to_ops());
+    store.flush().unwrap();
+    (path, store)
+}
+
+#[test]
+fn current_workspace_opens_without_a_temporary_directory() {
+    const CHILD: &str = "ARARAT_NO_TEMP_DB";
+    if let Some(path) = std::env::var_os(CHILD) {
+        assert!(tempfile::tempdir().is_err());
+        let (_, workspace) = Store::open(std::path::Path::new(&path)).unwrap();
+        assert!(workspace.items.contains_key("tab-spec"));
+        return;
+    }
+
+    let (path, _store) = stored_workspace("no-temp");
+    assert!(path.with_extension("sqlite-wal").metadata().unwrap().len() > 0);
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "current_workspace_opens_without_a_temporary_directory"])
+        .env(CHILD, &path)
+        .env("TMPDIR", path.with_extension("missing"))
+        .output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+}
+
+#[test]
+fn current_workspace_ignores_wal_frames_from_a_different_generation() {
+    let (path, store) = stored_workspace("stale-frames");
+    drop(store);
+    let other = fresh_db("other-generation");
+    let db = Connection::open(&other).unwrap();
+    db.execute_batch("PRAGMA journal_mode = WAL").unwrap();
+    db.pragma_update(None, "user_version", ararat_core::storage::SCHEMA_VERSION + 1).unwrap();
+    let mut wal = std::fs::read(other.with_extension("sqlite-wal")).unwrap();
+    let first_frame_salt = 32 + 8;
+    wal[first_frame_salt] ^= 1;
+    std::fs::write(path.with_extension("sqlite-wal"), wal).unwrap();
+    let (_, workspace) = Store::open(&path).unwrap();
+    assert!(workspace.items.contains_key("tab-spec"));
+}
+
+#[test]
+fn current_workspace_reopens_while_another_connection_commits() {
+    let (path, _store) = stored_workspace("concurrent-opens");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE counter(n INTEGER); INSERT INTO counter VALUES(0)").unwrap();
+    std::thread::scope(|scope| {
+        let (committed, next) = std::sync::mpsc::sync_channel(0);
+        scope.spawn(move || loop {
+            db.execute("UPDATE counter SET n = n + 1", []).unwrap();
+            if committed.send(()).is_err() { break; }
+        });
+        for _ in 0..12 {
+            next.recv().unwrap();
+            let (_, workspace) = Store::open(&path).unwrap();
+            assert!(workspace.items.contains_key("tab-spec"));
+        }
+    });
 }

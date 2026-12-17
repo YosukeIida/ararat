@@ -81,3 +81,20 @@ fn inactive_only_folders_are_removed_without_rearchiving_their_tabs() {
     assert_eq!(ws.items["tab-spec"].membership.parent, None);
     assert!(!ops.iter().any(|op| matches!(op, Op::Put(Record::Window(_) | Record::LastSelected { .. })))); ws.check_tree().unwrap();
 }
+
+#[test]
+#[cfg(feature = "test-counts")]
+fn deleting_a_folder_lists_the_tree_once_even_as_selection_advances() {
+    use ararat_core::model::CHILDREN_SCANS;
+    let mut ws = workspace();
+    for n in 0..100 {
+        let mut tab = ws.items["tab-spec"].clone();
+        tab.id = format!("tab-{n:03}");
+        ws.items.insert(tab.id.clone(), tab);
+    }
+    ws.select_item("one", "tab-000").unwrap();
+    CHILDREN_SCANS.with(|count| count.set(0));
+    ws.delete_folder("folder-docs").unwrap();
+    assert_eq!(ws.history_purges.len(), 101);
+    assert!(CHILDREN_SCANS.with(|count| count.get()) < 2 * ws.items.len());
+}

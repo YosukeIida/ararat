@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import Security
 
-enum SyncCredentialItem: String {
+enum SyncCredentialItem: String, CaseIterable {
     case group, pairing, rotation, replacement
 }
 
@@ -28,7 +28,11 @@ struct KeychainSyncCredentials: SyncCredentialSlot {
 
     init(path: String) {
         let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        account = SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined() + "-v9"
+    }
+
+    init(legacyAccount: String) {
+        account = legacyAccount
     }
 
     func contains(_ item: SyncCredentialItem) -> Bool { UserDefaults.standard.bool(forKey: marker(item)) }
@@ -92,6 +96,13 @@ public struct WorkspaceSyncStatus: Sendable {
     public var rotating = false
     public var replacing = false
     public var dailyLimit: SyncDailyLimit?
+    var storageFull = false {
+        didSet { if oldValue != storageFull { capacityWarning = nil } }
+    }
+    var capacityWarning: String?
+    public var capacityMessage: String? {
+        storageFull ? "Sync storage is full, so syncing has stopped. Edits stay on this Mac." : capacityWarning
+    }
     public var retryAt: Date?
     var waitingForLease = false
 
@@ -150,6 +161,7 @@ public struct WorkspaceSyncStatus: Sendable {
 
     public var canRetry: Bool { active && (error != nil || stalled || waitingForLease) && restoredWriter == nil }
     public var connectionStatus: String {
+        if storageFull { return "Sending stopped" }
         if pending?.paused == true && restoredWriter == nil { return "Sending stopped" }
         if authorizationRefused { return "Sending stopped" }
         if dailyLimitMessage != nil || retryAt != nil || error?.hasPrefix("Waiting for the exclusive sync lease.") == true {
@@ -254,6 +266,7 @@ public final class WorkspaceSync: @unchecked Sendable {
         var credentials: Data
         var backup: String
         let creator: Bool
+        var storageFull: Bool?
         var reenrollment: Bool? = nil
         var prior: Data? = nil
         var pendingRelease: Data? = nil
@@ -556,6 +569,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.restoredWriter = try store.syncRestoredWriter()
             status.pinsPresent = status.restoredWriter?.pinsSurvived
             let saved = try slot.read().map { try JSONDecoder().decode(SavedGroup.self, from: $0) }
+            status.storageFull = saved?.storageFull == true
             var reenrolling = saved?.reenrollment == true
             if reenrolling && status.active && !status.publishing && status.restoredWriter == nil {
                 var saved = try savedGroup
@@ -620,6 +634,11 @@ public final class WorkspaceSync: @unchecked Sendable {
             status.recordAttempt(first: send && attempts != store.syncAttempts() && !transient.contains(message(error)) && !message(error).hasPrefix("Sync is busy.") ? first : nil)
             throw error
         }
+        if let full = receipt.storageFull, full != (saved.storageFull == true) {
+            saved.storageFull = full ? true : nil
+            try slot.save(JSONEncoder().encode(saved))
+            status.storageFull = full
+        }
         if send {
             sendProgress = ""
             status.waitingForLease = receipt.waitingForLease
@@ -629,7 +648,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             retryLease(at: .now)
         }
         if let wait = receipt.wait {
-            let delay = Double(receipt.waitingForLease ? min(wait, 60) : wait) + Double.random(in: 0...3)
+            let delay = SyncPace.writeDelay(wait, lease: receipt.waitingForLease, jitter: .random(in: 0...3))
             pace.writesAfter = .now + .seconds(delay)
             status.retryAt = Date().addingTimeInterval(delay)
             sendProgress = receipt.progress
@@ -651,7 +670,11 @@ public final class WorkspaceSync: @unchecked Sendable {
             try slot.save(JSONEncoder().encode(saved))
         }
         group = updated
-        status.deployment = updated.deployment()
+        let deployment = updated.deployment()
+        if let capacity = receipt.capacity, let own = devices.first(where: { $0.own }) {
+            status.capacityWarning = capacity.message(key: "sync-capacity-" + Self.base64url(deployment.generation + own.id))
+        }
+        status.deployment = deployment
         if !Set(devices.map(\.id)).isSubset(of: status.devices.map(\.id)) { status.invitationNotice = nil }
         status.devices = devices
         status.epoch = epoch
@@ -743,6 +766,13 @@ public final class WorkspaceSync: @unchecked Sendable {
                                reenrollment: reenrollment ? true : nil, prior: prior)
         try slot.save(JSONEncoder().encode(saved))
         group = action
+        status.storageFull = false
+        status.capacityWarning = nil
+        status.dailyLimit = nil
+        status.waitingForLease = false
+        sendProgress = ""
+        pace.writesAfter = .now
+        if pace.retryAfter <= .now { status.retryAt = nil }
         status.setupAvailable = true
         emit(.status(status))
         return try preview(choices: choices)

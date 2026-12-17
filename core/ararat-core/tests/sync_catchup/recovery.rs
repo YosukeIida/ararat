@@ -1452,6 +1452,7 @@ fn invalid_destinations_and_live_items_with_a_deleted_owner_are_rejected() {
     assert!(accepted(vec![tab.clone()]));
     assert!(!accepted(vec![deleted.clone(), tab]));
     item.state = ItemState::Archived;
+    item.archived_at = Some(0);
     assert!(!accepted(vec![
         deleted.clone(),
         create("item", "attached", Body::Item(item.clone()))
@@ -2090,23 +2091,10 @@ fn retry_with_peer_edit(restart_after: usize, sent: bool, later: bool, change_ur
     world.settle(&mut macs).unwrap();
     for m in &macs {
         let body = item_body(m, &tab);
-        assert_eq!(
-            body["kind"]["url"],
-            if change_url {
-                "https://one.test"
-            } else {
-                "https://new.test"
-            }
-        );
+        assert_eq!(body["kind"]["url"], "https://new.test");
         assert_eq!(
             body["title"].as_str(),
-            if later {
-                Some("Later")
-            } else if change_url {
-                Some("New")
-            } else {
-                None
-            }
+            Some(if later { "Later" } else { "New" })
         );
         assert_eq!(m.ws.settings.theme, Theme::Dark);
         assert_eq!(m.store().sync_pending().unwrap(), Default::default());
@@ -2133,7 +2121,7 @@ fn restart_after_retry_preserves_the_peers_url_until_confirmation() {
 }
 
 #[test]
-fn nested_archive_keeps_queued_splits_and_detaches_unqueued_panes() {
+fn nested_archive_keeps_splits_and_panes_even_after_an_outage() {
     for outage in [false, true] {
         for retired in [false, true] {
             let (mut world, mut macs) = World::new(2);
@@ -2189,7 +2177,7 @@ fn nested_archive_keeps_queued_splits_and_detaches_unqueued_panes() {
                     .collect::<Vec<_>>()
             };
             assert_eq!(archive(&macs[0].ws), archive(&macs[1].ws));
-            if !outage {
+            {
                 for mac in &macs {
                     assert!(mac.ws.archive().iter().any(|row| row.id == outer));
                     for id in [&first, &last, &left, &right, &inner] {
@@ -2200,27 +2188,6 @@ fn nested_archive_keeps_queued_splits_and_detaches_unqueued_panes() {
                         assert_eq!(item.title, original.items[id].title);
                         assert_eq!(item.kind, original.items[id].kind);
                     }
-                }
-                continue;
-            }
-            for mac in &macs {
-                for id in [&first, &last, &left, &right] {
-                    let item = &mac.ws.items[id];
-                    assert!(mac.ws.archive().iter().any(|row| &row.id == id));
-                    assert_eq!(item.membership.parent, None);
-                    assert_eq!(item.membership.order, original.items[id].membership.order);
-                    assert_eq!(item.title, original.items[id].title);
-                    assert_eq!(item.kind, original.items[id].kind);
-                    assert_eq!(
-                        item.lifecycle_changed_at,
-                        mac.store().sync_state().unwrap().winners()[&Key::v1("item", id)]
-                            .clock
-                            .millis
-                    );
-                }
-                for split in [&outer, &inner] {
-                    assert!(mac.ws.archive().iter().any(|row| &row.id == split));
-                    assert!(mac.ws.children(split).is_empty());
                 }
             }
             if !retired {
@@ -2234,25 +2201,20 @@ fn nested_archive_keeps_queued_splits_and_detaches_unqueued_panes() {
                 macs[0].write(ops);
                 world.settle(&mut macs).unwrap();
             }
-            let mut view = macs[0].ws.clone();
-            view.restore_item_in_profile("w", &outer, retired.then_some("Default"))
+            let ops = macs[0]
+                .ws
+                .restore_item_in_profile("w", &outer, retired.then_some("Default"))
                 .unwrap();
-            view.collapse_splits();
-            assert!(!view.items.contains_key(&outer));
-            for id in [&first, &last, &left, &right] {
-                assert!(view.is_archived(id));
-            }
-            for (index, id) in [&first, &right].into_iter().enumerate() {
-                let m = &mut macs[index];
-                let ops =
-                    m.ws.restore_item_in_profile("w", id, retired.then_some("Default"))
-                        .unwrap();
-                m.write(ops);
-                world.settle(&mut macs).unwrap();
-                for mac in &macs {
+            macs[0].write(ops);
+            world.settle(&mut macs).unwrap();
+            for mac in &macs {
+                for id in [&first, &last, &left, &right, &inner] {
                     assert!(!mac.ws.is_archived(id));
-                    assert!(mac.ws.is_archived(&last));
-                    assert!(mac.ws.is_archived(&left));
+                    assert_eq!(mac.ws.items[id].profile_id, mac.ws.items[&outer].profile_id);
+                    assert_eq!(
+                        mac.ws.items[id].membership.parent,
+                        original.items[id].membership.parent
+                    );
                 }
             }
         }
@@ -2389,7 +2351,11 @@ fn concurrent_moves_into_reopened_ties_keep_the_winning_position() {
                 assert!(world.push(&mut macs[index]).unwrap());
             }
             world.settle(&mut macs).unwrap();
-            let winner = macs[0].store().sync_state().unwrap().winners()[&Key::v1("space", "z")]
+            let winner = macs[0].store().sync_state().unwrap().frontiers()
+                [&Key::v1("space_order", "z")]
+                .iter()
+                .max_by_key(|e| (e.clock, e.dot.seq))
+                .unwrap()
                 .dot
                 .device;
             let mut expected = vec!["a", "b", "c", "d", "e"];
@@ -2910,9 +2876,12 @@ fn oversized_restore_waits_intact_until_one_pane_is_shortened() {
     macs[0].reopen(true);
     world.settle(&mut macs).unwrap();
     let m = &mut macs[0];
-    let ops =
+    let mut ops =
         m.ws.restore_item_in_profile("w", &split, Some("Default"))
             .unwrap();
+    for id in [&left, &right] {
+        ops.extend(m.ws.rename_tab(id, &"y".repeat(550_000)).unwrap());
+    }
     m.write(ops);
     let ops = m.ws.set_theme(Theme::Dark);
     m.write(ops);
@@ -3048,3 +3017,6 @@ fn receive_archive_discards_old_pending_archived_and_unfocused_pages() {
         0
     );
 }
+
+#[path = "record_fields.rs"]
+mod record_fields;

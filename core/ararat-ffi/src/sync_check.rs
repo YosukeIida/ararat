@@ -104,6 +104,7 @@ mod tests {
 
     impl SyncPlatform for Slot {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
+        fn remove_legacy_sync(&self) {}
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
             if self.1.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(CoreError::Store { message: "unreadable".into() });
@@ -186,7 +187,9 @@ mod tests {
         store.install_received(&mut local, received.clone());
         assert_eq!(*local, received);
         drop(local);
+        assert!(store.pending_history_purges().unwrap().is_empty());
         let mut closed = store.take_sync_page_changes().closed;
+        assert_eq!(store.pending_history_purges().unwrap().len(), received.history_purges.len());
         closed.sort();
         pages.sort();
         assert_eq!(closed, pages);
@@ -269,6 +272,11 @@ mod tests {
         store.select_item("second".into(), id.clone()).unwrap();
         let mut local = store.workspace.lock().unwrap();
         let mut received = local.clone();
+        received.set_tab_url(&id, "https://other.test/").unwrap();
+        store.install_received(&mut local, received.clone());
+        let changes = store.take_sync_page_changes();
+        assert!(changes.closed.is_empty() && changes.selections.is_empty());
+        assert_eq!(store.live_tab(id.clone()), Some(page.clone()));
         received.archive_item(&id).unwrap();
         received.restore_item("w", &id).unwrap();
         store.install_received(&mut local, received.clone());
@@ -448,6 +456,7 @@ mod tests {
 
     impl SyncPlatform for Cycling {
         fn allocate_profiles(&self, _: u64, _: Vec<String>, _: Vec<String>) -> Result<Vec<String>, CoreError> { unreachable!() }
+        fn remove_legacy_sync(&self) {}
         fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
             self.edit_once_received();
             self.pins.pin_read()
@@ -459,6 +468,8 @@ mod tests {
             let mut relay = self.relay.lock().unwrap();
             let body = if request.url.ends_with("/v1/time") {
                 encode(&array([uint(self.seconds), bytes(GENERATION)]))
+            } else if request.url.ends_with("/limits") {
+                encode(&array([0, 0, 0, 0, 0, 0].map(uint)))
             } else if let Some((_, after)) = request.url.split_once("/bootstrap?after=") {
                 let entries = &self.lineage[after.parse::<usize>().unwrap()..];
                 encode(&array([uint(relay.epoch.epoch()), bytes(relay.epoch.roster_tip()), array(entries.iter().map(bytes)), Value::Null, self.proof.clone()]))
@@ -1030,6 +1041,24 @@ mod tests {
         let id = store.create_tab("w".into(), "https://example.test/".into()).unwrap().selected_id.unwrap();
         let page = store.live_open("w".into(), id.clone(), "https://example.test/".into()).unwrap().id;
         (id, page)
+    }
+
+    #[test]
+    fn deleting_one_expired_row_purges_only_that_tab_and_closes_its_page() {
+        let (store, path) = review_store("expired-row");
+        let (idle, page) = review_tab(&store);
+        let (other, _) = review_tab(&store);
+        review_tab(&store);
+        review_sample(&store, 60_000_000 + 12 * 3_600_000 + 60_000);
+        let after = store.delete_archive_item("w".into(), idle.clone()).unwrap();
+        assert_eq!(after.archive.len(), 1);
+        assert_eq!(after.archive[0].id, other);
+        assert!(!store.workspace.lock().unwrap().is_archived(&other));
+        assert_eq!(store.take_sync_page_changes().closed, [page]);
+        let purges = store.pending_history_purges().unwrap();
+        assert_eq!(purges.len(), 1);
+        assert_eq!(purges[0].item, idle);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

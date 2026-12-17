@@ -14,6 +14,7 @@ final class MemorySlot: SyncPinsSlot, @unchecked Sendable {
         try SyncProfileDirectory.allocate(count, in: URL(fileURLWithPath: path).deletingLastPathComponent(), registered: registered, existing: existing)
     }
 
+    func removeLegacySync() {}
     func pinRead() throws -> Data? { Self.lock.withLock { Self.slots[path] } }
 
     func pinAdvance(expected: Data?, next: Data) throws {
@@ -49,7 +50,7 @@ func syncPinsCheckPassesEveryConditionWithIndependentPins() throws {
     let conditions = try #require(result["conditions"] as? [String: Bool])
     #expect(Set(conditions.keys) == [
         "keychain_available", "crash_between_pin_and_commit", "restore_older_backup_fenced", "migration_from_schema5",
-        "migration_synced_schema5_fenced", "rollback_older_keychain_fenced", "rollback_missing_keychain_fenced",
+        "migration_synced_schema5_reset", "rollback_older_keychain_fenced", "rollback_missing_keychain_fenced",
         "keychain_items_removed",
     ])
     #expect(result["failed_conditions"] as? [String] == [], "\(result)")

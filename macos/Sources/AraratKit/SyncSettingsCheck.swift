@@ -51,6 +51,7 @@ public enum SyncSettingsCheck {
             }
         }
         func loseNextChunkReceipt() { lock.withLock { loseChunkReceipt = true } }
+        func removeLegacySync() {}
         func pinRead() throws -> Data? { lock.withLock { pins } }
         func pinAdvance(expected: Data?, next: Data) throws {
             try lock.withLock {

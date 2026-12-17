@@ -1,3 +1,4 @@
+import SQLite3
 import AraratKit
 import Testing
 import AppKit
@@ -269,4 +270,39 @@ private func drawnGlyphLeadingX(_ field: NSTextField, in root: NSView, rep: NSBi
         }
     }
     return leading.map { CGFloat($0) / scale }
+}
+
+@Test @MainActor
+func simultaneousHistoryPurgesRollBackTogetherAndRetry() async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("purges.sqlite").path
+    let session = WorkspaceSession()
+    let store = try WorkspaceStore.open(path: path)
+    session.store = store
+    _ = try store.createSpace(windowId: "one", name: "Work", spaceId: "work")
+    for n in 1...2 {
+        let tab = try store.createTab(windowId: "one", url: "https://example.test/\(n)")
+        _ = try store.archiveItem(windowId: "one", id: #require(tab.selectedId))
+    }
+    let pending = try store.pendingHistoryPurges()
+    try #require(pending.count == 2)
+    var db: OpaquePointer?
+    try #require(sqlite3_open(path, &db) == SQLITE_OK)
+    defer { sqlite3_close(db) }
+    let trigger = """
+        CREATE TRIGGER fail_ack BEFORE DELETE ON records WHEN OLD.kind='history_purge' AND OLD.id='\(pending[1].id)'
+        BEGIN SELECT RAISE(ABORT, 'failed acknowledgement'); END
+        """
+    try #require(sqlite3_exec(db, trigger, nil, nil, nil) == SQLITE_OK)
+    session.purgeHistory = { _, _, _, done in done(true) }
+    session.queue.sync {
+        for purge in pending { session.submitHistoryPurge(purge) }
+    }
+    try await waitUntil { session.historyPurgeFailed(profile: "Default") }
+    #expect(try store.pendingHistoryPurges() == pending)
+    try #require(sqlite3_exec(db, "DROP TRIGGER fail_ack", nil, nil, nil) == SQLITE_OK)
+    session.retryHistoryPurges()
+    try await waitUntil { !session.historyPurgeFailed(profile: "Default") }
+    #expect(try store.pendingHistoryPurges().isEmpty)
 }

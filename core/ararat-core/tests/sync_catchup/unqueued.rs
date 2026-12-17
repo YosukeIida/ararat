@@ -294,7 +294,7 @@ fn unqueued_url_rebases_over_a_newer_remote_url_and_keeps_the_remote_title() {
 }
 
 #[test]
-fn keep_local_and_newer_schema_keys_stay_off_the_outbox() {
+fn keep_local_stays_private_and_an_offline_edit_to_a_newer_schema_is_held() {
     let (epoch, genesis, snapshot, _) = fixture();
     let path = temporary("excluded");
     let (reader, _) = store(&path, &A, &epoch, &genesis, "Default");
@@ -334,5 +334,6 @@ fn keep_local_and_newer_schema_keys_stay_off_the_outbox() {
     let installed = reader.install_sync(epoch, staged, NOW).unwrap();
     assert_eq!(installed.spaces[0].title, "Private");
     assert!(installed.key_binding_overrides.contains_key("new_tab"));
-    assert_eq!(reader.sync_pending().unwrap(), Default::default());
+    let pending = reader.sync_pending().unwrap();
+    assert_eq!((pending.queued, pending.blocked), (0, 1));
 }

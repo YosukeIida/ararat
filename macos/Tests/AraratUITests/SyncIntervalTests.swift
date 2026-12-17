@@ -181,3 +181,67 @@ import Testing
     #expect(pace.send(.edit, at: start + .seconds(60)))
     #expect(pace.send(.visits, at: start + .seconds(60)))
 }
+
+@Test func capacityWarningsUseTheFullestCounterAndSurviveRestart() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let key = "capacity"
+    defer { defaults.removeObject(forKey: key) }
+    for (index, limit) in [100_000, 224 * 1024 * 1024, 13 * 1024 * 1024 - 256 * 1024, 748_014_080].enumerated() {
+        for threshold in [75, 90] {
+            let boundary = (limit * threshold + 99) / 100
+            for offset in -1...1 {
+                defaults.removeObject(forKey: key)
+                var values = [UInt64](repeating: 0, count: 4)
+                values[index] = UInt64(boundary + offset)
+                let sample = SyncCapacity(seconds: 1, logs: values[0], bytes: values[1], metadata: values[2], available: 748_014_080 - values[3])
+                let message = sample.message(key: key, defaults: defaults)
+                let percent = offset < 0 ? threshold - 1 : threshold
+                if percent < 75 {
+                    #expect(message == nil)
+                } else {
+                    #expect(message?.contains("\(percent)%") == true)
+                    #expect(message?.contains("Edits stay on this Mac") == true)
+                    #expect(message?.contains("estimate") == true)
+                    #expect(message?.contains("almost full") == (percent >= 90))
+                }
+            }
+        }
+    }
+    defaults.removeObject(forKey: key)
+    let first = SyncCapacity(seconds: 1, logs: 74_000, bytes: 0, metadata: 0, available: 748_014_080)
+    #expect(first.message(key: key, defaults: defaults) == nil)
+    let next = SyncCapacity(seconds: 86401, logs: 75_000, bytes: 0, metadata: 0, available: 748_014_080)
+    let restarted = try #require(UserDefaults(suiteName: suite))
+    #expect(next.message(key: key, defaults: restarted)?.contains("25 days") == true)
+    let spike = SyncCapacity(seconds: 86401, logs: 75_000, bytes: 0, metadata: 0, available: 1)
+    #expect(spike.message(key: key, defaults: restarted)?.contains("25 days") == true)
+    let flat = SyncCapacity(seconds: 172801, logs: 75_000, bytes: 0, metadata: 0, available: 1)
+    let warning = try #require(flat.message(key: key, defaults: restarted))
+    #expect(!warning.contains("day") && !warning.contains("estimate"))
+    let full = SyncCapacity(seconds: 86402, logs: 100_000, bytes: 0, metadata: 0, available: 748_014_080)
+    #expect(full.message(key: key, defaults: defaults)?.contains("full") == true)
+}
+
+@Test func refusedAppendSurvivesRestartUntilAcceptanceOrReplacement() throws {
+    var saved = WorkspaceSync.SavedGroup(credentials: Data(), backup: "", creator: true)
+    var status = WorkspaceSyncStatus()
+    status.capacityWarning = "Sync storage is almost full (99% used)."
+    saved.storageFull = true
+    let data = try JSONEncoder().encode(saved)
+    let restored = try JSONDecoder().decode(WorkspaceSync.SavedGroup.self, from: data)
+    status.storageFull = restored.storageFull == true
+    #expect(status.capacityMessage == "Sync storage is full, so syncing has stopped. Edits stay on this Mac.")
+    #expect(status.connectionStatus == "Sending stopped")
+    status.storageFull = false
+    #expect(status.capacityMessage == nil)
+    let replacement = WorkspaceSync.SavedGroup(credentials: Data(), backup: "", creator: false)
+    #expect(replacement.storageFull == nil)
+}
+
+@Test func leaseWaitCapsTheJitterWithoutShorteningOtherDelays() {
+    #expect(SyncPace.writeDelay(1800, lease: true, jitter: 3) == 60)
+    #expect(SyncPace.writeDelay(59, lease: true, jitter: 2) == 60)
+    #expect(SyncPace.writeDelay(10, lease: true, jitter: 2) == 12)
+    #expect(SyncPace.writeDelay(300, lease: false, jitter: 2) == 302)
+}

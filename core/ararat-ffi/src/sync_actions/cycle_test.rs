@@ -21,6 +21,7 @@ pub fn advance(ms: u64) {
 const ORIGIN: &str = "http://127.0.0.1:18759";
 const GENERATION: [u8; 16] = [43; 16];
 const OPERATOR: [u8; 32] = [66; 32];
+static MEASURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) -> (u16, Vec<u8>, Option<u64>) {
     use std::io::{Read, Write};
     REQS.fetch_add(1, SeqCst);
@@ -41,18 +42,49 @@ fn send(method: &str, url: &str, headers: Vec<(String, String)>, body: &[u8]) ->
     s.read_to_end(&mut r).unwrap();
     let b = r.split_off(r.windows(4).position(|p| p == b"\r\n\r\n").unwrap() + 4);
     let headers = std::str::from_utf8(&r).unwrap();
-    (
-        headers
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse()
-            .unwrap(),
-        b,
-        headers.lines().filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.eq_ignore_ascii_case("Retry-After"))
-            .map(|(_, value)| value.trim().parse().unwrap()),
-    )
+    let status = headers
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    if MEASURE.load(SeqCst) {
+        let kind = if path.contains("blobs?names=") {
+            "chunks"
+        } else if path.contains("blobs?device=") {
+            "tail"
+        } else if path.contains("/blobs/") {
+            let raw = if method == "GET" { b.as_slice() } else { body };
+            let header = decode(raw, LOG_LIMIT + 1024)
+                .ok()
+                .and_then(|v| Header::parse(v.as_array()?.first()?).ok());
+            if matches!(header.map(|h| h.coordinate), Some(Coordinate::Chunk { .. })) {
+                "chunk"
+            } else {
+                "log"
+            }
+        } else if path.contains("/snapshot-stage/") {
+            "chunk"
+        } else if path.contains("/snapshots/") {
+            "manifest"
+        } else if path.ends_with("/snapshots") {
+            "checkpoint"
+        } else if path.ends_with("/time") {
+            "clock"
+        } else {
+            "other"
+        };
+        eprintln!(
+            "cost {} {method} {kind} {status} {} {}",
+            NOW.load(SeqCst),
+            body.len(),
+            b.len()
+        );
+    }
+    let retry = headers.lines().filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("Retry-After"))
+        .map(|(_, value)| value.trim().parse().unwrap());
+    (status, b, retry)
 }
 type Hook = Box<dyn FnMut(&str, &str, &[u8], u16) + Send>;
 #[derive(Default)]
@@ -61,6 +93,7 @@ pub struct Mac {
     pins: Mutex<Option<Vec<u8>>>,
     lose_reply: Mutex<Option<String>>,
     forget: std::sync::atomic::AtomicBool,
+    refusal: Mutex<Option<Value>>,
     quota: std::sync::atomic::AtomicBool,
     roster: Mutex<Option<Vec<u8>>>,
     replay: std::sync::atomic::AtomicBool,
@@ -78,6 +111,7 @@ impl SyncPlatform for Mac {
     ) -> Result<Vec<String>, CoreError> {
         Ok((0..n).map(|i| format!("Profile {}", i + 1)).collect())
     }
+    fn remove_legacy_sync(&self) {}
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError> {
         if let Some(check) = self.on_read.lock().unwrap().as_ref() {
             check();
@@ -110,6 +144,13 @@ impl SyncPlatform for Mac {
                 status: 429,
                 retry_after: Some(137),
                 body: vec![],
+            });
+        }
+        if q.method == "PUT" && q.url.contains("/blobs/") && let Some(delay) = self.refusal.lock().unwrap().take() {
+            return Ok(SyncHttpResponse {
+                status: 507,
+                retry_after: None,
+                body: encode(&array([uint(507), delay])),
             });
         }
         if q.method == "PUT" && self.quota.swap(false, SeqCst) {
@@ -223,7 +264,16 @@ impl Peer {
                 .high_water()
                 .advance(None, NOW.load(SeqCst) / 1000 * 1000, d)
                 .unwrap(),
-            operations: vec![operation],
+            operations: if operation.verb == Verb::Delete {
+                let rows = self.state.winners();
+                ararat_core::sync::records::expand(
+                    &operation,
+                    rows[&operation.key].operation.body.as_deref(),
+                )
+                .unwrap()
+            } else {
+                vec![operation]
+            },
         };
         self.epoch
             .seal(
@@ -307,10 +357,27 @@ fn begin(
         }
         let ops = w.create_space("w", "Home", "home").unwrap();
         ws.store.write_confirmed(ops).unwrap();
-        for i in 0..tabs {
+        for i in 0..tabs.min(3) {
             let ops = w
                 .create_tab("w", &format!("https://example.test/{i}"))
                 .unwrap();
+            ws.store.write(ops);
+        }
+        if tabs > 3 {
+            let mut item = w.items[w.selected("w").unwrap()].clone();
+            let mut ops = Vec::new();
+            for i in 3..tabs {
+                item.id = format!("{i:032x}");
+                item.membership.order = format!("V{i:08}z");
+                ops.push(Op::Put(Record::Item(item.clone())));
+                ops.push(Op::Put(Record::LastSelected {
+                    item: item.id.clone(),
+                    at: NOW.load(SeqCst),
+                }));
+            }
+            for op in &ops {
+                w.apply(op);
+            }
             ws.store.write(ops);
         }
         ws.store.flush().unwrap();
@@ -400,18 +467,6 @@ fn resume_append(accepted: bool) {
     );
     mac.before.lock().unwrap().take();
     drop(ws);
-    rusqlite::Connection::open(dir.join("a.sqlite"))
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE sync_download;
-             DROP TABLE sync_retired_checkpoint;
-             DROP TABLE sync_checkpoint_release;
-             DROP TABLE sync_checkpoint_retry;
-             DROP TABLE sync_checkpoint_upload;
-             DROP TABLE sync_checkpoint_progress;
-             PRAGMA user_version = 7;",
-        )
-        .unwrap();
     advance(2_400_000);
     let ws = open(&dir.join("a.sqlite"), mac.clone());
     let renewed = group
@@ -513,6 +568,9 @@ fn setup(
             SyncPublicationStep::Sent => advance(5000),
             _ => panic!(),
         }
+    }
+    if MEASURE.load(SeqCst) {
+        eprintln!("published");
     }
     let op = public_key(&OPERATOR);
     let keys = DeviceKeys::generate().unwrap();
@@ -625,7 +683,9 @@ fn receive_cost_and_interruption() {
         (elapsed, requests)
     };
     advance(61_000);
-    cycle(&ws, false).unwrap();
+    let first = cycle(&ws, false).unwrap().capacity.unwrap();
+    assert!(first.logs > 0 && first.available > 0);
+    assert!(cycle(&ws, false).unwrap().capacity.is_none());
     let mut tail = peer.state.heads().iter().map(|h| h.dot.seq).sum::<u64>();
     for count in [10, 50, 200, 500] {
         for _ in tail..count {
@@ -861,6 +921,21 @@ fn receive_cost_and_interruption() {
     .unwrap();
     assert!(error.to_string().contains("137 seconds"));
     advance(138_000);
+    ws.rename_space("w".into(), "home".into(), "Capacity".into()).unwrap();
+    ws.store.flush().unwrap();
+    *mac.refusal.lock().unwrap() = Some(uint(300));
+    let tail = cycle(&ws, true).unwrap();
+    assert_eq!(tail.wait, Some(300));
+    assert_eq!(tail.storage_full, None);
+    advance(301_000);
+    *mac.refusal.lock().unwrap() = Some(Value::Null);
+    let stopped = cycle(&ws, true).unwrap();
+    assert_eq!(stopped.storage_full, Some(true));
+    assert!(stopped.daily_limit.is_none());
+    assert_eq!(cycle(&ws, false).unwrap().storage_full, None);
+    assert_eq!(cycle(&ws, true).unwrap().storage_full, Some(false));
+    advance(61_000);
+    let probes = mac.log.lock().unwrap().iter().filter(|r| r.2.ends_with("/limits")).count();
     mac.quota.store(true, SeqCst);
     ws.rename_space("w".into(), "home".into(), "Quota".into())
         .unwrap();
@@ -874,6 +949,7 @@ fn receive_cost_and_interruption() {
     *mac.before.lock().unwrap() = None;
     assert_eq!(ws.sync_pending().unwrap().sealed, 1);
     let pending = sync();
+    assert_eq!(pending.storage_full, None);
     assert!(pending.wait.is_some_and(|s| s <= 86400 && s > 0));
     assert_eq!(pending.daily_limit.unwrap().reset.unwrap() % 86400, 0);
     ws.rename_space("w".into(), "home".into(), "Waiting".into())
@@ -897,7 +973,7 @@ fn receive_cost_and_interruption() {
             .iter()
             .filter(|r| r.2.ends_with("/limits"))
             .count(),
-        1
+        probes + 1
     );
     assert_eq!(ws.sync_pending().unwrap().queued, 1);
     assert_eq!(ws.sync_pending().unwrap().sealed, 1);
@@ -1038,6 +1114,7 @@ fn browsing_during_receive() {
         peer.post(8).unwrap();
     }
     advance(61_000);
+    advance(60_000 - NOW.load(SeqCst) % 60_000);
     let start = NOW.load(SeqCst);
     let before = mac.log.lock().unwrap().len();
     let editor = ws.clone();
@@ -1093,7 +1170,16 @@ fn lease_blocks_writes_but_not_receive() {
     let lease = peer.client().acquire_initial(peer.epoch.roster_tip(), 0).unwrap();
     ws.rename_space("w".into(), "home".into(), "Local".into()).unwrap();
     ws.store.flush().unwrap();
+    {
+        let mut receive = ws.receive.lock().unwrap();
+        let (mut scope, until) = receive.next_limits.unwrap();
+        scope.1[0] ^= 1;
+        receive.next_limits = Some((scope, until));
+    }
     let blocked = cycle(true).unwrap();
+    assert!(blocked.capacity.is_some());
+    assert_eq!(blocked.storage_full, None);
+    assert!(blocked.daily_limit.is_none());
     assert!(blocked.waiting_for_lease && blocked.heads_changed);
     assert!(matches!(blocked.wait, Some(1..=1800)));
     assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
@@ -1162,4 +1248,168 @@ fn title_changes_on_every_request_allow_receive() {
     }));
     assert!(matches!(cycle(), Err(CoreError::Store { message }) if message == "Independent sync pins fence this incarnation"));
     mac.hook.lock().unwrap().take();
+}
+
+#[test]
+#[ignore]
+fn twenty_thousand_unnamed_tabs() {
+    MEASURE.store(true, SeqCst);
+    let start = std::time::Instant::now();
+    let (ws, mac, group, mut peer, _) = setup(20_000);
+    eprintln!("recovered {:?}", start.elapsed());
+    let state = ws.store.sync_state().unwrap();
+    let fields = state.frontiers();
+    let titles: Vec<_> = fields
+        .iter()
+        .filter(|(k, _)| k.kind == "item_title")
+        .collect();
+    assert_eq!(titles.len(), 20_000);
+    let mut title_size = 0;
+    for (_, entries) in titles {
+        assert_eq!(
+            entries[0].operation.body.as_deref(),
+            Some(b"null".as_slice())
+        );
+        title_size += encode(&entries[0].operation.value()).len();
+    }
+    assert!(peer.state.winners() == state.winners());
+    let draft = snapshot::seal(
+        &group.epoch,
+        &state,
+        Purpose::Periodic,
+        [73; 16],
+        &group.device.keys.signing,
+    )
+    .unwrap();
+    let size = draft.manifest.len() + draft.chunks.iter().map(Vec::len).sum::<usize>();
+    let log = mac.log.lock().unwrap();
+    let snapshots = log
+        .iter()
+        .filter(|r| r.2.ends_with("/snapshots") && r.3 == 200)
+        .count();
+    assert!(snapshots > 0);
+    assert!(log.iter().all(|r| r.3 != 429 && r.3 != 507));
+    eprintln!(
+        "first publication and recovery {:?}, {} fields, null titles {title_size} bytes, {} logs, {snapshots} checkpoints, {} chunks, {size} bytes, {} platform requests",
+        start.elapsed(),
+        fields.len(),
+        state
+            .head(&group.device.keys.candidate().unwrap().id)
+            .unwrap()
+            .dot
+            .seq,
+        draft.chunks.len(),
+        log.len()
+    );
+    drop(log);
+    let cycle = |send| run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), send).unwrap();
+    for n in 1..=3 {
+        advance(61_000);
+        eprintln!("phase send-{n}");
+        ws.rename_space("w".into(), "home".into(), format!("After {n}")).unwrap();
+        ws.store.flush().unwrap();
+        cycle(true);
+        assert_eq!(ws.sync_pending().unwrap().queued, 0);
+        eprintln!("phase fresh-peer-{n}");
+        peer.refresh();
+        eprintln!("phase confirm-{n}");
+        cycle(false);
+        let current = ws.store.sync_state().unwrap();
+        assert_eq!(current.heads(), peer.state.heads());
+        assert!(peer.state.winners() == current.winners());
+    }
+    for n in 1..=3 {
+        advance(61_000);
+        eprintln!("phase post-{n}");
+        peer.post(8).unwrap();
+        eprintln!("phase receive-{n}");
+        let before = mac.log.lock().unwrap().len();
+        cycle(false);
+        assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
+        assert!(!mac.log.lock().unwrap()[before..].iter().any(|r| r.2.contains("blobs?names=")));
+    }
+    eprintln!("phase unchanged");
+    advance(61_000);
+    let previous = mac.log.lock().unwrap().len();
+    run_credential_sync(
+        ws.clone(),
+        group.credential_bytes().unwrap(),
+        mac.clone(),
+        true,
+    )
+    .unwrap();
+    let log = mac.log.lock().unwrap();
+    assert!(log[previous..].iter().all(|r| !r.2.contains("/blobs/")
+        && !r.2.contains("blobs?names=")
+        && !r.2.contains("blobs?device=")));
+    MEASURE.store(false, SeqCst);
+}
+
+#[test]
+#[ignore]
+fn arc_reimport_before_sending_deletions() {
+    let (ws, mac, group, mut peer, dir) = setup(1);
+    let import = |ws: &WorkspaceStore| {
+        ws.import_arc_sidebar(
+            "w".into(),
+            include_str!("../../../ararat-core/tests/fixtures/arc-sidebar-synthetic.json").into(),
+            None, None,
+            Some(include_str!("../../../ararat-core/tests/fixtures/link-routing-synthetic.json").into()),
+            None, None,
+        ).unwrap();
+        ws.store.flush().unwrap();
+    };
+    let send = |ws: &Arc<WorkspaceStore>| {
+        advance(5000);
+        run_credential_sync(ws.clone(), group.credential_bytes().unwrap(), mac.clone(), true).unwrap();
+    };
+    let drain = |ws: &Arc<WorkspaceStore>| {
+        for _ in 0..30 {
+            let pending = ws.sync_pending().unwrap();
+            if pending.queued + pending.sealed == 0 { return; }
+            send(ws);
+        }
+        panic!("did not drain");
+    };
+    import(&ws);
+    drain(&ws);
+    peer.refresh();
+    ws.delete_rule("w".into(), "meet".into()).unwrap();
+    ws.delete_folder("w".into(), "folder-docs".into()).unwrap();
+    ws.live_delete_space("w".into(), "space-work".into()).unwrap();
+    import(&ws);
+    ws.rename_space("w".into(), "space-work".into(), "Again".into()).unwrap();
+    ws.rename_folder("w".into(), "folder-docs".into(), "Restored folder".into()).unwrap();
+    ws.move_rule("w".into(), "meet".into(), 1).unwrap();
+    let order = ws.workspace.lock().unwrap().routing_rules["meet"].order.clone();
+    for (kind, id, value) in [
+        ("space_title", "space-work", "Old space"),
+        ("item_title", "folder-docs", "Old folder"),
+        ("rule_order", "meet", "K"),
+    ] {
+        advance(5000);
+        let sealed = peer.seal(Operation {
+            key: Key::v1(kind, id),
+            verb: Verb::Put,
+            body: Some(serde_json::to_vec(value).unwrap()),
+        });
+        peer.client().append(&sealed, 0).unwrap();
+        peer.refresh();
+    }
+    send(&ws);
+    drop(ws);
+    let ws = open(&dir.join("a.sqlite"), mac.clone());
+    drain(&ws);
+    peer.refresh();
+    let rows = peer.state.winners();
+    assert!(rows == ws.store.sync_state().unwrap().winners());
+    for (kind, id, field, expected) in [
+        ("space", "space-work", "title", "Again"),
+        ("item", "folder-docs", "title", "Restored folder"),
+        ("routing_rule", "meet", "order", order.as_str()),
+    ] {
+        let raw = rows[&Key::v1(kind, id)].operation.body.as_ref().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        assert_eq!(value[field], expected);
+    }
 }

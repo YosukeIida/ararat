@@ -598,7 +598,7 @@ fn placeless(records: &Projection) -> Projection {
     let mut records = records.clone();
     for (_, raw) in records.iter_mut().filter(|(key, _)| key.kind == "item") {
         let mut body: serde_json::Value = serde_json::from_slice(raw).unwrap();
-        for field in ["membership", "state", "source_today"] {
+        for field in ["membership", "state", "source_today", "archived_at"] {
             body[field].take();
         }
         *raw = serde_json::to_vec(&body).unwrap();
@@ -764,7 +764,7 @@ pub fn retire_unshared(world: &mut World, mac: usize, n: usize) {
     world.reopen(mac);
 }
 
-pub fn end_split(world: &mut World, mac: usize, n: usize) {
+pub fn end_split(world: &mut World, mac: usize, n: usize) -> Projection {
     let a = world.macs[mac].open_tab("https://a.test");
     let b = world.macs[mac].open_tab("https://b.test");
     world.macs[mac].edit(|w| {
@@ -773,6 +773,7 @@ pub fn end_split(world: &mut World, mac: usize, n: usize) {
             .0
     });
     world.converge().unwrap();
+    let shared = world.macs[mac].local();
     world.macs[mac].edit(|w| {
         let mut ops = w
             .create_folder("zouter", "Outer", "home:pinned", 0, &[])
@@ -793,4 +794,5 @@ pub fn end_split(world: &mut World, mac: usize, n: usize) {
         ops.extend(batch_tabs(w, n, "home:today", None));
         ops
     });
+    shared
 }

@@ -7,6 +7,7 @@ use super::{
 };
 
 pub trait PinStorage: Send + Sync {
+    fn remove_legacy_sync(&self) {}
     fn read(&self) -> Result<Option<Vec<u8>>>;
     fn compare_and_set(&self, expected: Option<&[u8]>, next: &[u8]) -> Result<()>;
     fn clock(&self) -> Option<super::clock::Reading> {

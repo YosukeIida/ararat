@@ -171,6 +171,32 @@ if let check = CommandLine.arguments.first(where: { $0 == "--ararat-check=relaun
   exit(runRelaunchDriver(check == "--ararat-check=relaunch-pins" ? "pins" : String(check.dropFirst(15))))
 }
 
+@MainActor
+func newerDataAlert(_ message: String) -> NSAlert {
+  let alert = NSAlert()
+  alert.messageText = message
+  alert.informativeText = "Your data hasn’t changed. Use the newer version of Ararat to open it."
+  alert.addButton(withTitle: "Quit")
+  return alert
+}
+
+@MainActor
+func quitForNewerData(_ message: String) -> Never {
+  Launcher.startupWatchdog?.cancel()
+  if CommandLine.arguments.contains(where: {
+    $0.hasPrefix("--ararat-check=") || $0.hasPrefix("--ararat-screen=") || $0.hasPrefix("--ararat-measure=")
+  }) { fail(message) }
+  let app = NSApplication.shared
+  app.activate()
+  newerDataAlert(message).runModal()
+  exit(1)
+}
+
+if let path = ProfileDeletion.requestedPath(CommandLine.arguments),
+   let message = newerWorkspaceMessage(path: path) {
+  MainActor.assumeIsolated { quitForNewerData(message) }
+}
+
 enum Launcher {
   @MainActor static var profileDeletion: ProfileDeletion?
   static var handle: UnsafeMutableRawPointer!
@@ -11943,6 +11969,8 @@ var callbacks = AraratCallbacks(
       do {
         Launcher.profileDeletion = try ProfileDeletion(engine: engine, userData: String(cString: directory),
                                                       arguments: CommandLine.arguments, checkScenario: profileDeleteScenario)
+      } catch CoreError.NewerData(let message) {
+        quitForNewerData(message)
       } catch {
         fail("cannot read workspace profile registry: \(error)")
       }
@@ -11971,6 +11999,8 @@ var callbacks = AraratCallbacks(
           Launcher.startupWatchdog?.cancel()
           Launcher.startupWatchdog = nil
         }
+      } catch CoreError.NewerData(let message) {
+        quitForNewerData(message)
       } catch {
         Launcher.startupWatchdog?.cancel()
         Launcher.startupWatchdog = nil

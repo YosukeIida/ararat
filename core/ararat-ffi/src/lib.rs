@@ -3,7 +3,7 @@
 
 use ararat_core::import;
 use ararat_core::model::{Id, Item, ItemKind, Kind, Lifecycle, Op, ProfileDeletionState, Record, SidebarTree, Space, Workspace};
-use ararat_core::storage::{ProfileDeletionStep, Store, StoreError};
+use ararat_core::storage::{OpenError, ProfileDeletionStep, Store, StoreError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,13 @@ pub mod sync_actions;
 uniffi::setup_scaffolding!();
 
 mod sync_check;
+
+const NEWER_DATA_MESSAGE: &str = "This data was saved by a newer version of Ararat.";
+
+#[uniffi::export]
+pub fn newer_workspace_message(path: String) -> Option<String> {
+    ararat_core::storage::has_newer_data(Path::new(&path)).then(|| NEWER_DATA_MESSAGE.into())
+}
 
 #[uniffi::export]
 pub fn command_bar_pasted_text(text: String) -> String {
@@ -26,6 +33,7 @@ pub enum CoreError {
     Store { message: String },
     Edit { message: String },
     Live { message: String },
+    NewerData { message: String },
 }
 
 impl std::fmt::Display for CoreError {
@@ -34,12 +42,22 @@ impl std::fmt::Display for CoreError {
             CoreError::Import { message } => write!(f, "import failed: {message}"),
             CoreError::Store { message } => write!(f, "store failed: {message}"),
             CoreError::Edit { message } => write!(f, "edit failed: {message}"),
+            CoreError::NewerData { message } => f.write_str(message),
             CoreError::Live { message } => write!(f, "live failed: {message}"),
         }
     }
 }
 
 impl std::error::Error for CoreError {}
+
+impl From<OpenError> for CoreError {
+    fn from(error: OpenError) -> Self {
+        match error {
+            OpenError::NewerData => Self::NewerData { message: NEWER_DATA_MESSAGE.into() },
+            OpenError::Store(error) => error.into(),
+        }
+    }
+}
 
 impl From<StoreError> for CoreError {
     fn from(error: StoreError) -> Self {
@@ -132,6 +150,7 @@ pub struct ClearArchiveItem {
 #[uniffi::export(foreign)]
 pub trait SyncPlatform: Send + Sync {
     fn allocate_profiles(&self, count: u64, registered: Vec<String>, existing: Vec<String>) -> Result<Vec<String>, CoreError>;
+    fn remove_legacy_sync(&self);
     fn pin_read(&self) -> Result<Option<Vec<u8>>, CoreError>;
     fn pin_advance(&self, expected: Option<Vec<u8>>, next: Vec<u8>) -> Result<(), CoreError>;
     fn clock(&self) -> Option<SyncClockReading>;
@@ -141,6 +160,9 @@ pub trait SyncPlatform: Send + Sync {
 struct Platform(Arc<dyn SyncPlatform>);
 
 impl ararat_core::sync::pins::PinStorage for Platform {
+    fn remove_legacy_sync(&self) {
+        self.0.remove_legacy_sync();
+    }
     fn read(&self) -> Result<Option<Vec<u8>>, ararat_core::storage::StoreError> {
         self.0.pin_read().map_err(|_| ararat_core::storage::StoreError("Independent pins unavailable".into()))
     }
@@ -311,6 +333,8 @@ impl WorkspaceStore {
                 self.store.seal_sync(epoch.clone(), signing, relay_millis)?
             } else { None }
         };
+        let attempted = sealed.is_some() && !needs_author;
+        let mut storage_full = None;
         if let Some(sealed) = sealed {
             self.sync_attempts.fetch_add(1, Ordering::Release);
             if needs_author {
@@ -318,7 +342,10 @@ impl WorkspaceStore {
             } else {
                 self.store.sync_mark_sent(sealed.header.name)?;
                 match client.append(&sealed, relay_millis / 1000) {
-                    Ok(()) => self.store.sync_mark_acknowledged(sealed.header.name)?,
+                    Ok(()) => {
+                        self.store.sync_mark_acknowledged(sealed.header.name)?;
+                        storage_full = Some(false);
+                    }
                     Err(e) if e.0.starts_with("Sending is waiting") || e.0.starts_with("Waiting for the exclusive sync lease.") => notice = Some(e.0),
                     Err(e) => return Err(e.into()),
                 }
@@ -326,20 +353,32 @@ impl WorkspaceStore {
         }
         let mut wait = network.delay.get();
         let mut daily_limit = None;
-        if let Some(charge) = network.quota.get() {
-            let now = relay_now()? / 1000;
-            if let Ok(Some(limit)) = client.daily_reset(epoch.epoch(), now, &read_seed, charge) {
+        let now = relay_now()? / 1000;
+        let charge = network.quota.get();
+        let scope = (generation, group, device);
+        let probe = charge.is_some() || receive.next_limits.is_none_or(|(previous, at)| previous != scope || now >= at);
+        let now = if probe { relay_seconds()? } else { now };
+        let mut capacity = None;
+        if probe && let Ok(limits) = client.limits(epoch.epoch(), now, &read_seed) {
+            if let Some(limit) = charge.and_then(|n| limits.daily_reset(n)) {
                 wait = Some(limit.reset.map_or(300, |at| at - now));
                 daily_limit = Some(sync_actions::SyncDailyLimit { reset: limit.reset });
+            } else if attempted && charge.is_some() {
+                storage_full = Some(true);
             }
+            capacity = Some(sync_actions::SyncCapacity {
+                seconds: now, logs: limits.logs, bytes: limits.bytes, metadata: limits.metadata,
+                available: limits.available,
+            });
         }
         if let Some(reason) = network.failure.take() {
             return Err(StoreError(reason).into());
         }
         let waiting_for_lease = network.waiting_for_lease.get();
+        if probe { receive.next_limits = Some((scope, now.saturating_add(3600))); }
         receive.revisions = bootstrap.revisions;
         Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, acknowledgments, notice, wait, daily_limit,
-            waiting_for_lease, heads_changed })
+            waiting_for_lease, heads_changed, capacity, storage_full })
     }
 
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
@@ -982,7 +1021,9 @@ impl WorkspaceStore {
 
     pub fn pending_history_purges(&self) -> Result<Vec<HistoryPurge>, CoreError> {
         let workspace = self.workspace.lock().unwrap();
-        if workspace.history_purges.is_empty() { return Ok(Vec::new()); }
+        if workspace.history_purges.is_empty() || !self.sync_page_changes.lock().unwrap().closed.is_empty() {
+            return Ok(Vec::new());
+        }
         self.store.flush()?;
         let live = self.live.lock().unwrap();
         let mut purges: Vec<_> = workspace.history_purges.iter().filter(|(id, (p, _, _))|
@@ -1003,14 +1044,14 @@ impl WorkspaceStore {
         HistoryAdmission { stamp, purges }
     }
 
-    pub fn acknowledge_history_purge(&self, id: String) -> Result<(), CoreError> {
+    pub fn acknowledge_history_purges(&self, ids: Vec<String>) -> Result<(), CoreError> {
         self.admit(false)?;
         let mut workspace = self.workspace.lock().unwrap();
-        if !workspace.history_purges.contains_key(&id) { return Ok(()); }
-        let op = ararat_core::model::Op::Delete(ararat_core::model::Kind::HistoryPurge, id);
-        self.store.write(vec![op.clone()]);
-        self.store.flush()?;
-        workspace.apply(&op);
+        let ops: Vec<_> = ids.into_iter().filter(|id| workspace.history_purges.contains_key(id))
+            .map(|id| ararat_core::model::Op::Delete(ararat_core::model::Kind::HistoryPurge, id)).collect();
+        if ops.is_empty() { return Ok(()); }
+        self.store.write_confirmed(ops.clone())?;
+        for op in &ops { workspace.apply(op); }
         Ok(())
     }
 
@@ -1175,10 +1216,16 @@ impl WorkspaceStore {
     pub fn delete_archive_item(&self, window_id: String, id: String) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        let mut next = workspace.clone();
-        self.store.write_confirmed(next.delete_archive_item(&id)?)?;
-        *workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
+        let mut view = self.store.sync_archive_view(workspace.clone())?;
+        let ops = view.delete_archive_item(&id)?;
+        self.store.write_confirmed(ops.clone())?;
+        let mut live = self.live.lock().unwrap();
+        self.sync_page_changes.lock().unwrap().discard(&mut live, ops.iter().filter_map(|op| match op {
+            Op::Delete(Kind::Item, id) if !workspace.is_archived(id) => Some(id.clone()),
+            _ => None,
+        }).collect());
+        for op in &ops { workspace.apply(op); }
+        Ok(snapshot(view, &window_id))
     }
 
     pub fn move_item(&self, window_id: String, id: String, container: String, index: u32, open_folder: bool) -> Result<WorkspaceSnapshot, CoreError> {
@@ -3030,7 +3077,7 @@ mod tests {
         assert!(store.history_admission(item.clone()).stamp > first.changed_at);
         store.archive_item("one".into(), item.clone()).unwrap();
         assert_eq!(store.pending_history_purges().unwrap().len(), 2);
-        store.acknowledge_history_purge(first.id.clone()).unwrap();
+        store.acknowledge_history_purges(vec![first.id.clone(), first.id.clone()]).unwrap();
         let remaining = store.pending_history_purges().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].item, item);
@@ -3616,8 +3663,7 @@ pub struct KeyBinding {
 fn key_bindings(workspace: &Workspace) -> Vec<KeyBinding> {
     workspace.key_bindings().into_iter().map(|binding| {
         let command = binding.command;
-        let assigned_key = workspace.key_binding_overrides.get(&command.id).cloned()
-            .unwrap_or_else(|| command.default_key.clone()).map(Into::into);
+        let assigned_key = workspace.assigned_key(&command).map(Into::into);
         KeyBinding { customized: workspace.key_binding_overrides.contains_key(&command.id),
             key: binding.key.map(Into::into), conflicting: binding.conflicting, assigned_key,
             command: command.id, title: command.title, menu: command.menu, description: command.description,

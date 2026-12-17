@@ -617,16 +617,28 @@ impl Live {
     }
 
     fn close_inverse(before: &[Op], after: &[Op], ops: &[Op]) -> Vec<(Op, Op)> {
+        fn index(records: &[Op]) -> HashMap<(crate::model::Kind, Id), &Op> {
+            let mut rows = HashMap::with_capacity(records.len());
+            for op in records {
+                if let Op::Put(record) = op {
+                    rows.entry((record.kind(), record.id())).or_insert(op);
+                }
+            }
+            rows
+        }
+
+        let (before, after) = (index(before), index(after));
+        let mut seen = HashSet::new();
         let mut undo = Vec::new();
         for op in ops {
-            let (kind, id) = match op {
+            let key = match op {
                 Op::Put(record) => (record.kind(), record.id()),
                 Op::Delete(kind, id) => (*kind, id.clone()),
             };
-            let lookup = |records: &[Op]| records.iter().find(|op| matches!(op, Op::Put(record) if record.kind() == kind && record.id() == id)).cloned()
-                .unwrap_or_else(|| Op::Delete(kind, id.clone()));
-            let change = (lookup(after), lookup(before));
-            if !undo.contains(&change) { undo.push(change); }
+            if !seen.insert(key.clone()) { continue; }
+            let lookup = |rows: &HashMap<_, &Op>| rows.get(&key).copied().cloned()
+                .unwrap_or_else(|| Op::Delete(key.0, key.1.clone()));
+            undo.push((lookup(&after), lookup(&before)));
         }
         undo
     }
@@ -1071,5 +1083,67 @@ impl Live {
             }
         }
         Some((ops, id))
+    }
+}
+
+#[test]
+fn close_inverse_matches_the_first_change_in_random_workspaces() {
+    let mut seed = 123u64;
+    let mut pick = |n| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) as usize % n
+    };
+    for _ in 0..128 {
+        let mut ws = Workspace::default();
+        ws.create_space("w", "Keep", "keep").unwrap();
+        ws.create_space("w", "Home", "home").unwrap();
+        ws.create_folder("folder", "Folder", "home:pinned", 0, &[])
+            .unwrap();
+        let mut previous: Option<Id> = None;
+        for i in 0..(3 + pick(16)) {
+            ws.create_tab("w", &format!("https://t{i}.test")).unwrap();
+            let id = ws.selected("w").unwrap().to_owned();
+            match pick(5) {
+                0 => {
+                    ws.move_item(&id, "folder", 0, false).unwrap();
+                }
+                1 => {
+                    ws.archive_item(&id).unwrap();
+                }
+                2 if previous.is_some() => {
+                    ws.make_split(
+                        &id,
+                        &previous.take().unwrap(),
+                        crate::model::SplitSide::Right,
+                    )
+                    .unwrap();
+                }
+                _ => previous = Some(id),
+            }
+        }
+        let before = ws.to_ops();
+        let mut ops = if pick(2) == 0 {
+            ws.clear_today("home").unwrap().0
+        } else {
+            ws.delete_space("home").unwrap()
+        };
+        let after = ws.to_ops();
+        ops.extend_from_within(..);
+        let mut expected = Vec::new();
+        for op in &ops {
+            let (kind, id) = match op {
+                Op::Put(record) => (record.kind(), record.id()),
+                Op::Delete(kind, id) => (*kind, id.clone()),
+            };
+            let lookup = |records: &[Op]| {
+                records.iter().find(|op| matches!(op, Op::Put(record) if record.kind() == kind && record.id() == id)).cloned()
+                .unwrap_or_else(|| Op::Delete(kind, id.clone()))
+            };
+            let change = (lookup(&after), lookup(&before));
+            if !expected.contains(&change) {
+                expected.push(change);
+            }
+        }
+        assert_eq!(Live::close_inverse(&before, &after, &ops), expected);
     }
 }

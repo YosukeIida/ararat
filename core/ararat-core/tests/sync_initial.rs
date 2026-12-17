@@ -1149,7 +1149,6 @@ fn preview_preserves_distinct_ids_and_requires_explicit_url_binding_and_setting_
     let page = archived.items.get_mut(&selected).unwrap();
     page.lifecycle = Lifecycle::Archived;
     page.archive = Some(ArchiveInfo {
-        local_changed_at: None,
         profile: ararat_core::model::Profile::Default,
         source: "tabs".into(),
         group: None,
@@ -1631,17 +1630,15 @@ fn publish_archive(join: bool, deletion: Deletion) {
     if matches!(deletion, LastSpace | Profile) {
         for id in [&a, &b, &c, &plain] {
             let row = &installed.items[id];
-            assert!(installed.archive().iter().any(|item| &item.id == id));
-            assert_eq!(row.membership.parent, None);
+            assert!(installed.is_archived(id));
             assert_eq!(row.membership.order, local.items[id].membership.order);
             assert_eq!(row.kind, local.items[id].kind);
             assert_eq!(row.title, local.items[id].title);
-            assert_eq!(
-                row.lifecycle_changed_at,
-                installed.items[&plain].lifecycle_changed_at
-            );
         }
-        assert!(installed.children(&split).is_empty());
+        assert!(installed.archive().iter().any(|item| item.id == split));
+        for id in [&a, &b] {
+            assert_eq!(installed.items[id].membership.parent.as_ref(), Some(&split));
+        }
         return;
     }
     installed.restore_item("owner", &split).unwrap();

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::edit::EditError;
 use crate::model::{Kind, Op, Record, Workspace};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KeyCombination {
     pub key: String,
     pub command: bool,
@@ -107,22 +107,37 @@ pub struct KeyBinding {
 
 impl Workspace {
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
-        let mut claimed = Vec::new();
-        if let Some(hot_key) = &self.little_window_device.hot_key {
-            claimed.push(hot_key.combination.clone());
-        }
-        commands().into_iter().map(|command| {
+        let mut table: Vec<_> = commands().into_iter().map(|command| {
             let key = self.assigned_key(&command);
-            let conflicting = key.as_ref().is_some_and(|key| claimed.contains(key));
-            if let Some(key) = &key {
-                if !conflicting { claimed.push(key.clone()); }
+            KeyBinding { command, key, conflicting: false }
+        }).collect();
+        let mut winners = std::collections::HashMap::new();
+        for (index, binding) in table.iter().enumerate() {
+            if let Some(key) = &binding.key {
+                let id = &binding.command.id;
+                let default = self.key_binding_overrides.get(id) != Some(&binding.key);
+                let rank = (default, id.clone(), index);
+                let winner = winners.entry(key.clone()).or_insert_with(|| rank.clone());
+                if rank < *winner { *winner = rank; }
             }
-            KeyBinding { command, key: if conflicting { None } else { key }, conflicting }
-        }).collect()
+        }
+        for (index, binding) in table.iter_mut().enumerate() {
+            if let Some(key) = &binding.key
+                && (winners[key].2 != index || self.little_window_device.hot_key.as_ref().is_some_and(|hot| hot.combination == *key))
+            {
+                binding.key = None;
+                binding.conflicting = true;
+            }
+        }
+        table
     }
 
-    fn assigned_key(&self, command: &Command) -> Option<KeyCombination> {
-        self.key_binding_overrides.get(&command.id).cloned().unwrap_or_else(|| command.default_key.clone())
+    pub fn assigned_key(&self, command: &Command) -> Option<KeyCombination> {
+        match self.key_binding_overrides.get(&command.id) {
+            Some(None) => None,
+            Some(Some(key)) if key.clone().validated(command.default_key.as_ref()).is_ok_and(|v| v == *key) => Some(key.clone()),
+            _ => command.default_key.clone(),
+        }
     }
 
     pub fn key_binding(&self, id: &str) -> Result<Option<KeyCombination>, EditError> {
@@ -166,7 +181,8 @@ impl Workspace {
     }
 
     pub fn reset_all_key_bindings(&mut self) -> Vec<Op> {
-        let mut ids: Vec<_> = self.key_binding_overrides.keys().cloned().collect();
+        let mut ids: Vec<_> = commands().into_iter().map(|c| c.id)
+            .filter(|id| self.key_binding_overrides.contains_key(id)).collect();
         ids.sort();
         let ops: Vec<_> = ids.into_iter().map(|id| Op::Delete(Kind::KeyBinding, id)).collect();
         for op in &ops { self.apply(op); }
@@ -174,12 +190,24 @@ impl Workspace {
     }
 }
 
-pub(crate) fn validate_sync_binding(id: &str, key: Option<&KeyCombination>) -> crate::sync::Result<()> {
-    let command = command(id).map_err(|e| crate::storage::StoreError(e.0))?;
-    if let Some(key) = key {
-        let normalized = key.clone().validated(command.default_key.as_ref())
-            .map_err(|e| crate::storage::StoreError(e.0))?;
-        if &normalized != key { return Err(crate::storage::StoreError("Noncanonical key combination".into())); }
+pub(crate) fn known_command(id: &str) -> bool {
+    command(id).is_ok()
+}
+
+pub(crate) fn validate_sync_command(id: &str) -> crate::sync::Result<()> {
+    if id.len() > 64 || !id.starts_with(|c: char| c.is_ascii_lowercase())
+        || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(crate::storage::StoreError("Invalid command name".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_sync_binding(key: &KeyCombination) -> crate::sync::Result<()> {
+    if !key.command && !key.control && !key.option || key.key.chars().count() != 1
+        || key.key.chars().any(|c| c.is_ascii_uppercase() || c.is_control() && !matches!(c, '\t' | '\r' | '\u{1b}' | '\u{7f}'))
+    {
+        return Err(crate::storage::StoreError("Invalid key combination".into()));
     }
     Ok(())
 }

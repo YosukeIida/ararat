@@ -173,8 +173,6 @@ pub enum Lifecycle {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchiveInfo {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_changed_at: Option<u64>,
     pub profile: Profile,
     pub source: String,
     pub group: Option<Id>,
@@ -329,7 +327,7 @@ pub struct Workspace {
     pub routing_default: crate::routing::Destination,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     ProfileDeletion,
     ProfileBinding,
@@ -1145,3 +1143,31 @@ pub enum LittleWindowOpenIn {
     Space(Id),
 }
 
+#[test]
+fn classify_every_workspace_field_for_sync() {
+    let Workspace {
+        off_the_record: _,
+        key_binding_overrides: _,
+        folder_collapsed: _,
+        section_collapsed: _,
+        settings: _,
+        archive_after: _,
+        last_selected: _,
+        windows: _,
+        last_closed_window_frame: _,
+        little_window_frame: _,
+        little_window_device: _,
+        download_device: _,
+        history_purges: _,
+        history_profiles: _,
+        spaces: _,
+        profile_names: _,
+        profile_bindings: _,
+        retired_profiles: _,
+        web_store_extensions: _,
+        profile_deletions: _,
+        items: _,
+        routing_rules: _,
+        routing_default: _,
+    } = Workspace::default();
+}

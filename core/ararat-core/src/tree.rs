@@ -154,7 +154,6 @@ impl Workspace {
         if target.is_none() && !matches!(item.lifecycle, Lifecycle::Archived | Lifecycle::Closed) {
             item.lifecycle = Lifecycle::Archived;
             item.archive = profile.map(|profile| crate::model::ArchiveInfo {
-                local_changed_at: None,
                 profile, source: "tabs".into(), group: None, source_today: None,
             });
         }

@@ -34,6 +34,21 @@ pub struct DailyLimit {
     pub reset: Option<u64>,
 }
 
+pub struct Limits {
+    pub logs: u64,
+    pub bytes: u64,
+    pub metadata: u64,
+    pub available: u64,
+    used: u64,
+    reset: Option<u64>,
+}
+
+impl Limits {
+    pub fn daily_reset(&self, charge: u64) -> Option<DailyLimit> {
+        (50_000 - self.used < charge).then_some(DailyLimit { reset: self.reset })
+    }
+}
+
 pub struct Request {
     pub method: Method,
     pub url: String,
@@ -1025,13 +1040,7 @@ impl<'a> Client<'a> {
         Ok(links.iter().map(encode).collect())
     }
 
-    pub fn daily_reset(
-        &self,
-        epoch: u64,
-        seconds: u64,
-        key: &[u8; 32],
-        charge: u64,
-    ) -> Result<Option<DailyLimit>> {
+    pub fn limits(&self, epoch: u64, seconds: u64, key: &[u8; 32]) -> Result<Limits> {
         let raw = self.read(
             &format!("{}/limits", self.epoch_route(epoch)),
             epoch,
@@ -1040,7 +1049,17 @@ impl<'a> Client<'a> {
             256,
         )?;
         let value = decode(&raw, 256)?;
-        let [_, _, _, _, _, _, used, _, reset] = tuple(&value)?;
+        let [tail, size, logs, bytes, metadata, available, used, protection, reset] = tuple(&value)?;
+        let logs = number(logs)?;
+        let bytes = number(bytes)?;
+        let metadata = number(metadata)?;
+        let available = number(available)?;
+        if number(tail)? > logs.min(1024) || number(size)? > bytes.min(8 * 1024 * 1024)
+            || logs > 100_000 || bytes > 224 * 1024 * 1024 || metadata > 16 * 1024 * 1024
+            || available > 1_000_000_000 || number(protection)? > 30_000
+        {
+            return Err(invalid("Invalid relay capacity"));
+        }
         let used = number(used)?;
         let reset = match reset {
             Value::Null => None,
@@ -1049,7 +1068,7 @@ impl<'a> Client<'a> {
         if used > 50_000 || reset.is_some_and(|at| at != (seconds / 86400 + 1).saturating_mul(86400)) {
             return Err(invalid("Invalid daily write limits"));
         }
-        Ok((50_000 - used < charge).then_some(DailyLimit { reset }))
+        Ok(Limits { logs, bytes, metadata, available, used, reset })
     }
 
     pub fn append(&self, sealed: &Sealed, seconds: u64) -> Result<()> {
@@ -1276,6 +1295,31 @@ mod tests {
     }
 
     #[test]
+    fn capacity_requires_complete_and_bounded_counters() {
+        let read = |fields: &[u64]| {
+            let relay = Bulk {
+                status: 200,
+                body: encode(&array(fields.iter().copied().map(uint))),
+                requests: Cell::new(0),
+            };
+            Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32]))
+                .unwrap().limits(1, 1, &[4; 32])
+        };
+        let mut fields = [0, 0, 75_000, 168 * LOG_LIMIT as u64, 0, 0, 0, 0, 86400];
+        let limits = read(&fields).unwrap();
+        assert_eq!(limits.logs, 75_000);
+        assert_eq!(limits.bytes, 168 * LOG_LIMIT as u64);
+        assert_eq!(limits.available, 0);
+        assert!(read(&fields[..6]).is_err());
+        for index in 2..=7 {
+            let saved = fields[index];
+            fields[index] = u64::MAX;
+            assert!(read(&fields).is_err());
+            fields[index] = saved;
+        }
+    }
+
+    #[test]
     fn daily_quota_boundary() {
         let relay = Bulk {
             status: 200,
@@ -1290,13 +1334,13 @@ mod tests {
             Zeroizing::new([3; 32]),
         )
         .unwrap();
-        assert_eq!(client.daily_reset(1, 1, &[4; 32], 9).unwrap(), Some(DailyLimit { reset: Some(86400) }));
-        assert_eq!(client.daily_reset(1, 1, &[4; 32], 8).unwrap(), None);
+        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(9), Some(DailyLimit { reset: Some(86400) }));
+        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(8), None);
         let mut fields = [0, 0, 0, 0, 0, 0, 49999, 0, 0].map(uint);
         fields[8] = Value::Null;
         let relay = Bulk { body: encode(&array(fields)), ..relay };
         let client = Client::new(&relay, "http://127.0.0.1:18759", [1; 16], [2; 16], Zeroizing::new([3; 32])).unwrap();
-        assert_eq!(client.daily_reset(1, 1, &[4; 32], 9).unwrap(), Some(DailyLimit { reset: None }));
+        assert_eq!(client.limits(1, 1, &[4; 32]).unwrap().daily_reset(9), Some(DailyLimit { reset: None }));
     }
 
     #[test]

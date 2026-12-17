@@ -18,17 +18,21 @@ final class ProfileDeletion: ObservableObject {
     let session: WorkspaceSession
     var pending: PendingProfileDeletion? { session.queue.sync { session.store?.pendingProfileDeletion() } }
 
+    nonisolated static func requestedPath(_ arguments: [String]) -> String? {
+        let options = PasswordsStoreCheck.guardOptions(arguments)
+        let guarded = options.contains("--ararat-screen=password-prompt")
+            || options.contains("--ararat-screen=passwords-touch-id")
+        return (guarded ? options : arguments).first { $0.hasPrefix("--ararat-db=") }.map { String($0.dropFirst(12)) }
+    }
+
     init(engine: any ARProfileDeletionAPI, userData: String, arguments: [String],
          checkScenario: ProfileDeleteFixture.Scenario?) throws {
         self.engine = engine
         session = WorkspaceSession(userData: URL(fileURLWithPath: userData, isDirectory: true))
         self.checkScenario = checkScenario
-        let options = PasswordsStoreCheck.guardOptions(arguments)
-        let guarded = options.contains("--ararat-screen=password-prompt")
-            || options.contains("--ararat-screen=passwords-touch-id")
-        let requested = (guarded ? options : arguments).first { $0.hasPrefix("--ararat-db=") }
+        let requested = Self.requestedPath(arguments)
         usesDefaultPath = requested == nil
-        path = requested.map { String($0.dropFirst(12)) }
+        path = requested
             ?? URL(fileURLWithPath: userData).appendingPathComponent("Ararat/workspace.sqlite").path
         var blocked: [String] = []
         var fallback: String?

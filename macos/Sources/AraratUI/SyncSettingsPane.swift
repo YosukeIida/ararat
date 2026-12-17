@@ -239,7 +239,7 @@ struct SyncConnectionStatus: View {
                 Text(held == 1 ? "1 edit held on this Mac" : "\(held) edits held on this Mac")
                     .fontWeight(.medium)
                 if pending.blocked > 0 && !pending.paused {
-                    Text("Some edits need a newer version of Ararat. Other edits are still sent.")
+                    Text("Some edits need a newer version of Ararat. They stay on this Mac until you update Ararat here and choose what to send. Other edits are still sent.")
                 } else if !pending.paused {
                     Text("Other edits are still sent.")
                 }
@@ -343,6 +343,9 @@ struct SyncSettingsPane: View {
             SyncConnectionStatus(status: model.status)
             if let reason = model.status.dailyLimitMessage {
                 Text(verbatim: reason).textSelection(.enabled)
+            }
+            if let capacity = model.status.capacityMessage, !model.status.authorizationRefused {
+                Text(verbatim: capacity).textSelection(.enabled)
             }
             if let retry = model.status.retryAt, !model.status.authorizationRefused {
                 Text("Ararat will try again at \(retry.formatted(date: .omitted, time: .standard)).")

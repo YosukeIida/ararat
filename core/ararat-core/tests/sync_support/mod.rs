@@ -32,10 +32,10 @@ pub const GENERATION: Group = [43; 16];
 pub const CONTENT: [u8; 32] = [44; 32];
 pub const A: [u8; 32] = [45; 32];
 pub const B: [u8; 32] = [46; 32];
-pub const OLD_PAIR: &str = "ararat-sync/v1/pair";
-pub const OLD_CAPSULE: &str = "ararat-sync/v1/capsule";
-pub const PAIR: &str = "ararat-sync/v1/pair-2";
-pub const CAPSULE: &str = "ararat-sync/v1/capsule-2";
+pub const OLD_PAIR: &str = "ararat-sync/v1/pair-2";
+pub const OLD_CAPSULE: &str = "ararat-sync/v1/capsule-2";
+pub const PAIR: &str = "ararat-sync/v1/pair-3";
+pub const CAPSULE: &str = "ararat-sync/v1/capsule-3";
 pub const PROFILE: ProfileId = ProfileId([4; 16]);
 
 #[derive(Default)]
@@ -48,6 +48,9 @@ pub struct MemoryPins {
 }
 
 impl PinStorage for MemoryPins {
+    fn remove_legacy_sync(&self) {
+        self.slot.lock().unwrap().take();
+    }
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.slot.lock().unwrap().clone())
@@ -211,10 +214,39 @@ pub fn seal(
     operations: Vec<Operation>,
     millis: u64,
 ) -> Sealed {
+    let rows = state.winners();
+    let operations = operations
+        .into_iter()
+        .flat_map(|op| {
+            let current = rows.get(&op.key).and_then(|e| e.operation.body.as_deref());
+            ararat_core::sync::records::expand(&op, current).unwrap()
+        })
+        .collect();
+    seal_fields(state, epoch, seed, operations, millis)
+}
+
+pub fn seal_fields(
+    state: &State,
+    epoch: &Epoch,
+    seed: &[u8; 32],
+    operations: Vec<Operation>,
+    millis: u64,
+) -> Sealed {
+    seal_fields_at(state, epoch, seed, operations, millis, epoch.base())
+}
+
+pub fn seal_fields_at(
+    state: &State,
+    epoch: &Epoch,
+    seed: &[u8; 32],
+    operations: Vec<Operation>,
+    millis: u64,
+    base: Digest,
+) -> Sealed {
     let device = device(seed);
     let previous = state.head(&device);
     let log = Log {
-        base: epoch.base(),
+        base,
         dependencies: state.heads(),
         clock: Clock {
             millis,
@@ -231,7 +263,7 @@ pub fn seal(
                 device,
                 coordinate: Coordinate::Log(previous.map_or(1, |head| head.dot.seq + 1)),
                 previous: previous.map(|head| head.digest),
-                checkpoint: Some(epoch.base()),
+                checkpoint: Some(base),
                 guard: None,
                 revision: epoch.revision(),
                 name: [0; 32],
@@ -250,4 +282,14 @@ pub fn apply(state: &mut State, epoch: &Epoch, sealed: &Sealed, now: u64) {
             now,
         )
         .unwrap();
+}
+
+pub const NOTE: &[u8] = br#"{ "note" : "later", "order": 1.00 }"#;
+
+pub fn note(id: &str) -> Operation {
+    Operation {
+        key: Key::v1("ext_item_note", id),
+        verb: Verb::Put,
+        body: Some(NOTE.to_vec()),
+    }
 }

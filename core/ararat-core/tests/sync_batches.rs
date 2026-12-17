@@ -36,7 +36,7 @@ fn populate(world: &mut World, n: usize, url: &str, id: fn(usize) -> String) {
 #[test]
 fn clearing_today_survives_each_stop_and_undo() {
     let mut world = World::new(2);
-    populate(&mut world, RECORDS, &address(), |i| format!("{i:032x}"));
+    populate_long_ids(&mut world);
     world.converge().unwrap();
     let mut batch = None;
     world.macs[0].edit(|w| {
@@ -113,7 +113,7 @@ fn recovery_folder_move_and_space_deletion_preserve_parents() {
     let mut world = World::with_shared_spaces(&["trip"]);
     world.macs[0].edit(|w| w.show_space("w", "trip").unwrap());
     world.reopen_without_pins(0);
-    populate_without_sync(&mut world, RECORDS);
+    populate_long_ids(&mut world);
     world.reopen(0);
     rows(&mut world, |w, _| {
         for item in w
@@ -170,11 +170,19 @@ fn recovery_folder_move_and_space_deletion_preserve_parents() {
 }
 
 fn populate_without_sync(world: &mut World, n: usize) {
+    populate_activity(world, n, &address(), |i| format!("{i:032x}"));
+}
+
+fn populate_long_ids(world: &mut World) {
+    populate_activity(world, RECORDS, ORDINARY, long_id);
+}
+
+fn populate_activity(world: &mut World, n: usize, url: &str, id: fn(usize) -> String) {
     world.macs[0].edit(|w| {
-        let mut ops = w.create_tab("w", &address()).unwrap();
+        let mut ops = w.create_tab("w", url).unwrap();
         let mut item = w.items[w.selected("w").unwrap()].clone();
         for i in 1..n {
-            item.id = format!("{i:032x}");
+            item.id = id(i);
             item.membership.order = format!("V{i:08}z");
             ops.push(Op::Put(Record::Item(item.clone())));
             ops.push(Op::Put(Record::LastSelected {
@@ -420,13 +428,14 @@ fn activity_backfill_and_bulk_purge_keep_visible_activity_with_its_tab() {
 #[ignore = "cargo test --release -p ararat-core --test sync_batches -- --ignored"]
 fn changing_the_profile_of_3000_ordinary_tabs() {
     for timing in [Move::BeforeChange, Move::AfterChange, Move::AfterRestart] {
-        change_profile(3000, ORDINARY, timing);
+        change_profile(3000, ordinary_id, true, timing);
     }
+    change_profile(2800, ordinary_id, false, Move::AfterRestart);
 }
 
 #[test]
 fn moving_tabs_after_a_profile_change_keeps_the_whole_change_pending() {
-    change_profile(RECORDS, &address(), Move::AfterRestart);
+    change_profile(RECORDS, long_id, true, Move::AfterRestart);
 }
 
 enum Move {
@@ -435,7 +444,9 @@ enum Move {
     AfterRestart,
 }
 
-fn change_profile(n: usize, url: &str, timing: Move) {
+fn ordinary_id(i: usize) -> String { format!("{i:032x}") }
+
+fn change_profile(n: usize, tab_id: fn(usize) -> String, oversized: bool, timing: Move) {
     use ararat_core::{
         import::bind_imported_items,
         model::{Profile, Theme, Workspace},
@@ -450,16 +461,13 @@ fn change_profile(n: usize, url: &str, timing: Move) {
         ops.extend(w.show_space("w", "home").unwrap());
         ops
     });
-    populate(&mut world, n, url, |i| format!("{i:032x}"));
+    populate(&mut world, n, ORDINARY, tab_id);
     world.converge().unwrap();
     let move_half = |world: &mut World, destination: &str| {
         world.macs[0].edit(|w| {
             let mut ops = Vec::new();
             for i in 1..=n / 2 {
-                ops.extend(
-                    w.move_item(&format!("{i:032x}"), destination, i - 1, false)
-                        .unwrap(),
-                );
+                ops.extend(w.move_item(&tab_id(i), destination, i - 1, false).unwrap());
             }
             ops
         });
@@ -497,12 +505,31 @@ fn change_profile(n: usize, url: &str, timing: Move) {
     world.macs[0].edit(|w| w.set_theme(Theme::Dark));
     world.settle().unwrap();
     let pending = world.macs[0].store().sync_pending().unwrap();
-    assert_eq!(pending.oversized, 1);
-    assert_eq!(
-        pending.examples[0],
-        "Home · Space too large to change profiles."
-    );
-    assert!(!world.macs[1].workspace.items.contains_key(&child));
+    if oversized {
+        assert_eq!(pending.oversized, 1);
+        assert_eq!(
+            pending.examples[0],
+            "Home · Space too large to change profiles."
+        );
+        assert!(!world.macs[1].workspace.items.contains_key(&child));
+    } else {
+        use ararat_core::sync::wire::Key;
+        assert_eq!((pending.oversized, pending.dependent), (0, 0));
+        let peer = &world.macs[1];
+        let fields = peer.store().sync_state().unwrap().frontiers();
+        let owner = fields[&Key::v1("space_profile", "home")][0].dot;
+        assert_eq!(
+            fields
+                .iter()
+                .filter(|(key, entries)| key.kind == "item_place" && entries[0].dot == owner)
+                .count(),
+            n
+        );
+        assert_eq!(
+            peer.workspace.space_of(&child).unwrap().profile.directory(),
+            SECOND
+        );
+    }
     for mac in &world.macs {
         assert_eq!(mac.workspace.settings.theme, Theme::Dark);
         let w = &mac.workspace;
@@ -524,7 +551,7 @@ fn change_profile(n: usize, url: &str, timing: Move) {
     assert_eq!(
         world.macs[0]
             .workspace
-            .move_item(&format!("{:032x}", 1), "old:today", 0, false)
+            .move_item(&tab_id(1), "old:today", 0, false)
             .unwrap_err()
             .0,
         "cannot move across profiles"
@@ -534,12 +561,21 @@ fn change_profile(n: usize, url: &str, timing: Move) {
     let owner = &world.macs[0];
     let peer = &world.macs[1];
     let pending = owner.store().sync_pending().unwrap();
-    assert_eq!((pending.oversized, pending.dependent), (1, 2));
+    assert_eq!(
+        (pending.oversized, pending.dependent),
+        if oversized { (1, 2) } else { (0, 0) }
+    );
     assert_eq!(owner.workspace.children("new:today").len(), n / 2);
     assert_eq!(owner.workspace.children("home:today").len(), n + 1 - n / 2);
-    assert_eq!(peer.workspace.children("home:today").len(), n);
-    assert!(peer.workspace.children("new:today").is_empty());
-    assert!(!peer.workspace.items.contains_key(&child));
+    if oversized {
+        assert_eq!(peer.workspace.children("home:today").len(), n);
+        assert!(peer.workspace.children("new:today").is_empty());
+        assert!(!peer.workspace.items.contains_key(&child));
+    } else {
+        assert_eq!(peer.workspace.children("home:today").len(), n + 1 - n / 2);
+        assert_eq!(peer.workspace.children("new:today").len(), n / 2);
+        assert!(peer.workspace.items.contains_key(&child));
+    }
     assert!(owner.shared() == peer.shared());
 }
 
@@ -606,7 +642,7 @@ fn confirming_an_archive_preserves_undo_on_the_author() {
 fn archiving_below_a_row_and_expiry_leave_the_remaining_tabs_in_today() {
     for expiry in [false, true] {
         let mut world = World::new(2);
-        populate_without_sync(&mut world, RECORDS);
+        populate_long_ids(&mut world);
         world.converge().unwrap();
         let root = world.macs[0].workspace.spaces[0].today.clone();
         let anchor = world.macs[0].workspace.outline(&root)[0].1.id.clone();
@@ -830,6 +866,9 @@ fn a_folder_changing_profiles_is_not_a_split() {
         for id in tabs {
             let mut item = w.items[&id].clone();
             item.profile_id = Some(SECOND_ID);
+            if let ItemKind::Tab { url, .. } = &mut item.kind {
+                url.push_str("/updated");
+            }
             if id == "papers" {
                 item.membership.parent = Some("work:pinned".into());
             }
@@ -946,4 +985,112 @@ fn former_split_pane_across_an_unchanged_folder_after_pin_loss() {
 #[test]
 fn changed_profile_across_an_unchanged_folder() {
     invert_folders(false, true);
+}
+
+#[test]
+fn later_field_survives_a_change_split_between_logs() {
+    let mut world = World::with_members(3, 2);
+    let tab = world.macs[0].open_tab("https://later.test");
+    world.settle().unwrap();
+    let note = sync_support::note(&tab);
+    world.clock += 1;
+    world.relay.append(sync_support::seal_fields(
+        &world.macs[0].store().sync_state().unwrap(),
+        &world.relay.epoch,
+        &C,
+        vec![note.clone()],
+        world.clock,
+    ));
+    world.settle().unwrap();
+    let start = world.relay.logs.len();
+    populate(&mut world, RECORDS, &address(), long_id);
+    let before = world.relay.logs.len();
+    world.settle().unwrap();
+    assert!(world.relay.logs.len() > before + 1 && before > start);
+    for mac in &world.macs {
+        assert_eq!(mac.shared()[&note.key], sync_support::NOTE);
+    }
+}
+
+#[test]
+fn local_section_and_history_changes_do_not_hide_a_shared_title() {
+    let mut world = World::new(2);
+    let tab = world.macs[0].open_tab(ORDINARY);
+    world.settle().unwrap();
+    let mac = &mut world.macs[0];
+    let pins = pins(&mac.path);
+    let reads = || pins.reads.load(std::sync::atomic::Ordering::SeqCst);
+    let before = reads();
+    let original = mac.local();
+    mac.edit(|w| {
+        let ops = vec![
+            Op::Put(Record::SectionState { space: "home".into(), collapsed: true }),
+            Op::Put(Record::HistoryProfile { item: tab.clone(), profile: ararat_core::model::Profile::Default }),
+        ];
+        for op in &ops { w.apply(op); }
+        ops
+    });
+    assert_eq!(mac.local(), original);
+    assert_eq!(reads(), before);
+    mac.edit(|w| {
+        let mut ops = w.rename_tab(&tab, "Shared").unwrap();
+        let op = Op::Delete(ararat_core::model::Kind::HistoryProfile, tab.clone());
+        w.apply(&op);
+        ops.push(op);
+        ops
+    });
+    world.settle().unwrap();
+    let peer = &world.macs[1].workspace;
+    assert_eq!(peer.items[&tab].title.as_deref(), Some("Shared"));
+    assert!(!peer.section_collapsed.contains_key("home"));
+    assert!(!peer.history_profiles.contains_key(&tab));
+}
+
+#[test]
+fn folder_and_today_archive_in_action_order_and_undo_only_today() {
+    let mut world = World::new(2);
+    let mac = &mut world.macs[0];
+    let a = mac.open_tab(ORDINARY);
+    let b = mac.open_tab(ORDINARY);
+    mac.edit(|w| w.create_folder("f", "Folder", "home:pinned", 0, &[a.clone(), b.clone()]).unwrap());
+    let today = mac.open_tab(ORDINARY);
+    world.settle().unwrap();
+    let mac = &mut world.macs[0];
+    mac.edit(|w| w.delete_folder("f").unwrap());
+    let (ops, batch) = mac.workspace.clear_today("home").unwrap();
+    mac.store().write_confirmed(ops).unwrap();
+    let stamp = mac.workspace.items[&a].lifecycle_changed_at;
+    assert!(batch.changed_at > stamp);
+    for id in [&a, &b, &today] {
+        assert!(mac.workspace.history_purges.values().any(|(_, item, at)|
+            item == id && *at == mac.workspace.items[id].lifecycle_changed_at));
+    }
+    world.settle().unwrap();
+    let mut folder = vec![a, b];
+    folder.sort();
+    let archive = |w: &ararat_core::model::Workspace| w.archive().iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    for mac in &world.macs {
+        assert_eq!(archive(&mac.workspace), [vec![today.clone()], folder.clone()].concat());
+        for id in &folder { assert_eq!(mac.workspace.items[id].lifecycle_changed_at, stamp); }
+    }
+    world.macs[0].edit(|w| w.undo_clear_today("w", &batch, None).unwrap());
+    world.settle().unwrap();
+    for mac in &world.macs { assert_eq!(archive(&mac.workspace), folder); }
+}
+
+#[test]
+fn edits_follow_their_creations_across_outbox_parts() {
+    let mut world = World::new(2);
+    populate_long_ids(&mut world);
+    let id = long_id(RECORDS - 1);
+    world.macs[0].edit(|w| w.rename_tab(&id, "last").unwrap());
+    world.receive(0).unwrap();
+    assert!(world.upload(0, Delivery::LostReceipt).unwrap());
+    world.reopen(0);
+    world.receive(1).unwrap();
+    assert!(!world.macs[1].workspace.items.contains_key(&id));
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert_eq!(mac.workspace.items[&id].title.as_deref(), Some("last"));
+    }
 }

@@ -68,7 +68,8 @@ fn shared(w: &Workspace) -> State {
             v["membership"]["hlc"] = serde_json::json!({"millis":NOW,"counter":0,"node":hex(&sync_support::device(&A))});
             body = serde_json::to_vec(&v).unwrap();
         }
-        Operation { key, verb: Verb::Create, body: Some(body) }
+        let verb=if key.kind=="last_selected" {Verb::Put} else {Verb::Create};
+        Operation { key, verb, body: Some(body) }
     }).collect();
     let sealed = seal(&s, &epoch, &A, ops, NOW);
     apply(&mut s, &epoch, &sealed, NOW);

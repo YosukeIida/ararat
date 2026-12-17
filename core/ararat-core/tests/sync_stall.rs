@@ -210,6 +210,12 @@ enum Place {
 
 #[derive(Debug, Clone)]
 enum Act {
+    Icon(Id),
+    Look(Id),
+    RuleText(Id),
+    Tooltips,
+    Warn,
+    Factors(String),
     Batch,
     EndSplit,
     RetireUnshared,
@@ -265,8 +271,24 @@ struct Step {
 
 #[derive(Default)]
 struct Ledger {
-    authors: BTreeMap<Key, BTreeSet<usize>>,
+    authors: BTreeMap<(Key, String), BTreeSet<usize>>,
+    key_authors: BTreeMap<Key, BTreeSet<usize>>,
+    removed: BTreeSet<Key>,
     wanted: BTreeMap<Key, Option<serde_json::Map<String, serde_json::Value>>>,
+}
+
+static CHECKED: AtomicU64 = AtomicU64::new(0);
+static SHARED_ROWS: AtomicU64 = AtomicU64::new(0);
+static SAME_FIELD: AtomicU64 = AtomicU64::new(0);
+
+fn group(kind: &str, field: &str) -> String {
+    match (kind, field) {
+        ("item", "title") => "title",
+        ("item", "kind") => "kind",
+        ("item", _) => "place",
+        ("routing_rule", "profile" | "destination") => "target",
+        (_, f) => f,
+    }.to_owned()
 }
 
 fn fields(key: &Key, raw: &[u8]) -> serde_json::Map<String, serde_json::Value> {
@@ -290,18 +312,27 @@ impl Ledger {
             if old == new || key.kind == "last_selected" {
                 continue;
             }
-            self.authors.entry(key.clone()).or_default().insert(mac);
+            self.key_authors.entry(key.clone()).or_default().insert(mac);
             let Some(new) = new else {
+                self.removed.insert(key.clone());
                 self.wanted.insert(key.clone(), None);
                 continue;
             };
+            let created = old.is_none();
+            if created && self.wanted.contains_key(key) {
+                self.removed.insert(key.clone());
+            }
             let old = old.map(|old| fields(key, old)).unwrap_or_default();
             let wanted = self.wanted.entry(key.clone()).or_default();
-            wanted.get_or_insert_default().extend(
-                fields(key, new)
-                    .into_iter()
-                    .filter(|(field, value)| old.get(field) != Some(value)),
-            );
+            for (field, value) in fields(key, new) {
+                if old.get(&field) == Some(&value) {
+                    continue;
+                }
+                if !created || !matches!(key.kind.as_str(), "item" | "space" | "routing_rule") {
+                    self.authors.entry((key.clone(), group(&key.kind, &field))).or_default().insert(mac);
+                }
+                wanted.get_or_insert_default().insert(field, value);
+            }
         }
     }
 
@@ -335,7 +366,11 @@ impl Ledger {
         };
         let mut lost = Vec::new();
         for (key, wanted) in &self.wanted {
-            if self.authors[key].len() > 1 {
+            let several = self.key_authors[key].len() > 1;
+            if several {
+                SHARED_ROWS.fetch_add(1, Ordering::Relaxed);
+            }
+            if several && self.removed.contains(key) {
                 continue;
             }
             let found = shared.get(key).map(|raw| fields(key, raw));
@@ -366,6 +401,13 @@ impl Ledger {
                         .iter()
                         .any(|profile| Some(profile.as_str()) == owner);
             for (field, value) in wanted {
+                if self.authors.get(&(key.clone(), group(&key.kind, field))).is_some_and(|a| a.len() > 1) {
+                    SAME_FIELD.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                if several {
+                    CHECKED.fetch_add(1, Ordering::Relaxed);
+                }
                 let kept = match field.as_str() {
                     "membership" => {
                         value["parent"] == found[field]["parent"]
@@ -374,7 +416,7 @@ impl Ledger {
                                 usable(parent, found["kind"]["type"] == "tab")
                             })
                     }
-                    "state" | "source_today" => found.get(field) == Some(value) || homeless,
+                    "state" | "source_today" | "archived_at" => found.get(field) == Some(value) || homeless,
                     _ => {
                         found.get(field) == Some(value)
                             || matches!(key.kind.as_str(), "space" | "routing_rule")
@@ -467,7 +509,15 @@ impl World {
                 self.checkpoint(mac, &state)
             }
             Act::Sync(delivery) => self.sync_with(mac, *delivery).map(drop),
-            Act::Settle => self.settle(),
+            Act::Settle => {
+                self.converge()?;
+                let lost = ledger.lost(self);
+                if !lost.is_empty() {
+                    return Err(Stop { stage: "lost", error: lost.join("\n") });
+                }
+                *ledger = Ledger::default();
+                Ok(())
+            }
             Act::Wait => {
                 self.wait_past_the_activity_interval();
                 Ok(())
@@ -484,7 +534,10 @@ impl World {
                 let before = self.macs[mac].local();
                 let count = ararat_core::sync::wire::LOG_LIMIT.div_ceil(2550);
                 if matches!(act, Act::EndSplit) {
-                    end_split(self, mac, count);
+                    let shared = end_split(self, mac, count);
+                    ledger.record(mac, &before, &shared);
+                    ledger.record(mac, &shared, &self.macs[mac].local());
+                    return Ok(());
                 } else {
                     retire_unshared(self, mac, count);
                 }
@@ -541,6 +594,26 @@ impl World {
                 }
                 return Some(ops);
             }
+            Act::Icon(space) => next.set_space_icon(space, Some(format!("i{number}"))),
+            Act::Look(space) => {
+                let mut s = next.spaces.iter().find(|s| s.id == *space)?.clone();
+                s.look = Some(serde_json::from_value(serde_json::json!({"colors":[{"red":0.1,"green":0.123456789012345 / (number + 1) as f64,"blue":0.3,"x":0.5,"y":0.5}],"opacity":0.7,"grain":0.0,"glass":false,"appearance":"Auto"})).unwrap());
+                let op = Op::Put(ararat_core::model::Record::Space(s));
+                next.apply(&op);
+                Ok(vec![op])
+            }
+            Act::RuleText(id) => {
+                let mut r = next.routing_rules.get(id)?.rule.clone();
+                r.conditions[0].text = format!("{name}.test");
+                next.edit_rule(r)
+            }
+            Act::Tooltips => Ok(next.set_tooltips_shown(!next.settings.tooltips_shown)),
+            Act::Warn => Ok(next.set_warn_before_quitting(!next.settings.warn_before_quitting)),
+            Act::Factors(split) => {
+                let split = id(split);
+                let panes = next.split_factors(&split)?;
+                next.set_split_factors(&split, panes.into_iter().enumerate().map(|(i, (p, _))| (p, 1.0 / (number + 3 * i + 1) as f64)).collect())
+            }
             Act::Tab => next.create_tab("w", &format!("https://{name}.test")),
             Act::Navigate(tab) => next.set_tab_url(&id(tab), &format!("https://{name}.test")),
             Act::Rename(tab) => next.rename_tab(&id(tab), &name),
@@ -573,7 +646,11 @@ impl World {
             Act::Theme(theme) => Ok(next.set_theme(*theme)),
             Act::ArchiveAfter(after) => Ok(next.set_archive_after(Profile::Default, *after)),
             Act::AddRule(to) => next.add_rule(rule(next, format!("rule{number}"), to)),
-            Act::EditRule(rule_id, to) => next.edit_rule(rule(next, rule_id.clone(), to)),
+            Act::EditRule(rule_id, to) => {
+                let mut r = rule(next, rule_id.clone(), to);
+                if let Some(old) = next.routing_rules.get(rule_id) { r.conditions = old.rule.conditions.clone(); }
+                next.edit_rule(r)
+            }
             Act::DeleteRule(rule_id) => next.delete_rule(rule_id),
             Act::MoveRule(rule_id) => next.move_rule(rule_id, 0),
             Act::DefaultDestination(to) => next.set_default_destination(to.clone()),
@@ -644,6 +721,23 @@ impl World {
             _ => Destination::Space(SpaceTarget::Space(space.clone())),
         };
         let edited_rule = rng.pick(&rules).unwrap_or_default();
+        let focus = variable("FOCUS", 1) == 1 && rng.below(5) < 3;
+        if focus {
+            return match rng.below(14) {
+                0 | 1 => Act::Rename(tab),
+                2 | 3 => Act::Navigate(tab),
+                4 => Act::Move(item, place),
+                5 => Act::RenameSpace(space),
+                6 => Act::Icon(space),
+                7 => Act::Look(space),
+                8 => Act::MoveSpace(space),
+                9 => Act::RuleText(edited_rule),
+                10 => Act::MoveRule(edited_rule),
+                11 => Act::EditRule(edited_rule, to),
+                12 => [Act::Tooltips, Act::Warn, Act::Theme(Theme::Dark)][rng.below(3)].clone(),
+                _ => Act::Factors(rng.pick(&splits).unwrap_or_default()),
+            };
+        }
         match rng.below(45) {
             0..=4 => Act::Tab,
             5 => Act::Navigate(tab),
@@ -1046,6 +1140,7 @@ fn search_for_stalls_and_shrink_them() {
         use_every: 1,
     };
     let found = failures(search, from..from + seeds);
+    eprintln!("rows edited by several Macs {}, fields of them checked {}, fields edited by several (skipped) {}", SHARED_ROWS.load(Ordering::Relaxed), CHECKED.load(Ordering::Relaxed), SAME_FIELD.load(Ordering::Relaxed));
     assert!(
         found.is_empty(),
         "{}\n{} of {seeds} runs failed",
@@ -1173,4 +1268,21 @@ fn a_fresh_clock_sample_reaches_activity_inside_a_held_unit() {
         world.macs[1].workspace.last_selected[&tab],
         world.clock / 60_000 * 60_000
     );
+}
+
+#[test]
+fn deleting_a_profile_without_pins_clears_the_route_to_its_space() {
+    let mut world = World::new(2);
+    world.macs[0].edit(create_work_space);
+    let target = Destination::Space(SpaceTarget::Space("work".into()));
+    world.macs[0].edit(|w| w.set_default_destination(target).unwrap());
+    world.converge().unwrap();
+    world.reopen_without_pins(0);
+    world.delete_second_profile(0).unwrap();
+    world.reopen(0);
+    world.converge().unwrap();
+    for mac in &world.macs {
+        assert!(!mac.shared().contains_key(&Key::v1("routing_default", "workspace")));
+        assert_eq!(mac.workspace.routing_default, Destination::default());
+    }
 }

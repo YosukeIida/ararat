@@ -8,10 +8,11 @@ pub(super) struct Rebase<'a> {
     local: &'a Workspace,
     now: u64,
     settled: BTreeMap<Key, Option<Vec<u8>>>,
+    pub(super) generations: BTreeMap<Key, Dot>,
     refs: References,
     view: Workspace,
     moves: u32,
-    opaque: BTreeSet<Key>,
+    pub(super) opaque: BTreeSet<Key>,
     held: BTreeMap<Key, Edit>,
     parked: BTreeMap<Key, Vec<u8>>,
     large: BTreeMap<Key, Key>,
@@ -55,6 +56,7 @@ pub(super) fn rebase_intents(
                 params![serde_json::to_vec(&edits)?, ordinal],
             )?;
         }
+        rebase.note_creations(&edits);
         rebase
             .settled
             .extend(edits.into_iter().map(|edit| (edit.key, edit.after)));
@@ -90,7 +92,6 @@ pub(super) fn rebase_intents(
             rebase.current(key),
             &rebase.refs.retired,
             now,
-            records::ArchiveSource::Pending,
         )?);
     }
     storage::write_ops(tx, &ops, false)
@@ -108,7 +109,9 @@ pub(super) fn replay<'a>(
         let (raw, status): (Vec<u8>, String) = (row.get(0)?, row.get(1)?);
         let mut removed = false;
         for mut edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
-            if status == "queued" {
+            if edit.newer {
+                replay.opaque.insert(edit.key.clone());
+            } else if status == "queued" {
                 edit.after = edit.reapply(replay.shared(&edit.key))?;
             }
             removed |= match edit.key.kind.as_str() {
@@ -168,6 +171,7 @@ fn repair_from(tx: &Transaction<'_>, local: &Workspace, state: &State) -> Result
         item.membership.previous_parent = shown.membership.previous_parent.clone();
         if shown.membership.parent.is_none() && shared.state == ItemState::Live {
             item.lifecycle = shown.lifecycle;
+            item.lifecycle_changed_at = shown.lifecycle_changed_at;
             item.archive = shown.archive.clone();
         }
         changed.insert(id.clone());
@@ -217,7 +221,7 @@ pub(super) fn shared_view(local: &Workspace, state: &State) -> Result<Workspace>
     let mut view = local.clone();
     view.spaces.clear();
     view.items.clear();
-    for op in state.materialization(local, local, &BTreeSet::new(), None)? {
+    for op in state.materialization(local, local, &BTreeSet::new())? {
         view.apply(&op);
     }
     view.repair_tree();
@@ -226,8 +230,12 @@ pub(super) fn shared_view(local: &Workspace, state: &State) -> Result<Workspace>
 
 impl<'a> Rebase<'a> {
     fn new(local: &'a Workspace, state: &State, now: u64, next: Clock) -> Result<Self> {
-        let settled: BTreeMap<_, _> = state
-            .winners()
+        let winners = state.winners();
+        let generations = winners
+            .iter()
+            .filter_map(|(key, e)| Some((key.clone(), e.generation?)))
+            .collect();
+        let settled: BTreeMap<_, _> = winners
             .into_iter()
             .map(|(key, entry)| (key, entry.operation.body))
             .collect();
@@ -240,6 +248,7 @@ impl<'a> Rebase<'a> {
             local,
             now,
             settled,
+            generations,
             refs,
             view: shared_view(local, state)?,
             moves: 0,
@@ -295,13 +304,22 @@ impl<'a> Rebase<'a> {
             body.membership.previous_parent = shown.previous_parent.clone();
             if shown.parent.is_none() {
                 body.state = ItemState::Archived;
+                body.archived_at
+                    .get_or_insert(self.view.items[id].lifecycle_changed_at);
             }
             visible.insert(Key::v1("item", id), serde_json::to_vec(&body)?);
         }
         Ok(visible)
     }
 
+    fn note_creations(&mut self, edits: &[Edit]) {
+        for edit in edits.iter().filter(|e| e.starts_generation()) {
+            self.generations.remove(&edit.key);
+        }
+    }
+
     fn settle(&mut self, edits: Vec<Edit>) -> Result<()> {
+        self.note_creations(&edits);
         for edit in edits {
             self.refs.set(&edit.key, edit.after.as_deref())?;
             self.show(&edit)?;
@@ -322,7 +340,6 @@ impl<'a> Rebase<'a> {
             edit.after.as_deref(),
             &self.refs.retired,
             self.now,
-            records::ArchiveSource::Pending,
         )? {
             self.view.apply(&op);
         }
@@ -335,6 +352,7 @@ impl<'a> Rebase<'a> {
                 && !matches!(shown.lifecycle, Lifecycle::Open | Lifecycle::Unloaded)
             {
                 item.lifecycle = shown.lifecycle;
+                item.lifecycle_changed_at = shown.lifecycle_changed_at;
                 item.archive = shown.archive;
             }
         } else if after.is_some() {
@@ -367,7 +385,34 @@ impl<'a> Rebase<'a> {
                 self.held.remove(&edit.key);
             }
         }
-        for edit in original {
+        self.note_creations(&original);
+        for mut edit in original {
+            if edit.newer || self.opaque.contains(&edit.key)
+                || self.held.get(&edit.key).is_some_and(|previous| previous.newer)
+            {
+                if let Some(previous) = self.held.remove(&edit.key) {
+                    let mut combined = Edit::between(edit.key, previous.before, edit.after)?;
+                    combined.generation = previous.generation;
+                    combined.stamp = edit.stamp;
+                    combined.extra = previous.extra;
+                    combined.extra.extend(edit.extra);
+                    combined.owner_millis = match (previous.owner_millis, edit.owner_millis) {
+                        (Some([first, _]), Some([_, last])) => Some([first, last]),
+                        (a, b) => a.or(b),
+                    };
+                    edit = combined;
+                }
+                edit.newer = true;
+                let superseded = !visible_hold(&edit) && edit.before.as_deref() != self.shared(&edit.key);
+                if changes_something(&edit) && !superseded {
+                    self.held.insert(edit.key.clone(), edit);
+                }
+                continue;
+            }
+            let generation = self.generations.get(&edit.entity_key()).copied();
+            if edit.generation.is_some() && edit.generation != generation {
+                continue;
+            }
             let parked = self.parked.remove(&edit.key);
             let current = parked.as_deref().or_else(|| self.current(&edit.key));
             if records::entity(&edit.key.kind)
@@ -378,7 +423,8 @@ impl<'a> Rebase<'a> {
                 continue;
             }
             let mut after = edit.reapply(current)?;
-            if let (Some(mut item), Some(former)) = (
+            if (edit.before.is_none() || edit.fields.iter().any(|field| field == "membership"))
+                && let (Some(mut item), Some(former)) = (
                 item_body(&edit.key, after.as_deref())?,
                 item_body(&edit.key, current)?,
             ) && (item.same_placement(&former)
@@ -390,14 +436,13 @@ impl<'a> Rebase<'a> {
             let shared = self.shared(&edit.key).map(<[u8]>::to_vec);
             let mut rebased = Edit::between(edit.key, shared, after)?;
             rebased.stamp = edit.stamp;
+            rebased.owner_millis = edit.owner_millis;
+            rebased.extra = edit.extra;
+            rebased.generation = generation;
             self.held.remove(&rebased.key);
             self.large.remove(&rebased.key);
             self.waiting.remove(&rebased.key);
-            if self.opaque.contains(&rebased.key) {
-                self.held.insert(rebased.key.clone(), rebased);
-            } else {
-                edits.push(rebased);
-            }
+            edits.push(rebased);
         }
         if makes_space {
             for (key, wanted) in std::mem::take(&mut self.parked) {
@@ -429,6 +474,7 @@ impl<'a> Rebase<'a> {
                 continue;
             }
             let mut bytes = 0;
+            let mut count = 0;
             for &i in &unit {
                 let edit = &edits[i];
                 let verb = if edit.after.is_none() {
@@ -443,9 +489,12 @@ impl<'a> Rebase<'a> {
                     Verb::Put
                 };
                 let op = edit.operation(verb, self.envelope.clock, edit.before.as_deref())?;
-                bytes += wire::encode(&op.value()).len();
+                for field in records::expand(&op, edit.before.as_deref())? {
+                    count += 1;
+                    bytes += wire::encode(&field.value()).len();
+                }
             }
-            if !batches::fits(overhead, bytes, unit.len()) {
+            if !batches::fits(overhead, bytes, count) {
                 let key = edits[unit[0]].key.clone();
                 for i in unit {
                     self.large.insert(edits[i].key.clone(), key.clone());
@@ -666,13 +715,17 @@ impl<'a> Rebase<'a> {
             if item.state == ItemState::Live {
                 item.state = former.state;
                 item.source_today = former.source_today;
+                item.archived_at = former.archived_at;
             }
             sent = Some(serde_json::to_vec(&item)?);
         }
         self.refs.set(&edit.key, sent.as_deref())?;
-        let held = Edit::between(edit.key.clone(), sent.clone(), wanted)?;
+        let mut held = Edit::between(edit.key.clone(), sent.clone(), wanted)?;
+        held.generation = edit.generation;
         self.held.insert(edit.key.clone(), held);
+        let generation = edit.generation;
         *edit = Edit::between(edit.key.clone(), shared, sent)?;
+        edit.generation = generation;
         Ok(())
     }
 
@@ -754,6 +807,8 @@ impl<'a> Rebase<'a> {
                         self.parked.insert(Key::v1("item", &id), wanted.clone());
                     }
                     body.state = ItemState::Archived;
+                    body.archived_at
+                        .get_or_insert(self.view.items[&step].lifecycle_changed_at);
                 }
                 if body == self.refs.items[&step] {
                     continue;

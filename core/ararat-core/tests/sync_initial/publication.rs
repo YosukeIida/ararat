@@ -816,7 +816,10 @@ fn kept_copy_edit(edit: &str, restart: bool) {
     loop {
         match step(&b, &lease) {
             PublicationStep::Append(x) => append(&net.relay, &net.joined, keys, &x),
-            PublicationStep::Installed(_) => break,
+            PublicationStep::Installed(w) => {
+                assert!(w.history_purges.is_empty(), "{edit}");
+                break;
+            }
             _ => panic!("{edit}"),
         }
     }
@@ -1195,7 +1198,8 @@ fn approval_keeps_open_pages_for_close_commands() {
     assert_eq!(after, expected);
     drain(&net, &b, true).unwrap();
     let mut synced = net.relay.lock().state.frontiers();
-    assert_ne!(synced.remove(&key), published.remove(&key));
+    let place = Key::v1("item_place", &today);
+    assert_ne!(synced.remove(&place), published.remove(&place));
     let successor = Key::v1("last_selected", "tab-a");
     synced.remove(&successor);
     published.remove(&successor);
@@ -1420,4 +1424,706 @@ fn title_updates_during_publication_survive_restart() {
     let other = drain(&net, &a, false).unwrap();
     assert_eq!(other.items[&id].title.as_deref(), Some("Timer"));
     assert_eq!(other.items[&id].kind, wb.items[&id].kind);
+}
+
+#[test]
+fn local_writes_during_publication_stay_local_and_survive_install() {
+    let (net, _a, wa, b, mut wb, backup) = two(
+        |d, w| {
+            d.write_confirmed(w.create_space("owner", "Home", "home").unwrap())
+                .unwrap();
+            d.write_confirmed(w.create_tab("owner", "https://home.test/").unwrap())
+                .unwrap();
+        },
+        |d, w| {
+            d.write_confirmed(w.create_space("owner", "Space", "mine").unwrap())
+                .unwrap()
+        },
+    );
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let st = || stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let p = b
+        .sync_initial_preview(&net.joined, &st(), &backup, &choices)
+        .unwrap();
+    let lease = net.relay.lock().lease([9; 16]);
+    let path = backup.with_extension("joining");
+    b.sync_begin_initial(
+        net.joined.clone(),
+        st(),
+        Publication {
+            role: InitialRole::Joiner,
+            lease: lease.clone(),
+            approval: p.approved_content,
+            choices,
+            backup,
+            device: net.peer.candidate().unwrap().id,
+        },
+        NOW,
+    )
+    .unwrap();
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let count = || connection.query_row("SELECT count(*) FROM sync_initial_edit", [], |row| row.get::<_, i64>(0)).unwrap();
+    let purge = |id: &str| Op::Put(Record::HistoryPurge {
+        id: id.into(), profile: Profile::Default, item: "gone".into(), changed_at: 3,
+    });
+    b.write_confirmed(vec![purge("keep"), purge("done")]).unwrap();
+    b.write_confirmed(vec![Op::Delete(ararat_core::model::Kind::HistoryPurge, "done".into())]).unwrap();
+    assert_eq!(count(), 0);
+    let mut mixed = wb.rename_space("mine", "Renamed").unwrap();
+    mixed.push(purge("mixed"));
+    b.write_confirmed(mixed).unwrap();
+    assert_eq!(count(), 1);
+    loop {
+        match b
+            .sync_initial_step(
+                net.joined.clone(),
+                st(),
+                lease.clone(),
+                net.peer.signing.clone(),
+                NOW,
+            )
+            .unwrap()
+        {
+            PublicationStep::Append(x) => append(&net.relay, &net.joined, &net.peer, &x),
+            PublicationStep::Installed(w) => {
+                assert_eq!(w.history_purges.len(), 2);
+                assert!(w.history_purges.contains_key("keep"));
+                assert!(w.history_purges.contains_key("mixed"));
+                break;
+            }
+            _ => panic!(),
+        }
+    }
+}
+
+#[test]
+fn initial_join_preserves_a_later_field() {
+    let (net, _, wa, b, wb, backup) = two(
+        |db, w| {
+            let mut ops = w.create_space("w", "Home", "home").unwrap();
+            ops.extend(w.create_tab("w", "https://later.test").unwrap());
+            db.write_confirmed(ops).unwrap();
+        },
+        |_, _| {},
+    );
+    let id = wa
+        .items
+        .values()
+        .find(|i| matches!(i.kind, ararat_core::model::ItemKind::Tab { .. }))
+        .unwrap()
+        .id
+        .clone();
+    let note = sync_support::note(&id);
+    let sealed = sync_support::seal_fields(
+        &net.relay.lock().state,
+        &net.joined,
+        &net.genesis.keys.signing,
+        vec![note.clone()],
+        NOW + 1,
+    );
+    append(&net.relay, &net.joined, &net.genesis.keys, &sealed);
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let installed = publish(&net, &b, backup, true, choices, 9).unwrap();
+    assert!(installed.items.contains_key(&id));
+    assert_eq!(b.sync_state().unwrap().winners()[&note.key].operation, note);
+}
+
+#[test]
+fn oversized_profile_change_can_be_replaced_before_approval() {
+    let (net, _, wa, b, _wb, backup) = two(
+        |db, w| {
+            let mut ops = w.create_space("w", "Home", "home").unwrap();
+            ops.extend(w.create_tab("w", "https://example.test/ordinary-address-for-a-page-in-the-workspace").unwrap());
+            let mut item = w.items[w.selected("w").unwrap()].clone();
+            for i in 1..3000 {
+                item.id = format!("{i:032x}");
+                item.membership.order = format!("V{i:08}z");
+                ops.push(Op::Put(Record::Item(item.clone())));
+            }
+            db.write_confirmed(ops).unwrap();
+        },
+        |db, w| db.write_confirmed(w.create_space("w", "Home", "home").unwrap()).unwrap(),
+    );
+    let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let mut choices = Choices {
+        directories: BTreeMap::from([(pid(&wa, "Default"), "Recovered Profile".into())]),
+        ..Default::default()
+    };
+    let preview = |c: &Choices| b.sync_initial_preview(&net.joined, &staged, &backup, c).unwrap();
+    let question = preview(&choices).conflicts.remove(0);
+    assert_eq!(question.field, "profile");
+    choices.values.push(Resolution { key: question.key, field: question.field, choice: Choice::Local });
+    let blocked = preview(&choices);
+    assert!(!blocked.ready());
+    let review = blocked.review().unwrap();
+    assert_eq!(review["oversized"].as_array().unwrap().len(), 1);
+    assert_eq!(review["oversized"][0]["advice"], "This profile change is too large to send. Choose the shared profile to continue.");
+    choices.values[0].choice = Choice::Remote;
+    let shared = preview(&choices);
+    assert!(shared.too_large.is_empty());
+    for question in shared.conflicts {
+        assert_ne!(question.key.kind, "space");
+        choices.values.push(Resolution { key: question.key, field: question.field, choice: Choice::Remote });
+    }
+    assert!(preview(&choices).ready());
+    let installed = publish(&net, &b, backup, true, choices, 9).unwrap();
+    assert_eq!(installed.children("home:today").len(), 3000);
+    assert_eq!(installed.spaces[0].profile.directory(), "Recovered Profile");
+}
+
+#[test]
+fn recreation_during_publication_survives_restart() {
+    let (net, a, wa, b, mut wb, backup) = two(arc_into, |db, w| {
+        arc_into(db, w);
+        db.write_confirmed(w.select_item("w", "tab-spec").unwrap()).unwrap();
+        db.write_confirmed(w.create_tab("w", "https://timer.test/").unwrap()).unwrap();
+    });
+    let id = wb.selected("w").unwrap().to_owned();
+    let keys = &net.peer;
+    let st = |db: &Store| stage(&net.relay, db, &net.joined, &net.genesis.secrets, keys);
+    let choices = Choices { profiles: pairs(&wb, &wa), ..Default::default() };
+    let p = b.sync_initial_preview(&net.joined, &st(&b), &backup, &choices).unwrap();
+    let lease = net.relay.lock().lease([9; 16]);
+    b.sync_begin_initial(net.joined.clone(), st(&b), Publication {
+        role: InitialRole::Joiner,
+        lease: lease.clone(),
+        approval: p.approved_content,
+        choices,
+        backup: backup.clone(),
+        device: keys.candidate().unwrap().id,
+    }, NOW).unwrap();
+    let tab = wb.items[&id].clone();
+    b.write_confirmed(wb.archive_item(&id).unwrap()).unwrap();
+    b.write_confirmed(wb.delete_archive_item(&id).unwrap()).unwrap();
+    let op = Op::Put(Record::Item(tab));
+    wb.apply(&op);
+    b.write_confirmed(vec![op]).unwrap();
+    b.write_confirmed(wb.rename_tab(&id, "Restored").unwrap()).unwrap();
+    drop(b);
+    let (b, _) = reopen(&backup.with_extension("joining"));
+    let lease = net.relay.lock().lease([10; 16]);
+    loop {
+        match b.sync_initial_step(net.joined.clone(), st(&b), lease.clone(), keys.signing.clone(), NOW).unwrap() {
+            PublicationStep::Append(batch) => append(&net.relay, &net.joined, keys, &batch),
+            PublicationStep::Installed(w) => {
+                assert_eq!(w.items[&id].title.as_deref(), Some("Restored"));
+                break;
+            }
+            _ => panic!("a title update interrupted publication"),
+        }
+    }
+    drain(&net, &b, true).unwrap();
+    let other = drain(&net, &a, false).unwrap();
+    assert_eq!(other.items[&id].title.as_deref(), Some("Restored"));
+}
+
+#[test]
+fn publication_keeps_the_held_value_off_the_wire() {
+    let (net, _, wa, b, wb, backup) = two(
+        |db, w| db.write_confirmed(w.create_space("w", "Home", "home").unwrap()).unwrap(),
+        |db, w| db.write_confirmed(w.set_key_binding("new_tab", None).unwrap()).unwrap(),
+    );
+    let held = format!("[{}]", include_str!("../fixtures/sync-v1/held.json")).into_bytes();
+    rusqlite::Connection::open(backup.with_extension("joining")).unwrap()
+        .execute("INSERT INTO sync_outbox(intent,status) VALUES (?1,'blocked')", [held]).unwrap();
+    let key = Key { schema: 2, ..Key::v1("key_binding", "new_tab") };
+    let op = Operation { key: key.clone(), verb: Verb::Put, body: Some(b"true".to_vec()) };
+    let sealed = sync_support::seal_fields(&net.relay.lock().state, &net.joined,
+        &net.genesis.keys.signing, vec![op.clone()], NOW + 1);
+    append(&net.relay, &net.joined, &net.genesis.keys, &sealed);
+    let choices = Choices { profiles: pairs(&wb, &wa), ..Default::default() };
+    publish(&net, &b, backup, true, choices, 9).unwrap();
+    let installed = drain(&net, &b, true).unwrap();
+    assert_eq!(installed.key_binding_overrides["new_tab"], None);
+    assert_eq!(b.sync_pending().unwrap().blocked, 1);
+    let winners = b.sync_state().unwrap().winners();
+    assert_eq!(winners[&key].operation, op);
+    assert!(!winners.contains_key(&Key::v1("key_binding", "new_tab")));
+}
+
+fn drop_held_target(w: &mut Workspace, id: &str) -> Vec<Op> {
+    match id {
+        "space-work" => w.delete_space(id).unwrap(),
+        "folder-docs" => w.delete_folder(id).unwrap(),
+        _ => {
+            let mut ops = w.archive_item(id).unwrap();
+            ops.extend(w.delete_archive_item(id).unwrap());
+            ops
+        }
+    }
+}
+
+fn local_hold(
+    db: &Store,
+    w: &mut Workspace,
+    path: &std::path::Path,
+    id: &str,
+    operation: &str,
+) -> Key {
+    let key = Key::v1(if id == "space-work" { "space" } else { "item" }, id);
+    let project = |w: &Workspace| ararat_core::sync::records::project(w).unwrap().remove(&key);
+    let before = project(w).unwrap();
+    let ops = match operation {
+        "delete" => drop_held_target(w, id),
+        "visit" => w.set_tab_url(id, "https://visited.test").unwrap(),
+        _ => match id {
+            "space-work" => w.rename_space(id, "Mine").unwrap(),
+            "folder-docs" => w.rename_folder(id, "Mine").unwrap(),
+            "split-1" => w
+                .set_split_factors(id, vec![("tab-a".into(), 0.6), ("tab-b".into(), 0.4)])
+                .unwrap(),
+            _ => w.rename_tab(id, "Mine").unwrap(),
+        },
+    };
+    db.write_confirmed(ops).unwrap();
+    let after = project(w);
+    assert_ne!(Some(&before), after.as_ref());
+    let fields = match operation {
+        "delete" => vec![],
+        "visit" => vec!["kind"],
+        _ if id == "split-1" => vec!["kind"],
+        _ => vec!["title"],
+    };
+    let mut row = serde_json::json!({"key":key,"before":before,"after":after,"fields":fields,"generation":null,"stamp":null,"newer":true});
+    if operation != "visit" {
+        row["owner_millis"] = serde_json::json!([1, 2]);
+    }
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "INSERT INTO sync_outbox(intent,status) VALUES (?1,'blocked')",
+            [serde_json::to_vec(&[row]).unwrap()],
+        )
+        .unwrap();
+    key
+}
+
+fn initial_home(d: &Store, w: &mut Workspace) {
+    d.write_confirmed(
+        w.register_profile_bindings(vec!["Profile 1".to_owned()], false)
+            .unwrap(),
+    )
+    .unwrap();
+    d.write_confirmed(w.create_space("owner", "Home", "home").unwrap())
+        .unwrap();
+}
+
+fn joining_with_hold(id: &str, operation: &str, remote: &str) {
+    let (net, a, mut wa, b, mut wb, backup) = two(
+        |d, w| {
+            if remote == "absent" {
+                initial_home(d, w);
+            } else {
+                arc_into(d, w)
+            }
+        },
+        arc_into,
+    );
+    let path = backup.with_extension("joining");
+    let key = local_hold(&b, &mut wb, &path, id, operation);
+    if remote == "deleted" {
+        a.write_confirmed(drop_held_target(&mut wa, id)).unwrap();
+        wa = drain(&net, &a, false).unwrap();
+        assert_eq!(
+            a.sync_state().unwrap().winners()[&key].operation.verb,
+            Verb::Delete
+        );
+    }
+    let fresh = temporary("holding");
+    b.sync_backup(fresh.clone()).unwrap();
+    let mut choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let staged = stage(&net.relay, &b, &net.joined, &net.genesis.secrets, &net.peer);
+    let preview = b
+        .sync_initial_preview(&net.joined, &staged, &fresh, &choices)
+        .unwrap();
+    for c in preview.conflicts {
+        choices.values.push(Resolution {
+            key: c.key,
+            field: c.field,
+            choice: Choice::Remote,
+        });
+    }
+    publish(&net, &b, fresh, true, choices, 9).unwrap();
+    let here = drain(&net, &b, true).unwrap();
+    let mut there = drain(&net, &a, false).unwrap();
+    let left = a.sync_state().unwrap().winners();
+    let right = b.sync_state().unwrap().winners();
+    assert_eq!(left.len(), right.len());
+    for (key, entry) in left {
+        assert_eq!(entry.operation, right[&key].operation);
+    }
+    if remote == "present" && operation == "delete" {
+        there.apply(&Op::Delete(
+            if key.kind == "space" {
+                ararat_core::model::Kind::Space
+            } else {
+                ararat_core::model::Kind::Item
+            },
+            id.into(),
+        ));
+        there.repair_tree();
+    }
+    let local = ararat_core::sync::records::project(&here).unwrap();
+    let peer = ararat_core::sync::records::project(&there).unwrap();
+    let retained = remote != "absent" && operation != "visit";
+    if remote == "absent" {
+        assert_eq!(local.contains_key(&key), operation != "delete");
+    }
+    if remote == "deleted" && operation == "edit" {
+        assert_eq!(
+            a.sync_state().unwrap().winners()[&key].operation.verb,
+            Verb::Delete
+        );
+        assert!(!peer.contains_key(&key));
+    }
+    assert_eq!(b.sync_pending().unwrap().blocked, u64::from(retained));
+    if retained {
+        assert_eq!(local.contains_key(&key), operation != "delete");
+    } else {
+        assert_eq!(local.get(&key), peer.get(&key));
+    }
+    assert_eq!(
+        a.sync_state().unwrap().heads(),
+        b.sync_state().unwrap().heads()
+    );
+    for (key, value) in &peer {
+        if key.kind == "item" && (!retained || key.id != id) {
+            assert_eq!(
+                local.get(key),
+                Some(value),
+                "{} {operation} {remote} {id}",
+                key.id
+            );
+        }
+    }
+}
+
+#[test]
+fn held_rows_can_join_without_a_shared_record() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for op in ["edit", "delete"] {
+            joining_with_hold(id, op, "absent");
+        }
+    }
+    joining_with_hold("tab-spec", "visit", "absent");
+}
+#[test]
+fn held_rows_can_join_a_group_with_the_record() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for op in ["edit", "delete"] {
+            joining_with_hold(id, op, "present");
+        }
+    }
+}
+#[test]
+fn held_rows_can_join_a_group_with_a_tombstone() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for op in ["edit", "delete"] {
+            joining_with_hold(id, op, "deleted");
+        }
+    }
+}
+
+#[test]
+fn creator_releases_missing_rows_only_after_confirmation() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for op in ["edit", "delete"] {
+            let path = temporary("held-creator");
+            let (mut db, mut w) =
+                Store::open_pinned(&path, Some(false), sync_support::pins(&path)).unwrap();
+            arc_into(&db, &mut w);
+            let key = local_hold(&db, &mut w, &path, id, op);
+            let net = fresh_network();
+            let keys = &net.genesis.keys;
+            let st = |db: &Store| stage(&net.relay, db, &net.epoch, &net.genesis.secrets, keys);
+            let lease = net.relay.lock().lease([7; 16]);
+            let backup = temporary("new-backup");
+            db.sync_backup(backup.clone()).unwrap();
+            for cancel in [true, false] {
+                let preview = db
+                    .sync_initial_preview(&net.epoch, &st(&db), &backup, &Choices::default())
+                    .unwrap();
+                db.sync_begin_initial(
+                    net.epoch.clone(),
+                    st(&db),
+                    Publication {
+                        role: InitialRole::Creator,
+                        lease: lease.clone(),
+                        approval: preview.approved_content,
+                        choices: Choices::default(),
+                        backup: backup.clone(),
+                        device: keys.candidate().unwrap().id,
+                    },
+                    NOW,
+                )
+                .unwrap();
+                if cancel {
+                    db.sync_cancel_initial().unwrap();
+                }
+                assert_eq!(db.sync_pending().unwrap().blocked, 1);
+            }
+            let mut logs = 0;
+            loop {
+                drop(db);
+                db = reopen(&path).0;
+                assert_eq!(db.sync_pending().unwrap().blocked, 1);
+                let step = db
+                    .sync_initial_step(
+                        net.epoch.clone(),
+                        st(&db),
+                        lease.clone(),
+                        keys.signing.clone(),
+                        NOW,
+                    )
+                    .unwrap();
+                match step {
+                    PublicationStep::Append(blob) => {
+                        append(&net.relay, &net.epoch, keys, &blob);
+                        logs += 1;
+                    }
+                    PublicationStep::Installed(_) => break,
+                    _ => panic!("unexpected publication state"),
+                }
+                assert!(logs < 10);
+            }
+            assert!(logs >= 2);
+            net.relay.lock().epoch = net.joined.clone();
+            let (peer, mut other) = open("peer-of-creator");
+            peer.write_confirmed(
+                other
+                    .register_profile_bindings(w.profile_bindings.keys().cloned().collect(), false)
+                    .unwrap(),
+            )
+            .unwrap();
+            let backup = temporary("join-creator");
+            peer.sync_backup(backup.clone()).unwrap();
+            let choices = Choices {
+                profiles: pairs(&other, &w),
+                ..Default::default()
+            };
+            publish(&net, &peer, backup, true, choices, 10).unwrap();
+            let here = drain(&net, &db, false).unwrap();
+            let there = drain(&net, &peer, true).unwrap();
+            assert_eq!(
+                ararat_core::sync::records::project(&here).unwrap(),
+                ararat_core::sync::records::project(&there).unwrap()
+            );
+            assert_eq!(db.sync_pending().unwrap().blocked, 0);
+            assert_eq!(
+                db.sync_state().unwrap().winners().contains_key(&key),
+                op != "delete"
+            );
+        }
+    }
+}
+
+fn edit_published(w: &mut Workspace, id: &str, title: &str) -> Vec<Op> {
+    match id {
+        "space-work" => w.rename_space(id, title).unwrap(),
+        "folder-docs" => w.rename_folder(id, title).unwrap(),
+        "split-1" => {
+            let a = if title == "During" { 0.3 } else { 0.5 };
+            w.set_split_factors(id, vec![("tab-a".into(), a), ("tab-b".into(), 1.0 - a)])
+                .unwrap()
+        }
+        _ => w.rename_tab(id, title).unwrap(),
+    }
+}
+
+fn renewed_hold(id: &str, during: bool, other: Option<u32>, approvals: u8) {
+    let (net, a, mut wa, mut b, mut wb, original) = two(initial_home, arc_into);
+    let path = original.with_extension("joining");
+    let key = local_hold(&b, &mut wb, &path, id, "edit");
+    let backup = temporary("approved-hold");
+    b.sync_backup(backup.clone()).unwrap();
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let keys = &net.peer;
+    let st = |db: &Store| stage(&net.relay, db, &net.joined, &net.genesis.secrets, keys);
+    let mut lease = net.relay.lock().lease([9; 16]);
+    let approval = b
+        .sync_initial_preview(&net.joined, &st(&b), &backup, &choices)
+        .unwrap()
+        .approved_content;
+    b.sync_begin_initial(
+        net.joined.clone(),
+        st(&b),
+        Publication {
+            role: InitialRole::Joiner,
+            lease: lease.clone(),
+            approval,
+            choices,
+            backup: backup.clone(),
+            device: keys.candidate().unwrap().id,
+        },
+        NOW,
+    )
+    .unwrap();
+    let step = |db: &Store, lease: &Lease| {
+        db.sync_initial_step(
+            net.joined.clone(),
+            st(db),
+            lease.clone(),
+            keys.signing.clone(),
+            NOW,
+        )
+        .unwrap()
+    };
+    if let Some(schema) = other {
+        arc_into(&a, &mut wa);
+        wa = drain(&net, &a, false).unwrap();
+        if schema == 2 {
+            let op = Operation {
+                key: Key {
+                    schema: 2,
+                    ..Key::v1("item_title", id)
+                },
+                verb: Verb::Put,
+                body: Some(br#"{"title":"Newer"}"#.to_vec()),
+            };
+            let sealed = sync_support::seal_fields(
+                &net.relay.lock().state,
+                &net.joined,
+                &net.genesis.keys.signing,
+                vec![op],
+                NOW + 11,
+            );
+            append(&net.relay, &net.joined, &net.genesis.keys, &sealed);
+        }
+    } else {
+        let blob = take_append(step(&b, &lease));
+        append(&net.relay, &net.joined, keys, &blob);
+        if during {
+            b.write_confirmed(edit_published(&mut wb, id, "During"))
+                .unwrap();
+        }
+    }
+    for round in 2..=approvals {
+        if other.is_none() || round > 2 {
+            a.write_confirmed(
+                wa.create_space("owner", "Elsewhere", &format!("extra-{round}"))
+                    .unwrap(),
+            )
+            .unwrap();
+            wa = drain(&net, &a, false).unwrap();
+        }
+        drop(b);
+        b = reopen(&path).0;
+        let PublicationStep::NeedsApproval(n) = step(&b, &lease) else {
+            panic!("approval {round}")
+        };
+        let mut choices: Choices =
+            serde_json::from_value(n.review().unwrap()["choices"].clone()).unwrap();
+        for c in n.conflicts {
+            assert_ne!(c.field, "schema");
+            choices.values.push(Resolution {
+                key: c.key,
+                field: c.field,
+                choice: Choice::Local,
+            });
+        }
+        let p = b
+            .sync_initial_preview(&net.joined, &st(&b), &backup, &choices)
+            .unwrap();
+        assert!(p.ready(), "{:?}", p.conflicts);
+        lease = net.relay.lock().lease([8 + round; 16]);
+        b.sync_reapprove_initial(
+            net.joined.clone(),
+            st(&b),
+            lease.clone(),
+            p.approved_content,
+            choices,
+            NOW,
+        )
+        .unwrap();
+        drop(b);
+        b = reopen(&path).0;
+        assert_eq!(b.sync_pending().unwrap().blocked, 1);
+    }
+    loop {
+        match step(&b, &lease) {
+            PublicationStep::Append(blob) => append(&net.relay, &net.joined, keys, &blob),
+            PublicationStep::Installed(_) => break,
+            _ => panic!("approval not installed"),
+        }
+    }
+    let mut here = drain(&net, &b, true).unwrap();
+    let held = other == Some(2);
+    assert_eq!(
+        b.sync_pending().unwrap().blocked,
+        u64::from(held),
+        "{id} {during}"
+    );
+    let original = ararat_core::sync::records::project(&here).unwrap()[&key].clone();
+    let field = if id == "split-1" { "kind" } else { "title" };
+    let value =
+        |raw: &[u8]| serde_json::from_slice::<serde_json::Value>(raw).unwrap()[field].clone();
+    assert_eq!(
+        value(&original),
+        value(&ararat_core::sync::records::project(&wb).unwrap()[&key])
+    );
+    if !held {
+        let first = drain(&net, &a, false).unwrap();
+        assert_eq!(
+            original,
+            ararat_core::sync::records::project(&first).unwrap()[&key]
+        );
+    }
+    b.write_confirmed(edit_published(&mut here, id, "Later"))
+        .unwrap();
+    let here = drain(&net, &b, true).unwrap();
+    let now = ararat_core::sync::records::project(&here).unwrap();
+    assert_ne!(now[&key], original);
+    if held {
+        let remote = net.relay.lock().state.winners();
+        let title = Key {
+            schema: 2,
+            ..Key::v1("item_title", id)
+        };
+        assert_eq!(
+            remote[&title].operation.body.as_deref(),
+            Some(br#"{"title":"Newer"}"#.as_slice())
+        );
+        assert_ne!(remote[&key].operation.body.as_ref(), Some(&now[&key]));
+    } else {
+        let there = drain(&net, &a, false).unwrap();
+        assert_eq!(
+            now[&key],
+            ararat_core::sync::records::project(&there).unwrap()[&key]
+        );
+    }
+    assert_eq!(b.sync_pending().unwrap().blocked, u64::from(held));
+}
+
+#[test]
+fn a_second_approval_releases_our_own_publication() {
+    for id in ["tab-spec", "folder-docs", "space-work", "split-1"] {
+        for during in [false, true] {
+            renewed_hold(id, during, None, 2);
+        }
+    }
+}
+
+#[test]
+fn a_third_approval_does_not_restore_the_hold() {
+    renewed_hold("tab-spec", true, None, 3);
+}
+#[test]
+fn the_other_import_of_the_same_tab_is_compared_normally() {
+    renewed_hold("tab-spec", false, Some(1), 2);
+}
+#[test]
+fn a_newer_field_in_the_other_import_still_holds_the_tab() {
+    renewed_hold("tab-spec", false, Some(2), 2);
 }

@@ -290,3 +290,36 @@ func profileDeletionStartupWithoutSpaces(deleted: String) throws {
     #expect(engine.blocked == [deleted])
     #expect(engine.fallback == survivor)
 }
+
+@Test @MainActor
+func newerWorkspaceStopsBeforeProfileCreation() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: root) }
+    let path = root.appendingPathComponent("workspace.sqlite")
+    _ = try WorkspaceStore.open(path: path.path)
+    var db: OpaquePointer?
+    try #require(sqlite3_open(path.path, &db) == SQLITE_OK)
+    var statement: OpaquePointer?
+    try #require(sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &statement, nil) == SQLITE_OK)
+    try #require(sqlite3_step(statement) == SQLITE_ROW)
+    let newer = sqlite3_column_int(statement, 0) + 1
+    sqlite3_finalize(statement)
+    try #require(sqlite3_exec(db, "PRAGMA user_version = \(newer)", nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(db)
+    let before = try Data(contentsOf: path)
+    do {
+        _ = try ProfileDeletion(engine: StartupProfiles(), userData: root.appendingPathComponent("profile").path,
+                                arguments: ["--ararat-db=" + path.path], checkScenario: nil)
+        Issue.record("Opened a newer workspace")
+    } catch CoreError.NewerData(let message) {
+        #expect(newerWorkspaceMessage(path: path.path) == message)
+        let alert = newerDataAlert(message)
+        #expect(alert.messageText == "This data was saved by a newer version of Ararat.")
+        #expect(alert.informativeText == "Your data hasn’t changed. Use the newer version of Ararat to open it.")
+        #expect(alert.buttons.map(\.title) == ["Quit"])
+    }
+    #expect(try files.contentsOfDirectory(atPath: root.path) == ["workspace.sqlite"])
+    #expect(try Data(contentsOf: path) == before)
+}
