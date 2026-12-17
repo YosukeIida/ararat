@@ -4,7 +4,7 @@ title: 並行した削除の後もタブを作成，選択，アーカイブで�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T10:46:16Z'
-updated_date: '2026-12-16T22:11:31Z'
+updated_date: '2026-12-17T03:53:29Z'
 labels: []
 dependencies:
   - TASK-041
@@ -47,4 +47,10 @@ design の判断は synctree-design-1.md．A は TASK-041 と同じ規則．TASK
 実装が届いた（synctree-2.md，snapshot 845548ee，TASK-041 の 3371f31d の上）．審査待ち（synctree-review-1.md）．復元でも見える場所を送ることと，TASK-040 のテスト 1 件の期待値の変更を，design に確認している（orch-to-design-synctree-2.md）．
 
 design が 2 つの選び方と増えた時間を受け入れた（synctree-design-3.md）．新しい space へ移したフォルダがアーカイブに入る件（seed 2826）は，TASK-041 の今の修正で触る所なら直し，違えば小さい task に分ける．
+
+TASK-041 の最後の直しを取り込んだ（snapshot c9f7a164）．1 回目の審査を待つ（synctree-review-1.md）．直した後のコードでは，3 台 1,000 件と 2 台 2,000 件の乱数試験がまだで，t1t2 が統合の後に走らせる．
+
+直した後のコードの乱数試験（3 台 1,000 件，2 台 2,000 件，それぞれピン欠落なしとあり）は失敗 0（syncstall-5.md）．t1t2 が，承認された TASK-041 と develop の上への載せ替えを始めた（worktree synctreemerge，synctree-implementation-4.md）．
+
+TASK-041 と develop の上への載せ替えができた（synctree-4.md，snapshot 34a4634f）．TASK-041 の乱数試験 1 件と TASK-040 の試験 1 件の期待を，TASK-043 の規則に合わせて変えている．この状態を審査する．
 <!-- SECTION:NOTES:END -->

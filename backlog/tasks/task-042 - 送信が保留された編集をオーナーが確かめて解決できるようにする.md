@@ -4,7 +4,7 @@ title: 送信が保留された編集をオーナーが確かめて解決でき�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T10:14:09Z'
-updated_date: '2026-12-17T00:30:07Z'
+updated_date: '2026-12-17T03:27:28Z'
 labels: []
 dependencies:
   - TASK-041
@@ -64,4 +64,12 @@ design の判断（syncheld-design-3.md）．プロファイルの変更が大�
 design が簡単な規則に同意した（syncheld-design-4.md）．TASK-056 として分けた．
 
 t1t3 が審査を始めた（syncheld-review-1.md，TASK-056 も含む）．
+
+1 回目の審査は要修正 4 件（syncheld-review-1.md）．分割の順番が崩れて送信が止まる場合が 2 つ，古い版で止まっていた Mac が更新しても動かない，普通の待ちの間に「Sending stopped」が出る．指示は syncheld-implementation-2-9.md で，TASK-059 の直しの後に t1t4 に渡す．
+
+t1t4 が要修正 4 件の修正を始めた．
+
+要修正 4 件と小さい指摘の修正が届いた（syncheld-6.md，snapshot 918a4de2）．TASK-056 の追加と一緒に審査する．
+
+TASK-041 の審査の条件: 未送信のタブが 2,000 件を超え，別の Mac が唯一のスペースを削除した後に新しいスペースを作ると送信が止まる．このタスクで解消することを確かめて Stable の前に入れる．載せ替えでは，置き直しの追加を hold_large の前に置く（data/syncstall-review-3/task042-trial-merge.patch）．この場面の試験も加える．
 <!-- SECTION:NOTES:END -->

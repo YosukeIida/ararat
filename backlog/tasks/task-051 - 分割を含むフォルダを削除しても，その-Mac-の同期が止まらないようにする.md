@@ -1,10 +1,10 @@
 ---
 id: TASK-051
 title: 分割を含むフォルダを削除しても，その Mac の同期が止まらないようにする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T17:44:39Z'
-updated_date: '2026-12-17T00:21:23Z'
+updated_date: '2026-12-17T01:04:27Z'
 labels: []
 dependencies: []
 type: bug
@@ -69,4 +69,6 @@ t1t4 が最後の 1 か所の修正を始めた（synclocal-implementation-2-5.m
 4 回目の審査は小さい要修正 1 件で，審査席の直しとテスト（data/synclocal-review-4/fix.patch）を当てれば承認である（synclocal-review-4.md）．そのまま当てた（snapshot a2b181dd）．全件の試験の後に commit する．
 
 承認され，a4dd9b7b まで push した（fix/sync-local-tree，TASK-045 と 051）．design の VM の初回同期の確認と merge を待つ（orch-to-design-synclocal-6.md）．
+
+develop に merge された（9eeb5434）．design の VM の確認（macOS 27.2.1，2 つのアプリ，ローカルの中継）は 4 項目とも通った．実機 2 台，macOS 26，本番の中継では確かめていない（synclocal-design-4.md）．
 <!-- SECTION:NOTES:END -->

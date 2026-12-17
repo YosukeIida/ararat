@@ -4,7 +4,7 @@ title: 同期中は，既存のスペースのプロファイルを変える Arc
 status: In Progress
 assignee: []
 created_date: '2026-12-16T21:33:17Z'
-updated_date: '2026-12-17T00:30:07Z'
+updated_date: '2026-12-17T02:08:33Z'
 labels: []
 dependencies:
   - TASK-042
@@ -42,4 +42,12 @@ design が結果の画面の言葉を決めた（importrule-design-1.md）．指
 結果の画面の言葉を直した（importrule-3.md，snapshot 4afe19f1）．TASK-042 と一緒に審査する．
 
 t1t3 が TASK-042 と一緒に審査を始めた．
+
+審査で承認（syncheld-review-1.md，snapshot 4afe19f1）．ただし，大きなフォルダを別のプロファイルに移した取り込みが断られない点と，グループから外された Mac でも断る点は design の判断待ち（orch-to-design-syncheld-6.md）．
+
+design の判断（syncheld-design-5.md）: プロファイルの変わる単位が 1 回で送れない大きさのときだけ断る．分割と同じ計算を，取り込みの保存と同じトランザクションで使う．グループから外された Mac は取り込める．復元したコピーなど，ほかの理由で止まっている Mac は，これまでどおり断る．指示は importrule-implementation-2-4.md で，TASK-042 の直しの後に渡す．審査は TASK-042 と一緒に行う．
+
+TASK-042 の新しい snapshot の上に載せ替えた．t1t4 が 2 つの規則の実装を始めた．
+
+2 つの規則の実装が届いた（importrule-4.md，snapshot 730c6d9c）．TASK-042 と一緒に 2 回目の審査を待つ（syncheld-review-2.md）．
 <!-- SECTION:NOTES:END -->

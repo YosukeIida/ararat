@@ -1,10 +1,10 @@
 ---
 id: TASK-045
 title: 2 台目の Mac の初回同期の確認を，オーナーが判断できる内容にする
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-16T13:46:33Z'
-updated_date: '2026-12-17T00:30:51Z'
+updated_date: '2026-12-17T01:04:27Z'
 labels: []
 dependencies: []
 type: bug
@@ -68,4 +68,6 @@ Meet の規則がグループで消されていたら，削除を優先し，こ
 承認され，a4dd9b7b まで push した（fix/sync-local-tree，TASK-045 と 051）．design の VM の初回同期の確認と merge を待つ（orch-to-design-synclocal-6.md）．
 
 design が手元で merge し，試験と VM の確認を始めた．
+
+develop に merge された（9eeb5434）．design の VM の確認（macOS 27.2.1，2 つのアプリ，ローカルの中継）は 4 項目とも通った．実機 2 台，macOS 26，本番の中継では確かめていない（synclocal-design-4.md）．
 <!-- SECTION:NOTES:END -->
