@@ -392,7 +392,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
                         row.get::<_, bool>(0)
                     })
                     .optional()?;
-                if cursor.is_none() && records::materialize(&local, key, body, 0)?.is_empty() {
+                if cursor.is_none() && records::materialize(&local, &local, key, body, 0)?.is_empty() {
                     if evidence.is_some() {
                         tx.execute(
                             "INSERT OR IGNORE INTO sync_local_key VALUES (?1, ?2)",
@@ -1192,7 +1192,7 @@ impl Store {
             } else {
                 let pending = pending_keys(tx)?;
                 bind_profiles(tx, &staged, &mut local, &pending)?;
-                storage::write_ops(tx, &state.materialization(&local, &pending)?, false)?;
+                storage::write_ops(tx, &state.materialization(&local, &local, &pending)?, false)?;
                 rebase_intents(tx, &local, state, relay_millis)?;
             }
             install_cut(tx, &staged, &epoch, previous.device)?;
@@ -1439,7 +1439,7 @@ impl Store {
                 params![coordinate(batch.head.dot), batch.head.digest, wire::encode(&batch.log.value()), raw])?;
             let clock = load_clock(tx)?.advance(Some(batch.log.clock), relay_millis, scope.device)?;
             save_clock(tx, clock)?;
-            storage::write_ops(tx, &state.materialization(&local, &pending_keys(tx)?)?, false)?;
+            storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?)?, false)?;
             let workspace = storage::load(tx)?;
             record_journal_position(tx)?;
             pins.heads = state.heads();
@@ -1673,7 +1673,7 @@ fn replace_local_cut(tx: &Transaction<'_>, staged: &Staged, revision: Digest) ->
         }
     }
     bind_profiles(tx, staged, &mut local, &excluded)?;
-    ops.extend(state.materialization(&local, &excluded)?);
+    ops.extend(state.materialization(&local, &local, &excluded)?);
     storage::write_ops(tx, &ops, false)?;
     tx.execute_batch(
         "DELETE FROM sync_outbox; DELETE FROM sync_selected;

@@ -153,9 +153,7 @@ impl WorkspaceStore {
     fn install_received(&self, local: &mut Workspace, current: Workspace) {
         let changed = local.items.iter().filter_map(|(id, item)| {
             let next = current.items.get(id)?;
-            let before = item.profile_id.and_then(|profile| local.bound_directory(profile));
-            let after = next.profile_id.and_then(|profile| current.bound_directory(profile));
-            (before.is_none() || before != after).then(|| id.clone())
+            (!local.same_profile_directory(item.profile_id, &current, next.profile_id)).then(|| id.clone())
         }).collect::<std::collections::HashSet<_>>();
         if !changed.is_empty() {
             let mut live = self.live.lock().unwrap();

@@ -624,6 +624,7 @@ fn local_target(workspace: &Workspace, target: Target) -> Option<Destination> {
 }
 
 pub(super) fn materialize(
+    before: &Workspace,
     workspace: &Workspace,
     key: &Key,
     body: Body,
@@ -652,10 +653,10 @@ pub(super) fn materialize(
             });
             let lifecycle = if archive.is_some() {
                 Lifecycle::Archived
-            } else if workspace.items.get(id).is_some_and(|local| {
+            } else if before.items.get(id).is_some_and(|local| {
                 local.lifecycle == Lifecycle::Open
-                    && local.kind == kind
-                    && local.profile_id == Some(profile_id)
+                    && std::mem::discriminant(&local.kind) == std::mem::discriminant(&kind)
+                    && before.same_profile_directory(local.profile_id, workspace, Some(profile_id))
             }) {
                 Lifecycle::Open
             } else {
@@ -764,6 +765,7 @@ pub(super) fn materialize(
 }
 
 pub(super) fn reflect(
+    before: &Workspace,
     workspace: &Workspace,
     key: &Key,
     raw: Option<&[u8]>,
@@ -784,7 +786,7 @@ pub(super) fn reflect(
     if hidden {
         Ok(deletion(workspace, key).into_iter().collect())
     } else {
-        materialize(workspace, key, body, changed)
+        materialize(before, workspace, key, body, changed)
     }
 }
 

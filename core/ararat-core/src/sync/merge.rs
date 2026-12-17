@@ -344,7 +344,7 @@ impl State {
 
     pub fn workspace(&self, bindings_and_local_state: &Workspace) -> Result<Workspace> {
         let mut projected = bindings_and_local_state.clone();
-        let ops = self.materialization(&projected, &BTreeSet::new())?;
+        let ops = self.materialization(bindings_and_local_state, &projected, &BTreeSet::new())?;
         for op in &ops {
             projected.apply(op);
         }
@@ -355,6 +355,7 @@ impl State {
 
     pub(super) fn materialization(
         &self,
+        before: &Workspace,
         local: &Workspace,
         pending: &BTreeSet<Key>,
     ) -> Result<Vec<Op>> {
@@ -370,6 +371,7 @@ impl State {
                 continue;
             }
             ops.extend(records::reflect(
+                before,
                 local,
                 key,
                 entry.operation.body.as_deref(),
