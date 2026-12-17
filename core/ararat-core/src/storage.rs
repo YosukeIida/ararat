@@ -162,17 +162,28 @@ impl Store {
             conn.execute("UPDATE sync_outbox SET status = 'queued' WHERE status = 'oversized'", [])?;
         }
         let read = conn.transaction()?;
-        let workspace = load(&read)?;
-        let deletion_revision = deletion_revision(&read)?;
+        let mut workspace = load(&read)?;
+        let mut revision = deletion_revision(&read)?;
         let sync_active = read.query_row("SELECT EXISTS(SELECT 1 FROM sync_configuration)", [], |row| row.get(0))?;
+        let repair = if sync_active { crate::sync::store::stored_repair(&read, &workspace)? } else { Vec::new() };
         read.commit()?;
+        let mut unrepaired = false;
+        if !repair.is_empty() {
+            match repair_at_launch(&mut conn) {
+                Ok(repaired) => (workspace, revision) = repaired,
+                Err(_) => {
+                    for op in &repair { workspace.apply(op); }
+                    unrepaired = true;
+                }
+            }
+        }
 
         let (tx, rx) = mpsc::channel();
         let error = Arc::new(Mutex::new(None));
         let writer = {
             let error = error.clone();
             let pins = pins.clone();
-            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, deletion_revision, pins.as_deref()))?
+            thread::Builder::new().name("ararat-storage".into()).spawn(move || run(conn, rx, &error, revision, pins.as_deref(), unrepaired))?
         };
         Ok((Store { tx: Some(tx), error, writer: Some(writer), pins, sync_active: AtomicBool::new(sync_active) }, workspace))
     }
@@ -296,11 +307,23 @@ pub(crate) fn load(conn: &Connection) -> Result<Workspace, StoreError> {
     Ok(workspace)
 }
 
+fn repair_at_launch(conn: &mut Connection) -> Result<(Workspace, i64), StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    write_repair(&tx)?;
+    let repaired = (load(&tx)?, deletion_revision(&tx)?);
+    tx.commit()?;
+    Ok(repaired)
+}
+
+fn write_repair(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    write_ops(tx, &crate::sync::store::stored_repair(tx, &load(tx)?)?, false)
+}
+
 // The deadline counts from the first unflushed op and later writes do not move it, so steady
 // editing still commits every BATCH_WINDOW.
-fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>) {
+fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, mut deletion_revision: i64, pins: Option<&dyn PinStorage>, mut unrepaired: bool) {
     let mut pending = Vec::new();
-    let mut due: Option<Instant> = None;
+    let mut due = unrepaired.then(|| Instant::now() + BATCH_WINDOW);
     let mut backoff = BATCH_WINDOW;
     loop {
         let msg = match due {
@@ -312,12 +335,12 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
         };
         let result = match msg {
             Ok(Msg::Sync(job)) => {
-                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).map(|_| &mut conn);
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).map(|_| &mut conn);
                 job(result);
                 pending.is_empty()
             }
             Ok(Msg::Import(ops, changes_space, loaded, now, ack)) => {
-                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).and_then(|_| {
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).and_then(|_| {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     check_deletion_revision(&tx, deletion_revision)?;
                     let conflict = crate::sync::store::import_conflict(&tx, &ops, pins, changes_space, now)?;
@@ -332,7 +355,7 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
                 pending.is_empty()
             }
             Ok(Msg::DeleteProfile { target, step, reply }) => {
-                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins).and_then(|_| {
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).and_then(|_| {
                     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     check_deletion_revision(&tx, deletion_revision)?;
                     let ws = load(&tx)?;
@@ -371,20 +394,20 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
             Ok(Msg::Flush(ops, ack)) => {
                 let queued = pending.len();
                 pending.extend(ops);
-                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins);
+                let result = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired);
                 // Why not retry everything: a failed confirmed write must stay unapplied.
                 if result.is_err() { pending.truncate(queued); }
                 let drained = pending.is_empty();
                 let _ = ack.send(result);
                 drained
             }
-            Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error, deletion_revision, pins).is_ok(),
+            Err(RecvTimeoutError::Timeout) => commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired).is_ok(),
             Err(RecvTimeoutError::Disconnected) => {
-                let _ = commit(&mut conn, &mut pending, error, deletion_revision, pins);
+                let _ = commit(&mut conn, &mut pending, error, deletion_revision, pins, &mut unrepaired);
                 return;
             }
         };
-        if result {
+        if result && !unrepaired {
             due = None;
             backoff = BATCH_WINDOW;
         } else {
@@ -394,14 +417,15 @@ fn run(mut conn: Connection, rx: Receiver<Msg>, error: &Mutex<Option<String>>, m
     }
 }
 
-fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: i64, pins: Option<&dyn PinStorage>) -> Result<(), StoreError> {
-    if pending.is_empty() {
+fn commit(conn: &mut Connection, pending: &mut Vec<Op>, error: &Mutex<Option<String>>, deletion_revision: i64, pins: Option<&dyn PinStorage>, unrepaired: &mut bool) -> Result<(), StoreError> {
+    if pending.is_empty() && !*unrepaired {
         return Ok(());
     }
-    let result = write_batch(conn, pending, deletion_revision, pins);
+    let result = write_batch(conn, pending, deletion_revision, pins, *unrepaired);
     *error.lock().unwrap() = result.as_ref().err().map(|e| e.0.clone());
     if result.is_ok() {
         pending.clear();
+        *unrepaired = false;
     }
     result
 }
@@ -415,9 +439,10 @@ fn check_deletion_revision(tx: &rusqlite::Transaction<'_>, expected: i64) -> Res
     Ok(())
 }
 
-fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64, pins: Option<&dyn PinStorage>) -> Result<(), StoreError> {
+fn write_batch(conn: &mut Connection, ops: &[Op], deletion_revision: i64, pins: Option<&dyn PinStorage>, unrepaired: bool) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_deletion_revision(&tx, deletion_revision)?;
+    if unrepaired { write_repair(&tx)?; }
     crate::sync::store::write(&tx, ops, pins)?;
     tx.commit()?;
     Ok(())

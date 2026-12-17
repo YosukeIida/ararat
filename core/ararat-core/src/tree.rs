@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet, BinaryHeap}};
 
 use crate::model::{Id, Item, ItemKind, Lifecycle, Op, Profile, ProfileId, Record, Space, Workspace};
 
@@ -90,53 +90,75 @@ impl Workspace {
                 changed.insert(id.clone());
             }
         }
-        loop {
-            let broken = ids.iter().find_map(|id| match self.walk(id) {
+        for id in &ids {
+            while let Some((id, cycle)) = match self.walk(id) {
                 Walk::Cycle(cycle) => cycle.into_iter().min_by(|a, b|
                     (&self.items[a].membership.hlc, a).cmp(&(&self.items[b].membership.hlc, b))).map(|id| (id, true)),
                 Walk::Orphan(at) if self.items[&at].membership.parent.is_some() || !self.is_archived(&at) => Some((at, false)),
                 _ => None,
-            });
-            let broken = broken.or_else(|| ids.iter().filter_map(|id| {
-                let item = &self.items[id];
-                let parent = item.membership.parent.as_deref()?;
-                if self.ancestors(parent).any(|ancestor| ancestor.id != *id &&
-                    ancestor.profile_id == item.profile_id && ancestor.membership.parent.is_none() && self.is_archived(&ancestor.id)) {
-                    return None;
-                }
-                let profile = self.placement_profile(item);
-                (self.destination_space(item, parent, item.profile_id, profile.as_ref(), false).is_none()
-                    && (!self.is_archived(id) || self.space_of(id).is_some()))
-                    .then(|| (self.ancestors(id).count(), id))
-            }).min().map(|(_, id)| (id.clone(), false)));
-            let Some((id, cycle)) = broken else { break };
-            let item = &self.items[&id];
-            let profile = self.placement_profile(item);
-            let previous = item.membership.previous_parent.as_deref();
-            let source = item.archive.as_ref().and_then(|info| info.source_today.as_deref())
-                .or_else(|| previous.and_then(|p| self.space_of(p)).map(|space| space.today.as_str()))
-                .or_else(|| self.space_of(&id).map(|space| space.today.as_str()));
-            let target = previous.filter(|parent| cycle
-                && self.destination_space(item, parent, item.profile_id, profile.as_ref(), true).is_some())
-                .map(str::to_owned)
-                .or_else(|| self.fallback_today(item, item.profile_id, profile.as_ref(), source).map(|space| space.today.clone()));
-            let item = self.items.get_mut(&id).unwrap();
-            if target.is_none() && !matches!(item.lifecycle, Lifecycle::Archived | Lifecycle::Closed) {
-                item.lifecycle = Lifecycle::Archived;
-                item.archive = profile.map(|profile| crate::model::ArchiveInfo {
-                    local_changed_at: None,
-                    profile, source: "tabs".into(), group: None, source_today: None,
-                });
+            } {
+                self.repair_item(&id, cycle);
+                changed.insert(id);
             }
-            item.membership.previous_parent = std::mem::replace(&mut item.membership.parent, target);
-            changed.insert(id);
+        }
+        let mut misplaced: BinaryHeap<_> = ids.iter().filter(|id| self.is_misplaced(id))
+            .map(|id| Reverse((self.ancestors(id).count(), id.clone()))).collect();
+        if !misplaced.is_empty() {
+            let mut children: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for item in self.items.values() {
+                if let Some(parent) = &item.membership.parent { children.entry(parent.clone()).or_default().push(item.id.clone()); }
+            }
+            while let Some(Reverse((_, id))) = misplaced.pop() {
+                if !self.is_misplaced(&id) { continue; }
+                self.repair_item(&id, false);
+                let mut below = children.get(&id).cloned().unwrap_or_default();
+                while let Some(id) = below.pop() {
+                    if self.is_misplaced(&id) { misplaced.push(Reverse((self.ancestors(&id).count(), id.clone()))); }
+                    below.extend(children.get(&id).into_iter().flatten().cloned());
+                }
+                changed.insert(id);
+            }
         }
         changed.into_iter().map(|id| Op::Put(Record::Item(self.items[&id].clone()))).collect()
     }
 
+    fn is_misplaced(&self, id: &str) -> bool {
+        let item = &self.items[id];
+        let Some(parent) = item.membership.parent.as_deref() else { return false };
+        if self.ancestors(parent).any(|ancestor| ancestor.id != id &&
+            ancestor.profile_id == item.profile_id && ancestor.membership.parent.is_none() && self.is_archived(&ancestor.id)) {
+            return false;
+        }
+        let profile = self.placement_profile(item);
+        self.destination_space(item, parent, item.profile_id, profile.as_ref(), false).is_none()
+            && (!self.is_archived(id) || self.space_of(id).is_some())
+    }
+
+    fn repair_item(&mut self, id: &str, cycle: bool) {
+        let item = &self.items[id];
+        let profile = self.placement_profile(item);
+        let previous = item.membership.previous_parent.as_deref();
+        let source = item.archive.as_ref().and_then(|info| info.source_today.as_deref())
+            .or_else(|| previous.and_then(|p| self.space_of(p)).map(|space| space.today.as_str()))
+            .or_else(|| self.space_of(id).map(|space| space.today.as_str()));
+        let target = previous.filter(|parent| cycle
+            && self.destination_space(item, parent, item.profile_id, profile.as_ref(), true).is_some())
+            .map(str::to_owned)
+            .or_else(|| self.fallback_today(item, item.profile_id, profile.as_ref(), source).map(|space| space.today.clone()));
+        let item = self.items.get_mut(id).unwrap();
+        if target.is_none() && !matches!(item.lifecycle, Lifecycle::Archived | Lifecycle::Closed) {
+            item.lifecycle = Lifecycle::Archived;
+            item.archive = profile.map(|profile| crate::model::ArchiveInfo {
+                local_changed_at: None,
+                profile, source: "tabs".into(), group: None, source_today: None,
+            });
+        }
+        item.membership.previous_parent = std::mem::replace(&mut item.membership.parent, target);
+    }
+
     pub fn collapse_splits(&mut self) {
         let mut splits: Vec<_> = self.items.values().filter(|item| matches!(item.kind, ItemKind::Split { .. }) && !self.is_archived(&item.id))
-            .map(|item| (std::cmp::Reverse(self.ancestors(&item.id).count()), item.id.clone())).collect();
+            .map(|item| (Reverse(self.ancestors(&item.id).count()), item.id.clone())).collect();
         splits.sort();
         for (_, id) in splits {
             let factors = self.split_factors(&id).unwrap();

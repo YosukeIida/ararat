@@ -779,6 +779,7 @@ fn install_initial(
             serde_json::to_string(&staged.state.high_water())?
         ],
     )?;
+    super::repair_local(tx, &staged.state)?;
     install_cut(tx, staged, epoch, device)?;
     tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit;")?;
     storage::load(tx)

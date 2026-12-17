@@ -508,25 +508,18 @@ impl Edit {
         if let Some(raw) = &body
             && let Some(Body::Item(mut item)) = parse(&self.key, raw)?
         {
-            let before = self
-                .before
-                .as_deref()
-                .map(|before| parse(&self.key, before))
+            let shared = current
+                .map(|raw| parse(&self.key, raw))
                 .transpose()?
                 .flatten();
-            if matches!(verb, Verb::Create | Verb::Restore)
-                || matches!(before, Some(Body::Item(before)) if !item.same_placement(&before))
-            {
-                item.membership.hlc = Hlc {
+            item.membership.hlc = match shared {
+                Some(Body::Item(shared)) if item.same_placement(&shared) => shared.membership.hlc,
+                _ => Hlc {
                     millis: clock.millis,
                     counter: clock.counter,
                     node: hex(&clock.device),
-                };
-            } else if let Some(current) = current
-                && let Some(Body::Item(current)) = parse(&self.key, current)?
-            {
-                item.membership.hlc = current.membership.hlc;
-            }
+                },
+            };
             body = Some(serde_json::to_vec(&item)?);
         }
         Ok(Operation {

@@ -25,7 +25,8 @@ mod batches;
 mod initial_publish;
 mod rebase;
 pub use initial_publish::{InitialRole, Publication, PublicationStep};
-use rebase::rebase_intents;
+pub(crate) use rebase::stored_repair;
+use rebase::{rebase_intents, repair_local, replay};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sync_configuration (
@@ -384,24 +385,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
     let state = load_state(tx)?;
     let mut excluded = initial_publish::local_keys(tx)?;
     excluded.extend(state.opaque_keys());
-    let mut before = super::initial::remote_records(&state);
-    let mut scan = tx.prepare_cached("SELECT intent, status FROM sync_outbox ORDER BY ordinal")?;
-    let mut rows = scan.query([])?;
-    while let Some(row) = rows.next()? {
-        let (raw, status): (Vec<u8>, String) = (row.get(0)?, row.get(1)?);
-        for edit in serde_json::from_slice::<Vec<Edit>>(&raw)? {
-            let after = if status == "queued" {
-                edit.reapply(before.get(&edit.key).map(Vec::as_slice))?
-            } else {
-                edit.after
-            };
-            if let Some(raw) = after {
-                before.insert(edit.key, raw);
-            } else {
-                before.remove(&edit.key);
-            }
-        }
-    }
+    let before = replay(tx, &local, &state)?.visible_records()?;
     let mut shared_roots = BTreeSet::new();
     for (key, raw) in before
         .iter()
@@ -917,6 +901,7 @@ impl Store {
                     params![verified, last],
                 )?;
                 write(tx, &ops, Some(platform.as_ref()))?;
+                repair_local(tx, &state)?;
                 return Ok(Some(storage::load(tx)?));
             }
         })
@@ -1237,6 +1222,7 @@ impl Store {
                 ));
             }
             replace_local_cut(tx, &staged, approval)?;
+            repair_local(tx, &staged.state)?;
             tx.execute_batch("DELETE FROM sync_fence; DELETE FROM sync_time;")?;
             install_cut(tx, &staged, &epoch, device)?;
             save_clock(tx, staged.state.high_water())?;
@@ -1330,6 +1316,7 @@ impl Store {
                 storage::write_ops(tx, &state.materialization(&local, &local, &pending, Some(previous.device))?, false)?;
                 rebase_intents(tx, &local, state, relay_millis, clock.advance(None, relay_millis, previous.device)?)?;
             }
+            repair_local(tx, state)?;
             install_cut(tx, &staged, &epoch, previous.device)?;
             save_clock(tx, clock)?;
             let workspace = if staged.confirmed_recovery {
@@ -1406,6 +1393,7 @@ impl Store {
                 let state = load_state(tx)?;
                 let clock = load_clock(tx)?.advance(Some(state.high_water()), relay_millis, scope.device)?;
                 rebase_intents(tx, &storage::load(tx)?, &state, relay_millis, clock)?;
+                repair_local(tx, &state)?;
             }
             let pending = tx
                 .query_row(
@@ -1495,6 +1483,7 @@ impl Store {
             if payload.len() > wire::LOG_LIMIT - 4 {
                 if !batches::cut(tx, ordinal, &edits, &mut log, &state)? {
                     rebase_intents(tx, &storage::load(tx)?, &state, relay_millis, clock)?;
+                    repair_local(tx, &state)?;
                     pins.write(tx, platform.as_ref())?;
                     return Ok(None);
                 }
@@ -1588,6 +1577,7 @@ impl Store {
             let clock = load_clock(tx)?.advance(Some(batch.log.clock), relay_millis, scope.device)?;
             save_clock(tx, clock)?;
             storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?, Some(scope.device))?, false)?;
+            repair_local(tx, &state)?;
             let workspace = storage::load(tx)?;
             record_journal_position(tx)?;
             pins.heads = state.heads();
