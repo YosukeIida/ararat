@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -16,7 +16,7 @@ use ararat_core::{
         catchup::CatchUp,
         clock::{Reading, Sample},
         crypto::{Epoch, Sealed, digest, epoch_key, public_key, sign},
-        records::{self, Projection},
+        records::{self, Body, Projection},
         snapshot::{self, Snapshot},
         transport::{Client, Request, Response, Transport, base64url},
         wire::*,
@@ -161,6 +161,16 @@ pub struct Mac {
     pub seed: [u8; 32],
     pub store: Option<Store>,
     pub workspace: Workspace,
+    pub online: bool,
+}
+
+impl Drop for Mac {
+    fn drop(&mut self) {
+        self.store = None;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
+        }
+    }
 }
 
 impl Mac {
@@ -227,6 +237,7 @@ pub struct World {
     pub macs: Vec<Mac>,
     pub clock: u64,
     pub labels: BTreeMap<String, Id>,
+    pub once_without_spaces: BTreeSet<String>,
 }
 
 impl World {
@@ -247,6 +258,7 @@ impl World {
                     seed,
                     store: Some(store),
                     workspace,
+                    online: true,
                 }
             })
             .collect();
@@ -259,6 +271,7 @@ impl World {
             macs,
             clock: START,
             labels: BTreeMap::new(),
+            once_without_spaces: BTreeSet::new(),
         };
         for mac in &mut world.macs {
             mac.edit(|workspace| {
@@ -295,6 +308,70 @@ impl World {
         let (store, workspace) = reopen(&mac.path);
         mac.store = Some(store);
         mac.workspace = workspace;
+        mac.online = true;
+    }
+
+    pub fn reopen_without_pins(&mut self, index: usize) {
+        let mac = &mut self.macs[index];
+        mac.store = None;
+        let (store, workspace) = Store::open(&mac.path).unwrap();
+        mac.store = Some(store);
+        mac.workspace = workspace;
+        mac.online = false;
+    }
+
+    pub fn save(&mut self, directory: &Path, stop: &Stop) {
+        std::fs::create_dir_all(directory).unwrap();
+        let write = |name: &str, body: &[u8]| std::fs::write(directory.join(name), body).unwrap();
+        write("stop", format!("{stop:?}").as_bytes());
+        write("clock", self.clock.to_string().as_bytes());
+        let logs: Vec<_> = self
+            .relay
+            .logs
+            .iter()
+            .map(|log| (log.header.name.to_vec(), &log.raw))
+            .collect();
+        write("logs", &serde_json::to_vec(&logs).unwrap());
+        for (index, mac) in self.macs.iter_mut().enumerate() {
+            mac.store = None;
+            let copy = directory.join(format!("{index}.sqlite"));
+            std::fs::copy(&mac.path, copy).unwrap();
+            let slot = pins(&mac.path).slot.lock().unwrap().clone();
+            write(&format!("{index}.pins"), &slot.unwrap());
+        }
+    }
+
+    pub fn restore(directory: &Path) -> Self {
+        let read = |name: &str| std::fs::read(directory.join(name)).unwrap();
+        let count = (0..)
+            .take_while(|index| directory.join(format!("{index}.sqlite")).exists())
+            .count();
+        let mut world = Self::new(count);
+        let logs: Vec<(Vec<u8>, Vec<u8>)> = serde_json::from_slice(&read("logs")).unwrap();
+        world.relay.logs = logs
+            .into_iter()
+            .map(|(_, raw)| {
+                let value = decode(&raw, LOG_LIMIT + 512).unwrap();
+                let mut link = value.as_array().unwrap().clone();
+                link[2] = bytes(digest(link[2].as_bytes().unwrap()));
+                Sealed {
+                    header: Header::parse(&link[0]).unwrap(),
+                    chain: digest(&encode(&array(link))),
+                    raw,
+                }
+            })
+            .collect();
+        world.clock = String::from_utf8(read("clock")).unwrap().parse().unwrap();
+        for index in 0..count {
+            let path = temporary("restored");
+            std::fs::copy(directory.join(format!("{index}.sqlite")), &path).unwrap();
+            *pins(&path).slot.lock().unwrap() = Some(read(&format!("{index}.pins")));
+            world.macs[index].store = None;
+            world.macs[index].path = path;
+            world.reopen(index);
+        }
+        world.set_clocks();
+        world
     }
 
     pub fn delete_second_profile(&mut self, index: usize) -> Result<(), Stop> {
@@ -317,7 +394,11 @@ impl World {
                 .delete_profile(SECOND.into(), ProfileDeletionStep::Finish)
                 .map_err(at("write"))?;
         }
-        self.reopen(index);
+        if self.macs[index].online {
+            self.reopen(index);
+        } else {
+            self.reopen_without_pins(index);
+        }
         Ok(())
     }
 
@@ -338,6 +419,9 @@ impl World {
     }
 
     pub fn receive(&mut self, index: usize) -> Result<(), Stop> {
+        if !self.macs[index].online {
+            self.reopen(index);
+        }
         self.clock += 1;
         let now = self.clock;
         let reading = self.set_clocks();
@@ -378,11 +462,36 @@ impl World {
             .store()
             .install_sync(epoch.clone(), staged, now)
             .map_err(at("install"))?;
+        self.note_profiles_without_spaces(index);
         Ok(())
+    }
+
+    fn note_profiles_without_spaces(&mut self, index: usize) {
+        let (mut owners, mut housed) = (BTreeSet::new(), BTreeSet::new());
+        for (key, raw) in self.macs[index].shared() {
+            match records::parse(&key, &raw).unwrap() {
+                Some(Body::Space(space)) => {
+                    housed.insert(space.profile);
+                }
+                Some(Body::Item(item)) => {
+                    owners.insert(item.profile);
+                }
+                Some(Body::ProfileName(_)) => {
+                    owners.insert(key.id);
+                }
+                _ => {}
+            }
+        }
+        self.once_without_spaces
+            .extend(owners.difference(&housed).cloned());
     }
 
     pub fn sync_with(&mut self, index: usize, delivery: Delivery) -> Result<bool, Stop> {
         self.receive(index)?;
+        self.upload(index, delivery)
+    }
+
+    pub fn upload(&mut self, index: usize, delivery: Delivery) -> Result<bool, Stop> {
         let mac = &self.macs[index];
         if mac.store().writer_state().unwrap() == Some(WriterState::Accepted) {
             return Ok(true);
@@ -521,6 +630,13 @@ impl World {
 
     pub fn send(&mut self, index: usize) {
         while self.sync(index).unwrap() {}
+    }
+
+    pub fn sign_without_seeing_each_other(&mut self, order: [usize; 2]) {
+        for index in order {
+            self.clock += 1_000;
+            assert!(self.upload(index, Delivery::Acknowledged).unwrap());
+        }
     }
 
     pub fn assert_both_still_send(&mut self) {
