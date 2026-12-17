@@ -439,6 +439,14 @@ fn added_profile() -> Operation {
     }
 }
 
+fn insert_held_binding(path: &std::path::Path) -> Vec<u8> {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let intent = format!("[{}]", include_str!("fixtures/sync-v1/held.json")).into_bytes();
+    db.execute("INSERT INTO sync_outbox(intent,status) VALUES (?1,'blocked')", [&intent]).unwrap();
+    db.execute("INSERT INTO records(kind,id,body) VALUES ('key_binding','new_tab','null')", []).unwrap();
+    intent
+}
+
 #[test]
 fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_copy() {
     use ararat_core::sync::roster::RecoveryApproval;
@@ -495,6 +503,7 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
         .unwrap()
         .query_row("SELECT intent FROM sync_outbox", [], |row| row.get(0))
         .unwrap();
+    let held = insert_held_binding(&path);
     let future = seal(
         &cut,
         &epoch,
@@ -638,7 +647,9 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
             .contains("Before recovery")
     );
     let intents: Vec<Vec<u8>> = serde_json::from_slice(&backup.1).unwrap();
-    assert_eq!(intents, vec![pending]);
+    assert_eq!(intents, vec![pending, held]);
+    assert_eq!(installed.key_binding_overrides["new_tab"], None);
+    assert_eq!(origin.sync_pending().unwrap().blocked, 1);
 }
 
 #[test]
@@ -673,6 +684,7 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
         )
         .unwrap();
     let state = local.sync_state().unwrap();
+    insert_held_binding(&path);
     let suffix = seal(&state, &epoch, &B, Vec::new(), NOW);
     let replacement = [70; 32];
     let proposed = epoch
@@ -765,6 +777,8 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
     );
     assert_eq!(installed.spaces.len(), 1);
     assert_eq!(installed.spaces[0].title, "Shared first");
+    assert_eq!(installed.key_binding_overrides["new_tab"], None);
+    assert_eq!(local.sync_pending().unwrap().blocked, 1);
     assert_eq!(installed.history_purges.len(), 1);
     assert_eq!(installed.history_purges.values().next().unwrap().1, gone);
     assert_ne!(installed.items[&kept].kind, workspace.items[&kept].kind);

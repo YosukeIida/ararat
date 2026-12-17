@@ -1622,3 +1622,27 @@ fn recreation_during_publication_survives_restart() {
     let other = drain(&net, &a, false).unwrap();
     assert_eq!(other.items[&id].title.as_deref(), Some("Restored"));
 }
+
+#[test]
+fn publication_keeps_the_held_value_off_the_wire() {
+    let (net, _, wa, b, wb, backup) = two(
+        |db, w| db.write_confirmed(w.create_space("w", "Home", "home").unwrap()).unwrap(),
+        |db, w| db.write_confirmed(w.set_key_binding("new_tab", None).unwrap()).unwrap(),
+    );
+    let held = format!("[{}]", include_str!("../fixtures/sync-v1/held.json")).into_bytes();
+    rusqlite::Connection::open(backup.with_extension("joining")).unwrap()
+        .execute("INSERT INTO sync_outbox(intent,status) VALUES (?1,'blocked')", [held]).unwrap();
+    let key = Key { schema: 2, ..Key::v1("key_binding", "new_tab") };
+    let op = Operation { key: key.clone(), verb: Verb::Put, body: Some(b"true".to_vec()) };
+    let sealed = sync_support::seal_fields(&net.relay.lock().state, &net.joined,
+        &net.genesis.keys.signing, vec![op.clone()], NOW + 1);
+    append(&net.relay, &net.joined, &net.genesis.keys, &sealed);
+    let choices = Choices { profiles: pairs(&wb, &wa), ..Default::default() };
+    publish(&net, &b, backup, true, choices, 9).unwrap();
+    let installed = drain(&net, &b, true).unwrap();
+    assert_eq!(installed.key_binding_overrides["new_tab"], None);
+    assert_eq!(b.sync_pending().unwrap().blocked, 1);
+    let winners = b.sync_state().unwrap().winners();
+    assert_eq!(winners[&key].operation, op);
+    assert!(!winners.contains_key(&Key::v1("key_binding", "new_tab")));
+}

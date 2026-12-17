@@ -520,7 +520,7 @@ fn a_record_of_a_newer_schema_holds_only_the_edits_that_need_it() {
     );
     assert_eq!(
         mac.store().writer_state().unwrap(),
-        Some(WriterState::Paused)
+        Some(WriterState::Oversized)
     );
     assert!(mac.workspace.items.contains_key("inside"));
 
@@ -805,7 +805,7 @@ fn a_move_under_a_newer_folder_without_a_place_waits_alone() {
     let pending = world.macs[1].store().sync_pending().unwrap();
     assert_eq!(pending.blocked, 1);
     assert!(pending.examples.iter().any(|label| {
-        label.contains("Mine") && label.contains("Update Ararat to send this edit.")
+        label.contains("Mine") && label.contains("Update Ararat on this Mac to choose whether to send it.")
     }));
     world.macs[0].edit(|workspace| workspace.rename_tab(&tab, "Theirs").unwrap());
     world.send(0);

@@ -232,10 +232,21 @@ pub fn seal_fields(
     operations: Vec<Operation>,
     millis: u64,
 ) -> Sealed {
+    seal_fields_at(state, epoch, seed, operations, millis, epoch.base())
+}
+
+pub fn seal_fields_at(
+    state: &State,
+    epoch: &Epoch,
+    seed: &[u8; 32],
+    operations: Vec<Operation>,
+    millis: u64,
+    base: Digest,
+) -> Sealed {
     let device = device(seed);
     let previous = state.head(&device);
     let log = Log {
-        base: epoch.base(),
+        base,
         dependencies: state.heads(),
         clock: Clock {
             millis,
@@ -252,7 +263,7 @@ pub fn seal_fields(
                 device,
                 coordinate: Coordinate::Log(previous.map_or(1, |head| head.dot.seq + 1)),
                 previous: previous.map(|head| head.digest),
-                checkpoint: Some(epoch.base()),
+                checkpoint: Some(base),
                 guard: None,
                 revision: epoch.revision(),
                 name: [0; 32],
