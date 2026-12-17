@@ -294,10 +294,64 @@ func syncStatusAnotherStatusDoesNotBringBackAnOldCount() async throws {
     sync.workspaceChanged()
     let now = try store.syncPending().queued
     try await waitUntil { model.status.pending?.queued == now }
+    store.delayRead()
+    defer { store.finish.signal() }
     await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
-    try await Task.sleep(for: .seconds(1))
+    let wait: @Sendable () -> Bool = { store.reading.wait(timeout: .now() + 2) == .success }
+    let started = await Task.detached { wait() }.value
+    try #require(started)
+    #expect(model.status.connectionStatus == "Waiting to send")
     #expect(model.status.pending?.queued == now)
     model.detach()
+}
+
+@Test @MainActor
+func syncStatusCancellingPairingClearsItsError() async throws {
+    let (path, platform, store, _) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    store.turnOff()
+    let deployment = SyncDeployment(origin: "https://relay.test", generation: Data(repeating: 3, count: 16),
+                                    operator: Data(repeating: 4, count: 32))
+    let saved = try WorkspaceSync.approvedPair(deployment: deployment, rendezvous: Data(repeating: 5, count: 16),
+        device: SyncDeviceAction.generate(),
+        reservation: SyncReservedPairing(slot: Data(repeating: 6, count: 16), expires: 4_000_000_000, now: 1),
+        message: Data([1]), backup: "")
+    let slot = StatusSlot([.pairing: saved])
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    try #require(model.status.resumingPairing && model.status.error != nil)
+    await withCheckedContinuation { done in sync.perform({ try $0.cancelPairing() }) { _ in done.resume() } }
+    #expect(!model.status.resumingPairing && model.status.error == nil)
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    #expect(model.status.canSetUp && model.status.connectionStatus == "Sync is off")
+    #expect(model.status.error == nil)
+}
+
+@Test @MainActor
+func syncStatusReplacementDropsTheOldCountBeforeReviewAndPublication() async throws {
+    let (path, platform, store, slot) = try statusParts()
+    defer { try? FileManager.default.removeItem(atPath: path) }
+    _ = try store.createSpaceInProfile(windowId: "w", name: "New", spaceId: "new", directory: "Default")
+    let sync = WorkspaceSync(store: store, path: path, platform: platform, slot: slot, installed: {})
+    let model = SyncSettingsModel(sync: sync)
+    model.attach()
+    defer { model.detach() }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    try await waitUntil { model.status.pending?.queued == 1 }
+    store.turnOff()
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    #expect(model.status.connectionStatus == "Review Workspace Merge")
+    #expect(model.status.pending == nil)
+    store.initial = true
+    var counts: [UInt64] = []
+    let seen = model.$status.sink { if let pending = $0.pending { counts.append(pending.queued) } }
+    await withCheckedContinuation { done in sync.perform({ $0.retry() }) { _ in done.resume() } }
+    seen.cancel()
+    #expect(model.status.publishing)
+    #expect(counts.isEmpty)
 }
 
 @Test @MainActor
