@@ -184,7 +184,7 @@ fn drain(net: &Net, db: &Store, joiner: bool) -> Result<Workspace, String> {
 
 fn two(
     setup_a: impl Fn(&Store, &mut Workspace),
-    setup_b: impl Fn(&Store, &mut Workspace),
+    setup_b: impl FnOnce(&Store, &mut Workspace),
 ) -> (Net, Store, Workspace, Store, Workspace, std::path::PathBuf) {
     let (a, mut wa) = open("ta");
     setup_a(&a, &mut wa);
@@ -1110,5 +1110,133 @@ fn archived_rows_moved_on_one_mac_stay_single_after_both_delete_the_space() {
             assert_eq!(w.items[row].membership.parent, wa.items[row].membership.parent);
             assert_eq!(w.items[row].membership.order, wa.items[row].membership.order);
         }
+    }
+}
+
+#[test]
+fn approval_keeps_open_pages_for_close_commands() {
+    use ararat_core::{live::Live, model::Lifecycle, sync::records::project};
+
+    let mut live = Live::new();
+    let mut today = String::new();
+    let (net, a, wa, b, wb, backup) = two(arc_into, |db, w| {
+        arc_into(db, w);
+        db.write_confirmed(w.select_item("w", "tab-spec").unwrap())
+            .unwrap();
+        db.write_confirmed(w.create_tab("w", "https://example.test/today").unwrap())
+            .unwrap();
+        today = w.selected("w").unwrap().into();
+        for (window, id) in [
+            ("pin", "tab-spec"),
+            ("favorite", "tab-mail"),
+            ("split", "tab-b"),
+            ("split", "tab-a"),
+            ("w", today.as_str()),
+        ] {
+            db.write_confirmed(w.select_item(window, id).unwrap())
+                .unwrap();
+            let (ops, command) = live.open(w, id, "https://example.test").unwrap();
+            db.write_confirmed(ops).unwrap();
+            live.open_sent(w, &command, window);
+        }
+    });
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let mut w = publish(&net, &b, backup, true, choices, 9).unwrap();
+    let items = |workspace: &Workspace| {
+        let mut projection = project(workspace).unwrap();
+        projection.retain(|key, _| key.kind == "item");
+        projection
+    };
+    let before = items(&w);
+    let mut published = net.relay.lock().state.frontiers();
+    for id in ["tab-spec", "tab-mail", "split-1", "tab-a", "tab-b", &today] {
+        assert_ne!(wb.items[id].profile_id, w.items[id].profile_id);
+        assert_eq!(w.items[id].lifecycle, Lifecycle::Open, "{id}");
+    }
+    for (window, id) in [("pin", "tab-spec"), ("favorite", "tab-mail")] {
+        assert_eq!(w.selected(window), Some(id));
+        let (ops, command) = live.close(&mut w, id).unwrap();
+        assert_eq!(command.item, id);
+        b.write_confirmed(ops).unwrap();
+        assert_eq!(w.items[id].lifecycle, Lifecycle::Unloaded);
+    }
+    assert_eq!(w.selected("pin"), Some("tab-a"));
+    assert_eq!(w.selected("split"), Some("tab-a"));
+    let (ops, commands) = live.close_split(&mut w, "split-1").unwrap();
+    assert_eq!(commands.len(), 2);
+    b.write_confirmed(ops).unwrap();
+    for id in ["split-1", "tab-a", "tab-b"] {
+        assert_eq!(w.items[id].lifecycle, Lifecycle::Unloaded);
+    }
+    assert_eq!(items(&w), before);
+
+    assert_eq!(w.selected("w"), Some(today.as_str()));
+    let (ops, command) = live.archive(&mut w, &today).unwrap();
+    assert_eq!(command.item, today);
+    b.write_confirmed(ops).unwrap();
+    assert_eq!(w.items[&today].lifecycle, Lifecycle::Archived);
+    let mut expected = before;
+    let after = items(&w);
+    let key = Key::v1("item", &today);
+    expected.insert(key.clone(), after[&key].clone());
+    assert_eq!(after, expected);
+    drain(&net, &b, true).unwrap();
+    let mut synced = net.relay.lock().state.frontiers();
+    assert_ne!(synced.remove(&key), published.remove(&key));
+    let successor = Key::v1("last_selected", "tab-a");
+    synced.remove(&successor);
+    published.remove(&successor);
+    assert_eq!(synced, published);
+    assert_eq!(items(&drain(&net, &a, false).unwrap()), expected);
+}
+
+#[test]
+fn receiving_a_url_and_split_width_keeps_the_pages_open() {
+    use ararat_core::model::Lifecycle;
+
+    let (net, a, mut wa, b, wb, backup) = two(arc_into, |db, w| {
+        arc_into(db, w);
+        for id in ["tab-spec", "tab-a", "tab-mail"] {
+            db.write_confirmed(w.select_item("w", id).unwrap()).unwrap();
+        }
+    });
+    let choices = Choices {
+        profiles: pairs(&wb, &wa),
+        ..Default::default()
+    };
+    let installed = publish(&net, &b, backup, true, choices, 9).unwrap();
+    let mut moved = wa.items["tab-mail"].clone();
+    moved.profile_id = wa.logical_profile_id("Profile 1");
+    moved.membership.parent = Some("pin-home".into());
+    a.write_confirmed(vec![Op::Put(Record::Item(moved))])
+        .unwrap();
+    a.write_confirmed(
+        wa.set_tab_url("tab-spec", "https://example.test/new")
+            .unwrap(),
+    )
+    .unwrap();
+    a.write_confirmed(
+        wa.set_split_factors(
+            "split-1",
+            vec![("tab-a".into(), 0.6), ("tab-b".into(), 0.4)],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    drain(&net, &a, false).unwrap();
+    let received = drain(&net, &b, true).unwrap();
+    assert_eq!(installed.items["tab-mail"].lifecycle, Lifecycle::Open);
+    assert_ne!(
+        installed.items["tab-mail"].profile_id,
+        received.items["tab-mail"].profile_id
+    );
+    assert_eq!(received.items["tab-mail"].lifecycle, Lifecycle::Unloaded);
+    for id in ["tab-spec", "split-1"] {
+        assert_ne!(installed.items[id].kind, received.items[id].kind);
+        assert_eq!(installed.items[id].lifecycle, Lifecycle::Open);
+        assert_eq!(received.items[id].lifecycle, Lifecycle::Open, "{id}");
     }
 }

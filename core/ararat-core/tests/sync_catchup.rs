@@ -443,13 +443,27 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
     let admit = RECOVERY_ADMIT;
     let path = temporary("recovery-floor");
     let (origin, mut workspace) = store(&path, &A, &epoch, &genesis, "Default");
+    let mut ops = workspace.create_space("owner", "Kept", "kept").unwrap();
+    ops.extend(
+        workspace
+            .create_tab("owner", "https://example.test/kept")
+            .unwrap(),
+    );
+    let kept = workspace.selected("owner").unwrap().to_owned();
+    origin.write_confirmed(ops).unwrap();
+    let shared = seal_outbox(&origin, &epoch);
     origin
-        .write_confirmed(
-            workspace
-                .create_space("owner", "Before recovery", "first")
-                .unwrap(),
-        )
+        .receive_sync(epoch.clone(), shared.header.name, shared.raw.clone(), NOW)
         .unwrap();
+    let mut ops = workspace
+        .set_tab_url(&kept, "https://example.test/local")
+        .unwrap();
+    ops.extend(
+        workspace
+            .create_space("owner", "Before recovery", "first")
+            .unwrap(),
+    );
+    origin.write_confirmed(ops).unwrap();
     let excluded = seal_outbox(&origin, &epoch);
     origin
         .receive_sync(
@@ -470,6 +484,7 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
     origin.sync_mark_sent(uncertain.header.name).unwrap();
 
     let mut cut = State::default();
+    apply(&mut cut, &epoch, &shared, NOW);
     let pending: Vec<u8> = rusqlite::Connection::open(&path)
         .unwrap()
         .query_row("SELECT intent FROM sync_outbox", [], |row| row.get(0))
@@ -578,8 +593,14 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
         ),
         "Shared"
     );
-    assert!(installed.spaces.is_empty());
-    assert_eq!(installed.profile_directories().len(), 1);
+    assert_eq!(installed.spaces.len(), 1);
+    assert_eq!(installed.spaces[0].id, "kept");
+    assert_ne!(installed.items[&kept].kind, workspace.items[&kept].kind);
+    assert_eq!(
+        installed.items[&kept].lifecycle,
+        ararat_core::model::Lifecycle::Open
+    );
+    assert_eq!(installed.profile_directories().len(), 2);
     assert_eq!(origin.sync_pending().unwrap().queued, 0);
     assert_eq!(origin.sync_pending().unwrap().sealed, 0);
     let backup: (Vec<u8>, Vec<u8>) = rusqlite::Connection::open(&path)
@@ -605,13 +626,16 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
     let (epoch, genesis, snapshot, mut lineage) = fixture();
     let path = temporary("replacement");
     let (local, mut workspace) = store(&path, &B, &epoch, &genesis, "Default");
-    local
-        .write_confirmed(
-            workspace
-                .create_space("owner", "Shared first", "first")
-                .unwrap(),
-        )
+    let mut ops = workspace
+        .create_space("owner", "Shared first", "first")
         .unwrap();
+    ops.extend(
+        workspace
+            .create_tab("owner", "https://example.test/kept")
+            .unwrap(),
+    );
+    let kept = workspace.selected("owner").unwrap().to_owned();
+    local.write_confirmed(ops).unwrap();
     let final_log = local
         .seal_sync(epoch.clone(), Zeroizing::new(B), NOW)
         .unwrap()
@@ -651,6 +675,13 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
     );
     assert!(next.open(&final_log.raw, &final_log.header.name).is_ok());
     assert!(next.open(&suffix.raw, &suffix.header.name).is_err());
+    local
+        .write_confirmed(
+            workspace
+                .set_tab_url(&kept, "https://example.test/local")
+                .unwrap(),
+        )
+        .unwrap();
     local
         .write_confirmed(
             workspace
@@ -697,6 +728,11 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
         .unwrap();
     assert_eq!(installed.spaces.len(), 1);
     assert_eq!(installed.spaces[0].title, "Shared first");
+    assert_ne!(installed.items[&kept].kind, workspace.items[&kept].kind);
+    assert_eq!(
+        installed.items[&kept].lifecycle,
+        ararat_core::model::Lifecycle::Open
+    );
     assert_eq!(
         installed.profile_display_name(
             installed
