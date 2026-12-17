@@ -403,7 +403,8 @@ impl<'a> Rebase<'a> {
                     edit = combined;
                 }
                 edit.newer = true;
-                if changes_something(&edit) {
+                let superseded = !visible_hold(&edit) && edit.before.as_deref() != self.shared(&edit.key);
+                if changes_something(&edit) && !superseded {
                     self.held.insert(edit.key.clone(), edit);
                 }
                 continue;
