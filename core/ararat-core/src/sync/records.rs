@@ -506,6 +506,9 @@ impl Edit {
         } else {
             Vec::new()
         };
+        if key.kind == "space" && fields.iter().any(|name| matches!(name.as_str(), "pinned" | "today")) {
+            return Err(invalid("Cannot change entity identity"));
+        }
         Ok(Self {
             key,
             before,
