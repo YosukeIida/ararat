@@ -12008,6 +12008,7 @@ var callbacks = AraratCallbacks(
   },
   will_shut_down: { _ in
     MainActor.assumeIsolated {
+      Launcher.profileDeletion?.session.workspaceSync?.flushBeforeSuspension()
       Launcher.runtime?.shutdown()
       if Launcher.runtime?.quitMode == nil { Launcher.runtime = nil }
     }

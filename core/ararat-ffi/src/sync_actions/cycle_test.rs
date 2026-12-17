@@ -1094,12 +1094,14 @@ fn lease_blocks_writes_but_not_receive() {
     ws.rename_space("w".into(), "home".into(), "Local".into()).unwrap();
     ws.store.flush().unwrap();
     let blocked = cycle(true).unwrap();
+    assert!(blocked.waiting_for_lease && blocked.heads_changed);
     assert!(matches!(blocked.wait, Some(1..=1800)));
     assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
     let received = cycle(false).unwrap();
+    assert!(!received.heads_changed);
     assert_eq!(received.wait, None);
     let before = mac.log.lock().unwrap().len();
-    assert!(cycle(true).unwrap().wait.is_some());
+    assert!(cycle(true).unwrap().waiting_for_lease);
     assert_eq!(mac.log.lock().unwrap().len() - before, 4);
     peer.client().release_initial(lease.id, 0).unwrap();
     assert_eq!(cycle(true).unwrap().wait, None);
@@ -1110,11 +1112,12 @@ fn lease_blocks_writes_but_not_receive() {
         peer.post(8).unwrap();
     }
     advance(61_000);
-    cycle(false).unwrap();
+    assert!(cycle(false).unwrap().heads_changed);
     let lease = peer.client().acquire_initial(peer.epoch.roster_tip(), 0).unwrap();
     ws.rename_space("w".into(), "home".into(), "Second".into()).unwrap();
     ws.store.flush().unwrap();
     let checkpoint = cycle(true).unwrap();
+    assert!(checkpoint.waiting_for_lease);
     assert!(matches!(checkpoint.wait, Some(1..=1800)));
     peer.client().release_initial(lease.id, 0).unwrap();
     assert_eq!(cycle(true).unwrap().wait, None);
@@ -1145,7 +1148,7 @@ fn title_changes_on_every_request_allow_receive() {
     }));
     assert!(matches!(cycle(), Err(CoreError::Store { message }) if message == "Local edits changed during sync. Try again."));
     advance(1000);
-    cycle().unwrap();
+    assert!(cycle().unwrap().heads_changed);
     mac.hook.lock().unwrap().take();
     assert_eq!(ws.store.sync_state().unwrap().heads(), peer.state.heads());
     assert!(ws.sync_pending().unwrap().visits_only);

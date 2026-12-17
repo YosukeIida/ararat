@@ -166,3 +166,18 @@ import Testing
     #expect(expired)
     #expect(status.dailyLimitMessage == nil)
 }
+
+@Test func retryLeasePreservesRateLimit() {
+    let start = ContinuousClock.now
+    var status = WorkspaceSyncStatus()
+    status.active = true
+    status.waitingForLease = true
+    #expect(status.canRetry)
+    var pace = SyncPace(now: start)
+    pace.writesAfter = start + .seconds(1800)
+    pace.retryAfter = start + .seconds(60)
+    pace.retryLease(at: start + .seconds(1))
+    #expect(!pace.send(.edit, at: start + .seconds(59)))
+    #expect(pace.send(.edit, at: start + .seconds(60)))
+    #expect(pace.send(.visits, at: start + .seconds(60)))
+}

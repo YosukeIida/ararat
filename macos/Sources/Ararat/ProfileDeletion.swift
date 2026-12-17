@@ -96,7 +96,7 @@ final class ProfileDeletion: ObservableObject {
     }
 
     func reconcileAtStartup(reportRegistryError: (Error) -> Void) {
-        defer { session.workspaceSync?.start() }
+        defer { session.workspaceSync?.startForApplication() }
         let directories = engine.regularDirectories()
         if !directories.isEmpty {
             do {

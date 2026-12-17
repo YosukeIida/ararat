@@ -11,7 +11,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
 };
 
-pub(in crate::sync_actions) fn paced_clock<'a>(
+pub(crate) fn paced_clock<'a>(
     platform: &'a Platform,
     client: &'a Client<'_>,
     renew_after: u64,

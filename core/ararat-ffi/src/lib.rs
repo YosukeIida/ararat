@@ -68,6 +68,7 @@ pub struct WorkspaceStore {
     sync_installs: AtomicU64,
     sync_attempts: AtomicU64,
     sync_closed_pages: Mutex<Vec<String>>,
+    receive: Mutex<sync_actions::Receive>,
 }
 
 #[derive(uniffi::Record)]
@@ -87,6 +88,7 @@ pub struct SyncHttpRequest {
 
 #[derive(uniffi::Record)]
 pub struct SyncHttpResponse {
+    pub retry_after: Option<u64>,
     pub status: u16,
     pub body: Vec<u8>,
 }
@@ -136,12 +138,26 @@ impl ararat_core::sync::pins::PinStorage for Platform {
     }
 }
 
-impl ararat_core::sync::transport::Transport for Platform {
-    fn execute(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<ararat_core::sync::transport::Response> {
-        let result = self.0.request(SyncHttpRequest {
+impl Platform {
+    fn send(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<SyncHttpResponse> {
+        let reply = self.0.request(SyncHttpRequest {
             method: request.method.as_str().into(), url: request.url,
             headers: request.headers.into_iter().collect(), body: request.body, response_limit: request.response_limit as u64,
-        }).map_err(|_| ararat_core::storage::StoreError("Relay request failed".into()))?;
+        }).map_err(|_| StoreError("Relay request failed".into()))?;
+        if reply.status >= 400 && reply.retry_after.is_none() && !reply.body.is_empty()
+            && std::str::from_utf8(&reply.body).is_ok() {
+            return Err(StoreError("Relay request failed".into()));
+        }
+        Ok(reply)
+    }
+}
+
+impl ararat_core::sync::transport::Transport for Platform {
+    fn execute(&self, request: ararat_core::sync::transport::Request) -> ararat_core::sync::Result<ararat_core::sync::transport::Response> {
+        let result = self.send(request)?;
+        if result.status >= 400 && result.status != 409 && let Some(delay) = result.retry_after {
+            return Err(StoreError(format!("Sync is busy. Retry in {delay} seconds.")));
+        }
         Ok(ararat_core::sync::transport::Response { status: result.status, body: result.body })
     }
 }
@@ -156,6 +172,159 @@ impl WorkspaceStore {
         self.store.write(ops);
         self.store.flush()?;
         Ok(snapshot(workspace.clone(), &window_id))
+    }
+
+    fn receive_cycle(&self, cycle: SyncCycle, platform: Arc<dyn SyncPlatform>, send: bool) -> Result<sync_actions::Received, CoreError> {
+        use ararat_core::sync::{
+            WriterState,
+            catchup::CatchUp,
+            clock::Sample,
+            crypto::{Epoch, digest, epoch_key, public_key},
+            pins::PinStorage,
+            roster::Roster,
+            transport::Client,
+        };
+        use zeroize::Zeroizing;
+        self.admit(true)?;
+        let group = sync_fixed(cycle.group)?;
+        let generation = sync_fixed(cycle.generation)?;
+        let signing = Zeroizing::new(sync_fixed(cycle.device_seed)?);
+        let device = digest(&public_key(&signing));
+        let reenrollment = cycle.reenrollment_approval.map(sync_fixed).transpose()?;
+        let supplied = Zeroizing::new(sync_fixed(cycle.epoch_secret)?);
+        let adapter = Platform(platform);
+        let client = Client::new(&adapter, &cycle.origin, group, generation, signing.clone())?;
+        let relay_millis = client.time()?.checked_mul(1000)
+            .ok_or_else(|| CoreError::Store { message: "Relay time overflow".into() })?;
+        let reading = adapter.clock().ok_or_else(|| CoreError::Store { message: "Continuous clock unavailable".into() })?;
+        let sample = Sample { reading, relay_millis };
+        let mut receive = self.receive.lock().unwrap();
+        let mut revisions = std::mem::take(&mut receive.revisions);
+        let network = sync_actions::CycleTransport {
+            adapter: &adapter, sample: sample.clone().into(), receive: &receive,
+            quota: Default::default(), delay: Default::default(), waiting_for_lease: Default::default(), failure: Default::default(),
+        };
+        let relay_seconds = || network.seconds(&client);
+        let relay_now = || network.now(&client);
+        let client = Client::new(&network, &cycle.origin, group, generation, signing.clone())?.with_relay_clock(&relay_seconds);
+        let pins = self.store.independent_pins()?.ok_or_else(|| CoreError::Store { message: "Independent sync pins are unavailable".into() })?;
+        if reenrollment.is_none() && pins.device != device {
+            return Err(CoreError::Store { message: "Signing key does not match the anchored writer".into() });
+        }
+        if revisions.last().is_none_or(|raw| digest(raw) != pins.roster_hash) {
+            revisions.clear();
+        }
+        let bootstrap = client.bootstrap_after(relay_millis / 1000, &sync_fixed(cycle.operator)?, revisions)?;
+        let roster = Arc::new(Roster::verify(&bootstrap.revisions, group, generation, sync_fixed(cycle.genesis_key)?)?);
+        if reenrollment.is_none()
+            && self.store.fence_removed_sync(&roster, bootstrap.tip, bootstrap.epoch)? {
+            return Err(CoreError::Store { message: "Signed roster no longer admits this device".into() });
+        }
+        let (epoch, secret, recovered) = match Epoch::from_roster(roster.clone(), bootstrap.epoch, &supplied) {
+            Ok(epoch) => (epoch, supplied.clone(), None),
+            Err(error) => {
+                let (Some(seal), Some(handoff)) = (cycle.sealing_secret, bootstrap.handoff) else { return Err(error.into()); };
+                let seal = Zeroizing::new(sync_fixed(seal)?);
+                let keys = roster.open_handoff(bootstrap.epoch, &device, &seal, &handoff)?;
+                let current = Zeroizing::new(keys[1]);
+                (Epoch::from_roster(roster.clone(), bootstrap.epoch, &current)?, current, Some(Zeroizing::new(keys[0])))
+            }
+        };
+        if epoch.roster_tip() != bootstrap.tip {
+            return Err(CoreError::Store { message: "Bootstrap epoch does not match the signed roster tip.".into() });
+        }
+        let epoch = Arc::new(epoch);
+        let prior = cycle.prior_secret.map(sync_fixed).transpose()?.map(Zeroizing::new);
+        let previous = if let Some(key) = prior {
+            Some(Epoch::from_roster(roster, pins.epoch, &key)?)
+        } else {
+            recovered.is_some().then(|| Epoch::from_roster(roster, pins.epoch, &supplied).ok()).flatten()
+        };
+        let read_seed = epoch_key(&secret, group, epoch.epoch(), "relay");
+        if reenrollment.is_none() {
+            self.store.sync_record_sample(sample.clone())?;
+        }
+        let pins = self.store.independent_pins()?.ok_or_else(|| CoreError::Store { message: "Independent sync pins are unavailable".into() })?;
+        let state = self.store.writer_state()?;
+        let pending = matches!(state, Some(WriterState::Sealed | WriterState::Uncertain | WriterState::Accepted));
+        let catchup = CatchUp { epoch: &epoch, previous: previous.as_ref(), read_seed: &read_seed, relay_millis: relay_now()?,
+            recovery_approval: cycle.recovery_approval.map(sync_fixed).transpose()?,
+        };
+        let previous_heads = pins.heads.clone();
+        let staged = catchup.receive(&client, pins, pending, reenrollment.is_none().then_some(&self.store));
+        let staged = match staged {
+            Ok(staged) => staged,
+            Err(error) => {
+                if reenrollment.is_none() && network.failure.borrow().is_none() {
+                    self.store.pause_sync(error.0.clone())?;
+                }
+                return Err(error.into());
+            }
+        };
+        let mut staged = if send { self.store.maintain_checkpoint(&catchup, &client, staged, None)? } else { staged };
+        let heads_changed = staged.state().heads() != previous_heads;
+        let acknowledgments = std::mem::take(&mut staged.acknowledgments);
+        let mut notice = staged.notice.take();
+        let needs_author = staged.needs_active_author();
+        let staged = self.store.prepare_sync_profiles(staged, reenrollment.is_some(), |count, registered, existing| {
+            adapter.0.allocate_profiles(count, registered, existing).map_err(|error| {
+                let reason = match error {
+                    CoreError::Store { message } => message,
+                    other => other.to_string(),
+                };
+                if count == 0 { return StoreError(reason); }
+                let noun = if count == 1 { "profile" } else { "profiles" };
+                StoreError(format!("Could not set up {count} synced {noun}. {reason}"))
+            })
+        })?;
+        let relay_millis = relay_now()?;
+        let sealed = {
+            let mut workspace = self.workspace.lock().unwrap();
+            let current = if let Some(approval) = reenrollment {
+                let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
+                self.store.sync_record_sample(sample.clone())?;
+                current
+            } else {
+                self.store.install_sync(epoch.clone(), staged, relay_millis)?
+            };
+            if *workspace != current { self.install_received(&mut workspace, current); }
+            if let Some(current) = self.store.sync_advance_clear()? && *workspace != current {
+                self.install_received(&mut workspace, current);
+            }
+            if send && network.delay.get().is_none() && network.quota.get().is_none() && network.failure.borrow().is_none()
+                && self.store.writer_state()? != Some(WriterState::Accepted) {
+                self.store.seal_sync(epoch.clone(), signing, relay_millis)?
+            } else { None }
+        };
+        if let Some(sealed) = sealed {
+            self.sync_attempts.fetch_add(1, Ordering::Release);
+            if needs_author {
+                notice = Some("Sending is waiting for a checkpoint signed by an active device.".into());
+            } else {
+                self.store.sync_mark_sent(sealed.header.name)?;
+                match client.append(&sealed, relay_millis / 1000) {
+                    Ok(()) => self.store.sync_mark_acknowledged(sealed.header.name)?,
+                    Err(e) if e.0.starts_with("Sending is waiting") || e.0.starts_with("Waiting for the exclusive sync lease.") => notice = Some(e.0),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        let mut wait = network.delay.get();
+        let mut daily_limit = None;
+        if let Some(charge) = network.quota.get() {
+            let now = relay_now()? / 1000;
+            if let Ok(Some(limit)) = client.daily_reset(epoch.epoch(), now, &read_seed, charge) {
+                wait = Some(limit.reset.map_or(300, |at| at - now));
+                daily_limit = Some(sync_actions::SyncDailyLimit { reset: limit.reset });
+            }
+        }
+        if let Some(reason) = network.failure.take() {
+            return Err(StoreError(reason).into());
+        }
+        let waiting_for_lease = network.waiting_for_lease.get();
+        receive.revisions = bootstrap.revisions;
+        Ok(sync_actions::Received { epoch, content: secret, recovery: recovered, acknowledgments, notice, wait, daily_limit,
+            waiting_for_lease, heads_changed })
     }
 
     fn discard_sync_pages(&self, changed: std::collections::HashSet<Id>) {
@@ -205,24 +374,24 @@ impl WorkspaceStore {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open(Path::new(&path))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_browser(path: String, enable_initial_shortcut: bool) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_browser(Path::new(&path), enable_initial_shortcut)?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_pinned_browser(path: String, enable_initial_shortcut: bool, platform: Arc<dyn SyncPlatform>) -> Result<Arc<Self>, CoreError> {
         let (store, workspace) = Store::open_pinned(Path::new(&path), Some(enable_initial_shortcut), Arc::new(Platform(platform)))?;
-        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), sync_closed_pages: Default::default() }))
+        Ok(Arc::new(Self { store, workspace: Mutex::new(workspace), live: Mutex::new(ararat_core::live::Live::new()), private: false, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_closed_pages: Default::default() }))
     }
 
     #[uniffi::constructor]
     pub fn open_private(profile: Profile) -> Arc<Self> {
-        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), sync_closed_pages: Default::default() })
+        Arc::new(Self { store: Store::private(), workspace: Mutex::new(Workspace::private(profile.into())), live: Mutex::new(ararat_core::live::Live::new()), private: true, sync_installs: AtomicU64::new(0), sync_attempts: AtomicU64::new(0), receive: Default::default(), sync_closed_pages: Default::default() })
     }
 
     pub fn key_bindings(&self) -> Vec<KeyBinding> {
@@ -1299,7 +1468,7 @@ impl WorkspaceStore {
     pub fn sync_pending(&self) -> Result<SyncPending, CoreError> {
         let pending = self.store.sync_pending()?;
         Ok(SyncPending {
-            queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized,
+            visits_only: pending.visits_only, visits_first: pending.visits_first, queued: pending.queued, sealed: pending.sealed, oversized: pending.oversized,
             paused: pending.paused, blocked: pending.blocked, dependent: pending.dependent,
             examples: pending.examples, first: pending.first,
         })
@@ -1310,116 +1479,7 @@ impl WorkspaceStore {
     }
 
     pub fn run_sync_cycle(&self, window_id: String, cycle: SyncCycle, platform: Arc<dyn SyncPlatform>) -> Result<WorkspaceSnapshot, CoreError> {
-        use ararat_core::sync::{
-            WriterState,
-            catchup::CatchUp,
-            clock::Sample,
-            crypto::{Epoch, digest, epoch_key, public_key},
-            pins::PinStorage,
-            roster::Roster,
-            transport::Client,
-        };
-        use zeroize::Zeroizing;
-        self.admit(true)?;
-        let group = sync_fixed(cycle.group)?;
-        let generation = sync_fixed(cycle.generation)?;
-        let signing = Zeroizing::new(sync_fixed(cycle.device_seed)?);
-        let device = digest(&public_key(&signing));
-        let reenrollment = cycle.reenrollment_approval.map(sync_fixed).transpose()?;
-        let supplied = Zeroizing::new(sync_fixed(cycle.epoch_secret)?);
-        let adapter = Platform(platform);
-        let client = Client::new(&adapter, &cycle.origin, group, generation, signing.clone())?;
-        let relay_millis = client.time()?.checked_mul(1000)
-            .ok_or_else(|| CoreError::Store { message: "Relay time overflow".into() })?;
-        let reading = adapter.clock().ok_or_else(|| CoreError::Store { message: "Continuous clock unavailable".into() })?;
-        let sample = Sample { reading, relay_millis };
-        let relay_now = || adapter.clock().and_then(|now| sample.now(&now))
-            .ok_or_else(|| ararat_core::storage::StoreError("Relay clock sample expired".into()));
-        let relay_seconds = || relay_now().map(|millis| millis / 1000);
-        let client = client.with_relay_clock(&relay_seconds);
-        let pins = self.store.independent_pins()?.ok_or_else(|| CoreError::Store { message: "Independent sync pins are unavailable".into() })?;
-        if reenrollment.is_none() && pins.device != device {
-            return Err(CoreError::Store { message: "Signing key does not match the anchored writer".into() });
-        }
-        let bootstrap = client.bootstrap(relay_millis / 1000, &sync_fixed(cycle.operator)?)?;
-        let roster = Arc::new(Roster::verify(&bootstrap.revisions, group, generation, sync_fixed(cycle.genesis_key)?)?);
-        if reenrollment.is_none()
-            && self.store.fence_removed_sync(&roster, bootstrap.tip, bootstrap.epoch)? {
-            return Err(CoreError::Store { message: "Signed roster no longer admits this device".into() });
-        }
-        let (epoch, secret, recovered) = match Epoch::from_roster(roster.clone(), bootstrap.epoch, &supplied) {
-            Ok(epoch) => (epoch, supplied.clone(), false),
-            Err(error) => {
-                let (Some(seal), Some(handoff)) = (cycle.sealing_secret, bootstrap.handoff) else { return Err(error.into()); };
-                let seal = Zeroizing::new(sync_fixed(seal)?);
-                let keys = roster.open_handoff(bootstrap.epoch, &device, &seal, &handoff)?;
-                let current = Zeroizing::new(keys[1]);
-                (Epoch::from_roster(roster.clone(), bootstrap.epoch, &current)?, current, true)
-            }
-        };
-        if epoch.roster_tip() != bootstrap.tip {
-            return Err(CoreError::Store { message: "Bootstrap epoch does not match the signed roster tip.".into() });
-        }
-        let epoch = Arc::new(epoch);
-        let prior = cycle.prior_secret.map(sync_fixed).transpose()?.map(Zeroizing::new);
-        let previous = if let Some(key) = prior {
-            Some(Epoch::from_roster(roster, pins.epoch, &key)?)
-        } else {
-            recovered.then(|| Epoch::from_roster(roster, pins.epoch, &supplied).ok()).flatten()
-        };
-        let read_seed = epoch_key(&secret, group, epoch.epoch(), "relay");
-        if reenrollment.is_none() {
-            self.store.sync_record_sample(sample.clone())?;
-        }
-        let pins = self.store.independent_pins()?.ok_or_else(|| CoreError::Store { message: "Independent sync pins are unavailable".into() })?;
-        let state = self.store.writer_state()?;
-        let pending = matches!(state, Some(WriterState::Sealed | WriterState::Uncertain | WriterState::Accepted));
-        let staged = CatchUp { epoch: &epoch, previous: previous.as_ref(), read_seed: &read_seed, relay_millis: relay_now()?,
-            recovery_approval: cycle.recovery_approval.map(sync_fixed).transpose()?,
-        }.fetch(&client, pins, pending);
-        let staged = match staged {
-            Ok(staged) => staged,
-            Err(error) => {
-                if reenrollment.is_none() {
-                    self.store.pause_sync(error.0.clone())?;
-                }
-                return Err(error.into());
-            }
-        };
-        let staged = self.store.prepare_sync_profiles(staged, reenrollment.is_some(), |count, registered, existing| {
-            adapter.0.allocate_profiles(count, registered, existing).map_err(|error| {
-                let reason = match error {
-                    CoreError::Store { message } => message,
-                    other => other.to_string(),
-                };
-                if count == 0 { return StoreError(reason); }
-                let noun = if count == 1 { "profile" } else { "profiles" };
-                StoreError(format!("Could not set up {count} synced {noun}. {reason}"))
-            })
-        })?;
-        let relay_millis = relay_now()?;
-        let sealed = {
-            let mut workspace = self.workspace.lock().unwrap();
-            let current = if let Some(approval) = reenrollment {
-                let current = self.store.install_reenrollment(epoch.clone(), staged, device, approval)?;
-                self.store.sync_record_sample(sample.clone())?;
-                current
-            } else {
-                self.store.install_sync(epoch.clone(), staged, relay_millis)?
-            };
-            if *workspace != current { self.install_received(&mut workspace, current); }
-            if let Some(current) = self.store.sync_advance_clear()? && *workspace != current {
-                self.install_received(&mut workspace, current);
-            }
-            self.sync_attempts.fetch_add(1, Ordering::Release);
-            if self.store.writer_state()? == Some(WriterState::Accepted) { None }
-                else { self.store.seal_sync(epoch, signing, relay_millis)? }
-        };
-        if let Some(sealed) = sealed {
-            self.store.sync_mark_sent(sealed.header.name)?;
-            client.append(&sealed, relay_millis / 1000)?;
-            self.store.sync_mark_acknowledged(sealed.header.name)?;
-        }
+        self.receive_cycle(cycle, platform, true)?;
         Ok(self.snapshot(window_id))
     }
 
@@ -2083,6 +2143,8 @@ pub struct SpaceSnapshot {
 
 #[derive(uniffi::Record)]
 pub struct SyncPending {
+    pub visits_only: bool,
+    pub visits_first: bool,
     pub queued: u64,
     pub sealed: u64,
     pub oversized: u64,

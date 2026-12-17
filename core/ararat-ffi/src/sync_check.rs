@@ -134,7 +134,7 @@ mod tests {
             let network = CycleTransport {
                 adapter: &Platform(slot),
                 sample: Sample { reading: Reading { boot: "test".into(), monotonic_millis: 0 }, relay_millis: 0 }.into(),
-                receive: &Receive::default(), delay: Default::default(), quota: Default::default(), failure: Default::default(),
+                receive: &Receive::default(), delay: Default::default(), waiting_for_lease: Default::default(), quota: Default::default(), failure: Default::default(),
             };
             network.execute(Request {
                 method: Method::Put, url: "https://relay.test/blobs/a".into(),

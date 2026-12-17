@@ -22,6 +22,7 @@ use super::{
 };
 
 mod batches;
+mod checkpoint;
 mod initial_publish;
 mod rebase;
 pub use initial_publish::{InitialRole, Publication, PublicationStep};
@@ -52,6 +53,35 @@ CREATE TABLE IF NOT EXISTS sync_log (
 CREATE TABLE IF NOT EXISTS sync_anchor (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
     pins BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_download (
+    scope BLOB NOT NULL,
+    path TEXT PRIMARY KEY,
+    body BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sync_retired_checkpoint (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    hash BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_checkpoint_release (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    lease BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_checkpoint_retry (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    checkpoint BLOB NOT NULL,
+    retry_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_checkpoint_upload (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    target BLOB NOT NULL,
+    manifest BLOB NOT NULL,
+    chunks BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_checkpoint_progress (
+    only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+    stage BLOB NOT NULL,
+    uploaded INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sync_checkpoint (
     only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
@@ -177,6 +207,8 @@ pub enum WriterState {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Pending {
+    pub visits_only: bool,
+    pub visits_first: bool,
     pub queued: u64,
     pub sealed: u64,
     pub oversized: u64,
@@ -197,6 +229,10 @@ fn coordinate(dot: Dot) -> Vec<u8> {
 }
 
 fn load_state(db: &Connection) -> Result<State> {
+    read_state(db, None)
+}
+
+fn read_state(db: &Connection, mut bodies: Option<&mut BTreeMap<Dot, Vec<u8>>>) -> Result<State> {
     let mut state = State::default();
     let checkpoint: Option<Vec<u8>> = db
         .query_row("SELECT checkpoint FROM sync_checkpoint", [], |r| r.get(0))
@@ -206,7 +242,7 @@ fn load_state(db: &Connection) -> Result<State> {
         state.set_checkpoint(epoch, hash, clock, heads);
     }
     let mut scan =
-        db.prepare_cached("SELECT coordinate, digest, payload FROM sync_log ORDER BY coordinate")?;
+        db.prepare_cached("SELECT coordinate, digest, payload, raw FROM sync_log ORDER BY coordinate")?;
     let mut rows = scan.query([])?;
     while let Some(row) = rows.next()? {
         let (key, digest, payload): (Vec<u8>, Vec<u8>, Vec<u8>) =
@@ -226,6 +262,12 @@ fn load_state(db: &Connection) -> Result<State> {
                 .map_err(|_| invalid("Invalid stored sync digest"))?,
         };
         let log = Log::parse(&wire::decode(&payload, wire::LOG_LIMIT - 4)?)?;
+        if let Some(bodies) = &mut bodies {
+            let raw: Vec<u8> = row.get(3)?;
+            if !raw.is_empty() {
+                bodies.insert(dot, raw);
+            }
+        }
         state.load_batch(Batch { head, log });
     }
     Ok(state)
@@ -263,6 +305,19 @@ fn scan_pending(
         }
     }
     Ok(keys)
+}
+
+const LOCAL_EDIT: &str = "Local edits changed during sync. Try again.";
+
+fn check_read_pins(current: &Pins, expected: &Pins, reason: &str) -> Result<()> {
+    if current == expected {
+        return Ok(());
+    }
+    if current.generation > expected.generation &&
+        current == &(Pins { generation: current.generation, ..expected.clone() }) {
+        return Err(invalid(LOCAL_EDIT));
+    }
+    Err(invalid(reason))
 }
 
 fn sample(db: &Connection) -> Result<Option<Sample>> {
@@ -546,6 +601,9 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
     let state = load_state(tx)?;
     let (edits, corrections) = capture_edits(tx, ops, Some(platform), &before, &mut after, &state)?;
     storage::write_ops(tx, &corrections, false)?;
+    if !edits.is_empty() && visits(&edits) && join_visits(tx, &edits)? {
+        return Ok(true);
+    }
     enqueue(tx, &edits)
 }
 
@@ -699,6 +757,63 @@ fn capture_edits(
         edits.push(edit);
     }
     Ok((edits, corrections))
+}
+
+fn visits(edits: &[Edit]) -> bool {
+    edits.iter().all(|edit| match edit.key.kind.as_str() {
+        "last_selected" => edit.after.is_some(),
+        "item" => edit.fields == ["kind"] && edit.after.as_deref().is_some_and(|raw| {
+            matches!(records::parse(&edit.key, raw), Ok(Some(Body::Item(item)))
+                if matches!(item.kind, records::ItemBodyKind::Tab { .. }))
+        }),
+        _ => false,
+    })
+}
+
+pub(crate) fn separate_visits(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO sync_visit_boundary SELECT 1, ordinal FROM sync_outbox ORDER BY ordinal DESC LIMIT 1",
+        [],
+    )?;
+    Ok(())
+}
+
+fn separate_visits_after_move(tx: &Transaction<'_>, before: &Workspace, after: &Workspace) -> Result<()> {
+    if before.items.iter().any(|(id, old)| after.items.get(id).is_some_and(|new| {
+        old.membership.parent != new.membership.parent || old.membership.order != new.membership.order
+    })) {
+        separate_visits(tx)?;
+    }
+    Ok(())
+}
+
+fn join_visits(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
+    if let Some((ordinal, raw)) = tx.query_row(
+            "SELECT ordinal, intent FROM sync_outbox WHERE status = 'queued' AND blob IS NULL
+             AND ordinal > COALESCE((SELECT ordinal FROM sync_visit_boundary), 0)
+             AND ordinal = (SELECT MAX(ordinal) FROM sync_outbox)", [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        ).optional()?
+    {
+        let mut batch: Vec<Edit> = serde_json::from_slice(&raw)?;
+        if visits(&batch) {
+            for edit in edits {
+                if let Some(old) = batch.iter_mut().find(|old| old.key == edit.key) {
+                    old.after = edit.after.clone();
+                    old.stamp = edit.stamp.clone();
+                } else {
+                    batch.push(edit.clone());
+                }
+            }
+            let combined = serde_json::to_vec(&batch)?;
+            if combined.len() <= wire::LOG_LIMIT {
+                tx.execute("UPDATE sync_outbox SET intent = ?1 WHERE ordinal = ?2",
+                    params![combined, ordinal])?;
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn enqueue(tx: &Transaction<'_>, edits: &[Edit]) -> Result<bool> {
@@ -993,6 +1108,19 @@ impl Store {
                  WHERE status IN ('blocked', 'large', 'dependent')
                  ORDER BY status = 'dependent', ordinal",
             )?;
+            let mut scan = tx.prepare_cached("SELECT intent FROM sync_outbox WHERE status = 'queued' ORDER BY ordinal")?;
+            let mut rows = scan.query([])?;
+            let mut visits_only = pending.queued > 0;
+            let mut visits_first = false;
+            while let Some(row) = rows.next()? {
+                if !visits(&serde_json::from_slice::<Vec<Edit>>(&row.get::<_, Vec<u8>>(0)?)?) {
+                    visits_only = false;
+                    break;
+                }
+                visits_first = true;
+            }
+            pending.visits_only = visits_only;
+            pending.visits_first = visits_first;
             let mut rows = query.query([])?;
             let mut examples = Vec::new();
             while let Some(row) = rows.next()? {
@@ -1033,6 +1161,56 @@ impl Store {
             }
             Ok(pending)
         })
+    }
+
+    pub(super) fn cached_read(&self, scope: Digest, path: String) -> Result<Option<Vec<u8>>> {
+        self.sync_transaction(move |tx| {
+            Ok(tx.query_row("SELECT body FROM sync_download WHERE scope = ?1 AND path = ?2",
+                params![scope.as_slice(), path], |row| row.get(0)).optional()?)
+        })
+    }
+
+    pub(super) fn save_read(&self, scope: Digest, path: String, body: Vec<u8>) -> Result<()> {
+        self.sync_transaction(move |tx| {
+            tx.execute("INSERT OR REPLACE INTO sync_download VALUES (?1, ?2, ?3)",
+                params![scope.as_slice(), path, body])?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn clear_reads(&self, keep: Option<Digest>) -> Result<()> {
+        self.sync_transaction(move |tx| {
+            tx.execute("DELETE FROM sync_download WHERE scope IS NOT ?1", [keep.as_ref().map(|v| v.as_slice())])?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn verified_tail(&self, epoch: &Epoch, pins: &mut Pins, checkpoint: Digest)
+        -> Result<Option<(State, BTreeMap<Dot, Vec<u8>>, bool)>> {
+        if pins.epoch != epoch.epoch() {
+            return Ok(None);
+        }
+        let scope = Scope::new(epoch, pins.device);
+        let mut expected = pins.clone();
+        let platform = self.pins.clone();
+        let (generation, tail) = self.sync_transaction(move |tx| {
+            let current = Pins::check(tx, platform.as_deref())?;
+            if is_fenced(tx)?
+                || Scope::read(tx)?.as_ref() != Some(&scope) {
+                return Err(invalid("Verified state does not match independent pins"));
+            }
+            expected.generation = expected.generation.max(current.generation);
+            check_read_pins(&current, &expected, "Verified state does not match independent pins")?;
+            let mut raw = BTreeMap::new();
+            let state = read_state(tx, Some(&mut raw))?;
+            let retired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_retired_checkpoint WHERE hash = ?1)",
+                [checkpoint.as_slice()], |row| row.get(0))?;
+            let tail = ((state.checkpoint == Some(checkpoint) || retired) && state.heads() == current.heads)
+                .then_some((state, raw, retired));
+            Ok((current.generation, tail))
+        })?;
+        pins.generation = generation;
+        Ok(tail)
     }
 
     pub fn sync_state(&self) -> Result<State> {
@@ -1089,7 +1267,7 @@ impl Store {
     }
 
     pub fn pause_sync(&self, reason: String) -> Result<()> {
-        if reason == "Relay request failed" || reason.starts_with("Relay returned HTTP ")
+        if reason == LOCAL_EDIT || reason == "Relay request failed" || reason.starts_with("Relay returned HTTP ")
             || reason == super::transport::SNAPSHOT_CLEANUP
         {
             return Ok(());
@@ -1264,11 +1442,12 @@ impl Store {
         self.sync_transaction(move |tx| {
             let previous = Scope::read(tx)?.ok_or_else(|| invalid("Sync is disabled"))?;
             let mut pins = Pins::check(tx, Some(platform.as_ref()))?;
-            if is_fenced(tx)? || pins != staged.pins || staged.roster != epoch.roster_tip() ||
+            if is_fenced(tx)? || staged.roster != epoch.roster_tip() ||
                 previous.device != pins.device || previous.group != epoch.group() ||
                 previous.genesis != epoch.genesis_hash() || previous.generation != epoch.generation() {
                 return Err(invalid("Frozen target no longer matches the durable writer"));
             }
+            check_read_pins(&pins, &staged.pins, "Frozen target no longer matches the durable writer")?;
             if epoch.latest_key(&previous.device).is_err() {
                 fence(tx, pins, platform.as_ref(), "Signed roster no longer admits this device")?;
                 return Ok(Err(invalid("Signed roster no longer admits this device")));
@@ -1337,6 +1516,7 @@ impl Store {
             } else {
                 restore_selected(tx, &local, state, platform.as_ref(), relay_millis)?
             };
+            separate_visits_after_move(tx, &local, &workspace)?;
             pins.epoch = epoch.epoch();
             pins.base = epoch.base();
             pins.roster_hash = epoch.roster_tip();
@@ -1592,6 +1772,7 @@ impl Store {
             storage::write_ops(tx, &state.materialization(&local, &local, &pending_keys(tx)?, Some(scope.device))?, false)?;
             repair_local(tx, &state)?;
             let workspace = storage::load(tx)?;
+            separate_visits_after_move(tx, &local, &workspace)?;
             record_journal_position(tx)?;
             pins.heads = state.heads();
             pins.roster_revision = epoch.revision();
@@ -1916,7 +2097,12 @@ fn restore_selected(
 }
 
 fn install_cut(tx: &Transaction<'_>, staged: &Staged, epoch: &Epoch, device: Device) -> Result<()> {
+    tx.execute("DELETE FROM sync_download", [])?;
     record_journal_position(tx)?;
+    tx.execute("DELETE FROM sync_retired_checkpoint", [])?;
+    if staged.needs_active_author() {
+        tx.execute("INSERT INTO sync_retired_checkpoint VALUES (1, ?1)", [staged.advertised.as_slice()])?;
+    }
     tx.execute("DELETE FROM sync_log", [])?;
     let mut insert = tx.prepare_cached("INSERT INTO sync_log VALUES (?1, ?2, ?3, ?4)")?;
     for (dot, batch) in &staged.state.batches {

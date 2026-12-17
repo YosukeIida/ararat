@@ -22,8 +22,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 // Why not one column per field: kinds written by a newer version must survive an older one
 // untouched (architecture 8.3), and an opaque body table keeps rows it cannot read.
 // shortcut: apart from profile deletion, keep journal history until the sync client can acknowledge uploads (phase 8).
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sync_visit_boundary (id INTEGER PRIMARY KEY CHECK(id = 1), ordinal INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS profile_deletion_revision (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS records (
     kind TEXT NOT NULL,
@@ -316,7 +317,9 @@ fn repair_at_launch(conn: &mut Connection) -> Result<(Workspace, i64), StoreErro
 }
 
 fn write_repair(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
-    write_ops(tx, &crate::sync::store::stored_repair(tx, &load(tx)?)?, false)
+    let repair = crate::sync::store::stored_repair(tx, &load(tx)?)?;
+    if !repair.is_empty() { crate::sync::store::separate_visits(tx)?; }
+    write_ops(tx, &repair, false)
 }
 
 // The deadline counts from the first unflushed op and later writes do not move it, so steady

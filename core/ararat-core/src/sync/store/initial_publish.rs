@@ -92,7 +92,7 @@ fn read_backup(path: &std::path::Path) -> Result<Workspace> {
 }
 
 fn follows_lease(lease: &Lease, staged: &Staged) -> bool {
-    lease.checkpoint == staged.checkpoint && lease.heads == staged.state.heads()
+    lease.checkpoint == staged.checkpoint && staged.matches_lease(lease)
 }
 
 fn check_initial_stage(epoch: &Epoch, staged: &Staged, device: Device) -> Result<()> {
@@ -155,6 +155,24 @@ impl Store {
         };
         staged.confirmed_recovery = false;
         Ok(staged)
+    }
+
+    pub(super) fn sync_initial_needs_cut(&self, lease: Group, staged: &Staged) -> Result<bool> {
+        let prior = self.sync_transaction(move |tx| {
+            let Some(mut progress) = Publish::read(tx)? else { return Ok(None); };
+            if progress.lease != lease {
+                progress.lease = lease;
+                progress.save(tx)?;
+            }
+            Ok(progress.sealed.filter(|_| progress.guard.is_some_and(|id| id != lease)))
+        })?;
+        let Some(raw) = prior else { return Ok(false); };
+        let attempt = Sealed::stored(raw)?;
+        let Coordinate::Log(seq) = attempt.header.coordinate else {
+            return Err(invalid("Invalid initial publication coordinate"));
+        };
+        Ok(attempt.header.checkpoint == Some(staged.checkpoint)
+            && staged.state.head(&attempt.header.device).is_none_or(|head| head.dot.seq < seq))
     }
 
     pub fn sync_initial_lease(&self) -> Result<Option<Group>> {
@@ -278,8 +296,8 @@ impl Store {
                     return Err(invalid("Restored writer or independent anchor changed"));
                 }
                 tx.execute_batch(
-                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox; DELETE FROM sync_log;
-                     DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
+                    "DELETE FROM sync_configuration; DELETE FROM sync_outbox; DELETE FROM sync_log; DELETE FROM sync_retired_checkpoint; DELETE FROM sync_download;
+                     DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload; DELETE FROM sync_checkpoint; DELETE FROM sync_fence; DELETE FROM sync_time;
                      DELETE FROM sync_clear; DELETE FROM sync_clear_cursor; DELETE FROM sync_selected;
                      DELETE FROM sync_local_key;",
                 )?;
@@ -538,7 +556,7 @@ impl Store {
                 .as_deref()
                 .ok_or_else(|| invalid("Independent sync pins are required"))?;
             let pins = Pins::check(tx, Some(platform))?;
-            tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit;")?;
+            tx.execute_batch("DELETE FROM sync_initial_publish; DELETE FROM sync_initial_edit; DELETE FROM sync_download; DELETE FROM sync_checkpoint_release; DELETE FROM sync_checkpoint_retry; DELETE FROM sync_checkpoint_progress; DELETE FROM sync_checkpoint_upload;")?;
             progress.discard_review()?;
             pins.write(tx, platform)
         })
