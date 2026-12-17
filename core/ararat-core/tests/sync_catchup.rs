@@ -408,6 +408,34 @@ fn verified_prefix_lifts_only_the_confirmed_historical_clock_bound() {
     assert_eq!(prefix.state.high_water().millis, NOW + 300_001);
 }
 
+fn prepare(store: &ararat_core::storage::Store, staged: Staged, replacing: bool) -> Staged {
+    store
+        .prepare_sync_profiles(staged, replacing, |count, _, _| {
+            Ok((0..count)
+                .map(|_| {
+                    let mut id = [0; 16];
+                    getrandom::fill(&mut id).unwrap();
+                    format!("Sync-{}", hex(&id))
+                })
+                .collect())
+        })
+        .unwrap()
+}
+
+fn added_profile() -> Operation {
+    Operation {
+        key: Key::v1("profile_name", &hex(&[77; 16])),
+        verb: Verb::Create,
+        body: Some(
+            serde_json::to_vec(&ararat_core::model::ProfileName {
+                name: "Shared".into(),
+                user_renamed: true,
+            })
+            .unwrap(),
+        ),
+    }
+}
+
 #[test]
 fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_copy() {
     use ararat_core::sync::roster::RecoveryApproval;
@@ -446,7 +474,7 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
         .unwrap()
         .query_row("SELECT intent FROM sync_outbox", [], |row| row.get(0))
         .unwrap();
-    let future = seal(&cut, &epoch, &B, Vec::new(), NOW + 300_001);
+    let future = seal(&cut, &epoch, &B, vec![added_profile()], NOW + 300_001);
     apply(&mut cut, &epoch, &future, NOW + 300_001);
     let candidate = [73; 32];
     let floor = Clock {
@@ -539,8 +567,19 @@ fn confirmed_recovery_uses_the_signed_floor_and_preserves_the_excluded_local_cop
             &secret,
         )
         .unwrap();
-    let installed = origin.install_sync(recovered.clone(), staged, NOW).unwrap();
+    let installed = origin
+        .install_sync(recovered.clone(), prepare(&origin, staged, false), NOW)
+        .unwrap();
+    assert_eq!(
+        installed.profile_display_name(
+            installed
+                .bound_directory(ararat_core::model::ProfileId([77; 16]))
+                .unwrap()
+        ),
+        "Shared"
+    );
     assert!(installed.spaces.is_empty());
+    assert_eq!(installed.profile_directories().len(), 1);
     assert_eq!(origin.sync_pending().unwrap().queued, 0);
     assert_eq!(origin.sync_pending().unwrap().sealed, 0);
     let backup: (Vec<u8>, Vec<u8>) = rusqlite::Connection::open(&path)
@@ -619,7 +658,10 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
                 .unwrap(),
         )
         .unwrap();
-    let relay = Relay::fixture(&next, &[end(&final_log)], &snapshot, &[&final_log]);
+    let remote = seal(&state, &epoch, &A, vec![added_profile()], NOW + 1);
+    let mut heads = [end(&remote), end(&final_log)];
+    heads.sort_by_key(|head| head.dot.device);
+    let relay = Relay::fixture(&next, &heads, &snapshot, &[&final_log, &remote]);
     let staged = || {
         relay
             .stage(&next, local.independent_pins().unwrap().unwrap(), false)
@@ -648,13 +690,21 @@ fn signed_replacement_caps_old_stream_and_traverses_the_retired_sponsor() {
     let installed = local
         .install_reenrollment(
             next.clone(),
-            staged(),
+            prepare(&local, staged(), true),
             device(&replacement),
             next.roster_tip(),
         )
         .unwrap();
     assert_eq!(installed.spaces.len(), 1);
     assert_eq!(installed.spaces[0].title, "Shared first");
+    assert_eq!(
+        installed.profile_display_name(
+            installed
+                .bound_directory(ararat_core::model::ProfileId([77; 16]))
+                .unwrap()
+        ),
+        "Shared"
+    );
     assert_eq!(
         local.independent_pins().unwrap().unwrap().device,
         device(&replacement)
@@ -1295,3 +1345,93 @@ mod unqueued;
 
 #[path = "sync_catchup/recovery.rs"]
 mod recovery;
+
+#[test]
+fn profile_added_after_pairing_appears_with_its_space_and_tabs() {
+    use ararat_core::model::{ArchiveAfter, Profile};
+
+    let (epoch, genesis, snapshot, _) = fixture();
+    let path = temporary("observer");
+    let (reader, _) = store(&path, &B, &epoch, &genesis, "Default");
+    let (writer, mut ws) = store(&temporary("author"), &A, &epoch, &genesis, "Default");
+    writer
+        .write_confirmed(ws.create_space("w", "Home", "home").unwrap())
+        .unwrap();
+    let first = seal_outbox(&writer, &epoch);
+    writer
+        .receive_sync(epoch.clone(), first.header.name, first.raw.clone(), NOW)
+        .unwrap();
+    let install = |reader: &ararat_core::storage::Store, logs: &[&Sealed]| {
+        let relay = Relay::fixture(&epoch, &[end(logs.last().unwrap())], &snapshot, logs);
+        let staged = relay
+            .stage(&epoch, reader.independent_pins().unwrap().unwrap(), false)
+            .unwrap();
+        reader
+            .install_sync(epoch.clone(), prepare(reader, staged, false), NOW)
+            .unwrap()
+    };
+    assert_eq!(install(&reader, &[&first]).spaces[0].id, "home");
+
+    let mut ops = ws
+        .register_profile_bindings(vec!["Profile 1".into()], false)
+        .unwrap();
+    let profile = ws.logical_profile_id("Profile 1").unwrap();
+    let space = ws
+        .create_space_in_profile_ops("Late", "late", "Profile 1")
+        .unwrap();
+    for op in &space {
+        ws.apply(op);
+    }
+    ops.extend(space);
+    ops.extend(ws.show_space("w", "late").unwrap());
+    let mut tabs = Vec::new();
+    for url in ["https://one.test", "https://two.test"] {
+        ops.extend(ws.create_tab("w", url).unwrap());
+        tabs.push(ws.selected("w").unwrap().to_owned());
+    }
+    ops.extend(ws.set_archive_after(Profile::from_directory("Profile 1"), ArchiveAfter::Days7));
+    writer.write_confirmed(ops).unwrap();
+    let second = seal_outbox(&writer, &epoch);
+    let logs = [&first, &second];
+    let received = install(&reader, &logs);
+    assert!(received.bound_directory(profile).is_some());
+    let state = reader.sync_state().unwrap();
+    assert_eq!(state.head(&device(&A)).unwrap(), end(&second));
+    let winners = state.winners();
+    assert!(winners.contains_key(&Key::v1("profile_name", &hex(&profile.0))));
+    assert!(winners.contains_key(&Key::v1("space", "late")));
+    for tab in &tabs {
+        assert!(winners.contains_key(&Key::v1("item", tab)));
+        assert_eq!(received.items[tab].profile_id, Some(profile));
+    }
+    drop(reader);
+    let (reader, _) = reopen(&path);
+    let records = install(&reader, &logs);
+    assert_eq!(reader.sync_pending().unwrap(), Default::default());
+    let mut view = records;
+    view.repair_tree();
+    view.collapse_splits();
+    let directory = view
+        .bound_directory(profile)
+        .expect("B must assign a local profile");
+    assert_ne!(directory, "Default");
+    assert_eq!(received.bound_directory(profile), Some(directory));
+    assert_eq!(view.profile_display_name(directory), "Profile 1");
+    assert_eq!(
+        view.spaces
+            .iter()
+            .find(|space| space.id == "late")
+            .unwrap()
+            .profile
+            .directory(),
+        directory
+    );
+    assert_eq!(
+        view.archive_after[&Profile::from_directory(directory)],
+        ArchiveAfter::Days7
+    );
+    for tab in tabs {
+        assert_eq!(view.space_of(&tab).unwrap().id, "late");
+        assert!(!view.is_archived(&tab));
+    }
+}

@@ -616,3 +616,33 @@ func closingDuringImportKeepsTheReportUntilDismissal() throws {
     window.performClose(nil)
     #expect(dismissed && setter.calls == 1)
 }
+
+@Test(arguments: [false, true]) @MainActor
+func syncImportNoticeAppearsOnlyWhileSyncIsOn(active: Bool) async throws {
+    let directory = try testTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("workspace.sqlite").path
+    try OnboardingFixtures.showcaseSidebar.write(to: directory.appendingPathComponent("StorableSidebar.json"),
+                                                atomically: true, encoding: .utf8)
+    let session = WorkspaceSession()
+    session.store = try active ? WorkspaceStore.openSyncPinsFixture(path: path, platform: MemorySlot(path))
+                               : WorkspaceStore.open(path: path)
+    let workspace = WorkspaceAdapter(windowID: "onboarding", session: session)
+    let model = OnboardingModel(storePath: path, workspace: workspace, arcDirectory: directory,
+                                detector: OnboardingFixtures.FixtureSourceDetector(), defaultBrowser: FakeSetter(),
+                                importBrowserData: { _, _, _ in [] }, workspaceChanged: { _ in })
+    await withCheckedContinuation { completion in
+        workspace.enqueue({}) { _ in completion.resume() }
+    }
+    let view = OnboardingContentView(model: model)
+    view.render()
+    let message = "Sync is on. Import your workspace on one Mac only. It appears on your other Macs."
+    let notices = view.subviews.compactMap { $0 as? NSTextField }.filter { $0.stringValue == message }
+    #expect(notices.count == (active ? 1 : 0))
+    if let notice = notices.first {
+        let workspace = try #require(view.markerFrame("onboarding-choice-Workspace"))
+        #expect(workspace.maxX <= notice.frame.minX && workspace.contains(NSPoint(x: workspace.midX, y: notice.frame.midY)))
+        #expect(notice.intrinsicContentSize.width <= notice.frame.width)
+    }
+    #expect(model.canImport && model.importChoices.contains(.workspace))
+}

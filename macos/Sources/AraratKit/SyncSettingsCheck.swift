@@ -9,10 +9,22 @@ public enum SyncSettingsCheck {
         private let transport: SyncPlatformAdapter
         private let lock = NSLock()
         private var pins: Data?
+        private(set) var allocationFailed = false
         private var loseChunkReceipt = false
         private var uncertainChunk: Data?
 
-        init(path: String) { transport = SyncPlatformAdapter(path: path) }
+        init(path: String) {
+            transport = SyncPlatformAdapter(path: path, userData: URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("User Data"))
+        }
+
+        func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
+            do {
+                return try transport.allocateProfiles(count: count, registered: registered, existing: existing)
+            } catch {
+                allocationFailed = true
+                throw error
+            }
+        }
 
         func clock() -> SyncClockReading? { transport.clock() }
         func request(request: SyncHttpRequest) throws -> SyncHttpResponse {
@@ -220,6 +232,10 @@ public enum SyncSettingsCheck {
 
         _ = try first.store.createSpace(windowId: "window", name: "Shared check", spaceId: "sync-check-shared")
         _ = try second.store.createSpace(windowId: "window", name: "Second check", spaceId: "sync-check-second")
+        let url = "https://second.test"
+        let tab = try second.store.createTab(windowId: "window", url: url)
+        guard let item = tab.selectedId else { throw CoreError.Store(message: "Missing local tab.") }
+        let page = try second.store.liveOpen(windowId: "window", item: item, url: url)
         let sponsor = try createGroup(profile: first)
         let deployment = sponsor.deployment()
         try install(group: sponsor, profile: first, creator: true)
@@ -272,6 +288,8 @@ public enum SyncSettingsCheck {
         }
         let joined = try restoreSyncGroup(bytes: storedPair.credentials, platform: second.slot)
         try install(group: joined, profile: second, creator: false)
+        try expect(second.store.takeSyncClosedPages().isEmpty && second.store.liveTab(item: item) == page.id,
+                   "Initial approval closed a page in the paired profile.")
         let names = Set(second.store.snapshot(windowId: "window").spaces.map(\.title))
         guard names.isSuperset(of: ["Shared check", "Second check"]),
               let left = try first.slot.pinRead(), let right = try second.slot.pinRead(), left != right else {
@@ -280,6 +298,25 @@ public enum SyncSettingsCheck {
 
         let leftCredentials = try sponsor.credentialBytes()
         let rightCredentials = try joined.credentialBytes()
+        Thread.sleep(forTimeInterval: 61)
+        let directory = SyncProfileDirectory.newName()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("first/User Data/" + directory), withIntermediateDirectories: false)
+        try first.store.registerRegularProfiles(directories: [directory])
+        _ = try first.store.createSpaceInProfile(windowId: "window", name: "Retry check", spaceId: "retry", directory: directory)
+        for _ in 0..<2 {
+            _ = try runCredentialSync(workspace: first.store, window: "window", bytes: leftCredentials, platform: first.slot)
+        }
+        let folders = root.appendingPathComponent("second/User Data")
+        let moved = root.appendingPathComponent("second/moved")
+        try FileManager.default.moveItem(at: folders, to: moved)
+        let receiver = WorkspaceSync(store: second.store, path: second.backup, platform: second.slot,
+                                     slot: credentialSlot, installed: {})
+        func received() -> Bool { second.store.snapshot(windowId: "window").spaces.contains { $0.id == "retry" } }
+        receiver.retry()
+        try expect(second.slot.allocationFailed && !received(), "Expected a failed allocation before Retry.")
+        try FileManager.default.moveItem(at: moved, to: folders)
+        receiver.retry()
+        try expect(received(), "Retry did not receive the new space.")
         let lower = root.appendingPathComponent("lower.sqlite").path
         try second.store.initialSyncBackup(path: lower)
         let unpinnedCopy = root.appendingPathComponent("unpinned.sqlite").path

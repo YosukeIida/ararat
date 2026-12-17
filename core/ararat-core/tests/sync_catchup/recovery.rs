@@ -70,7 +70,7 @@ impl World {
             macs,
         )
     }
-    fn install(&self, mac: &mut Mac) -> Result<(), StoreError> {
+    fn stage(&self, mac: &Mac) -> Result<Staged, StoreError> {
         let mut heads = BTreeMap::new();
         for log in &self.logs {
             heads.insert(log.header.device, end(log));
@@ -83,17 +83,22 @@ impl World {
             &logs,
         );
         let client = Client::new(&relay, ORIGIN, GROUP, GENERATION, Zeroizing::new(A)).unwrap();
-        let staged = CatchUp {
+        CatchUp {
             epoch: &self.epoch,
             previous: None,
             read_seed: &epoch_key(&CONTENT, GROUP, self.epoch.epoch(), "relay"),
             relay_millis: now(),
             recovery_approval: None,
         }
-        .fetch(&client, mac.store().independent_pins()?.unwrap(), false)?;
-        mac.ws = mac
-            .store()
-            .install_sync(self.epoch.clone(), staged, now())?;
+        .fetch(&client, mac.store().independent_pins()?.unwrap(), false)
+    }
+    fn install(&self, mac: &mut Mac) -> Result<(), StoreError> {
+        let staged = self.stage(mac)?;
+        mac.ws = mac.store().install_sync(
+            self.epoch.clone(),
+            prepare(mac.store(), staged, false),
+            now(),
+        )?;
         Ok(())
     }
     fn push(&mut self, mac: &mut Mac) -> Result<bool, StoreError> {
@@ -125,6 +130,17 @@ impl World {
                 .map(|m| m.store().sync_pending().unwrap())
                 .collect::<Vec<_>>()
         );
+    }
+}
+
+fn legacy_receive(world: &mut World, macs: &mut [Mac]) {
+    let first = world.logs.len();
+    world.settle(&mut macs[..1]).unwrap();
+    for log in &world.logs[first..] {
+        macs[1].ws = macs[1]
+            .store()
+            .receive_sync(world.epoch.clone(), log.header.name, log.raw.clone(), now())
+            .unwrap();
     }
 }
 
@@ -228,7 +244,7 @@ fn late_binding_of_the_default_destinations_profile() {
         .set_default_destination(Destination::LittleWindow(p))
         .unwrap();
     macs[0].write(ops);
-    world.settle(&mut macs).unwrap();
+    legacy_receive(&mut world, &mut macs);
     let wanted = macs[0].view();
     let (one, two) = macs.split_at_mut(1);
     bind(&mut two[0], &one[0]);
@@ -256,12 +272,10 @@ fn an_old_deletion_row_is_not_a_new_deletion() {
         .add_rule(rule("r", Destination::LittleWindow(p)))
         .unwrap();
     macs[0].write(ops);
-    world.settle(&mut macs).unwrap();
+    legacy_receive(&mut world, &mut macs);
     let wanted = macs[0].view();
-    let (one, two) = macs.split_at_mut(1);
-    let before = quiet(&world, &mut two[0]);
-    bind(&mut two[0], &one[0]);
-    let found = quiet(&world, &mut two[0]);
+    let before = quiet(&world, &mut macs[1]);
+    let found = quiet(&world, &mut macs[1]);
     world.settle(&mut macs).unwrap();
     assert_eq!(
         macs[0].view(),
@@ -639,7 +653,7 @@ fn legacy_edit_over_an_unbound_destination_stays_local() {
         .set_default_destination(Destination::LittleWindow(p.clone()))
         .unwrap();
     macs[0].write(ops);
-    world.settle(&mut macs).unwrap();
+    legacy_receive(&mut world, &mut macs);
     let mac = &mut macs[1];
     mac.reopen(false);
     let local = Destination::Space(SpaceTarget::Space("home".into()));
@@ -1250,7 +1264,7 @@ fn default_to_a_deleted_profile_is_reset_everywhere() {
         home(&mut world, &mut macs);
         let p = second_profile(&mut macs[0]);
         work_space(&mut macs[0]);
-        world.settle(&mut macs).unwrap();
+        legacy_receive(&mut world, &mut macs);
         if bound {
             let (a, b) = macs.split_at_mut(1);
             bind(&mut b[0], &a[0]);
@@ -1261,7 +1275,7 @@ fn default_to_a_deleted_profile_is_reset_everywhere() {
             .set_default_destination(Destination::LittleWindow(p))
             .unwrap();
         macs[0].write(ops);
-        world.settle(&mut macs).unwrap();
+        legacy_receive(&mut world, &mut macs);
         macs[0].reopen(pinned);
         remove_profile(&mut macs[0]);
         macs[0].reopen(true);
@@ -1338,7 +1352,7 @@ fn deleted_little_window_destination_is_accepted_but_never_opened() {
             let (a, b) = macs.split_at_mut(1);
             bind(&mut b[0], &a[0]);
         }
-        world.settle(&mut macs).unwrap();
+        legacy_receive(&mut world, &mut macs);
         let target = Target::LittleWindow {
             profile: profile.clone(),
         };
@@ -2444,8 +2458,8 @@ fn assert_archive(macs: &[Mac], tab: &str) {
 
 fn archive_pair(split: bool) -> (World, Vec<Mac>, String) {
     let (mut world, mut macs) = World::new(2);
-    second_profile(&mut macs[0]);
     home(&mut world, &mut macs);
+    second_profile(&mut macs[0]);
     let (a, b) = macs.split_at_mut(1);
     bind(&mut b[0], &a[0]);
     world.settle(&mut macs).unwrap();
@@ -2564,4 +2578,311 @@ fn moving_a_split_before_deleting_its_destination_updates_its_place() {
         );
     }
     assert_archive(&macs, &tab);
+}
+
+#[test]
+fn both_import_the_same_arc_sidebar_after_sync() {
+    for reverse in [false, true] {
+        import_on_both_macs(reverse);
+    }
+}
+
+fn import_on_both_macs(reverse: bool) {
+    use ararat_core::import;
+    let (mut world, mut macs) = World::new(2);
+    let first = home(&mut world, &mut macs);
+    let second = macs[0].ws.selected("w").unwrap().to_owned();
+    let (source, _) = import::arc_sidebar(
+        include_str!("../fixtures/arc-sidebar-synthetic.json"),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    for mac in &mut macs {
+        let mut imported = source.clone();
+        imported.profile_names.remove("Default");
+        for item in imported
+            .items
+            .values()
+            .filter(|i| matches!(i.kind, ItemKind::Tab { .. }))
+        {
+            imported.last_selected.insert(item.id.clone(), now());
+        }
+        let mut ops = mac
+            .ws
+            .register_profile_bindings(vec!["Profile 1".into()], false)
+            .unwrap();
+        ops.retain(|op| !matches!(op, Op::Put(Record::ProfileName { directory, .. }) if imported.profile_names.contains_key(directory)));
+        ops.extend(import::bind_imported_items(&mac.ws, &mut imported));
+        ops.extend(imported.to_ops());
+        mac.write(ops);
+    }
+    assert_ne!(
+        macs[0].ws.logical_profile_id("Profile 1"),
+        macs[1].ws.logical_profile_id("Profile 1")
+    );
+    if reverse {
+        macs.reverse();
+    }
+    world.settle(&mut macs).unwrap();
+    assert_eq!(macs[0].view(), macs[1].view());
+    let mut added = Vec::new();
+    for mac in &mut macs {
+        let mut view = mac.ws.clone();
+        view.repair_tree();
+        view.collapse_splits();
+        assert_eq!(
+            view.profile_names
+                .values()
+                .filter(|p| p.name == "Profile 1")
+                .count(),
+            2
+        );
+        assert_eq!(view.spaces.len(), 3);
+        for tab in [&first, &second] {
+            assert_eq!(view.space_of(tab).unwrap().id, "home");
+            assert!(!view.is_archived(tab));
+        }
+        for item in source
+            .items
+            .values()
+            .filter(|i| matches!(i.kind, ItemKind::Tab { .. }))
+        {
+            assert_eq!(
+                view.space_of(&item.id).unwrap().id,
+                source.space_of(&item.id).unwrap().id
+            );
+            assert!(!view.is_archived(&item.id));
+        }
+        let mut ops = mac.ws.show_space("w", "space-home").unwrap();
+        ops.extend(mac.ws.create_tab("w", "https://after.test").unwrap());
+        added.push(mac.ws.selected("w").unwrap().to_owned());
+        mac.write(ops);
+    }
+    world.settle(&mut macs).unwrap();
+    assert_eq!(macs[0].view(), macs[1].view());
+    for mac in &macs {
+        let pending = mac.store().sync_pending().unwrap();
+        assert_eq!(
+            (pending.queued, pending.sealed, pending.oversized),
+            (0, 0, 0)
+        );
+        assert!(!pending.paused);
+        for tab in &added {
+            assert_eq!(mac.ws.space_of(tab).unwrap().id, "space-home");
+        }
+    }
+}
+
+#[test]
+fn missed_profiles_use_latest_names_and_keep_the_selected_tab() {
+    let (mut world, mut macs) = World::new(2);
+    let tab = home(&mut world, &mut macs);
+    let (a, b) = macs.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let ops = b.ws.select_item("w", &tab).unwrap();
+    b.write(ops);
+    second_profile(b);
+    let local = b.ws.logical_profile_id("Profile 1").unwrap();
+    let ops =
+        a.ws.register_profile_bindings(vec!["Profile 1".into(), "Profile 2".into()], false)
+            .unwrap();
+    a.write(ops);
+    world.settle(std::slice::from_mut(a)).unwrap();
+    let rename = a.ws.rename_profile("Profile 2".into(), "Renamed").unwrap();
+    a.write(vec![rename]);
+    world.settle(std::slice::from_mut(a)).unwrap();
+    world.install(b).unwrap();
+    let (a, b) = (&macs[0].ws, &macs[1].ws);
+    assert_eq!(b.logical_profile_id("Profile 1"), Some(local));
+    assert_eq!(b.profile_directories().len(), 4);
+    for (name, display) in [("Profile 1", "Profile 1"), ("Profile 2", "Renamed")] {
+        let directory = b
+            .bound_directory(a.logical_profile_id(name).unwrap())
+            .unwrap();
+        assert_ne!(directory, "Profile 1");
+        assert_eq!(b.profile_display_name(directory), display);
+    }
+    assert_eq!(b.selected("w"), Some(tab.as_str()));
+    assert_eq!(b.windows["w"].shown_space.as_deref(), Some("home"));
+}
+
+#[test]
+fn failed_profile_setup_preserves_the_cut_and_sends_local_edits_after_retry() {
+    let (mut world, mut macs) = World::new(2);
+    home(&mut world, &mut macs);
+    let (a, b) = macs.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let old = b.store().sync_state().unwrap().heads();
+    second_profile(a);
+    work_space(a);
+    let id = a.ws.logical_profile_id("Profile 1").unwrap();
+    world.settle(std::slice::from_mut(a)).unwrap();
+    let failed =
+        b.store()
+            .prepare_sync_profiles(world.stage(b).unwrap(), false, |count, names, _| {
+                assert_eq!(count, 1);
+                assert!(names.contains(&"Default".to_owned()));
+                Err(StoreError("disk full".into()))
+            });
+    assert_eq!(failed.err().unwrap().0, "disk full");
+    let ops = b.ws.rename_space("home", "Queued").unwrap();
+    b.write(ops);
+    let abandoned = b
+        .store()
+        .prepare_sync_profiles(world.stage(b).unwrap(), false, |_, _, _| {
+            Ok(vec!["Sync-abandoned".into()])
+        })
+        .unwrap();
+    drop(abandoned);
+    b.reopen(true);
+    assert_eq!(b.store().sync_state().unwrap().heads(), old);
+    assert_eq!(b.store().sync_pending().unwrap().queued, 1);
+    assert_eq!(b.ws.spaces.len(), 1);
+    assert_eq!(b.ws.bound_directory(id), None);
+    let db = rusqlite::Connection::open(&b.path).unwrap();
+    db.execute_batch("CREATE TRIGGER stop_install BEFORE INSERT ON records WHEN NEW.kind='space' AND NEW.id='work' BEGIN SELECT RAISE(ABORT,'stop'); END").unwrap();
+    assert!(world.install(b).unwrap_err().0.contains("stop"));
+    db.execute_batch("DROP TRIGGER stop_install").unwrap();
+    b.reopen(true);
+    assert_eq!(b.ws.bound_directory(id), None);
+    assert_eq!(b.store().sync_state().unwrap().heads(), old);
+    assert_eq!(b.store().sync_pending().unwrap().queued, 1);
+    let staged = prepare(b.store(), world.stage(b).unwrap(), false);
+    drop(
+        b.store()
+            .install_sync(world.epoch.clone(), staged, now())
+            .unwrap(),
+    );
+    b.reopen(true);
+    let directory = b.ws.bound_directory(id).unwrap().to_owned();
+    assert_ne!(directory, "Sync-abandoned");
+    let missing =
+        b.store()
+            .prepare_sync_profiles(world.stage(b).unwrap(), false, |count, _, existing| {
+                assert_eq!(count, 0);
+                assert_eq!(existing, [directory.clone()]);
+                Err(StoreError("directory missing".into()))
+            });
+    assert_eq!(missing.err().unwrap().0, "directory missing");
+    assert_eq!(
+        b.ws.spaces
+            .iter()
+            .find(|s| s.id == "work")
+            .unwrap()
+            .profile
+            .directory(),
+        directory
+    );
+    let mut ops = b.ws.show_space("w", "work").unwrap();
+    ops.extend(b.ws.create_tab("w", "https://from-b.test").unwrap());
+    let tab = b.ws.selected("w").unwrap().to_owned();
+    b.write(ops);
+    world.settle(&mut macs).unwrap();
+    assert_eq!(macs[1].ws.bound_directory(id), Some(directory.as_str()));
+    assert_eq!(macs[0].ws.space_of(&tab).unwrap().id, "work");
+    assert_eq!(
+        macs[0]
+            .ws
+            .spaces
+            .iter()
+            .find(|s| s.id == "home")
+            .unwrap()
+            .title,
+        "Queued"
+    );
+}
+
+#[test]
+fn deleted_before_first_receive_needs_no_directory() {
+    let (mut world, mut macs) = World::new(2);
+    home(&mut world, &mut macs);
+    second_profile(&mut macs[0]);
+    work_space(&mut macs[0]);
+    let id = macs[0].ws.logical_profile_id("Profile 1").unwrap();
+    world.settle(&mut macs[..1]).unwrap();
+    world.logs.push(signed_change(
+        &world,
+        &macs[0],
+        vec![create(
+            "profile_deletion",
+            &hex(&id.0),
+            Body::ProfileDeletion(true),
+        )],
+    ));
+    let b = &macs[1];
+    let staged = b
+        .store()
+        .prepare_sync_profiles(world.stage(b).unwrap(), false, |_, _, _| {
+            panic!("deleted profile")
+        })
+        .unwrap();
+    let installed = b
+        .store()
+        .install_sync(world.epoch.clone(), staged, now())
+        .unwrap();
+    assert_eq!(installed.bound_directory(id), None);
+    assert!(installed.retired_profiles.contains(&id));
+}
+
+#[test]
+fn unchanged_heads_repair_all_old_unbound_profiles_without_reusing_a_directory() {
+    let (mut world, mut macs) = World::new(2);
+    home(&mut world, &mut macs);
+    let a = &mut macs[0];
+    let ops =
+        a.ws.register_profile_bindings(vec!["Profile 1".into(), "Profile 2".into()], false)
+            .unwrap();
+    a.write(ops);
+    work_space(a);
+    let ops = a.ws.create_tab("w", "https://old.test").unwrap();
+    let tab = a.ws.selected("w").unwrap().to_owned();
+    a.write(ops);
+    legacy_receive(&mut world, &mut macs);
+    let b = &mut macs[1];
+    assert!(b.ws.items.contains_key(&tab));
+    assert!(b.ws.space_of(&tab).is_none());
+    let heads = b.store().sync_state().unwrap().heads();
+    assert!(
+        b.store()
+            .prepare_sync_profiles(world.stage(b).unwrap(), false, |_, _, _| Ok(vec![
+                "Sync-one".into()
+            ]))
+            .is_err()
+    );
+    let staged = b
+        .store()
+        .prepare_sync_profiles(world.stage(b).unwrap(), false, |count, _, _| {
+            assert_eq!(count, 2);
+            Ok(vec!["Sync-A".into(), "Sync-a".into()])
+        })
+        .unwrap();
+    assert!(
+        b.store()
+            .install_sync(world.epoch.clone(), staged, now())
+            .is_err()
+    );
+    let staged = b
+        .store()
+        .prepare_sync_profiles(world.stage(b).unwrap(), false, |_, _, _| {
+            Ok(vec!["Sync-taken".into(), "Sync-free".into()])
+        })
+        .unwrap();
+    let ops =
+        b.ws.register_profile_bindings(vec!["sync-TAKEN".into()], false)
+            .unwrap();
+    b.write(ops);
+    assert!(
+        b.store()
+            .install_sync(world.epoch.clone(), staged, now())
+            .is_err()
+    );
+    world.install(b).unwrap();
+    assert_eq!(b.store().sync_state().unwrap().heads(), heads);
+    assert_eq!(b.ws.profile_directories().len(), 4);
+    assert_eq!(b.ws.space_of(&tab).unwrap().id, "work");
+    assert_eq!(b.store().sync_pending().unwrap().queued, 1);
 }

@@ -129,6 +129,9 @@ public struct SyncPinsCheck {
     final class KillAfterAdvance: SyncPlatform, @unchecked Sendable {
         let inner: SyncPlatform
         init(_ inner: SyncPlatform) { self.inner = inner }
+        func allocateProfiles(count: UInt64, registered: [String], existing: [String]) throws -> [String] {
+            try inner.allocateProfiles(count: count, registered: registered, existing: existing)
+        }
         func pinRead() throws -> Data? { try inner.pinRead() }
         func pinAdvance(expected: Data?, next: Data) throws {
             try inner.pinAdvance(expected: expected, next: next)
