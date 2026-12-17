@@ -4,7 +4,7 @@ title: 並行した削除の後もタブを作成，選択，アーカイブで�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T10:46:16Z'
-updated_date: '2026-12-17T03:53:29Z'
+updated_date: '2026-12-17T04:57:32Z'
 labels: []
 dependencies:
   - TASK-041
@@ -53,4 +53,10 @@ TASK-041 の最後の直しを取り込んだ（snapshot c9f7a164）．1 回目�
 直した後のコードの乱数試験（3 台 1,000 件，2 台 2,000 件，それぞれピン欠落なしとあり）は失敗 0（syncstall-5.md）．t1t2 が，承認された TASK-041 と develop の上への載せ替えを始めた（worktree synctreemerge，synctree-implementation-4.md）．
 
 TASK-041 と develop の上への載せ替えができた（synctree-4.md，snapshot 34a4634f）．TASK-041 の乱数試験 1 件と TASK-040 の試験 1 件の期待を，TASK-043 の規則に合わせて変えている．この状態を審査する．
+
+t1t3 が審査を始めた．
+
+審査と並行して，042，056，046 の上への載せ替えを t1t2 が始めた．
+
+取り込みの順は 049・061，中継，042・056・046（1 つの SHA），043・065，063，059（order-design-1.md）．
 <!-- SECTION:NOTES:END -->

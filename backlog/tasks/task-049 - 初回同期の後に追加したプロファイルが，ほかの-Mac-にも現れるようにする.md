@@ -4,7 +4,7 @@ title: 初回同期の後に追加したプロファイルが，ほかの Mac �
 status: In Progress
 assignee: []
 created_date: '2026-12-16T16:31:40Z'
-updated_date: '2026-12-17T03:39:18Z'
+updated_date: '2026-12-17T04:02:40Z'
 labels: []
 dependencies:
   - TASK-045
@@ -66,4 +66,6 @@ t1t4 が要修正の修正を始めた．
 3 回目の審査で承認（addedprofile-review-3.md，snapshot c66be672）．TASK-041 と 051 が develop に入った後に載せ替え，全件の試験をして commit する．前からある別の不具合は TASK-061 に分けた．
 
 t1t4 が TASK-061 と一緒に，承認された TASK-041（0c5b471d）の上への載せ替えを始めた（worktree addedprofilemerge，addedprofile-implementation-2-6.md）．
+
+TASK-061 と一緒に origin/fix/sync-added-profile に push した（36b894c5）．design の取り込みと VM の確認を待つ．
 <!-- SECTION:NOTES:END -->

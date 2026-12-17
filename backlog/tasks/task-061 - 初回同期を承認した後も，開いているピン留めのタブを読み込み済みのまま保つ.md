@@ -4,7 +4,7 @@ title: 初回同期を承認した後も，開いているピン留めのタブ�
 status: In Progress
 assignee: []
 created_date: '2026-12-17T00:30:05Z'
-updated_date: '2026-12-17T01:26:52Z'
+updated_date: '2026-12-17T04:02:40Z'
 labels: []
 dependencies: []
 ordinal: 67000
@@ -33,4 +33,6 @@ t1t4 が始めた（syncopen-implementation-2-1.md）．
 修正が届いた（syncopen-1.md の先頭，snapshot af220950）．保存先のフォルダが同じなら，受信や復旧の後も読み込み済みのまま保つ．審査待ち（syncopen-review-3.md）．
 
 審査で承認（syncopen-review-3.md，snapshot af220950）．私の全件の試験も通った（core と FFI 757，Swift 1,304 と 8，失敗 0）．TASK-049 と一緒に載せ替えて commit する．審査席の訂正: コードを読んだ限り，Unloaded のピン留めをアーカイブしていたのは ⌘W ではなく，行とペインの操作である．
+
+TASK-049 と一緒に origin/fix/sync-added-profile に push した（36b894c5）．
 <!-- SECTION:NOTES:END -->

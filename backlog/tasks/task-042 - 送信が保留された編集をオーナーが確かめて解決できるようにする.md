@@ -4,7 +4,7 @@ title: 送信が保留された編集をオーナーが確かめて解決でき�
 status: In Progress
 assignee: []
 created_date: '2026-12-16T10:14:09Z'
-updated_date: '2026-12-17T03:27:28Z'
+updated_date: '2026-12-17T04:23:27Z'
 labels: []
 dependencies:
   - TASK-041
@@ -72,4 +72,8 @@ t1t4 が要修正 4 件の修正を始めた．
 要修正 4 件と小さい指摘の修正が届いた（syncheld-6.md，snapshot 918a4de2）．TASK-056 の追加と一緒に審査する．
 
 TASK-041 の審査の条件: 未送信のタブが 2,000 件を超え，別の Mac が唯一のスペースを削除した後に新しいスペースを作ると送信が止まる．このタスクで解消することを確かめて Stable の前に入れる．載せ替えでは，置き直しの追加を hold_large の前に置く（data/syncstall-review-3/task042-trial-merge.patch）．この場面の試験も加える．
+
+t1t4 が TASK-049 と 061（36b894c5）の上への載せ替えを始めた（worktree syncheldmerge，syncheldmerge-implementation-2-1.md）．2 回目の審査は載せ替えた後のコードで行う．
+
+042，056，046 を develop と TASK-049・061 の上（36b894c5）に載せ替えた（syncheldmerge-1.md）．全テストを確認中で，2 回目の審査を待っている．
 <!-- SECTION:NOTES:END -->

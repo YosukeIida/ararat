@@ -4,7 +4,7 @@ title: 同期中は，既存のスペースのプロファイルを変える Arc
 status: In Progress
 assignee: []
 created_date: '2026-12-16T21:33:17Z'
-updated_date: '2026-12-17T02:08:33Z'
+updated_date: '2026-12-17T04:23:27Z'
 labels: []
 dependencies:
   - TASK-042
@@ -50,4 +50,8 @@ design の判断（syncheld-design-5.md）: プロファイルの変わる単位
 TASK-042 の新しい snapshot の上に載せ替えた．t1t4 が 2 つの規則の実装を始めた．
 
 2 つの規則の実装が届いた（importrule-4.md，snapshot 730c6d9c）．TASK-042 と一緒に 2 回目の審査を待つ（syncheld-review-2.md）．
+
+t1t4 が TASK-049 と 061（36b894c5）の上への載せ替えを始めた（worktree syncheldmerge，syncheldmerge-implementation-2-1.md）．2 回目の審査は載せ替えた後のコードで行う．
+
+042，056，046 を develop と TASK-049・061 の上（36b894c5）に載せ替えた（syncheldmerge-1.md）．全テストを確認中で，2 回目の審査を待っている．
 <!-- SECTION:NOTES:END -->
