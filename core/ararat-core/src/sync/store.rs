@@ -336,11 +336,6 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
             }
         }
     }
-    let after = records::project(&local)?;
-    let retired = |id: &str| {
-        let key = Key::v1("profile_deletion", id);
-        after.contains_key(&key) && !before.contains_key(&key)
-    };
     let mut shared_roots = BTreeSet::new();
     for (key, raw) in before
         .iter()
@@ -350,6 +345,11 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
             shared_roots.extend([space.pinned, space.today, space.favorites]);
         }
     }
+    let after = super::initial::project_archive(&local, Some(&before), &shared_roots)?;
+    let retired = |id: &str| {
+        let key = Key::v1("profile_deletion", id);
+        after.contains_key(&key) && !before.contains_key(&key)
+    };
     tx.execute_batch(JOURNAL_CURSOR)?;
     let cursor: Option<i64> = tx
         .query_row("SELECT seq FROM sync_journal_cursor", [], |row| row.get(0))
@@ -421,7 +421,7 @@ fn recover_edits(tx: &Transaction<'_>, relay_millis: Option<u64>) -> Result<bool
                 Some(Body::Item(item))
                     if !previous_item.is_some_and(|prior| {
                         prior.profile == item.profile && prior.same_placement(&item)
-                    }) && (deleted(&item.profile)
+                    }) && !local.is_archived(&key.id) && (deleted(&item.profile)
                         || local.item_root(&key.id).is_none_or(|root| {
                             !shared_roots.contains(root)
                                 && !local.spaces.iter().any(|space| space.owns_root(root))
@@ -560,7 +560,7 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
         Ok(())
     })?;
     let local = initial_publish::local_keys(tx)?;
-    let mut before = records::project(&before)?;
+    let mut before = super::initial::project_archive(&before, None, &BTreeSet::new())?;
     for (key, membership) in reopened {
         if let Some(raw) = before.get_mut(&key)
             && let Some(Body::Item(mut item)) = records::parse(&key, raw)?
@@ -570,7 +570,7 @@ fn capture(tx: &Transaction<'_>, ops: &[Op], platform: &dyn PinStorage) -> Resul
             *raw = serde_json::to_vec(&item)?;
         }
     }
-    let mut after = records::project(&after)?;
+    let mut after = super::initial::project_archive(&after, Some(&before), &BTreeSet::new())?;
     before.retain(|key, _| !local.contains(key));
     after.retain(|key, _| !local.contains(key));
     let state = load_state(tx)?;
@@ -1709,7 +1709,7 @@ fn rebase_intents(tx: &Transaction<'_>, local: &Workspace, state: &State, now: u
             let after = edit.reapply(current)?;
             let mut rebased = Edit::between(edit.key, current.map(<[u8]>::to_vec), after)?;
             rebased.stamp = edit.stamp;
-            repair_rebased_create(&mut rebased, &view, &batch_keys, &new_roots, now)?;
+            repair_rebased_create(&mut rebased, &view, &batch_keys, &new_roots, &settled, now)?;
             let body = rebased
                 .after
                 .as_deref()
@@ -1754,6 +1754,7 @@ fn repair_rebased_create(
     view: &Workspace,
     batch: &BTreeSet<Key>,
     new_roots: &BTreeSet<String>,
+    settled: &BTreeMap<Key, Option<Vec<u8>>>,
     now: u64,
 ) -> Result<()> {
     let Some(raw) = edit
@@ -1771,6 +1772,26 @@ fn repair_rebased_create(
     };
     if batch.contains(&Key::v1("item", parent)) || new_roots.contains(parent) {
         return Ok(());
+    }
+    if view.retired_profiles.contains(&crate::model::ProfileId(wire::unhex(&item.profile)?)) {
+        let mut root = parent.to_owned();
+        let mut seen = BTreeSet::new();
+        while seen.insert(root.clone()) {
+            let key = Key::v1("item", &root);
+            let Some(Some(raw)) = settled.get(&key) else { break };
+            let Some(Body::Item(ancestor)) = records::parse(&key, raw)? else { break };
+            let Some(next) = ancestor.membership.parent.filter(|_| ancestor.profile == item.profile) else { break };
+            root = next;
+        }
+        for (key, body) in settled {
+            if key.kind == "space" && let Some(raw) = body
+                && let Some(Body::Space(space)) = records::parse(key, raw)?
+                && space.profile == item.profile
+                && [space.today, space.pinned, space.favorites].contains(&root)
+            {
+                return Ok(());
+            }
+        }
     }
     let material = records::materialize(view, &edit.key, Body::Item(item.clone()), now)?;
     let Some(page) = material.iter().find_map(|op| {

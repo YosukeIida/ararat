@@ -558,9 +558,9 @@ pub(super) fn write_local(
     if !publishing {
         return storage::write_ops(tx, ops, true);
     }
-    let before = records::project(&storage::load(tx)?)?;
+    let before = initial::project_archive(&storage::load(tx)?, None, &BTreeSet::new())?;
     storage::write_ops(tx, ops, true)?;
-    let after = records::project(&storage::load(tx)?)?;
+    let after = initial::project_archive(&storage::load(tx)?, Some(&before), &BTreeSet::new())?;
     let changed: BTreeSet<_> = before
         .keys()
         .chain(after.keys())
