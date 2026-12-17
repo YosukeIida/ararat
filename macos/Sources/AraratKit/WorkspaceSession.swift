@@ -58,13 +58,20 @@ public final class WorkspaceSession: @unchecked Sendable {
     }
 
     @MainActor
-    func refreshAfterSync(closing pages: [String]) {
+    package func refreshAfterSync(closing pages: [String]) {
         for live in pages {
             invalidateSnapshot(live)
             _ = cancelPendingOpen(live)
         }
         let closing = Set(pages)
-        attachedAdapters().forEach { $0.refreshAfterSync(closing: closing) }
+        let windows = attachedAdapters()
+        windows.forEach { $0.refreshAfterSync(closing: closing) }
+        if !closing.isEmpty {
+            var claimed = Set<String>()
+            for adapter in windows.sorted(by: { $0.isKeyWindow && !$1.isKeyWindow }) {
+                adapter.loadSelectionAfterSync(claimed: &claimed)
+            }
+        }
     }
 
     public func sync(_ cycle: SyncCycle, window: String, completion: @escaping (Result<WorkspaceSnapshot, Error>) -> Void) {

@@ -1121,16 +1121,6 @@ impl Workspace {
         }
     }
 
-    pub fn clear_archive(&mut self, profile: Option<&Profile>) -> Result<Vec<Op>, EditError> {
-        let mut view = self.clone();
-        view.repair_tree();
-        let ids: Vec<_> = view.archive().into_iter().filter(|item| view.archive_visible_in(&item.id, profile))
-            .map(|item| item.id.clone()).collect();
-        let mut ops = Vec::new();
-        for id in ids { ops.extend(self.delete_archive_item(&id)?); }
-        Ok(ops)
-    }
-
     // P5b: a launch that opens a new window throws the kept records away, one delete each, as
     // closing that window did: nothing piles up across launches and P5c finds no window to bring
     // back.
@@ -1155,14 +1145,19 @@ impl Workspace {
         let mut ids: Vec<_> = crate::model::SidebarTree::new(&view).archived_members(id)
             .into_iter().map(|item| item.id.clone()).collect();
         ids.push(id.into());
+        Ok(self.delete_archive_ids(ids))
+    }
+
+    pub(crate) fn delete_archive_ids(&mut self, mut ids: Vec<Id>) -> Vec<Op> {
         ids.sort();
+        let deleted: HashSet<_> = ids.iter().collect();
         let mut ops: Vec<_> = ids.iter().map(|id| Op::Delete(Kind::Item, id.clone())).collect();
         ops.extend(self.history_purge_ops(&ops));
-        for child in self.items.values().filter(|item| !ids.contains(&item.id)
-            && item.membership.parent.as_ref().is_some_and(|parent| ids.contains(parent))) {
+        for child in self.items.values().filter(|item| !deleted.contains(&item.id)
+            && item.membership.parent.as_ref().is_some_and(|parent| deleted.contains(parent))) {
             let mut child = child.clone();
             child.membership.previous_parent = child.membership.parent.clone();
-            child.membership.parent = self.items[id].membership.parent.clone();
+            child.membership.parent = self.ancestors(&child.id).skip(1).find(|parent| !deleted.contains(&parent.id)).map(|parent| parent.id.clone());
             ops.push(Op::Put(Record::Item(child)));
         }
         for id in ids {
@@ -1172,7 +1167,7 @@ impl Workspace {
             if self.last_selected.contains_key(&id) { ops.push(Op::Delete(Kind::LastSelected, id)); }
         }
         for op in &ops { self.apply(op); }
-        Ok(ops)
+        ops
     }
 
     fn archive_entry_exists(&self, id: &str) -> bool {
@@ -1893,6 +1888,14 @@ impl Workspace {
 
 impl Workspace {
     pub fn stamp_selection(&mut self, id: &str, now: u64) -> Vec<Op> {
+        self.selection_stamps(id, now, false)
+    }
+
+    pub fn renew_expired(&mut self, id: &str, now: u64) -> Vec<Op> {
+        self.selection_stamps(id, now, true)
+    }
+
+    fn selection_stamps(&mut self, id: &str, now: u64, renew: bool) -> Vec<Op> {
         if self.is_private() { return Vec::new(); }
         let mut ids = vec![id.to_string()];
         if self.items.get(id).is_some_and(|i| matches!(i.kind, ItemKind::Split { .. } | ItemKind::Folder)) {
@@ -1900,7 +1903,7 @@ impl Workspace {
         }
         let ops: Vec<_> = ids.into_iter().filter(|id| self.items.get(id).is_some_and(|i|
             matches!(i.kind, ItemKind::Tab { .. }) && matches!(i.lifecycle, Lifecycle::Open | Lifecycle::Unloaded))
-            && !self.is_archived(id) && self.last_selected.get(id) != Some(&now))
+            && !self.is_archived(id) && (renew || self.last_selected.get(id) != Some(&now)))
             .map(|item| Op::Put(Record::LastSelected { item, at: now })).collect();
         for op in &ops { self.apply(op); }
         ops

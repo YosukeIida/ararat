@@ -158,16 +158,24 @@ impl WorkspaceStore {
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
-    fn install_received(&self, local: &mut Workspace, current: Workspace) {
-        let changed = local.items.iter().filter_map(|(id, item)| {
-            let next = current.items.get(id)?;
-            (!local.same_profile_directory(item.profile_id, &current, next.profile_id)).then(|| id.clone())
-        }).collect::<std::collections::HashSet<_>>();
+    fn discard_sync_pages(&self, changed: std::collections::HashSet<Id>) {
         if !changed.is_empty() {
             let mut live = self.live.lock().unwrap();
             self.sync_closed_pages.lock().unwrap().extend(live.pages_for_items(&changed));
             live.forget_items(&changed);
         }
+    }
+
+    fn install_received(&self, local: &mut Workspace, current: Workspace) {
+        let removed_space = local.spaces.iter().any(|old| !current.spaces.iter().any(|space| space.id == old.id));
+        self.discard_sync_pages(local.items.iter().filter_map(|(id, item)| {
+            let discard = current.items.get(id).is_none_or(|next| {
+                !local.same_profile_directory(item.profile_id, &current, next.profile_id)
+                    || (current.is_archived(id) && !local.is_archived(id))
+                    || (removed_space && current.stranded_tab(next))
+            });
+            discard.then(|| id.clone())
+        }).collect());
         *local = current;
         self.sync_installs.fetch_add(1, Ordering::Release);
     }
@@ -851,38 +859,26 @@ impl WorkspaceStore {
         Ok(snapshot(workspace.clone(), &window_id))
     }
 
-    pub fn clear_archive(&self, window_id: String) -> Result<WorkspaceSnapshot, CoreError> {
-        self.admit(true)?;
-        if self.store.sync_enabled() { return Err(CoreError::Edit { message: "Confirm the frozen Archive selection first.".into() }); }
-        let mut workspace = self.workspace.lock().unwrap();
-        let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
-            .map(|space| space.profile.clone());
-        let mut next = workspace.clone();
-        self.store.write_confirmed(next.clear_archive(profile.as_ref())?)?;
-        *workspace = next;
-        Ok(snapshot(workspace.clone(), &window_id))
-    }
-
-    pub fn sync_clear_archive_preview(&self, window_id: String) -> Result<Option<Vec<ClearArchiveItem>>, CoreError> {
-        if !self.store.sync_enabled() { return Ok(None); }
+    pub fn sync_clear_archive_preview(&self, window_id: String) -> Result<Vec<ClearArchiveItem>, CoreError> {
         let workspace = self.workspace.lock().unwrap();
         let profile = workspace.shown_space(&window_id).and_then(|id| workspace.spaces.iter().find(|space| space.id == id))
             .map(|space| &space.profile);
         let ids = self.store.sync_clear_preview(workspace.clone(), profile)?;
-        Ok(Some(ids.into_iter().map(|id| {
+        Ok(ids.into_iter().map(|id| {
             let label = workspace.items.get(&id).and_then(|item| item.title.clone().or_else(|| match &item.kind {
                 ItemKind::Tab { url, saved_title } => Some(saved_title.clone().unwrap_or_else(|| url.clone())),
                 _ => None,
             })).unwrap_or_else(|| id.clone());
             ClearArchiveItem { id, label }
-        }).collect()))
+        }).collect())
     }
 
     pub fn confirm_sync_clear_archive(&self, window_id: String, items: Vec<ClearArchiveItem>) -> Result<WorkspaceSnapshot, CoreError> {
         self.admit(true)?;
         let mut workspace = self.workspace.lock().unwrap();
-        self.store.sync_freeze_clear(items.into_iter().map(|item| item.id).collect())?;
-        if let Some(current) = self.store.sync_advance_clear()? { *workspace = current; }
+        if let Some(current) = self.store.confirm_clear(items.into_iter().map(|item| item.id).collect())? {
+            self.install_received(&mut workspace, current);
+        }
         Ok(snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id))
     }
 
@@ -904,7 +900,7 @@ impl WorkspaceStore {
         let ops = if self.store.sync_enabled() && !next.is_archived(&id) && self.store.sync_archive_view(next.clone())?.is_archived(&id) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis() as u64;
-            next.stamp_selection(&id, now)
+            next.renew_expired(&id, now)
         } else {
             next.restore_item_in_profile(&window_id, &id, profile.as_deref())?
         };
@@ -1529,7 +1525,10 @@ impl WorkspaceStore {
         if self.private { return Ok(None); }
         let mut workspace = self.workspace.lock().unwrap();
         if self.store.sync_enabled() {
-            return Ok(Some(LiveBatch { snapshot: snapshot(self.store.sync_archive_view(workspace.clone())?, &window_id), targets: Vec::new() }));
+            let view = self.store.sync_archive_view(workspace.clone())?;
+            self.discard_sync_pages(workspace.items.keys()
+                .filter(|id| view.is_archived(id) && !workspace.is_archived(id)).cloned().collect());
+            return Ok(Some(LiveBatch { snapshot: snapshot(view, &window_id), targets: Vec::new() }));
         }
         let (ops, targets) = self.live.lock().unwrap().auto_archive(&mut workspace, now)?;
         if ops.is_empty() { return Ok(None); }

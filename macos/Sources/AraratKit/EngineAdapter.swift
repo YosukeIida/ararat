@@ -87,6 +87,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
     private var failureViews: [String: PageFailureView] = [:]
     public var onFailureCloseForCheck: ((String) -> Void)?
     private var displayedSelection: String?
+    private var syncSelection: String?
     private var switcherThumbnails = SwitcherThumbnailCache()
     public var onSwitcherThumbnailsChanged: (@MainActor (Set<String>) -> Void)?
     public var onSwitcherThumbnailTrace: (@MainActor ([String: Any]) -> Void)?
@@ -846,7 +847,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         failed && previous != nil && previous == selected && generation == current && !deferred && key && handoffs == 0
     }
 
-    private var isKeyWindow: Bool {
+    var isKeyWindow: Bool {
         guard let host, (host as AnyObject).responds(to: #selector(ARWindowHostAPI.window)) else { return false }
         return host.window().isKeyWindow
     }
@@ -1257,7 +1258,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         return id
     }
 
-    private func loadCloseSuccessor(_ id: String) {
+    private func loadCloseSuccessor(_ id: String, afterSync: Bool = false) {
         guard !restoringSelection, tabHandoffs == 0,
               // A click already on its way keeps the row it names.
               (selectionRequest?.item ?? id) == id,
@@ -1269,7 +1270,7 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
                   return (space.today + space.pinned + space.favorites).first(where: { $0.id == id })?.url
               }) else { return }
         tracePrivate("close-successor open item=\(id)")
-        select(id: id, url: url)
+        select(id: id, url: url, reclaiming: afterSync)
     }
 
     public func pageTranslationItem(forWindowHost host: any ARWindowHostAPI) -> NSMenuItem? {
@@ -1969,6 +1970,23 @@ public final class EngineAdapter: NSObject, ARWindowHostDelegate {
         if finished { divider.mouseUp(with: event); measurementDragOrigin = nil }
         else { divider.mouseDragged(with: event) }
         return true
+    }
+
+    @MainActor
+    package func pageMatchesSyncSelection(_ id: String, rows: [Row]) -> Bool {
+        guard syncSelection == id else { syncSelection = nil; return true }
+        guard let active = host?.activeItemId() else { return false }
+        return splitOwner(active, rows: rows) == splitOwner(id, rows: rows)
+    }
+
+    @MainActor
+    func loadSelectionAfterSync(claimed: inout Set<String>) {
+        guard !selectionClosed, let host, WindowCloseState(host) == .open else { return }
+        syncSelection = queue.sync { store?.selectedItem(windowId: windowID) }
+        guard let id = syncSelection, !restoringSelection, tabHandoffs == 0,
+              (selectionRequest?.item ?? id) == id,
+              claimed.insert(id).inserted else { return }
+        loadCloseSuccessor(id, afterSync: true)
     }
 
     @MainActor

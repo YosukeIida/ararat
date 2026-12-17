@@ -793,13 +793,17 @@ impl Store {
         profile: Option<&Profile>,
     ) -> Result<Vec<String>> {
         let mut view = self.sync_archive_view(workspace)?;
+        Ok(Self::archive_ids(&mut view, |view, id| view.archive_visible_in(id, profile)).into_iter().collect())
+    }
+
+    fn archive_ids(view: &mut Workspace, include: impl Fn(&Workspace, &str) -> bool) -> BTreeSet<String> {
         view.repair_tree();
-        let tree = SidebarTree::new(&view);
+        let tree = SidebarTree::new(view);
         let mut ids = BTreeSet::new();
         for root in view
             .archive()
             .into_iter()
-            .filter(|item| view.archive_visible_in(&item.id, profile))
+            .filter(|item| include(view, &item.id))
         {
             ids.insert(root.id.clone());
             ids.extend(
@@ -808,37 +812,46 @@ impl Store {
                     .map(|item| item.id.clone()),
             );
         }
-        Ok(ids.into_iter().collect())
+        ids
     }
 
-    pub fn sync_freeze_clear(&self, items: Vec<String>) -> Result<()> {
-        if items.is_empty() {
-            return Ok(());
-        }
-        let platform = self
-            .pins
-            .clone()
-            .ok_or_else(|| invalid("Independent sync pins are required"))?;
-        self.sync_transaction(move |tx| {
-            let pins = Pins::check(tx, Some(platform.as_ref()))?;
-            if is_fenced(tx)? {
-                return Err(invalid("This sync incarnation is fenced"));
-            }
-            tx.execute("INSERT INTO sync_clear_cursor VALUES (1, 0, 0)", [])?;
-            let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1)")?;
-            for item in items {
-                insert.execute([item])?;
-            }
-            pins.write(tx, platform.as_ref())
-        })
+    pub fn confirm_clear(&self, items: Vec<String>) -> Result<Option<Workspace>> {
+        self.advance_clear(Some(items))
     }
 
     pub fn sync_advance_clear(&self) -> Result<Option<Workspace>> {
-        let platform = self
-            .pins
-            .clone()
-            .ok_or_else(|| invalid("Independent sync pins are required"))?;
+        self.advance_clear(None)
+    }
+
+    fn advance_clear(&self, listed: Option<Vec<String>>) -> Result<Option<Workspace>> {
+        let platform = self.pins.clone();
         self.sync_transaction(move |tx| {
+            if let Some(mut items) = listed {
+                let mut view = storage::load(tx)?;
+                let synced = Scope::read(tx)?.is_some();
+                if synced && let Some(reading) = platform.as_ref().and_then(|p| p.clock())
+                    && let Some(now) = sample(tx)?.and_then(|s| s.corrected_time(&reading))
+                {
+                    view = view.derive_sync_archive(now, &pending_stamps(tx)?)
+                        .map_err(|e| invalid(&e.0))?;
+                }
+                let archived = Self::archive_ids(&mut view, |_, _| true);
+                items.retain(|id| archived.contains(id));
+                if items.is_empty() {
+                    return Ok(None);
+                }
+                if !synced {
+                    let ops = view.delete_archive_ids(items);
+                    write(tx, &ops, platform.as_deref())?;
+                    return Ok(Some(storage::load(tx)?));
+                }
+                tx.execute("INSERT INTO sync_clear_cursor VALUES (1, 0, 0)", [])?;
+                let mut insert = tx.prepare_cached("INSERT INTO sync_clear (item) VALUES (?1)")?;
+                for item in items {
+                    insert.execute([item])?;
+                }
+            }
+            let platform = platform.ok_or_else(|| invalid("Independent sync pins are required"))?;
             let cursor: Option<(i64, i64)> = tx
                 .query_row("SELECT verified, staged FROM sync_clear_cursor", [], |r| {
                     Ok((r.get(0)?, r.get(1)?))

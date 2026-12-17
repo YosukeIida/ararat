@@ -425,14 +425,17 @@ final class HarnessDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     private func confirmClearArchive() {
         guard !snapshot.archive.isEmpty, let window else { return }
-        let alert = NSAlert()
-        alert.messageText = "Clear Archive?"
-        alert.informativeText = "All archived tabs in this profile will be permanently deleted. This cannot be undone."
-        alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self else { return }
-            self.adapter.clearArchive { [weak self] result in _ = self?.publish(result) }
+        adapter.previewClearArchive { [weak self] result in
+            guard let self, case .success(let items) = result, !items.isEmpty else { return }
+            let alert = NSAlert()
+            alert.messageText = "Clear Archive?"
+            alert.informativeText = "Only listed items still in Archive when you confirm will be deleted.\n" + items.map(\.label).joined(separator: "\n")
+            alert.addButton(withTitle: "Clear Archive").hasDestructiveAction = true
+            alert.addButton(withTitle: "Cancel")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertFirstButtonReturn, let self else { return }
+                self.adapter.clearArchive(items: items) { [weak self] result in _ = self?.publish(result) }
+            }
         }
     }
 

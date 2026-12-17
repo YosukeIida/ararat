@@ -80,6 +80,11 @@ impl Workspace {
             .or_else(|| self.spaces.iter().find(eligible))
     }
 
+    pub fn stranded_tab(&self, item: &Item) -> bool {
+        matches!(item.kind, ItemKind::Tab { .. }) && self.space_of(&item.id).is_none()
+            && self.fallback_today(item, item.profile_id, self.placement_profile(item).as_ref(), None).is_none()
+    }
+
     pub fn repair_tree(&mut self) -> Vec<Op> {
         let ids = self.sorted_ids();
         let mut changed = BTreeSet::new();
