@@ -446,8 +446,8 @@ import Testing
 @Test func syncHeldEditsWithPendingWorkAndConnectionFailures() {
     var status = WorkspaceSyncStatus()
     status.active = true
-    let item = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", name: "Research", address: "https://example.test",
-                            sharedLabel: "Archive › Research", deleted: false)
+    let item = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", address: "https://example.test",
+                            sharedName: "Research", sharedPlace: "Archive", deleted: false)
     let group = SyncHeldEdit(id: "g", items: [item], detached: false, reason: "")
     status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 1, sealed: 0, oversized: 0, blocked: 0,
                                  dependent: 0, examples: [], first: 7, paused: false, reviews: [group])
@@ -492,18 +492,27 @@ import Testing
 }
 
 @Test func syncDiscardConfirmationIdentifiesEveryEffect() {
-    let tab = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", name: "Research", address: "https://example.test",
-                           sharedLabel: nil, deleted: false)
+    let tab = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", address: "https://example.test",
+                           sharedName: nil, sharedPlace: nil, deleted: false)
     let single = SyncDiscardConfirmation(group: SyncHeldEdit(id: "g", items: [tab], detached: false, reason: ""))
     #expect(single.title == "Discard this local edit?")
     #expect(single.result(tab).contains("will be removed"))
     #expect(single.warning == "You can’t undo this.")
     var moved = tab
     moved.id = "b"
-    moved.sharedLabel = "Archive › Research"
+    moved.sharedPlace = "Archive"
+    moved.sharedName = "Research"
     let restored = SyncDiscardConfirmation(group: SyncHeldEdit(id: "m", items: [moved], detached: false, reason: ""))
     #expect(restored.result(moved) == "“Research” will return to Archive on this Mac.")
     #expect(restored.warning == "Other Macs won’t change. You can’t undo this.")
+    var renamed = moved
+    renamed.sharedName = "Research 2"
+    renamed.sharedPlace = "Work"
+    let peer = SyncDiscardConfirmation(group: SyncHeldEdit(id: "r", items: [renamed], detached: false, reason: ""))
+    #expect(peer.result(renamed) == "“Research 2” will return to Work on this Mac.")
+    renamed.sharedName = "Research › 2"
+    renamed.sharedPlace = "Work › Papers"
+    #expect(peer.result(renamed) == "“Research › 2” will return to Work › Papers on this Mac.")
     var deleted = moved
     deleted.id = "c"
     deleted.deleted = true

@@ -491,13 +491,8 @@ fn discard_restores_the_verified_value_without_sending_an_undo() {
     w.receive(0).unwrap();
     let store = w.macs[0].store();
     let group = store.sync_pending().unwrap().reviews.remove(0);
-    assert!(
-        group.items[0]
-            .shared_label
-            .as_ref()
-            .unwrap()
-            .contains("Peer")
-    );
+    assert_eq!(group.items[0].shared_name.as_deref(), Some("Peer"));
+    assert_eq!(group.items[0].shared_place.as_deref(), Some("Home"));
     let frontier = store.sync_state().unwrap().heads();
     let (discarded, view) = store.discard_sync_edit(group.id.clone()).unwrap();
     assert!(discarded);
@@ -551,7 +546,8 @@ fn discarding_a_new_tab_keeps_a_second_review_and_a_queued_sibling() {
         group.items[0].address.as_deref(),
         Some("https://only-local.test")
     );
-    assert!(group.items[0].shared_label.is_none());
+    assert!(group.items[0].shared_name.is_none());
+    assert!(group.items[0].shared_place.is_none());
     let (discarded, view) = store.discard_sync_edit(group.id.clone()).unwrap();
     assert!(discarded);
     assert!(!view.items.contains_key(&new));
@@ -590,6 +586,29 @@ fn discarded_local_deletion_reappears_and_survives_restart() {
 
 #[cfg(feature = "test-counts")]
 #[test]
+fn discard_keeps_peer_name_separate_from_the_folder_path() {
+    let (mut w, id) = World::with_shared_tab();
+    w.macs[0].edit(|x| x.rename_tab(&id, "Research").unwrap());
+    force(&w.macs[0], &id);
+    w.macs[1].edit(|x| {
+        x.create_folder("folder", "Work", "home:pinned", 0, &[id.clone()])
+            .unwrap()
+    });
+    w.macs[1].edit(|x| x.rename_tab(&id, "Research › 2").unwrap());
+    w.settle().unwrap();
+    let store = w.macs[0].store();
+    let group = store.sync_pending().unwrap().reviews.remove(0);
+    let item = &group.items[0];
+    assert_eq!(item.shared_name.as_deref(), Some("Research › 2"));
+    assert_eq!(item.shared_place.as_deref(), Some("Home › Work"));
+    let (discarded, view) = store.discard_sync_edit(group.id).unwrap();
+    assert!(discarded);
+    assert_eq!(view.items[&id].title, item.shared_name);
+    assert_eq!(view.items[&id].membership.parent.as_deref(), Some("folder"));
+}
+
+#[cfg(feature = "test-counts")]
+#[test]
 fn discard_of_a_failed_move_preserves_the_folder_and_siblings() {
     let (mut w, id) = World::with_shared_tab();
     let other = w.macs[0].open_tab("https://other.test");
@@ -609,13 +628,7 @@ fn discard_of_a_failed_move_preserves_the_folder_and_siblings() {
     let store = w.macs[0].store();
     let group = store.sync_pending().unwrap().reviews.remove(0);
     assert!(group.items[0].label.contains("Reading ›"));
-    assert!(
-        !group.items[0]
-            .shared_label
-            .as_ref()
-            .unwrap()
-            .contains("Reading ›")
-    );
+    assert_eq!(group.items[0].shared_place.as_deref(), Some("Home"));
     let (discarded, view) = store.discard_sync_edit(group.id).unwrap();
     assert!(discarded);
     assert_eq!(
