@@ -50,7 +50,7 @@ impl Transport for Sleeping {
     fn execute(&self, request: Request) -> Result<Response, StoreError> {
         if request.url.contains("/snapshot-stage/") && request.url.ends_with("/2") {
             self.0.set(true);
-            return Err(StoreError("Asleep".into()));
+            return Err(StoreError::new("Asleep".into()));
         }
         Local.execute(request)
     }
@@ -91,7 +91,7 @@ impl Transport for Network<'_> {
                     assert_eq!(hash, original);
                 } else {
                     self.committed.set(url.ends_with("/snapshots"));
-                    return Err(StoreError("Lost answer".into()));
+                    return Err(StoreError::new("Lost answer".into()));
                 }
             }
         }
@@ -626,7 +626,7 @@ fn checkpoint_continuity_recovers_lost_lease_after_restart() {
             let response = Local.execute(request)?;
             assert_eq!(response.status, 200);
             self.0.borrow_mut().push(response.body);
-            Err(StoreError("Relay request failed".into()))
+            Err(StoreError::network())
         }
     }
     let genesis = Genesis::generate(ORIGIN.into(), GENERATION).unwrap();

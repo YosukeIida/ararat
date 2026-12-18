@@ -43,7 +43,7 @@ impl Transport for Relay {
             .get(&request.url)
             .cloned()
             .map(|body| Response { status: 200, body })
-            .ok_or_else(|| StoreError(format!("Unexpected endpoint {}", request.url)))
+            .ok_or_else(|| StoreError::new(format!("Unexpected endpoint {}", request.url)))
     }
 }
 

@@ -413,7 +413,7 @@ import Testing
     status.progress = "Up to date"
     status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 0, sealed: 0, oversized: 0, blocked: 2, dependent: 0,
                                  examples: ["Travel", "Rail"], first: nil, paused: false)
-    #expect(status.connectionStatus == "Review unsent edits")
+    #expect(status.connectionStatus == "Update Ararat")
     status.pending?.blocked = 0
     status.pending?.paused = false
     status.pending?.dependent = 1
@@ -446,15 +446,26 @@ import Testing
 @Test func syncHeldEditsWithPendingWorkAndConnectionFailures() {
     var status = WorkspaceSyncStatus()
     status.active = true
-    let item = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", address: "https://example.test",
+    let item = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", name: "Research", address: "https://example.test",
                             sharedLabel: "Archive › Research", deleted: false)
     let group = SyncHeldEdit(id: "g", items: [item], detached: false, reason: "")
     status.pending = SyncPending(visitsOnly: false, visitsFirst: false, queued: 1, sealed: 0, oversized: 0, blocked: 0,
                                  dependent: 0, examples: [], first: 7, paused: false, reviews: [group])
     #expect(status.connectionStatus == "Review unsent edits")
     #expect(!status.canRetry)
-    for error in ["Relay request failed", "Relay returned HTTP 503", "database is locked"] {
-        status.error = error
+    status.pending?.blocked = 1
+    #expect(status.connectionStatus == "Review unsent edits")
+    status.pending?.queued = 0
+    #expect(status.connectionStatus == "Review unsent edits")
+    status.pending?.reviews = []
+    #expect(status.connectionStatus == "Update Ararat")
+    status.pending?.blocked = 0
+    status.pending?.reviews = [group]
+    #expect(status.connectionStatus == "Review unsent edits")
+    status.recordFailure(CoreError.Store(message: "Relay request failed"))
+    #expect(!status.canRetry)
+    for kind in [SyncFailureKind.temporaryNetwork, .temporaryDatabase] {
+        status.recordFailure(CoreError.Sync(message: "changed wording", kind: kind))
         #expect(status.canRetry)
         status.retryAt = Date.distantFuture
         #expect(!status.canRetry)
@@ -466,22 +477,33 @@ import Testing
         #expect(!status.canRetry)
         #expect(status.connectionStatus != "Review unsent edits")
     }
+    status.recordFailure(CoreError.Sync(message: "Relay request failed", kind: .other))
+    #expect(!status.canRetry)
+    status.recordFailure(CoreError.Store(message: "key removal failed"), resetting: true)
+    #expect(status.canRetry)
+    status.recordFailure(CoreError.Sync(message: "reset", kind: .interruptedReset))
+    #expect(status.canRetry)
+    status.error = nil
+    #expect(!status.canRetry)
     status.pending?.paused = true
-    status.error = "Relay request failed"
+    status.recordFailure(CoreError.Sync(message: "offline", kind: .temporaryNetwork))
     #expect(!status.canRetry)
     #expect(status.connectionStatus == "Sending stopped")
 }
 
 @Test func syncDiscardConfirmationIdentifiesEveryEffect() {
-    let tab = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", address: "https://example.test",
+    let tab = SyncHeldItem(kind: "item", id: "a", label: "Work › Research", name: "Research", address: "https://example.test",
                            sharedLabel: nil, deleted: false)
     let single = SyncDiscardConfirmation(group: SyncHeldEdit(id: "g", items: [tab], detached: false, reason: ""))
     #expect(single.title == "Discard this local edit?")
     #expect(single.result(tab).contains("will be removed"))
-    #expect(single.warning.hasSuffix("You can’t undo this."))
+    #expect(single.warning == "You can’t undo this.")
     var moved = tab
     moved.id = "b"
     moved.sharedLabel = "Archive › Research"
+    let restored = SyncDiscardConfirmation(group: SyncHeldEdit(id: "m", items: [moved], detached: false, reason: ""))
+    #expect(restored.result(moved) == "“Research” will return to Archive on this Mac.")
+    #expect(restored.warning == "Other Macs won’t change. You can’t undo this.")
     var deleted = moved
     deleted.id = "c"
     deleted.deleted = true

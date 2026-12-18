@@ -423,7 +423,7 @@ fn old_item_errors_name_the_record_and_explain_the_lifecycle_format() {
     item.as_object_mut().unwrap().remove("lifecycle");
     item.as_object_mut().unwrap().remove("collapsed");
     Connection::open(&path).unwrap().execute("INSERT INTO records (kind, id, body) VALUES ('item', 'tab-spec', ?1)", [item.to_string()]).unwrap();
-    let OpenError::Store(StoreError(error)) = Store::open(&path).err().unwrap() else { panic!() };
+    let OpenError::Store(StoreError(error, _)) = Store::open(&path).err().unwrap() else { panic!() };
     assert!(error.contains("record item/tab-spec"), "{error}");
     assert!(error.contains("this database predates lifecycle; delete it or re-import"), "{error}");
 }

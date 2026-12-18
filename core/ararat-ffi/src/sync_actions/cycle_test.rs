@@ -988,7 +988,7 @@ fn receive_cost_and_interruption() {
     for suffix in ["/blobs", "/limits"] {
         *mac.before.lock().unwrap() = Some(Box::new(move |_, url| url.ends_with(suffix)));
         let error = cycle(&ws, true).err().unwrap();
-        assert!(matches!(error, CoreError::Store { message } if message == "Relay request failed"));
+        assert!(matches!(error, CoreError::Sync { message, kind: crate::SyncFailureKind::TemporaryNetwork } if message == "Relay request failed"));
         assert!(!ws.sync_pending().unwrap().paused);
     }
     *mac.before.lock().unwrap() = None;

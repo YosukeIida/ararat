@@ -146,6 +146,21 @@ mod tests {
     }
 
     #[test]
+    fn sync_lock_is_temporary_during_a_sync_transaction() {
+        let path = std::env::temp_dir().join(format!("ararat-sync-lock-{}.sqlite", std::process::id()));
+        let slot = Arc::new(Slot::default());
+        let store = WorkspaceStore::open_sync_pins_fixture(path.to_string_lossy().into(), slot).unwrap();
+        let blocker = rusqlite::Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(matches!(store.sync_pending(), Err(CoreError::Sync { kind: crate::SyncFailureKind::TemporaryDatabase, .. })));
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert!(store.sync_pending().is_ok());
+        drop(blocker);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn worker_error_pages_leave_the_edit_queued_across_restart() {
         let path = std::env::temp_dir().join(format!("ararat-worker-{}.sqlite", std::process::id()));
         let slot = Arc::new(Slot::default());
@@ -160,7 +175,7 @@ mod tests {
                 prior_secret: None, recovery_approval: None, reenrollment_approval: None,
             };
             let error = store.run_sync_cycle("w".into(), cycle, slot.clone()).err().unwrap();
-            let CoreError::Store { message } = error else { panic!() };
+            let CoreError::Sync { message, kind: crate::SyncFailureKind::TemporaryNetwork } = error else { panic!() };
             assert_eq!(message, "Relay request failed");
             assert_eq!(store.sync_pending().unwrap().queued, 1);
             drop(store);
@@ -725,7 +740,7 @@ mod tests {
             assert!(store.workspace.lock().unwrap().items.contains_key("new-mail"));
             let db = rusqlite::Connection::open(&path).unwrap();
             match mode {
-                "paused" => store.store.pause_sync("stopped".into()).unwrap(),
+                "paused" => store.store.pause_sync(&ararat_core::storage::StoreError::new("stopped".into())).unwrap(),
                 "unreadable" => slot.1.store(true, std::sync::atomic::Ordering::SeqCst),
                 "publishing" => { db.execute("INSERT INTO sync_initial_publish VALUES (1, X'00')", []).unwrap(); }
                 _ => {}
@@ -1425,4 +1440,26 @@ mod tests {
         drop(store);
         std::fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn sync_retry_uses_the_failure_source() {
+    use crate::{CoreError, SyncFailureKind};
+    use ararat_core::storage::StoreError;
+    for status in [408, 500, 502, 503, 504] {
+        let mut error = StoreError::http(status);
+        error.0 = "changed wording".into();
+        assert!(matches!(CoreError::from(error), CoreError::Sync { kind: SyncFailureKind::TemporaryNetwork, .. }));
+    }
+    for status in [401, 403, 409, 429, 507] {
+        assert!(matches!(CoreError::from(StoreError::http(status)), CoreError::Store { .. }));
+    }
+    for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED] {
+        let db = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), Some("different".into()));
+        let error = StoreError::from(db);
+        assert_eq!(error.1, ararat_core::storage::StoreFailure::DatabaseBusy);
+        assert!(matches!(CoreError::from(error), CoreError::Store { .. }));
+    }
+    assert!(matches!(CoreError::from(StoreError::new("database is locked".into())), CoreError::Store { .. }));
+    assert!(matches!(CoreError::interrupted_reset(StoreError::network()), CoreError::Sync { kind: SyncFailureKind::InterruptedReset, .. }));
 }

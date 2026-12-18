@@ -88,7 +88,7 @@ impl Relay {
         let (_, tail) = request
             .url
             .split_once("/epochs/")
-            .ok_or_else(|| Error("unexpected endpoint".into()))?;
+            .ok_or_else(|| Error::new("unexpected endpoint".into()))?;
         let (_, route) = tail.split_once('/').unwrap();
         let checkpoint = digest(&self.checkpoint.manifest);
         if route == "blobs" {
@@ -118,7 +118,7 @@ impl Relay {
                     return Ok(chunk.clone());
                 }
             }
-            return Err(Error("unknown blob".into()));
+            return Err(Error::new("unknown blob".into()));
         }
         if let Some(page) = sync_support::bulk::history_range(route, &self.logs) { return Ok(page); }
         let query = route.strip_prefix("blobs?device=").unwrap();

@@ -360,13 +360,13 @@ struct Outage {
 impl ararat_core::sync::pins::PinStorage for Outage {
     fn read(&self) -> Result<Option<Vec<u8>>, StoreError> {
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(StoreError("Keychain unavailable".into()));
+            return Err(StoreError::new("Keychain unavailable".into()));
         }
         self.pins.read()
     }
     fn compare_and_set(&self, a: Option<&[u8]>, b: &[u8]) -> Result<(), StoreError> {
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(StoreError("Keychain unavailable".into()));
+            return Err(StoreError::new("Keychain unavailable".into()));
         }
         self.pins.compare_and_set(a, b)
     }
@@ -2726,7 +2726,7 @@ fn failed_profile_setup_preserves_the_cut_and_sends_local_edits_after_retry() {
             .prepare_sync_profiles(world.stage(b).unwrap(), false, |count, names, _| {
                 assert_eq!(count, 1);
                 assert!(names.contains(&"Default".to_owned()));
-                Err(StoreError("disk full".into()))
+                Err(StoreError::new("disk full".into()))
             });
     assert_eq!(failed.err().unwrap().0, "disk full");
     let ops = b.ws.rename_space("home", "Queued").unwrap();
@@ -2765,7 +2765,7 @@ fn failed_profile_setup_preserves_the_cut_and_sends_local_edits_after_retry() {
             .prepare_sync_profiles(world.stage(b).unwrap(), false, |count, _, existing| {
                 assert_eq!(count, 0);
                 assert_eq!(existing, [directory.clone()]);
-                Err(StoreError("directory missing".into()))
+                Err(StoreError::new("directory missing".into()))
             });
     assert_eq!(missing.err().unwrap().0, "directory missing");
     assert_eq!(
