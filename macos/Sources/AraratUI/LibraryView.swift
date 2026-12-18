@@ -762,12 +762,37 @@ private final class LibraryScrollView: NSScrollView {
 @MainActor
 public func beginArchiveDeleteSheet(_ alert: NSAlert, for window: NSWindow, completion: @escaping (NSApplication.ModalResponse) -> Void) {
     let list = (alert.accessoryView as? NSScrollView)?.documentView as? ArchiveConfirmationTextView
-    list?.cancelButton = alert.buttons.last
     list?.isSelectable = false
-    alert.beginSheetModal(for: window, completionHandler: completion)
-    if let list {
-        alert.window.makeFirstResponder(alert.buttons.last)
+    let cancel = alert.buttons.last
+    let navigation = ArchiveConfirmationNavigation()
+    alert.beginSheetModal(for: window) { response in
+        if cancel?.nextResponder === navigation { cancel?.nextResponder = navigation.nextResponder }
+        completion(response)
+    }
+    if let list, let cancel {
+        alert.window.makeFirstResponder(cancel)
         list.isSelectable = true
+        list.cancelButton = cancel
+        navigation.cancel = cancel
+        navigation.nextResponder = cancel.nextResponder
+        cancel.nextResponder = navigation
+    }
+}
+
+private final class ArchiveConfirmationNavigation: NSResponder {
+    weak var cancel: NSButton?
+
+    override func keyDown(with event: NSEvent) {
+        guard event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+              let cancel, let window = cancel.window, window.firstResponder === cancel, !cancel.canBecomeKeyView else {
+            super.keyDown(with: event)
+            return
+        }
+        if event.modifierFlags.contains(.shift) {
+            window.selectKeyView(preceding: cancel)
+        } else {
+            window.selectKeyView(following: cancel)
+        }
     }
 }
 
@@ -780,6 +805,8 @@ private final class ArchiveConfirmationScrollView: NSScrollView {
 
 private final class ArchiveConfirmationTextView: NSTextView {
     weak var cancelButton: NSButton?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func adjustScroll(_ newVisible: NSRect) -> NSRect {
         if let window, window.firstResponder === self, window.keyViewSelectionDirection != .directSelection {
