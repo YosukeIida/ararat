@@ -13,6 +13,8 @@ import {
   hash, now, raw, requireThat, tuple, validSignature, type Bytes,
 } from "./wire";
 
+const limitProfile = "history-v2";
+
 export class Relay extends DurableObject<Env> {
   private minute = 0n;
   private groupRequests = 0;
@@ -137,6 +139,22 @@ export class Relay extends DurableObject<Env> {
       }
       return current;
     };
+
+    if (target.kind === "claim" || target.kind === "claims") {
+      requireThat(device, 403);
+      return db.run(() => {
+        const current = recheck();
+        const tip = bytes(current.roster_hash);
+        requireThat(target.epoch === BigInt(current.epoch), 409);
+        if (target.kind === "claim") {
+          const [generation, id, epoch, roster, profile] = tuple(decode(body), 5);
+          requireThat(equal(binary(generation, 16), scope.generation) && equal(binary(id, 16), target.group) &&
+            epoch === target.epoch && equal(binary(roster, 32), tip) && profile === limitProfile, 409);
+          db.claim(current, target, auth, limitProfile);
+        }
+        return cbor([tip, limitProfile, db.missingClaims(limitProfile)]);
+      });
+    }
 
     if (epochRead(target)) {
       const current = recheck();

@@ -285,6 +285,8 @@ After the joiner confirms the target, macOS saves its candidate keys and exact f
 | `POST /groups/{G}/exclusive-lease` | Acquire with `[purpose, expected_roster_hash, snapshot_id_or_null]` with purpose `"initial"` (null snapshot ID) or `"rotation"` (new snapshot ID). Return lease ID, expiry, active checkpoint and full current heads. For 10 minutes after the lease was acquired or renewed, a fresh authenticated retry from the same holder with the same purpose, roster, unchanged checkpoint and snapshot ID returns the existing lease with the heads it was acquired at, without extending its expiry. Later retries get a conflict until it expires, so a holder that is stuck cannot keep the others out. Renew, release or abort by ID. | Active device, or provisional device with current recovery-admission proof for rotation. |
 | `GET /groups/{G}/epochs/{epoch}/snapshots/{hash}` | Signed manifest from the current epoch, including superseded checkpoints and replaced authors. | Active or provisional recovery device plus current epoch relay-read proof. |
 | `GET /groups/{G}/epochs/{epoch}/limits` | `[tail_count, tail_bytes, lifetime_count, lifetime_bytes, metadata_bytes, ordinary_physical_bytes_available, daily_ordinary_writes_used, daily_protection_writes_used, next_utc_midnight_unix_seconds]`. | Active or provisional recovery device plus current epoch relay-read proof. |
+| `GET /groups/{G}/epochs/{epoch}/limit-claims` | `[roster_tip, "history-v2", missing]`. | Active device and current epoch-read proofs. |
+| `POST /groups/{G}/epochs/{epoch}/limit-claims` | `[deployment_generation, G, epoch, roster_tip, "history-v2"]` (at most 256 bytes). Return the same tuple as GET after accepting the claim. | Active device proof. |
 | `PUT /groups/{G}/epochs/{epoch}/blobs/{name}` | Immutable signed log blob. Return accepted coordinate and chain digest. | Active device and blob signature. |
 | `GET /groups/{G}/epochs/{epoch}/blobs/{name}` | Committed log blob or committed snapshot chunk. | Active or provisional recovery device plus current epoch relay-read proof. |
 | `GET /groups/{G}/epochs/{epoch}/blobs?names={names}` | Stream a canonical CBOR array of up to eight `[name, blob_bytes]` pairs in request order, up to 2 MiB including framing. The comma-separated names are unique. A missing blob returns 404 and an oversized batch returns 413 for a smaller retry. | Same as individual blob reads. |
@@ -293,6 +295,28 @@ After the joiner confirms the target, macOS saves its candidate keys and exact f
 | `POST /groups/{G}/epochs/{epoch}/ack` | First signed rotation acknowledgment for the authenticated device and epoch. Exact retries are idempotent. | Active device and §5 signature. |
 | `POST /groups/{G}/pair/{id}`, `GET/POST /pair/{id}` | Sponsor creates an expiring invitation. One joiner reservation with declared signing key. Queues carry role, ordinal and PAKE or encrypted channel bytes. | Sponsor device proof for sponsor operations. A public ID permits the first reservation. The joiner receives a random 128-bit slot token for subsequent traffic. |
 | `GET /retired/{G}` | Operator-signed retirement notice for the supplied group. | Public TLS and known unguessable group ID. |
+
+**Limit claims for the next update.** `history-v2` identifies support for the longer signed history, including verification in ranges. It selects no numeric limit here. Sign the exact request above with role `device`. The relay checks the generation, group, epoch, roster tip and profile against the current deployment and group, then consumes the writer's nonce and records only that writer's claim in the same transaction. Reject a stale tip, epoch or unsupported profile with 409. A retry needs a fresh nonce. A provisional or removed key cannot read or submit claims.
+
+`missing` lists active device IDs without this claim in ascending byte order. A surviving key keeps its claim across inactivity, old requests, roster changes and epoch changes. A removed key no longer counts. A new key, including a replacement or recovery key, starts without a claim. Recompute the set in the transaction that would raise the limit. One missing device blocks the change. A past empty response is insufficient. Keep the records if the routes are withdrawn.
+
+Submit once after upgrading the database and advancing the independent Keychain writer generation. Before shipping a client that claims support, test that the old build rejects the upgraded database and that restoring a pre-upgrade copy fences the old writer. The relay cannot detect a local downgrade. GET writes nothing. The relay stores no last connection date. Show the last day a change was sent from the signed history on this Mac, or unknown if absent.
+
+The first claim costs 96 metadata bytes and five ordinary writes, including the nonce and budget. A repeat costs three writes. Add two when expiring a nonce. A full log alone does not prevent a claim. Exhausting the ordinary budget or required space returns 507. The protection reserve stays separate.
+
+Signature example for the in-memory fixture in `server/test/claims.test.ts`. Here `b(n,x)` repeats decimal byte x n times. The roster hash and time are fixed for signing only.
+
+```text
+generation = b(16,43)
+G = b(16,42)
+seed = b(32,45)
+D = SHA256(Ed25519PublicKey(seed))
+body = CBOR([generation, G, 1, b(32,7), "history-v2"])
+target = "/v1/groups/KioqKioqKioqKioqKioqKg/epochs/1/limit-claims"
+message = CBOR(["ararat-sync/v1/request", "device", "POST", "http://127.0.0.1:8787",
+                target, D, 1, 1800000000, b(16,5), SHA256(body)])
+base64url(Ed25519Sign(seed, message)) = Deh5fqSndHvay0sPZM4vJSwZzqWEZ_qxmGBYZ95ae9nUbG9CezZ0ReecWf1Wya55PgJYuJ2UBASJum3yITu8DA
+```
 
 The exclusive lease pins purpose, author and roster for 30 renewable minutes (§5 for provisional renewal). Grant against current heads regardless of intervening appends. Cancel any competing periodic stage. Keep reads available. Reject other appends, roster changes and checkpoint publications until release, expiry or commit. Writers queue and retry. Only the initial holder may advance heads, with positive or empty batches bearing its signed guard. Check accepted exact retries before lease validity and enforce byte and tail limits on new appends. The holder may stage and publish a periodic checkpoint at its verified current heads without releasing the lease. Ordinary periodic staging uses a renewable 30-minute slot and §4’s head check. Receivers reject a guarded batch containing a delete or reset.
 
