@@ -154,26 +154,36 @@ public struct WorkspaceSyncStatus: Sendable {
     private var sendingStopped: Bool {
         storageFull || authorizationRefused || (pending?.paused == true && restoredWriter == nil)
     }
-    public var checkingHistory: Bool { receiving && check != nil && reset == nil && !sendingStopped }
+    public var checkingHistory: Bool { receiving && historyHeading != nil && reset == nil && !sendingStopped }
     public func waitingEdits(_ count: UInt64) -> String {
         let one = count == 1
         let text = one ? "1 edit waiting" : "\(count) edits waiting"
         guard checkingHistory else { return text }
         return text + (one ? ". It’ll be sent when the check finishes." : ". They’ll be sent when the check finishes.")
     }
-    var historyMessage: String? {
+    var historyHeading: String? {
         guard let check else { return nil }
-        let count = check.step == "logs" && check.target > 0 && check.checked <= check.target
-            ? " \(check.checked) of \(check.target) \(check.target == 1 ? "change" : "changes") checked." : ""
+        switch checkPurpose {
+        case .receive: return check.step == "short" ? nil : "Checking history…"
+        case .recovery: return "Checking history for recovery…"
+        case .replacement: return "Checking history before replacing this Mac’s key…"
+        }
+    }
+    public var historyDetail: String? {
+        guard let check, historyHeading != nil else { return nil }
+        let count = check.step != "proofs" && check.target > 0 && check.checked <= check.target
+            ? "\(check.checked) of \(check.target) \(check.target == 1 ? "change" : "changes") checked." : nil
+        let detail: String
         switch checkPurpose {
         case .receive:
-            if check.step == "proofs" { return "Checking history…" }
-            return "Checking history…\(count) You can quit Ararat or close your Mac. The check will continue from here."
+            if check.step == "proofs" { return nil }
+            detail = "You can quit Ararat or close your Mac. The check will continue from here."
         case .recovery:
-            return "Checking history for recovery…\(count) If you quit, you’ll need to enter your recovery phrase again. The check continues from here."
+            detail = "If you quit, you’ll need to enter your recovery phrase again. The check continues from here."
         case .replacement:
-            return "Checking history before replacing this Mac’s key…\(count)"
+            return count
         }
+        return [count, detail].compactMap { $0 }.joined(separator: " ")
     }
     fileprivate var receiveStarted: ContinuousClock.Instant?
     public var receiving: Bool { receiveStarted.map { $0.duration(to: .now) >= .seconds(3) } ?? false }
@@ -227,7 +237,7 @@ public struct WorkspaceSyncStatus: Sendable {
         if restoredWriter?.removed == true && error == nil { return progress }
         if sendingStopped { return "Sending stopped" }
         if receiving {
-            if let historyMessage { return historyMessage }
+            if let historyHeading { return historyHeading }
             if publishing { return "First sync" }
             return (pending?.queued ?? 0) > 0 ? "Waiting to send" : "Receiving edits…"
         }

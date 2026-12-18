@@ -821,8 +821,9 @@ impl CatchUp<'_> {
             .iter()
             .fold(0u64, |n, h| n.saturating_add(h.dot.seq));
         let mut since_save = 0;
+        let step = if streams.iter().any(|stream| stream.ranged) { "logs" } else { "short" };
         if let Some(j) = journal {
-            j.progress("logs", checked, None);
+            j.progress(step, checked, None);
         }
         let mut cuts = BTreeMap::new();
         loop {
@@ -907,7 +908,7 @@ impl CatchUp<'_> {
                     if let Some(j) = journal
                         && since_save % 256 == 0
                     {
-                        j.progress("logs", checked, None);
+                        j.progress(step, checked, None);
                         if since_save == 1024 {
                             j.save(&data)?;
                             since_save = 0;
@@ -939,7 +940,7 @@ impl CatchUp<'_> {
             ));
         }
         if let Some(j) = journal {
-            j.progress("logs", checked, None);
+            j.progress(step, checked, None);
             if matches!(replay, Replay::Prefix) && (since_save > 0 || data.checked == 0) {
                 j.save(&data)?;
             }

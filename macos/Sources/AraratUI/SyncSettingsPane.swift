@@ -235,6 +235,9 @@ struct SyncConnectionStatus: View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
             .font(.headline)
             .textSelection(.enabled)
+        if status.checkingHistory, let detail = status.historyDetail {
+            Text(detail).textSelection(.enabled)
+        }
         if status.waitingForMac && status.error == nil && status.connectionStatus == "Waiting to send" {
             Text(WorkspaceSyncStatus.otherMac).textSelection(.enabled)
         }
