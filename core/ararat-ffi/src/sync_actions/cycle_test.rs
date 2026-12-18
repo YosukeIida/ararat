@@ -21,6 +21,7 @@ pub fn advance(ms: u64) {
 const ORIGIN: &str = "http://127.0.0.1:18759";
 const GENERATION: [u8; 16] = [43; 16];
 const OPERATOR: [u8; 32] = [66; 32];
+static SECOND_GROUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static MEASURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn send(
     method: &str,
@@ -37,6 +38,9 @@ fn send(
         "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:18759\r\nConnection: close\r\nX-Test-Clock: {}\r\n",
         NOW.load(SeqCst)
     );
+    if SECOND_GROUP.load(SeqCst) {
+        m.push_str("X-Test-Second-Group: 1\r\n");
+    }
     for (k, v) in headers {
         m.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -1633,11 +1637,13 @@ fn recovery_resumes_admission_without_adding_a_second_device() {
     mac.before.lock().unwrap().take();
     assert!(mac.lose_reply.lock().unwrap().is_none());
     assert_eq!(count(), 4);
+    SECOND_GROUP.store(true, SeqCst);
     let (_, _, other, _, _) = setup(1);
     let b = other.recovery_phrase().unwrap();
     let refused = recover(&b, Some(new_key.clone())).err().unwrap();
     assert!(matches!(refused, CoreError::Store { message } if message ==
         "This Mac is still joining another sync group. Enter that group’s recovery phrase to finish, or reset sync on this Mac to start over."));
+    SECOND_GROUP.store(false, SeqCst);
     let again = recover(&phrase, Some(new_key.clone())).unwrap();
     assert_eq!(again.candidate_credential().unwrap(), new_key);
     let orphan = again
@@ -1650,11 +1656,13 @@ fn recovery_resumes_admission_without_adding_a_second_device() {
         .id;
     assert_eq!(count(), 4);
     drop(again);
+    SECOND_GROUP.store(true, SeqCst);
     let different = recover(&b, None).unwrap();
     assert_ne!(different.candidate_credential().unwrap(), new_key);
     assert_eq!(different.recovery_devices().len(), 2);
     let joined_b = different.add(mac.clone()).unwrap();
     assert_eq!(joined_b.epoch.roster().active_devices().len(), 3);
+    SECOND_GROUP.store(false, SeqCst);
     assert_eq!(count(), 4);
 
     advance(61_000);
