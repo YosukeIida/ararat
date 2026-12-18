@@ -4,7 +4,9 @@ import Foundation
 import Security
 
 enum SyncCredentialItem: String, CaseIterable {
-    case group, pairing, rotation, replacement
+    case group, pairing, rotation, replacement, recoveryCandidate
+
+    static let enrollment = allCases.filter { $0 != .recoveryCandidate }
 }
 
 protocol SyncCredentialSlot {
@@ -549,7 +551,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     private func checkDisabled() {
         guard (try? resumeReset()) != nil, status.reset == nil else { return }
-        guard !store.syncActive(), !SyncCredentialItem.allCases.contains(where: slot.hasSaved) else { return }
+        guard !store.syncActive(), !SyncCredentialItem.enrollment.contains(where: slot.hasSaved) else { return }
         guard !status.canSetUp else { return }
         let previous = status
         status = WorkspaceSyncStatus()
@@ -1180,9 +1182,17 @@ public final class WorkspaceSync: @unchecked Sendable {
         let path = try nextBackup()
         try store.initialSyncBackup(path: path)
         backup = path
-        let action = try SyncDeviceAction.generate().startRecovery(phrase: phrase, origin: deployment.origin,
+        let candidate: SyncDeviceAction
+        let saved = try slot.read(.recoveryCandidate)
+        if let saved {
+            candidate = try SyncDeviceAction.restorePairingCredential(bytes: saved)
+        } else {
+            candidate = try SyncDeviceAction.generate()
+        }
+        let action = try candidate.startRecovery(phrase: phrase, origin: deployment.origin,
             generation: deployment.generation, operator: deployment.operator, platform: platform)
         recoveryRestored = restored == nil ? nil : try action.restoredId(workspace: store)
+        if saved == nil { try slot.save(candidate.pairingCredential(), as: .recoveryCandidate) }
         recovery = action
         let devices = action.recoveryDevices()
         recordAdmissionDates(devices)
@@ -1202,7 +1212,7 @@ public final class WorkspaceSync: @unchecked Sendable {
 
     public func verifyRecoveryCut(streams: [SyncRecoveryStream], reset: Bool) throws -> SyncRecoveryCut {
         guard let recovery else { throw invalid("Enter the recovery phrase first.") }
-        return try recovery.verifyRecoveryCut(streams: streams, resetClock: reset, platform: platform)
+        return try recovery.verifyRecoveryCut(workspace: store, streams: streams, resetClock: reset, platform: platform)
     }
 
     public func confirmRecovery(lost: [Data], keep: [Data], cut: SyncRecoveryCut?) throws -> SyncInitialPreview? {
@@ -1216,6 +1226,7 @@ public final class WorkspaceSync: @unchecked Sendable {
             creator = false
             let preview = try preparePreview(recovery.add(platform: platform), choices: "{}")
             self.recovery = nil
+            try slot.remove(.recoveryCandidate)
             return preview
         }
         let directory = try rotationDirectory()
@@ -1224,10 +1235,11 @@ public final class WorkspaceSync: @unchecked Sendable {
         } else { nil as Data? }
         let selection = SyncRecoverySelection(lost: lost, keep: keep, cutoffCbor: cut?.cutoff,
                                               resetMillis: cut?.resetMillis, frozenCbor: cut?.frozen)
-        let job = try recovery.beginRecoveryUpload(selection: selection, directory: directory, platform: platform)
+        let job = try recovery.beginRecoveryUpload(workspace: store, selection: selection, directory: directory, platform: platform)
         try queueRotation(SavedRotation(job: job, directory: directory, backup: backup, recovery: true,
                                         reenrollment: recoveryRestored != nil, prior: prior))
         self.recovery = nil
+        try slot.remove(.recoveryCandidate)
         return nil
     }
 

@@ -293,3 +293,24 @@ func removedMacOffersResetWithInstalledDatabase(result: String) async throws {
     #expect(try current.read() == nil)
     #expect(try pins.pinRead() == nil)
 }
+
+@Test
+func pendingResetPreservesARecoveryCandidateCreatedAfterConfirmation() throws {
+    let current = LegacyItems()
+    let legacy = LegacyItems()
+    try current.remove(.recoveryCandidate)
+    try legacy.remove(.recoveryCandidate)
+    let pins = MemorySlot(UUID().uuidString)
+    let keys = SyncResetKeys(account: pins.path, current: current, pins: pins, legacy: legacy,
+                             oldPins: MemorySlot(UUID().uuidString))
+    let json = try JSONSerialization.jsonObject(with: keys.manifest())
+    var pending = try #require(json as? [String: Any])
+    pending["candidates"] = nil
+    let saved = try JSONSerialization.data(withJSONObject: pending)
+    try current.save(Data([1]), as: .recoveryCandidate)
+    try keys.remove(saved)
+    #expect(current.contains(.group))
+    try current.remove(.recoveryCandidate)
+    try keys.remove(saved)
+    #expect(current.items.isEmpty)
+}

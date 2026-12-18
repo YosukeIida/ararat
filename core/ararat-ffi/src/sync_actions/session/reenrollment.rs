@@ -55,13 +55,15 @@ impl WorkspaceStore {
             return Ok(None);
         }
         let client = group.client(&adapter)?;
+        let clock = paced_clock(&adapter, &client, u64::MAX, |_| Ok(()));
+        let client = group.client(&adapter)?.with_relay_clock(&clock);
         let new = group.device.keys.candidate()?.id;
         let seed = epoch_key(&group.secrets.content, epoch.group(), epoch.epoch(), "relay");
         let staged = CatchUp {
             epoch, previous: None, read_seed: &seed,
             relay_millis: client.time()?.checked_mul(1000).ok_or_else(|| invalid("Relay time overflow."))?,
             recovery_approval: Some(epoch.roster_tip()),
-        }.fetch_reenrollment(&client, self.store.independent_pins()?, new)?;
+        }.restart(&client, self.store.independent_pins()?, new, false, &self.store)?;
         let allowed = self.store.sync_reset_allowed(
             epoch.roster(), epoch.roster_tip(), epoch.epoch(), old, Some((new, &staged)),
         )?;
@@ -266,7 +268,7 @@ impl SyncGroupAction {
             relay_millis: now,
             recovery_approval: recovery,
         };
-        let staged = catchup.restart(client, pins, self.device.keys.candidate()?.id, false, &workspace.store)?;
+        let staged = catchup.preview(client, pins, self.device.keys.candidate()?.id, false, &workspace.store)?;
         Ok((staged, now))
     }
 }
@@ -333,7 +335,7 @@ impl SyncGroupAction {
             let clock = super::rotation::paced_clock(&adapter, &client, 1500, |now| {
                 client.renew_rotation(lease_id, candidate, None, now)
             });
-            let paced = self.client(&adapter)?.with_relay_clock(&clock);
+            let paced = self.client(&adapter)?.with_relay_clock(&clock).under_lease();
             let (mut staged, mut now) =
                 self.enrollment_stage(&paced, &workspace, prior.as_ref(), Some(proof))?;
             if staged.state().heads() != lease.heads {
@@ -457,6 +459,7 @@ impl SyncRecoveryAction {
 
     pub fn verify_recovery_cut(
         &self,
+        workspace: Arc<WorkspaceStore>,
         streams: Vec<SyncRecoveryStream>,
         reset_clock: bool,
         platform: Arc<dyn SyncPlatform>,
@@ -520,7 +523,7 @@ impl SyncRecoveryAction {
                 .map(|_| ())
         });
         let paced = self.group.client(&adapter)?.with_relay_clock(&clock);
-        let verified = catchup.verified_prefix(&paced, &cutoff, reset_clock)?;
+        let verified = catchup.resume_prefix(&paced, &cutoff, reset_clock, &workspace.store)?;
         if target.heads != verified.frozen || verified.state.heads() != cutoff {
             return Err(invalid("The recovery cut changed during verification."));
         }

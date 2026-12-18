@@ -257,6 +257,9 @@ impl SyncGroupAction {
         let client = self.client(adapter)?;
         let mut snapshot_id = [0; 16];
         getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
+        let clock = rotation::paced_clock(adapter, &client, u64::MAX, |_| Ok(()));
+        let reader = self.client(adapter)?.with_relay_clock(&clock);
+        let (staged, _) = self.stage(&reader, workspace, None)?;
         let seconds = client.time()?;
         let lease = client.acquire_rotation(self.epoch.roster_tip(), snapshot_id, seconds)?;
         let proposal = (|| {
@@ -264,11 +267,12 @@ impl SyncGroupAction {
             let candidate = self.device.keys.candidate()?;
             let clock = rotation::paced_clock(adapter, &client, 1500, |now| client.renew_rotation(lease_id, candidate, None, now));
             let paced = self.client(adapter)?.with_relay_clock(&clock);
-            let (staged, _) = self.stage(&paced, workspace, None)?;
-            if !staged.matches_lease(&lease) {
-                return Err(invalid("The frozen rotation target changed."));
-            }
-            Ok(Proposal::rotate(DeviceRotation {
+            let seed = epoch_key(&self.secrets.content, self.epoch.group(), self.epoch.epoch(), "relay");
+            let state = CatchUp {
+                epoch: &self.epoch, previous: None, read_seed: &seed,
+                relay_millis: seconds.saturating_mul(1000), recovery_approval: None,
+            }.rotation_state(&paced, staged, &lease)?;
+            let proposal = Proposal::rotate(DeviceRotation {
                 epoch: &self.epoch,
                 author: &self.device.keys,
                 selection: RecoverySelection {
@@ -277,8 +281,10 @@ impl SyncGroupAction {
                 },
                 lease: lease.id,
                 snapshot_id,
-                cut: staged.state(),
-            })?)
+                cut: &state,
+            })?;
+            workspace.store.finish_check()?;
+            Ok(proposal)
         })();
         let proposal = match proposal {
             Ok(proposal) => proposal,

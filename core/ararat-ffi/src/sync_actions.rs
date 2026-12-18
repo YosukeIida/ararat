@@ -317,7 +317,7 @@ impl SyncGroupAction {
             recovery_approval: None,
         };
         let pins = store.store.independent_pins()?;
-        let stage = catchup.restart(client, pins.clone(), self.device.keys.candidate()?.id, pins.is_some(), &store.store)?;
+        let stage = catchup.preview(client, pins.clone(), self.device.keys.candidate()?.id, pins.is_some(), &store.store)?;
         if let Some(lease) = publication {
             if store.store.sync_initial_lease()? != Some(lease.id) && !stage.matches_lease(lease) {
                 return Err(invalid("Renewed lease differs from the verified cut"));
@@ -422,8 +422,12 @@ impl SyncGroupAction {
         let client = self.client(&platform)?;
         let lease = lease.lease.lock().unwrap().clone();
         let clock = paced_clock(&platform, &client, 1200, |now| client.renew_initial(lease.id, now).map(|_| ()));
-        let client = self.client(&platform)?.with_relay_clock(&clock);
-        let (staged, now) = self.stage(&client, &workspace, None)?;
+        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
+        let (staged, now) = self.stage(&client, &workspace, None).inspect_err(|_| {
+            if let Ok(now) = client.time() {
+                let _ = client.release_initial(lease.id, now);
+            }
+        })?;
         let request = Publication {
             role: if approved.creator {
                 InitialRole::Creator
@@ -452,7 +456,7 @@ impl SyncGroupAction {
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<(), CoreError> {
         let platform = Platform(platform);
-        let client = self.client(&platform)?;
+        let client = self.client(&platform)?.under_lease();
         let (staged, now) = self.stage(&client, &workspace, None)?;
         let mut lease = lease.lease.lock().unwrap();
         let mut id = [0; 16];
@@ -497,7 +501,7 @@ impl SyncGroupAction {
             |now| client.renew_initial(id, now).map(|_| ()),
             burst,
         );
-        let client = self.client(&platform)?.with_relay_clock(&clock);
+        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
         if guard.expires <= client.time()?.saturating_add(1200) {
             match client.renew_initial(id, client.time()?) {
                 Ok(renewed) => *guard = renewed,
@@ -555,7 +559,7 @@ impl SyncGroupAction {
         let client = self.client(&platform)?;
         let id = lease.id;
         let clock = paced_clock(&platform, &client, 1200, |now| client.renew_initial(id, now).map(|_| ()));
-        let client = self.client(&platform)?.with_relay_clock(&clock);
+        let client = self.client(&platform)?.with_relay_clock(&clock).under_lease();
         let (staged, now) = self.stage(&client, &workspace, None)?;
         Ok(workspace.store.sync_reapprove_initial(
             self.epoch.clone(),
@@ -911,19 +915,13 @@ impl SyncRecoveryAction {
 
 impl SyncRecoveryAction {
     fn prepare_rotation(
-        &self, selection: SyncRecoverySelection, client: &Client<'_>, adapter: &Platform,
+        &self, workspace: &WorkspaceStore, selection: SyncRecoverySelection, client: &Client<'_>, adapter: &Platform,
     ) -> Result<(Lease, ararat_core::sync::membership::Proposal), CoreError> {
         use ararat_core::sync::membership::{Proposal, RecoveryRotation, RecoverySelection};
         let seconds = client.time()?;
+        client.prepare_recovery(&self.offer, self.group.device.keys.candidate()?, None, seconds)?;
         let mut snapshot_id = [0; 16];
         getrandom::fill(&mut snapshot_id).map_err(|_| invalid("OS randomness unavailable."))?;
-        let lease = client.acquire_recovery_rotation(&self.offer, snapshot_id, seconds)?;
-        let staged = (|| {
-        if let Some(frozen) = &selection.frozen_cbor
-            && wire::decode_heads(frozen)? != lease.heads
-        {
-            return Err(invalid("The frozen heads changed. Review the recovery cut again."));
-        }
         let now = seconds
             .checked_mul(1000)
             .ok_or_else(|| invalid("Relay time overflow."))?;
@@ -944,9 +942,8 @@ impl SyncRecoveryAction {
         let keys = &self.group.device.keys;
         let candidate = keys.candidate()?;
         let id = candidate.id;
-        let author = self.offer.authorization();
         let clock = session::rotation::paced_clock(adapter, client, 480, |now| {
-            client.renew_rotation(lease.id, candidate, Some(&author), now)
+            client.prepare_recovery(&self.offer, candidate, None, now).map(|_| ())
         });
         let paced = self.group.client(adapter)?.with_relay_clock(&clock);
         let lost = selection
@@ -967,34 +964,56 @@ impl SyncRecoveryAction {
         if floor.is_some_and(|floor| floor.millis > now.saturating_add(300_000)) {
             return Err(invalid("The confirmed clock floor is ahead of relay time."));
         }
-        let state = if let Some(cutoff) = selection.cutoff_cbor {
-            let cut =
-                catchup.verified_prefix(&paced, &wire::decode_heads(&cutoff)?, floor.is_some())?;
-            if cut.frozen != lease.heads {
-                return Err(invalid("The frozen recovery heads changed."));
+        enum Cut {
+            Reviewed(ararat_core::sync::catchup::VerifiedPrefix),
+            Current(Staged),
+        }
+        let cut = match (selection.cutoff_cbor, selection.frozen_cbor) {
+            (Some(cutoff), Some(frozen)) => {
+                let cut = catchup.resume_prefix(&paced, &wire::decode_heads(&cutoff)?, floor.is_some(), &workspace.store)?;
+                if cut.frozen != wire::decode_heads(&frozen)? {
+                    return Err(invalid("The frozen heads changed. Review the recovery cut again."));
+                }
+                Cut::Reviewed(cut)
             }
-            cut.state
-        } else {
-            let cut = catchup.fetch_reenrollment(&paced, None, id)?;
-            if !cut.matches_lease(&lease) {
-                return Err(invalid("The frozen recovery target changed."));
-            }
-            cut.state().clone()
+            (None, None) if floor.is_none() => Cut::Current(catchup.preview(&paced, None, id, false, &workspace.store)?),
+            _ => return Err(invalid("Review the recovery cut before rotating.")),
         };
-        let proposal = Proposal::recover_rotate(RecoveryRotation {
-            epoch,
-            secrets: &self.offer.secrets,
-            candidate: keys,
-            selection: RecoverySelection {
-                lost: &lost,
-                keep: &keep,
-            },
-            lease: lease.id,
-            snapshot_id,
-            cut: &state,
-            frozen: &lease.heads,
-            floor,
-        })?;
+        let lease = client.acquire_recovery_rotation(&self.offer, snapshot_id, client.time()?)?;
+        let author = self.offer.authorization();
+        let lease_id = lease.id;
+        let clock = paced_clock(adapter, client, 480, |now| {
+            client.renew_rotation(lease_id, candidate, Some(&author), now)
+        });
+        let paced = self.group.client(adapter)?.with_relay_clock(&clock);
+        let staged = (|| {
+            let state = match cut {
+                Cut::Reviewed(cut) if cut.frozen == lease.heads => {
+                    catchup.check_frozen(&paced, &lease, client.time()?)?;
+                    cut.state
+                }
+                Cut::Reviewed(_) => return Err(invalid("The frozen heads changed. Review the recovery cut again.")),
+                Cut::Current(stage) => catchup.rotation_state(&paced, stage, &lease)?,
+            };
+            let now = client.time()?;
+            if now >= lease.expires || floor.is_some_and(|v| v.millis > now.saturating_mul(1000).saturating_add(300_000)) {
+                return Err(invalid("Review recovery again. The lease or clock changed."));
+            }
+            let proposal = Proposal::recover_rotate(RecoveryRotation {
+                epoch,
+                secrets: &self.offer.secrets,
+                candidate: keys,
+                selection: RecoverySelection {
+                    lost: &lost,
+                    keep: &keep,
+                },
+                lease: lease.id,
+                snapshot_id,
+                cut: &state,
+                frozen: &lease.heads,
+                floor,
+            })?;
+            workspace.store.finish_check()?;
             Ok(proposal)
         })();
         match staged {

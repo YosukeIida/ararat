@@ -202,13 +202,14 @@ impl SyncGroupAction {
 impl SyncRecoveryAction {
     pub fn begin_recovery_upload(
         &self,
+        workspace: Arc<WorkspaceStore>,
         selection: super::super::SyncRecoverySelection,
         directory: String,
         platform: Arc<dyn SyncPlatform>,
     ) -> Result<Vec<u8>, CoreError> {
         let adapter = Platform(platform);
         let client = self.group.client(&adapter)?;
-        let (lease, proposal) = self.prepare_rotation(selection, &client, &adapter)?;
+        let (lease, proposal) = self.prepare_rotation(&workspace, selection, &client, &adapter)?;
         self.group.save_rotation(
             &client,
             lease,

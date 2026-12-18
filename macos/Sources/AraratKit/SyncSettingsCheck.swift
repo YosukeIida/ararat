@@ -407,9 +407,10 @@ public enum SyncSettingsCheck {
             generation: generation, operator: deployment.operator, platform: unpinnedSlot)
         var streams = try recovery.recoveryStreams(platform: unpinnedSlot)
         for index in streams.indices { streams[index].keepThrough = 0 }
-        let cut = try recovery.verifyRecoveryCut(streams: streams, resetClock: true, platform: unpinnedSlot)
+        let cut = try recovery.verifyRecoveryCut(workspace: unpinned, streams: streams, resetClock: true, platform: unpinnedSlot)
         let recoveryStage = root.appendingPathComponent("recovery-rotation").path
         let recoveryJob = try recovery.beginRecoveryUpload(
+            workspace: unpinned,
             selection: SyncRecoverySelection(lost: [review.newDevice], keep: [], cutoffCbor: cut.cutoff,
                                              resetMillis: cut.resetMillis, frozenCbor: cut.frozen),
             directory: recoveryStage, platform: unpinnedSlot)

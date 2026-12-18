@@ -215,18 +215,25 @@ struct SyncResetKeys {
     private struct Manifest: Codable {
         let account: String
         let hashes: [Data?]
+        let candidates: [Data?]?
     }
 
     private typealias Entry = (read: () throws -> Data?, remove: () throws -> Void)
 
     private var entries: [Entry] {
         func credentials(_ slot: any SyncCredentialSlot) -> [Entry] {
-            SyncCredentialItem.allCases.reversed().map { item in
+            SyncCredentialItem.enrollment.reversed().map { item in
                 ({ try slot.read(item) }, { try slot.remove(item) })
             }
         }
         return [(oldPins.pinRead, oldPins.removePins)] + credentials(legacy)
             + [(pins.pinRead, pins.removePins)] + credentials(current)
+    }
+
+    private var candidates: [Entry] {
+        [legacy, current].map { slot in
+            ({ try slot.read(.recoveryCandidate) }, { try slot.remove(.recoveryCandidate) })
+        }
     }
 
     private func fingerprint(_ entry: Entry) throws -> Data? {
@@ -236,17 +243,18 @@ struct SyncResetKeys {
     func manifest() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        return try encoder.encode(Manifest(account: account, hashes: entries.map(fingerprint)))
+        return try encoder.encode(Manifest(account: account, hashes: entries.map(fingerprint), candidates: candidates.map(fingerprint)))
     }
 
     func remove(_ manifest: Data) throws {
         let expected = try JSONDecoder().decode(Manifest.self, from: manifest)
-        let keys = entries
+        let keys = entries + candidates
+        let hashes = expected.hashes + (expected.candidates ?? [nil, nil])
         let changed = CoreError.Store(message: "The sync keys on this Mac changed.")
-        guard expected.account == account, expected.hashes.count == keys.count else { throw changed }
+        guard expected.account == account, expected.hashes.count == entries.count, hashes.count == keys.count else { throw changed }
         func matches(_ index: Int) throws -> Bool {
             guard let found = try fingerprint(keys[index]) else { return true }
-            return found == expected.hashes[index]
+            return found == hashes[index]
         }
         guard try keys.indices.allSatisfy(matches) else { return }
         for index in keys.indices {
