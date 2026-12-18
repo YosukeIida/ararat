@@ -1746,3 +1746,6 @@ fn only_the_final_generation_of_a_receipt_can_request_history_removal() {
         assert_eq!(installed.history_purges.values().filter(|(_, tab, _)| tab == &id).count(), n - 1);
     }
 }
+
+#[path = "sync_catchup/ranges.rs"]
+mod ranges;
