@@ -234,10 +234,14 @@ struct SyncConnectionStatus: View {
     var body: some View {
         Label(status.connectionStatus, systemImage: status.active ? "arrow.triangle.2.circlepath" : "pause.circle")
             .font(.headline)
+            .textSelection(.enabled)
+        if status.waitingForMac && status.error == nil && status.connectionStatus == "Waiting to send" {
+            Text(WorkspaceSyncStatus.otherMac).textSelection(.enabled)
+        }
         if let pending = status.pending {
             let held = pending.blocked + pending.oversized + pending.dependent
             if pending.queued > 0 {
-                Text(pending.queued == 1 ? "1 edit waiting" : "\(pending.queued) edits waiting")
+                Text(status.waitingEdits(pending.queued))
             }
             if pending.sealed > 0 {
                 Text(pending.sealed == 1 ? "1 edit waiting for confirmation" : "\(pending.sealed) edits waiting for confirmation")
@@ -261,7 +265,7 @@ struct SyncConnectionStatus: View {
                 }
             }
         }
-        if let error = status.error {
+        if let error = status.error, !status.checkingHistory {
             let waiting = status.connectionStatus == "Waiting to send" ||
                 status.active && (error == "Relay request failed" || error == "Relay returned HTTP 429")
             let reason = status.active && error == "Relay request failed"
@@ -825,6 +829,10 @@ struct SyncSettingsPane: View {
 
     nonisolated static func statusMessage(_ error: String) -> String {
         switch error {
+        case let reason where reason.hasPrefix("Waiting for the exclusive sync lease."):
+            WorkspaceSyncStatus.otherMac
+        case "This sync incarnation is fenced", "Writer fenced":
+            WorkspaceSyncStatus.restored
         case "Unsupported sync envelope version": "Sync is paused. Update Ararat to continue."
         case "Relay returned HTTP 507": "Sync server storage or write quota reached. Edits remain on this Mac."
         case "Relay returned HTTP 429": "The sync server is busy. Ararat will retry automatically."

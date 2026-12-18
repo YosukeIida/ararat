@@ -1644,7 +1644,7 @@ for k, t in [("Restored", "Restored writer"), ("Replacement", "Review replacemen
         else row(action("Review Replacement With This Mac’s Key", "Replacement"))
         + row(action("› Use the recovery phrase instead", "Recover", ""))
     )
-    sync(k, t, "Restore sync", body, "Restored writer fenced")
+    sync(k, t, "Restore sync", body, "This Mac was restored and can’t send edits yet")
 
 flow(
     "Check for updates",
